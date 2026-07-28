@@ -107,18 +107,18 @@
 
 ```mermaid
 flowchart LR
-    subgraph LOCAL["Локальный ПК разработчика"]
-        BOT["tg-ai-news-bot (Python 3.11)"]
-        DB["SQLite (local file)"]
-        MOD["Модератор (Telegram user)"]
+    subgraph LOCAL [Local Dev Machine]
+        BOT[tg-ai-news-bot<br/>Python 3.11]
+        DB[SQLite local file]
+        MOD[Moderator user]
     end
 
-    subgraph EXT["Внешние сервисы"]
-        RSS["RSS feeds"]
-        GNEWS["GNews API"]
-        LLM["LLM Provider (DeepSeek/GigaChat)"]
-        IMG["OpenAI Images (DALL-E 3)"]
-        TG["Telegram Bot API / Channel"]
+    subgraph EXT [External Services]
+        RSS[RSS feeds]
+        GNEWS[GNews API]
+        LLM[LLM provider DeepSeek or GigaChat]
+        IMG[OpenAI Images DALL-E 3]
+        TG[Telegram Bot API and Channel]
     end
 
     BOT --> DB
