@@ -93,6 +93,8 @@ erDiagram
         TEXT decision
         TEXT actor
         TEXT telegram_chat_id
+        TEXT telegram_update_id
+        TEXT callback_query_id
         TEXT telegram_message_id
         TEXT comment_text
         DATETIME created_at
@@ -187,11 +189,14 @@ CREATE TABLE IF NOT EXISTS moderation_events (
     'reminder_sent',
     'approved',
     'rejected',
-    'expired_sla'
+    'expired_sla',
+    'callback_ignored_unauthorized'
   )),
   decision TEXT CHECK(decision IN ('approved','rejected','expired_sla')),
   actor TEXT NOT NULL DEFAULT 'moderator',
   telegram_chat_id TEXT,
+  telegram_update_id TEXT,
+  callback_query_id TEXT,
   telegram_message_id TEXT,
   comment_text TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -221,6 +226,9 @@ CREATE INDEX IF NOT EXISTS idx_news_normalized_topic ON news_normalized(topic_id
 CREATE INDEX IF NOT EXISTS idx_post_drafts_date ON post_drafts(post_date);
 CREATE INDEX IF NOT EXISTS idx_post_drafts_status ON post_drafts(status);
 CREATE INDEX IF NOT EXISTS idx_moderation_events_draft ON moderation_events(draft_id);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_moderation_events_callback_query_id
+ON moderation_events(callback_query_id)
+WHERE callback_query_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_published_posts_date ON published_posts(published_at);
 ```
 
@@ -316,9 +324,9 @@ LIMIT 1;
 
 ```sql
 INSERT INTO moderation_events (
-  draft_id, event_type, decision, actor, telegram_chat_id, telegram_message_id, comment_text
+  draft_id, event_type, decision, actor, telegram_chat_id, telegram_update_id, callback_query_id, telegram_message_id, comment_text
 ) VALUES (
-  :draft_id, :event_type, :decision, :actor, :telegram_chat_id, :telegram_message_id, :comment_text
+  :draft_id, :event_type, :decision, :actor, :telegram_chat_id, :telegram_update_id, :callback_query_id, :telegram_message_id, :comment_text
 );
 ```
 
@@ -403,4 +411,5 @@ LIMIT 1;
   1) insert `published_posts`; 2) update `post_drafts.status='published'`.
 - Событие модерации и изменение статуса черновика выполняются в одной транзакции.
 - Для `draft_id` допускается не более одной записи в `published_posts`.
+- Повторный TG callback с тем же `callback_query_id` должен быть идемпотентно проигнорирован.
 - Любая ошибка после публикации в TG должна приводить к retry записи в БД, чтобы не терять аудит.

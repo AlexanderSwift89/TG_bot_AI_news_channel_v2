@@ -239,6 +239,11 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&from=2026-07-27T00
 - прием решения модератора через callback;
 - публикация approved-поста в канал.
 
+Используются две отдельные TG-цели:
+
+- `TELEGRAM_MODERATOR_CHAT_ID` - личный чат MOD для согласования;
+- `TELEGRAM_CHANNEL_ID` - канал для публикации approved-поста.
+
 ## 5.2 BOT -> TG: отправка черновика MOD
 
 Типовой вызов:
@@ -285,6 +290,7 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&from=2026-07-27T00
 - проверяет дедлайн и текущее состояние черновика;
 - пишет событие в `moderation_events`;
 - переводит `post_drafts.status` в `approved` или `rejected`.
+- при повторном callback для уже закрытого `draft_id` не меняет финальный статус (идемпотентная обработка).
 
 ## 5.4 BOT -> TG: публикация в канал
 
@@ -324,3 +330,4 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&from=2026-07-27T00
 - Данные для публикации считаются валидными только после успешной записи в БД черновика.
 - Публикация в TG выполняется только при состоянии `approved`.
 - Любой callback от неавторизованного пользователя должен игнорироваться и логироваться.
+- Дубли Telegram callback (`update_id`/`callback_query.id`) должны обрабатываться идемпотентно без повторной смены статуса.

@@ -181,6 +181,31 @@ Mood/colors: {mood_palette}
    - фиксирует `expired_sla`;
    - не публикует пост (`skip_post`).
 
+#### 3.4.1 Минимальный контракт взаимодействия через Telegram Bot API
+
+`BOT` использует два различных TG-контекста:
+
+- `TELEGRAM_MODERATOR_CHAT_ID` - личный чат модератора для quality gate;
+- `TELEGRAM_CHANNEL_ID` - целевой канал публикации approved-поста.
+
+Поток модерации:
+
+1. `BOT -> TG`: отправка карточки черновика в `TELEGRAM_MODERATOR_CHAT_ID` через `sendMessage` (или `sendPhoto` при наличии превью) c `InlineKeyboardMarkup`.
+2. Кнопки модерации передают payload формата `draft:{draft_id}:{decision}`.
+3. `TG -> BOT`: входящий `callback_query` содержит решение `approve/reject`.
+4. `BOT` принимает решение только если:
+   - `callback_query.from.id == TELEGRAM_MODERATOR_CHAT_ID`;
+   - `draft_id` находится в статусе `awaiting_moderation`;
+   - решение получено до `moderation_deadline_at`.
+5. Повторные callback для уже закрытого `draft_id` не меняют финальный статус и только журналируются.
+
+Поток публикации:
+
+1. При статусе `approved` `BOT -> TG` публикует пост в `TELEGRAM_CHANNEL_ID` (`sendPhoto` или `sendMessage` по политике изображения).
+2. Из ответа TG фиксируются `telegram_message_id`, `channel_id`, `published_at`.
+
+Примечание: полный внешний контракт методов Telegram и форматов payload фиксируется в `04-external-scenarios-and-api-contracts.md`.
+
 ## 4. Внутренние подкомпоненты BOT (логические модули)
 
 - `scheduler` — планирование daily/weekly задач.
@@ -451,6 +476,7 @@ stateDiagram-v2
 ## 8. Нефункциональные требования к BOT
 
 - Идемпотентность запуска задач: повторный запуск не должен давать двойную публикацию.
+- Идемпотентность TG-callback: дубли update/callback не должны повторно менять состояние `post_drafts`.
 - Наблюдаемость: логирование каждого этапа с `correlation_id` пайплайна дня.
 - Деградация при ошибках провайдеров: фиксировать причину и завершать пайплайн предсказуемым статусом.
 - Конфигурируемость: расписание, квоты, стиль, SLA и источники управляются конфигом.
