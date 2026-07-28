@@ -60,9 +60,10 @@
    - `is_duplicate` (`bool`) - флаг дубля относительно текущего окна и истории.
    - `duplicate_of` (`string|null`) - ссылка на `external_id` исходной записи, если это дубль.
    - `moderation_flags` (`string[]`) - технические флаги риска (`paywall`, `broken_link`, `low_confidence_lang`, `suspected_ad`).
-3. Выполняет дедупликацию по истории (`news_normalized`, `published_posts`) в два прохода:
+3. Выполняет дедупликацию по истории (`news_normalized`, `published_posts`) в детерминированном режиме v1:
    - strict-match по `canonical_url`;
-   - fuzzy-match по `dedup_signature` (порог близости настраивается в конфиге).
+   - exact-match по `dedup_signature`.
+   Примечание: fuzzy-дедупликация переносится в backlog `v1.1+`.
 4. Ранжирует кандидатов по итоговому score:
    - `final_score = 0.45*relevance + 0.35*quality + 0.20*freshness`;
    - штрафы за `moderation_flags` и домены с пониженным доверием.
@@ -172,7 +173,7 @@ Mood/colors: {mood_palette}
 2. Отправляет модератору сообщение с контентом и действиями `Approve/Reject`.
 3. Отправляет напоминания о дедлайне (`-60`, `-30` минут).
 4. При `approved` до дедлайна:
-   - публикует в канал;
+   - планирует публикацию строго в `publish_time` (немедленная публикация запрещена);
    - сохраняет факт публикации и `message_id`.
 5. При `rejected`:
    - фиксирует событие отказа;
@@ -183,9 +184,10 @@ Mood/colors: {mood_palette}
 
 #### 3.4.1 Минимальный контракт взаимодействия через Telegram Bot API
 
-`BOT` использует два различных TG-контекста:
+`BOT` использует три TG-идентификатора:
 
-- `TELEGRAM_MODERATOR_CHAT_ID` - личный чат модератора для quality gate;
+- `TELEGRAM_MODERATOR_USER_ID` - `user_id` модератора для проверки `callback_query.from.id`;
+- `TELEGRAM_MODERATOR_CHAT_ID` - `chat_id` личного чата модератора для отправки карточки на review;
 - `TELEGRAM_CHANNEL_ID` - целевой канал публикации approved-поста.
 
 Поток модерации:
@@ -194,7 +196,7 @@ Mood/colors: {mood_palette}
 2. Кнопки модерации передают payload формата `draft:{draft_id}:{decision}`.
 3. `TG -> BOT`: входящий `callback_query` содержит решение `approve/reject`.
 4. `BOT` принимает решение только если:
-   - `callback_query.from.id == TELEGRAM_MODERATOR_CHAT_ID`;
+   - `callback_query.from.id == TELEGRAM_MODERATOR_USER_ID`;
    - `draft_id` находится в статусе `awaiting_moderation`;
    - решение получено до `moderation_deadline_at`.
 5. Повторные callback для уже закрытого `draft_id` не меняют финальный статус и только журналируются.
@@ -471,6 +473,8 @@ stateDiagram-v2
 
 - переход к `published` допустим только из `approved`;
 - при `expired_sla` итог всегда `skipped`;
+- публикация approved-черновика выполняется только в `publish_time`;
+- `draft_created` используется как внутреннее transient-состояние BOT; в БД v1 первый персистентный статус — `awaiting_moderation`;
 - повторная публикация для одного `draft_id` запрещена.
 
 ## 8. Нефункциональные требования к BOT

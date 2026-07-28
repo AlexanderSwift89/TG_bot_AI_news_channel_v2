@@ -125,7 +125,7 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&from=2026-07-27T00
 
 Ошибки и обработка:
 
-- `401/403`: недействительный API-ключ, pipeline завершается статусом ошибки источников.
+- `401/403`: недействительный API-ключ GNews; BOT фиксирует инцидент и продолжает pipeline в режиме `RSS-only`.
 - `429`: retry с backoff, при исчерпании попыток BOT работает на RSS-данных.
 - `5xx`: retry, затем деградация с логированием причины.
 
@@ -241,7 +241,8 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&from=2026-07-27T00
 
 Используются две отдельные TG-цели:
 
-- `TELEGRAM_MODERATOR_CHAT_ID` - личный чат MOD для согласования;
+- `TELEGRAM_MODERATOR_USER_ID` - `user_id` MOD для проверки `callback_query.from.id`;
+- `TELEGRAM_MODERATOR_CHAT_ID` - личный чат MOD для отправки карточки на согласование;
 - `TELEGRAM_CHANNEL_ID` - канал для публикации approved-поста.
 
 ## 5.2 BOT -> TG: отправка черновика MOD
@@ -283,9 +284,30 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&from=2026-07-27T00
 }
 ```
 
+Примечание по `Reject with comment` в v1:
+
+- решение `approve/reject` передается только через callback payload `draft:{draft_id}:{decision}`;
+- комментарий MOD передается отдельным текстовым сообщением в `TELEGRAM_MODERATOR_CHAT_ID` как `reply` на карточку черновика;
+- BOT связывает комментарий с черновиком по `reply_to_message.message_id` + `draft_id` карточки и сохраняет в `moderation_events.comment_text`.
+
+Пример сообщения-комментария (update):
+
+```json
+{
+  "update_id": 99112234,
+  "message": {
+    "message_id": 556,
+    "from": {"id": 123456789},
+    "chat": {"id": 123456789},
+    "reply_to_message": {"message_id": 555},
+    "text": "Слишком рекламная тональность, переформулировать нейтрально."
+  }
+}
+```
+
 Действия BOT:
 
-- валидирует, что `from.id == TELEGRAM_MODERATOR_CHAT_ID`;
+- валидирует, что `from.id == TELEGRAM_MODERATOR_USER_ID`;
 - извлекает `draft_id` и `decision`;
 - проверяет дедлайн и текущее состояние черновика;
 - пишет событие в `moderation_events`;

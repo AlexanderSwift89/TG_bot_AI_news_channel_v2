@@ -165,7 +165,6 @@ CREATE TABLE IF NOT EXISTS post_drafts (
   topic_id TEXT NOT NULL,
   topic_title TEXT NOT NULL,
   status TEXT NOT NULL CHECK(status IN (
-    'draft_created',
     'awaiting_moderation',
     'approved',
     'rejected',
@@ -180,6 +179,9 @@ CREATE TABLE IF NOT EXISTS post_drafts (
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   moderation_deadline_at TEXT
 );
+
+-- Примечание: `draft_created` в v1 является transient-состоянием BOT
+-- и не должен сохраняться в SQLite.
 
 CREATE TABLE IF NOT EXISTS moderation_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -222,6 +224,8 @@ CREATE TABLE IF NOT EXISTS weekly_summaries (
 );
 
 CREATE INDEX IF NOT EXISTS idx_news_raw_url ON news_raw(url);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_news_normalized_canonical_url
+ON news_normalized(canonical_url);
 CREATE INDEX IF NOT EXISTS idx_news_normalized_topic ON news_normalized(topic_id);
 CREATE INDEX IF NOT EXISTS idx_post_drafts_date ON post_drafts(post_date);
 CREATE INDEX IF NOT EXISTS idx_post_drafts_status ON post_drafts(status);
@@ -256,9 +260,20 @@ INSERT INTO news_raw (
 );
 ```
 
-### Q3. Проверка дубля по сигнатуре
+### Q3. Проверка дубля по canonical URL
 
-Назначение: не допускать повторной публикации одинакового контента.
+Назначение: не допускать повторной публикации одинакового контента по URL.
+
+```sql
+SELECT id
+FROM news_normalized
+WHERE canonical_url = :canonical_url
+LIMIT 1;
+```
+
+### Q4. Проверка дубля по сигнатуре
+
+Назначение: не допускать повторной публикации одинакового контента при вариациях URL.
 
 ```sql
 SELECT id
@@ -267,7 +282,7 @@ WHERE dedup_signature = :dedup_signature
 LIMIT 1;
 ```
 
-### Q4. Запись нормализованной новости
+### Q5. Запись нормализованной новости
 
 Назначение: сохранить очищенную и валидационную версию новости.
 
@@ -279,7 +294,7 @@ INSERT INTO news_normalized (
 );
 ```
 
-### Q5. Выбор новостей под пост с RU/EN-квотой
+### Q6. Выбор новостей под пост с RU/EN-квотой
 
 Назначение: получить кандидатов на ежедневный пост.
 
@@ -293,8 +308,10 @@ ORDER BY inserted_at DESC;
 ```
 
 Примечание: квота `70/30` применяется на уровне бизнес-логики `BOT`.
+Анти-дубликация v1 выполняется по двум детерминированным ключам:
+`canonical_url` и `dedup_signature`.
 
-### Q6. Создание черновика поста
+### Q7. Создание черновика поста
 
 Назначение: создать запись перед отправкой на модерацию.
 
@@ -306,7 +323,7 @@ INSERT INTO post_drafts (
 );
 ```
 
-### Q7. Получение черновика, ожидающего модерацию
+### Q8. Получение черновика, ожидающего модерацию
 
 Назначение: прочитать состояние и дедлайн перед решением.
 
@@ -318,7 +335,7 @@ WHERE id = :draft_id
 LIMIT 1;
 ```
 
-### Q8. Запись события модерации
+### Q9. Запись события модерации
 
 Назначение: сохранить действия модератора/системы.
 
@@ -330,7 +347,7 @@ INSERT INTO moderation_events (
 );
 ```
 
-### Q9. Обновление статуса черновика по решению модератора
+### Q10. Обновление статуса черновика по решению модератора
 
 Назначение: зафиксировать переход состояния.
 
@@ -341,7 +358,7 @@ WHERE id = :draft_id
   AND status = 'awaiting_moderation';
 ```
 
-### Q10. Фиксация публикации в канале
+### Q11. Фиксация публикации в канале
 
 Назначение: сохранить метаданные успешной публикации.
 
@@ -353,7 +370,7 @@ INSERT INTO published_posts (
 );
 ```
 
-### Q11. Закрытие статуса черновика после публикации
+### Q12. Закрытие статуса черновика после публикации
 
 Назначение: синхронизировать state-machine.
 
@@ -364,7 +381,7 @@ WHERE id = :draft_id
   AND status = 'approved';
 ```
 
-### Q12. Выборка постов недели для дайджеста
+### Q13. Выборка постов недели для дайджеста
 
 Назначение: собрать published-контент Пн-Пт для воскресного поста.
 
@@ -381,7 +398,7 @@ WHERE d.post_date BETWEEN :week_start_date AND :week_end_date
 ORDER BY d.post_date ASC;
 ```
 
-### Q13. Запись weekly summary
+### Q14. Запись weekly summary
 
 Назначение: сохранить воскресный дайджест.
 
@@ -393,7 +410,7 @@ INSERT INTO weekly_summaries (
 );
 ```
 
-### Q14. Идемпотентная проверка: пост за дату уже публиковался
+### Q15. Идемпотентная проверка: пост за дату уже публиковался
 
 Назначение: защита от двойной публикации при повторном запуске.
 
