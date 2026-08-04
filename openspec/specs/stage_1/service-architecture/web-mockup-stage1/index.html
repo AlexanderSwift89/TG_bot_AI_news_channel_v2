@@ -1,0 +1,550 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI News Web Stage 1 Mockup</title>
+  <style>
+    :root {
+      --bg: #0b1220;
+      --surface: #121a2b;
+      --surface-2: #1a2337;
+      --text: #e9edf5;
+      --muted: #9fb0cf;
+      --accent: #4da3ff;
+      --ok: #3ecf8e;
+      --warn: #f5b84a;
+      --danger: #ff6b6b;
+      --border: #2a3550;
+      --radius: 14px;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Inter, Segoe UI, Roboto, Arial, sans-serif;
+      background: radial-gradient(circle at top, #12203d 0%, var(--bg) 45%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+
+    .container {
+      width: min(1200px, 92vw);
+      margin: 0 auto;
+      padding: 24px 0 36px;
+    }
+
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 20px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+    }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 7px 12px;
+      background: rgba(255, 255, 255, 0.02);
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .auth-box {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    .auth-input {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      background: #0f1728;
+      color: var(--text);
+      font-size: 13px;
+      min-width: 150px;
+    }
+
+    .auth-btn {
+      border: 1px solid var(--border);
+      background: #1b2b48;
+      color: #d9e8ff;
+      border-radius: 8px;
+      padding: 8px 11px;
+      font-size: 13px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+
+    .auth-hint {
+      font-size: 12px;
+      color: var(--muted);
+      width: 100%;
+      text-align: right;
+    }
+
+    .auth-state {
+      font-size: 12px;
+      color: var(--muted);
+      padding: 4px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #111a2a;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--ok);
+      box-shadow: 0 0 12px var(--ok);
+    }
+
+    .tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 20px;
+      flex-wrap: wrap;
+    }
+
+    .tab {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      padding: 10px 14px;
+      border-radius: 10px;
+      cursor: pointer;
+      font-size: 14px;
+    }
+
+    .tab.active {
+      color: #fff;
+      border-color: var(--accent);
+      background: #17335f;
+    }
+
+    .tab.locked {
+      opacity: 0.72;
+      border-style: dashed;
+    }
+
+    .panel {
+      display: none;
+      gap: 16px;
+    }
+
+    .panel.active {
+      display: grid;
+    }
+
+    .grid-main {
+      grid-template-columns: 1.35fr 0.65fr;
+      align-items: start;
+    }
+
+    .card {
+      border: 1px solid var(--border);
+      background: linear-gradient(180deg, var(--surface) 0%, #10192a 100%);
+      border-radius: var(--radius);
+      padding: 16px;
+    }
+
+    .title {
+      margin: 0 0 8px;
+      font-size: 22px;
+      line-height: 1.25;
+    }
+
+    .meta {
+      color: var(--muted);
+      font-size: 13px;
+      margin-bottom: 14px;
+    }
+
+    .cover {
+      border-radius: 10px;
+      width: 100%;
+      height: 240px;
+      object-fit: cover;
+      border: 1px solid var(--border);
+      margin-bottom: 14px;
+    }
+
+    .post-text {
+      line-height: 1.55;
+      font-size: 15px;
+      margin-bottom: 14px;
+    }
+
+    .sources {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--muted);
+      font-size: 14px;
+      display: grid;
+      gap: 4px;
+    }
+
+    .sources a {
+      color: #a8d2ff;
+      text-decoration: none;
+    }
+
+    .sources a:hover { text-decoration: underline; }
+
+    .status-list {
+      display: grid;
+      gap: 10px;
+    }
+
+    .status {
+      padding: 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface-2);
+    }
+
+    .label {
+      color: var(--muted);
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-bottom: 6px;
+    }
+
+    .value { font-size: 15px; }
+    .ok { color: var(--ok); }
+    .warn { color: var(--warn); }
+    .danger { color: var(--danger); }
+
+    .moderation-layout {
+      grid-template-columns: 1.1fr 0.9fr;
+    }
+
+    textarea {
+      width: 100%;
+      min-height: 140px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #0f1728;
+      color: var(--text);
+      padding: 12px;
+      font-family: inherit;
+      resize: vertical;
+    }
+
+    .buttons {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+    }
+
+    .btn {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-weight: 600;
+      cursor: pointer;
+      background: #17233a;
+      color: #e8efff;
+    }
+
+    .btn.approve {
+      background: #133924;
+      border-color: #1f5a39;
+      color: #aaf3cc;
+    }
+
+    .btn.reject {
+      background: #4a1f27;
+      border-color: #6e2a35;
+      color: #ffc2cb;
+    }
+
+    .history {
+      margin-top: 14px;
+      padding: 10px;
+      border-radius: 10px;
+      border: 1px dashed var(--border);
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.45;
+    }
+
+    .queue-item {
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 10px;
+    }
+
+    .queue-item h4 {
+      margin: 0 0 6px;
+      font-size: 15px;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    .notice {
+      border: 1px dashed var(--border);
+      background: #111b2c;
+      border-radius: 10px;
+      padding: 12px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    @media (max-width: 920px) {
+      .grid-main, .moderation-layout { grid-template-columns: 1fr; }
+      .cover { height: 210px; }
+      .auth-hint { text-align: left; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="topbar">
+      <div class="brand">AI News Service · Web v1 Mockup</div>
+      <div class="chip"><span class="dot"></span>Stage 1 Local / Europe-Moscow / SQLite</div>
+      <div class="auth-box">
+        <span class="auth-state" id="authState">Guest mode</span>
+        <input class="auth-input" id="loginInput" type="text" placeholder="login" value="moderator" />
+        <input class="auth-input" id="passwordInput" type="password" placeholder="password" value="stage1-demo" />
+        <button class="auth-btn" id="signInBtn">Войти</button>
+        <button class="auth-btn hidden" id="signOutBtn">Выйти</button>
+        <div class="auth-hint">Демо-доступ модератора: <strong>moderator / stage1-demo</strong></div>
+      </div>
+    </div>
+
+    <div class="tabs">
+      <button class="tab active" data-tab="public-feed">Публичная лента</button>
+      <button class="tab locked restricted" data-tab="moderation">Кабинет модератора (auth)</button>
+      <button class="tab locked restricted" data-tab="ops">Состояние pipeline (auth)</button>
+    </div>
+
+    <section id="public-feed" class="panel active grid-main">
+      <article class="card">
+        <h1 class="title">Общий пост дня: Безопасность ИИ в продуктах для массового рынка</h1>
+        <div class="meta">Публикация: 08:30 · Статус: published · language: RU</div>
+        <img
+          class="cover"
+          src="https://images.unsplash.com/photo-1677442136019-21780ecad995?auto=format&fit=crop&w=1200&q=80"
+          alt="Обложка поста по теме ИИ"
+        />
+        <div class="post-text">
+          Это общий пост, собранный как суммаризация ключевых фактов из выбранных статей за день.
+          Сегодня обсуждаем, как крупные команды встраивают проверку моделей до релиза.
+          В фокусе: контроль качества данных, защита от токсичных ответов и прозрачные
+          политики при низкой уверенности модели.
+          <br /><br />
+          1) Новые практики red-team тестирования показывают, что ручная проверка
+          перед публикацией снижает риск репутационных ошибок.
+          <br />
+          2) Компании все чаще внедряют отдельный слой policy-check перед отдачей
+          ответа пользователю.
+          <br />
+          3) У команд с регулярным пост-мортем быстрее улучшается качество промптов
+          и меньше инцидентов на проде.
+        </div>
+        <div class="label">Статьи-источники</div>
+        <ul class="sources">
+          <li><a href="https://www.technologyreview.com/" target="_blank" rel="noopener noreferrer" aria-label="Источник 1">MIT Technology Review — AI safety testing</a></li>
+          <li><a href="https://gnews.io/" target="_blank" rel="noopener noreferrer" aria-label="Источник 2">GNews digest — production guardrails</a></li>
+          <li><a href="https://openai.com/safety/" target="_blank" rel="noopener noreferrer" aria-label="Источник 3">Open research note — model uncertainty policy</a></li>
+        </ul>
+      </article>
+
+      <aside class="card hidden" id="dailySummary">
+        <div class="label">Сводка дня</div>
+        <div class="status-list">
+          <div class="status">
+            <div class="label">Тема</div>
+            <div class="value">ai_safety / popular style</div>
+          </div>
+          <div class="status">
+            <div class="label">Источники</div>
+            <div class="value">RSS: 22 · GNews: 14 · Selected: 5</div>
+          </div>
+          <div class="status">
+            <div class="label">Квота языков</div>
+            <div class="value ok">RU 70% / EN 30% (соблюдена)</div>
+          </div>
+          <div class="status">
+            <div class="label">Модерация</div>
+            <div class="value ok">Approved до SLA дедлайна</div>
+          </div>
+        </div>
+      </aside>
+      <aside class="card" id="dailySummaryGuest">
+        <div class="label">Сводка дня</div>
+        <div class="notice">
+          Этот виджет доступен только авторизованному модератору. Публичной аудитории
+          показывается только общий пост и ссылки на исходные статьи.
+        </div>
+      </aside>
+    </section>
+
+    <section id="moderation" class="panel moderation-layout">
+      <article class="card">
+        <div class="label">Черновик #1042</div>
+        <h2 class="title">Проверка перед публикацией</h2>
+        <div class="meta">deadline_at: 08:00 · now: 07:35 · осталось: 25 минут</div>
+        <p class="post-text">
+          Черновик подготовлен автоматически на основе 5 отобранных новостей.
+          Проверьте фактическую точность, тональность и соответствие политике канала.
+        </p>
+
+        <label for="comment" class="label">Комментарий модератора (опционально)</label>
+        <textarea id="comment" placeholder="Например: слишком рекламная формулировка в пункте 2..."></textarea>
+
+        <div class="buttons">
+          <button class="btn approve" id="approveBtn">Approve</button>
+          <button class="btn reject" id="rejectBtn">Reject with comment</button>
+          <button class="btn" id="requestBtn">Request regenerate</button>
+        </div>
+
+        <div class="history" id="historyBox">
+          История решения: ожидание действия модератора.
+        </div>
+      </article>
+
+      <aside class="card">
+        <div class="label">Очередь модерации</div>
+        <div class="queue-item">
+          <h4>#1042 · Безопасность ИИ</h4>
+          <div class="meta">status: awaiting_moderation · SLA: 08:00</div>
+        </div>
+        <div class="queue-item">
+          <h4>#1041 · Робототехника и edge AI</h4>
+          <div class="meta">status: rejected · комментарий сохранен</div>
+        </div>
+        <div class="queue-item">
+          <h4>#1040 · Генеративный поиск</h4>
+          <div class="meta">status: published · 08:30</div>
+        </div>
+      </aside>
+    </section>
+
+    <section id="ops" class="panel grid-main">
+      <article class="card">
+        <h2 class="title">Состояние ежедневного pipeline</h2>
+        <div class="status-list">
+          <div class="status"><span class="label">Scheduler</span><div class="value ok">run triggered at 06:05</div></div>
+          <div class="status"><span class="label">Ingestion</span><div class="value ok">RSS/GNews collected and normalized</div></div>
+          <div class="status"><span class="label">Dedup</span><div class="value ok">strict URL + signature check complete</div></div>
+          <div class="status"><span class="label">LLM</span><div class="value ok">draft generated (RU, informative_friendly)</div></div>
+          <div class="status"><span class="label">Image</span><div class="value ok">cover generated (DALL-E 3)</div></div>
+          <div class="status"><span class="label">Moderation gate</span><div class="value warn">awaiting moderator decision</div></div>
+          <div class="status"><span class="label">Publish job</span><div class="value">planned for 08:30 after approve</div></div>
+        </div>
+      </article>
+      <aside class="card">
+        <div class="label">Надежность и аудит</div>
+        <div class="post-text">
+          Каждый шаг пишет события в SQLite: `post_drafts`, `moderation_events`, `published_posts`.
+          Это позволяет сохранить текущую концепцию сервиса и обеспечить трассировку решений.
+        </div>
+        <div class="status">
+          <div class="label">Idempotency</div>
+          <div class="value">повторный submit решения не меняет финальный статус</div>
+        </div>
+      </aside>
+    </section>
+  </div>
+
+  <script>
+    const tabs = document.querySelectorAll(".tab");
+    const panels = document.querySelectorAll(".panel");
+    const restrictedTabs = document.querySelectorAll(".tab.restricted");
+    const authState = document.getElementById("authState");
+    const signInBtn = document.getElementById("signInBtn");
+    const signOutBtn = document.getElementById("signOutBtn");
+    const loginInput = document.getElementById("loginInput");
+    const passwordInput = document.getElementById("passwordInput");
+    const dailySummary = document.getElementById("dailySummary");
+    const dailySummaryGuest = document.getElementById("dailySummaryGuest");
+    let isModeratorAuthorized = false;
+
+    tabs.forEach((tab) => {
+      tab.addEventListener("click", () => {
+        if (tab.classList.contains("restricted") && !isModeratorAuthorized) {
+          alert("Раздел доступен только модератору. Выполните вход по логину и паролю.");
+          return;
+        }
+        tabs.forEach((t) => t.classList.remove("active"));
+        panels.forEach((p) => p.classList.remove("active"));
+        tab.classList.add("active");
+        const panel = document.getElementById(tab.dataset.tab);
+        if (panel) panel.classList.add("active");
+      });
+    });
+
+    function refreshAuthUi() {
+      authState.textContent = isModeratorAuthorized ? "Moderator authorized" : "Guest mode";
+      signInBtn.classList.toggle("hidden", isModeratorAuthorized);
+      signOutBtn.classList.toggle("hidden", !isModeratorAuthorized);
+      dailySummary.classList.toggle("hidden", !isModeratorAuthorized);
+      dailySummaryGuest.classList.toggle("hidden", isModeratorAuthorized);
+      restrictedTabs.forEach((tab) => tab.classList.toggle("locked", !isModeratorAuthorized));
+    }
+
+    signInBtn.addEventListener("click", () => {
+      const loginOk = loginInput.value.trim() === "moderator";
+      const passwordOk = passwordInput.value === "stage1-demo";
+      if (!loginOk || !passwordOk) {
+        alert("Неверный логин или пароль в демо-макете.");
+        return;
+      }
+      isModeratorAuthorized = true;
+      refreshAuthUi();
+    });
+
+    signOutBtn.addEventListener("click", () => {
+      isModeratorAuthorized = false;
+      refreshAuthUi();
+      tabs.forEach((t) => t.classList.remove("active"));
+      panels.forEach((p) => p.classList.remove("active"));
+      const publicTab = document.querySelector('.tab[data-tab="public-feed"]');
+      const publicPanel = document.getElementById("public-feed");
+      publicTab.classList.add("active");
+      publicPanel.classList.add("active");
+    });
+
+    const historyBox = document.getElementById("historyBox");
+    const comment = document.getElementById("comment");
+
+    document.getElementById("approveBtn").addEventListener("click", () => {
+      historyBox.textContent = "07:36 · approved · actor=moderator_web_user · source=web_ui";
+    });
+
+    document.getElementById("rejectBtn").addEventListener("click", () => {
+      const text = comment.value.trim() || "Комментарий не указан";
+      historyBox.textContent = "07:37 · rejected · comment=\"" + text + "\" · source=web_ui";
+    });
+
+    document.getElementById("requestBtn").addEventListener("click", () => {
+      historyBox.textContent = "07:38 · remake_requested · новый вариант черновика запрошен";
+    });
+
+    refreshAuthUi();
+  </script>
+</body>
+</html>

@@ -1,42 +1,43 @@
 # Сценарии взаимодействия и внешние API-контракты
 
-Документ фиксирует взаимодействие компонента `BOT` со внешними системами:
+Документ фиксирует взаимодействие компонента `APP` со внешними системами:
 
 - `RSS` и `GNEWS`;
 - `LLM` (DeepSeek или GigaChat);
 - `IMG` (OpenAI Images DALL-E 3);
-- `TG` (Telegram Bot API и Channel).
+- `WEB` (публичная лента + модераторский кабинет + auth API).
 
 ## 1. Сквозной E2E-сценарий (daily flow)
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant BOT as tg-ai-news-bot
+    participant APP as ai-news-web-service
     participant RSS as RSS feeds
     participant GNEWS as GNews API
     participant LLM as LLM provider
     participant IMG as OpenAI Images
-    participant TG as Telegram Bot API
+    participant WEB as Web UI/API
     participant MOD as Moderator
+    participant PUB as Public user
 
-    BOT->>RSS: Fetch feed entries
-    BOT->>GNEWS: Search topic news
-    RSS-->>BOT: Candidate items
-    GNEWS-->>BOT: Candidate items
-    BOT->>LLM: Summarize + compose draft
-    LLM-->>BOT: Draft text
-    BOT->>IMG: Generate post image
-    IMG-->>BOT: Image URL / binary
-    BOT->>TG: Send draft to moderator
-    MOD-->>TG: Approve/Reject action
-    TG-->>BOT: Callback update
+    APP->>RSS: Fetch feed entries
+    APP->>GNEWS: Search topic news
+    RSS-->>APP: Candidate items
+    GNEWS-->>APP: Candidate items
+    APP->>LLM: Summarize + compose draft
+    LLM-->>APP: Draft text
+    APP->>IMG: Generate post image
+    IMG-->>APP: Image URL / binary
+    APP-->>WEB: Put draft into moderation queue
+    MOD->>WEB: Approve/Reject action
+    WEB->>APP: Moderation decision API
 
     alt Approved before deadline
-        BOT->>TG: Publish post to channel
-        TG-->>BOT: message_id
+        APP-->>WEB: Publish post in public feed
+        PUB->>WEB: Read published post + source links
     else Rejected or timeout
-        BOT-->>BOT: Mark skipped
+        APP-->>APP: Mark skipped
     end
 ```
 
@@ -64,7 +65,7 @@ sequenceDiagram
 }
 ```
 
-Выходной контракт (нормализованный в BOT):
+Выходной контракт (нормализованный в APP):
 
 ```json
 [
@@ -106,106 +107,77 @@ sequenceDiagram
 GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&from=2026-07-27T00:00:00Z&to=2026-07-28T23:59:59Z&apikey=***
 ```
 
-Нормализованный ответ BOT:
-
-```json
-[
-  {
-    "external_id": "gnews:article-uuid",
-    "source_type": "gnews",
-    "source_name": "GNews",
-    "url": "https://publisher.example/article",
-    "title": "Article title",
-    "published_at": "2026-07-28T12:22:00Z",
-    "lang": "en",
-    "snippet": "..."
-  }
-]
-```
-
 Ошибки и обработка:
 
-- `401/403`: недействительный API-ключ GNews; BOT фиксирует инцидент и продолжает pipeline в режиме `RSS-only`.
-- `429`: retry с backoff, при исчерпании попыток BOT работает на RSS-данных.
+- `401/403`: недействительный API-ключ GNews; APP фиксирует инцидент и продолжает pipeline в режиме `RSS-only`.
+- `429`: retry с backoff, при исчерпании попыток APP работает на RSS-данных.
 - `5xx`: retry, затем деградация с логированием причины.
 
 ## 3. Контракты для `LLM` (DeepSeek/GigaChat)
 
 ## 3.1 Назначение
 
-- суммаризация отобранных новостей;
-- генерация финального поста в русскоязычном editorial-стиле.
+- генерация суммаризаций;
+- сборка итогового общего текста поста.
 
-## 3.2 Унифицированный вход BOT -> LLM
+## 3.2 Унифицированный вход APP -> LLM
 
 ```json
 {
-  "provider": "deepseek",
-  "model": "provider-model-name",
-  "language": "ru",
   "topic": {
     "id": "ai_safety",
-    "title": "Безопасность ИИ",
-    "style": "popular"
+    "title": "Безопасность ИИ"
   },
-  "constraints": {
-    "target_items": 5,
-    "min_links": 2,
-    "max_links": 5
+  "style_guide": {
+    "language": "ru",
+    "tone": "informative_friendly",
+    "length_target": "900-1400"
   },
-  "news_items": [
+  "selected_news": [
     {
-      "title": "Example title",
-      "url": "https://example.com/article",
-      "lang": "en",
-      "summary_input": "..."
+      "item_no": 1,
+      "headline_original": "Example",
+      "headline_ru": "Пример",
+      "summary_input": "...",
+      "url": "https://example.com/news-1"
     }
   ]
 }
 ```
 
-## 3.3 Унифицированный выход LLM -> BOT
+## 3.3 Унифицированный выход LLM -> APP
 
 ```json
 {
-  "post_title": "Заголовок поста",
-  "post_text": "Основной текст поста на русском языке...",
-  "link_block": [
-    "https://example.com/article"
+  "draft_text": "Итоговый текст общего поста...",
+  "bullets": [
+    "Пункт 1",
+    "Пункт 2"
   ],
-  "image_prompt": "Описание сцены для генерации иллюстрации",
-  "quality_flags": {
-    "tone_ok": true,
-    "language_ok": true,
-    "hallucination_risk": "low"
-  }
+  "source_links": [
+    "https://example.com/news-1"
+  ]
 }
 ```
 
 Ошибки и обработка:
 
-- пустой/невалидный ответ: до `N` повторов, затем `skipped` с причиной `llm_generation_failed`;
-- превышение latency: retry с backoff;
-- ответ не на русском: повторная генерация с ужесточением system prompt.
+- `timeout`/`5xx`: retry ограниченного числа попыток;
+- невалидный формат ответа: reject результата, повторный вызов;
+- исчерпание попыток: завершение контура предсказуемым статусом с логированием.
 
 ## 4. Контракты для `IMG` (OpenAI Images DALL-E 3)
 
 ## 4.1 Назначение
 
-- формирование изображения к финальному тексту поста.
+- генерация обложки к посту.
 
-## 4.2 Запрос BOT -> IMG
-
-Типовой endpoint:
-
-`POST /v1/images/generations`
-
-Пример запроса:
+## 4.2 Запрос APP -> IMG
 
 ```json
 {
   "model": "dall-e-3",
-  "prompt": "Футуристичная, но реалистичная сцена про безопасность ИИ...",
+  "prompt": "Editorial illustration about AI safety...",
   "size": "1024x1024",
   "quality": "standard"
 }
@@ -215,7 +187,7 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&from=2026-07-27T00
 
 ```json
 {
-  "created": 1785210000,
+  "created": 1785200000,
   "data": [
     {
       "url": "https://cdn.openai.example/generated-image.png"
@@ -224,124 +196,141 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&from=2026-07-27T00
 }
 ```
 
-Внутренний контракт BOT:
+Внутренний контракт APP:
 
-- BOT сохраняет `image_url` (или локальный временный файл);
-- при неуспехе после retry — в зависимости от политики:
-  - либо `post_without_image_allowed=true` и публикация без изображения;
-  - либо `image_required=true` и пропуск публикации с логированием.
+- APP сохраняет `image_url` (или локальный временный файл);
+- дефолтная политика v1: `post_without_image_allowed=false`, `image_required=true`;
+- публикация разрешена только с изображением;
+- при неуспехе после retry APP не публикует пост, переводит его в `skipped` и фиксирует причину в логах и БД.
 
-## 5. Контракты для `TG` (Telegram Bot API + Channel)
+## 5. Контракты для `WEB` (UI + Auth + Moderation API)
 
 ## 5.1 Назначение
 
-- отправка черновика модератору;
-- прием решения модератора через callback;
-- публикация approved-поста в канал.
+- предоставление публичной web-ленты для всех;
+- ограничение модераторских разделов по логину и паролю;
+- прием решений модерации;
+- публикация approved-поста в публичный раздел сайта.
 
-Используются две отдельные TG-цели:
+## 5.2 Ролевой доступ
 
-- `TELEGRAM_MODERATOR_USER_ID` - `user_id` MOD для проверки `callback_query.from.id`;
-- `TELEGRAM_MODERATOR_CHAT_ID` - личный чат MOD для отправки карточки на согласование;
-- `TELEGRAM_CHANNEL_ID` - канал для публикации approved-поста.
+- `Guest`: доступ только к публичной ленте.
+- `Moderator`: доступ к публичной ленте, кабинету модератора, разделу pipeline и виджету `Сводка дня`.
 
-## 5.2 BOT -> TG: отправка черновика MOD
-
-Типовой вызов:
-
-- `sendMessage` (текст + ссылки + дедлайн);
-- опционально `sendPhoto` (превью изображения);
-- `InlineKeyboardMarkup` с кнопками `Approve/Reject`.
-
-Нормализованный контракт:
+## 5.3 APP -> WEB: загрузка черновика в очередь модерации
 
 ```json
 {
-  "moderator_chat_id": "123456789",
   "draft_id": 1042,
-  "message_text": "Черновик поста...",
-  "buttons": [
-    {"id": "approve", "payload": "draft:1042:approve"},
-    {"id": "reject", "payload": "draft:1042:reject"}
+  "message_text": "Черновик общего поста...",
+  "source_links": [
+    "https://example.com/news-1"
   ],
   "deadline_at": "2026-07-29T08:00:00+03:00"
 }
 ```
 
-## 5.3 TG -> BOT: callback решения MOD
-
-Обрабатываемый payload:
+## 5.4 WEB -> APP: решение MOD
 
 ```json
 {
-  "update_id": 99112233,
-  "callback_query": {
-    "id": "abc123",
-    "from": {"id": 123456789},
-    "data": "draft:1042:approve",
-    "message": {"message_id": 555}
-  }
+  "request_id": "req-4d3f-1042",
+  "draft_id": 1042,
+  "decision": "approved",
+  "comment_text": null,
+  "decision_at": "2026-07-29T07:52:00+03:00",
+  "moderator_user_id": "mod-01"
 }
 ```
 
-Примечание по `Reject with comment` в v1:
+Действия APP:
 
-- решение `approve/reject` передается только через callback payload `draft:{draft_id}:{decision}`;
-- комментарий MOD передается отдельным текстовым сообщением в `TELEGRAM_MODERATOR_CHAT_ID` как `reply` на карточку черновика;
-- BOT связывает комментарий с черновиком по `reply_to_message.message_id` + `draft_id` карточки и сохраняет в `moderation_events.comment_text`.
-
-Пример сообщения-комментария (update):
-
-```json
-{
-  "update_id": 99112234,
-  "message": {
-    "message_id": 556,
-    "from": {"id": 123456789},
-    "chat": {"id": 123456789},
-    "reply_to_message": {"message_id": 555},
-    "text": "Слишком рекламная тональность, переформулировать нейтрально."
-  }
-}
-```
-
-Действия BOT:
-
-- валидирует, что `from.id == TELEGRAM_MODERATOR_USER_ID`;
+- валидирует авторизацию модератора;
 - извлекает `draft_id` и `decision`;
 - проверяет дедлайн и текущее состояние черновика;
 - пишет событие в `moderation_events`;
-- переводит `post_drafts.status` в `approved` или `rejected`.
-- при повторном callback для уже закрытого `draft_id` не меняет финальный статус (идемпотентная обработка).
+- переводит `post_drafts.status` в `approved` или `rejected`;
+- при повторном submit для закрытого `draft_id` не меняет финальный статус (идемпотентность).
 
-## 5.4 BOT -> TG: публикация в канал
+Контракт `regenerate`:
 
-Типовые вызовы:
+- endpoint: `POST /api/moderation/{draft_id}/regenerate`;
+- допускается только для `awaiting_moderation` и до `moderation_deadline_at`;
+- APP переводит исходный `draft_id` в `superseded` и создает новый `draft_id`;
+- новый черновик наследует исходный `moderation_deadline_at` (SLA не продлевается);
+- лимит перегенераций: `max_regenerate_attempts=2` (конфигурируемо);
+- при превышении лимита возвращается отказ с кодом `409`.
 
-- `sendPhoto` с подписью поста; или
-- `sendMessage`, если изображение отсутствует по политике.
-
-Контракт:
+Пример запроса:
 
 ```json
 {
-  "channel_id": "@ai_news_channel",
-  "text": "Финальный текст поста...",
-  "image_url": "https://cdn.openai.example/generated-image.png",
-  "disable_web_page_preview": false
+  "request_id": "req-regen-4d3f-1042",
+  "draft_id": 1042,
+  "comment_text": "Сделать более нейтральный тон и сократить вводный абзац",
+  "decision_at": "2026-07-29T07:20:00+03:00",
+  "moderator_user_id": "mod-01"
 }
 ```
 
-Ответ:
+Пример ответа:
 
 ```json
 {
-  "ok": true,
-  "result": {
-    "message_id": 7842,
-    "date": 1785211800,
-    "chat": {"id": -1001234567890}
-  }
+  "old_draft_id": 1042,
+  "new_draft_id": 1043,
+  "status": "awaiting_moderation",
+  "regenerate_attempt": 1,
+  "moderation_deadline_at": "2026-07-29T08:00:00+03:00"
+}
+```
+
+## 5.5 APP -> WEB: публикация в публичную ленту
+
+```json
+{
+  "public_post_id": "post-20260729-1042",
+  "public_url": "/news/post-20260729-1042",
+  "title": "Общий пост дня",
+  "text": "Финальный текст поста...",
+  "image_url": "https://cdn.openai.example/generated-image.png",
+  "source_links": [
+    "https://example.com/news-1"
+  ]
+}
+```
+
+## 5.6 Weekly digest: публичные контракты
+
+Публикация weekly-материала (APP -> WEB):
+
+```json
+{
+  "week_key": "2026-W31",
+  "title": "AI Digest: неделя 2026-W31",
+  "summary_text": "Итоги недели по 5 темам...",
+  "topic_coverage": {
+    "topics_total": 5,
+    "topics_covered": 5
+  },
+  "public_url": "/news/digest/2026-W31"
+}
+```
+
+Публичные методы (WEB -> Guest):
+
+- `GET /api/public/digest/latest` — последний опубликованный weekly digest;
+- `GET /api/public/digest/{week_key}` — weekly digest по ключу недели.
+
+Пример ответа:
+
+```json
+{
+  "week_key": "2026-W31",
+  "published_at": "2026-08-02T08:30:03+03:00",
+  "title": "AI Digest: неделя 2026-W31",
+  "summary_text": "Итоги недели...",
+  "public_url": "/news/digest/2026-W31"
 }
 ```
 
@@ -350,6 +339,6 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&from=2026-07-27T00
 - Все внешние вызовы должны иметь таймаут и retry-политику.
 - Все ошибки внешних API должны сохраняться с кодом, причиной и `correlation_id`.
 - Данные для публикации считаются валидными только после успешной записи в БД черновика.
-- Публикация в TG выполняется только при состоянии `approved`.
-- Любой callback от неавторизованного пользователя должен игнорироваться и логироваться.
-- Дубли Telegram callback (`update_id`/`callback_query.id`) должны обрабатываться идемпотентно без повторной смены статуса.
+- Публикация в WEB выполняется только при состоянии `approved`.
+- Любой запрос в модераторский API без авторизации должен отклоняться и логироваться.
+- Дубли request/moderation submit должны обрабатываться идемпотентно без повторной смены статуса.

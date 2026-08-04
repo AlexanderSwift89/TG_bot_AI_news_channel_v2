@@ -2,41 +2,39 @@
 
 ## 1. Назначение
 
-`DB` хранит операционное состояние и историю сервиса на Этапе 1:
+Компонент `DB` хранит ключевые артефакты контура Stage 1:
 
-- источники и сырые новости;
-- нормализованные и отфильтрованные новости;
-- черновики постов и события модерации;
-- опубликованные посты;
-- данные для воскресного weekly digest.
+- источники и сырые/нормализованные новости;
+- черновики общего поста;
+- события модерации из web-кабинета;
+- факты публикации в публичной web-ленте;
+- weekly summaries.
 
-Цель хранилища:
+Цели:
 
-- анти-дубли (между днями и неделями);
-- трассировка и аудит решений модерации;
-- восстановление и аналитика публикационного цикла.
+- аудит и трассировка;
+- дедупликация;
+- идемпотентность операций модерации/публикации;
+- базовая аналитика качества.
 
 ## 2. Перечень сущностей
 
-Минимальный нормативный набор таблиц:
-
-- `sources` — реестр источников (RSS/GNews).
-- `news_raw` — сырой ingestion-слой.
-- `news_normalized` — унифицированные новости после очистки/валидации.
-- `post_drafts` — черновики постов и метаданные генерации.
-- `moderation_events` — события модерации и SLA.
-- `published_posts` — публикации в Telegram-канал.
-- `weekly_summaries` — воскресные дайджесты.
+- `sources`
+- `news_raw`
+- `news_normalized`
+- `post_drafts`
+- `moderation_events`
+- `published_posts`
+- `weekly_summaries`
 
 ## 3. ER-диаграмма
 
 ```mermaid
 erDiagram
     SOURCES ||--o{ NEWS_RAW : provides
-    NEWS_RAW ||--o| NEWS_NORMALIZED : normalized_to
+    NEWS_RAW ||--|| NEWS_NORMALIZED : normalized_as
     POST_DRAFTS ||--o{ MODERATION_EVENTS : has
-    POST_DRAFTS ||--o| PUBLISHED_POSTS : becomes
-    WEEKLY_SUMMARIES ||--o{ PUBLISHED_POSTS : aggregates
+    POST_DRAFTS ||--o| PUBLISHED_POSTS : published_as
 
     SOURCES {
         INTEGER id PK
@@ -92,10 +90,9 @@ erDiagram
         TEXT event_type
         TEXT decision
         TEXT actor
-        TEXT telegram_chat_id
-        TEXT telegram_update_id
-        TEXT callback_query_id
-        TEXT telegram_message_id
+        TEXT moderator_user_id
+        TEXT request_id
+        TEXT source_channel
         TEXT comment_text
         DATETIME created_at
     }
@@ -103,8 +100,9 @@ erDiagram
     PUBLISHED_POSTS {
         INTEGER id PK
         INTEGER draft_id FK
-        TEXT channel_id
-        TEXT telegram_message_id
+        TEXT publish_target
+        TEXT public_post_id
+        TEXT public_url
         DATETIME published_at
         TEXT publish_status
     }
@@ -115,12 +113,18 @@ erDiagram
         TEXT week_end_date
         TEXT topic_coverage_json
         TEXT summary_text
-        TEXT telegram_message_id
+        TEXT public_url
         DATETIME published_at
     }
 ```
 
 ## 4. Рекомендуемые DDL-контракты
+
+Таймзона и формат времени для Stage 1:
+
+- Все timestamp-поля в БД фиксируются в `Europe/Moscow` (`UTC+03:00`).
+- Для дефолтов SQLite используется явный ISO-формат с оффсетом `+03:00`.
+- Не использовать голый `datetime('now')` для бизнес-событий, завязанных на SLA/расписание.
 
 ```sql
 PRAGMA foreign_keys = ON;
@@ -132,8 +136,8 @@ CREATE TABLE IF NOT EXISTS sources (
   base_url TEXT,
   lang TEXT CHECK(lang IN ('ru','en','other')),
   is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN (0,1)),
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+03:00','now','+3 hours')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+03:00','now','+3 hours'))
 );
 
 CREATE TABLE IF NOT EXISTS news_raw (
@@ -144,7 +148,7 @@ CREATE TABLE IF NOT EXISTS news_raw (
   title TEXT NOT NULL,
   payload_json TEXT NOT NULL,
   published_at TEXT,
-  fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
+  fetched_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+03:00','now','+3 hours'))
 );
 
 CREATE TABLE IF NOT EXISTS news_normalized (
@@ -156,7 +160,7 @@ CREATE TABLE IF NOT EXISTS news_normalized (
   lang TEXT CHECK(lang IN ('ru','en','other')),
   topic_id TEXT NOT NULL,
   dedup_signature TEXT NOT NULL UNIQUE,
-  inserted_at TEXT NOT NULL DEFAULT (datetime('now'))
+  inserted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+03:00','now','+3 hours'))
 );
 
 CREATE TABLE IF NOT EXISTS post_drafts (
@@ -169,19 +173,21 @@ CREATE TABLE IF NOT EXISTS post_drafts (
     'approved',
     'rejected',
     'expired_sla',
+    'superseded',
     'published',
     'skipped'
   )),
+  parent_draft_id INTEGER REFERENCES post_drafts(id),
+  regenerate_attempt INTEGER NOT NULL DEFAULT 0 CHECK(regenerate_attempt >= 0),
+  replaced_by_draft_id INTEGER REFERENCES post_drafts(id),
+  superseded_at TEXT,
   draft_text TEXT NOT NULL,
   image_prompt TEXT,
   image_url TEXT,
   source_links_json TEXT NOT NULL,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+03:00','now','+3 hours')),
   moderation_deadline_at TEXT
 );
-
--- Примечание: `draft_created` в v1 является transient-состоянием BOT
--- и не должен сохраняться в SQLite.
 
 CREATE TABLE IF NOT EXISTS moderation_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -192,24 +198,25 @@ CREATE TABLE IF NOT EXISTS moderation_events (
     'approved',
     'rejected',
     'expired_sla',
-    'callback_ignored_unauthorized'
+    'request_denied_unauthorized',
+    'regenerate_requested'
   )),
   decision TEXT CHECK(decision IN ('approved','rejected','expired_sla')),
   actor TEXT NOT NULL DEFAULT 'moderator',
-  telegram_chat_id TEXT,
-  telegram_update_id TEXT,
-  callback_query_id TEXT,
-  telegram_message_id TEXT,
+  moderator_user_id TEXT,
+  request_id TEXT,
+  source_channel TEXT NOT NULL DEFAULT 'web_ui',
   comment_text TEXT,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+03:00','now','+3 hours'))
 );
 
 CREATE TABLE IF NOT EXISTS published_posts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   draft_id INTEGER NOT NULL UNIQUE REFERENCES post_drafts(id),
-  channel_id TEXT NOT NULL,
-  telegram_message_id TEXT NOT NULL,
-  published_at TEXT NOT NULL DEFAULT (datetime('now')),
+  publish_target TEXT NOT NULL DEFAULT 'web' CHECK(publish_target IN ('web')),
+  public_post_id TEXT NOT NULL UNIQUE,
+  public_url TEXT NOT NULL UNIQUE,
+  published_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+03:00','now','+3 hours')),
   publish_status TEXT NOT NULL CHECK(publish_status IN ('published'))
 );
 
@@ -219,7 +226,7 @@ CREATE TABLE IF NOT EXISTS weekly_summaries (
   week_end_date TEXT NOT NULL,
   topic_coverage_json TEXT NOT NULL,
   summary_text TEXT NOT NULL,
-  telegram_message_id TEXT,
+  public_url TEXT,
   published_at TEXT
 );
 
@@ -229,18 +236,18 @@ ON news_normalized(canonical_url);
 CREATE INDEX IF NOT EXISTS idx_news_normalized_topic ON news_normalized(topic_id);
 CREATE INDEX IF NOT EXISTS idx_post_drafts_date ON post_drafts(post_date);
 CREATE INDEX IF NOT EXISTS idx_post_drafts_status ON post_drafts(status);
+CREATE INDEX IF NOT EXISTS idx_post_drafts_parent ON post_drafts(parent_draft_id);
+CREATE INDEX IF NOT EXISTS idx_post_drafts_regen_attempt ON post_drafts(regenerate_attempt);
 CREATE INDEX IF NOT EXISTS idx_moderation_events_draft ON moderation_events(draft_id);
-CREATE UNIQUE INDEX IF NOT EXISTS ux_moderation_events_callback_query_id
-ON moderation_events(callback_query_id)
-WHERE callback_query_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_moderation_events_request_id
+ON moderation_events(request_id)
+WHERE request_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_published_posts_date ON published_posts(published_at);
 ```
 
 ## 5. Список запросов и назначение
 
 ### Q1. Получение активных источников по типу
-
-Назначение: загрузить список источников перед ingestion.
 
 ```sql
 SELECT id, source_name, base_url, lang
@@ -249,8 +256,6 @@ WHERE is_active = 1 AND source_type = :source_type;
 ```
 
 ### Q2. Запись сырой новости
-
-Назначение: зафиксировать необработанный ответ провайдера.
 
 ```sql
 INSERT INTO news_raw (
@@ -262,8 +267,6 @@ INSERT INTO news_raw (
 
 ### Q3. Проверка дубля по canonical URL
 
-Назначение: не допускать повторной публикации одинакового контента по URL.
-
 ```sql
 SELECT id
 FROM news_normalized
@@ -272,8 +275,6 @@ LIMIT 1;
 ```
 
 ### Q4. Проверка дубля по сигнатуре
-
-Назначение: не допускать повторной публикации одинакового контента при вариациях URL.
 
 ```sql
 SELECT id
@@ -284,8 +285,6 @@ LIMIT 1;
 
 ### Q5. Запись нормализованной новости
 
-Назначение: сохранить очищенную и валидационную версию новости.
-
 ```sql
 INSERT INTO news_normalized (
   raw_id, canonical_url, title_norm, summary_norm, lang, topic_id, dedup_signature
@@ -294,38 +293,27 @@ INSERT INTO news_normalized (
 );
 ```
 
-### Q6. Выбор новостей под пост с RU/EN-квотой
-
-Назначение: получить кандидатов на ежедневный пост.
+### Q6. Выбор новостей под общий пост с RU/EN-квотой
 
 ```sql
-SELECT
-  id, canonical_url, title_norm, summary_norm, lang, topic_id, inserted_at
+SELECT id, canonical_url, title_norm, summary_norm, lang, topic_id, inserted_at
 FROM news_normalized
 WHERE topic_id = :topic_id
-  AND date(inserted_at) = :post_date
-ORDER BY inserted_at DESC;
+ORDER BY inserted_at DESC
+LIMIT :limit_candidates;
 ```
-
-Примечание: квота `70/30` применяется на уровне бизнес-логики `BOT`.
-Анти-дубликация v1 выполняется по двум детерминированным ключам:
-`canonical_url` и `dedup_signature`.
 
 ### Q7. Создание черновика поста
 
-Назначение: создать запись перед отправкой на модерацию.
-
 ```sql
 INSERT INTO post_drafts (
-  post_date, topic_id, topic_title, status, draft_text, image_prompt, image_url, source_links_json, moderation_deadline_at
+  post_date, topic_id, topic_title, status, parent_draft_id, regenerate_attempt, draft_text, image_prompt, image_url, source_links_json, moderation_deadline_at
 ) VALUES (
-  :post_date, :topic_id, :topic_title, 'awaiting_moderation', :draft_text, :image_prompt, :image_url, :source_links_json, :moderation_deadline_at
+  :post_date, :topic_id, :topic_title, 'awaiting_moderation', :parent_draft_id, :regenerate_attempt, :draft_text, :image_prompt, :image_url, :source_links_json, :moderation_deadline_at
 );
 ```
 
 ### Q8. Получение черновика, ожидающего модерацию
-
-Назначение: прочитать состояние и дедлайн перед решением.
 
 ```sql
 SELECT *
@@ -337,19 +325,15 @@ LIMIT 1;
 
 ### Q9. Запись события модерации
 
-Назначение: сохранить действия модератора/системы.
-
 ```sql
 INSERT INTO moderation_events (
-  draft_id, event_type, decision, actor, telegram_chat_id, telegram_update_id, callback_query_id, telegram_message_id, comment_text
+  draft_id, event_type, decision, actor, moderator_user_id, request_id, source_channel, comment_text
 ) VALUES (
-  :draft_id, :event_type, :decision, :actor, :telegram_chat_id, :telegram_update_id, :callback_query_id, :telegram_message_id, :comment_text
+  :draft_id, :event_type, :decision, :actor, :moderator_user_id, :request_id, :source_channel, :comment_text
 );
 ```
 
 ### Q10. Обновление статуса черновика по решению модератора
-
-Назначение: зафиксировать переход состояния.
 
 ```sql
 UPDATE post_drafts
@@ -358,21 +342,17 @@ WHERE id = :draft_id
   AND status = 'awaiting_moderation';
 ```
 
-### Q11. Фиксация публикации в канале
-
-Назначение: сохранить метаданные успешной публикации.
+### Q11. Фиксация публикации в web-ленте
 
 ```sql
 INSERT INTO published_posts (
-  draft_id, channel_id, telegram_message_id, publish_status
+  draft_id, publish_target, public_post_id, public_url, publish_status
 ) VALUES (
-  :draft_id, :channel_id, :telegram_message_id, 'published'
+  :draft_id, 'web', :public_post_id, :public_url, 'published'
 );
 ```
 
 ### Q12. Закрытие статуса черновика после публикации
-
-Назначение: синхронизировать state-machine.
 
 ```sql
 UPDATE post_drafts
@@ -383,14 +363,12 @@ WHERE id = :draft_id
 
 ### Q13. Выборка постов недели для дайджеста
 
-Назначение: собрать published-контент Пн-Пт для воскресного поста.
-
 ```sql
 SELECT
   d.post_date,
   d.topic_title,
   d.draft_text,
-  p.telegram_message_id,
+  p.public_url,
   p.published_at
 FROM published_posts p
 JOIN post_drafts d ON d.id = p.draft_id
@@ -400,19 +378,15 @@ ORDER BY d.post_date ASC;
 
 ### Q14. Запись weekly summary
 
-Назначение: сохранить воскресный дайджест.
-
 ```sql
 INSERT INTO weekly_summaries (
-  week_start_date, week_end_date, topic_coverage_json, summary_text, telegram_message_id, published_at
+  week_start_date, week_end_date, topic_coverage_json, summary_text, public_url, published_at
 ) VALUES (
-  :week_start_date, :week_end_date, :topic_coverage_json, :summary_text, :telegram_message_id, :published_at
+  :week_start_date, :week_end_date, :topic_coverage_json, :summary_text, :public_url, :published_at
 );
 ```
 
 ### Q15. Идемпотентная проверка: пост за дату уже публиковался
-
-Назначение: защита от двойной публикации при повторном запуске.
 
 ```sql
 SELECT p.id
@@ -422,11 +396,46 @@ WHERE d.post_date = :post_date
 LIMIT 1;
 ```
 
+### Q16. Перегенерация черновика (замена на новую версию) в одной транзакции
+
+```sql
+-- 1) Закрыть текущий черновик как superseded (только если он еще ожидает модерацию)
+UPDATE post_drafts
+SET status = 'superseded',
+    superseded_at = :superseded_at
+WHERE id = :old_draft_id
+  AND status = 'awaiting_moderation';
+
+-- 2) Создать новый черновик с новым draft_id и +1 к regenerate_attempt
+INSERT INTO post_drafts (
+  post_date, topic_id, topic_title, status, parent_draft_id, regenerate_attempt,
+  draft_text, image_prompt, image_url, source_links_json, moderation_deadline_at
+) VALUES (
+  :post_date, :topic_id, :topic_title, 'awaiting_moderation', :old_draft_id, :new_regenerate_attempt,
+  :draft_text, :image_prompt, :image_url, :source_links_json, :moderation_deadline_at
+);
+
+-- 2.1) Проставить ссылку на фактический новый draft_id
+UPDATE post_drafts
+SET replaced_by_draft_id = :new_draft_id
+WHERE id = :old_draft_id
+  AND status = 'superseded';
+
+-- 3) Зафиксировать событие запроса перегенерации
+INSERT INTO moderation_events (
+  draft_id, event_type, actor, moderator_user_id, request_id, source_channel, comment_text
+) VALUES (
+  :old_draft_id, 'regenerate_requested', :actor, :moderator_user_id, :request_id, :source_channel, :comment_text
+);
+```
+
+Примечание: `:new_draft_id` берется из результата вставки шага 2 (`last_insert_rowid()` или эквивалент ORM).
+
 ## 6. Транзакционные и консистентностные требования
 
-- Переход `approved -> published` выполняется транзакционно:
-  1) insert `published_posts`; 2) update `post_drafts.status='published'`.
-- Событие модерации и изменение статуса черновика выполняются в одной транзакции.
-- Для `draft_id` допускается не более одной записи в `published_posts`.
-- Повторный TG callback с тем же `callback_query_id` должен быть идемпотентно проигнорирован.
-- Любая ошибка после публикации в TG должна приводить к retry записи в БД, чтобы не терять аудит.
+- Изменение статуса черновика и запись `moderation_events` выполняются в одной транзакции.
+- Переход к `published` допустим только после успешной вставки в `published_posts`.
+- Повторный moderation submit с тем же `request_id` игнорируется идемпотентно.
+- Публикация по одному `draft_id` может быть только одна (уникальность в `published_posts`).
+- Любая ошибка после внешнего publish должна приводить к retry записи в БД, чтобы не терять аудит.
+- Операция `Request regenerate` должна атомарно: закрывать старый `draft_id` как `superseded`, создавать новый `draft_id` и писать `regenerate_requested`.

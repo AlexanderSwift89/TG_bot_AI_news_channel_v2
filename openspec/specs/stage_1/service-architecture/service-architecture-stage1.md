@@ -2,8 +2,8 @@
 
 ## 1. Назначение и границы этапа
 
-Документ фиксирует архитектуру только для **Этапа 1**: локальный контур на ПК разработчика с полным циклом
-`сбор новостей -> генерация черновика -> модерация -> публикация -> запись в SQLite`.
+Документ фиксирует архитектуру Этапа 1 в локальном контуре:
+`сбор новостей -> генерация общего поста -> модерация -> публикация на web-сайте -> запись в SQLite`.
 
 Вне текущего документа:
 - production-развертывание в Yandex Cloud (Этап 2);
@@ -11,27 +11,30 @@
 
 ## 2. Компоненты Этапа 1
 
-- `tg-ai-news-bot` (Python 3.11): оркестрация расписания, контент-пайплайн, модерация, публикация.
+- `ai-news-web-service` (Python 3.11): оркестрация расписания, контент-пайплайн, модерация, web-публикация.
+- `web-ui` (frontend): публичная лента + закрытые модераторские разделы.
 - `SQLite` (локальный файл БД): история новостей, черновиков, модерации, публикаций, weekly summary.
-- `Модератор` (человек): ручное решение `approved/rejected` по черновику в личном чате.
-- Внешние провайдеры: RSS, GNews API, LLM-провайдер (DeepSeek или GigaChat), OpenAI Images (DALL-E 3), Telegram Bot API.
+- `Модератор` (человек): ручное решение `approved/rejected` в web-кабинете.
+- Внешние провайдеры: RSS, GNews API, LLM-провайдер (DeepSeek или GigaChat), OpenAI Images (DALL-E 3).
 
 ## 3. Интеграции и обязательные параметры конфигурации
 
-Ниже перечислены интеграции, которые должны быть реализованы и проверены именно в локальном контуре Этапа 1.
+Ниже перечислены интеграции, которые должны быть реализованы и проверены в локальном контуре Этапа 1.
 
-### 3.1 Telegram Bot API (`python-telegram-bot`)
+### 3.1 Web UI + Auth API
 
 Назначение:
-- отправка черновика модератору;
-- получение решения модерации;
-- публикация approved-поста в канал;
-- отправка напоминаний и технических уведомлений.
+- публичный доступ к разделу `Публичная лента`;
+- доступ к `Кабинет модератора` и `Состояние pipeline` только после авторизации;
+- доступ к виджету `Сводка дня` только модератору;
+- прием решений модерации через HTTP API.
 
 Параметры:
-- `TELEGRAM_BOT_TOKEN` — токен бота.
-- `TELEGRAM_CHANNEL_ID` — целевой канал публикации.
-- `TELEGRAM_MODERATOR_CHAT_ID` — личный чат модератора.
+- `WEB_BASE_URL` — базовый URL сайта.
+- `AUTH_MODE` — режим авторизации для Stage 1 (`session_password`).
+- `MODERATOR_LOGIN` — логин модератора.
+- `MODERATOR_PASSWORD_HASH` — хэш пароля модератора.
+- `SESSION_SECRET` — секрет подписи сессии.
 - `moderation_required=true` — обязательный ручной gate.
 - `moderation_sla_minutes=30` — дедлайн подтверждения до публикации.
 - `moderation_reminders_minutes=[60,30]` — напоминания модератору.
@@ -41,7 +44,7 @@
 
 Назначение:
 - сбор кандидатов новостей на тему дня;
-- формирование набора карточек для итогового поста.
+- формирование набора карточек для общего поста.
 
 Параметры:
 - `news_sources.rss[]` — список RSS-лент.
@@ -54,8 +57,8 @@
 ### 3.3 LLM-провайдер (`DeepSeek` или `GigaChat`)
 
 Назначение:
-- суммаризация каждой новости;
-- генерация финального текста поста в русском языке с учетом темы дня.
+- суммаризация выбранных новостей;
+- генерация общего финального текста поста на русском языке.
 
 Параметры:
 - `LLM_PROVIDER` — `deepseek` | `gigachat`.
@@ -68,12 +71,13 @@
 ### 3.4 Генерация изображения: OpenAI Images (DALL-E 3)
 
 Назначение:
-- генерация тематического изображения к сформированному посту.
+- генерация тематического изображения к сформированному общему посту.
 
 Параметры:
 - `OPENAI_API_KEY` — API-ключ OpenAI.
 - `image_provider=dalle3` — провайдер изображения.
-- `image_required=true` — изображение обязательно для publish-пайплайна (если политика проекта не переопределена).
+- `post_without_image_allowed=false` — публикация без изображения запрещена.
+- `image_required=true` — публикация разрешена только с изображением.
 
 ### 3.5 Локальная БД SQLite
 
@@ -89,7 +93,7 @@
 ### 3.6 Планировщик и расписание
 
 Назначение:
-- запуск подготовки черновика за 2-3 часа до публикации;
+- запуск подготовки черновика за `2-3` часа до публикации;
 - запуск окна модерации и контроль SLA;
 - запуск публикации по времени;
 - запуск воскресного weekly digest.
@@ -108,9 +112,11 @@
 ```mermaid
 flowchart LR
     subgraph LOCAL [Local Dev Machine]
-        BOT[tg-ai-news-bot<br/>Python 3.11]
+        APP[ai-news-web-service<br/>Python 3.11]
+        UI[Web UI]
         DB[SQLite local file]
         MOD[Moderator user]
+        PUB[Public visitor]
     end
 
     subgraph EXT [External Services]
@@ -118,17 +124,16 @@ flowchart LR
         GNEWS[GNews API]
         LLM[LLM provider DeepSeek or GigaChat]
         IMG[OpenAI Images DALL-E 3]
-        TG[Telegram Bot API and Channel]
     end
 
-    BOT --> DB
-    BOT --> RSS
-    BOT --> GNEWS
-    BOT --> LLM
-    BOT --> IMG
-    BOT --> TG
-    TG --> MOD
-    MOD --> TG
+    APP --> DB
+    APP --> RSS
+    APP --> GNEWS
+    APP --> LLM
+    APP --> IMG
+    UI --> APP
+    MOD --> UI
+    PUB --> UI
 ```
 
 ## 5. Диаграмма последовательности (Sequence Diagram) — ежедневный post-flow Этапа 1
@@ -137,54 +142,56 @@ flowchart LR
 sequenceDiagram
     autonumber
     participant SCH as Scheduler
-    participant BOT as tg-ai-news-bot
+    participant APP as ai-news-web-service
     participant RSS as RSS/GNews
     participant LLM as LLM Provider
     participant IMG as DALL-E 3
     participant DB as SQLite
     participant MOD as Moderator
-    participant TG as Telegram Channel API
+    participant UI as Web UI
+    participant PUB as Public Feed
 
-    SCH->>BOT: Trigger draft generation (T-2..3h)
-    BOT->>RSS: Fetch news by daily topic
-    RSS-->>BOT: Raw candidate news
-    BOT->>DB: Save raw + normalized + dedup check
-    BOT->>LLM: Summarize items + compose RU post
-    LLM-->>BOT: Draft post text
-    BOT->>IMG: Generate thematic image
-    IMG-->>BOT: Image asset
-    BOT->>DB: Save post_draft(status=awaiting_moderation)
-    BOT->>MOD: Send draft for moderation
-    BOT->>MOD: Reminder -60 min / -30 min
-    MOD-->>BOT: Approve or Reject
+    SCH->>APP: Trigger draft generation (T-2..3h)
+    APP->>RSS: Fetch news by daily topic
+    RSS-->>APP: Raw candidate news
+    APP->>DB: Save raw + normalized + dedup check
+    APP->>LLM: Summarize selected items + compose RU post
+    LLM-->>APP: Draft post text
+    APP->>IMG: Generate thematic image
+    IMG-->>APP: Image asset
+    APP->>DB: Save post_draft(status=awaiting_moderation)
+    APP-->>UI: Draft appears in moderation queue
+    MOD->>UI: Approve or Reject
+    UI->>APP: Moderation decision API
 
     alt Approved before SLA deadline
-        BOT->>TG: Publish post to channel
-        TG-->>BOT: message_id
-        BOT->>DB: Save published_posts + moderation_events
+        APP->>DB: Save published_posts + moderation_events
+        APP-->>PUB: Publish post in public feed
     else Rejected by moderator
-        BOT->>DB: Save moderation_events(status=rejected)
+        APP->>DB: Save moderation_events(status=rejected)
     else No response before SLA
-        BOT->>DB: Save status=expired_sla + skipped
+        APP->>DB: Save status=expired_sla + skipped
     end
 ```
 
 ## 6. Пояснение шагов Sequence Diagram
 
 1. Планировщик инициирует подготовку черновика за `2-3` часа до `publish_time`.
-2. Бот запрашивает новости у RSS и GNews по теме дня, затем фильтрует дубли по истории.
-3. Бот сохраняет сырые и нормализованные данные в SQLite для трассировки и аудита.
-4. LLM формирует суммаризации и финальный текст поста на русском языке.
+2. Сервис запрашивает новости у RSS и GNews, затем фильтрует дубли по истории.
+3. Сервис сохраняет сырые и нормализованные данные в SQLite для трассировки и аудита.
+4. LLM формирует суммаризации и общий финальный текст поста на русском языке.
 5. OpenAI Images генерирует тематическое изображение к готовому тексту.
-6. Черновик переводится в `awaiting_moderation` и отправляется модератору в Telegram.
-7. Бот отправляет напоминания о дедлайне модерации за `60` и `30` минут.
-8. Если модератор подтверждает в SLA, бот публикует пост в канал и фиксирует `published`.
-9. Если модератор отклоняет, бот фиксирует `rejected` и публикация не выполняется.
-10. Если дедлайн нарушен, бот фиксирует `expired_sla` и `skipped` без автопубликации.
+6. Черновик переводится в `awaiting_moderation` и становится доступным в web-кабинете модератора.
+7. Сервис отправляет напоминания о дедлайне модерации за `60` и `30` минут.
+8. Если модератор подтверждает в SLA, сервис публикует пост в публичной web-ленте и фиксирует `published`.
+9. Если модератор отклоняет, сервис фиксирует `rejected` и публикация не выполняется.
+10. Если дедлайн нарушен, сервис фиксирует `expired_sla` и `skipped` без автопубликации.
 
 ## 7. Критерии готовности архитектуры Этапа 1
 
 - Все перечисленные интеграции доступны из локального контура и проходят smoke-проверку.
-- Все обязательные конфигурационные параметры заданы и валидируются при старте.
+- Авторизация модератора работает и ограничивает доступ к закрытым разделам.
+- Виджет `Сводка дня` недоступен для гостя и доступен только модератору.
 - Ежедневный flow проходит через модерационный gate без автопубликации при SLA timeout.
+- Публичная лента публикует только общий пост с изображением и ссылками на статьи-источники.
 - Все ключевые события пайплайна фиксируются в SQLite.
