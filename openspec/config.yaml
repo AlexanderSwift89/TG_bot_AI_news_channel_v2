@@ -1,13 +1,13 @@
 schema: spec-driven
 
 context: |
-  Проект: Telegram-бот AI News для русскоязычного канала.
+  Проект: Web-сервис AI News для русскоязычной аудитории.
 
   Источник истины (приоритет):
   - Нормативны только: openspec/config.yaml, openspec/changes/**, openspec/specs/**.
   - Файлы в openspec/archive/** — ARCHIVED / READ-ONLY / ненормативные.
   - Исторические входы alexa-design-20260604.md и requirements-v1.md архивированы и не влияют на требования/реализацию.
-  - Черновик development-spec-v1-draft.md архивирован; его содержимое перенесено в change tg-ai-news-bot-v1.
+  - Черновик development-spec-v1-draft.md архивирован; его содержимое перенесено в change ai-news-web-service-v1.
 
   Язык проекта:
   - Все рассуждения, обсуждения решений и проектную документацию вести на русском языке.
@@ -42,11 +42,11 @@ context: |
 
   Базовый стек и ограничения деплоя:
   - Среда выполнения: Python 3.11.
-  - Планировщик: PTB JobQueue/APScheduler-подход.
+  - Планировщик: APScheduler-подход.
   - Источники: RSS + GNews API.
   - LLM-слой: настраиваемый провайдер (DeepSeek или GigaChat).
   - Генерация изображений: DALL-E 3 через OpenAI API.
-  - Telegram-интеграция: python-telegram-bot.
+  - UI-канал: web-интерфейс (публичная зона + auth-зона модератора).
   - Хранилище: SQLite с персистентным Docker volume.
   - Цель развертывания: Yandex Cloud VM (Ubuntu 22.04), Docker Compose.
   - CI/CD: GitHub Actions -> Yandex Container Registry -> SSH-деплой.
@@ -70,7 +70,7 @@ rules:
   design:
     - Писать на русском языке.
     - Включать конкретные бизнес-правила для поведения в будни/субботу/воскресенье.
-    - Включать модель данных и машину состояний поста: draft_created -> awaiting_moderation -> approved|rejected|expired_sla -> published|skipped.
+    - "Включать модель данных и машину состояний поста: draft_created -> awaiting_moderation -> approved|rejected|expired_sla -> published|skipped."
     - Документировать обработку сбоев: отсутствие модерации в SLA и отклонения от RU/EN-квоты.
     - Отражать ограничения деплоя: Yandex Cloud VM, Docker, CI/CD pipeline.
   specs:
