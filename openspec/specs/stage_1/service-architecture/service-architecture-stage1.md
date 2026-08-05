@@ -15,7 +15,7 @@
 - `web-ui` (frontend): публичная лента + закрытые модераторские разделы.
 - `SQLite` (локальный файл БД): история новостей, черновиков, модерации, публикаций, weekly summary.
 - `Модератор` (человек): ручное решение `approved/rejected` в web-кабинете.
-- Внешние провайдеры: RSS, GNews API, LLM-провайдер (DeepSeek или GigaChat), OpenAI Images (DALL-E 3).
+- Внешние провайдеры: RSS, GNews API, LLM-провайдер (DeepSeek или GigaChat), YandexART (Yandex Foundation Models API).
 
 ## 3. Интеграции и обязательные параметры конфигурации
 
@@ -68,14 +68,14 @@
 - `humor_topic_style=humor` — стиль для юмористической темы.
 - `post_language=ru` — язык итогового поста.
 
-### 3.4 Генерация изображения: OpenAI Images (DALL-E 3)
+### 3.4 Генерация изображения: YandexART (Yandex Foundation Models API)
 
 Назначение:
 - генерация тематического изображения к сформированному общему посту.
 
 Параметры:
-- `OPENAI_API_KEY` — API-ключ OpenAI.
-- `image_provider=dalle3` — провайдер изображения.
+- `YANDEX_ART_API_KEY` — API-ключ YandexART.
+- `image_provider=yandexart` — провайдер изображения.
 - `post_without_image_allowed=false` — публикация без изображения запрещена.
 - `image_required=true` — публикация разрешена только с изображением.
 
@@ -123,7 +123,7 @@ flowchart LR
         RSS[RSS feeds]
         GNEWS[GNews API]
         LLM[LLM provider DeepSeek or GigaChat]
-        IMG[OpenAI Images DALL-E 3]
+        IMG[YandexART]
     end
 
     APP --> DB
@@ -145,7 +145,7 @@ sequenceDiagram
     participant APP as ai-news-web-service
     participant RSS as RSS/GNews
     participant LLM as LLM Provider
-    participant IMG as DALL-E 3
+    participant IMG as YandexART
     participant DB as SQLite
     participant MOD as Moderator
     participant UI as Web UI
@@ -180,7 +180,7 @@ sequenceDiagram
 2. Сервис запрашивает новости у RSS и GNews, затем фильтрует дубли по истории.
 3. Сервис сохраняет сырые и нормализованные данные в SQLite для трассировки и аудита.
 4. LLM формирует суммаризации и общий финальный текст поста на русском языке.
-5. OpenAI Images генерирует тематическое изображение к готовому тексту.
+5. YandexART генерирует тематическое изображение к готовому тексту.
 6. Черновик переводится в `awaiting_moderation` и становится доступным в web-кабинете модератора.
 7. Сервис отправляет напоминания о дедлайне модерации за `60` и `30` минут.
 8. Если модератор подтверждает в SLA, сервис публикует пост в публичной web-ленте и фиксирует `published`.

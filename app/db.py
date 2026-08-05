@@ -1,0 +1,141 @@
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+from typing import Iterable
+
+from app.models import NormalizedNewsItem
+
+
+class Database:
+    def __init__(self, path: str) -> None:
+        self.path = path
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+
+    @property
+    def conn(self) -> sqlite3.Connection:
+        return self._conn
+
+    def init_schema(self) -> None:
+        self.conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS sources (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              source_name TEXT NOT NULL UNIQUE,
+              source_type TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS news_raw (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              source_name TEXT NOT NULL,
+              title TEXT NOT NULL,
+              url TEXT NOT NULL,
+              language TEXT NOT NULL,
+              published_at TEXT NOT NULL,
+              fetched_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS news_normalized (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              source_name TEXT NOT NULL,
+              title TEXT NOT NULL,
+              canonical_url TEXT NOT NULL,
+              dedup_signature TEXT NOT NULL,
+              language TEXT NOT NULL,
+              quality_score REAL NOT NULL,
+              published_at TEXT NOT NULL,
+              UNIQUE(canonical_url, dedup_signature)
+            );
+
+            CREATE TABLE IF NOT EXISTS post_drafts (
+              draft_id TEXT PRIMARY KEY,
+              state TEXT NOT NULL,
+              body_ru TEXT NOT NULL,
+              image_url TEXT,
+              source_links_json TEXT NOT NULL,
+              created_at TEXT NOT NULL,
+              moderation_deadline_at TEXT NOT NULL,
+              regenerate_attempts INTEGER NOT NULL DEFAULT 0,
+              skip_reason TEXT,
+              metadata_json TEXT NOT NULL DEFAULT '{}',
+              scheduled_post_date TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS moderation_events (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              draft_id TEXT NOT NULL,
+              request_id TEXT NOT NULL,
+              action TEXT NOT NULL,
+              actor TEXT NOT NULL,
+              created_at TEXT NOT NULL,
+              UNIQUE(request_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS published_posts (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              draft_id TEXT NOT NULL UNIQUE,
+              post_date TEXT NOT NULL,
+              body_ru TEXT NOT NULL,
+              image_url TEXT NOT NULL,
+              source_links_json TEXT NOT NULL,
+              created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS weekly_summaries (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              week_key TEXT NOT NULL UNIQUE,
+              body_ru TEXT NOT NULL,
+              source_links_json TEXT NOT NULL,
+              created_at TEXT NOT NULL
+            );
+            """
+        )
+        self._ensure_column("post_drafts", "scheduled_post_date", "TEXT")
+        self.conn.commit()
+
+    def insert_raw_news(self, source_name: str, title: str, url: str, language: str, published_at: datetime) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO news_raw(source_name, title, url, language, published_at, fetched_at)
+            VALUES(?, ?, ?, ?, ?, ?)
+            """,
+            (source_name, title, url, language, published_at.isoformat(), datetime.utcnow().isoformat()),
+        )
+        self.conn.commit()
+
+    def insert_normalized_news(self, items: Iterable[NormalizedNewsItem]) -> int:
+        inserted = 0
+        for item in items:
+            try:
+                self.conn.execute(
+                    """
+                    INSERT INTO news_normalized(
+                      source_name, title, canonical_url, dedup_signature, language, quality_score, published_at
+                    )
+                    VALUES(?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        item.source_name,
+                        item.title,
+                        item.canonical_url,
+                        item.dedup_signature,
+                        item.language,
+                        item.quality_score,
+                        item.published_at.isoformat(),
+                    ),
+                )
+                inserted += 1
+            except sqlite3.IntegrityError:
+                continue
+        self.conn.commit()
+        return inserted
+
+    def _ensure_column(self, table: str, column: str, column_ddl: str) -> None:
+        rows = self.conn.execute(f"PRAGMA table_info({table})").fetchall()
+        existing = {row["name"] for row in rows}
+        if column in existing:
+            return
+        self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {column_ddl}")

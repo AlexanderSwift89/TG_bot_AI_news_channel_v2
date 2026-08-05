@@ -53,7 +53,7 @@
 
 1. Передает в LLM структурированный контекст: тема дня, выбранные новости, style guide.
 2. Получает `draft_text` на русском языке.
-3. Формирует `image_prompt` и вызывает `DALL-E 3`.
+3. Формирует `image_prompt` и вызывает `YandexART`.
 4. Собирает **общий пост** как суммаризацию выбранных статей.
 5. Обязательно сохраняет список ссылок на статьи-источники (`source_links`).
 6. Если изображение не получено после retry, публикация запрещается: черновик переводится в `skipped` с фиксацией причины.
@@ -141,7 +141,7 @@ sequenceDiagram
     participant RSS as RSS Sources
     participant GNEWS as GNews API
     participant LLM as LLM API
-    participant IMG as Image API (DALL-E 3)
+    participant IMG as Image API (YandexART)
     participant UI as Web UI
     participant MOD as Moderator
     participant PUB as Public user

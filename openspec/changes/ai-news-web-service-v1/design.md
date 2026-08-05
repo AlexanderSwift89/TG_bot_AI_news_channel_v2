@@ -40,7 +40,7 @@
 - Интеграции:
   - сбор источников: RSS + GNews API;
   - суммаризация/генерация текста: DeepSeek или GigaChat;
-  - генерация изображения: DALL-E 3 (OpenAI API).
+  - генерация изображения: YandexART (Yandex Foundation Models API).
 
 ## Модель данных (минимум)
 

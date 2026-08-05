@@ -1,0 +1,518 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI News Service</title>
+  <style>
+    :root {
+      --bg: #0d1526;
+      --card: #15213a;
+      --line: #2a395f;
+      --text: #e7edf8;
+      --muted: #a5b4d2;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --danger: #f87171;
+      --accent: #60a5fa;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Inter, Segoe UI, Arial, sans-serif;
+      background: radial-gradient(circle at top, #1b2b4f 0%, var(--bg) 40%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .container {
+      width: min(1200px, 94vw);
+      margin: 0 auto;
+      padding: 22px 0 28px;
+    }
+    .topbar {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .title {
+      font-size: 22px;
+      font-weight: 700;
+    }
+    .token-box {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    input, button, select {
+      background: #0f1830;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      color: var(--text);
+      padding: 8px 10px;
+      font-size: 14px;
+    }
+    input[type="text"] { min-width: 260px; }
+    button {
+      cursor: pointer;
+      font-weight: 600;
+      background: #1d2d4f;
+    }
+    button:hover { border-color: var(--accent); }
+    .status-line {
+      margin: 4px 0 14px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+    .tab.active {
+      border-color: var(--accent);
+      background: #1f3a67;
+    }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .grid {
+      display: grid;
+      grid-template-columns: 1.4fr 0.6fr;
+      gap: 14px;
+    }
+    .card {
+      background: linear-gradient(180deg, #162542, #111b31);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 14px;
+    }
+    .card h2, .card h3 {
+      margin: 0 0 10px;
+      font-size: 18px;
+    }
+    .list {
+      display: grid;
+      gap: 10px;
+    }
+    .post {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px;
+      background: #101a2f;
+    }
+    .meta {
+      color: var(--muted);
+      font-size: 12px;
+      margin-bottom: 7px;
+    }
+    .post img {
+      width: 100%;
+      max-height: 220px;
+      object-fit: cover;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      margin: 8px 0;
+    }
+    .links {
+      margin: 8px 0 0;
+      padding-left: 18px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .links a {
+      color: #9ccbff;
+      text-decoration: none;
+    }
+    .links a:hover { text-decoration: underline; }
+    .draft-list {
+      max-height: 540px;
+      overflow: auto;
+      display: grid;
+      gap: 8px;
+    }
+    .draft-item {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px;
+      background: #0f1a31;
+      cursor: pointer;
+    }
+    .draft-item.active { border-color: var(--accent); }
+    .state.awaiting_moderation { color: var(--warn); }
+    .state.approved { color: var(--ok); }
+    .state.published { color: var(--ok); }
+    .state.rejected, .state.skipped { color: var(--danger); }
+    .actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+    }
+    .events {
+      margin-top: 10px;
+      font-size: 13px;
+      color: var(--muted);
+      border-top: 1px dashed var(--line);
+      padding-top: 10px;
+      display: grid;
+      gap: 6px;
+    }
+    .ops-grid {
+      display: grid;
+      gap: 10px;
+      grid-template-columns: repeat(2, minmax(220px, 1fr));
+    }
+    pre {
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-size: 12px;
+      margin: 8px 0 0;
+      color: #d6e4ff;
+      background: #0f1830;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px;
+    }
+    @media (max-width: 960px) {
+      .grid { grid-template-columns: 1fr; }
+      .ops-grid { grid-template-columns: 1fr; }
+      input[type="text"] { min-width: 180px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="topbar">
+      <div class="title">AI News Service · UI + API</div>
+      <div class="token-box">
+        <input id="tokenInput" type="text" placeholder="X-Moderator-Token" />
+        <button id="saveTokenBtn">Сохранить токен</button>
+      </div>
+    </div>
+    <div class="status-line" id="statusLine">Готово</div>
+
+    <div class="tabs">
+      <button class="tab active" data-tab="feed">Публичная лента</button>
+      <button class="tab" data-tab="moderation">Модерация</button>
+      <button class="tab" data-tab="ops">Ops</button>
+    </div>
+
+    <section class="panel active" id="feed">
+      <div class="card">
+        <h2>Лента `/feed`</h2>
+        <div class="actions">
+          <button id="refreshFeedBtn">Обновить ленту</button>
+        </div>
+        <div id="feedList" class="list"></div>
+      </div>
+    </section>
+
+    <section class="panel" id="moderation">
+      <div class="grid">
+        <div class="card">
+          <h2>Очередь драфтов</h2>
+          <div class="actions">
+            <select id="stateFilter">
+              <option value="awaiting_moderation">awaiting_moderation</option>
+              <option value="approved">approved</option>
+              <option value="published">published</option>
+              <option value="">all</option>
+            </select>
+            <button id="refreshDraftsBtn">Загрузить драфты</button>
+          </div>
+          <div id="draftList" class="draft-list"></div>
+        </div>
+        <div class="card">
+          <h3>Выбранный драфт</h3>
+          <div id="draftDetails" class="meta">Выберите драфт слева.</div>
+          <div class="actions">
+            <button id="approveBtn">Approve</button>
+            <button id="rejectBtn">Reject</button>
+            <button id="regenBtn">Regenerate</button>
+            <button id="publishBtn">Publish approved</button>
+          </div>
+          <div class="events" id="eventsBox"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="ops">
+      <div class="card">
+        <h2>Ops действия</h2>
+        <div class="ops-grid">
+          <div>
+            <button id="ingestBtn">POST /ops/ingest</button>
+            <pre id="ingestOut"></pre>
+          </div>
+          <div>
+            <button id="tickBtn">POST /ops/scheduler/tick</button>
+            <pre id="tickOut"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const tabs = document.querySelectorAll(".tab");
+    const panels = document.querySelectorAll(".panel");
+    const statusLine = document.getElementById("statusLine");
+    const tokenInput = document.getElementById("tokenInput");
+    const saveTokenBtn = document.getElementById("saveTokenBtn");
+    const feedList = document.getElementById("feedList");
+    const draftList = document.getElementById("draftList");
+    const draftDetails = document.getElementById("draftDetails");
+    const eventsBox = document.getElementById("eventsBox");
+    const stateFilter = document.getElementById("stateFilter");
+    const ingestOut = document.getElementById("ingestOut");
+    const tickOut = document.getElementById("tickOut");
+
+    let selectedDraftId = "";
+    let cachedDrafts = [];
+
+    function getToken() {
+      return localStorage.getItem("moderatorToken") || "";
+    }
+
+    function setStatus(text, isError = false) {
+      statusLine.textContent = text;
+      statusLine.style.color = isError ? "var(--danger)" : "var(--muted)";
+    }
+
+    async function apiFetch(url, options = {}, authRequired = false) {
+      const headers = options.headers || {};
+      if (authRequired) {
+        const token = getToken();
+        if (!token) {
+          throw new Error("Сохраните X-Moderator-Token в верхнем поле.");
+        }
+        headers["X-Moderator-Token"] = token;
+      }
+      if (!headers["Content-Type"] && options.body) {
+        headers["Content-Type"] = "application/json";
+      }
+      const response = await fetch(url, { ...options, headers });
+      const text = await response.text();
+      let payload;
+      try {
+        payload = text ? JSON.parse(text) : {};
+      } catch {
+        payload = { raw: text };
+      }
+      if (!response.ok) {
+        const detail = payload.detail || payload.raw || response.statusText;
+        throw new Error(`${response.status} ${detail}`);
+      }
+      return payload;
+    }
+
+    function formatDate(iso) {
+      if (!iso) return "n/a";
+      const date = new Date(iso);
+      return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+    }
+
+    function buildSourceLinks(sourceLinks) {
+      if (!Array.isArray(sourceLinks) || sourceLinks.length === 0) {
+        return "<div class=\"meta\">Источники: n/a</div>";
+      }
+      const items = sourceLinks
+        .map((link) => `<li><a href="${link}" target="_blank" rel="noopener noreferrer">${link}</a></li>`)
+        .join("");
+      return `<ul class="links">${items}</ul>`;
+    }
+
+    async function loadFeed() {
+      setStatus("Загрузка ленты...");
+      const data = await apiFetch("/feed");
+      const items = Array.isArray(data.items) ? data.items : [];
+      feedList.innerHTML = "";
+      if (items.length === 0) {
+        feedList.innerHTML = `<div class="meta">Лента пока пуста. Выполните ingest + approve + publish.</div>`;
+        setStatus("Лента пустая.");
+        return;
+      }
+      for (const item of items) {
+        const node = document.createElement("article");
+        node.className = "post";
+        const image = item.image_url
+          ? `<img src="${item.image_url}" alt="cover" />`
+          : `<div class="meta">Изображение отсутствует</div>`;
+        node.innerHTML = `
+          <div class="meta">draft_id: ${item.draft_id || "n/a"} · post_date: ${item.post_date || "n/a"}</div>
+          <div>${item.body_ru || ""}</div>
+          ${image}
+          ${buildSourceLinks(item.source_links)}
+        `;
+        feedList.appendChild(node);
+      }
+      setStatus(`Лента загружена: ${items.length} записей.`);
+    }
+
+    function renderDraftDetails(draft) {
+      if (!draft) {
+        draftDetails.textContent = "Выберите драфт слева.";
+        eventsBox.innerHTML = "";
+        return;
+      }
+      draftDetails.innerHTML = `
+        <div><strong>draft_id:</strong> ${draft.draft_id}</div>
+        <div><strong>state:</strong> <span class="state ${draft.state}">${draft.state}</span></div>
+        <div><strong>created_at:</strong> ${formatDate(draft.created_at)}</div>
+        <div><strong>deadline:</strong> ${formatDate(draft.moderation_deadline_at)}</div>
+        <div><strong>scheduled_post_date:</strong> ${draft.scheduled_post_date || "n/a"}</div>
+        <div><strong>regenerate_attempts:</strong> ${draft.regenerate_attempts}</div>
+        <div><strong>skip_reason:</strong> ${draft.skip_reason || "n/a"}</div>
+        <hr style="border-color: var(--line);" />
+        <div>${draft.body_ru || ""}</div>
+        ${draft.image_url ? `<img style="width:100%;margin-top:8px;border:1px solid var(--line);border-radius:8px;" src="${draft.image_url}" alt="draft image" />` : ""}
+        ${buildSourceLinks(draft.source_links)}
+      `;
+    }
+
+    async function loadDraftEvents(draftId) {
+      if (!draftId) {
+        eventsBox.innerHTML = "";
+        return;
+      }
+      const data = await apiFetch(`/moderation/events/${encodeURIComponent(draftId)}`, {}, true);
+      const items = Array.isArray(data.items) ? data.items : [];
+      if (items.length === 0) {
+        eventsBox.innerHTML = "<div>Событий модерации пока нет.</div>";
+        return;
+      }
+      eventsBox.innerHTML = items
+        .map((item) => `<div>${formatDate(item.created_at)} · ${item.action} · request_id=${item.request_id}</div>`)
+        .join("");
+    }
+
+    function renderDraftList() {
+      draftList.innerHTML = "";
+      if (cachedDrafts.length === 0) {
+        draftList.innerHTML = `<div class="meta">Нет драфтов для выбранного фильтра.</div>`;
+        renderDraftDetails(null);
+        return;
+      }
+      for (const draft of cachedDrafts) {
+        const node = document.createElement("div");
+        node.className = "draft-item" + (draft.draft_id === selectedDraftId ? " active" : "");
+        node.innerHTML = `
+          <div><strong>${draft.draft_id}</strong></div>
+          <div class="meta">state: <span class="state ${draft.state}">${draft.state}</span></div>
+          <div class="meta">created: ${formatDate(draft.created_at)}</div>
+        `;
+        node.addEventListener("click", async () => {
+          selectedDraftId = draft.draft_id;
+          renderDraftList();
+          renderDraftDetails(draft);
+          try {
+            await loadDraftEvents(draft.draft_id);
+          } catch (error) {
+            setStatus(String(error), true);
+          }
+        });
+        draftList.appendChild(node);
+      }
+      const selected = cachedDrafts.find((d) => d.draft_id === selectedDraftId) || cachedDrafts[0];
+      selectedDraftId = selected.draft_id;
+      renderDraftDetails(selected);
+      loadDraftEvents(selectedDraftId).catch((error) => setStatus(String(error), true));
+    }
+
+    async function loadDrafts() {
+      setStatus("Загрузка драфтов...");
+      const filterValue = stateFilter.value;
+      const query = filterValue ? `?state=${encodeURIComponent(filterValue)}` : "";
+      const data = await apiFetch(`/moderation/drafts${query}`, {}, true);
+      cachedDrafts = Array.isArray(data.items) ? data.items : [];
+      renderDraftList();
+      setStatus(`Драфты загружены: ${cachedDrafts.length}`);
+    }
+
+    async function sendModeration(action) {
+      if (!selectedDraftId) {
+        throw new Error("Сначала выберите драфт.");
+      }
+      const requestId = `web-${action}-${Date.now()}`;
+      await apiFetch(
+        "/moderation/decision",
+        {
+          method: "POST",
+          body: JSON.stringify({ draft_id: selectedDraftId, request_id: requestId, action }),
+        },
+        true
+      );
+      setStatus(`Модерация выполнена: ${action}`);
+      await loadDrafts();
+      await loadFeed();
+    }
+
+    async function publishApproved() {
+      if (!selectedDraftId) {
+        throw new Error("Сначала выберите драфт.");
+      }
+      await apiFetch(
+        "/ops/publish-approved",
+        {
+          method: "POST",
+          body: JSON.stringify({ draft_id: selectedDraftId }),
+        },
+        true
+      );
+      setStatus("Publish approved выполнен.");
+      await loadDrafts();
+      await loadFeed();
+    }
+
+    tabs.forEach((tab) => {
+      tab.addEventListener("click", () => {
+        tabs.forEach((item) => item.classList.remove("active"));
+        panels.forEach((item) => item.classList.remove("active"));
+        tab.classList.add("active");
+        document.getElementById(tab.dataset.tab).classList.add("active");
+      });
+    });
+
+    saveTokenBtn.addEventListener("click", () => {
+      localStorage.setItem("moderatorToken", tokenInput.value.trim());
+      setStatus("Токен сохранен в localStorage браузера.");
+    });
+    document.getElementById("refreshFeedBtn").addEventListener("click", () => loadFeed().catch((error) => setStatus(String(error), true)));
+    document.getElementById("refreshDraftsBtn").addEventListener("click", () => loadDrafts().catch((error) => setStatus(String(error), true)));
+    document.getElementById("approveBtn").addEventListener("click", () => sendModeration("approve").catch((error) => setStatus(String(error), true)));
+    document.getElementById("rejectBtn").addEventListener("click", () => sendModeration("reject").catch((error) => setStatus(String(error), true)));
+    document.getElementById("regenBtn").addEventListener("click", () => sendModeration("regenerate").catch((error) => setStatus(String(error), true)));
+    document.getElementById("publishBtn").addEventListener("click", () => publishApproved().catch((error) => setStatus(String(error), true)));
+
+    document.getElementById("ingestBtn").addEventListener("click", async () => {
+      try {
+        const payload = await apiFetch("/ops/ingest", { method: "POST" }, true);
+        ingestOut.textContent = JSON.stringify(payload, null, 2);
+        setStatus("Ingest успешно выполнен.");
+        await loadDrafts();
+      } catch (error) {
+        setStatus(String(error), true);
+      }
+    });
+
+    document.getElementById("tickBtn").addEventListener("click", async () => {
+      try {
+        const payload = await apiFetch("/ops/scheduler/tick", { method: "POST" }, true);
+        tickOut.textContent = JSON.stringify(payload, null, 2);
+        setStatus("Scheduler tick выполнен.");
+        await loadDrafts();
+        await loadFeed();
+      } catch (error) {
+        setStatus(String(error), true);
+      }
+    });
+
+    tokenInput.value = getToken();
+    loadFeed().catch((error) => setStatus(String(error), true));
+  </script>
+</body>
+</html>

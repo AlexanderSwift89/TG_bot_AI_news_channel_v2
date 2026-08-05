@@ -45,7 +45,7 @@ context: |
   - Планировщик: APScheduler-подход.
   - Источники: RSS + GNews API.
   - LLM-слой: настраиваемый провайдер (DeepSeek или GigaChat).
-  - Генерация изображений: DALL-E 3 через OpenAI API.
+  - Генерация изображений: YandexART через Yandex Foundation Models API.
   - UI-канал: web-интерфейс (публичная зона + auth-зона модератора).
   - Хранилище: SQLite с персистентным Docker volume.
   - Цель развертывания: Yandex Cloud VM (Ubuntu 22.04), Docker Compose.

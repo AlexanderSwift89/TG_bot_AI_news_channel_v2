@@ -4,7 +4,7 @@
 
 - `RSS` и `GNEWS`;
 - `LLM` (DeepSeek или GigaChat);
-- `IMG` (OpenAI Images DALL-E 3);
+- `IMG` (YandexART);
 - `WEB` (публичная лента + модераторский кабинет + auth API).
 
 ## 1. Сквозной E2E-сценарий (daily flow)
@@ -16,7 +16,7 @@ sequenceDiagram
     participant RSS as RSS feeds
     participant GNEWS as GNews API
     participant LLM as LLM provider
-    participant IMG as OpenAI Images
+    participant IMG as YandexART
     participant WEB as Web UI/API
     participant MOD as Moderator
     participant PUB as Public user
@@ -166,7 +166,7 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&from=2026-07-27T00
 - невалидный формат ответа: reject результата, повторный вызов;
 - исчерпание попыток: завершение контура предсказуемым статусом с логированием.
 
-## 4. Контракты для `IMG` (OpenAI Images DALL-E 3)
+## 4. Контракты для `IMG` (YandexART)
 
 ## 4.1 Назначение
 
@@ -176,7 +176,7 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&from=2026-07-27T00
 
 ```json
 {
-  "model": "dall-e-3",
+  "model": "yandexart",
   "prompt": "Editorial illustration about AI safety...",
   "size": "1024x1024",
   "quality": "standard"
@@ -190,7 +190,7 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&from=2026-07-27T00
   "created": 1785200000,
   "data": [
     {
-      "url": "https://cdn.openai.example/generated-image.png"
+      "url": "https://cdn.yandex.example/generated-image.png"
     }
   ]
 }
@@ -293,7 +293,7 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&from=2026-07-27T00
   "public_url": "/news/post-20260729-1042",
   "title": "Общий пост дня",
   "text": "Финальный текст поста...",
-  "image_url": "https://cdn.openai.example/generated-image.png",
+  "image_url": "https://cdn.yandex.example/generated-image.png",
   "source_links": [
     "https://example.com/news-1"
   ]

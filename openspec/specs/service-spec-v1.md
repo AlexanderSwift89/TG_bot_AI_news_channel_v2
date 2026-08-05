@@ -133,7 +133,7 @@
 - UI-канал: web-интерфейс (публичная зона + auth-зона модератора).
 - Источники: `RSS + GNews API`.
 - LLM-слой: `DeepSeek` или `GigaChat`.
-- Генерация изображения: `DALL-E 3` через OpenAI API.
+- Генерация изображения: `YandexART` через Yandex Foundation Models API.
 - Хранилище: `SQLite` + персистентный volume.
 - Целевая платформа прода: `Yandex Cloud VM (Ubuntu 22.04)`, `Docker Compose`.
 - CI/CD: `GitHub Actions`.
