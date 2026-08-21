@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Iterable
@@ -11,9 +12,13 @@ from app.models import NormalizedNewsItem
 class Database:
     def __init__(self, path: str) -> None:
         self.path = path
+        self.lock = threading.RLock()
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA busy_timeout = 5000")
+        if path != ":memory:":
+            self._conn.execute("PRAGMA journal_mode = WAL")
 
     @property
     def conn(self) -> sqlite3.Connection:
@@ -61,7 +66,8 @@ class Database:
               regenerate_attempts INTEGER NOT NULL DEFAULT 0,
               skip_reason TEXT,
               metadata_json TEXT NOT NULL DEFAULT '{}',
-              scheduled_post_date TEXT
+              scheduled_post_date TEXT,
+              parent_draft_id TEXT
             );
 
             CREATE TABLE IF NOT EXISTS moderation_events (
@@ -70,6 +76,7 @@ class Database:
               request_id TEXT NOT NULL,
               action TEXT NOT NULL,
               actor TEXT NOT NULL,
+              comment_text TEXT,
               created_at TEXT NOT NULL,
               UNIQUE(request_id)
             );
@@ -94,6 +101,8 @@ class Database:
             """
         )
         self._ensure_column("post_drafts", "scheduled_post_date", "TEXT")
+        self._ensure_column("post_drafts", "parent_draft_id", "TEXT")
+        self._ensure_column("moderation_events", "comment_text", "TEXT")
         self.conn.commit()
 
     def insert_raw_news(self, source_name: str, title: str, url: str, language: str, published_at: datetime) -> None:

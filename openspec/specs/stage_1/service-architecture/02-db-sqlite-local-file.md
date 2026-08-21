@@ -1,5 +1,9 @@
 # Компонент DB (`SQLite local file`)
 
+## Статус
+
+Раздел 3 — фактическая схема implemented MVP из `app/db.py`. Последующие расширенные ER/DDL/SQL разделы оставлены только как **целевая архитектура**: они не описывают текущий файл SQLite.
+
 ## 1. Назначение
 
 Компонент `DB` хранит ключевые артефакты контура Stage 1:
@@ -27,7 +31,85 @@
 - `published_posts`
 - `weekly_summaries`
 
-## 3. ER-диаграмма
+## 3. Implemented MVP: фактический DDL и время
+
+- `draft_id` и `parent_draft_id` — UUID-строки (`TEXT`), а не integer FK.
+- `moderation_events` хранит `action` (`approve|reject|regenerate` на уровне сервиса) и `actor`; полей `event_type`, `decision`, `moderator_user_id`, `source_channel` нет.
+- Сгенерированные сервисом timestamps записываются как naive ISO-строки UTC через `datetime.utcnow().isoformat()`. SQLite defaults для времени нет. `published_at` входных новостей сохраняется через `.isoformat()` и может содержать offset исходного объекта.
+- Foreign keys, CHECK constraints и дополнительные indexes не создаются.
+- Уникальности: `sources.source_name`, пара `news_normalized(canonical_url,dedup_signature)`, `moderation_events.request_id`, `published_posts.draft_id`, `weekly_summaries.week_key`.
+- `init_schema()` также миграционно добавляет `post_drafts.scheduled_post_date`, `post_drafts.parent_draft_id` и `moderation_events.comment_text`, если их нет.
+- Таблица `sources` создаётся как schema placeholder, но текущий ingestion не вставляет в неё строки; имя источника хранится непосредственно в `news_raw.source_name` и `news_normalized.source_name`.
+
+```sql
+CREATE TABLE IF NOT EXISTS sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_name TEXT NOT NULL UNIQUE,
+  source_type TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS news_raw (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_name TEXT NOT NULL,
+  title TEXT NOT NULL,
+  url TEXT NOT NULL,
+  language TEXT NOT NULL,
+  published_at TEXT NOT NULL,
+  fetched_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS news_normalized (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_name TEXT NOT NULL,
+  title TEXT NOT NULL,
+  canonical_url TEXT NOT NULL,
+  dedup_signature TEXT NOT NULL,
+  language TEXT NOT NULL,
+  quality_score REAL NOT NULL,
+  published_at TEXT NOT NULL,
+  UNIQUE(canonical_url, dedup_signature)
+);
+CREATE TABLE IF NOT EXISTS post_drafts (
+  draft_id TEXT PRIMARY KEY,
+  state TEXT NOT NULL,
+  body_ru TEXT NOT NULL,
+  image_url TEXT,
+  source_links_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  moderation_deadline_at TEXT NOT NULL,
+  regenerate_attempts INTEGER NOT NULL DEFAULT 0,
+  skip_reason TEXT,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  scheduled_post_date TEXT,
+  parent_draft_id TEXT
+);
+CREATE TABLE IF NOT EXISTS moderation_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  draft_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  comment_text TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE(request_id)
+);
+CREATE TABLE IF NOT EXISTS published_posts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  draft_id TEXT NOT NULL UNIQUE,
+  post_date TEXT NOT NULL,
+  body_ru TEXT NOT NULL,
+  image_url TEXT NOT NULL,
+  source_links_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS weekly_summaries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  week_key TEXT NOT NULL UNIQUE,
+  body_ru TEXT NOT NULL,
+  source_links_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+```
+
+## 4. Целевая архитектура: расширенная ER-диаграмма
 
 ```mermaid
 erDiagram
@@ -118,9 +200,9 @@ erDiagram
     }
 ```
 
-## 4. Рекомендуемые DDL-контракты
+## 5. Целевая архитектура: расширенные DDL-контракты
 
-Таймзона и формат времени для Stage 1:
+Предлагаемая, но не реализованная политика времени:
 
 - Все timestamp-поля в БД фиксируются в `Europe/Moscow` (`UTC+03:00`).
 - Для дефолтов SQLite используется явный ISO-формат с оффсетом `+03:00`.
@@ -245,7 +327,7 @@ WHERE request_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_published_posts_date ON published_posts(published_at);
 ```
 
-## 5. Список запросов и назначение
+## 6. Целевая архитектура: список запросов и назначение
 
 ### Q1. Получение активных источников по типу
 
@@ -431,7 +513,9 @@ INSERT INTO moderation_events (
 
 Примечание: `:new_draft_id` берется из результата вставки шага 2 (`last_insert_rowid()` или эквивалент ORM).
 
-## 6. Транзакционные и консистентностные требования
+## 7. Целевая архитектура: транзакционные требования
+
+Ниже перечислены желаемые гарантии. MVP выполняет операции несколькими `UPDATE/INSERT` с отдельными commit и не обеспечивает атомарность regenerate/state+event. Идемпотентность moderation основана только на `UNIQUE(request_id)` и предварительном lookup; одинаковый `request_id` возвращает состояние draft, связанного с первой операцией.
 
 - Изменение статуса черновика и запись `moderation_events` выполняются в одной транзакции.
 - Переход к `published` допустим только после успешной вставки в `published_posts`.

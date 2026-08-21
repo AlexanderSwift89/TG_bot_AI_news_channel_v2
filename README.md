@@ -19,28 +19,62 @@ uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ## Local URLs
 
 - Web UI: `http://127.0.0.1:8000/`
-- Public feed API: `GET http://127.0.0.1:8000/feed`
+- Public feed API: `GET http://127.0.0.1:8000/api/public/posts/latest`
 - OpenAPI docs: `http://127.0.0.1:8000/docs`
 
 ## Main API endpoints
 
-- `GET /feed` - public published feed.
-- `GET /moderation/drafts` - moderation queue/list (requires `X-Moderator-Token`).
-- `GET /moderation/events/{draft_id}` - moderation history for draft (requires token).
-- `POST /moderation/decision` - `approve|reject|regenerate` decision (requires token).
-- `POST /ops/ingest` - manual ingest trigger (requires token).
-- `POST /ops/publish-approved` - publish a specific approved draft (requires token).
-- `POST /ops/scheduler/tick` - run one scheduler tick (requires token).
+Canonical Stage 1 API:
+- `POST /api/auth/login`, `POST /api/auth/logout` - moderator cookie session.
+- `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}` - latest post or post by numeric ID.
+- `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}` - latest digest or digest by key.
+- `GET /api/moderation/pending` - `awaiting_moderation` queue (session or `X-Moderator-Token`).
+- `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate` - moderation decisions.
+- `GET /api/moderation/{draft_id}/events` - moderation history.
+- `GET /api/moderation/{draft_id}/prompts` - content/image prompt audit log for a draft.
+- `GET /api/pipeline/status/latest`, `GET /api/pipeline/status/{run_id}` - stage status. Stage 1 limitation: `run_id` is echoed, but status is reconstructed from the newest draft; runs are not persisted or looked up by ID.
+
+Compatibility/operations endpoints: `GET /feed`, `GET /moderation/drafts`, `GET /moderation/events/{draft_id}`, `POST /moderation/decision`, `POST /ops/ingest`, `POST /ops/publish-approved`, and `POST /ops/scheduler/tick`. All moderation and ops calls accept the same `MODERATOR_TOKEN` via `X-Moderator-Token`; the example/default value is `change-me-token`.
 
 ## Core flow
 
 1. Ingestion and normalization of source news.
-2. Deduplication and quota-aware selection.
-3. Draft generation with mandatory image.
-4. Moderation gate with SLA and idempotent decisions.
-5. Publication and audit persistence in SQLite.
+2. LLM-first thematic selection for the day topic (with keyword fallback).
+3. Deduplication and quota-aware selection.
+4. RU article generation as one coherent summary/review of the selected source articles, not a link list.
+5. Source URLs are stored separately from `body_ru` and rendered in the `Статьи-источники` block below the article.
+6. Required target image flow: send the completed `body_ru` to DeepSeek or GigaChat with a dedicated image-prompt system instruction, then pass the returned prompt to YandexART.
+7. Mandatory image generation for daily posts (publish is skipped if image is unavailable).
+8. Moderation gate with SLA and idempotent decisions.
+9. Publication and audit persistence in SQLite.
+
+Stage 1 content behavior:
+- `_generate_post_local()` produces a deterministic connected RU review without embedding source URLs; external providers produce the model-generated review.
+- `SOURCE_PROVIDER=local` or `auto` with empty `RSS_URLS` and empty `GNEWS_API_KEY` uses the demo corpus. If `RSS_URLS` (or a GNews key) is set, the collector fetches current articles even under `local`/`auto`; `source_links` are article permalinks, not feed URLs. `.env.example` ships the offline defaults.
+- For YandexART, `ContentGenerator` performs a separate DeepSeek/GigaChat call over the complete `body_ru` and passes that call's result to the image provider. If no text LLM is configured or that call fails, YandexART is not called and the mandatory-image publication gate prevents publication.
+- The fully local image provider keeps a deterministic inline SVG cover (`data:image/svg+xml;base64,...`) so the offline development/test path remains visible in the UI.
+
+`regenerate` is intentionally limited in Stage 1: it creates a child draft but copies the existing `body_ru`, `image_url`, source links, scheduled date, and original deadline. It does not call content or image providers again.
+
+## Topic configuration
+
+- Daily topics are configured in `.env` via `DAILY_TOPICS` (JSON list, at least 5 items for weekdays).
+- Topic vocabulary is configured via `TOPIC_KEYWORDS` (JSON object `{topic: [keywords...]}`).
+- GNews query for the day is built from topic keywords; RSS+GNews candidates are then filtered by thematic relevance.
+- The mapping is positional and fixed: Monday through Friday use `DAILY_TOPICS[0]` through `[4]`. Saturday is skipped; Sunday builds a digest.
+
+## Scheduler and Stage 1 limitations
+
+- `SCHEDULER_ENABLED=false` by default. When enabled, the app starts the custom in-process `SchedulerRuntime`: one daemon thread calls `run_scheduler_tick()` every `SCHEDULER_INTERVAL_SECONDS`. This is not APScheduler or a durable/distributed job queue.
+- A scheduler tick returns `waiting_publish_time` before `PUBLISH_TIME`; it creates/uses a daily draft only at or after that time. `DRAFT_LEAD_TIME_HOURS` is configured but not currently used for pre-generation.
+- With `SCHEDULER_AUTO_PUBLISH_APPROVED=true`, an approved draft is published by a tick at/after `PUBLISH_TIME`.
+- `POST /ops/publish-approved` publishes immediately and does not enforce `PUBLISH_TIME`; it is a manual local/operations override, not the normal scheduled path.
+- Moderation reminders are printed only to process stdout; no Telegram/email notification transport is implemented.
+- Web sessions are stored only in an in-memory dictionary. They disappear on restart and are not shared between processes.
+- `SOURCE_PROVIDER=auto` uses the demo corpus only when both `RSS_URLS` and `GNEWS_API_KEY` are empty. Non-empty feeds or a GNews key switch to live items under `auto` and `local`. `real` always uses the network.
+- Sunday stores the digest under `week_key=<Sunday ISO date>`. Its `body_ru` wraps the selected Monday-Friday post bodies with `Недельный AI digest:`; it is not a separately generated summary.
 
 ## Notes
 
-- `openspec/specs/stage_1/service-architecture/web-mockup-stage1/index.html` remains a design artifact.
-- Runtime UI is served from `app/static/index.html` and uses live API data.
+- Runtime UI in `app/static/index.html` implements the approved Stage 1 mockup structure with live API data; the static mockup is not a claim of pixel-identical behavior.
+- Demo moderator credentials for local UX checks: `moderator / stage1-demo` (can be changed in `.env`).

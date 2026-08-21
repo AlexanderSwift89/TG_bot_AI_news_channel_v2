@@ -33,6 +33,7 @@ def normalize_items(raw_items: list[RawNewsItem]) -> list[NormalizedNewsItem]:
             language=item.language,
             quality_score=quality_score(item.title, item.published_at),
             published_at=item.published_at,
+            summary=" ".join((item.summary or "").split()),
         )
         result.append(normalized)
     return result

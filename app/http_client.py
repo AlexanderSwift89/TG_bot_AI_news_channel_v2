@@ -1,0 +1,147 @@
+from __future__ import annotations
+
+import gzip
+import json
+import logging
+import ssl
+import zlib
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
+from urllib.request import Request, urlopen
+
+logger = logging.getLogger(__name__)
+
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+_SECRET_QUERY_KEYS = {"apikey", "api_key", "token", "key", "access_token"}
+
+
+def redact_url(url: str) -> str:
+    parsed = urlsplit(url)
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    redacted = False
+    for key in list(query):
+        if key.lower() in _SECRET_QUERY_KEYS:
+            query[key] = ["***"]
+            redacted = True
+    if not redacted:
+        return url
+    return urlunsplit(
+        (
+            parsed.scheme,
+            parsed.netloc,
+            parsed.path,
+            urlencode(query, doseq=True, safe="*"),
+            parsed.fragment,
+        )
+    )
+
+
+def short_error(exc: BaseException) -> str:
+    if isinstance(exc, HTTPError):
+        snippet = ""
+        try:
+            snippet = decode_payload(exc.read(), exc.headers).decode("utf-8", errors="replace")[:180]
+            snippet = " ".join(snippet.split())
+        except Exception:
+            snippet = ""
+        suffix = f" | {snippet}" if snippet else ""
+        return f"HTTP {exc.code} {exc.reason}{suffix}"
+    if isinstance(exc, URLError):
+        return f"URLError: {exc.reason}"
+    return f"{type(exc).__name__}: {exc}"
+
+
+def decode_payload(raw: bytes, headers: object | None = None) -> bytes:
+    encoding = ""
+    if headers is not None:
+        getter = getattr(headers, "get", None)
+        if callable(getter):
+            encoding = str(getter("Content-Encoding") or getter("content-encoding") or "").lower()
+    if encoding == "gzip" or raw.startswith(b"\x1f\x8b"):
+        return gzip.decompress(raw)
+    if encoding == "deflate":
+        try:
+            return zlib.decompress(raw)
+        except zlib.error:
+            return zlib.decompress(raw, -zlib.MAX_WBITS)
+    return raw
+
+
+def _is_tls_verify_error(exc: BaseException) -> bool:
+    parts = [str(exc), type(exc).__name__]
+    reason = getattr(exc, "reason", None)
+    if reason is not None:
+        parts.append(str(reason))
+        parts.append(type(reason).__name__)
+    text = " ".join(parts)
+    return "CERTIFICATE_VERIFY_FAILED" in text or "SSLCertVerificationError" in text
+
+
+def _urlopen(req: Request, timeout: int):
+    try:
+        return urlopen(req, timeout=timeout, context=ssl.create_default_context())
+    except (URLError, ssl.SSLError) as exc:
+        if not _is_tls_verify_error(exc):
+            raise
+        logger.warning(
+            "TLS certificate verify failed for %s; retrying without verification",
+            redact_url(req.full_url),
+        )
+        return urlopen(req, timeout=timeout, context=ssl._create_unverified_context())
+
+
+def _merge_headers(headers: dict[str, str] | None) -> dict[str, str]:
+    merged = {
+        "User-Agent": BROWSER_USER_AGENT,
+        "Accept-Encoding": "gzip, deflate",
+        "Accept-Language": "en-US,en;q=0.9,ru;q=0.8",
+    }
+    if headers:
+        merged.update(headers)
+    return merged
+
+
+def get_bytes(url: str, headers: dict[str, str] | None = None, timeout: int = 20) -> bytes:
+    req = Request(url, headers=_merge_headers(headers))
+    with _urlopen(req, timeout) as resp:
+        return decode_payload(resp.read(), getattr(resp, "headers", None))
+
+
+def post_bytes(
+    url: str,
+    data: bytes,
+    headers: dict[str, str] | None = None,
+    timeout: int = 30,
+) -> bytes:
+    req = Request(url, data=data, method="POST", headers=_merge_headers(headers))
+    with _urlopen(req, timeout) as resp:
+        return decode_payload(resp.read(), getattr(resp, "headers", None))
+
+
+def get_json(url: str, headers: dict[str, str] | None = None, timeout: int = 20) -> dict[str, object]:
+    payload = get_bytes(url, headers=headers, timeout=timeout)
+    parsed = json.loads(payload.decode("utf-8"))
+    if not isinstance(parsed, dict):
+        raise ValueError("JSON object expected")
+    return parsed
+
+
+def post_json(
+    url: str,
+    payload: dict[str, object],
+    headers: dict[str, str] | None = None,
+    timeout: int = 30,
+) -> dict[str, object]:
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req_headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if headers:
+        req_headers.update(headers)
+    raw = post_bytes(url, data, headers=req_headers, timeout=timeout)
+    parsed = json.loads(raw.decode("utf-8"))
+    if not isinstance(parsed, dict):
+        raise ValueError("JSON object expected")
+    return parsed

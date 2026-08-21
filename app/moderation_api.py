@@ -1,27 +1,48 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+import secrets
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app.config import Settings
-from app.service import AINewsService
+from app.service import AINewsService, normalize_source_links
+
+
+class LoginRequest(BaseModel):
+    login: str = Field(min_length=1)
+    password: str = Field(min_length=1)
+
+
+class ModerationActionRequest(BaseModel):
+    request_id: str | None = None
+    comment_text: str | None = None
 
 
 class ModerationRequest(BaseModel):
     draft_id: str = Field(min_length=1)
     request_id: str = Field(min_length=1)
-    action: str = Field(pattern="^(approve|reject|regenerate)$")
+    action: str = Field(pattern="^(approve|reject|regenerate|reopen)$")
+    comment_text: str | None = None
 
 
 class PublishRequest(BaseModel):
     draft_id: str = Field(min_length=1)
     post_date: str | None = None
+
+
+class PublishNowRequest(BaseModel):
+    post_date: str | None = None
+
+
+class UnpublishRequest(BaseModel):
+    request_id: str | None = None
+    comment_text: str | None = None
 
 
 @dataclass(slots=True)
@@ -32,20 +53,274 @@ class AuthContext:
 def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     app = FastAPI(title="ai-news-web-service")
     web_ui_path = Path(__file__).resolve().parent / "static" / "index.html"
+    session_store: dict[str, datetime] = {}
 
-    def moderator_auth(x_moderator_token: str = Header(default="")) -> AuthContext:
-        if x_moderator_token != settings.moderator_token:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="unauthorized")
-        return AuthContext(actor="moderator")
+    def _now_utc() -> datetime:
+        return datetime.utcnow()
 
-    def parse_json_array(value: str) -> list[str]:
+    def _prune_sessions() -> None:
+        now = _now_utc()
+        expired = [token for token, expires_at in session_store.items() if expires_at <= now]
+        for token in expired:
+            session_store.pop(token, None)
+
+    def _create_session() -> str:
+        token = secrets.token_urlsafe(24)
+        session_store[token] = _now_utc() + timedelta(minutes=settings.session_ttl_minutes)
+        return token
+
+    def _authorize_via_session(request: Request) -> AuthContext | None:
+        _prune_sessions()
+        token = request.cookies.get(settings.session_cookie_name)
+        if not token:
+            return None
+        expires_at = session_store.get(token)
+        if expires_at is None or expires_at <= _now_utc():
+            session_store.pop(token, None)
+            return None
+        return AuthContext(actor="moderator_web_user")
+
+    def moderator_auth(request: Request, x_moderator_token: str = Header(default="")) -> AuthContext:
+        session_auth = _authorize_via_session(request)
+        if session_auth is not None:
+            return session_auth
+        if x_moderator_token and x_moderator_token == settings.moderator_token:
+            return AuthContext(actor="moderator_api_user")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="unauthorized")
+
+    def parse_source_links(value: str | None) -> list[dict[str, str]]:
+        if not value:
+            return []
         try:
             parsed = json.loads(value)
         except json.JSONDecodeError:
             return []
-        if isinstance(parsed, list):
-            return [str(item) for item in parsed]
-        return []
+        return [{"title": item["title"], "url": item["url"]} for item in normalize_source_links(parsed)]
+
+    def parse_metadata(value: str | None) -> dict[str, str]:
+        if not value:
+            return {}
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            return {}
+        if not isinstance(parsed, dict):
+            return {}
+        return {str(key): str(item) for key, item in parsed.items()}
+
+    def parse_prompt_logs(metadata: dict[str, str]) -> list[dict[str, str]]:
+        raw = metadata.get("prompt_logs_json")
+        if not raw:
+            return []
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return []
+        if not isinstance(parsed, list):
+            return []
+        logs: list[dict[str, str]] = []
+        for item in parsed:
+            if not isinstance(item, dict):
+                continue
+            logs.append(
+                {
+                    "kind": str(item.get("kind") or "unknown"),
+                    "provider": str(item.get("provider") or "unknown"),
+                    "system_prompt": str(item.get("system_prompt") or ""),
+                    "user_prompt": str(item.get("user_prompt") or ""),
+                    "created_at": str(item.get("created_at") or ""),
+                }
+            )
+        return logs
+
+    def moderation_label(state: str) -> str:
+        labels = {
+            "awaiting_moderation": "Ожидается решение",
+            "approved": "Approved — можно опубликовать",
+            "published": "Опубликовано (можно снять)",
+            "rejected": "Отклонено — доступен возврат в цикл",
+            "expired_sla": "SLA истёк — доступен возврат в цикл",
+            "skipped": "Skipped — доступен возврат в цикл",
+            "superseded": "Заменён regenerate",
+        }
+        return labels.get(state, state)
+
+    def build_day_summary(row: object | None) -> dict[str, str] | None:
+        if row is None:
+            return None
+        metadata = parse_metadata(row["metadata_json"])
+        links = parse_source_links(row["source_links_json"])
+        topic = metadata.get("topic_label") or metadata.get("topic") or "n/a"
+        rss_count = metadata.get("rss_count", "n/a")
+        gnews_count = metadata.get("gnews_count", "n/a")
+        quota_reason = metadata.get("quota_fallback_reason", "")
+        quota = "RU 70% / EN 30% (соблюдена)" if not quota_reason else "RU 70% / EN 30% (fallback)"
+        selected = metadata.get("selected_count") or str(len(links))
+        sources = f"RSS: {rss_count} · GNews: {gnews_count} · Selected: {selected}"
+        warnings = (metadata.get("source_warnings") or "").strip()
+        if warnings:
+            sources = f"{sources} · {warnings[:240]}"
+        return {
+            "topic": topic,
+            "sources": sources,
+            "quota": quota,
+            "moderation": moderation_label(row["state"]),
+        }
+
+    def build_title(text: str) -> str:
+        line = text.strip().splitlines()[0] if text.strip() else "Общий пост дня"
+        line = line.replace("Недельный AI digest:", "AI Digest")
+        return line[:110]
+
+    def moderation_error_status(detail: str) -> int:
+        conflict_errors = {
+            "max regenerate attempts exceeded",
+        }
+        return status.HTTP_409_CONFLICT if detail in conflict_errors else status.HTTP_400_BAD_REQUEST
+
+    def serialize_post(row: object) -> dict[str, object]:
+        post_id = row["id"]
+        post_date = row["post_date"]
+        title = build_title(row["body_ru"])
+        return {
+            "id": post_id,
+            "draft_id": row["draft_id"],
+            "title": title,
+            "body_ru": row["body_ru"],
+            "image_url": row["image_url"],
+            "source_links": parse_source_links(row["source_links_json"]),
+            "post_date": post_date,
+            "published_at": row["created_at"],
+            "public_url": f"/news/{post_id}",
+        }
+
+    def serialize_draft(row: object) -> dict[str, object]:
+        row_keys = set(row.keys())  # type: ignore[attr-defined]
+        metadata = parse_metadata(row["metadata_json"] if "metadata_json" in row_keys else None)
+        return {
+            "draft_id": row["draft_id"],
+            "state": row["state"],
+            "title": build_title(row["body_ru"]),
+            "topic": metadata.get("topic"),
+            "topic_label": metadata.get("topic_label"),
+            "body_ru": row["body_ru"],
+            "image_url": row["image_url"],
+            "source_links": parse_source_links(row["source_links_json"]),
+            "created_at": row["created_at"],
+            "moderation_deadline_at": row["moderation_deadline_at"],
+            "regenerate_attempts": row["regenerate_attempts"],
+            "skip_reason": row["skip_reason"],
+            "parent_draft_id": row["parent_draft_id"],
+            "scheduled_post_date": row["scheduled_post_date"] if "scheduled_post_date" in row_keys else None,
+            "prompt_logs": parse_prompt_logs(metadata),
+        }
+
+    def _load_pipeline_status(run_id: str) -> dict[str, object]:
+        row = service.db.conn.execute(
+            """
+            SELECT draft_id, state, image_url, created_at, moderation_deadline_at, scheduled_post_date,
+                   metadata_json, source_links_json
+            FROM post_drafts
+            ORDER BY created_at DESC
+            LIMIT 1
+            """
+        ).fetchone()
+        if row is None:
+            return {
+                "run_id": run_id,
+                "summary": None,
+                "prompt_logs": [],
+                "stages": [
+                    {"name": "scheduler", "status": "pending", "result": "waiting first run"},
+                    {"name": "ingestion", "status": "pending", "result": "no data yet"},
+                    {"name": "dedup", "status": "pending", "result": "no data yet"},
+                    {"name": "LLM", "status": "pending", "result": "no data yet"},
+                    {"name": "image", "status": "pending", "result": "no data yet"},
+                    {"name": "moderation", "status": "pending", "result": "no draft queued"},
+                    {"name": "publish", "status": "pending", "result": "no approved draft"},
+                ],
+            }
+
+        publish_row = service.db.conn.execute(
+            "SELECT created_at FROM published_posts WHERE draft_id = ?",
+            (row["draft_id"],),
+        ).fetchone()
+        moderation_status = "running"
+        moderation_result = "awaiting moderator decision"
+        if row["state"] == "approved":
+            moderation_status = "done"
+            moderation_result = "approved before SLA"
+        elif row["state"] in {"rejected", "expired_sla", "skipped"}:
+            moderation_status = "failed"
+            moderation_result = f"{row['state']} -> skipped"
+        elif row["state"] == "published":
+            moderation_status = "done"
+            moderation_result = "approved and published"
+        elif row["state"] == "superseded":
+            moderation_status = "degraded"
+            moderation_result = "superseded by regenerate"
+
+        publish_status = "pending"
+        publish_result = "planned for publish_time after approve"
+        if publish_row is not None:
+            publish_status = "done"
+            publish_result = f"published at {publish_row['created_at']}"
+        elif row["state"] in {"rejected", "expired_sla", "skipped"}:
+            publish_status = "skipped"
+            publish_result = "publication skipped by moderation outcome"
+
+        metadata = parse_metadata(row["metadata_json"])
+        return {
+            "run_id": run_id,
+            "draft_id": row["draft_id"],
+            "scheduled_post_date": row["scheduled_post_date"],
+            "summary": build_day_summary(row),
+            "prompt_logs": parse_prompt_logs(metadata),
+            "stages": [
+                {"name": "scheduler", "status": "done", "result": f"run planned for {row['scheduled_post_date'] or date.today().isoformat()}"},
+                {"name": "ingestion", "status": "done", "result": "rss/gnews collected"},
+                {"name": "dedup", "status": "done", "result": "strict URL + signature check complete"},
+                {"name": "LLM", "status": "done", "result": "draft generated"},
+                {
+                    "name": "image",
+                    "status": "done" if row["image_url"] else "failed",
+                    "result": "cover generated" if row["image_url"] else "image is missing",
+                },
+                {
+                    "name": "moderation",
+                    "status": moderation_status,
+                    "result": moderation_result,
+                    "deadline_at": row["moderation_deadline_at"],
+                },
+                {"name": "publish", "status": publish_status, "result": publish_result},
+            ],
+        }
+
+    def _apply_moderation_decision(
+        draft_id: str,
+        action: str,
+        payload: ModerationActionRequest,
+        auth: AuthContext,
+    ) -> dict[str, object]:
+        request_id = payload.request_id or f"web-{action}-{int(datetime.utcnow().timestamp() * 1000)}"
+        try:
+            result = service.moderate_with_result(
+                draft_id=draft_id,
+                request_id=request_id,
+                action=action,
+                actor=auth.actor,
+                comment_text=payload.comment_text,
+            )
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        return {
+            "draft_id": draft_id,
+            "request_id": request_id,
+            "action": action,
+            "state": result["state"],
+            "effective_draft_id": result["effective_draft_id"],
+        }
 
     @app.get("/")
     def web_ui() -> FileResponse:
@@ -53,76 +328,117 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             raise HTTPException(status_code=404, detail="web ui is not available")
         return FileResponse(web_ui_path)
 
-    @app.get("/feed")
-    def public_feed() -> dict[str, list[dict[str, str | list[str]]]]:
-        rows = service.db.conn.execute(
-            "SELECT draft_id, post_date, body_ru, image_url, source_links_json FROM published_posts ORDER BY id DESC LIMIT 20"
-        ).fetchall()
+    @app.post("/api/auth/login")
+    def auth_login(payload: LoginRequest, response: Response) -> dict[str, object]:
+        if payload.login != settings.moderator_login or payload.password != settings.moderator_password:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid credentials")
+        session_token = _create_session()
+        response.set_cookie(
+            key=settings.session_cookie_name,
+            value=session_token,
+            max_age=settings.session_ttl_minutes * 60,
+            httponly=True,
+            samesite="lax",
+        )
+        return {"ok": True, "role": "moderator"}
+
+    @app.post("/api/auth/logout")
+    def auth_logout(request: Request, response: Response) -> dict[str, object]:
+        token = request.cookies.get(settings.session_cookie_name)
+        if token:
+            session_store.pop(token, None)
+        response.delete_cookie(key=settings.session_cookie_name, path="/", samesite="lax")
+        return {"ok": True}
+
+    @app.get("/api/public/posts/latest")
+    def public_post_latest() -> dict[str, object]:
+        row = service.db.conn.execute(
+            """
+            SELECT id, draft_id, post_date, body_ru, image_url, source_links_json, created_at
+            FROM published_posts
+            ORDER BY id DESC
+            LIMIT 1
+            """
+        ).fetchone()
+        if row is None:
+            return {"item": None}
+        return {"item": serialize_post(row)}
+
+    @app.get("/api/public/posts/{post_id}")
+    def public_post_by_id(post_id: int) -> dict[str, object]:
+        row = service.db.conn.execute(
+            """
+            SELECT id, draft_id, post_date, body_ru, image_url, source_links_json, created_at
+            FROM published_posts
+            WHERE id = ?
+            """,
+            (post_id,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="post not found")
+        return {"item": serialize_post(row)}
+
+    @app.get("/api/public/digest/latest")
+    def public_digest_latest() -> dict[str, object]:
+        row = service.db.conn.execute(
+            "SELECT week_key, body_ru, source_links_json, created_at FROM weekly_summaries ORDER BY created_at DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return {"item": None}
         return {
-            "items": [
-                {
-                    "draft_id": row["draft_id"],
-                    "post_date": row["post_date"],
-                    "body_ru": row["body_ru"],
-                    "image_url": row["image_url"],
-                    "source_links": parse_json_array(row["source_links_json"]),
-                }
-                for row in rows
-            ]
+            "item": {
+                "week_key": row["week_key"],
+                "body_ru": row["body_ru"],
+                "source_links": parse_source_links(row["source_links_json"]),
+                "published_at": row["created_at"],
+                "title": f"AI Digest: неделя {row['week_key']}",
+                "public_url": f"/news/digest/{row['week_key']}",
+            }
         }
 
-    @app.get("/moderation/drafts")
-    def moderation_drafts(
-        state: str | None = Query(default=None),
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, list[dict[str, str | int | list[str] | None]]]:
-        _ = auth
-        if state:
-            rows = service.db.conn.execute(
-                """
-                SELECT draft_id, state, body_ru, image_url, source_links_json, created_at,
-                       moderation_deadline_at, regenerate_attempts, skip_reason, scheduled_post_date
-                FROM post_drafts
-                WHERE state = ?
-                ORDER BY created_at DESC
-                LIMIT 30
-                """,
-                (state,),
-            ).fetchall()
-        else:
-            rows = service.db.conn.execute(
-                """
-                SELECT draft_id, state, body_ru, image_url, source_links_json, created_at,
-                       moderation_deadline_at, regenerate_attempts, skip_reason, scheduled_post_date
-                FROM post_drafts
-                ORDER BY created_at DESC
-                LIMIT 30
-                """
-            ).fetchall()
+    @app.get("/api/public/digest/{week_key}")
+    def public_digest_by_key(week_key: str) -> dict[str, object]:
+        row = service.db.conn.execute(
+            "SELECT week_key, body_ru, source_links_json, created_at FROM weekly_summaries WHERE week_key = ?",
+            (week_key,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="digest not found")
         return {
-            "items": [
-                {
-                    "draft_id": row["draft_id"],
-                    "state": row["state"],
-                    "body_ru": row["body_ru"],
-                    "image_url": row["image_url"],
-                    "source_links": parse_json_array(row["source_links_json"]),
-                    "created_at": row["created_at"],
-                    "moderation_deadline_at": row["moderation_deadline_at"],
-                    "regenerate_attempts": row["regenerate_attempts"],
-                    "skip_reason": row["skip_reason"],
-                    "scheduled_post_date": row["scheduled_post_date"],
-                }
-                for row in rows
-            ]
+            "item": {
+                "week_key": row["week_key"],
+                "body_ru": row["body_ru"],
+                "source_links": parse_source_links(row["source_links_json"]),
+                "published_at": row["created_at"],
+                "title": f"AI Digest: неделя {row['week_key']}",
+                "public_url": f"/news/digest/{row['week_key']}",
+            }
         }
 
-    @app.get("/moderation/events/{draft_id}")
-    def moderation_events(draft_id: str, auth: AuthContext = Depends(moderator_auth)) -> dict[str, list[dict[str, str]]]:
+    @app.get("/api/moderation/pending")
+    def moderation_pending(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
         _ = auth
         rows = service.db.conn.execute(
             """
-            SELECT request_id, action, actor, created_at
+            SELECT draft_id, state, body_ru, image_url, source_links_json, created_at,
+                   moderation_deadline_at, regenerate_attempts, skip_reason, parent_draft_id,
+                   metadata_json, scheduled_post_date
+            FROM post_drafts
+            WHERE state IN (
+              'awaiting_moderation', 'approved', 'rejected', 'expired_sla', 'published', 'skipped'
+            )
+            ORDER BY created_at DESC
+            LIMIT 40
+            """
+        ).fetchall()
+        return {"items": [serialize_draft(row) for row in rows]}
+
+    @app.get("/api/moderation/{draft_id}/events")
+    def moderation_events_api(draft_id: str, auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
+        _ = auth
+        rows = service.db.conn.execute(
+            """
+            SELECT request_id, action, actor, comment_text, created_at
             FROM moderation_events
             WHERE draft_id = ?
             ORDER BY id DESC
@@ -136,6 +452,173 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                     "request_id": row["request_id"],
                     "action": row["action"],
                     "actor": row["actor"],
+                    "comment_text": row["comment_text"],
+                    "created_at": row["created_at"],
+                }
+                for row in rows
+            ]
+        }
+
+    @app.get("/api/moderation/{draft_id}/prompts")
+    def moderation_prompts_api(draft_id: str, auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
+        _ = auth
+        row = service.db.conn.execute(
+            "SELECT draft_id, metadata_json FROM post_drafts WHERE draft_id = ?",
+            (draft_id,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="draft not found")
+        return {
+            "draft_id": row["draft_id"],
+            "items": parse_prompt_logs(parse_metadata(row["metadata_json"])),
+        }
+
+    @app.post("/api/moderation/{draft_id}/approve")
+    def moderation_approve(
+        draft_id: str,
+        payload: ModerationActionRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        return _apply_moderation_decision(draft_id=draft_id, action="approve", payload=payload, auth=auth)
+
+    @app.post("/api/moderation/{draft_id}/reject")
+    def moderation_reject(
+        draft_id: str,
+        payload: ModerationActionRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        return _apply_moderation_decision(draft_id=draft_id, action="reject", payload=payload, auth=auth)
+
+    @app.post("/api/moderation/{draft_id}/regenerate")
+    def moderation_regenerate(
+        draft_id: str,
+        payload: ModerationActionRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        return _apply_moderation_decision(draft_id=draft_id, action="regenerate", payload=payload, auth=auth)
+
+    @app.post("/api/moderation/{draft_id}/reopen")
+    def moderation_reopen(
+        draft_id: str,
+        payload: ModerationActionRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        return _apply_moderation_decision(draft_id=draft_id, action="reopen", payload=payload, auth=auth)
+
+    @app.post("/api/moderation/{draft_id}/publish")
+    def moderation_publish_now(
+        draft_id: str,
+        payload: PublishNowRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        _ = auth
+        post_date = payload.post_date or date.today().isoformat()
+        try:
+            state = service.publish_if_approved(draft_id, post_date)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if state != "published":
+            raise HTTPException(
+                status_code=400,
+                detail=f"cannot publish from state '{state}'; approve the draft first",
+            )
+        return {"draft_id": draft_id, "state": state, "post_date": post_date}
+
+    @app.post("/api/moderation/{draft_id}/unpublish")
+    def moderation_unpublish(
+        draft_id: str,
+        payload: UnpublishRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        request_id = payload.request_id or f"web-unpublish-{int(datetime.utcnow().timestamp() * 1000)}"
+        try:
+            state = service.unpublish(draft_id=draft_id, request_id=request_id, actor=auth.actor)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "draft_id": draft_id,
+            "request_id": request_id,
+            "action": "unpublish",
+            "state": state,
+            "effective_draft_id": draft_id,
+        }
+
+    @app.get("/api/pipeline/status/latest")
+    def pipeline_status_latest(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
+        _ = auth
+        return _load_pipeline_status(run_id="latest")
+
+    @app.get("/api/pipeline/status/{run_id}")
+    def pipeline_status(run_id: str, auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
+        _ = auth
+        return _load_pipeline_status(run_id=run_id)
+
+    # Legacy API compatibility
+    @app.get("/feed")
+    def public_feed() -> dict[str, list[dict[str, object]]]:
+        rows = service.db.conn.execute(
+            "SELECT id, draft_id, post_date, body_ru, image_url, source_links_json, created_at FROM published_posts ORDER BY id DESC LIMIT 20"
+        ).fetchall()
+        return {"items": [serialize_post(row) for row in rows]}
+
+    @app.get("/moderation/drafts")
+    def moderation_drafts(
+        state: str | None = Query(default=None),
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, list[dict[str, object]]]:
+        _ = auth
+        where_sql = "WHERE state = ?" if state else ""
+        params: tuple[object, ...] = (state,) if state else tuple()
+        rows = service.db.conn.execute(
+            f"""
+            SELECT draft_id, state, body_ru, image_url, source_links_json, created_at,
+                   moderation_deadline_at, regenerate_attempts, skip_reason, scheduled_post_date, parent_draft_id
+            FROM post_drafts
+            {where_sql}
+            ORDER BY created_at DESC
+            LIMIT 30
+            """,
+            params,
+        ).fetchall()
+        return {
+            "items": [
+                {
+                    "draft_id": row["draft_id"],
+                    "state": row["state"],
+                    "body_ru": row["body_ru"],
+                    "image_url": row["image_url"],
+                    "source_links": parse_source_links(row["source_links_json"]),
+                    "created_at": row["created_at"],
+                    "moderation_deadline_at": row["moderation_deadline_at"],
+                    "regenerate_attempts": row["regenerate_attempts"],
+                    "skip_reason": row["skip_reason"],
+                    "scheduled_post_date": row["scheduled_post_date"],
+                    "parent_draft_id": row["parent_draft_id"],
+                }
+                for row in rows
+            ]
+        }
+
+    @app.get("/moderation/events/{draft_id}")
+    def moderation_events_legacy(draft_id: str, auth: AuthContext = Depends(moderator_auth)) -> dict[str, list[dict[str, str | None]]]:
+        _ = auth
+        rows = service.db.conn.execute(
+            """
+            SELECT request_id, action, actor, comment_text, created_at
+            FROM moderation_events
+            WHERE draft_id = ?
+            ORDER BY id DESC
+            LIMIT 20
+            """,
+            (draft_id,),
+        ).fetchall()
+        return {
+            "items": [
+                {
+                    "request_id": row["request_id"],
+                    "action": row["action"],
+                    "actor": row["actor"],
+                    "comment_text": row["comment_text"],
                     "created_at": row["created_at"],
                 }
                 for row in rows
@@ -143,20 +626,27 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         }
 
     @app.post("/moderation/decision")
-    def moderation_decision(payload: ModerationRequest, auth: AuthContext = Depends(moderator_auth)) -> dict[str, str]:
+    def moderation_decision(payload: ModerationRequest, auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
         try:
-            state = service.moderate(
+            result = service.moderate_with_result(
                 draft_id=payload.draft_id,
                 request_id=payload.request_id,
                 action=payload.action,
                 actor=auth.actor,
+                comment_text=payload.comment_text,
             )
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return {"draft_id": payload.draft_id, "state": state}
+            detail = str(exc)
+            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        return {
+            "draft_id": payload.draft_id,
+            "state": result["state"],
+            "effective_draft_id": result["effective_draft_id"],
+        }
 
     @app.post("/ops/ingest")
     def ops_ingest(auth: AuthContext = Depends(moderator_auth)) -> dict[str, str]:
+        _ = auth
         draft = service.ingest_from_sources()
         return {"draft_id": draft.draft_id, "state": draft.state}
 
@@ -172,6 +662,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
 
     @app.post("/ops/scheduler/tick")
     def ops_scheduler_tick(auth: AuthContext = Depends(moderator_auth)) -> dict[str, str]:
+        _ = auth
         return service.run_scheduler_tick()
 
     return app

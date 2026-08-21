@@ -1,97 +1,136 @@
-# Спецификация сервиса v1: Web AI News Service
+# Спецификация сервиса v1: Web AI News Service (Stage 1 MVP)
 
 ## 1. Назначение
 
-Документ консолидирует требования к web-сервису AI-новостей в едином нормативном формате для реализации, развёртывания и ввода CI/CD.
+Документ фиксирует фактически реализованный нормативный baseline Stage 1 MVP. Возможности, явно помеченные `planned/future`, не являются требованиями к текущей реализации.
 
 Цель сервиса:
 - готовить и публиковать ежедневные тематические AI-посты по рабочим дням;
-- выпускать воскресный недельный дайджест;
+- формировать, хранить и отдавать через отдельный API воскресный недельный дайджест;
 - обеспечивать обязательную ручную модерацию;
 - хранить историю и анти-дубли в БД;
-- работать в проде на Yandex Cloud с автоматизированным CI/CD.
+- локально работать через FastAPI/Docker Compose; production-деплой в Yandex Cloud — `planned/future`.
 
 ## 2. Зафиксированные решения
 
 - Канал публикации: публичная web-лента.
-- Доступ к `Кабинет модератора` и `Состояние pipeline`: только по логину и паролю.
+- Доступ к модераторскому и ops API: по in-memory cookie-сессии после локального login/password или по заголовку `X-Moderator-Token`.
 - Виджет `Сводка дня`: только для авторизованного модератора.
-- Время публикации по умолчанию: `08:30` (`Europe/Moscow`).
-- При нарушении SLA модерации: `skip_post` (автопубликация запрещена).
-- Тематическая модель недели: `5 активных тем`, все темы должны быть покрыты за одну рабочую неделю.
+- Время публикации по умолчанию: `09:00` (`Europe/Moscow`).
+- Число новостей по умолчанию: `10`.
+- При нарушении SLA модерации: `skip` (автопубликация запрещена).
+- Стиль по умолчанию: `brief`, стиль юмористической темы: `light`; применение этих параметров генератором — `planned/future`.
+- Тематическая модель: детерминированное соответствие Пн-Пт первым пяти элементам `daily_topics`.
+- HTTP-порт приложения и Docker Compose: `8000`.
 
 ## 3. Scope v1
 
-- Ежедневный контент Пн-Пт: отбор новостей, суммаризация, общий пост, изображение.
+- Ежедневный контент Пн-Пт: отбор новостей, аналитический пост, изображение.
 - Суббота: публикация отсутствует по умолчанию.
-- Воскресенье: недельный дайджест по постам Пн-Пт.
+- Воскресенье: сохранение недельного дайджеста по опубликованным постам Пн-Пт в `weekly_summaries`.
 - Гейт модерации: публикация только после ручного `Approved`.
-- Конфигурируемые темы/расписание/квоты/параметры модерации.
-- Персистентное хранение в SQLite для истории, аудита и дедупликации.
+- Конфигурируемые темы, время, квоты, провайдеры и параметры модерации в пределах полей `Settings`.
+- Персистентное хранение в SQLite для новостей, дедупликации, черновиков, успешных модерационных действий, публикаций и дайджестов.
+- Ранняя подготовка черновика, внешние уведомления, случайная недельная ротация тем и production-деплой — `planned/future`.
 
 ## 4. Функциональные требования (проверяемый формат)
 
 ### 4.1 Расписание публикаций
 
-- **WHEN** наступает рабочий день (Пн-Пт) и текущее время равно `publish_time`,
-  **THEN** сервис пытается опубликовать пост только при статусе `approved`.
-- **WHEN** модератор подтверждает черновик (`approved`) до `publish_time`,
-  **THEN** фактическая публикация выполняется только в `publish_time` (без немедленной публикации).
+- **WHEN** выполняется scheduler tick до `publish_time`,
+  **THEN** сервис возвращает `waiting_publish_time` и не создаёт ежедневный черновик.
+- **WHEN** выполняется первый scheduler tick рабочего дня в `publish_time` или позже,
+  **THEN** сервис находит или создаёт черновик дня и пытается опубликовать его только при статусе `approved`.
+- **WHEN** scheduler повторно выполняется после ручного `approved` в `publish_time` или позже,
+  **THEN** approved-черновик публикуется; само действие `approve` публикацию не запускает.
+- **WHEN** авторизованный оператор вызывает `POST /ops/publish-approved`,
+  **THEN** это немедленный override: сервис вызывает публикацию approved-черновика без проверки `publish_time`.
 - **WHEN** наступает суббота,
   **THEN** публикация не выполняется.
-- **WHEN** наступает воскресенье и текущее время равно `publish_time`,
-  **THEN** формируется и публикуется недельный дайджест по предыдущим пяти рабочим дням.
+- **WHEN** выполняется воскресный scheduler tick в `publish_time` или позже,
+  **THEN** сервис строит дайджест по предыдущим пяти рабочим дням и сохраняет его в `weekly_summaries`.
+- **AND** дайджест не создаёт запись в `published_posts` и не появляется в ежедневном `/feed`;
+  он доступен через `/api/public/digest/latest` и `/api/public/digest/{week_key}`.
+- Параметр `draft_lead_time_hours` зарезервирован: создание черновика до `publish_time` — `planned/future`.
 
 ### 4.2 Ротация тем
 
-- **WHEN** начинается новая рабочая неделя,
-  **THEN** сервис формирует случайный порядок активных тем на 5 рабочих дней.
-- **WHEN** формируется порядок тем на новую неделю,
-  **THEN** он не должен совпадать с порядком предыдущей недели.
-- **WHEN** неделя завершена,
-  **THEN** все 5 активных тем должны быть использованы по одному разу.
+- **WHEN** определяется тема рабочего дня,
+  **THEN** используется индекс дня недели: Пн=`daily_topics[0]`, Вт=`daily_topics[1]`, ..., Пт=`daily_topics[4]`.
+- **WHEN** список содержит больше пяти тем,
+  **THEN** Stage 1 всё равно использует в будни только первые пять.
+- Случайная перестановка тем по неделям, хранение предыдущего порядка и требование отличия последовательностей — `planned/future`.
 
 ### 4.3 Контент ежедневного поста
 
 - **WHEN** формируется ежедневный пост,
-  **THEN** целевое число новостей равно `items_per_post=5` (параметризуемо).
+  **THEN** целевое число новостей равно `items_per_post=10` (параметризуемо, диапазон `1..30`).
+- **WHEN** формируется ежедневный пост Пн-Пт,
+  **THEN** тема дня берется из конфигурации `.env` (`daily_topics`) и используется как обязательный контекст отбора.
+- **WHEN** сервис выбирает новости для темы дня,
+  **THEN** первичный отбор релевантности выполняет LLM на основе RSS/GNews источников, заданных в `.env`;
+  при недоступности LLM используется fallback по ключевым словам темы с фиксацией причины в `metadata_json` черновика.
 - **WHEN** новости отобраны,
-  **THEN** сервис формирует единый общий пост как суммаризацию выбранных статей.
-- **WHEN** текст поста готов,
-  **THEN** генерируется тематическое изображение к посту.
+  **THEN** сервис формирует `body_ru` как самостоятельный аналитический материал на русском: без мета-описаний процесса («тема дня», «ниже обзор», «собрано из источников»), с началом от факта или вопроса, конкретной структурой и выводом; не список ссылок и не набор независимых карточек.
+- **WHEN** `body_ru` сформирован,
+  **THEN** URL использованных статей сохраняются отдельно в `source_links` и при публикации выводятся после текста в нижнем блоке `Статьи-источники`; URL не должны подменять текст или встраиваться в основной материал.
+- Статус реализации текста: DeepSeek/GigaChat получают prompt на аналитический пост; `_generate_post_local()` возвращает детерминированный RU-текст без URL, без bullet-карточек и без мета-фраз вроде `Тема дня:`.
+- **WHEN** формируется черновик,
+  **THEN** все использованные content/image prompts сохраняются в `post_drafts.metadata_json.prompt_logs_json` и доступны авторизованному модератору через UI и API для анализа.
+- **WHEN** пост отображается в публичной ленте,
+  **THEN** мета-строка публикации имеет вид `Публикация: HH:MM · D месяц YYYY · Язык: RU` (месяц — русское название).
+- **WHEN** заданы `RSS_URLS`,
+  **THEN** collector забирает текущие элементы лент с permalink статьи и кратким описанием; URL самой ленты (`/feed`, `/rss.xml`) в `source_links` не попадают.
+- **WHEN** `SOURCE_PROVIDER=local` или `SOURCE_PROVIDER=auto` при пустых `RSS_URLS` и `GNEWS_API_KEY`,
+  **THEN** source collector возвращает встроенный демо-корпус статей с реалистичными заголовками и permalink; служебные строки `RSS item from {url}` и URL вида `{feed}/article` не допускаются.
+- **WHEN** при `SOURCE_PROVIDER=local` или `auto` заданы непустые `RSS_URLS` и/или `GNEWS_API_KEY`,
+  **THEN** collector использует живые материалы (как при `auto` с credentials); `SOURCE_PROVIDER=real` всегда ходит в сеть.
+- **WHEN** выбран offline image provider,
+  **THEN** `image_url` является отображаемым inline SVG (`data:image/svg+xml;base64,...`), а не нерезолвящимся URL `https://images.local/...`.
+- **WHEN** финальный `body_ru` готов,
+  **THEN** сервис выполняет отдельный вызов выбранного text LLM (`DeepSeek` или `GigaChat`), передавая текст поста вместе со специализированным system prompt для подготовки промпта изображения.
+- **WHEN** text LLM вернул image prompt,
+  **THEN** именно этот prompt передаётся в `YandexART` для генерации тематического изображения; прямое построение production image prompt только строковым шаблоном не соответствует требованию.
+- Статус реализации: перед YandexART сервис выполняет отдельный вызов выбранного DeepSeek/GigaChat по полному `body_ru`; результат без изменений передаётся image provider. При отсутствии или ошибке text LLM YandexART не вызывается, а обязательный image gate блокирует публикацию. Локальная шаблонная сборка применяется только offline image provider.
 - **WHEN** изображение к посту не сгенерировано или недоступно,
-  **THEN** публикация запрещена (пост переводится в `skipped` с фиксацией причины в логах и БД).
+  **THEN** черновик может пройти модерацию, но при вызове публикации и `image_required=true` approved-черновик переводится в `skipped` с `skip_reason="image missing"`.
 - **WHEN** пост публикуется,
-  **THEN** в нем обязательно присутствуют ссылки на статьи-источники.
+  **THEN** после основного текста обязательно присутствует отдельный нижний блок ссылок на все статьи-источники, использованные для материала.
 - **WHEN** качественного контента недостаточно,
-  **THEN** допускается отклонение от целей с фиксацией причины в логах.
+  **THEN** допускается отклонение от целей с фиксацией причины в `metadata_json` черновика.
 
 ### 4.4 Языковая квота источников
 
 - **WHEN** формируется набор итоговых карточек новостей поста,
   **THEN** целевая квота составляет `70% RU / 30% EN`.
 - **WHEN** соблюсти квоту без потери качества невозможно,
-  **THEN** сервис фиксирует факт отклонения и причину в логах.
+  **THEN** сервис сохраняет причину fallback в `metadata_json` черновика.
 
 ### 4.5 Модерация и SLA
 
 - **WHEN** черновик сформирован,
   **THEN** он переводится в `awaiting_moderation` и появляется в web-кабинете модератора.
-- **WHEN** до дедлайна модерации (`publish_time - 30 минут`) остаётся `60` и `30` минут,
-  **THEN** отправляются напоминания модератору.
+- **WHEN** черновик создаётся,
+  **THEN** `moderation_deadline_at = created_at + moderation_sla_minutes`; дедлайн не вычисляется от `publish_time`.
+- **WHEN** при scheduler tick целое число оставшихся минут точно совпадает со значением из `moderation_reminders_minutes`,
+  **THEN** напоминание выводится в stdout в строке scheduler; доставка во внешний канал — `planned/future`.
 - **WHEN** модератор запрашивает `regenerate` до дедлайна и лимит попыток не исчерпан,
-  **THEN** текущий черновик переводится в `superseded`, создается новый `draft_id`, а дедлайн модерации не продлевается.
-- **WHEN** модератор не подтвердил пост за `30` минут до публикации,
+  **THEN** текущий черновик переводится в `superseded`, а новый `draft_id` создаётся сразу в `awaiting_moderation` с теми же текстом, изображением, ссылками и дедлайном, с `parent_draft_id`, `regenerated_from` и увеличенным счётчиком.
+- **AND** Stage 1 не выполняет повторный вызов генераторов текста или изображения; настоящая перегенерация — `planned/future`.
+- **WHEN** текущее UTC-время превышает `moderation_deadline_at` для `awaiting_moderation`,
   **THEN** пост переводится в `expired_sla` и пропускается (`skipped`) без автопубликации.
 
 ### 4.6 Доступ и авторизация
 
 - **WHEN** пользователь не авторизован,
   **THEN** ему доступен только раздел `Публичная лента`.
-- **WHEN** пользователь авторизован как модератор,
-  **THEN** ему доступны `Кабинет модератора`, `Состояние pipeline` и `Сводка дня`.
-- **WHEN** запрос к модераторскому API приходит без валидной сессии,
-  **THEN** запрос отклоняется и фиксируется в аудит-логах.
+- **WHEN** пользователь отправляет корректные локальные `moderator_login` и `moderator_password`,
+  **THEN** сервис сравнивает пароль в открытом виде и создаёт случайную HttpOnly/SameSite=Lax cookie-сессию в памяти процесса на `session_ttl_minutes`.
+- **AND** сессии теряются при рестарте процесса; хеширование пароля, персистентные сессии и внешний identity provider — `planned/future`.
+- **WHEN** запрос содержит валидную cookie-сессию или заголовок `X-Moderator-Token`, равный `moderator_token`,
+  **THEN** ему доступны `Кабинет модератора`, `Состояние pipeline`, `Сводка дня` и логи промптов генерации контента.
+- **WHEN** запрос к защищённому API не содержит ни валидной сессии, ни валидного токена,
+  **THEN** он отклоняется с HTTP `401`; Stage 1 не сохраняет такое событие в `moderation_events` или отдельном аудит-хранилище.
 
 ### 4.7 Состояния поста
 
@@ -99,8 +138,8 @@
 
 - `draft_created -> awaiting_moderation`
 - `awaiting_moderation -> approved | rejected | expired_sla | superseded`
-- `superseded -> awaiting_moderation` (для нового `draft_id` в рамках `regenerate`)
-- `approved -> published | skipped` (второй переход допускается только при неустранимой ошибке публикации)
+- `superseded -> awaiting_moderation` разрешён машиной состояний, но при `regenerate` новый объект сохраняется сразу как `awaiting_moderation`, а исходный остаётся `superseded`
+- `approved -> published | skipped` (в Stage 1 переход в `skipped` явно выполняется при обязательном, но отсутствующем изображении)
 - `rejected -> skipped`
 - `expired_sla -> skipped`
 
@@ -110,8 +149,10 @@
 
 ### 4.8 Хранение и аудит
 
-- **WHEN** происходит событие контента/модерации/публикации,
-  **THEN** оно сохраняется в БД для трассировки и аналитики.
+- **WHEN** выполняется успешное действие `approve`, `reject` или `regenerate`,
+  **THEN** оно сохраняется в `moderation_events` с уникальным `request_id`.
+- **WHEN** авторизация не пройдена или модерационное действие завершилось до вставки события,
+  **THEN** отдельная audit-запись Stage 1 не создаётся.
 - **WHEN** выполняется анти-дубликация в v1,
   **THEN** используются правила `canonical_url` + exact `dedup_signature`.
 - **WHEN** поступает повторный запрос модерации с тем же `request_id`,
@@ -126,6 +167,15 @@
 - `published_posts`
 - `weekly_summaries`
 
+### 4.9 Недельный дайджест
+
+- **WHEN** воскресный scheduler строит непустой дайджест,
+  **THEN** `week_key` равен ISO-дате этого воскресенья (`YYYY-MM-DD`), а не номеру ISO-недели.
+- **WHEN** дайджест с тем же `week_key` строится повторно,
+  **THEN** запись в `weekly_summaries` заменяется через `INSERT OR REPLACE`.
+- **WHEN** за окно Пн-Пт нет записей в `published_posts`,
+  **THEN** дайджест не сохраняется и scheduler возвращает `digest_no_posts`.
+
 ## 5. Нефункциональные требования и ограничения
 
 - Язык постов: русский.
@@ -135,30 +185,45 @@
 - LLM-слой: `DeepSeek` или `GigaChat`.
 - Генерация изображения: `YandexART` через Yandex Foundation Models API.
 - Хранилище: `SQLite` + персистентный volume.
-- Целевая платформа прода: `Yandex Cloud VM (Ubuntu 22.04)`, `Docker Compose`.
-- CI/CD: `GitHub Actions`.
+- Runtime scheduler: собственный `SchedulerRuntime` на daemon-thread с интервалом `scheduler_interval_seconds`; APScheduler не используется.
+- Локальный контейнер: `Docker Compose`, порт `8000`, volume `./data:/app/data`.
+- Текущий CI: `GitHub Actions` запускает `pytest`; для `main` собирает image и публикует тег `${github.sha}` в `GHCR`.
+- `Yandex Cloud VM`, Yandex Container Registry и автоматический SSH-деплой — `planned/future`.
 - Таймзона: `Europe/Moscow`.
 
 ## 6. Параметры конфигурации v1 (default)
 
-- `publish_time = "08:30"`
+- `publish_time = "09:00"`
 - `timezone = "Europe/Moscow"`
-- `items_per_post = 5`
+- `items_per_post = 10`
 - `moderation_required = true`
 - `moderation_sla_minutes = 30`
-- `on_moderation_timeout = "skip_post"`
-- `draft_lead_time_hours = 2..3`
+- `on_moderation_timeout = "skip"`
+- `draft_lead_time_hours = 3` — зарезервирован для `planned/future`, scheduler Stage 1 его не использует
 - `moderation_reminders_minutes = [60, 30]`
 - `max_regenerate_attempts = 2`
 - `ru_ratio = 0.7`
 - `en_ratio = 0.3`
-- `default_style = "popular"`
-- `humor_topic_style = "humor"`
+- `default_style = "brief"` — читается, применение генератором `planned/future`
+- `humor_topic_style = "light"` — читается, применение генератором `planned/future`
 - `post_without_image_allowed = false`
 - `image_required = true`
-- `web_base_url = "http://localhost:8080"`
-- `moderator_login` и `moderator_password_hash`
-- `session_secret`
+- `daily_topics = ["llm_and_agents","ai_in_business","ai_in_development","robotics_and_hardware","ai_regulation_and_security"]`
+- `topic_keywords = {"topic":[...]}`
+- `topic_selection_min_items = 3`
+- Источники: `rss_urls=[]`, `gnews_api_key=""`, `gnews_language="en"`, `gnews_query="artificial intelligence"`, `gnews_max_items=20`.
+- DeepSeek: `deepseek_api_key=""`, `deepseek_base_url="https://api.deepseek.com/v1/chat/completions"`, `deepseek_model="deepseek-chat"`.
+- GigaChat: `gigachat_api_key=""`, `gigachat_base_url="https://gigachat.devices.sberbank.ru/api/v1/chat/completions"`, `gigachat_oauth_url="https://ngw.devices.sberbank.ru:9443/api/v2/oauth"`, `gigachat_scope="GIGACHAT_API_PERS"`, `gigachat_model="GigaChat-2-Max"`.
+- YandexART: `yandex_art_api_key=""`, `yandex_art_base_url="https://llm.api.cloud.yandex.net/foundationModels/v1/imageGenerationAsync"`, `yandex_art_operations_url="https://operation.api.cloud.yandex.net/operations"`, `yandex_art_folder_id=""`, `yandex_art_model="yandex-art/latest"`, `yandex_art_poll_timeout_seconds=120`, `yandex_art_poll_interval_seconds=3`, `yandex_art_style="digital illustration"`.
+- Провайдеры: `content_provider="auto"` (`auto|local|deepseek|gigachat`), `image_provider="auto"` (`auto|local|yandexart`), `source_provider="auto"` (`auto|local|real`).
+- Scheduler: `scheduler_enabled=false`, `scheduler_interval_seconds=30`, `scheduler_auto_publish_approved=true`.
+- Auth: `moderator_login="moderator"`, `moderator_password="stage1-demo"` (plain local password), `session_cookie_name="ai_news_session"`, `session_ttl_minutes=480`, `moderator_token="change-me-token"`.
+- Хранилище: `sqlite_path="data/service.sqlite3"`.
+- Порт `8000` задан командой запуска/Docker Compose и не является полем `Settings`.
+- Все поля `Settings` читаются из одноимённых переменных окружения в верхнем регистре. Не поддерживаются отсутствующие в `Settings` параметры `web_base_url`, `moderator_password_hash` и `session_secret`.
+- Проверенный режим Stage 1 требует `image_required=true` и `post_without_image_allowed=false`; сквозная публикация без изображения не реализована.
+- `moderation_required` читается из окружения, но Stage 1 всегда применяет ручной moderation gate; отключение gate — `planned/future`.
+- `on_moderation_timeout` в Stage 1 принимает только значение `skip`.
 
 ## 7. Этапы разработки, внедрения и критерии перехода
 
@@ -172,19 +237,22 @@
 Минимальные проверки:
 - публичная лента доступна без авторизации;
 - модераторские разделы закрыты авторизацией;
-- `Сводка дня` доступна только модератору;
-- публикация выполняется только после `approved` и в `publish_time`;
+- `Сводка дня` и логи промптов доступны только модератору;
+- публичная мета-строка имеет вид `Публикация: HH:MM · D месяц YYYY · Язык: RU`;
+- `body_ru` — аналитический материал без мета-фраз вроде `Тема дня:`;
+- scheduler публикует только после `approved` и не раньше `publish_time`;
+- `/ops/publish-approved` может немедленно опубликовать approved-черновик как явный операционный override;
 - публикация выполняется только при наличии изображения;
 - в посте есть ссылки на статьи-источники.
 
 ### Этап 2. Развертывание в Yandex Cloud
 
-Цель этапа:
+Статус: `planned/future`.
 
-Перенести локально валидированный сервис в production-среду Yandex Cloud и подтвердить стабильную работу расписания, модерации и публикации web-ленты.
+Цель: перенести локально валидированный сервис в production-среду Yandex Cloud и подтвердить стабильную работу расписания, модерации и публикации web-ленты.
 
 ### Этап 3. Автоматизированный CI/CD
 
-Цель этапа:
+Статус: частично реализовано.
 
-Обеспечить непрерывную поставку: проверка качества изменений, сборка image, публикация в registry и автоматический деплой на VM.
+Текущий GitHub Actions workflow запускает тесты и публикует image в GHCR для `main`. Автоматический деплой на VM и публикация в Yandex Container Registry — `planned/future`.

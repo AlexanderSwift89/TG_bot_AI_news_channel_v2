@@ -28,3 +28,6 @@ max-line-length = 130
 
 [tool.setuptools.packages.find]
 include = ["app*"]
+
+[tool.setuptools.package-data]
+app = ["static/*"]

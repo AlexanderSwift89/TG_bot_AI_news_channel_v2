@@ -1,5 +1,9 @@
 # Архитектура сервиса v1 — Этап 1 (локальная реализация и тестирование)
 
+## Статус документа
+
+Если явно не сказано иное, ниже описан **implemented MVP** из `app/` и тестов. Идеи, которых в коде пока нет, помечены как **целевая архитектура** и не являются утверждением о текущей реализации.
+
 ## 1. Назначение и границы этапа
 
 Документ фиксирует архитектуру Этапа 1 в локальном контуре:
@@ -17,9 +21,9 @@
 - `Модератор` (человек): ручное решение `approved/rejected` в web-кабинете.
 - Внешние провайдеры: RSS, GNews API, LLM-провайдер (DeepSeek или GigaChat), YandexART (Yandex Foundation Models API).
 
-## 3. Интеграции и обязательные параметры конфигурации
+## 3. Интеграции и фактические параметры конфигурации
 
-Ниже перечислены интеграции, которые должны быть реализованы и проверены в локальном контуре Этапа 1.
+`Settings` читает `.env`; имена переменных — верхний регистр от имен полей `app/config.py`.
 
 ### 3.1 Web UI + Auth API
 
@@ -29,16 +33,16 @@
 - доступ к виджету `Сводка дня` только модератору;
 - прием решений модерации через HTTP API.
 
-Параметры:
-- `WEB_BASE_URL` — базовый URL сайта.
-- `AUTH_MODE` — режим авторизации для Stage 1 (`session_password`).
-- `MODERATOR_LOGIN` — логин модератора.
-- `MODERATOR_PASSWORD_HASH` — хэш пароля модератора.
-- `SESSION_SECRET` — секрет подписи сессии.
-- `moderation_required=true` — обязательный ручной gate.
-- `moderation_sla_minutes=30` — дедлайн подтверждения до публикации.
-- `moderation_reminders_minutes=[60,30]` — напоминания модератору.
-- `on_moderation_timeout=skip_post` — поведение при пропуске SLA.
+Параметры implemented MVP:
+- `MODERATOR_LOGIN=moderator`, `MODERATOR_PASSWORD=stage1-demo`;
+- `SESSION_COOKIE_NAME=ai_news_session`, `SESSION_TTL_MINUTES=480`;
+- `MODERATOR_TOKEN=change-me-token` для `X-Moderator-Token`;
+- `MODERATION_REQUIRED=true` (поле конфигурации; API-flow всегда использует gate);
+- `MODERATION_SLA_MINUTES=30`;
+- `MODERATION_REMINDERS_MINUTES=[60,30]`;
+- `ON_MODERATION_TIMEOUT=skip`.
+
+`WEB_BASE_URL`, `AUTH_MODE`, `MODERATOR_PASSWORD_HASH` и `SESSION_SECRET` в MVP не реализованы. Сессии хранятся в памяти процесса, cookie имеет `HttpOnly` и `SameSite=Lax`, но не `Secure`.
 
 ### 3.2 Источники новостей: RSS + GNews API
 
@@ -47,37 +51,40 @@
 - формирование набора карточек для общего поста.
 
 Параметры:
-- `news_sources.rss[]` — список RSS-лент.
+- `RSS_URLS=[]` — список RSS-лент.
 - `GNEWS_API_KEY` — ключ GNews API.
-- `items_per_post=5` — целевое число новостей в посте.
-- `ru_ratio=0.7`, `en_ratio=0.3` — целевая языковая квота.
-- `dedup_enabled=true` — анти-дубли по истории БД.
-- `quality_fallback_log_only=true` — при нехватке качества допускается отклонение квоты с логированием причины.
+- `GNEWS_LANGUAGE=en`, `GNEWS_QUERY=artificial intelligence`, `GNEWS_MAX_ITEMS=20`.
+- `ITEMS_PER_POST=10`, `RU_RATIO=0.7`, `EN_RATIO=0.3`.
+- Защита от дублей при записи основана на уникальной паре `(canonical_url, dedup_signature)`; отдельного `DEDUP_ENABLED` нет. Candidate list перед генерацией по истории БД не фильтруется, поэтому это не полноценный historical dedup.
+- При нехватке языковой квоты выбираются лучшие оставшиеся элементы, причина сохраняется в `post_drafts.metadata_json`.
 
 ### 3.3 LLM-провайдер (`DeepSeek` или `GigaChat`)
 
 Назначение:
-- суммаризация выбранных новостей;
-- генерация общего финального текста поста на русском языке.
+- генерация единого связного обзора выбранных статей на русском языке;
+- отдельная генерация image prompt по готовому тексту обзора со специализированным system prompt.
 
 Параметры:
-- `LLM_PROVIDER` — `deepseek` | `gigachat`.
-- `LLM_API_KEY` — ключ выбранного провайдера.
-- `LLM_MODEL` — модель провайдера.
-- `default_style=popular` — базовый стиль подачи.
-- `humor_topic_style=humor` — стиль для юмористической темы.
-- `post_language=ru` — язык итогового поста.
+- `CONTENT_PROVIDER=auto|local|deepseek|gigachat` (default `auto`);
+- `DEEPSEEK_API_KEY`, `DEEPSEEK_BASE_URL`, `DEEPSEEK_MODEL=deepseek-chat`;
+- `GIGACHAT_API_KEY`, `GIGACHAT_BASE_URL`, `GIGACHAT_OAUTH_URL`, `GIGACHAT_SCOPE`, `GIGACHAT_MODEL=GigaChat-2-Max`;
+- `DEFAULT_STYLE=brief`, `HUMOR_TOPIC_STYLE=light`.
+
+Отдельных `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL` и `POST_LANGUAGE` нет. Первый LLM-запрос формирует русский `body_ru`; требуемый второй запрос должен получать этот текст и возвращать только prompt для YandexART.
 
 ### 3.4 Генерация изображения: YandexART (Yandex Foundation Models API)
 
 Назначение:
-- генерация тематического изображения к сформированному общему посту.
+- генерация тематического изображения по image prompt, который должен быть подготовлен text LLM на основании готового `body_ru`.
 
 Параметры:
-- `YANDEX_ART_API_KEY` — API-ключ YandexART.
-- `image_provider=yandexart` — провайдер изображения.
-- `post_without_image_allowed=false` — публикация без изображения запрещена.
-- `image_required=true` — публикация разрешена только с изображением.
+- `IMAGE_PROVIDER=auto|local|yandexart` (default `auto`);
+- `YANDEX_ART_API_KEY`, `YANDEX_ART_FOLDER_ID`, URL/model/poll/style-параметры из `Settings`;
+- `POST_WITHOUT_IMAGE_ALLOWED=false`, `IMAGE_REQUIRED=true`.
+
+При недоступности YandexART режим `auto` может использовать локальный placeholder. Если `image_url` отсутствует, черновик не пропускается на этапе генерации: только попытка публикации переводит `approved -> skipped` с `skip_reason="image missing"`.
+
+Implementation status: перед YandexART `ContentGenerator.generate_image()` выполняет отдельный вызов выбранного DeepSeek/GigaChat по полному `body_ru` и передаёт его результат image provider. Offline image provider сохраняет отображаемый inline SVG; `_build_image_prompt()` используется только на этом пути.
 
 ### 3.5 Локальная БД SQLite
 
@@ -86,26 +93,34 @@
 - хранение weekly-данных для воскресного дайджеста.
 
 Параметры:
-- `DB_PATH` — путь к локальному sqlite-файлу.
-- `DB_BACKUP_LOCAL_ENABLED` — флаг локального backup (опционально для Этапа 1).
-- Обязательные сущности: `sources`, `news_raw`, `news_normalized`, `post_drafts`, `moderation_events`, `published_posts`, `weekly_summaries`.
+- `SQLITE_PATH=data/service.sqlite3`.
+- Backup-флаг в MVP отсутствует.
+- Обязательные сущности: `sources` (schema placeholder, без INSERT в Stage 1), `news_raw`, `news_normalized`, `post_drafts`, `moderation_events`, `published_posts`, `weekly_summaries`.
 
 ### 3.6 Планировщик и расписание
 
-Назначение:
-- запуск подготовки черновика за `2-3` часа до публикации;
-- запуск окна модерации и контроль SLA;
-- запуск публикации по времени;
-- запуск воскресного weekly digest.
+Implemented MVP:
+- runtime scheduler включается только при `SCHEDULER_ENABLED=true`, интервал `SCHEDULER_INTERVAL_SECONDS=30`;
+- tick до `PUBLISH_TIME=09:00` возвращает `waiting_publish_time`; отдельного запуска за lead time нет;
+- `DRAFT_LEAD_TIME_HOURS=3` валидируется, но scheduler его не использует;
+- Пн-Пт создается/проверяется daily draft; Сб — `skip_day`; Вс строится digest;
+- при `SCHEDULER_AUTO_PUBLISH_APPROVED=true` tick после publish time публикует уже approved draft;
+- SLA считается как `created_at + MODERATION_SLA_MINUTES`, а не как `publish_time - 30 минут`;
+- темы сопоставлены индексом дня недели: Пн `llm_and_agents`, Вт `ai_in_business`, Ср `ai_in_development`, Чт `robotics_and_hardware`, Пт `ai_regulation_and_security`; shuffle и история ротации отсутствуют;
+- `quality_score` вычисляется из длины title (`0.4 + до 0.4`) и freshness bonus (до `0.2`, линейно убывает по возрасту);
+- локальный тематический ranking: число совпавших keywords, затем этот `quality_score`; после этого языковая квота снова сортирует по `quality_score`. Формулы `0.45/0.35/0.20` нет.
 
-Параметры:
-- `timezone=Europe/Moscow`.
-- `publish_time="08:30"`.
-- `draft_lead_time_hours=2..3`.
-- `workdays=[1,2,3,4,5]` (Пн-Пт).
-- `skip_days=[6]` (Сб).
-- `digest_day=7` (Вс).
-- `topic_rotation_mode=weekly_shuffle_5`.
+### 3.7 Полный реестр env/defaults implemented MVP
+
+Имена ниже регистронезависимо маппятся Pydantic Settings из `.env`; в документации используется обычная upper-case запись:
+
+- Pipeline: `PUBLISH_TIME=09:00`, `TIMEZONE=Europe/Moscow`, `ITEMS_PER_POST=10`, `MODERATION_REQUIRED=true`, `MODERATION_SLA_MINUTES=30`, `MODERATION_REMINDERS_MINUTES=[60,30]`, `ON_MODERATION_TIMEOUT=skip`, `DRAFT_LEAD_TIME_HOURS=3`, `MAX_REGENERATE_ATTEMPTS=2`.
+- Content policy: `RU_RATIO=0.7`, `EN_RATIO=0.3`, `DEFAULT_STYLE=brief`, `HUMOR_TOPIC_STYLE=light`, `POST_WITHOUT_IMAGE_ALLOWED=false`, `IMAGE_REQUIRED=true`, `TOPIC_SELECTION_MIN_ITEMS=3`.
+- Topics: `DAILY_TOPICS=["llm_and_agents","ai_in_business","ai_in_development","robotics_and_hardware","ai_regulation_and_security"]`; `TOPIC_KEYWORDS` default определен в `app/config.py`.
+- Sources: `RSS_URLS=[]`, `GNEWS_API_KEY=""`, `GNEWS_LANGUAGE=en`, `GNEWS_QUERY="artificial intelligence"`, `GNEWS_MAX_ITEMS=20`, `SOURCE_PROVIDER=auto`.
+- Text providers: `CONTENT_PROVIDER=auto`, `DEEPSEEK_API_KEY=""`, `DEEPSEEK_BASE_URL=https://api.deepseek.com/v1/chat/completions`, `DEEPSEEK_MODEL=deepseek-chat`, `GIGACHAT_API_KEY=""`, `GIGACHAT_BASE_URL=https://gigachat.devices.sberbank.ru/api/v1/chat/completions`, `GIGACHAT_OAUTH_URL=https://ngw.devices.sberbank.ru:9443/api/v2/oauth`, `GIGACHAT_SCOPE=GIGACHAT_API_PERS`, `GIGACHAT_MODEL=GigaChat-2-Max`.
+- Image provider: `IMAGE_PROVIDER=auto`, `YANDEX_ART_API_KEY=""`, `YANDEX_ART_FOLDER_ID=""`, `YANDEX_ART_BASE_URL=https://llm.api.cloud.yandex.net/foundationModels/v1/imageGenerationAsync`, `YANDEX_ART_OPERATIONS_URL=https://operation.api.cloud.yandex.net/operations`, `YANDEX_ART_MODEL=yandex-art/latest`, `YANDEX_ART_POLL_TIMEOUT_SECONDS=120`, `YANDEX_ART_POLL_INTERVAL_SECONDS=3`, `YANDEX_ART_STYLE="digital illustration"`.
+- Runtime/auth/storage: `SCHEDULER_ENABLED=false`, `SCHEDULER_INTERVAL_SECONDS=30`, `SCHEDULER_AUTO_PUBLISH_APPROVED=true`, `MODERATOR_LOGIN=moderator`, `MODERATOR_PASSWORD=stage1-demo`, `SESSION_COOKIE_NAME=ai_news_session`, `SESSION_TTL_MINUTES=480`, `MODERATOR_TOKEN=change-me-token`, `SQLITE_PATH=data/service.sqlite3`.
 
 ## 4. Диаграмма развертывания (Deployment) — Этап 1
 
@@ -138,6 +153,8 @@ flowchart LR
 
 ## 5. Диаграмма последовательности (Sequence Diagram) — ежедневный post-flow Этапа 1
 
+Диаграмма показывает реализованную внешнюю цепочку. Local content fallback создаёт детерминированный аналитический RU-текст; offline image provider использует локальный prompt и не подменяет внешний контракт.
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -151,13 +168,15 @@ sequenceDiagram
     participant UI as Web UI
     participant PUB as Public Feed
 
-    SCH->>APP: Trigger draft generation (T-2..3h)
+    SCH->>APP: Tick every interval; act at/after publish_time
     APP->>RSS: Fetch news by daily topic
     RSS-->>APP: Raw candidate news
-    APP->>DB: Save raw + normalized + dedup check
-    APP->>LLM: Summarize selected items + compose RU post
-    LLM-->>APP: Draft post text
-    APP->>IMG: Generate thematic image
+    APP->>DB: Save raw + normalized (unique insert)
+    APP->>LLM: Compose coherent RU source review
+    LLM-->>APP: body_ru
+    APP->>LLM: body_ru + image-prompt system instruction
+    LLM-->>APP: YandexART image prompt
+    APP->>IMG: Generate image from returned prompt
     IMG-->>APP: Image asset
     APP->>DB: Save post_draft(status=awaiting_moderation)
     APP-->>UI: Draft appears in moderation queue
@@ -168,7 +187,7 @@ sequenceDiagram
         APP->>DB: Save published_posts + moderation_events
         APP-->>PUB: Publish post in public feed
     else Rejected by moderator
-        APP->>DB: Save moderation_events(status=rejected)
+        APP->>DB: Save action=reject; rejected -> skipped
     else No response before SLA
         APP->>DB: Save status=expired_sla + skipped
     end
@@ -176,22 +195,27 @@ sequenceDiagram
 
 ## 6. Пояснение шагов Sequence Diagram
 
-1. Планировщик инициирует подготовку черновика за `2-3` часа до `publish_time`.
-2. Сервис запрашивает новости у RSS и GNews, затем фильтрует дубли по истории.
+1. Планировщик делает tick с заданным интервалом и начинает календарное действие только в/после `publish_time`; lead-time подготовка пока не реализована.
+2. Сервис запрашивает новости у RSS и GNews, канонизирует URL и считает сигнатуры; уникальность БД блокирует повторную запись, но не удаляет historical duplicates из текущего candidate list.
 3. Сервис сохраняет сырые и нормализованные данные в SQLite для трассировки и аудита.
-4. LLM формирует суммаризации и общий финальный текст поста на русском языке.
-5. YandexART генерирует тематическое изображение к готовому тексту.
-6. Черновик переводится в `awaiting_moderation` и становится доступным в web-кабинете модератора.
-7. Сервис отправляет напоминания о дедлайне модерации за `60` и `30` минут.
-8. Если модератор подтверждает в SLA, сервис публикует пост в публичной web-ленте и фиксирует `published`.
-9. Если модератор отклоняет, сервис фиксирует `rejected` и публикация не выполняется.
-10. Если дедлайн нарушен, сервис фиксирует `expired_sla` и `skipped` без автопубликации.
+4. Text LLM формирует аналитический материал в `body_ru`; URL сохраняются отдельно в `source_links` для нижнего блока публикации. Local fallback возвращает детерминированный аналитический RU-текст без URL, без независимых bullet-карточек и без мета-фраз вроде `Тема дня:`. `SOURCE_PROVIDER=local` подставляет встроенный демо-корпус статей, а не служебные RSS-заглушки.
+5. Требуемый второй text-LLM вызов получает `body_ru` и специализированный system prompt, возвращая image prompt.
+6. YandexART генерирует тематическое изображение по image prompt.
+7. Черновик переводится в `awaiting_moderation` и становится доступным в web-кабинете модератора.
+8. Tick печатает напоминания в stdout, только когда целое число оставшихся минут точно равно одному из значений `MODERATION_REMINDERS_MINUTES`; отдельного канала доставки и защиты от повторов нет.
+9. Если модератор подтверждает в SLA, следующий scheduler tick может опубликовать пост; `/ops/publish-approved` также публикует его немедленно.
+10. Если модератор отклоняет, сервис выполняет переход `rejected -> skipped`.
+11. Если дедлайн нарушен, сервис фиксирует `expired_sla` и `skipped` без автопубликации.
 
-## 7. Критерии готовности архитектуры Этапа 1
+## 7. Граница MVP и целевая архитектура
 
-- Все перечисленные интеграции доступны из локального контура и проходят smoke-проверку.
+Целевыми, но не реализованными остаются: реальная подготовка T-3h, надежная доставка/dedup напоминаний, недельный shuffle тем, составной ranking relevance/quality/freshness, персистентные pipeline runs/correlation IDs, отдельные routable страницы `/news/...`, безопасное production-хранение учетных данных и сессий.
+
+## 8. Критерии готовности implemented MVP
+
+- Базовые provider integrations доступны из локального контура и проходят smoke-проверку; это не подтверждает ещё не реализованный второй LLM-вызов для image prompt.
 - Авторизация модератора работает и ограничивает доступ к закрытым разделам.
 - Виджет `Сводка дня` недоступен для гостя и доступен только модератору.
 - Ежедневный flow проходит через модерационный gate без автопубликации при SLA timeout.
-- Публичная лента публикует только общий пост с изображением и ссылками на статьи-источники.
-- Все ключевые события пайплайна фиксируются в SQLite.
+- Публичная лента публикует `body_ru` с изображением и отдельным нижним блоком ссылок. Local fallback даёт аналитический материал по демо-корпусу; offline image provider отдаёт видимый inline SVG. Для YandexART image prompt готовится отдельным text-LLM вызовом. Мета-строка публикации: `HH:MM · D месяц YYYY · Язык: RU`. Модератору доступны логи промптов генерации.
+- SQLite хранит сущности pipeline и действия модерации, но не отдельный журнал каждого технического шага.

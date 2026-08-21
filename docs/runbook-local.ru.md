@@ -5,7 +5,8 @@
 Значения по умолчанию:
 - Web UI: `http://127.0.0.1:8000/`
 - API: `http://127.0.0.1:8000`
-- Основные эндпоинты: `GET /feed`, `POST /moderation/decision`, `POST /ops/publish-approved`
+- Токен модератора: `change-me-token` (`X-Moderator-Token`; замените вне локальной разработки)
+- Планировщик: выключен (`SCHEDULER_ENABLED=false`)
 - Локальная БД: `data/service.sqlite3` (SQLite)
 
 ---
@@ -53,16 +54,28 @@ pip install .[dev]
 Минимально рекомендуемые значения:
 
 ```dotenv
-MODERATOR_TOKEN=local-dev-token-123
-RSS_URLS=["https://example.com/rss","https://example.org/rss"]
+MODERATOR_LOGIN=moderator
+MODERATOR_PASSWORD=stage1-demo
+SESSION_COOKIE_NAME=ai_news_session
+MODERATOR_TOKEN=change-me-token
+SCHEDULER_ENABLED=false
+SOURCE_PROVIDER=local
+DAILY_TOPICS=["llm_and_agents","ai_in_business","ai_in_development","robotics_and_hardware","ai_regulation_and_security"]
+TOPIC_KEYWORDS={"llm_and_agents":["llm","agent","copilot","gpt","claude","prompt"],"ai_in_business":["startup","funding","enterprise","рынок","бизнес","productivity"],"ai_in_development":["open source","framework","model release","api","benchmark","sdk"],"robotics_and_hardware":["robot","drone","chip","npu","gpu","edge ai"],"ai_regulation_and_security":["safety","regulation","compliance","ethics","privacy","risk"]}
+RSS_URLS=[]
 GNEWS_API_KEY=
 SQLITE_PATH=data/service.sqlite3
 ```
 
 Пояснения:
-- `MODERATOR_TOKEN` обязателен для `POST /moderation/decision`.
+- `MODERATOR_LOGIN` и `MODERATOR_PASSWORD` используются в `POST /api/auth/login`.
+- `MODERATOR_TOKEN` — единый токен для всех canonical moderation endpoint'ов и legacy/ops-вызовов из скриптов через `X-Moderator-Token`. В командах ниже используется значение из `.env.example`: `change-me-token`.
+- Cookie-сессии хранятся в словаре в памяти, истекают через `SESSION_TTL_MINUTES`, теряются при рестарте и не разделяются между worker-процессами.
 - `RSS_URLS` должен быть в корректном формате списка.
-- Если `GNEWS_API_KEY` пустой, ingestion из GNews вернёт 0 элементов (это ожидаемо в локальном stub-режиме).
+- `DAILY_TOPICS` и `TOPIC_KEYWORDS` должны быть корректным JSON (`topic_keywords` обязан содержать ключи для каждой темы из `daily_topics`).
+- `SOURCE_PROVIDER=local` или `auto` при пустых `RSS_URLS` и `GNEWS_API_KEY` включает встроенный демо-корпус. Если заданы `RSS_URLS` или ключ GNews, collector забирает **текущие статьи** из лент даже при `local`/`auto`: заголовок, описание и permalink статьи, а не URL самой ленты.
+- Ежедневный тематический отбор выполняется через LLM; при недоступности LLM используется fallback по ключевым словам, причина сохраняется в metadata драфта.
+- `SOURCE_PROVIDER=auto` использует демо-корпус, только если одновременно пусты `RSS_URLS` и `GNEWS_API_KEY`. Если заданы ленты или ключ GNews, берутся живые материалы; `real` всегда ходит в сеть.
 - `PUBLISH_TIME` должен быть в формате `HH:MM`.
 - `RU_RATIO + EN_RATIO` должно быть равно `1.0`.
 - `IMAGE_REQUIRED=true` и `POST_WITHOUT_IMAGE_ALLOWED=false` лучше не менять, если не тестируете крайние случаи.
@@ -72,8 +85,11 @@ SQLITE_PATH=data/service.sqlite3
 Используйте этот профиль, если нужен максимально реалистичный локальный прогон с внешними источниками и реальными API-вызовами провайдеров.
 
 ```dotenv
-MODERATOR_TOKEN=local-dev-token-123
-RSS_URLS=["https://lenta.ru/rss/news","https://habr.com/ru/rss/news/?fl=ru","https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml"]
+MODERATOR_LOGIN=moderator
+MODERATOR_PASSWORD=stage1-demo
+SESSION_COOKIE_NAME=ai_news_session
+MODERATOR_TOKEN=change-me-token
+RSS_URLS=["https://techcrunch.com/category/artificial-intelligence/feed/","https://venturebeat.com/category/ai/feed/","https://www.technologyreview.com/topic/artificial-intelligence/feed/","https://rss.arxiv.org/rss/cs.ai","https://openai.com/news/rss.xml","https://habr.com/ru/rss/hubs/artificial_intelligence/articles/?fl=ru","https://habr.com/ru/rss/flows/ai_and_ml/articles/?fl=ru","https://habr.com/ru/rss/hubs/machine_learning/articles/?fl=ru","https://nplus1.ru/rss"]
 GNEWS_API_KEY=<REAL_GNEWS_API_KEY>
 DEEPSEEK_API_KEY=<REAL_DEEPSEEK_API_KEY>
 GIGACHAT_API_KEY=<REAL_GIGACHAT_API_KEY_OR_GATEWAY_TOKEN>
@@ -85,10 +101,14 @@ IMAGE_PROVIDER=auto
 SCHEDULER_ENABLED=true
 ```
 
+Канонический sample live RSS (тот же список, что в закомментированном примере `.env.example`). Для разовых smoke-проверок допустимы меньшие наборы, но этот список — общий reference для real-профиля.
+
 Важно:
-- Реальные провайдеры включаются, когда `SOURCE_PROVIDER`, `CONTENT_PROVIDER` и `IMAGE_PROVIDER` выставлены в `auto`/реальные значения и заданы необходимые API-ключи.
+- Источники подчиняются точному правилу `SOURCE_PROVIDER=auto` выше; поведение `auto` для текста и изображений зависит от их credentials.
 - `CONTENT_PROVIDER=auto` сначала использует DeepSeek, затем GigaChat, затем локальный fallback.
 - `IMAGE_PROVIDER=auto` сначала использует YandexART, затем локальный fallback.
+- По требованию публикуемая статья является аналитическим материалом в `body_ru`; `source_links` выводятся отдельно после неё в блоке `Статьи-источники`. `_generate_post_local()` формирует детерминированный аналитический RU-текст без URL, без независимых bullet-карточек и без мета-фраз вроде `Тема дня:`.
+- Обязательная YandexART-цепочка: `body_ru -> отдельный вызов DeepSeek/GigaChat для image prompt -> YandexART`. Реализация выполняет второй вызов по полному тексту статьи; smoke-check должен зафиксировать оба text-LLM вызова и точный prompt, переданный YandexART. Локальный prompt используется только offline image provider.
 - Реальная публикация в локальном контуре означает: драфт прошёл approve и publish, после чего виден в `GET /feed` и на локальном веб-сайте.
 
 ### 3.2 Smoke-check реальных провайдеров (вне app-stub)
@@ -101,7 +121,7 @@ DeepSeek (chat completion):
 curl -sS https://api.deepseek.com/v1/chat/completions \
   -H "Authorization: Bearer $DEEPSEEK_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"model":"deepseek-chat","messages":[{"role":"user","content":"Return exactly: OK-DEEPSEEK"}],"temperature":0}' 
+  -d '{"model":"deepseek-chat","messages":[{"role":"user","content":"Return exactly: OK-DEEPSEEK"}],"temperature":0}'
 ```
 
 GigaChat (chat completion):
@@ -129,9 +149,37 @@ SCHEDULER_AUTO_PUBLISH_APPROVED=true
 ```
 
 Поведение:
-- Пн-Пт: планировщик готовит daily-драфт на текущую дату и публикует его после `approved`.
+- Приложение использует собственный внутрипроцессный `SchedulerRuntime`: daemon-thread вызывает `run_scheduler_tick()` с заданным интервалом. Это не APScheduler; durable/distributed job storage отсутствует.
+- До `PUBLISH_TIME` tick возвращает `waiting_publish_time`; daily-драфт создаётся только в момент или после `PUBLISH_TIME`. `DRAFT_LEAD_TIME_HOURS` сейчас не используется.
+- Пн-Пт: планировщик в момент или после publish time создаёт/использует daily-драфт и при `SCHEDULER_AUTO_PUBLISH_APPROVED=true` публикует его после `approved`.
 - Сб: день пропускается.
-- Вс: собирается weekly digest по последним опубликованным дням Пн-Пт.
+- Вс: собирается digest за предыдущие даты Пн-Пт. В `week_key` сохраняется ISO-дата воскресенья, а `body_ru` оборачивает тела постов префиксом `Недельный AI digest:`; отдельной генерации summary нет.
+- Напоминания о модерации выводятся только в stdout процесса.
+- Связь weekday→topic фиксирована позицией: Пн-Пт используют `DAILY_TOPICS[0]`—`[4]`.
+
+### 3.4 Ожидаемый вид local-демо в веб-UI
+
+Локальный профиль по умолчанию (`SOURCE_PROVIDER=local` или `auto` при пустых RSS/GNews, `CONTENT_PROVIDER=auto` без ключей text LLM, `IMAGE_PROVIDER=auto` без YandexART) должен выглядеть как ежедневный обзор, а не как дамп source collector.
+
+После `POST /ops/ingest` → approve → `POST /ops/publish-approved` (или tick планировщика после approve) публичная лента должна показывать:
+- русскоязычный заголовок-факт или вопрос (первая строка `body_ru`), без мета-фразы `Тема дня:` и без `RSS item from ...`;
+- аналитический `body_ru` по **содержанию текущих статей** (заголовок + описание из RSS/GNews), с конкретной структурой и блоком `Что это значит для индустрии:`, а не нумерованный список URL лент;
+- мета-строку вида `Публикация: HH:MM · D месяц YYYY · Язык: RU`;
+- блок `Статьи-источники` с актуальными permalink статей (например `https://habr.com/ru/articles/...`, `https://techcrunch.com/2026/...`), а не `{rss-feed}/article`;
+- видимую обложку (`data:image/svg+xml;base64,...` для offline image provider).
+
+После входа модератора виджет `Сводка дня` заполняется из metadata последнего драфта через `GET /api/pipeline/status/latest`:
+- **Тема** — подпись темы, например `LLM и агенты`, а не `n/a` и не первая строка `body_ru`;
+- **Источники** — `RSS: N · GNews: M · Selected: K`;
+- **Квота языков** — `RU 70% / EN 30%` плюс `соблюдена` или `fallback`;
+- **Модерация** — фактический статус драфта (`Ожидается решение`, `Approved и опубликовано` и т.д.).
+
+Также модератору доступны логи промптов генерации:
+- в кабинете модератора для выбранного черновика;
+- в разделе pipeline для последнего черновика;
+- через `GET /api/moderation/{draft_id}/prompts` и поле `prompt_logs` в pending/pipeline ответах.
+
+Уже опубликованные строки не переписываются на месте. Если лента всё ещё показывает старый служебный пост, создайте новый драфт и опубликуйте его; публичный UI всегда берёт последнюю запись `published_posts`.
 
 ---
 
@@ -179,6 +227,16 @@ docker compose down
 
 ## 6) Smoke-проверки API
 
+Полный canonical API:
+- public: `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}`, `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}`;
+- auth: `POST /api/auth/login`, `POST /api/auth/logout`;
+- moderation: `GET /api/moderation/pending`, `GET /api/moderation/{draft_id}/events`, `GET /api/moderation/{draft_id}/prompts`, `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`;
+- pipeline: `GET /api/pipeline/status/latest`, `GET /api/pipeline/status/{run_id}`.
+
+Текущее ограничение pipeline: маршрут `{run_id}` возвращает переданный ID, но восстанавливает стадии по самому новому драфту. Stage 1 не сохраняет pipeline runs и не ищет статус по run ID.
+
+Compatibility/ops-маршруты: `GET /feed`, `GET /moderation/drafts`, `GET /moderation/events/{draft_id}`, `POST /moderation/decision`, `POST /ops/ingest`, `POST /ops/publish-approved`, `POST /ops/scheduler/tick`.
+
 ### 6.0 Доступность Web UI
 
 ```bash
@@ -190,33 +248,44 @@ curl -i http://127.0.0.1:8000/
 ### 6.1 Базовая доступность
 
 ```bash
-curl -i http://127.0.0.1:8000/feed
+curl -i http://127.0.0.1:8000/api/public/posts/latest
 ```
 
-Ожидаемо: `200 OK` и JSON с массивом `items`.
+Ожидаемо: `200 OK` и JSON с полем `item`.
 
-### 6.2 Проверка авторизации moderation endpoint
+### 6.2 Проверка авторизации и moderation endpoint
 
-Без токена:
+Сначала логин:
 
 ```bash
-curl -i -X POST http://127.0.0.1:8000/moderation/decision \
+curl -i -X POST http://127.0.0.1:8000/api/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"draft_id":"x","request_id":"x","action":"approve"}'
+  -c cookies.txt \
+  -d '{"login":"moderator","password":"stage1-demo"}'
+```
+
+Ожидаемо: `200 OK` и установленная cookie-сессия.
+
+Без авторизации (ожидается отказ):
+
+```bash
+curl -i -X POST http://127.0.0.1:8000/api/moderation/non-existent/approve \
+  -H "Content-Type: application/json" \
+  -d '{"request_id":"req-1"}'
 ```
 
 Ожидаемо: `401 Unauthorized`.
 
-С токеном (проверка формата; может быть `draft not found`, если `draft_id` не существует):
+С cookie-сессией:
 
 ```bash
-curl -i -X POST http://127.0.0.1:8000/moderation/decision \
+curl -i -X POST http://127.0.0.1:8000/api/moderation/non-existent/approve \
   -H "Content-Type: application/json" \
-  -H "X-Moderator-Token: local-dev-token-123" \
-  -d '{"draft_id":"non-existent","request_id":"req-1","action":"approve"}'
+  -b cookies.txt \
+  -d '{"request_id":"req-2"}'
 ```
 
-Ожидаемо: `400` с `draft not found` (это означает, что авторизация работает корректно).
+Ожидаемо: `400` с `draft not found` (значит авторизация и сессия работают корректно).
 
 ### 6.3 Ops-endpoint'ы (ручной триггер для реального прогона)
 
@@ -224,27 +293,27 @@ curl -i -X POST http://127.0.0.1:8000/moderation/decision \
 
 ```bash
 curl -sS -X POST http://127.0.0.1:8000/ops/ingest \
-  -H "X-Moderator-Token: local-dev-token-123"
+  -H "X-Moderator-Token: change-me-token"
 ```
 
 Ручной запуск одного scheduler tick:
 
 ```bash
 curl -sS -X POST http://127.0.0.1:8000/ops/scheduler/tick \
-  -H "X-Moderator-Token: local-dev-token-123"
+  -H "X-Moderator-Token: change-me-token"
 ```
 
 ---
 
 ## 7) Сквозной локальный сценарий с реальными источниками и реальной публикацией (ingest -> moderate -> publish -> feed)
 
-Используйте API/manual tick, чтобы проходить тот же путь, что и серверный runtime.
+Эта секция проверяет явный operations-flow. `POST /ops/ingest` создаёт незапланированный draft (поле `scheduled_post_date` пустое), поэтому scheduler lookup не опубликует его; используйте вместе с немедленным override `/ops/publish-approved` ниже. Scheduler-only публикация проверяется отдельным сценарием в `docs/manual-scenarios-checklist.md`.
 
 ### 7.1 Создание драфта из источников
 
 ```bash
 curl -sS -X POST http://127.0.0.1:8000/ops/ingest \
-  -H "X-Moderator-Token: local-dev-token-123"
+  -H "X-Moderator-Token: change-me-token"
 ```
 
 Ожидаемо:
@@ -256,20 +325,22 @@ curl -sS -X POST http://127.0.0.1:8000/ops/ingest \
 ### 7.2 Approve драфта через API
 
 ```bash
-curl -sS -X POST http://127.0.0.1:8000/moderation/decision \
+curl -sS -X POST http://127.0.0.1:8000/api/moderation/<DRAFT_ID>/approve \
   -H "Content-Type: application/json" \
-  -H "X-Moderator-Token: local-dev-token-123" \
-  -d '{"draft_id":"<DRAFT_ID>","request_id":"req-approve-1","action":"approve"}'
+  -b cookies.txt \
+  -d '{"request_id":"req-approve-1"}'
 ```
 
 Ожидаемое состояние в ответе: `approved`.
 
 ### 7.3 Публикация approved драфта
 
+**Ручной локальный override:** `/ops/publish-approved` публикует approved-драфт немедленно и не проверяет `PUBLISH_TIME`. Используйте его только для явной локальной/операционной проверки; штатный путь публикует через tick в момент или после publish time.
+
 ```bash
 curl -sS -X POST http://127.0.0.1:8000/ops/publish-approved \
   -H "Content-Type: application/json" \
-  -H "X-Moderator-Token: local-dev-token-123" \
+  -H "X-Moderator-Token: change-me-token" \
   -d '{"draft_id":"<DRAFT_ID>"}'
 ```
 
@@ -278,10 +349,10 @@ curl -sS -X POST http://127.0.0.1:8000/ops/publish-approved \
 ### 7.4 Проверка в публичной ленте
 
 ```bash
-curl -sS http://127.0.0.1:8000/feed
+curl -sS http://127.0.0.1:8000/api/public/posts/latest
 ```
 
-Ожидаемо: в `items` появился новый элемент с `body_ru` и `image_url`.
+Ожидаемо: поле `item` содержит новый пост с `body_ru` и `image_url`.
 
 ### 7.5 Проверка публикации на локальном веб-сайте
 
@@ -292,14 +363,16 @@ curl -sS http://127.0.0.1:8000/feed
 2. Убедитесь, что текст опубликованного поста отображается.
 3. Убедитесь, что ссылки на источники и изображение отрисованы.
 4. Если UI и `/feed` расходятся, сохраните оба вывода и считайте это регрессией публикации.
-5. Проверьте, что сгенерированный текст не шаблонный, а `image_url` не равен `https://images.local/ai-news-mvp.png`.
+5. Для этого сценария с реальными провайдерами убедитесь, что текст не является локальным шаблоном с мета-фразой `Тема дня:`, а `image_url` — URL провайдера, а не локальная обложка `data:image/svg+xml;base64,...`.
 
 ### 7.6 Проверки модерации через встроенный UI
 
-1. Вставьте `X-Moderator-Token` в UI и сохраните токен.
-2. Откройте вкладку **Модерация** и загрузите `awaiting_moderation` драфты.
+1. Выполните login в UI (`moderator / stage1-demo`).
+2. Откройте вкладку **Кабинет модератора** и загрузите `awaiting_moderation` драфты.
 3. Выберите драфт и выполните `Approve`/`Reject`/`Regenerate`.
 4. Убедитесь, что состояние и история модерации обновляются и в UI, и через API.
+
+Ограничение Stage 1 для `regenerate`: новый дочерний драфт копирует существующие текст, URL изображения, ссылки на источники, scheduled date и исходный deadline модерации. Провайдеры текста/изображения повторно не вызываются.
 
 ---
 
@@ -314,9 +387,10 @@ pytest -q
 Целевые тесты:
 
 ```bash
-pytest -q tests/test_integration_pipeline.py
-pytest -q tests/test_moderation_api_auth.py
-pytest -q tests/test_moderation_idempotency.py
+pytest -q tests/test_calendar_logic.py tests/test_dedup.py tests/test_state_machine.py
+pytest -q tests/test_integration_pipeline.py tests/test_scheduler_tick.py
+pytest -q tests/test_moderation_api_auth.py tests/test_moderation_idempotency.py
+pytest -q tests/test_edge_cases.py tests/test_local_demo_content.py
 ```
 
 ---
@@ -375,6 +449,17 @@ print(*rows, sep='\n'); c.close()"
 3. Выполните approve и publish (секции 7.2-7.3).
 4. Если нужен режим с реальными внешними провайдерами, повторно проверьте smoke-check из секции 3.2.
 
+### Лента показывает `RSS item from ...` или битую обложку
+
+Причина:
+- Старая опубликованная запись была собрана из служебных stub'ов (`RSS item from {feed}` + `https://images.local/...`). Новый код не переписывает уже опубликованные посты.
+
+Решение:
+1. Убедитесь, что в `.env` стоит `SOURCE_PROVIDER=local` либо `auto` с пустыми RSS/GNews.
+2. Перезапустите приложение, чтобы подтянуть текущий код.
+3. Выполните `POST /ops/ingest`, approve и `POST /ops/publish-approved`.
+4. Обновите `http://127.0.0.1:8000/` и проверьте, что последний пост — аналитический материал с видимой SVG-обложкой и мета-строкой `Публикация: HH:MM · D месяц YYYY · Язык: RU`.
+
 ### В браузере виден "просто текст", а не макет
 
 Причина:
@@ -386,10 +471,11 @@ print(*rows, sep='\n'); c.close()"
 ### `401` на moderation endpoint
 
 Причина:
-- Неверный или отсутствующий `X-Moderator-Token`.
+- Отсутствует/протухла cookie-сессия или неверный токен в режиме совместимости.
 
 Решение:
-- Значение в заголовке должно точно совпадать с `MODERATOR_TOKEN` в `.env`.
+- Для browser/UI-flow сначала выполните `POST /api/auth/login`.
+- Для script-flow значение заголовка должно совпадать с `MODERATOR_TOKEN` в `.env`.
 - После изменений `.env` перезапустите сервис.
 
 ### `draft not found` на moderation endpoint

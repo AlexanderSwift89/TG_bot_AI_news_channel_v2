@@ -19,13 +19,39 @@ class Settings(BaseSettings):
     moderation_reminders_minutes: list[int] = Field(default_factory=lambda: [60, 30])
     on_moderation_timeout: Literal["skip"] = "skip"
     draft_lead_time_hours: int = Field(default=3, ge=1, le=24)
-    max_regenerate_attempts: int = Field(default=2, ge=0, le=10)
+    max_regenerate_attempts: int = Field(
+        default=0,
+        ge=0,
+        le=100,
+        description="0 = unlimited moderator regenerations",
+    )
     ru_ratio: float = Field(default=0.7, gt=0.0, lt=1.0)
     en_ratio: float = Field(default=0.3, gt=0.0, lt=1.0)
     default_style: str = "brief"
     humor_topic_style: str = "light"
+    post_body_min_chars: int = Field(default=900, ge=100, le=5000)
+    post_body_max_chars: int = Field(default=1400, ge=100, le=8000)
     post_without_image_allowed: bool = False
     image_required: bool = True
+    daily_topics: list[str] = Field(
+        default_factory=lambda: [
+            "llm_and_agents",
+            "ai_in_business",
+            "ai_in_development",
+            "robotics_and_hardware",
+            "ai_regulation_and_security",
+        ]
+    )
+    topic_keywords: dict[str, list[str]] = Field(
+        default_factory=lambda: {
+            "llm_and_agents": ["llm", "agent", "copilot", "gpt", "claude", "prompt"],
+            "ai_in_business": ["startup", "funding", "enterprise", "рынок", "бизнес", "productivity"],
+            "ai_in_development": ["open source", "framework", "model release", "api", "benchmark", "sdk"],
+            "robotics_and_hardware": ["robot", "drone", "chip", "npu", "gpu", "edge ai"],
+            "ai_regulation_and_security": ["safety", "regulation", "compliance", "ethics", "privacy", "risk"],
+        }
+    )
+    topic_selection_min_items: int = Field(default=3, ge=1, le=20)
 
     rss_urls: list[str] = Field(default_factory=list)
     gnews_api_key: str = ""
@@ -56,6 +82,10 @@ class Settings(BaseSettings):
     scheduler_interval_seconds: int = Field(default=30, ge=5, le=300)
     scheduler_auto_publish_approved: bool = True
 
+    moderator_login: str = Field(default="moderator", min_length=3)
+    moderator_password: str = Field(default="stage1-demo", min_length=6)
+    session_cookie_name: str = Field(default="ai_news_session", min_length=3)
+    session_ttl_minutes: int = Field(default=480, ge=30, le=1440)
     moderator_token: str = Field(default="change-me-token", min_length=8)
     sqlite_path: str = "data/service.sqlite3"
 
@@ -80,12 +110,37 @@ class Settings(BaseSettings):
             raise ValueError(f"unsupported timezone: {value}") from exc
         return value
 
+    @field_validator("daily_topics")
+    @classmethod
+    def validate_daily_topics(cls, value: list[str]) -> list[str]:
+        cleaned = [item.strip() for item in value if item and item.strip()]
+        if len(cleaned) < 5:
+            raise ValueError("daily_topics must contain at least 5 non-empty topics")
+        return cleaned
+
+    @field_validator("topic_keywords")
+    @classmethod
+    def validate_topic_keywords(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
+        cleaned: dict[str, list[str]] = {}
+        for topic, keywords in value.items():
+            topic_key = topic.strip()
+            if not topic_key:
+                continue
+            normalized_keywords = [word.strip() for word in keywords if word and word.strip()]
+            cleaned[topic_key] = normalized_keywords
+        return cleaned
+
     @model_validator(mode="after")
     def validate_ratio_sum(self) -> "Settings":
         if round(self.ru_ratio + self.en_ratio, 6) != 1.0:
             raise ValueError("ru_ratio + en_ratio must equal 1.0")
+        if self.post_body_min_chars > self.post_body_max_chars:
+            raise ValueError("post_body_min_chars cannot exceed post_body_max_chars")
         if self.image_required and self.post_without_image_allowed:
             raise ValueError("post_without_image_allowed cannot be true when image_required is true")
+        for topic in self.daily_topics:
+            if topic not in self.topic_keywords:
+                raise ValueError(f"topic_keywords must contain config for topic: {topic}")
         return self
 
 

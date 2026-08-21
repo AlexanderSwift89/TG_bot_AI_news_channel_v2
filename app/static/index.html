@@ -3,516 +3,1030 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AI News Service</title>
+  <title>AI News Web Stage 1</title>
   <style>
     :root {
-      --bg: #0d1526;
-      --card: #15213a;
-      --line: #2a395f;
-      --text: #e7edf8;
-      --muted: #a5b4d2;
-      --ok: #34d399;
-      --warn: #fbbf24;
-      --danger: #f87171;
-      --accent: #60a5fa;
+      --bg: #0b1220;
+      --surface: #121a2b;
+      --surface-2: #1a2337;
+      --text: #e9edf5;
+      --muted: #9fb0cf;
+      --accent: #4da3ff;
+      --ok: #3ecf8e;
+      --warn: #f5b84a;
+      --danger: #ff6b6b;
+      --border: #2a3550;
+      --radius: 14px;
     }
+
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: Inter, Segoe UI, Arial, sans-serif;
-      background: radial-gradient(circle at top, #1b2b4f 0%, var(--bg) 40%);
+      font-family: Inter, Segoe UI, Roboto, Arial, sans-serif;
+      background: radial-gradient(circle at top, #12203d 0%, var(--bg) 45%);
       color: var(--text);
       min-height: 100vh;
     }
+
     .container {
-      width: min(1200px, 94vw);
+      width: min(1200px, 92vw);
       margin: 0 auto;
-      padding: 22px 0 28px;
+      padding: 24px 0 36px;
     }
+
     .topbar {
       display: flex;
-      gap: 12px;
-      align-items: center;
       justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 20px;
       flex-wrap: wrap;
-      margin-bottom: 16px;
     }
-    .title {
-      font-size: 22px;
+
+    .brand {
+      font-size: 20px;
       font-weight: 700;
+      letter-spacing: 0.2px;
     }
-    .token-box {
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 7px 12px;
+      background: rgba(255, 255, 255, 0.02);
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .auth-box {
       display: flex;
       gap: 8px;
       align-items: center;
       flex-wrap: wrap;
+      justify-content: flex-end;
     }
-    input, button, select {
-      background: #0f1830;
-      border: 1px solid var(--line);
-      border-radius: 10px;
-      color: var(--text);
+
+    .auth-input {
+      border: 1px solid var(--border);
+      border-radius: 8px;
       padding: 8px 10px;
-      font-size: 14px;
+      background: #0f1728;
+      color: var(--text);
+      font-size: 13px;
+      min-width: 150px;
     }
-    input[type="text"] { min-width: 260px; }
-    button {
+
+    .auth-btn {
+      border: 1px solid var(--border);
+      background: #1b2b48;
+      color: #d9e8ff;
+      border-radius: 8px;
+      padding: 8px 11px;
+      font-size: 13px;
       cursor: pointer;
       font-weight: 600;
-      background: #1d2d4f;
     }
-    button:hover { border-color: var(--accent); }
-    .status-line {
-      margin: 4px 0 14px;
+
+    .auth-hint {
+      font-size: 12px;
       color: var(--muted);
-      font-size: 13px;
+      width: 100%;
+      text-align: right;
     }
+
+    .auth-state {
+      font-size: 12px;
+      color: var(--muted);
+      padding: 4px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #111a2a;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--ok);
+      box-shadow: 0 0 12px var(--ok);
+    }
+
     .tabs {
       display: flex;
       gap: 8px;
-      margin-bottom: 14px;
+      margin-bottom: 20px;
       flex-wrap: wrap;
     }
-    .tab.active {
-      border-color: var(--accent);
-      background: #1f3a67;
-    }
-    .panel { display: none; }
-    .panel.active { display: block; }
-    .grid {
-      display: grid;
-      grid-template-columns: 1.4fr 0.6fr;
-      gap: 14px;
-    }
-    .card {
-      background: linear-gradient(180deg, #162542, #111b31);
-      border: 1px solid var(--line);
-      border-radius: 14px;
-      padding: 14px;
-    }
-    .card h2, .card h3 {
-      margin: 0 0 10px;
-      font-size: 18px;
-    }
-    .list {
-      display: grid;
-      gap: 10px;
-    }
-    .post {
-      border: 1px solid var(--line);
+
+    .tab {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      padding: 10px 14px;
       border-radius: 10px;
-      padding: 10px;
-      background: #101a2f;
+      cursor: pointer;
+      font-size: 14px;
     }
+
+    .tab.active {
+      color: #fff;
+      border-color: var(--accent);
+      background: #17335f;
+    }
+
+    .tab.locked {
+      opacity: 0.72;
+      border-style: dashed;
+    }
+
+    .panel {
+      display: none;
+      gap: 16px;
+    }
+
+    .panel.active {
+      display: grid;
+    }
+
+    .grid-main {
+      grid-template-columns: 1.35fr 0.65fr;
+      align-items: start;
+    }
+
+    .card {
+      border: 1px solid var(--border);
+      background: linear-gradient(180deg, var(--surface) 0%, #10192a 100%);
+      border-radius: var(--radius);
+      padding: 16px;
+    }
+
+    .title {
+      margin: 0 0 8px;
+      font-size: 22px;
+      line-height: 1.25;
+    }
+
     .meta {
       color: var(--muted);
-      font-size: 12px;
-      margin-bottom: 7px;
-    }
-    .post img {
-      width: 100%;
-      max-height: 220px;
-      object-fit: cover;
-      border-radius: 8px;
-      border: 1px solid var(--line);
-      margin: 8px 0;
-    }
-    .links {
-      margin: 8px 0 0;
-      padding-left: 18px;
       font-size: 13px;
-      color: var(--muted);
+      margin-bottom: 14px;
+      line-height: 1.45;
     }
-    .links a {
-      color: #9ccbff;
+
+    .cover {
+      border-radius: 10px;
+      width: 100%;
+      height: 240px;
+      object-fit: cover;
+      border: 1px solid var(--border);
+      margin-bottom: 14px;
+      background: #0f1728;
+    }
+
+    .post-text {
+      line-height: 1.55;
+      font-size: 15px;
+      margin-bottom: 14px;
+      white-space: pre-wrap;
+    }
+
+    .sources {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--muted);
+      font-size: 14px;
+      display: grid;
+      gap: 4px;
+    }
+
+    .sources a {
+      color: #a8d2ff;
       text-decoration: none;
     }
-    .links a:hover { text-decoration: underline; }
-    .draft-list {
-      max-height: 540px;
-      overflow: auto;
-      display: grid;
-      gap: 8px;
-    }
-    .draft-item {
-      border: 1px solid var(--line);
-      border-radius: 10px;
-      padding: 10px;
-      background: #0f1a31;
-      cursor: pointer;
-    }
-    .draft-item.active { border-color: var(--accent); }
-    .state.awaiting_moderation { color: var(--warn); }
-    .state.approved { color: var(--ok); }
-    .state.published { color: var(--ok); }
-    .state.rejected, .state.skipped { color: var(--danger); }
-    .actions {
-      display: flex;
-      gap: 8px;
-      flex-wrap: wrap;
-      margin-top: 10px;
-    }
-    .events {
-      margin-top: 10px;
-      font-size: 13px;
-      color: var(--muted);
-      border-top: 1px dashed var(--line);
-      padding-top: 10px;
-      display: grid;
-      gap: 6px;
-    }
-    .ops-grid {
+
+    .sources a:hover { text-decoration: underline; }
+
+    .status-list {
       display: grid;
       gap: 10px;
-      grid-template-columns: repeat(2, minmax(220px, 1fr));
     }
-    pre {
+
+    .status {
+      padding: 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface-2);
+    }
+
+    .label {
+      color: var(--muted);
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-bottom: 6px;
+    }
+
+    .value { font-size: 15px; }
+    .ok { color: var(--ok); }
+    .warn { color: var(--warn); }
+    .danger { color: var(--danger); }
+
+    .moderation-layout {
+      grid-template-columns: 1.1fr 0.9fr;
+    }
+
+    textarea {
+      width: 100%;
+      min-height: 140px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #0f1728;
+      color: var(--text);
+      padding: 12px;
+      font-family: inherit;
+      resize: vertical;
+    }
+
+    .buttons {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+    }
+
+    .btn {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-weight: 600;
+      cursor: pointer;
+      background: #17233a;
+      color: #e8efff;
+    }
+
+    .btn.approve {
+      background: #133924;
+      border-color: #1f5a39;
+      color: #aaf3cc;
+    }
+
+    .btn.reject {
+      background: #4a1f27;
+      border-color: #6e2a35;
+      color: #ffc2cb;
+    }
+
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .history {
+      margin-top: 14px;
+      padding: 10px;
+      border-radius: 10px;
+      border: 1px dashed var(--border);
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+    }
+
+    .prompt-logs {
+      margin-top: 14px;
+      display: grid;
+      gap: 10px;
+    }
+
+    .prompt-log {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #0f1728;
+      padding: 12px;
+    }
+
+    .prompt-log-meta {
+      color: var(--muted);
+      font-size: 12px;
+      margin-bottom: 8px;
+    }
+
+    .prompt-log pre {
+      margin: 0 0 10px;
       white-space: pre-wrap;
       word-break: break-word;
+      font-family: Consolas, "Courier New", monospace;
       font-size: 12px;
-      margin: 8px 0 0;
-      color: #d6e4ff;
-      background: #0f1830;
-      border: 1px solid var(--line);
-      border-radius: 8px;
-      padding: 8px;
+      line-height: 1.45;
+      color: #d7e4ff;
+      max-height: 220px;
+      overflow: auto;
     }
-    @media (max-width: 960px) {
-      .grid { grid-template-columns: 1fr; }
-      .ops-grid { grid-template-columns: 1fr; }
-      input[type="text"] { min-width: 180px; }
+
+    .prompt-log pre:last-child {
+      margin-bottom: 0;
+    }
+
+    .queue-item {
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 10px;
+      cursor: pointer;
+    }
+
+    .queue-item.active {
+      border-color: var(--accent);
+      background: #1f2f4f;
+    }
+
+    .queue-item h4 {
+      margin: 0 0 6px;
+      font-size: 15px;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    .notice {
+      border: 1px dashed var(--border);
+      background: #111b2c;
+      border-radius: 10px;
+      padding: 12px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    @media (max-width: 920px) {
+      .grid-main, .moderation-layout { grid-template-columns: 1fr; }
+      .cover { height: 210px; }
+      .auth-hint { text-align: left; }
     }
   </style>
 </head>
 <body>
   <div class="container">
     <div class="topbar">
-      <div class="title">AI News Service · UI + API</div>
-      <div class="token-box">
-        <input id="tokenInput" type="text" placeholder="X-Moderator-Token" />
-        <button id="saveTokenBtn">Сохранить токен</button>
+      <div class="brand">AI News Service · Web v1 Stage 1</div>
+      <div class="chip"><span class="dot"></span>Stage 1 Local / Europe-Moscow / SQLite</div>
+      <div class="auth-box">
+        <span class="auth-state" id="authState">Guest mode</span>
+        <input class="auth-input" id="loginInput" type="text" placeholder="login" value="moderator" />
+        <input class="auth-input" id="passwordInput" type="password" placeholder="password" value="stage1-demo" />
+        <button class="auth-btn" id="signInBtn">Войти</button>
+        <button class="auth-btn hidden" id="signOutBtn">Выйти</button>
+        <div class="auth-hint">Демо-доступ модератора: <strong>moderator / stage1-demo</strong></div>
       </div>
     </div>
-    <div class="status-line" id="statusLine">Готово</div>
 
     <div class="tabs">
-      <button class="tab active" data-tab="feed">Публичная лента</button>
-      <button class="tab" data-tab="moderation">Модерация</button>
-      <button class="tab" data-tab="ops">Ops</button>
+      <button class="tab active" data-tab="public-feed">Публичная лента</button>
+      <button class="tab locked restricted" data-tab="moderation">Кабинет модератора (auth)</button>
+      <button class="tab locked restricted" data-tab="ops">Состояние pipeline (auth)</button>
     </div>
 
-    <section class="panel active" id="feed">
-      <div class="card">
-        <h2>Лента `/feed`</h2>
-        <div class="actions">
-          <button id="refreshFeedBtn">Обновить ленту</button>
+    <section id="public-feed" class="panel active grid-main">
+      <article class="card">
+        <h1 class="title" id="postTitle">Общий пост дня: ожидается публикация</h1>
+        <div class="meta" id="postMeta">Публикация: n/a · Язык: RU</div>
+        <img class="cover hidden" id="postCover" alt="Обложка поста по теме ИИ" />
+        <div class="post-text" id="postText">Пока опубликованных постов нет. После approve и publish здесь появится общий пост дня.</div>
+        <div class="label">Статьи-источники</div>
+        <ol class="sources" id="postSources">
+          <li>Источники пока отсутствуют.</li>
+        </ol>
+      </article>
+
+      <aside class="card hidden" id="dailySummary">
+        <div class="label">Сводка дня</div>
+        <div class="status-list">
+          <div class="status">
+            <div class="label">Тема</div>
+            <div class="value" id="summaryTopic">n/a</div>
+          </div>
+          <div class="status">
+            <div class="label">Источники</div>
+            <div class="value" id="summarySources">RSS/GNews metrics pending</div>
+          </div>
+          <div class="status">
+            <div class="label">Квота языков</div>
+            <div class="value" id="summaryQuota">RU 70% / EN 30%</div>
+          </div>
+          <div class="status">
+            <div class="label">Модерация</div>
+            <div class="value" id="summaryModeration">Ожидается решение</div>
+          </div>
         </div>
-        <div id="feedList" class="list"></div>
-      </div>
+      </aside>
+      <aside class="card" id="dailySummaryGuest">
+        <div class="label">Сводка дня</div>
+        <div class="notice">
+          Этот виджет доступен только авторизованному модератору. Публичной аудитории
+          показывается только общий пост и ссылки на исходные статьи.
+        </div>
+      </aside>
     </section>
 
-    <section class="panel" id="moderation">
-      <div class="grid">
-        <div class="card">
-          <h2>Очередь драфтов</h2>
-          <div class="actions">
-            <select id="stateFilter">
-              <option value="awaiting_moderation">awaiting_moderation</option>
-              <option value="approved">approved</option>
-              <option value="published">published</option>
-              <option value="">all</option>
-            </select>
-            <button id="refreshDraftsBtn">Загрузить драфты</button>
-          </div>
-          <div id="draftList" class="draft-list"></div>
+    <section id="moderation" class="panel moderation-layout">
+      <article class="card">
+        <div class="label" id="draftLabel">Черновик: не выбран</div>
+        <h2 class="title" id="draftTitle">Проверка перед публикацией</h2>
+        <div class="meta" id="draftMeta">deadline_at: n/a · now: n/a</div>
+        <img class="cover hidden" id="draftCover" alt="Превью изображения черновика" />
+        <p class="post-text" id="draftBody">
+          Выберите черновик из очереди справа. После этого станут доступны действия модерации.
+        </p>
+        <div class="label">Статьи-источники</div>
+        <ol class="sources" id="draftSources">
+          <li>Выберите черновик, чтобы проверить источники.</li>
+        </ol>
+
+        <label for="comment" class="label">Комментарий модератора (опционально)</label>
+        <textarea id="comment" placeholder="Например: слишком рекламная формулировка в пункте 2..."></textarea>
+
+        <div class="buttons">
+          <button class="btn approve" id="approveBtn">Approve</button>
+          <button class="btn approve" id="publishBtn">Publish now</button>
+          <button class="btn" id="unpublishBtn">Unpublish</button>
+          <button class="btn" id="reopenBtn">Reopen</button>
+          <button class="btn reject" id="rejectBtn">Reject with comment</button>
+          <button class="btn" id="requestBtn">Request regenerate</button>
         </div>
-        <div class="card">
-          <h3>Выбранный драфт</h3>
-          <div id="draftDetails" class="meta">Выберите драфт слева.</div>
-          <div class="actions">
-            <button id="approveBtn">Approve</button>
-            <button id="rejectBtn">Reject</button>
-            <button id="regenBtn">Regenerate</button>
-            <button id="publishBtn">Publish approved</button>
-          </div>
-          <div class="events" id="eventsBox"></div>
+
+        <div class="history" id="historyBox">
+          История решения: ожидание действия модератора.
         </div>
-      </div>
+
+        <div class="label" style="margin-top: 16px;">Промпты генерации (логи)</div>
+        <div class="prompt-logs" id="promptLogsBox">
+          <div class="notice">Выберите черновик, чтобы увидеть промпты, использованные при формировании контента.</div>
+        </div>
+      </article>
+
+      <aside class="card">
+        <div class="label">Очередь модерации</div>
+        <div id="queueList">
+          <div class="notice">Загрузка очереди...</div>
+        </div>
+      </aside>
     </section>
 
-    <section class="panel" id="ops">
-      <div class="card">
-        <h2>Ops действия</h2>
-        <div class="ops-grid">
-          <div>
-            <button id="ingestBtn">POST /ops/ingest</button>
-            <pre id="ingestOut"></pre>
-          </div>
-          <div>
-            <button id="tickBtn">POST /ops/scheduler/tick</button>
-            <pre id="tickOut"></pre>
-          </div>
+    <section id="ops" class="panel grid-main">
+      <article class="card">
+        <h2 class="title">Состояние ежедневного pipeline</h2>
+        <div class="status-list" id="pipelineList">
+          <div class="status"><span class="label">Scheduler</span><div class="value">loading...</div></div>
         </div>
-      </div>
+      </article>
+      <aside class="card">
+        <div class="label">Надежность и аудит</div>
+        <div class="post-text">
+          Каждый шаг пишет события в SQLite: <code>post_drafts</code>, <code>moderation_events</code>, <code>published_posts</code>.
+          Промпты генерации сохраняются в metadata черновика и доступны модератору для анализа.
+        </div>
+        <div class="status">
+          <div class="label">Idempotency</div>
+          <div class="value">повторный submit решения не меняет финальный статус</div>
+        </div>
+        <div class="label" style="margin-top: 14px;">Промпты последнего черновика</div>
+        <div class="prompt-logs" id="pipelinePromptLogs">
+          <div class="notice">Загрузка логов промптов...</div>
+        </div>
+      </aside>
     </section>
   </div>
 
   <script>
     const tabs = document.querySelectorAll(".tab");
     const panels = document.querySelectorAll(".panel");
-    const statusLine = document.getElementById("statusLine");
-    const tokenInput = document.getElementById("tokenInput");
-    const saveTokenBtn = document.getElementById("saveTokenBtn");
-    const feedList = document.getElementById("feedList");
-    const draftList = document.getElementById("draftList");
-    const draftDetails = document.getElementById("draftDetails");
-    const eventsBox = document.getElementById("eventsBox");
-    const stateFilter = document.getElementById("stateFilter");
-    const ingestOut = document.getElementById("ingestOut");
-    const tickOut = document.getElementById("tickOut");
+    const restrictedTabs = document.querySelectorAll(".tab.restricted");
+    const authState = document.getElementById("authState");
+    const signInBtn = document.getElementById("signInBtn");
+    const signOutBtn = document.getElementById("signOutBtn");
+    const loginInput = document.getElementById("loginInput");
+    const passwordInput = document.getElementById("passwordInput");
+    const dailySummary = document.getElementById("dailySummary");
+    const dailySummaryGuest = document.getElementById("dailySummaryGuest");
+    const queueList = document.getElementById("queueList");
+    const historyBox = document.getElementById("historyBox");
+    const promptLogsBox = document.getElementById("promptLogsBox");
+    const pipelinePromptLogs = document.getElementById("pipelinePromptLogs");
+    const commentInput = document.getElementById("comment");
+    const pipelineList = document.getElementById("pipelineList");
 
-    let selectedDraftId = "";
-    let cachedDrafts = [];
+    let isModeratorAuthorized = false;
+    let pendingDrafts = [];
+    let selectedDraftId = null;
+    let lastDaySummary = null;
 
-    function getToken() {
-      return localStorage.getItem("moderatorToken") || "";
+    function setPostFallback() {
+      document.getElementById("postTitle").textContent = "Общий пост дня: ожидается публикация";
+      document.getElementById("postMeta").textContent = "Публикация: n/a · Язык: RU";
+      const cover = document.getElementById("postCover");
+      cover.removeAttribute("src");
+      cover.classList.add("hidden");
+      document.getElementById("postText").textContent = "Пока опубликованных постов нет. После approve и publish здесь появится общий пост дня.";
+      renderSourceLinks(document.getElementById("postSources"), [], "Источники пока отсутствуют.");
     }
 
-    function setStatus(text, isError = false) {
-      statusLine.textContent = text;
-      statusLine.style.color = isError ? "var(--danger)" : "var(--muted)";
-    }
-
-    async function apiFetch(url, options = {}, authRequired = false) {
-      const headers = options.headers || {};
-      if (authRequired) {
-        const token = getToken();
-        if (!token) {
-          throw new Error("Сохраните X-Moderator-Token в верхнем поле.");
-        }
-        headers["X-Moderator-Token"] = token;
-      }
-      if (!headers["Content-Type"] && options.body) {
-        headers["Content-Type"] = "application/json";
-      }
-      const response = await fetch(url, { ...options, headers });
+    async function apiFetch(url, options = {}) {
+      const response = await fetch(url, {
+        credentials: "include",
+        ...options,
+        headers: {
+          "Content-Type": "application/json",
+          ...(options.headers || {}),
+        },
+      });
       const text = await response.text();
-      let payload;
+      let payload = {};
       try {
         payload = text ? JSON.parse(text) : {};
-      } catch {
+      } catch (_) {
         payload = { raw: text };
       }
       if (!response.ok) {
-        const detail = payload.detail || payload.raw || response.statusText;
-        throw new Error(`${response.status} ${detail}`);
+        throw new Error(payload.detail || payload.raw || `HTTP ${response.status}`);
       }
       return payload;
     }
 
-    function formatDate(iso) {
-      if (!iso) return "n/a";
-      const date = new Date(iso);
-      return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+    function formatDate(value) {
+      if (!value) return "n/a";
+      const date = new Date(value);
+      if (Number.isNaN(date.getTime())) return value;
+      return date.toLocaleString("ru-RU");
     }
 
-    function buildSourceLinks(sourceLinks) {
-      if (!Array.isArray(sourceLinks) || sourceLinks.length === 0) {
-        return "<div class=\"meta\">Источники: n/a</div>";
-      }
-      const items = sourceLinks
-        .map((link) => `<li><a href="${link}" target="_blank" rel="noopener noreferrer">${link}</a></li>`)
-        .join("");
-      return `<ul class="links">${items}</ul>`;
+    function formatPublishStamp(value) {
+      if (!value) return "n/a";
+      // published_at is UTC-naive ISO from the API; interpret as UTC and render in Europe/Moscow.
+      const raw = String(value).trim();
+      const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+      const date = new Date(hasZone ? raw : `${raw.replace(/ /, "T")}Z`);
+      if (Number.isNaN(date.getTime())) return String(value);
+      const parts = new Intl.DateTimeFormat("ru-RU", {
+        timeZone: "Europe/Moscow",
+        hour: "2-digit",
+        minute: "2-digit",
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+        hour12: false,
+      }).formatToParts(date);
+      const get = (type) => parts.find((part) => part.type === type)?.value || "";
+      return `${get("hour")}:${get("minute")} · ${get("day")} ${get("month")} ${get("year")}`;
     }
 
-    async function loadFeed() {
-      setStatus("Загрузка ленты...");
-      const data = await apiFetch("/feed");
-      const items = Array.isArray(data.items) ? data.items : [];
-      feedList.innerHTML = "";
-      if (items.length === 0) {
-        feedList.innerHTML = `<div class="meta">Лента пока пуста. Выполните ingest + approve + publish.</div>`;
-        setStatus("Лента пустая.");
+    function renderPromptLogs(container, logs, emptyMessage) {
+      container.replaceChildren();
+      const items = Array.isArray(logs) ? logs : [];
+      if (!items.length) {
+        const notice = document.createElement("div");
+        notice.className = "notice";
+        notice.textContent = emptyMessage;
+        container.appendChild(notice);
         return;
       }
-      for (const item of items) {
-        const node = document.createElement("article");
-        node.className = "post";
-        const image = item.image_url
-          ? `<img src="${item.image_url}" alt="cover" />`
-          : `<div class="meta">Изображение отсутствует</div>`;
-        node.innerHTML = `
-          <div class="meta">draft_id: ${item.draft_id || "n/a"} · post_date: ${item.post_date || "n/a"}</div>
-          <div>${item.body_ru || ""}</div>
-          ${image}
-          ${buildSourceLinks(item.source_links)}
-        `;
-        feedList.appendChild(node);
+      items.forEach((log, index) => {
+        const card = document.createElement("div");
+        card.className = "prompt-log";
+        const meta = document.createElement("div");
+        meta.className = "prompt-log-meta";
+        meta.textContent = `#${index + 1} · ${log.kind || "unknown"} · ${log.provider || "n/a"} · ${formatDate(log.created_at)}`;
+        const systemLabel = document.createElement("div");
+        systemLabel.className = "label";
+        systemLabel.textContent = "system";
+        const systemPre = document.createElement("pre");
+        systemPre.textContent = log.system_prompt || "(пусто)";
+        const userLabel = document.createElement("div");
+        userLabel.className = "label";
+        userLabel.textContent = "user";
+        const userPre = document.createElement("pre");
+        userPre.textContent = log.user_prompt || "(пусто)";
+        card.append(meta, systemLabel, systemPre, userLabel, userPre);
+        container.appendChild(card);
+      });
+    }
+
+    function renderSourceLinks(container, links, emptyMessage) {
+      container.replaceChildren();
+      const safeLinks = Array.isArray(links) ? links : [];
+      if (!safeLinks.length) {
+        const item = document.createElement("li");
+        item.textContent = emptyMessage;
+        container.appendChild(item);
+        return;
       }
-      setStatus(`Лента загружена: ${items.length} записей.`);
+      safeLinks.forEach((link, idx) => {
+        const item = document.createElement("li");
+        let href = "";
+        let title = "";
+        if (link && typeof link === "object") {
+          href = String(link.url || "").trim();
+          title = String(link.title || "").trim();
+        } else {
+          href = String(link || "").trim();
+        }
+        try {
+          const url = new URL(href);
+          if (!["http:", "https:"].includes(url.protocol)) throw new Error("unsupported URL scheme");
+          const anchor = document.createElement("a");
+          anchor.href = url.href;
+          anchor.target = "_blank";
+          anchor.rel = "noopener noreferrer";
+          anchor.setAttribute("aria-label", `Источник ${idx + 1}`);
+          anchor.textContent = title || url.href;
+          item.appendChild(anchor);
+        } catch (_) {
+          item.textContent = `Недопустимая ссылка на источник: ${title || href || String(link)}`;
+        }
+        container.appendChild(item);
+      });
+    }
+
+    function updateActionButtons(draft) {
+      const state = draft ? draft.state : null;
+      const approveBtn = document.getElementById("approveBtn");
+      const publishBtn = document.getElementById("publishBtn");
+      const unpublishBtn = document.getElementById("unpublishBtn");
+      const reopenBtn = document.getElementById("reopenBtn");
+      const rejectBtn = document.getElementById("rejectBtn");
+      const requestBtn = document.getElementById("requestBtn");
+      approveBtn.disabled = !["awaiting_moderation", "expired_sla"].includes(state);
+      publishBtn.disabled = state !== "approved";
+      unpublishBtn.disabled = state !== "published";
+      reopenBtn.disabled = !["rejected", "expired_sla", "skipped", "approved"].includes(state);
+      rejectBtn.disabled = !["awaiting_moderation", "approved", "expired_sla"].includes(state);
+      requestBtn.disabled = !["awaiting_moderation", "approved", "rejected", "expired_sla", "skipped"].includes(state);
+    }
+
+    function refreshAuthUi() {
+      authState.textContent = isModeratorAuthorized ? "Moderator authorized" : "Guest mode";
+      signInBtn.classList.toggle("hidden", isModeratorAuthorized);
+      signOutBtn.classList.toggle("hidden", !isModeratorAuthorized);
+      dailySummary.classList.toggle("hidden", !isModeratorAuthorized);
+      dailySummaryGuest.classList.toggle("hidden", isModeratorAuthorized);
+      restrictedTabs.forEach((tab) => tab.classList.toggle("locked", !isModeratorAuthorized));
+    }
+
+    async function checkAuth() {
+      try {
+        await apiFetch("/api/moderation/pending");
+        isModeratorAuthorized = true;
+      } catch (_) {
+        isModeratorAuthorized = false;
+      }
+      refreshAuthUi();
+    }
+
+    async function loadPublicPost() {
+      try {
+        const data = await apiFetch("/api/public/posts/latest");
+        if (!data.item) {
+          setPostFallback();
+          return;
+        }
+        const item = data.item;
+        document.getElementById("postTitle").textContent = item.title || "Общий пост дня";
+        document.getElementById("postMeta").textContent = `Публикация: ${formatPublishStamp(item.published_at)} · Язык: RU`;
+        const cover = document.getElementById("postCover");
+        if (item.image_url) {
+          cover.src = item.image_url;
+          cover.classList.remove("hidden");
+        } else {
+          cover.removeAttribute("src");
+          cover.classList.add("hidden");
+        }
+        cover.alt = item.title || "Обложка поста";
+        document.getElementById("postText").textContent = item.body_ru || "Контент отсутствует";
+        const links = Array.isArray(item.source_links) ? item.source_links : [];
+        renderSourceLinks(document.getElementById("postSources"), links, "Источники не указаны.");
+      } catch (_) {
+        setPostFallback();
+      }
+    }
+
+    function applyDaySummary(summary) {
+      lastDaySummary = summary || null;
+      if (!summary) {
+        document.getElementById("summaryTopic").textContent = "n/a";
+        document.getElementById("summarySources").textContent = "RSS/GNews metrics pending";
+        document.getElementById("summaryQuota").textContent = "RU 70% / EN 30%";
+        document.getElementById("summaryModeration").textContent = "Ожидается решение";
+        return;
+      }
+      document.getElementById("summaryTopic").textContent = summary.topic || "n/a";
+      document.getElementById("summarySources").textContent = summary.sources || "RSS/GNews metrics pending";
+      const quota = document.getElementById("summaryQuota");
+      quota.textContent = summary.quota || "RU 70% / EN 30%";
+      quota.className = "value";
+      if (String(summary.quota || "").includes("соблюдена")) quota.classList.add("ok");
+      else if (String(summary.quota || "").includes("fallback")) quota.classList.add("warn");
+      const moderation = document.getElementById("summaryModeration");
+      moderation.textContent = summary.moderation || "Ожидается решение";
+      moderation.className = "value";
+      if (String(summary.moderation || "").toLowerCase().includes("approved")) moderation.classList.add("ok");
+      else if (String(summary.moderation || "").includes("skipped") || String(summary.moderation || "").includes("Отклонено")) {
+        moderation.classList.add("danger");
+      } else {
+        moderation.classList.add("warn");
+      }
+    }
+
+    function bindCoverFallback(cover) {
+      cover.addEventListener("error", () => {
+        cover.removeAttribute("src");
+        cover.classList.add("hidden");
+      });
     }
 
     function renderDraftDetails(draft) {
       if (!draft) {
-        draftDetails.textContent = "Выберите драфт слева.";
-        eventsBox.innerHTML = "";
+        document.getElementById("draftLabel").textContent = "Черновик: не выбран";
+        document.getElementById("draftTitle").textContent = "Проверка перед публикацией";
+        document.getElementById("draftMeta").textContent = "deadline_at: n/a · now: n/a";
+        document.getElementById("draftBody").textContent = "Выберите черновик из очереди справа. После этого станут доступны действия модерации.";
+        const cover = document.getElementById("draftCover");
+        cover.removeAttribute("src");
+        cover.classList.add("hidden");
+        renderSourceLinks(
+          document.getElementById("draftSources"),
+          [],
+          "Выберите черновик, чтобы проверить источники.",
+        );
+        historyBox.textContent = "История решения: ожидание действия модератора.";
+        renderPromptLogs(
+          promptLogsBox,
+          [],
+          "Выберите черновик, чтобы увидеть промпты, использованные при формировании контента.",
+        );
+        applyDaySummary(lastDaySummary);
+        updateActionButtons(null);
         return;
       }
-      draftDetails.innerHTML = `
-        <div><strong>draft_id:</strong> ${draft.draft_id}</div>
-        <div><strong>state:</strong> <span class="state ${draft.state}">${draft.state}</span></div>
-        <div><strong>created_at:</strong> ${formatDate(draft.created_at)}</div>
-        <div><strong>deadline:</strong> ${formatDate(draft.moderation_deadline_at)}</div>
-        <div><strong>scheduled_post_date:</strong> ${draft.scheduled_post_date || "n/a"}</div>
-        <div><strong>regenerate_attempts:</strong> ${draft.regenerate_attempts}</div>
-        <div><strong>skip_reason:</strong> ${draft.skip_reason || "n/a"}</div>
-        <hr style="border-color: var(--line);" />
-        <div>${draft.body_ru || ""}</div>
-        ${draft.image_url ? `<img style="width:100%;margin-top:8px;border:1px solid var(--line);border-radius:8px;" src="${draft.image_url}" alt="draft image" />` : ""}
-        ${buildSourceLinks(draft.source_links)}
-      `;
+      document.getElementById("draftLabel").textContent = `Черновик #${draft.draft_id}`;
+      document.getElementById("draftTitle").textContent = draft.title || "Проверка перед публикацией";
+      document.getElementById("draftMeta").textContent = `status: ${draft.state} · deadline_at: ${formatDate(draft.moderation_deadline_at)} · now: ${formatDate(new Date().toISOString())}`;
+      document.getElementById("draftBody").textContent = draft.body_ru || "Текст черновика отсутствует";
+      const cover = document.getElementById("draftCover");
+      if (draft.image_url) {
+        cover.src = draft.image_url;
+        cover.alt = draft.title || "Превью изображения черновика";
+        cover.classList.remove("hidden");
+      } else {
+        cover.removeAttribute("src");
+        cover.classList.add("hidden");
+      }
+      renderSourceLinks(
+        document.getElementById("draftSources"),
+        draft.source_links,
+        "Источники не указаны.",
+      );
+      renderPromptLogs(
+        promptLogsBox,
+        draft.prompt_logs,
+        "Для этого черновика логи промптов пока отсутствуют.",
+      );
+      updateActionButtons(draft);
     }
 
     async function loadDraftEvents(draftId) {
       if (!draftId) {
-        eventsBox.innerHTML = "";
+        historyBox.textContent = "История решения: ожидание действия модератора.";
         return;
       }
-      const data = await apiFetch(`/moderation/events/${encodeURIComponent(draftId)}`, {}, true);
-      const items = Array.isArray(data.items) ? data.items : [];
-      if (items.length === 0) {
-        eventsBox.innerHTML = "<div>Событий модерации пока нет.</div>";
-        return;
+      try {
+        const data = await apiFetch(`/api/moderation/${encodeURIComponent(draftId)}/events`);
+        const items = Array.isArray(data.items) ? data.items : [];
+        if (!items.length) {
+          historyBox.textContent = "История решения: событий модерации пока нет.";
+          return;
+        }
+        historyBox.textContent = items.map((item) => {
+          const comment = item.comment_text ? ` · comment="${item.comment_text}"` : "";
+          return `${formatDate(item.created_at)} · ${item.action} · actor=${item.actor}${comment}`;
+        }).join("\n");
+      } catch (error) {
+        historyBox.textContent = `Не удалось загрузить историю: ${error.message}`;
       }
-      eventsBox.innerHTML = items
-        .map((item) => `<div>${formatDate(item.created_at)} · ${item.action} · request_id=${item.request_id}</div>`)
-        .join("");
     }
 
-    function renderDraftList() {
-      draftList.innerHTML = "";
-      if (cachedDrafts.length === 0) {
-        draftList.innerHTML = `<div class="meta">Нет драфтов для выбранного фильтра.</div>`;
+    function renderQueue() {
+      if (!pendingDrafts.length) {
+        queueList.innerHTML = "<div class='notice'>Очередь пуста. Создайте новый драфт через scheduler/ingest.</div>";
+        selectedDraftId = null;
         renderDraftDetails(null);
         return;
       }
-      for (const draft of cachedDrafts) {
-        const node = document.createElement("div");
-        node.className = "draft-item" + (draft.draft_id === selectedDraftId ? " active" : "");
-        node.innerHTML = `
-          <div><strong>${draft.draft_id}</strong></div>
-          <div class="meta">state: <span class="state ${draft.state}">${draft.state}</span></div>
-          <div class="meta">created: ${formatDate(draft.created_at)}</div>
-        `;
+      if (!selectedDraftId || !pendingDrafts.find((item) => item.draft_id === selectedDraftId)) {
+        selectedDraftId = pendingDrafts[0].draft_id;
+      }
+      queueList.replaceChildren();
+      pendingDrafts.forEach((draft) => {
+        const item = document.createElement("div");
+        item.className = `queue-item ${draft.draft_id === selectedDraftId ? "active" : ""}`;
+        item.dataset.draftId = draft.draft_id;
+        const title = document.createElement("h4");
+        title.textContent = `#${draft.draft_id} · ${draft.title || "Общий пост"}`;
+        const meta = document.createElement("div");
+        meta.className = "meta";
+        meta.textContent = `status: ${draft.state} · SLA: ${formatDate(draft.moderation_deadline_at)}`;
+        item.append(title, meta);
+        queueList.appendChild(item);
+      });
+      document.querySelectorAll(".queue-item").forEach((node) => {
         node.addEventListener("click", async () => {
-          selectedDraftId = draft.draft_id;
-          renderDraftList();
-          renderDraftDetails(draft);
-          try {
-            await loadDraftEvents(draft.draft_id);
-          } catch (error) {
-            setStatus(String(error), true);
-          }
+          selectedDraftId = node.dataset.draftId;
+          renderQueue();
+          const selected = pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null;
+          renderDraftDetails(selected);
+          await loadDraftEvents(selectedDraftId);
         });
-        draftList.appendChild(node);
-      }
-      const selected = cachedDrafts.find((d) => d.draft_id === selectedDraftId) || cachedDrafts[0];
-      selectedDraftId = selected.draft_id;
+      });
+      const selected = pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null;
       renderDraftDetails(selected);
-      loadDraftEvents(selectedDraftId).catch((error) => setStatus(String(error), true));
+      loadDraftEvents(selectedDraftId);
     }
 
-    async function loadDrafts() {
-      setStatus("Загрузка драфтов...");
-      const filterValue = stateFilter.value;
-      const query = filterValue ? `?state=${encodeURIComponent(filterValue)}` : "";
-      const data = await apiFetch(`/moderation/drafts${query}`, {}, true);
-      cachedDrafts = Array.isArray(data.items) ? data.items : [];
-      renderDraftList();
-      setStatus(`Драфты загружены: ${cachedDrafts.length}`);
-    }
-
-    async function sendModeration(action) {
-      if (!selectedDraftId) {
-        throw new Error("Сначала выберите драфт.");
+    async function loadPendingDrafts() {
+      if (!isModeratorAuthorized) {
+        pendingDrafts = [];
+        renderQueue();
+        return;
       }
-      const requestId = `web-${action}-${Date.now()}`;
-      await apiFetch(
-        "/moderation/decision",
-        {
-          method: "POST",
-          body: JSON.stringify({ draft_id: selectedDraftId, request_id: requestId, action }),
-        },
-        true
-      );
-      setStatus(`Модерация выполнена: ${action}`);
-      await loadDrafts();
-      await loadFeed();
+      try {
+        const data = await apiFetch("/api/moderation/pending");
+        pendingDrafts = Array.isArray(data.items) ? data.items : [];
+      } catch (_) {
+        pendingDrafts = [];
+      }
+      renderQueue();
     }
 
-    async function publishApproved() {
-      if (!selectedDraftId) {
-        throw new Error("Сначала выберите драфт.");
+    async function loadPipeline() {
+      if (!isModeratorAuthorized) {
+        pipelineList.innerHTML = "<div class='status'><span class='label'>Pipeline</span><div class='value'>Требуется авторизация модератора</div></div>";
+        renderPromptLogs(pipelinePromptLogs, [], "Требуется авторизация модератора");
+        return;
       }
-      await apiFetch(
-        "/ops/publish-approved",
-        {
+      try {
+        const data = await apiFetch("/api/pipeline/status/latest");
+        const stages = Array.isArray(data.stages) ? data.stages : [];
+        pipelineList.replaceChildren();
+        applyDaySummary(data.summary || null);
+        renderPromptLogs(
+          pipelinePromptLogs,
+          data.prompt_logs,
+          "Логи промптов для последнего черновика отсутствуют.",
+        );
+        stages.forEach((stage) => {
+          const styleClass = stage.status === "done"
+            ? "ok"
+            : (stage.status === "failed" ? "danger" : (stage.status === "degraded" || stage.status === "running" ? "warn" : ""));
+          const extra = stage.deadline_at ? ` · deadline: ${formatDate(stage.deadline_at)}` : "";
+          const item = document.createElement("div");
+          item.className = "status";
+          const label = document.createElement("span");
+          label.className = "label";
+          label.textContent = stage.name || "unknown";
+          const value = document.createElement("div");
+          value.className = `value ${styleClass}`;
+          value.textContent = `${stage.status || "unknown"}: ${stage.result || "n/a"}${extra}`;
+          item.append(label, value);
+          pipelineList.appendChild(item);
+        });
+      } catch (error) {
+        pipelineList.replaceChildren();
+        const item = document.createElement("div");
+        item.className = "status";
+        const label = document.createElement("span");
+        label.className = "label";
+        label.textContent = "Pipeline";
+        const value = document.createElement("div");
+        value.className = "value danger";
+        value.textContent = error.message;
+        item.append(label, value);
+        pipelineList.appendChild(item);
+        renderPromptLogs(pipelinePromptLogs, [], `Не удалось загрузить промпты: ${error.message}`);
+      }
+    }
+
+    async function submitModeration(action) {
+      if (!selectedDraftId) {
+        alert("Сначала выберите черновик в очереди модерации.");
+        return;
+      }
+      const payload = {
+        request_id: `web-${action}-${Date.now()}`,
+        comment_text: commentInput.value.trim() || null,
+      };
+      try {
+        const data = await apiFetch(`/api/moderation/${encodeURIComponent(selectedDraftId)}/${action}`, {
           method: "POST",
-          body: JSON.stringify({ draft_id: selectedDraftId }),
-        },
-        true
-      );
-      setStatus("Publish approved выполнен.");
-      await loadDrafts();
-      await loadFeed();
+          body: JSON.stringify(payload),
+        });
+        if (data.effective_draft_id && data.effective_draft_id !== selectedDraftId) {
+          selectedDraftId = data.effective_draft_id;
+        }
+        await loadPendingDrafts();
+        await loadPublicPost();
+        await loadPipeline();
+      } catch (error) {
+        alert(`Ошибка модерации: ${error.message}`);
+      }
+    }
+
+    async function submitPublishNow() {
+      if (!selectedDraftId) {
+        alert("Сначала выберите черновик в очереди модерации.");
+        return;
+      }
+      try {
+        await apiFetch(`/api/moderation/${encodeURIComponent(selectedDraftId)}/publish`, {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        await loadPendingDrafts();
+        await loadPublicPost();
+        await loadPipeline();
+      } catch (error) {
+        alert(`Ошибка публикации: ${error.message}`);
+      }
     }
 
     tabs.forEach((tab) => {
       tab.addEventListener("click", () => {
-        tabs.forEach((item) => item.classList.remove("active"));
-        panels.forEach((item) => item.classList.remove("active"));
+        if (tab.classList.contains("restricted") && !isModeratorAuthorized) {
+          alert("Раздел доступен только модератору. Выполните вход по логину и паролю.");
+          return;
+        }
+        tabs.forEach((t) => t.classList.remove("active"));
+        panels.forEach((p) => p.classList.remove("active"));
         tab.classList.add("active");
-        document.getElementById(tab.dataset.tab).classList.add("active");
+        const panel = document.getElementById(tab.dataset.tab);
+        if (panel) panel.classList.add("active");
       });
     });
 
-    saveTokenBtn.addEventListener("click", () => {
-      localStorage.setItem("moderatorToken", tokenInput.value.trim());
-      setStatus("Токен сохранен в localStorage браузера.");
-    });
-    document.getElementById("refreshFeedBtn").addEventListener("click", () => loadFeed().catch((error) => setStatus(String(error), true)));
-    document.getElementById("refreshDraftsBtn").addEventListener("click", () => loadDrafts().catch((error) => setStatus(String(error), true)));
-    document.getElementById("approveBtn").addEventListener("click", () => sendModeration("approve").catch((error) => setStatus(String(error), true)));
-    document.getElementById("rejectBtn").addEventListener("click", () => sendModeration("reject").catch((error) => setStatus(String(error), true)));
-    document.getElementById("regenBtn").addEventListener("click", () => sendModeration("regenerate").catch((error) => setStatus(String(error), true)));
-    document.getElementById("publishBtn").addEventListener("click", () => publishApproved().catch((error) => setStatus(String(error), true)));
-
-    document.getElementById("ingestBtn").addEventListener("click", async () => {
+    signInBtn.addEventListener("click", async () => {
       try {
-        const payload = await apiFetch("/ops/ingest", { method: "POST" }, true);
-        ingestOut.textContent = JSON.stringify(payload, null, 2);
-        setStatus("Ingest успешно выполнен.");
-        await loadDrafts();
+        await apiFetch("/api/auth/login", {
+          method: "POST",
+          body: JSON.stringify({
+            login: loginInput.value.trim(),
+            password: passwordInput.value,
+          }),
+        });
+        isModeratorAuthorized = true;
+        refreshAuthUi();
+        await loadPendingDrafts();
+        await loadPipeline();
       } catch (error) {
-        setStatus(String(error), true);
+        alert(`Не удалось войти: ${error.message}`);
       }
     });
 
-    document.getElementById("tickBtn").addEventListener("click", async () => {
+    signOutBtn.addEventListener("click", async () => {
       try {
-        const payload = await apiFetch("/ops/scheduler/tick", { method: "POST" }, true);
-        tickOut.textContent = JSON.stringify(payload, null, 2);
-        setStatus("Scheduler tick выполнен.");
-        await loadDrafts();
-        await loadFeed();
-      } catch (error) {
-        setStatus(String(error), true);
-      }
+        await apiFetch("/api/auth/logout", { method: "POST", body: "{}" });
+      } catch (_) {}
+      isModeratorAuthorized = false;
+      refreshAuthUi();
+      tabs.forEach((t) => t.classList.remove("active"));
+      panels.forEach((p) => p.classList.remove("active"));
+      document.querySelector('.tab[data-tab="public-feed"]').classList.add("active");
+      document.getElementById("public-feed").classList.add("active");
+      await loadPendingDrafts();
+      await loadPipeline();
     });
 
-    tokenInput.value = getToken();
-    loadFeed().catch((error) => setStatus(String(error), true));
+    document.getElementById("approveBtn").addEventListener("click", () => submitModeration("approve"));
+    document.getElementById("publishBtn").addEventListener("click", () => submitPublishNow());
+    document.getElementById("unpublishBtn").addEventListener("click", () => submitModeration("unpublish"));
+    document.getElementById("reopenBtn").addEventListener("click", () => submitModeration("reopen"));
+    document.getElementById("rejectBtn").addEventListener("click", () => submitModeration("reject"));
+    document.getElementById("requestBtn").addEventListener("click", () => submitModeration("regenerate"));
+
+    updateActionButtons(null);
+
+    bindCoverFallback(document.getElementById("postCover"));
+    bindCoverFallback(document.getElementById("draftCover"));
+
+    async function bootstrap() {
+      refreshAuthUi();
+      await checkAuth();
+      await loadPublicPost();
+      await loadPendingDrafts();
+      await loadPipeline();
+    }
+
+    bootstrap();
   </script>
 </body>
 </html>

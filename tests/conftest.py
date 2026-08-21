@@ -13,7 +13,23 @@ from app.service import AINewsService
 
 @pytest.fixture()
 def settings() -> Settings:
-    return Settings(sqlite_path=":memory:", moderator_token="test-token")
+    return Settings(
+        sqlite_path=":memory:",
+        moderator_token="test-token",
+        content_provider="local",
+        image_provider="local",
+        source_provider="local",
+        yandex_art_api_key="",
+        deepseek_api_key="",
+        gigachat_api_key="",
+        gnews_api_key="",
+        rss_urls=[],
+        publish_time="09:00",
+        timezone="Europe/Moscow",
+        max_regenerate_attempts=0,
+        post_body_min_chars=900,
+        post_body_max_chars=1400,
+    )
 
 
 @pytest.fixture()

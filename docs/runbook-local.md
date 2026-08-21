@@ -5,7 +5,8 @@ This runbook describes full local setup, launch, verification, and diagnostics f
 Service defaults:
 - Web UI: `http://127.0.0.1:8000/`
 - API host: `http://127.0.0.1:8000`
-- Main endpoints: `GET /feed`, `POST /moderation/decision`, `POST /ops/publish-approved`
+- Moderator token: `change-me-token` (`X-Moderator-Token`; change outside local development)
+- Scheduler: disabled (`SCHEDULER_ENABLED=false`)
 - Local DB: `data/service.sqlite3` (SQLite)
 
 ---
@@ -53,16 +54,28 @@ The service loads env vars from `.env` automatically (`pydantic-settings`).
 Minimum recommended values:
 
 ```dotenv
-MODERATOR_TOKEN=local-dev-token-123
-RSS_URLS=["https://example.com/rss","https://example.org/rss"]
+MODERATOR_LOGIN=moderator
+MODERATOR_PASSWORD=stage1-demo
+SESSION_COOKIE_NAME=ai_news_session
+MODERATOR_TOKEN=change-me-token
+SCHEDULER_ENABLED=false
+SOURCE_PROVIDER=local
+DAILY_TOPICS=["llm_and_agents","ai_in_business","ai_in_development","robotics_and_hardware","ai_regulation_and_security"]
+TOPIC_KEYWORDS={"llm_and_agents":["llm","agent","copilot","gpt","claude","prompt"],"ai_in_business":["startup","funding","enterprise","рынок","бизнес","productivity"],"ai_in_development":["open source","framework","model release","api","benchmark","sdk"],"robotics_and_hardware":["robot","drone","chip","npu","gpu","edge ai"],"ai_regulation_and_security":["safety","regulation","compliance","ethics","privacy","risk"]}
+RSS_URLS=[]
 GNEWS_API_KEY=
 SQLITE_PATH=data/service.sqlite3
 ```
 
 Notes:
-- `MODERATOR_TOKEN` is required for `POST /moderation/decision`.
+- `MODERATOR_LOGIN` and `MODERATOR_PASSWORD` are used by `POST /api/auth/login`.
+- `MODERATOR_TOKEN` is the single token used by every canonical moderation endpoint and every legacy/ops script call through `X-Moderator-Token`. Commands below use the `.env.example` value `change-me-token`.
+- Cookie sessions are kept in an in-memory dictionary, expire after `SESSION_TTL_MINUTES`, disappear on restart, and are not shared between worker processes.
 - `RSS_URLS` must be valid JSON-like list syntax.
-- If `GNEWS_API_KEY` is empty, GNews ingestion returns no items (expected in local stub mode).
+- `DAILY_TOPICS` and `TOPIC_KEYWORDS` must be valid JSON (`topic_keywords` must contain every topic from `daily_topics`).
+- `SOURCE_PROVIDER=local` or `auto` with empty `RSS_URLS` and empty `GNEWS_API_KEY` uses the built-in demo corpus. If `RSS_URLS` or a GNews key is set, the collector fetches **current articles** from those feeds even under `local`/`auto`: title, description, and the article permalink, not the feed URL itself.
+- Daily thematic selection is LLM-first; if provider selection fails, keyword fallback is used and logged in draft metadata.
+- `SOURCE_PROVIDER=auto` uses the demo corpus only when both `RSS_URLS` and `GNEWS_API_KEY` are empty. If feeds or a GNews key are configured, live items are used; `real` always uses the network.
 - `PUBLISH_TIME` must be `HH:MM`.
 - `RU_RATIO + EN_RATIO` must equal `1.0`.
 - Keep `IMAGE_REQUIRED=true` and `POST_WITHOUT_IMAGE_ALLOWED=false` unless intentionally testing edge cases.
@@ -72,8 +85,11 @@ Notes:
 Use this profile when you need a realistic local verification with external sources and real provider API calls.
 
 ```dotenv
-MODERATOR_TOKEN=local-dev-token-123
-RSS_URLS=["https://lenta.ru/rss/news","https://habr.com/ru/rss/news/?fl=ru","https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml"]
+MODERATOR_LOGIN=moderator
+MODERATOR_PASSWORD=stage1-demo
+SESSION_COOKIE_NAME=ai_news_session
+MODERATOR_TOKEN=change-me-token
+RSS_URLS=["https://techcrunch.com/category/artificial-intelligence/feed/","https://venturebeat.com/category/ai/feed/","https://www.technologyreview.com/topic/artificial-intelligence/feed/","https://rss.arxiv.org/rss/cs.ai","https://openai.com/news/rss.xml","https://habr.com/ru/rss/hubs/artificial_intelligence/articles/?fl=ru","https://habr.com/ru/rss/flows/ai_and_ml/articles/?fl=ru","https://habr.com/ru/rss/hubs/machine_learning/articles/?fl=ru","https://nplus1.ru/rss"]
 GNEWS_API_KEY=<REAL_GNEWS_API_KEY>
 DEEPSEEK_API_KEY=<REAL_DEEPSEEK_API_KEY>
 GIGACHAT_API_KEY=<REAL_GIGACHAT_API_KEY_OR_GATEWAY_TOKEN>
@@ -85,10 +101,13 @@ IMAGE_PROVIDER=auto
 SCHEDULER_ENABLED=true
 ```
 
+Canonical live RSS sample list (same as commented example in `.env.example`). Smaller smoke sets are fine for ad-hoc checks, but keep this list as the shared real-profile reference.
 Important:
-- Real providers are enabled when `SOURCE_PROVIDER`, `CONTENT_PROVIDER`, and `IMAGE_PROVIDER` are `auto`/real provider values and required API credentials are present.
+- Source behavior follows the exact `SOURCE_PROVIDER=auto` rule above; content/image `auto` behavior depends on their credentials.
 - `CONTENT_PROVIDER=auto` prefers DeepSeek, then GigaChat, then local fallback.
 - `IMAGE_PROVIDER=auto` prefers YandexART, then local fallback.
+- The required published article is an analytical piece in `body_ru`; `source_links` are rendered separately below it in the `Статьи-источники` block. `_generate_post_local()` provides a deterministic analytical RU text without URLs, independent bullet cards, or meta phrases like `Тема дня:`.
+- Required YandexART flow is `body_ru -> dedicated DeepSeek/GigaChat image-prompt call -> YandexART`. The implementation performs that second call over the complete article; provider smoke tests should capture both text calls and the exact prompt supplied to YandexART. The local prompt is only for the offline image provider.
 - Real publication in local mode means: draft approved and published, then visible through `GET /feed` and on the local web site.
 
 ### 3.2 Real provider smoke checks (outside app stubs)
@@ -101,7 +120,7 @@ DeepSeek (chat completion):
 curl -sS https://api.deepseek.com/v1/chat/completions \
   -H "Authorization: Bearer $DEEPSEEK_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"model":"deepseek-chat","messages":[{"role":"user","content":"Return exactly: OK-DEEPSEEK"}],"temperature":0}' 
+  -d '{"model":"deepseek-chat","messages":[{"role":"user","content":"Return exactly: OK-DEEPSEEK"}],"temperature":0}'
 ```
 
 GigaChat (chat completion):
@@ -129,9 +148,37 @@ SCHEDULER_AUTO_PUBLISH_APPROVED=true
 ```
 
 Behavior:
-- Mon-Fri: scheduler prepares daily draft for current date, then publishes once moderation state becomes `approved`.
+- The app uses its own in-process `SchedulerRuntime`: one daemon thread calls `run_scheduler_tick()` at the configured interval. It is not APScheduler and has no durable/distributed job storage.
+- Before `PUBLISH_TIME`, a tick returns `waiting_publish_time`; a daily draft is created only at or after `PUBLISH_TIME`. `DRAFT_LEAD_TIME_HOURS` is currently not used.
+- Mon-Fri: scheduler prepares/uses the daily draft at or after publish time and, when `SCHEDULER_AUTO_PUBLISH_APPROVED=true`, publishes once its state is `approved`.
 - Sat: skip day.
-- Sun: builds weekly digest from the latest Mon-Fri published days.
+- Sun: builds a digest from the preceding Mon-Fri dates. It stores `week_key` as the Sunday ISO date and wraps the post bodies in `body_ru` beginning with `Недельный AI digest:`; this is not a separately generated summary.
+- Moderation reminders are emitted only to process stdout.
+- Weekday-to-topic mapping is positional and fixed: Monday-Friday use `DAILY_TOPICS[0]` through `[4]`.
+
+### 3.4 Expected local demo result in the web UI
+
+The default local profile (`SOURCE_PROVIDER=local` or `auto` with empty RSS/GNews, `CONTENT_PROVIDER=auto` without text-LLM keys, `IMAGE_PROVIDER=auto` without YandexART keys) is supposed to look like a daily review, not like a source-collector dump.
+
+After `POST /ops/ingest` → approve → `POST /ops/publish-approved` (or a scheduler tick after approve), the public feed should show:
+- a Russian headline that starts with a fact or question (first line of `body_ru`), without the meta phrase `Тема дня:` and without `RSS item from ...`;
+- an analytical `body_ru` built from current article titles and RSS/GNews descriptions, with a concrete structure and a `Что это значит для индустрии:` closing block, not a numbered list of feed URLs;
+- a publication meta line like `Публикация: HH:MM · D месяц YYYY · Язык: RU`;
+- `Статьи-источники` with current article permalinks such as `https://habr.com/ru/articles/...` or `https://techcrunch.com/2026/...`, not `{rss-feed}/article`;
+- a visible cover image (`data:image/svg+xml;base64,...` for the offline image provider).
+
+After moderator login, `Сводка дня` is filled from the latest draft metadata via `GET /api/pipeline/status/latest`:
+- **Тема** — topic label, for example `LLM и агенты`, not `n/a` and not the first line of `body_ru`;
+- **Источники** — `RSS: N · GNews: M · Selected: K`;
+- **Квота языков** — `RU 70% / EN 30%` plus `соблюдена` or `fallback`;
+- **Модерация** — actual draft state (`Ожидается решение`, `Approved и опубликовано`, and so on).
+
+Moderator also sees generation prompt logs:
+- in the moderation cabinet for the selected draft;
+- in the pipeline panel for the latest draft;
+- via `GET /api/moderation/{draft_id}/prompts` and `prompt_logs` fields in pending/pipeline responses.
+
+Already published rows are not rewritten in place. If the feed still shows an old plumbing post, ingest a new draft and publish it; the public UI always renders the latest `published_posts` row.
 
 ---
 
@@ -179,6 +226,16 @@ DB persistence check:
 
 ## 6) API smoke checks
 
+Canonical API list:
+- public: `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}`, `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}`;
+- auth: `POST /api/auth/login`, `POST /api/auth/logout`;
+- moderation: `GET /api/moderation/pending`, `GET /api/moderation/{draft_id}/events`, `GET /api/moderation/{draft_id}/prompts`, `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`;
+- pipeline: `GET /api/pipeline/status/latest`, `GET /api/pipeline/status/{run_id}`.
+
+Current pipeline limitation: the `{run_id}` route echoes the supplied ID but reconstructs stages from the newest draft. Stage 1 does not persist pipeline runs or resolve status by run ID.
+
+Compatibility/ops routes are `GET /feed`, `GET /moderation/drafts`, `GET /moderation/events/{draft_id}`, `POST /moderation/decision`, `POST /ops/ingest`, `POST /ops/publish-approved`, and `POST /ops/scheduler/tick`.
+
 ### 6.0 Web UI availability
 
 ```bash
@@ -190,33 +247,44 @@ Expected: `200 OK` and HTML response.
 ### 6.1 Basic availability
 
 ```bash
-curl -i http://127.0.0.1:8000/feed
+curl -i http://127.0.0.1:8000/api/public/posts/latest
 ```
 
-Expected: `200 OK` and JSON with `items` array.
+Expected: `200 OK` and JSON with `item`.
 
-### 6.2 Moderation endpoint auth behavior
+### 6.2 Auth and moderation behavior
 
-Without token:
+Login first:
 
 ```bash
-curl -i -X POST http://127.0.0.1:8000/moderation/decision \
+curl -i -X POST http://127.0.0.1:8000/api/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"draft_id":"x","request_id":"x","action":"approve"}'
+  -c cookies.txt \
+  -d '{"login":"moderator","password":"stage1-demo"}'
+```
+
+Expected: `200 OK` and session cookie.
+
+Without auth (expected rejection):
+
+```bash
+curl -i -X POST http://127.0.0.1:8000/api/moderation/non-existent/approve \
+  -H "Content-Type: application/json" \
+  -d '{"request_id":"req-1"}'
 ```
 
 Expected: `401 Unauthorized`.
 
-With token (format check only; may still fail with `draft not found` if ID does not exist):
+With session cookie:
 
 ```bash
-curl -i -X POST http://127.0.0.1:8000/moderation/decision \
+curl -i -X POST http://127.0.0.1:8000/api/moderation/non-existent/approve \
   -H "Content-Type: application/json" \
-  -H "X-Moderator-Token: local-dev-token-123" \
-  -d '{"draft_id":"non-existent","request_id":"req-1","action":"approve"}'
+  -b cookies.txt \
+  -d '{"request_id":"req-2"}'
 ```
 
-Expected: `400` with `draft not found` (this means auth is correct).
+Expected: `400` with `draft not found` (this means auth/session is correct).
 
 ### 6.3 Ops endpoints (manual trigger for real run)
 
@@ -224,27 +292,27 @@ Create draft from real sources through API:
 
 ```bash
 curl -sS -X POST http://127.0.0.1:8000/ops/ingest \
-  -H "X-Moderator-Token: local-dev-token-123"
+  -H "X-Moderator-Token: change-me-token"
 ```
 
 Run one scheduler tick manually:
 
 ```bash
 curl -sS -X POST http://127.0.0.1:8000/ops/scheduler/tick \
-  -H "X-Moderator-Token: local-dev-token-123"
+  -H "X-Moderator-Token: change-me-token"
 ```
 
 ---
 
 ## 7) End-to-end local scenario with real sources and real publication (ingest -> moderate -> publish -> feed)
 
-Use API/manual tick so the same path is used as in server runtime.
+This section exercises the explicit operations path. `POST /ops/ingest` creates an unscheduled draft (`scheduled_post_date` is empty), so scheduler lookup will not publish that draft; pair it with the immediate `/ops/publish-approved` override below. Use the scheduler-only scenario in `docs/manual-scenarios-checklist.md` to verify scheduled publication.
 
 ### 7.1 Create draft from sources
 
 ```bash
 curl -sS -X POST http://127.0.0.1:8000/ops/ingest \
-  -H "X-Moderator-Token: local-dev-token-123"
+  -H "X-Moderator-Token: change-me-token"
 ```
 
 Expected:
@@ -256,20 +324,22 @@ Save the printed `draft_id` for next steps.
 ### 7.2 Approve draft via API
 
 ```bash
-curl -sS -X POST http://127.0.0.1:8000/moderation/decision \
+curl -sS -X POST http://127.0.0.1:8000/api/moderation/<DRAFT_ID>/approve \
   -H "Content-Type: application/json" \
-  -H "X-Moderator-Token: local-dev-token-123" \
-  -d '{"draft_id":"<DRAFT_ID>","request_id":"req-approve-1","action":"approve"}'
+  -b cookies.txt \
+  -d '{"request_id":"req-approve-1"}'
 ```
 
 Expected state in response: `approved`.
 
 ### 7.3 Publish approved draft
 
+**Manual local override:** `/ops/publish-approved` publishes an approved draft immediately and does not enforce `PUBLISH_TIME`. Use it only for explicit local/operations checks; normal scheduling publishes through a tick at/after publish time.
+
 ```bash
 curl -sS -X POST http://127.0.0.1:8000/ops/publish-approved \
   -H "Content-Type: application/json" \
-  -H "X-Moderator-Token: local-dev-token-123" \
+  -H "X-Moderator-Token: change-me-token" \
   -d '{"draft_id":"<DRAFT_ID>"}'
 ```
 
@@ -278,10 +348,10 @@ Expected: response state is `published`.
 ### 7.4 Verify in public feed
 
 ```bash
-curl -sS http://127.0.0.1:8000/feed
+curl -sS http://127.0.0.1:8000/api/public/posts/latest
 ```
 
-Expected: new item exists in `items` with `body_ru` and `image_url`.
+Expected: `item` is present with `body_ru` and `image_url`.
 
 ### 7.5 Verify publication in local web site
 
@@ -292,14 +362,16 @@ Minimum check:
 2. Confirm the published post text is present.
 3. Confirm source links and image are rendered.
 4. If UI and `/feed` diverge, capture both outputs and treat as publication regression.
-5. Verify generated text is not template-like and image URL is not `https://images.local/ai-news-mvp.png`.
+5. For this real-provider path, confirm the article is not the local meta template with `Тема дня:` and that `image_url` is a provider URL, not a local `data:image/svg+xml;base64,...` cover.
 
 ### 7.6 Moderation checks through integrated UI
 
-1. In UI, paste `X-Moderator-Token` and click save.
-2. Open **Moderation** tab and load `awaiting_moderation` drafts.
+1. In UI, login as `moderator / stage1-demo`.
+2. Open **Кабинет модератора** and load `awaiting_moderation` drafts.
 3. Select a draft and execute `Approve`/`Reject`/`Regenerate`.
 4. Confirm state and moderation events update in UI and API responses.
+
+Stage 1 `regenerate` note: the replacement child draft copies the existing text, image URL, source links, scheduled date, and original moderation deadline. It does not invoke content/image generation again.
 
 ---
 
@@ -314,9 +386,10 @@ pytest -q
 Run focused tests:
 
 ```bash
-pytest -q tests/test_integration_pipeline.py
-pytest -q tests/test_moderation_api_auth.py
-pytest -q tests/test_moderation_idempotency.py
+pytest -q tests/test_calendar_logic.py tests/test_dedup.py tests/test_state_machine.py
+pytest -q tests/test_integration_pipeline.py tests/test_scheduler_tick.py
+pytest -q tests/test_moderation_api_auth.py tests/test_moderation_idempotency.py
+pytest -q tests/test_edge_cases.py tests/test_local_demo_content.py
 ```
 
 ---
@@ -375,6 +448,17 @@ Verify:
 3. Approve and publish explicitly (sections 7.2-7.3).
 4. Re-check provider smoke checks from section 3.2 if your scenario requires real external providers.
 
+### Feed shows `RSS item from ...` or a broken cover
+
+Cause:
+- An older published row was generated from plumbing stubs (`RSS item from {feed}` + `https://images.local/...`). New code does not rewrite already published posts.
+
+Fix:
+1. Confirm `.env` uses `SOURCE_PROVIDER=local` or empty RSS/GNews with `auto`.
+2. Restart the app so it loads the current code.
+3. `POST /ops/ingest`, approve, then `POST /ops/publish-approved`.
+4. Refresh `http://127.0.0.1:8000/` and confirm the latest post is an analytical piece with a visible SVG cover and meta line `Публикация: HH:MM · D месяц YYYY · Язык: RU`.
+
 ### Browser shows plain JSON instead of layout
 
 Cause:
@@ -386,10 +470,11 @@ Fix:
 ### Moderation call returns `401`
 
 Cause:
-- Wrong or missing `X-Moderator-Token`.
+- Missing/expired session cookie or wrong token for compatibility mode.
 
 Fix:
-- Ensure token in request equals `MODERATOR_TOKEN` in `.env`.
+- For browser/UI flow use `POST /api/auth/login` before moderation requests.
+- For script flow ensure token in request equals `MODERATOR_TOKEN` in `.env`.
 - Restart service after `.env` changes.
 
 ### Moderation call returns `draft not found`

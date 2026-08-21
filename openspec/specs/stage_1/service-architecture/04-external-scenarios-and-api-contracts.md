@@ -1,5 +1,9 @@
 # Сценарии взаимодействия и внешние API-контракты
 
+## Статус
+
+Разделы 2–4 показывают интеграционное направление и форматы провайдеров; они не обещают единую retry/audit policy. Раздел 5 является каноническим implemented HTTP-контрактом `app/moderation_api.py`.
+
 Документ фиксирует взаимодействие компонента `APP` со внешними системами:
 
 - `RSS` и `GNEWS`;
@@ -8,6 +12,8 @@
 - `WEB` (публичная лента + модераторский кабинет + auth API).
 
 ## 1. Сквозной E2E-сценарий (daily flow)
+
+Диаграмма фиксирует реализованный контракт внешней DeepSeek/GigaChat + YandexART-цепочки. Offline provider path остаётся локальным и не считается проверкой внешней интеграции.
 
 ```mermaid
 sequenceDiagram
@@ -25,9 +31,11 @@ sequenceDiagram
     APP->>GNEWS: Search topic news
     RSS-->>APP: Candidate items
     GNEWS-->>APP: Candidate items
-    APP->>LLM: Summarize + compose draft
-    LLM-->>APP: Draft text
-    APP->>IMG: Generate post image
+    APP->>LLM: Compose coherent source review
+    LLM-->>APP: body_ru
+    APP->>LLM: body_ru + dedicated image-prompt system instruction
+    LLM-->>APP: YandexART image prompt
+    APP->>IMG: Generate post image from prompt
     IMG-->>APP: Image URL / binary
     APP-->>WEB: Put draft into moderation queue
     MOD->>WEB: Approve/Reject action
@@ -43,12 +51,12 @@ sequenceDiagram
 
 ## 2. Контракты для `RSS` и `GNEWS`
 
-## 2.1 Назначение
+### 2.1 Назначение
 
 - `RSS`: регулярное получение новостей из заранее заданных лент.
 - `GNEWS`: дополнение выборки и расширение покрытия по теме дня.
 
-## 2.2 Контракт RSS (read-only)
+### 2.2 Контракт RSS (read-only)
 
 Протокол:
 
@@ -82,12 +90,13 @@ sequenceDiagram
 ]
 ```
 
-Ошибки и обработка:
+Ошибки и обработка в MVP:
 
-- `timeout`/`5xx`: retry с backoff, затем частичная деградация.
-- невалидный XML: источник помечается как ошибочный в логах, pipeline продолжается.
+- выполняется один HTTP-запрос с timeout;
+- исключение или невалидный feed дают пустой результат этого источника, pipeline продолжается;
+- retry/backoff и персистентный журнал ошибок не реализованы.
 
-## 2.3 Контракт GNews API (read-only)
+### 2.3 Контракт GNews API (read-only)
 
 Типовой вызов:
 
@@ -98,29 +107,28 @@ sequenceDiagram
 - `q` — тема/ключевые слова;
 - `lang` — `en` или `ru`;
 - `max` — лимит элементов;
-- `from`/`to` — окно времени;
 - `apikey` — ключ доступа.
 
 Пример запроса:
 
 ```http
-GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&from=2026-07-27T00:00:00Z&to=2026-07-28T23:59:59Z&apikey=***
+GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 ```
 
-Ошибки и обработка:
+Ошибки и обработка в MVP:
 
-- `401/403`: недействительный API-ключ GNews; APP фиксирует инцидент и продолжает pipeline в режиме `RSS-only`.
-- `429`: retry с backoff, при исчерпании попыток APP работает на RSS-данных.
-- `5xx`: retry, затем деградация с логированием причины.
+- выполняется один запрос без `from`/`to` и без retry/backoff;
+- любой HTTP/transport/parse error даёт пустой GNews-результат, после чего pipeline продолжает работу с остальными кандидатами;
+- отдельная запись инцидента в SQLite не создаётся.
 
 ## 3. Контракты для `LLM` (DeepSeek/GigaChat)
 
-## 3.1 Назначение
+### 3.1 Назначение
 
-- генерация суммаризаций;
-- сборка итогового общего текста поста.
+- сборка единого связного обзора выбранных статей в `body_ru`;
+- отдельная подготовка image prompt по готовому `body_ru`.
 
-## 3.2 Унифицированный вход APP -> LLM
+### 3.2 Целевой унифицированный вход APP -> LLM
 
 ```json
 {
@@ -145,34 +153,46 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&from=2026-07-27T00
 }
 ```
 
-## 3.3 Унифицированный выход LLM -> APP
+### 3.3 Целевой унифицированный выход LLM -> APP
 
 ```json
 {
-  "draft_text": "Итоговый текст общего поста...",
-  "bullets": [
-    "Пункт 1",
-    "Пункт 2"
-  ],
+  "body_ru": "Самостоятельный аналитический материал по выбранным статьям...",
   "source_links": [
     "https://example.com/news-1"
   ]
 }
 ```
 
-Ошибки и обработка:
+`source_links` не входят в основной текст и отображаются после `body_ru`. Фактическая реализация Stage 1 использует provider-specific prompt/response parsing, а не строгий единый JSON-контракт выше. При ошибке провайдера выбирается local fallback; он формирует детерминированный аналитический RU-текст без URL, без независимых bullet-карточек и без мета-фраз вроде `Тема дня:`. `SOURCE_PROVIDER=local` или `auto` при пустых RSS/GNews подставляет встроенный демо-корпус статей; при непустых `RSS_URLS`/`GNEWS_API_KEY` collector всё равно забирает живые материалы. Общей retry/backoff-политики и персистентного `correlation_id` нет.
 
-- `timeout`/`5xx`: retry ограниченного числа попыток;
-- невалидный формат ответа: reject результата, повторный вызов;
-- исчерпание попыток: завершение контура предсказуемым статусом с логированием.
+### 3.4 Обязательный контракт подготовки image prompt
+
+После получения финального `body_ru` APP должен выполнить отдельный запрос к выбранному text LLM:
+
+```json
+{
+  "system": "Ты арт-директор AI-издания. На основании полного текста статьи подготовь один самостоятельный визуальный prompt для YandexART. Не добавляй пояснений.",
+  "user": {
+    "body_ru": "Полный текст готового обзора...",
+    "constraints": ["без надписей", "без логотипов", "editorial illustration"]
+  }
+}
+```
+
+Ответ LLM должен содержать только готовый image prompt. APP передаёт его в YandexART без замены локальным тематическим шаблоном.
+
+Статус: контракт реализован для YandexART. APP выполняет отдельный вызов выбранного DeepSeek/GigaChat по полному `body_ru` и передаёт точный результат в YandexART. При недоступности text LLM YandexART не вызывается; offline image provider сохраняет отображаемый inline SVG.
 
 ## 4. Контракты для `IMG` (YandexART)
 
-## 4.1 Назначение
+### 4.1 Назначение
 
 - генерация обложки к посту.
 
-## 4.2 Запрос APP -> IMG
+### 4.2 Запрос APP -> IMG
+
+Поле `prompt` должно быть результатом отдельного LLM-контракта из §3.4.
 
 ```json
 {
@@ -199,146 +219,96 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&from=2026-07-27T00
 Внутренний контракт APP:
 
 - APP сохраняет `image_url` (или локальный временный файл);
-- дефолтная политика v1: `post_without_image_allowed=false`, `image_required=true`;
+- дефолтная политика v1: `POST_WITHOUT_IMAGE_ALLOWED=false`, `IMAGE_REQUIRED=true`;
 - публикация разрешена только с изображением;
-- при неуспехе после retry APP не публикует пост, переводит его в `skipped` и фиксирует причину в логах и БД.
+- если после provider/local fallback `image_url` отсутствует, draft сохраняется; только попытка публикации при `IMAGE_REQUIRED=true` переводит `approved -> skipped` и пишет `skip_reason="image missing"`.
 
 ## 5. Контракты для `WEB` (UI + Auth + Moderation API)
 
-## 5.1 Назначение
+### 5.1 Назначение
 
 - предоставление публичной web-ленты для всех;
 - ограничение модераторских разделов по логину и паролю;
 - прием решений модерации;
 - публикация approved-поста в публичный раздел сайта.
 
-## 5.2 Ролевой доступ
+### 5.2 Ролевой доступ
 
 - `Guest`: доступ только к публичной ленте.
 - `Moderator`: доступ к публичной ленте, кабинету модератора, разделу pipeline и виджету `Сводка дня`.
 
-## 5.3 APP -> WEB: загрузка черновика в очередь модерации
+### 5.3 Авторизация
+
+- `POST /api/auth/login`, body `{"login":"moderator","password":"stage1-demo"}` -> `200 {"ok":true,"role":"moderator"}` и in-memory session cookie.
+- Неверные credentials -> `401 {"detail":"invalid credentials"}`.
+- `POST /api/auth/logout` -> `200 {"ok":true}`.
+- Закрытые методы принимают cookie либо `X-Moderator-Token`. Без них -> `401 {"detail":"unauthorized"}`.
+
+### 5.4 Очередь и решения модерации
+
+`GET /api/moderation/pending` -> `200 {"items":[...]}`. Элемент содержит UUID-string `draft_id`, `state`, `title`, nullable `topic`/`topic_label` из metadata, `body_ru`, nullable `image_url`, `source_links[]`, UTC-naive `created_at`/`moderation_deadline_at`, `regenerate_attempts`, nullable `skip_reason`, nullable UUID-string `parent_draft_id` и `prompt_logs[]` (аудит промптов генерации).
+
+`POST /api/moderation/{draft_id}/approve|reject|regenerate` принимает:
+
+```json
+{"request_id":"req-1","comment_text":"optional"}
+```
+
+`request_id` optional; сервер сгенерирует `web-{action}-{milliseconds}`. Канонический ответ:
 
 ```json
 {
-  "draft_id": 1042,
-  "message_text": "Черновик общего поста...",
-  "source_links": [
-    "https://example.com/news-1"
-  ],
-  "deadline_at": "2026-07-29T08:00:00+03:00"
+  "draft_id": "550e8400-e29b-41d4-a716-446655440000",
+  "request_id": "req-1",
+  "action": "regenerate",
+  "state": "awaiting_moderation",
+  "effective_draft_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7"
 }
 ```
 
-## 5.4 WEB -> APP: решение MOD
+При `reject` ответ имеет `state:"skipped"` после перехода `rejected -> skipped`. При `regenerate` новый draft копирует `body_ru`, `image_url` и `source_links`; генератор повторно не вызывается. Старый draft становится `superseded`, новый получает UUID, `parent_draft_id`, `regenerate_attempts+1` и исходный deadline.
 
-```json
-{
-  "request_id": "req-4d3f-1042",
-  "draft_id": 1042,
-  "decision": "approved",
-  "comment_text": null,
-  "decision_at": "2026-07-29T07:52:00+03:00",
-  "moderator_user_id": "mod-01"
-}
-```
+Ошибки: `409` для conflict-состояний на canonical moderation endpoints — превышение regenerate-limit (`max regenerate attempts exceeded`) и истечение SLA (`moderation SLA expired`); прочие `ValueError` -> `400`; Pydantic validation -> `422`. Повтор того же `request_id` возвращает состояние draft первой операции независимо от нового action.
 
-Действия APP:
+`GET /api/moderation/{draft_id}/events` -> `{"items":[{"request_id","action","actor","comment_text","created_at"}]}`.
 
-- валидирует авторизацию модератора;
-- извлекает `draft_id` и `decision`;
-- проверяет дедлайн и текущее состояние черновика;
-- пишет событие в `moderation_events`;
-- переводит `post_drafts.status` в `approved` или `rejected`;
-- при повторном submit для закрытого `draft_id` не меняет финальный статус (идемпотентность).
+`GET /api/moderation/{draft_id}/prompts` -> `{"draft_id":"...","items":[{"kind","provider","system_prompt","user_prompt","created_at"}]}`. Требует auth; неизвестный draft -> `404`. Промпты читаются из `metadata_json.prompt_logs_json`.
 
-Контракт `regenerate`:
+### 5.5 Публичные посты
 
-- endpoint: `POST /api/moderation/{draft_id}/regenerate`;
-- допускается только для `awaiting_moderation` и до `moderation_deadline_at`;
-- APP переводит исходный `draft_id` в `superseded` и создает новый `draft_id`;
-- новый черновик наследует исходный `moderation_deadline_at` (SLA не продлевается);
-- лимит перегенераций: `max_regenerate_attempts=2` (конфигурируемо);
-- при превышении лимита возвращается отказ с кодом `409`.
+- `GET /api/public/posts/latest` -> `{"item":null}` либо `{"item":Post}`.
+- `GET /api/public/posts/{post_id}` -> `{"item":Post}`; неизвестный integer id -> `404 {"detail":"post not found"}`.
+- `Post`: `id`, UUID `draft_id`, `title`, `body_ru`, `image_url`, `source_links[]`, `post_date`, `published_at`, `public_url`.
 
-Пример запроса:
+`public_url` вычисляется как `/news/{id}`, но FastAPI не регистрирует такой route: это логический будущий URL, а не routable страница MVP. Публичный UI сейчас доступен только на `/`.
 
-```json
-{
-  "request_id": "req-regen-4d3f-1042",
-  "draft_id": 1042,
-  "comment_text": "Сделать более нейтральный тон и сократить вводный абзац",
-  "decision_at": "2026-07-29T07:20:00+03:00",
-  "moderator_user_id": "mod-01"
-}
-```
+### 5.6 Weekly digest
 
-Пример ответа:
+- `GET /api/public/digest/latest` -> `{"item":null}` либо `{"item":Digest}`.
+- `GET /api/public/digest/{week_key}` -> `{"item":Digest}`; неизвестный ключ -> `404`.
+- `Digest`: `week_key`, `body_ru`, `source_links[]`, `published_at`, `title`, `public_url`.
 
-```json
-{
-  "old_draft_id": 1042,
-  "new_draft_id": 1043,
-  "status": "awaiting_moderation",
-  "regenerate_attempt": 1,
-  "moderation_deadline_at": "2026-07-29T08:00:00+03:00"
-}
-```
+Ответ всегда обернут в `item`. Scheduler передает в `week_key` ISO-дату воскресенья (например, `2026-08-02`), а не `2026-W31`. `public_url=/news/digest/{week_key}` также логический и не имеет HTML-route.
+Поле API `published_at` здесь является alias для `weekly_summaries.created_at`; отдельного publish event для digest нет.
 
-## 5.5 APP -> WEB: публикация в публичную ленту
+### 5.7 Pipeline и operations
 
-```json
-{
-  "public_post_id": "post-20260729-1042",
-  "public_url": "/news/post-20260729-1042",
-  "title": "Общий пост дня",
-  "text": "Финальный текст поста...",
-  "image_url": "https://cdn.yandex.example/generated-image.png",
-  "source_links": [
-    "https://example.com/news-1"
-  ]
-}
-```
+`GET /api/pipeline/status/latest` и `GET /api/pipeline/status/{run_id}` требуют auth и возвращают `run_id`, optional latest `draft_id`/`scheduled_post_date`, optional `summary`, `prompt_logs[]` и `stages[]`. `summary` строится из metadata последнего драфта: `topic` (человекочитаемая подпись), `sources` (`RSS: N · GNews: M · Selected: K`), `quota` и `moderation` по фактическому `state`. `prompt_logs` — аудит промптов того же драфта. Персистентных runs нет: `{run_id}` не используется для выборки, оба routes всегда строят оценочный статус по самому новому `post_drafts`.
+Строка stage `dedup: strict URL + signature check complete` является упрощенным UI-report: уникальность применяется при DB insert, но candidate list не фильтруется по historical rows.
+Строки `LLM: done / draft generated` и `image: cover generated` также показывают только наличие draft/image. Они не подтверждают выполнение T5 (аналитический материал во всех provider paths) или T6a (отдельный LLM-вызов для image prompt).
 
-## 5.6 Weekly digest: публичные контракты
+Auth-required operations: `POST /ops/ingest`, `POST /ops/publish-approved`, `POST /ops/scheduler/tick`. Legacy endpoints `/feed`, `/moderation/drafts`, `/moderation/events/{draft_id}`, `/moderation/decision` сохранены для совместимости и имеют несколько отличающиеся response shapes/status handling.
 
-Публикация weekly-материала (APP -> WEB):
+## 6. Реализованные гарантии и planned-надежность
 
-```json
-{
-  "week_key": "2026-W31",
-  "title": "AI Digest: неделя 2026-W31",
-  "summary_text": "Итоги недели по 5 темам...",
-  "topic_coverage": {
-    "topics_total": 5,
-    "topics_covered": 5
-  },
-  "public_url": "/news/digest/2026-W31"
-}
-```
+Stage 1 гарантирует:
+- внешние HTTP-вызовы имеют timeout и деградируют к пустому результату/следующему provider/local fallback;
+- данные для публикации используются только после записи черновика в БД;
+- публикация выполняется только для состояния `approved`;
+- запрос без авторизации отклоняется с `401`;
+- повторный `request_id` не выполняет повторную смену статуса.
 
-Публичные методы (WEB -> Guest):
-
-- `GET /api/public/digest/latest` — последний опубликованный weekly digest;
-- `GET /api/public/digest/{week_key}` — weekly digest по ключу недели.
-
-Пример ответа:
-
-```json
-{
-  "week_key": "2026-W31",
-  "published_at": "2026-08-02T08:30:03+03:00",
-  "title": "AI Digest: неделя 2026-W31",
-  "summary_text": "Итоги недели...",
-  "public_url": "/news/digest/2026-W31"
-}
-```
-
-## 6. Сводные требования по надежности контрактов
-
-- Все внешние вызовы должны иметь таймаут и retry-политику.
-- Все ошибки внешних API должны сохраняться с кодом, причиной и `correlation_id`.
-- Данные для публикации считаются валидными только после успешной записи в БД черновика.
-- Публикация в WEB выполняется только при состоянии `approved`.
-- Любой запрос в модераторский API без авторизации должен отклоняться и логироваться.
-- Дубли request/moderation submit должны обрабатываться идемпотентно без повторной смены статуса.
+Planned/future:
+- унифицированные retry/backoff и circuit-breaker policies;
+- персистентные записи всех provider/auth errors с кодом, причиной и `correlation_id`;
+- гарантированная внешняя доставка alert/notification.

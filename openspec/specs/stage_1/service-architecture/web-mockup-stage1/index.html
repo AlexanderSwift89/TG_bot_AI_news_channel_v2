@@ -342,27 +342,26 @@
 
     <section id="public-feed" class="panel active grid-main">
       <article class="card">
-        <h1 class="title">Общий пост дня: Безопасность ИИ в продуктах для массового рынка</h1>
-        <div class="meta">Публикация: 08:30 · Статус: published · language: RU</div>
+        <h1 class="title">Как защищают пользователей от ошибок генеративного ИИ</h1>
+        <div class="meta">Публикация: 08:30 · 20 августа 2026 · Язык: RU</div>
         <img
           class="cover"
           src="https://images.unsplash.com/photo-1677442136019-21780ecad995?auto=format&fit=crop&w=1200&q=80"
           alt="Обложка поста по теме ИИ"
         />
         <div class="post-text">
-          Это общий пост, собранный как суммаризация ключевых фактов из выбранных статей за день.
-          Сегодня обсуждаем, как крупные команды встраивают проверку моделей до релиза.
-          В фокусе: контроль качества данных, защита от токсичных ответов и прозрачные
-          политики при низкой уверенности модели.
+          Массовые продукты с ИИ требуют новых уровней защиты. Компании больше не могут полагаться только на обучение модели — нужны контрольные механизмы на каждом этапе: от данных до финального ответа.
           <br /><br />
-          1) Новые практики red-team тестирования показывают, что ручная проверка
-          перед публикацией снижает риск репутационных ошибок.
-          <br />
-          2) Компании все чаще внедряют отдельный слой policy-check перед отдачей
-          ответа пользователю.
-          <br />
-          3) У команд с регулярным пост-мортем быстрее улучшается качество промптов
-          и меньше инцидентов на проде.
+          Три практики, которые становятся стандартом:
+          <br /><br />
+          Red-team тестирование до релиза. Ручная проверка сценариев атак и неожиданных запросов позволяет выявить слабые места до того, как их найдёт пользователь. Это снижает риск токсичных ответов и репутационных потерь.
+          <br /><br />
+          Policy-check слой. Отдельный фильтр, который проверяет каждый ответ модели на соответствие внутренним правилам. Если уверенность ниже порога, ответ может быть заблокирован или переформулирован.
+          <br /><br />
+          Пост-мортемы после инцидентов. Разбор ошибок на проде помогает не только исправить конкретный случай, но и системно улучшить промпты и пайплайны.
+          <br /><br />
+          Что это значит для индустрии:
+          Безопасность ИИ перестаёт быть теоретической задачей и превращается в набор обязательных инженерных практик. Команды, которые внедряют их раньше, получают конкурентное преимущество в доверии пользователей.
         </div>
         <div class="label">Статьи-источники</div>
         <ul class="sources">
@@ -424,6 +423,12 @@
         <div class="history" id="historyBox">
           История решения: ожидание действия модератора.
         </div>
+
+        <div class="label" style="margin-top: 16px;">Промпты генерации (логи)</div>
+        <div class="history">
+          #1 · post_summary · local · system: аналитический редактор...
+          user: Подготовь русскоязычный аналитический пост...
+        </div>
       </article>
 
       <aside class="card">
@@ -450,8 +455,8 @@
           <div class="status"><span class="label">Scheduler</span><div class="value ok">run triggered at 06:05</div></div>
           <div class="status"><span class="label">Ingestion</span><div class="value ok">RSS/GNews collected and normalized</div></div>
           <div class="status"><span class="label">Dedup</span><div class="value ok">strict URL + signature check complete</div></div>
-          <div class="status"><span class="label">LLM</span><div class="value ok">draft generated (RU, informative_friendly)</div></div>
-          <div class="status"><span class="label">Image</span><div class="value ok">cover generated (YandexART)</div></div>
+          <div class="status"><span class="label">LLM</span><div class="value ok">draft generated; dedicated image-prompt call complete (illustrative mockup)</div></div>
+          <div class="status"><span class="label">Image</span><div class="value ok">cover from LLM image-prompt → YandexART (offline: local SVG)</div></div>
           <div class="status"><span class="label">Moderation gate</span><div class="value warn">awaiting moderator decision</div></div>
           <div class="status"><span class="label">Publish job</span><div class="value">planned for 08:30 after approve</div></div>
         </div>
@@ -460,11 +465,15 @@
         <div class="label">Надежность и аудит</div>
         <div class="post-text">
           Каждый шаг пишет события в SQLite: `post_drafts`, `moderation_events`, `published_posts`.
-          Это позволяет сохранить текущую концепцию сервиса и обеспечить трассировку решений.
+          Промпты генерации сохраняются в metadata черновика и доступны модератору для анализа.
         </div>
         <div class="status">
           <div class="label">Idempotency</div>
           <div class="value">повторный submit решения не меняет финальный статус</div>
+        </div>
+        <div class="label" style="margin-top: 14px;">Промпты последнего черновика</div>
+        <div class="history">
+          topic_selection · post_summary · image_generation
         </div>
       </aside>
     </section>
