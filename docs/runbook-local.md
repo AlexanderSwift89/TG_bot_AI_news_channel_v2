@@ -105,9 +105,10 @@ Canonical live RSS sample list (same as commented example in `.env.example`). Sm
 Important:
 - Source behavior follows the exact `SOURCE_PROVIDER=auto` rule above; content/image `auto` behavior depends on their credentials.
 - `CONTENT_PROVIDER=auto` prefers DeepSeek, then GigaChat, then local fallback.
-- `IMAGE_PROVIDER=auto` prefers YandexART, then local fallback.
-- The required published article is an analytical piece in `body_ru`; `source_links` are rendered separately below it in the `Статьи-источники` block. `_generate_post_local()` provides a deterministic analytical RU text without URLs, independent bullet cards, or meta phrases like `Тема дня:`.
-- Required YandexART flow is `body_ru -> dedicated DeepSeek/GigaChat image-prompt call -> YandexART`. The implementation performs that second call over the complete article; provider smoke tests should capture both text calls and the exact prompt supplied to YandexART. The local prompt is only for the offline image provider.
+- `IMAGE_PROVIDER=auto` selects YandexART when credentials exist; external generation failures are not replaced by a local placeholder.
+- The published `body_ru` is enforced to 900–1400 characters. Sources are rendered as a numbered list whose article titles link to their permalinks.
+- Model Markdown artifacts are removed before persistence; the web UI safely renders paragraphs and short subheadings without exposing `**`, `__`, `#`, or backticks.
+- Required YandexART flow is `body_ru -> dedicated DeepSeek/GigaChat image-prompt call -> compact final positive prompt to 500 characters -> YandexART`. The implementation performs that second call over the complete article; provider smoke tests should capture both text calls and the prompt supplied to YandexART. The local prompt is only for the offline image provider.
 - Real publication in local mode means: draft approved and published, then visible through `GET /feed` and on the local web site.
 
 ### 3.2 Real provider smoke checks (outside app stubs)
@@ -134,8 +135,9 @@ curl -sS https://gigachat.devices.sberbank.ru/api/v1/chat/completions \
 
 YandexART (async image generation):
 - set `YANDEX_ART_FOLDER_ID`;
+- keep `YANDEX_ART_OPERATIONS_URL=https://llm.api.cloud.yandex.net/operations`; this host differs from the generic Yandex Cloud operations API;
 - run one request via app flow (section 7), then verify generated `image_url` in DB/feed.
-- If your account uses operation polling, save operation ID from provider response/logs.
+- Save the operation ID from provider response/logs. A legacy draft without `image_url` is repaired automatically on the next approve/publish attempt; a failed repair is stored in `metadata_json.image_generation_error` and shown in the moderator UI.
 
 ### 3.3 Scheduler setup for full local run
 
@@ -164,7 +166,7 @@ After `POST /ops/ingest` → approve → `POST /ops/publish-approved` (or a sche
 - a Russian headline that starts with a fact or question (first line of `body_ru`), without the meta phrase `Тема дня:` and without `RSS item from ...`;
 - an analytical `body_ru` built from current article titles and RSS/GNews descriptions, with a concrete structure and a `Что это значит для индустрии:` closing block, not a numbered list of feed URLs;
 - a publication meta line like `Публикация: HH:MM · D месяц YYYY · Язык: RU`;
-- `Статьи-источники` with current article permalinks such as `https://habr.com/ru/articles/...` or `https://techcrunch.com/2026/...`, not `{rss-feed}/article`;
+- a numbered `Статьи-источники` block with article-title hyperlinks to current permalinks, not visible raw URLs;
 - a visible cover image (`data:image/svg+xml;base64,...` for the offline image provider).
 
 After moderator login, `Сводка дня` is filled from the latest draft metadata via `GET /api/pipeline/status/latest`:
@@ -229,7 +231,7 @@ DB persistence check:
 Canonical API list:
 - public: `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}`, `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}`;
 - auth: `POST /api/auth/login`, `POST /api/auth/logout`;
-- moderation: `GET /api/moderation/pending`, `GET /api/moderation/{draft_id}/events`, `GET /api/moderation/{draft_id}/prompts`, `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`;
+- moderation: `GET /api/moderation/pending`, `GET /api/moderation/{draft_id}/events`, `GET /api/moderation/{draft_id}/prompts`, `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/reopen`, `/publish`, `/unpublish`;
 - pipeline: `GET /api/pipeline/status/latest`, `GET /api/pipeline/status/{run_id}`.
 
 Current pipeline limitation: the `{run_id}` route echoes the supplied ID but reconstructs stages from the newest draft. Stage 1 does not persist pipeline runs or resolve status by run ID.
@@ -371,7 +373,7 @@ Minimum check:
 3. Select a draft and execute `Approve`/`Reject`/`Regenerate`.
 4. Confirm state and moderation events update in UI and API responses.
 
-Stage 1 `regenerate` note: the replacement child draft copies the existing text, image URL, source links, scheduled date, and original moderation deadline. It does not invoke content/image generation again.
+`regenerate` creates a new full text/image/source variant without an attempt limit. The parent becomes `superseded` only after successful child creation. Manual publish-now, unpublish, and reopen are independent of scheduler, `publish_time`, and SLA.
 
 ---
 

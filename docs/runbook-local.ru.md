@@ -106,9 +106,10 @@ SCHEDULER_ENABLED=true
 Важно:
 - Источники подчиняются точному правилу `SOURCE_PROVIDER=auto` выше; поведение `auto` для текста и изображений зависит от их credentials.
 - `CONTENT_PROVIDER=auto` сначала использует DeepSeek, затем GigaChat, затем локальный fallback.
-- `IMAGE_PROVIDER=auto` сначала использует YandexART, затем локальный fallback.
-- По требованию публикуемая статья является аналитическим материалом в `body_ru`; `source_links` выводятся отдельно после неё в блоке `Статьи-источники`. `_generate_post_local()` формирует детерминированный аналитический RU-текст без URL, без независимых bullet-карточек и без мета-фраз вроде `Тема дня:`.
-- Обязательная YandexART-цепочка: `body_ru -> отдельный вызов DeepSeek/GigaChat для image prompt -> YandexART`. Реализация выполняет второй вызов по полному тексту статьи; smoke-check должен зафиксировать оба text-LLM вызова и точный prompt, переданный YandexART. Локальный prompt используется только offline image provider.
+- `IMAGE_PROVIDER=auto` выбирает YandexART при наличии ключа; ошибка внешней генерации не подменяется локальной заглушкой.
+- Публикуемая статья содержит 900–1400 символов в `body_ru`; источники выводятся нумерованным блоком, где заголовок статьи является гиперссылкой на permalink.
+- Служебные Markdown-маркеры модели удаляются до сохранения; web-UI безопасно формирует абзацы и короткие подзаголовки без отображения `**`, `__`, `#` и backticks.
+- Обязательная YandexART-цепочка: `body_ru -> отдельный вызов DeepSeek/GigaChat для image prompt -> ограничение итогового positive prompt до 500 символов -> YandexART`. Реализация выполняет второй вызов по полному тексту статьи; smoke-check должен зафиксировать оба text-LLM вызова и prompt, переданный YandexART. Локальный prompt используется только offline image provider.
 - Реальная публикация в локальном контуре означает: драфт прошёл approve и publish, после чего виден в `GET /feed` и на локальном веб-сайте.
 
 ### 3.2 Smoke-check реальных провайдеров (вне app-stub)
@@ -135,8 +136,9 @@ curl -sS https://gigachat.devices.sberbank.ru/api/v1/chat/completions \
 
 YandexART (асинхронная генерация изображения):
 - задайте `YANDEX_ART_FOLDER_ID`;
+- оставьте `YANDEX_ART_OPERATIONS_URL=https://llm.api.cloud.yandex.net/operations`: этот host отличается от generic Yandex Cloud Operations API;
 - выполните один запрос через app-flow (секция 7), затем проверьте `image_url` в БД/ленте;
-- если у вашего аккаунта используется polling операции, сохраните `operation_id` из ответа/логов провайдера.
+- сохраните `operation_id` из ответа/логов провайдера. Legacy-черновик без `image_url` автоматически восстанавливается при следующем approve/publish; причина неуспешной попытки сохраняется в `metadata_json.image_generation_error` и показывается модератору.
 
 ### 3.3 Настройка планировщика для полноценного локального прогона
 
@@ -165,7 +167,7 @@ SCHEDULER_AUTO_PUBLISH_APPROVED=true
 - русскоязычный заголовок-факт или вопрос (первая строка `body_ru`), без мета-фразы `Тема дня:` и без `RSS item from ...`;
 - аналитический `body_ru` по **содержанию текущих статей** (заголовок + описание из RSS/GNews), с конкретной структурой и блоком `Что это значит для индустрии:`, а не нумерованный список URL лент;
 - мета-строку вида `Публикация: HH:MM · D месяц YYYY · Язык: RU`;
-- блок `Статьи-источники` с актуальными permalink статей (например `https://habr.com/ru/articles/...`, `https://techcrunch.com/2026/...`), а не `{rss-feed}/article`;
+- нумерованный блок `Статьи-источники` с заголовками-гиперссылками на актуальные permalink статей, а не отображаемыми URL;
 - видимую обложку (`data:image/svg+xml;base64,...` для offline image provider).
 
 После входа модератора виджет `Сводка дня` заполняется из metadata последнего драфта через `GET /api/pipeline/status/latest`:
@@ -230,7 +232,7 @@ docker compose down
 Полный canonical API:
 - public: `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}`, `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}`;
 - auth: `POST /api/auth/login`, `POST /api/auth/logout`;
-- moderation: `GET /api/moderation/pending`, `GET /api/moderation/{draft_id}/events`, `GET /api/moderation/{draft_id}/prompts`, `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`;
+- moderation: `GET /api/moderation/pending`, `GET /api/moderation/{draft_id}/events`, `GET /api/moderation/{draft_id}/prompts`, `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/reopen`, `/publish`, `/unpublish`;
 - pipeline: `GET /api/pipeline/status/latest`, `GET /api/pipeline/status/{run_id}`.
 
 Текущее ограничение pipeline: маршрут `{run_id}` возвращает переданный ID, но восстанавливает стадии по самому новому драфту. Stage 1 не сохраняет pipeline runs и не ищет статус по run ID.
@@ -372,7 +374,7 @@ curl -sS http://127.0.0.1:8000/api/public/posts/latest
 3. Выберите драфт и выполните `Approve`/`Reject`/`Regenerate`.
 4. Убедитесь, что состояние и история модерации обновляются и в UI, и через API.
 
-Ограничение Stage 1 для `regenerate`: новый дочерний драфт копирует существующие текст, URL изображения, ссылки на источники, scheduled date и исходный deadline модерации. Провайдеры текста/изображения повторно не вызываются.
+`regenerate` без лимита создаёт новый полный вариант текста, изображения и источников. Исходный draft становится `superseded` только после успешного создания дочернего. Ручные publish-now, unpublish и reopen не зависят от scheduler, `publish_time` или SLA.
 
 ---
 

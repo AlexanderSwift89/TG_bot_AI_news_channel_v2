@@ -82,7 +82,7 @@
 - `YANDEX_ART_API_KEY`, `YANDEX_ART_FOLDER_ID`, URL/model/poll/style-параметры из `Settings`;
 - `POST_WITHOUT_IMAGE_ALLOWED=false`, `IMAGE_REQUIRED=true`.
 
-При недоступности YandexART режим `auto` может использовать локальный placeholder. Если `image_url` отсутствует, черновик не пропускается на этапе генерации: только попытка публикации переводит `approved -> skipped` с `skip_reason="image missing"`.
+При недоступности обязательного image provider неполный черновик не сохраняется. YandexART-ответ поддерживает URL и вложенные base64-поля; цепочка выполняется до двух раз.
 
 Implementation status: перед YandexART `ContentGenerator.generate_image()` выполняет отдельный вызов выбранного DeepSeek/GigaChat по полному `body_ru` и передаёт его результат image provider. Offline image provider сохраняет отображаемый inline SVG; `_build_image_prompt()` используется только на этом пути.
 
@@ -114,8 +114,8 @@ Implemented MVP:
 
 Имена ниже регистронезависимо маппятся Pydantic Settings из `.env`; в документации используется обычная upper-case запись:
 
-- Pipeline: `PUBLISH_TIME=09:00`, `TIMEZONE=Europe/Moscow`, `ITEMS_PER_POST=10`, `MODERATION_REQUIRED=true`, `MODERATION_SLA_MINUTES=30`, `MODERATION_REMINDERS_MINUTES=[60,30]`, `ON_MODERATION_TIMEOUT=skip`, `DRAFT_LEAD_TIME_HOURS=3`, `MAX_REGENERATE_ATTEMPTS=2`.
-- Content policy: `RU_RATIO=0.7`, `EN_RATIO=0.3`, `DEFAULT_STYLE=brief`, `HUMOR_TOPIC_STYLE=light`, `POST_WITHOUT_IMAGE_ALLOWED=false`, `IMAGE_REQUIRED=true`, `TOPIC_SELECTION_MIN_ITEMS=3`.
+- Pipeline: `PUBLISH_TIME=09:00`, `TIMEZONE=Europe/Moscow`, `ITEMS_PER_POST=10`, `MODERATION_REQUIRED=true`, `MODERATION_SLA_MINUTES=30`, `MODERATION_REMINDERS_MINUTES=[60,30]`, `ON_MODERATION_TIMEOUT=skip`, `DRAFT_LEAD_TIME_HOURS=3`, `MAX_REGENERATE_ATTEMPTS=0`.
+- Content policy: `POST_BODY_MIN_CHARS=900`, `POST_BODY_MAX_CHARS=1400`, `RU_RATIO=0.7`, `EN_RATIO=0.3`, `DEFAULT_STYLE=brief`, `HUMOR_TOPIC_STYLE=light`, `POST_WITHOUT_IMAGE_ALLOWED=false`, `IMAGE_REQUIRED=true`, `TOPIC_SELECTION_MIN_ITEMS=3`.
 - Topics: `DAILY_TOPICS=["llm_and_agents","ai_in_business","ai_in_development","robotics_and_hardware","ai_regulation_and_security"]`; `TOPIC_KEYWORDS` default определен в `app/config.py`.
 - Sources: `RSS_URLS=[]`, `GNEWS_API_KEY=""`, `GNEWS_LANGUAGE=en`, `GNEWS_QUERY="artificial intelligence"`, `GNEWS_MAX_ITEMS=20`, `SOURCE_PROVIDER=auto`.
 - Text providers: `CONTENT_PROVIDER=auto`, `DEEPSEEK_API_KEY=""`, `DEEPSEEK_BASE_URL=https://api.deepseek.com/v1/chat/completions`, `DEEPSEEK_MODEL=deepseek-chat`, `GIGACHAT_API_KEY=""`, `GIGACHAT_BASE_URL=https://gigachat.devices.sberbank.ru/api/v1/chat/completions`, `GIGACHAT_OAUTH_URL=https://ngw.devices.sberbank.ru:9443/api/v2/oauth`, `GIGACHAT_SCOPE=GIGACHAT_API_PERS`, `GIGACHAT_MODEL=GigaChat-2-Max`.
@@ -180,16 +180,16 @@ sequenceDiagram
     IMG-->>APP: Image asset
     APP->>DB: Save post_draft(status=awaiting_moderation)
     APP-->>UI: Draft appears in moderation queue
-    MOD->>UI: Approve or Reject
+    MOD->>UI: Approve / Reject / Regenerate / Reopen / Publish / Unpublish
     UI->>APP: Moderation decision API
 
     alt Approved before SLA deadline
         APP->>DB: Save published_posts + moderation_events
         APP-->>PUB: Publish post in public feed
     else Rejected by moderator
-        APP->>DB: Save action=reject; rejected -> skipped
+        APP->>DB: Save action=reject; state=rejected
     else No response before SLA
-        APP->>DB: Save status=expired_sla + skipped
+        APP->>DB: Save status=expired_sla; manual actions remain available
     end
 ```
 
@@ -198,14 +198,14 @@ sequenceDiagram
 1. Планировщик делает tick с заданным интервалом и начинает календарное действие только в/после `publish_time`; lead-time подготовка пока не реализована.
 2. Сервис запрашивает новости у RSS и GNews, канонизирует URL и считает сигнатуры; уникальность БД блокирует повторную запись, но не удаляет historical duplicates из текущего candidate list.
 3. Сервис сохраняет сырые и нормализованные данные в SQLite для трассировки и аудита.
-4. Text LLM формирует аналитический материал в `body_ru`; URL сохраняются отдельно в `source_links` для нижнего блока публикации. Local fallback возвращает детерминированный аналитический RU-текст без URL, без независимых bullet-карточек и без мета-фраз вроде `Тема дня:`. `SOURCE_PROVIDER=local` подставляет встроенный демо-корпус статей, а не служебные RSS-заглушки.
+4. Text LLM формирует аналитический материал 900–1400 символов; `{title,url}` сохраняются отдельно для нумерованного блока заголовков-гиперссылок. Local fallback соблюдает тот же контракт.
 5. Требуемый второй text-LLM вызов получает `body_ru` и специализированный system prompt, возвращая image prompt.
 6. YandexART генерирует тематическое изображение по image prompt.
 7. Черновик переводится в `awaiting_moderation` и становится доступным в web-кабинете модератора.
 8. Tick печатает напоминания в stdout, только когда целое число оставшихся минут точно равно одному из значений `MODERATION_REMINDERS_MINUTES`; отдельного канала доставки и защиты от повторов нет.
 9. Если модератор подтверждает в SLA, следующий scheduler tick может опубликовать пост; `/ops/publish-approved` также публикует его немедленно.
-10. Если модератор отклоняет, сервис выполняет переход `rejected -> skipped`.
-11. Если дедлайн нарушен, сервис фиксирует `expired_sla` и `skipped` без автопубликации.
+10. Если модератор отклоняет, сервис фиксирует `rejected` с возможностью reopen/regenerate.
+11. Если дедлайн нарушен, сервис фиксирует `expired_sla` без автопубликации, сохраняя ручной lifecycle.
 
 ## 7. Граница MVP и целевая архитектура
 

@@ -28,8 +28,8 @@ Canonical Stage 1 API:
 - `POST /api/auth/login`, `POST /api/auth/logout` - moderator cookie session.
 - `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}` - latest post or post by numeric ID.
 - `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}` - latest digest or digest by key.
-- `GET /api/moderation/pending` - `awaiting_moderation` queue (session or `X-Moderator-Token`).
-- `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate` - moderation decisions.
+- `GET /api/moderation/pending` - moderator work list with backend-provided `allowed_actions`.
+- `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/reopen`, `/publish`, `/unpublish` - reversible manual lifecycle.
 - `GET /api/moderation/{draft_id}/events` - moderation history.
 - `GET /api/moderation/{draft_id}/prompts` - content/image prompt audit log for a draft.
 - `GET /api/pipeline/status/latest`, `GET /api/pipeline/status/{run_id}` - stage status. Stage 1 limitation: `run_id` is echoed, but status is reconstructed from the newest draft; runs are not persisted or looked up by ID.
@@ -42,19 +42,19 @@ Compatibility/operations endpoints: `GET /feed`, `GET /moderation/drafts`, `GET 
 2. LLM-first thematic selection for the day topic (with keyword fallback).
 3. Deduplication and quota-aware selection.
 4. RU article generation as one coherent summary/review of the selected source articles, not a link list.
-5. Source URLs are stored separately from `body_ru` and rendered in the `Статьи-источники` block below the article.
+5. `body_ru` is cleaned of model Markdown artifacts and enforced to 900–1400 characters; the UI safely renders editorial paragraphs and subheadings. Sources are stored as `{title, url}` and rendered as a numbered list of title hyperlinks.
 6. Required target image flow: send the completed `body_ru` to DeepSeek or GigaChat with a dedicated image-prompt system instruction, then pass the returned prompt to YandexART.
-7. Mandatory image generation for daily posts (publish is skipped if image is unavailable).
-8. Moderation gate with SLA and idempotent decisions.
+7. Mandatory image generation before a complete draft is saved.
+8. Reversible moderator lifecycle with unlimited regenerate; scheduler and SLA never block manual actions.
 9. Publication and audit persistence in SQLite.
 
 Stage 1 content behavior:
 - `_generate_post_local()` produces a deterministic connected RU review without embedding source URLs; external providers produce the model-generated review.
 - `SOURCE_PROVIDER=local` or `auto` with empty `RSS_URLS` and empty `GNEWS_API_KEY` uses the demo corpus. If `RSS_URLS` (or a GNews key) is set, the collector fetches current articles even under `local`/`auto`; `source_links` are article permalinks, not feed URLs. `.env.example` ships the offline defaults.
-- For YandexART, `ContentGenerator` performs a separate DeepSeek/GigaChat call over the complete `body_ru` and passes that call's result to the image provider. If no text LLM is configured or that call fails, YandexART is not called and the mandatory-image publication gate prevents publication.
+- For YandexART, `ContentGenerator` performs a separate DeepSeek/GigaChat call over the complete `body_ru`, compacts the final positive prompt to the provider's 500-character limit, and passes it to the image provider. Async operations are polled at `https://llm.api.cloud.yandex.net/operations/{id}`. If a legacy draft has no image, approve/publish retries generation, persists the cover, and reports the provider error when recovery fails.
 - The fully local image provider keeps a deterministic inline SVG cover (`data:image/svg+xml;base64,...`) so the offline development/test path remains visible in the UI.
 
-`regenerate` is intentionally limited in Stage 1: it creates a child draft but copies the existing `body_ru`, `image_url`, source links, scheduled date, and original deadline. It does not call content or image providers again.
+`regenerate` creates a new full content/image variant without an attempt limit. The parent becomes `superseded` only after the child is successfully created, so provider failures do not strand the working draft.
 
 ## Topic configuration
 
@@ -76,5 +76,5 @@ Stage 1 content behavior:
 
 ## Notes
 
-- Runtime UI in `app/static/index.html` implements the approved Stage 1 mockup structure with live API data; the static mockup is not a claim of pixel-identical behavior.
+- Runtime UI in `app/static/index.html` is a responsive editorial moderation desk with accessible action states, safe article formatting, non-blocking notifications, image diagnostics, and live API data.
 - Demo moderator credentials for local UX checks: `moderator / stage1-demo` (can be changed in `.env`).

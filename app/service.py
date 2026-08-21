@@ -4,7 +4,7 @@ import json
 import uuid
 from datetime import date, datetime, timedelta
 from functools import wraps
-from typing import Any, Callable, TypeVar
+from typing import Any, Callable, TypeVar, cast
 from zoneinfo import ZoneInfo
 
 from app.calendar_logic import (
@@ -18,7 +18,7 @@ from app.db import Database
 from app.dedup import select_items_with_ratio
 from app.models import Draft, DraftState, RawNewsItem, SourceLink
 from app.sources import SourceClient
-from app.state_machine import ensure_transition, is_final_state
+from app.state_machine import allowed_actions, ensure_transition, is_final_state
 
 ServiceMethod = TypeVar("ServiceMethod", bound=Callable[..., Any])
 
@@ -74,6 +74,141 @@ class AINewsService:
         self.generator = generator
         self.sources = SourceClient(settings)
         self.db.init_schema()
+        self._reconcile_persisted_data()
+
+    def _reconcile_persisted_data(self) -> None:
+        """Upgrade records created by older service versions without losing content."""
+        self.db.conn.execute(
+            "UPDATE post_drafts SET state = 'superseded' WHERE state = 'suspended'"
+        )
+        for table in ("post_drafts", "published_posts", "weekly_summaries"):
+            rows = self.db.conn.execute(
+                f"SELECT rowid AS _rowid, source_links_json FROM {table}"
+            ).fetchall()
+            for row in rows:
+                enriched = self.resolve_source_links_json(row["source_links_json"])
+                self.db.conn.execute(
+                    f"UPDATE {table} SET source_links_json = ? WHERE rowid = ?",
+                    (json.dumps(enriched, ensure_ascii=False), row["_rowid"]),
+                )
+        for table in ("post_drafts", "published_posts"):
+            rows = self.db.conn.execute(
+                f"SELECT rowid AS _rowid, body_ru FROM {table}"
+            ).fetchall()
+            for row in rows:
+                body = self.generator.enforce_body_length(row["body_ru"])
+                if body != row["body_ru"]:
+                    self.db.conn.execute(
+                        f"UPDATE {table} SET body_ru = ? WHERE rowid = ?",
+                        (body, row["_rowid"]),
+                    )
+        self.db.conn.commit()
+
+    def resolve_source_links_json(self, value: str | None) -> list[SourceLink]:
+        if not value:
+            return []
+        try:
+            raw = json.loads(value)
+        except json.JSONDecodeError:
+            return []
+        links = normalize_source_links(raw)
+        resolved: list[SourceLink] = []
+        for link in links:
+            title = link["title"]
+            if title == link["url"]:
+                row = self.db.conn.execute(
+                    """
+                    SELECT title
+                    FROM news_normalized
+                    WHERE canonical_url = ?
+                    ORDER BY id DESC
+                    LIMIT 1
+                    """,
+                    (link["url"],),
+                ).fetchone()
+                if row is None:
+                    row = self.db.conn.execute(
+                        """
+                        SELECT title
+                        FROM news_raw
+                        WHERE url = ? OR rtrim(url, '/') = rtrim(?, '/')
+                        ORDER BY id DESC
+                        LIMIT 1
+                        """,
+                        (link["url"], link["url"]),
+                    ).fetchone()
+                if row is not None and row["title"]:
+                    title = str(row["title"])
+            resolved.append({"title": title, "url": link["url"]})
+        return resolved
+
+    @staticmethod
+    def normalize_state(state: str) -> DraftState:
+        normalized = "superseded" if state == "suspended" else state
+        return cast(DraftState, normalized)
+
+    def actions_for_state(self, state: str) -> tuple[str, ...]:
+        return allowed_actions(self.normalize_state(state))
+
+    def _ensure_draft_image(self, draft_id: str) -> str:
+        """Generate and persist a missing cover before approval or publication."""
+        row = self.db.conn.execute(
+            """
+            SELECT body_ru, image_url, metadata_json
+            FROM post_drafts
+            WHERE draft_id = ?
+            """,
+            (draft_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("draft not found")
+        if row["image_url"]:
+            return str(row["image_url"])
+
+        try:
+            metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
+        except json.JSONDecodeError:
+            metadata = {}
+        if not isinstance(metadata, dict):
+            metadata = {}
+        topic = str(metadata.get("topic") or self.resolve_topic_for_date())
+
+        self.generator.drain_prompt_logs()
+        image_url = self.generator.generate_image(row["body_ru"], topic=topic)
+        new_logs = self.generator.drain_prompt_logs()
+        try:
+            previous_logs = json.loads(str(metadata.get("prompt_logs_json") or "[]"))
+        except json.JSONDecodeError:
+            previous_logs = []
+        if not isinstance(previous_logs, list):
+            previous_logs = []
+        metadata["prompt_logs_json"] = json.dumps(
+            [*previous_logs, *new_logs],
+            ensure_ascii=False,
+        )
+        metadata["image_provider"] = self.generator._resolve_image_provider()
+
+        if not image_url:
+            detail = self.generator.last_image_error or "unknown provider error"
+            metadata["image_generation_error"] = detail
+            self.db.conn.execute(
+                "UPDATE post_drafts SET metadata_json = ? WHERE draft_id = ?",
+                (json.dumps(metadata, ensure_ascii=False), draft_id),
+            )
+            self.db.conn.commit()
+            raise ValueError(f"YandexART image generation failed: {detail}")
+
+        metadata.pop("image_generation_error", None)
+        self.db.conn.execute(
+            """
+            UPDATE post_drafts
+            SET image_url = ?, metadata_json = ?
+            WHERE draft_id = ?
+            """,
+            (image_url, json.dumps(metadata, ensure_ascii=False), draft_id),
+        )
+        self.db.conn.commit()
+        return image_url
 
     @synchronized
     def ingest_from_sources(self, scheduled_post_date: str | None = None) -> Draft:
@@ -322,7 +457,7 @@ class AINewsService:
         ).fetchone()
         if row is None:
             raise ValueError("draft not found")
-        current = row["state"]
+        current = self.normalize_state(row["state"])
 
         # Soft SLA: mark expired, but do not block moderator from continuing the cycle.
         if current == "awaiting_moderation":
@@ -330,8 +465,20 @@ class AINewsService:
             if datetime.utcnow() > deadline:
                 current = self.moderation_deadline_action(draft_id)
 
+        same_state = {
+            "approve": "approved",
+            "reject": "rejected",
+            "reopen": "awaiting_moderation",
+        }
+        if same_state.get(action) == current:
+            raise ValueError(f"publication is already in status '{current}'")
+        if action not in self.actions_for_state(current):
+            raise ValueError(f"action '{action}' is unavailable for status '{current}'")
+
         effective_draft_id = draft_id
         if action == "approve":
+            if self.settings.image_required:
+                self._ensure_draft_image(draft_id)
             if current == "expired_sla":
                 current = self.transition_state(current, "awaiting_moderation")
                 self._set_state(draft_id, current)
@@ -354,13 +501,6 @@ class AINewsService:
             )
         elif action == "regenerate":
             attempts = int(row["regenerate_attempts"])
-            if (
-                self.settings.max_regenerate_attempts > 0
-                and attempts >= self.settings.max_regenerate_attempts
-            ):
-                raise ValueError("max regenerate attempts exceeded")
-            target = self.transition_state(current, "superseded")
-            self._set_state(draft_id, target)
             metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
             topic = str(metadata.get("topic") or self.resolve_topic_for_date(row["scheduled_post_date"]))
             new_draft = self._regenerate_from_sources(
@@ -369,6 +509,9 @@ class AINewsService:
                 parent_draft_id=draft_id,
                 regenerate_attempts=attempts + 1,
             )
+            if current != "superseded":
+                target = self.transition_state(current, "superseded")
+                self._set_state(draft_id, target)
             effective_draft_id = new_draft.draft_id
             target = new_draft.state
         else:
@@ -422,10 +565,17 @@ class AINewsService:
         row = self.db.conn.execute("SELECT * FROM post_drafts WHERE draft_id = ?", (draft_id,)).fetchone()
         if row is None:
             raise ValueError("draft not found")
-        if row["state"] != "approved":
-            return row["state"]
+        state = self.normalize_state(row["state"])
+        if state != "approved":
+            return state
         if self.settings.image_required and not row["image_url"]:
-            raise ValueError("image missing: cannot publish draft without cover image")
+            self._ensure_draft_image(draft_id)
+            row = self.db.conn.execute(
+                "SELECT * FROM post_drafts WHERE draft_id = ?",
+                (draft_id,),
+            ).fetchone()
+            if row is None or not row["image_url"]:
+                raise ValueError("image missing: cannot publish draft without cover image")
 
         existing = self.db.conn.execute(
             "SELECT id FROM published_posts WHERE draft_id = ?",
@@ -489,8 +639,9 @@ class AINewsService:
         ).fetchone()
         if row is None:
             raise ValueError("draft not found")
-        if row["state"] != "published":
-            raise ValueError("draft is not published")
+        state = self.normalize_state(row["state"])
+        if state != "published":
+            raise ValueError(f"publication is already in status '{state}'")
 
         self.db.conn.execute("DELETE FROM published_posts WHERE draft_id = ?", (draft_id,))
         next_state = self.transition_state("published", "awaiting_moderation")

@@ -7,6 +7,20 @@ from fastapi.testclient import TestClient
 from app.moderation_api import build_app
 
 
+def test_web_ui_has_accessible_editorial_controls(settings, service) -> None:
+    client = TestClient(build_app(settings=settings, service=service))
+
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert 'role="tablist"' in response.text
+    assert 'aria-live="polite"' in response.text
+    assert 'role="listbox"' in response.text
+    assert "renderEditorialText" in response.text
+    assert 'id="demoAccessBtn"' in response.text
+    assert "alert(" not in response.text
+
+
 def test_moderation_requires_auth(settings, service, sample_raw_items) -> None:
     draft = service.ingest_and_prepare(sample_raw_items)
     app = build_app(settings=settings, service=service)
@@ -98,3 +112,79 @@ def test_reject_returns_rejected_and_writes_event(settings, service, sample_raw_
         ("reject-api-1",),
     ).fetchone()
     assert (event["action"], event["comment_text"]) == ("reject", "not relevant")
+
+
+def test_api_exposes_allowed_actions_and_titled_sources(
+    settings,
+    service,
+    sample_raw_items,
+) -> None:
+    draft = service.ingest_and_prepare(sample_raw_items)
+    client = TestClient(build_app(settings=settings, service=service))
+    headers = {"X-Moderator-Token": settings.moderator_token}
+
+    pending = client.get("/api/moderation/pending", headers=headers)
+
+    assert pending.status_code == 200
+    item = next(
+        item for item in pending.json()["items"] if item["draft_id"] == draft.draft_id
+    )
+    assert set(item["allowed_actions"]) == {"approve", "reject", "regenerate"}
+    assert 900 <= item["body_length"] <= 1400
+    assert item["image_url"]
+    assert all(link["title"] != link["url"] for link in item["source_links"])
+
+
+def test_repeated_status_action_returns_clear_conflict(
+    settings,
+    service,
+    sample_raw_items,
+) -> None:
+    draft = service.ingest_and_prepare(sample_raw_items)
+    client = TestClient(build_app(settings=settings, service=service))
+    headers = {"X-Moderator-Token": settings.moderator_token}
+    first = client.post(
+        f"/api/moderation/{draft.draft_id}/approve",
+        headers=headers,
+        json={"request_id": "approve-first"},
+    )
+    assert first.status_code == 200
+
+    repeated = client.post(
+        f"/api/moderation/{draft.draft_id}/approve",
+        headers=headers,
+        json={"request_id": "approve-second"},
+    )
+
+    assert repeated.status_code == 409
+    assert repeated.json()["detail"] == "publication is already in status 'approved'"
+
+
+def test_publish_endpoint_disables_repeated_publication(
+    settings,
+    service,
+    sample_raw_items,
+) -> None:
+    draft = service.ingest_and_prepare(sample_raw_items)
+    service.moderate(
+        draft.draft_id,
+        request_id="publish-approve",
+        action="approve",
+        actor="moderator",
+    )
+    client = TestClient(build_app(settings=settings, service=service))
+    headers = {"X-Moderator-Token": settings.moderator_token}
+    first = client.post(
+        f"/api/moderation/{draft.draft_id}/publish",
+        headers=headers,
+        json={},
+    )
+    assert first.status_code == 200
+
+    repeated = client.post(
+        f"/api/moderation/{draft.draft_id}/publish",
+        headers=headers,
+        json={},
+    )
+    assert repeated.status_code == 409
+    assert repeated.json()["detail"] == "publication is already in status 'published'"

@@ -62,7 +62,37 @@ def test_regenerate_creates_new_content_variant(service: AINewsService, sample_r
     assert parent["state"] == "superseded"
 
 
-def test_publish_is_blocked_without_image(service: AINewsService, sample_raw_items) -> None:
+def test_failed_regenerate_keeps_parent_workable(
+    monkeypatch,
+    service: AINewsService,
+    sample_raw_items,
+) -> None:
+    draft = service.ingest_and_prepare(sample_raw_items)
+    monkeypatch.setattr(
+        service,
+        "_regenerate_from_sources",
+        lambda **kwargs: (_ for _ in ()).throw(ValueError("image generation failed")),
+    )
+
+    with pytest.raises(ValueError, match="image generation failed"):
+        service.moderate_with_result(
+            draft.draft_id,
+            request_id="regen-failed",
+            action="regenerate",
+            actor="moderator",
+        )
+
+    state = service.db.conn.execute(
+        "SELECT state FROM post_drafts WHERE draft_id = ?",
+        (draft.draft_id,),
+    ).fetchone()["state"]
+    assert state == "awaiting_moderation"
+
+
+def test_publish_repairs_legacy_draft_without_image(
+    service: AINewsService,
+    sample_raw_items,
+) -> None:
     draft = service.ingest_and_prepare(sample_raw_items)
     service.db.conn.execute(
         "UPDATE post_drafts SET image_url = NULL WHERE draft_id = ?",
@@ -70,8 +100,12 @@ def test_publish_is_blocked_without_image(service: AINewsService, sample_raw_ite
     )
     service.db.conn.commit()
     service.moderate(draft.draft_id, request_id="approve-image", action="approve", actor="moderator")
-    with pytest.raises(ValueError, match="image missing"):
-        service.publish_if_approved(draft.draft_id, post_date="2026-08-03")
+    assert service.publish_if_approved(draft.draft_id, post_date="2026-08-03") == "published"
+    published = service.db.conn.execute(
+        "SELECT image_url FROM published_posts WHERE draft_id = ?",
+        (draft.draft_id,),
+    ).fetchone()
+    assert published["image_url"]
 
 
 def test_regenerate_is_unlimited_by_default(service: AINewsService, sample_raw_items) -> None:
@@ -111,6 +145,41 @@ def test_reject_can_be_reopened(service: AINewsService, sample_raw_items) -> Non
     draft = service.ingest_and_prepare(sample_raw_items)
     assert service.moderate(draft.draft_id, request_id="reject-1", action="reject", actor="moderator") == "rejected"
     assert service.moderate(draft.draft_id, request_id="reopen-1", action="reopen", actor="moderator") == "awaiting_moderation"
+
+
+def test_legacy_suspended_draft_is_reconciled_and_reopenable(
+    service: AINewsService,
+    sample_raw_items,
+) -> None:
+    draft = service.ingest_and_prepare(sample_raw_items)
+    legacy_links = [link["url"] for link in draft.source_links]
+    service.db.conn.execute(
+        """
+        UPDATE post_drafts
+        SET state = 'suspended', body_ru = ?, source_links_json = ?
+        WHERE draft_id = ?
+        """,
+        ("Очень длинный текст. " * 300, json.dumps(legacy_links), draft.draft_id),
+    )
+    service.db.conn.commit()
+
+    service._reconcile_persisted_data()
+
+    row = service.db.conn.execute(
+        "SELECT state, body_ru, source_links_json FROM post_drafts WHERE draft_id = ?",
+        (draft.draft_id,),
+    ).fetchone()
+    assert row["state"] == "superseded"
+    assert 900 <= len(row["body_ru"]) <= 1400
+    links = json.loads(row["source_links_json"])
+    assert all(link["title"] != link["url"] for link in links)
+    assert "reopen" in service.actions_for_state(row["state"])
+    assert service.moderate(
+        draft.draft_id,
+        request_id="legacy-reopen",
+        action="reopen",
+        actor="moderator",
+    ) == "awaiting_moderation"
 
 
 def test_daily_draft_contains_topic_metadata(service: AINewsService, sample_raw_items) -> None:
@@ -231,6 +300,92 @@ def test_yandexart_failure_does_not_use_local_stub(monkeypatch) -> None:
 
     assert generator.generate_image("Готовый текст статьи", topic="llm_and_agents") is None
     assert local_called is False
+
+
+def test_yandexart_extracts_nested_image_list() -> None:
+    encoded = "aGVsbG8="
+    payload = {"response": {"images": [{"imageBytes": encoded}]}}
+    assert ContentGenerator._extract_image_from_payload(payload) == (
+        f"data:image/png;base64,{encoded}"
+    )
+
+
+def test_body_length_enforcement_never_cuts_below_minimum(service: AINewsService) -> None:
+    body = ("Короткое предложение. " * 200).strip()
+    result = service.generator.enforce_body_length(body)
+    assert service.settings.post_body_min_chars <= len(result)
+    assert len(result) <= service.settings.post_body_max_chars
+
+
+def test_body_cleanup_removes_markdown_artifacts(service: AINewsService) -> None:
+    body = (
+        "# **Главный вывод**\n\n"
+        "Это __важный__ абзац без необходимости показывать служебную разметку. "
+        * 30
+    )
+    result = service.generator.enforce_body_length(body)
+    assert "**" not in result
+    assert "__" not in result
+    assert not result.startswith("#")
+    assert service.settings.post_body_min_chars <= len(result) <= service.settings.post_body_max_chars
+
+
+def test_yandexart_uses_llm_operations_host(monkeypatch) -> None:
+    settings = Settings(
+        sqlite_path=":memory:",
+        moderator_token="test-token",
+        content_provider="deepseek",
+        deepseek_api_key="deepseek-test-key",
+        image_provider="yandexart",
+        yandex_art_api_key="yandex-test-key",
+        yandex_art_folder_id="folder-id",
+    )
+    generator = ContentGenerator(settings)
+    requested_urls: list[str] = []
+
+    monkeypatch.setattr(
+        generator,
+        "_post_json",
+        lambda url, payload, headers=None, timeout=30: {"id": "operation-id"},
+    )
+    monkeypatch.setattr(
+        generator,
+        "_get_json",
+        lambda url, headers=None, timeout=30: (
+            requested_urls.append(url)
+            or {"done": True, "response": {"image": "aGVsbG8="}}
+        ),
+    )
+
+    assert generator._generate_image_via_yandexart("prompt")
+    assert requested_urls == [
+        "https://llm.api.cloud.yandex.net/operations/operation-id"
+    ]
+
+
+def test_yandexart_prompt_is_trimmed_to_provider_limit(monkeypatch) -> None:
+    settings = Settings(
+        sqlite_path=":memory:",
+        moderator_token="test-token",
+        content_provider="deepseek",
+        deepseek_api_key="deepseek-test-key",
+        image_provider="yandexart",
+        yandex_art_api_key="yandex-test-key",
+        yandex_art_folder_id="folder-id",
+    )
+    generator = ContentGenerator(settings)
+    sent_prompts: list[str] = []
+
+    def fake_post(url, payload, headers=None, timeout=30):
+        sent_prompts.append(payload["messages"][0]["text"])
+        return {"response": {"image": "aGVsbG8="}}
+
+    monkeypatch.setattr(generator, "_post_json", fake_post)
+
+    assert generator._generate_image_via_yandexart("детальная сцена " * 100)
+    assert len(sent_prompts) == 1
+    assert 1 <= len(sent_prompts[0]) <= settings.yandex_art_prompt_max_chars
+    assert not sent_prompts[0].endswith((" ", ",", ";", ":", "-", "."))
 
 
 def test_ingest_requires_image_when_configured(monkeypatch, service: AINewsService, sample_raw_items) -> None:

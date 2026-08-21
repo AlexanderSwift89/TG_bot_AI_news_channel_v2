@@ -10,7 +10,7 @@ from datetime import datetime
 
 
 from app.config import Settings
-from app.http_client import get_json, post_bytes, post_json
+from app.http_client import get_json, post_bytes, post_json, short_error
 from app.models import NormalizedNewsItem, SourceLink
 
 
@@ -61,6 +61,8 @@ class ContentGenerator:
         "«собрано из источников»). Начинай с факта или вопроса. Пиши конкретно и структурированно: "
         "короткий заголовок, вводный абзац, 2–4 смысловых блока с конкретными практиками или "
         "событиями, затем вывод «что это значит». Не перечисляй URL. "
+        "Используй обычный текст с абзацами и короткими подзаголовками без Markdown-разметки: "
+        "не добавляй **, __, #, обратные кавычки и другие служебные маркеры. "
         "Объём текста: строго от 900 до 1400 символов включая пробелы и знаки препинания."
     )
 
@@ -69,6 +71,8 @@ class ContentGenerator:
         self._gigachat_token: str | None = None
         self._gigachat_token_exp_ms: int = 0
         self._prompt_logs: list[PromptLogEntry] = []
+        self.last_image_error: str | None = None
+        self._last_request_error: str | None = None
 
     def drain_prompt_logs(self) -> list[dict[str, str]]:
         logs = [entry.as_dict() for entry in self._prompt_logs]
@@ -141,32 +145,40 @@ class ContentGenerator:
                 system_prompt=self.POST_SYSTEM_PROMPT,
                 user_prompt=f"Нет источников для темы: {topic_label(topic)}",
             )
-            return self._enforce_body_length(body), []
+            return self.enforce_body_length(body), []
         provider = self._resolve_content_provider()
         if provider == "deepseek":
             text = self._generate_via_deepseek(items=items, topic=topic)
             if text:
-                return self._enforce_body_length(text), self._source_links_from_items(items)
+                return self.enforce_body_length(text), self._source_links_from_items(items)
         if provider == "gigachat":
             text = self._generate_via_gigachat(items=items, topic=topic)
             if text:
-                return self._enforce_body_length(text), self._source_links_from_items(items)
+                return self.enforce_body_length(text), self._source_links_from_items(items)
         body, links = self._generate_post_local(items=items, topic=topic)
-        return self._enforce_body_length(body), links
+        return self.enforce_body_length(body), links
 
     def generate_image(self, post_text: str, topic: str) -> str | None:
+        self.last_image_error = None
         provider = self._resolve_image_provider()
         if provider == "yandexart":
-            image_prompt = self._generate_image_prompt_via_llm(post_text=post_text, topic=topic)
-            if not image_prompt:
-                return None
-            self._log_prompt(
-                kind="image_generation",
-                provider="yandexart",
-                system_prompt=self.settings.yandex_art_style,
-                user_prompt=image_prompt,
-            )
-            return self._generate_image_via_yandexart(image_prompt)
+            for _ in range(2):
+                image_prompt = self._generate_image_prompt_via_llm(post_text=post_text, topic=topic)
+                if not image_prompt:
+                    self.last_image_error = "text LLM did not return an image prompt"
+                    continue
+                self._log_prompt(
+                    kind="image_generation",
+                    provider="yandexart",
+                    system_prompt=self.settings.yandex_art_style,
+                    user_prompt=image_prompt,
+                )
+                image_url = self._generate_image_via_yandexart(image_prompt)
+                if image_url:
+                    return image_url
+            if not self.last_image_error:
+                self.last_image_error = "YandexART did not return an image"
+            return None
         image_prompt = self._build_image_prompt(post_text=post_text, topic=topic)
         if not image_prompt.strip():
             return None
@@ -236,8 +248,8 @@ class ContentGenerator:
             links.append({"title": title, "url": item.canonical_url})
         return links
 
-    def _enforce_body_length(self, body: str) -> str:
-        text = body.strip()
+    def enforce_body_length(self, body: str) -> str:
+        text = self.clean_editorial_text(body)
         min_chars = self.settings.post_body_min_chars
         max_chars = self.settings.post_body_max_chars
         if len(text) < min_chars:
@@ -258,11 +270,32 @@ class ContentGenerator:
         if len(text) > max_chars:
             trimmed = text[:max_chars].rstrip()
             cut = max(trimmed.rfind("."), trimmed.rfind("!"), trimmed.rfind("?"))
-            if cut >= min_chars // 2:
+            if cut + 1 >= min_chars:
                 text = trimmed[: cut + 1]
             else:
-                text = trimmed.rstrip(",:; ") + "…"
+                text = f"{trimmed[: max_chars - 1].rstrip(',:; ')}…"
+        if not min_chars <= len(text) <= max_chars:
+            raise ValueError(
+                f"generated post length {len(text)} is outside "
+                f"{min_chars}-{max_chars} characters"
+            )
         return text
+
+    @staticmethod
+    def clean_editorial_text(body: str) -> str:
+        """Remove model formatting artifacts while preserving readable paragraphs."""
+        text = body.replace("\r\n", "\n").replace("\r", "\n").strip()
+        text = re.sub(r"```(?:\w+)?\s*", "", text)
+        text = text.replace("```", "").replace("`", "")
+        text = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", text)
+        text = re.sub(r"(?m)^\s*[-*•]\s+", "", text)
+        text = re.sub(r"\*\*(.+?)\*\*", r"\1", text, flags=re.DOTALL)
+        text = re.sub(r"__(.+?)__", r"\1", text, flags=re.DOTALL)
+        text = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"\1", text)
+        text = re.sub(r"(?<!_)_([^_\n]+)_(?!_)", r"\1", text)
+        text = re.sub(r"[ \t]+\n", "\n", text)
+        text = re.sub(r"\n{3,}", "\n\n", text)
+        return text.strip()
 
     @staticmethod
     def _local_headline(lead_fact: str, label: str) -> str:
@@ -340,7 +373,8 @@ class ContentGenerator:
                 "Ты арт-директор AI-издания. По готовому тексту статьи создай один "
                 "самодостаточный промпт для генератора изображения. Опиши сюжет, "
                 "композицию, настроение и визуальный стиль. Не добавляй текст, "
-                "буквы, логотипы или пояснения вне промпта."
+                "буквы, логотипы или пояснения вне промпта. Ответ должен быть "
+                "короче 450 символов с пробелами."
             ),
             user_prompt=(
                 f"Тема статьи: {topic}\n\n"
@@ -387,12 +421,17 @@ class ContentGenerator:
 
     def _generate_image_via_yandexart(self, prompt: str) -> str | None:
         if not self.settings.yandex_art_api_key or not self.settings.yandex_art_folder_id:
+            self.last_image_error = "YandexART API key or folder ID is not configured"
             return None
         model_uri = f"art://{self.settings.yandex_art_folder_id}/{self.settings.yandex_art_model}"
+        positive_prompt = self._fit_yandex_prompt(prompt)
+        if not positive_prompt:
+            self.last_image_error = "YandexART prompt is empty"
+            return None
         payload = {
             "modelUri": model_uri,
             "generationOptions": {"mimeType": "image/png"},
-            "messages": [{"weight": 1, "text": f"{self.settings.yandex_art_style}. {prompt}"}],
+            "messages": [{"weight": 1, "text": positive_prompt}],
         }
         started = self._post_json(
             self.settings.yandex_art_base_url,
@@ -404,12 +443,29 @@ class ContentGenerator:
             timeout=30,
         )
         if not started:
+            self.last_image_error = self._last_request_error or "YandexART generation request failed"
             return None
 
         operation_id = started.get("id") or started.get("operationId")
         if operation_id:
             return self._poll_yandex_operation(operation_id)
-        return self._extract_image_from_payload(started)
+        image = self._extract_image_from_payload(started)
+        if not image:
+            self.last_image_error = "YandexART response has no operation ID or image"
+        return image
+
+    def _fit_yandex_prompt(self, prompt: str) -> str:
+        limit = self.settings.yandex_art_prompt_max_chars
+        style = " ".join(self.settings.yandex_art_style.split()).strip(" .")
+        description = " ".join(prompt.split()).strip()
+        combined = ". ".join(part for part in (style, description) if part)
+        if len(combined) <= limit:
+            return combined
+        shortened = combined[:limit].rstrip()
+        word_boundary = shortened.rfind(" ")
+        if word_boundary >= int(limit * 0.8):
+            shortened = shortened[:word_boundary]
+        return shortened.rstrip(" ,;:-.")
 
     def _poll_yandex_operation(self, operation_id: str) -> str | None:
         operation_url = f"{self.settings.yandex_art_operations_url.rstrip('/')}/{operation_id}"
@@ -424,34 +480,71 @@ class ContentGenerator:
                 time.sleep(self.settings.yandex_art_poll_interval_seconds)
                 continue
             if payload.get("done"):
-                return self._extract_image_from_payload(payload)
+                error = payload.get("error")
+                if error:
+                    if isinstance(error, dict):
+                        self.last_image_error = str(
+                            error.get("message") or error.get("code") or "YandexART operation failed"
+                        )
+                    else:
+                        self.last_image_error = str(error)
+                    return None
+                image = self._extract_image_from_payload(payload)
+                if not image:
+                    self.last_image_error = "completed YandexART operation has no image"
+                return image
             time.sleep(self.settings.yandex_art_poll_interval_seconds)
+        self.last_image_error = (
+            f"YandexART operation timed out after "
+            f"{self.settings.yandex_art_poll_timeout_seconds} seconds"
+        )
         return None
 
     @staticmethod
     def _extract_image_from_payload(payload: dict[str, object]) -> str | None:
-        candidates: list[object] = [
-            payload.get("image_url"),
-            payload.get("url"),
-            payload.get("response"),
-            payload.get("result"),
-        ]
-        for item in candidates:
-            if isinstance(item, str) and item.startswith(("http://", "https://", "data:image/")):
-                return item
-            if isinstance(item, dict):
-                for key in ("image_url", "url", "imageUrl"):
-                    value = item.get(key)
-                    if isinstance(value, str) and value.startswith(("http://", "https://", "data:image/")):
-                        return value
-                for key in ("image", "b64_json", "base64"):
-                    value = item.get(key)
-                    if isinstance(value, str) and value:
-                        try:
-                            base64.b64decode(value, validate=True)
-                            return f"data:image/png;base64,{value}"
-                        except Exception:
-                            continue
+        def extract(value: object, key: str = "") -> str | None:
+            if isinstance(value, str):
+                if value.startswith(("http://", "https://", "data:image/")):
+                    return value
+                if key in {"image", "b64_json", "base64", "imageBytes"} and value:
+                    try:
+                        base64.b64decode(value, validate=True)
+                        return f"data:image/png;base64,{value}"
+                    except Exception:
+                        return None
+                return None
+            if isinstance(value, dict):
+                priority = (
+                    "image_url",
+                    "imageUrl",
+                    "url",
+                    "image",
+                    "b64_json",
+                    "base64",
+                    "imageBytes",
+                    "response",
+                    "result",
+                    "images",
+                )
+                for child_key in priority:
+                    if child_key in value:
+                        result = extract(value[child_key], child_key)
+                        if result:
+                            return result
+                for child_key, child_value in value.items():
+                    result = extract(child_value, child_key)
+                    if result:
+                        return result
+            if isinstance(value, list):
+                for item in value:
+                    result = extract(item, key)
+                    if result:
+                        return result
+            return None
+
+        result = extract(payload)
+        if result:
+            return result
         return None
 
     def _select_indices_via_llm(
@@ -538,6 +631,7 @@ class ContentGenerator:
             "Требования:",
             "- пиши как самостоятельный аналитический материал, а не техническую сводку;",
             "- конкретно и по делу, без воды и без URL;",
+            "- только обычный текст: без Markdown-маркеров **, __, # и обратных кавычек;",
             f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
             "- опирайся только на заголовки и краткие описания источников, не выдумывай факты;",
             "- можно использовать короткие подзаголовки и абзацы, но не маркированный список ссылок.",
@@ -640,24 +734,33 @@ class ContentGenerator:
             return f"{title}: {snippet}"
         return f"{title}."
 
-    @staticmethod
     def _post_json(
+        self,
         url: str,
         payload: dict[str, object],
         headers: dict[str, str] | None = None,
         timeout: int = 30,
     ) -> dict[str, object] | None:
+        self._last_request_error = None
         try:
             return post_json(url, payload, headers=headers, timeout=timeout)
-        except Exception:
+        except Exception as exc:
+            self._last_request_error = short_error(exc)
             return None
 
-    @staticmethod
-    def _get_json(url: str, headers: dict[str, str] | None = None, timeout: int = 30) -> dict[str, object] | None:
+    def _get_json(
+        self,
+        url: str,
+        headers: dict[str, str] | None = None,
+        timeout: int = 30,
+    ) -> dict[str, object] | None:
         req_headers = {"Accept": "application/json"}
         if headers:
             req_headers.update(headers)
+        self._last_request_error = None
         try:
             return get_json(url, headers=req_headers, timeout=timeout)
-        except Exception:
+        except Exception as exc:
+            self._last_request_error = short_error(exc)
+            self.last_image_error = self._last_request_error
             return None

@@ -175,20 +175,19 @@
 - `GET /api/moderation/pending` — список черновиков в ожидании.
 - `POST /api/moderation/{draft_id}/approve` — одобрить.
 - `POST /api/moderation/{draft_id}/reject` — отклонить (с комментарием/без).
-- `POST /api/moderation/{draft_id}/regenerate` — запросить перегенерацию (опционально).
+- `POST /api/moderation/{draft_id}/regenerate` — создать новый полный вариант.
+- `POST /api/moderation/{draft_id}/reopen|publish|unpublish` — ручной обратимый lifecycle.
 - `GET /api/pipeline/status/{run_id}` — прогресс этапов.
 - `GET /api/pipeline/status/latest` — тот же статус latest draft.
 
 Правило `regenerate`:
 
-- исходный `draft_id` переводится в `superseded`;
-- создается новый `draft_id` и повторно отправляется в очередь модерации;
-- `moderation_deadline_at` наследуется без продления;
-- применяется лимит `max_regenerate_attempts=2` (конфигурируемо).
-- Текущий MVP копирует исходные `body_ru`, `image_url` и `source_links`; повторный вызов LLM/image generator не выполняется.
+- заново генерируются `body_ru` 900–1400 символов, обязательное изображение и источники `{title,url}`;
+- исходный `draft_id` переводится в `superseded` только после успешного создания нового;
+- лимит попыток не применяется.
 - Ответ action endpoint: `{draft_id, request_id, action, state, effective_draft_id}`; идентификаторы draft — UUID-строки.
 
-При Reject сервис выполняет `rejected -> skipped`, поэтому канонический action response содержит `state:"skipped"`.
+При Reject сервис сохраняет `state:"rejected"` и предоставляет reopen/regenerate. Доступность всех кнопок определяется `allowed_actions` из backend.
 
 Публичные latest/detail ответы обернуты в `{"item": ...}`; списки — в `{"items":[...]}`. Digest также использует `item` и поля `week_key`, `body_ru`, `source_links`, `published_at`, `title`, `public_url`.
 

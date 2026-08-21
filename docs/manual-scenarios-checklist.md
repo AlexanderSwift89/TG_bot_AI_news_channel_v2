@@ -39,10 +39,10 @@ The pytest command is a focused automated baseline (including offline demo / RSS
      INGEST_JSON=$(curl -sS -X POST "$BASE_URL/ops/ingest" -H "X-Moderator-Token: $MODERATOR_TOKEN")
      DRAFT_ID=$(python -c "import json,sys; print(json.load(sys.stdin)['draft_id'])" <<<"$INGEST_JSON")
      curl -sS -X POST "$BASE_URL/api/moderation/$DRAFT_ID/reject" -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json" -d '{"request_id":"manual-rejected-1","comment_text":"manual scenario"}'
-     curl -sS "$BASE_URL/moderation/drafts?state=skipped" -H "X-Moderator-Token: $MODERATOR_TOKEN"
+     curl -sS "$BASE_URL/moderation/drafts?state=rejected" -H "X-Moderator-Token: $MODERATOR_TOKEN"
      curl -sS "$BASE_URL/api/moderation/$DRAFT_ID/events" -H "X-Moderator-Token: $MODERATOR_TOKEN"
      ```
-  2. Verify final state `skipped` and a `reject` event.
+  2. Verify state `rejected`, a `reject` event, and enabled `reopen`.
 
 - [ ] `expired_sla`
   1. Create a fresh draft, set its deadline in the past, and run a tick:
@@ -53,21 +53,15 @@ The pytest command is a focused automated baseline (including offline demo / RSS
      curl -sS -X POST "$BASE_URL/ops/scheduler/tick" -H "X-Moderator-Token: $MODERATOR_TOKEN"
      python -c "import sqlite3,sys; c=sqlite3.connect('data/service.sqlite3'); print(c.execute('select state,skip_reason from post_drafts where draft_id=?',(sys.argv[1],)).fetchone()); c.close()" "$DRAFT_ID"
      ```
-  2. Verify `skipped` with `moderation SLA expired` (the internal transition is `expired_sla -> skipped`).
+  2. Verify `expired_sla`, no automatic publication, and successful manual reopen/approve/regenerate.
 
 - [ ] `image_fail`
-  1. Create a draft, force its image to `NULL`, approve it, then use the explicit local publish override:
-     ```bash
-     INGEST_JSON=$(curl -sS -X POST "$BASE_URL/ops/ingest" -H "X-Moderator-Token: $MODERATOR_TOKEN")
-     DRAFT_ID=$(python -c "import json,sys; print(json.load(sys.stdin)['draft_id'])" <<<"$INGEST_JSON")
-     python -c "import sqlite3,sys; c=sqlite3.connect('data/service.sqlite3'); c.execute('update post_drafts set image_url=NULL where draft_id=?',(sys.argv[1],)); c.commit(); c.close()" "$DRAFT_ID"
-     curl -sS -X POST "$BASE_URL/api/moderation/$DRAFT_ID/approve" -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json" -d '{"request_id":"manual-image-fail-1"}'
-     curl -sS -X POST "$BASE_URL/ops/publish-approved" -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json" -d "{\"draft_id\":\"$DRAFT_ID\"}"
-     python -c "import sqlite3,sys; c=sqlite3.connect('data/service.sqlite3'); print(c.execute('select state,skip_reason from post_drafts where draft_id=?',(sys.argv[1],)).fetchone()); c.close()" "$DRAFT_ID"
-     ```
-  2. Verify `skipped` with `image missing`. `/ops/publish-approved` is an immediate manual local override and does not enforce `PUBLISH_TIME`.
+  1. Run ingest/regenerate with a test double that returns `None` from YandexART.
+  2. Verify the operation fails with `image generation failed: draft requires cover image`.
+  3. Verify no incomplete child draft is saved and the parent keeps its previous state.
+  4. For a legacy approved row with `image_url=NULL`, restore the provider and call publish. Verify YandexART is polled through `https://llm.api.cloud.yandex.net/operations/{id}`, `image_url` is persisted, and publication succeeds. On provider failure verify `metadata_json.image_generation_error` is visible in UI.
 
-- [ ] `regenerate` Stage 1 limitation
+- [ ] unlimited and atomic `regenerate`
   1. Create a draft, save its fields, call regenerate, and compare the child:
      ```bash
      INGEST_JSON=$(curl -sS -X POST "$BASE_URL/ops/ingest" -H "X-Moderator-Token: $MODERATOR_TOKEN")
@@ -78,7 +72,9 @@ The pytest command is a focused automated baseline (including offline demo / RSS
      CHILD_ID=$(python -c "import json,sys; print(json.load(sys.stdin)['effective_draft_id'])" <<<"$REGEN_JSON")
      python -c "import sqlite3,sys; c=sqlite3.connect('data/service.sqlite3'); print(c.execute('select parent_draft_id,body_ru,image_url,source_links_json,moderation_deadline_at from post_drafts where draft_id=?',(sys.argv[1],)).fetchone()); c.close()" "$CHILD_ID"
      ```
-  2. Verify the child is `awaiting_moderation` and copies content, image, links, and deadline. This is not true provider regeneration.
+  2. Verify the child is `awaiting_moderation`, has a new 900–1400 character body and a non-empty image, while the parent becomes `superseded`.
+  3. Simulate image-provider failure and verify the parent keeps its previous working state.
+  4. Repeat regeneration more than `MAX_REGENERATE_ATTEMPTS`; no attempt limit should block the moderator.
 
 - [ ] public post/digest and pipeline routes
   ```bash
@@ -93,10 +89,11 @@ The pytest command is a focused automated baseline (including offline demo / RSS
 
 - [ ] article review, source footer, and LLM image-prompt chain
   1. Publish a post produced from at least two source articles.
-  2. Verify `body_ru` is a coherent review of source facts and trends, not a list of URLs or disconnected cards.
-  3. Verify every used URL is present in `source_links` and rendered after the article under `Статьи-источники`.
-  4. Capture provider requests or test doubles proving two separate text-LLM calls: source articles → `body_ru`, then `body_ru` + dedicated image system prompt → `image_prompt`.
-  5. Verify the exact result of the second call is supplied to YandexART.
+  2. Verify `body_ru` is a coherent 900–1400 character review of source facts and trends.
+  3. Verify every source is `{title, url}` and rendered as a numbered article-title hyperlink under `Статьи-источники`.
+  4. Verify neither API payload nor rendered text contains model Markdown markers such as `**text**`, `__text__`, headings prefixed with `#`, or backticks; paragraphs and short subheadings remain readable.
+  5. Capture provider requests or test doubles proving two separate text-LLM calls: source articles → `body_ru`, then `body_ru` + dedicated image system prompt → `image_prompt`.
+  6. Verify the exact result of the second call is supplied to YandexART.
 
   The offline local image provider does not prove steps 4–5. Run this scenario with `CONTENT_PROVIDER=deepseek|gigachat` and `IMAGE_PROVIDER=yandexart`, and capture/test-double both text calls plus the exact prompt supplied to YandexART.
 

@@ -71,9 +71,9 @@
   **THEN** первичный отбор релевантности выполняет LLM на основе RSS/GNews источников, заданных в `.env`;
   при недоступности LLM используется fallback по ключевым словам темы с фиксацией причины в `metadata_json` черновика.
 - **WHEN** новости отобраны,
-  **THEN** сервис формирует `body_ru` как самостоятельный аналитический материал на русском: без мета-описаний процесса («тема дня», «ниже обзор», «собрано из источников»), с началом от факта или вопроса, конкретной структурой и выводом; не список ссылок и не набор независимых карточек.
+  **THEN** сервис формирует `body_ru` длиной 900–1400 символов как самостоятельный аналитический материал на русском и удаляет служебные Markdown-маркеры модели до сохранения.
 - **WHEN** `body_ru` сформирован,
-  **THEN** URL использованных статей сохраняются отдельно в `source_links` и при публикации выводятся после текста в нижнем блоке `Статьи-источники`; URL не должны подменять текст или встраиваться в основной материал.
+  **THEN** источники сохраняются как `{title, url}` и выводятся нумерованным блоком, где `title` является текстом гиперссылки.
 - Статус реализации текста: DeepSeek/GigaChat получают prompt на аналитический пост; `_generate_post_local()` возвращает детерминированный RU-текст без URL, без bullet-карточек и без мета-фраз вроде `Тема дня:`.
 - **WHEN** формируется черновик,
   **THEN** все использованные content/image prompts сохраняются в `post_drafts.metadata_json.prompt_logs_json` и доступны авторизованному модератору через UI и API для анализа.
@@ -90,12 +90,16 @@
 - **WHEN** финальный `body_ru` готов,
   **THEN** сервис выполняет отдельный вызов выбранного text LLM (`DeepSeek` или `GigaChat`), передавая текст поста вместе со специализированным system prompt для подготовки промпта изображения.
 - **WHEN** text LLM вернул image prompt,
-  **THEN** именно этот prompt передаётся в `YandexART` для генерации тематического изображения; прямое построение production image prompt только строковым шаблоном не соответствует требованию.
+  **THEN** этот prompt вместе с настроенным style нормализуется и сокращается до лимита YandexART 500 символов, после чего передаётся для генерации тематического изображения; прямое построение production image prompt только строковым шаблоном не соответствует требованию.
 - Статус реализации: перед YandexART сервис выполняет отдельный вызов выбранного DeepSeek/GigaChat по полному `body_ru`; результат без изменений передаётся image provider. При отсутствии или ошибке text LLM YandexART не вызывается, а обязательный image gate блокирует публикацию. Локальная шаблонная сборка применяется только offline image provider.
-- **WHEN** изображение к посту не сгенерировано или недоступно,
-  **THEN** черновик может пройти модерацию, но при вызове публикации и `image_required=true` approved-черновик переводится в `skipped` с `skip_reason="image missing"`.
+- **WHEN** обязательное изображение к посту не сгенерировано,
+  **THEN** неполный черновик не сохраняется; неуспешная regenerate не меняет состояние исходного черновика.
+- **WHEN** legacy-черновик уже сохранён без `image_url`,
+  **THEN** approve или publish повторно запускает YandexART, сохраняет полученное изображение до смены статуса, а при ошибке возвращает понятную диагностику и не публикует неполный пост.
+- **WHEN** YandexART вернул asynchronous operation ID,
+  **THEN** сервис опрашивает `https://llm.api.cloud.yandex.net/operations/{id}` до готового изображения, ошибки операции или настроенного timeout.
 - **WHEN** пост публикуется,
-  **THEN** после основного текста обязательно присутствует отдельный нижний блок ссылок на все статьи-источники, использованные для материала.
+  **THEN** `body_ru` содержит 900–1400 символов, а после текста присутствует нумерованный блок заголовков-гиперссылок на статьи-источники.
 - **WHEN** качественного контента недостаточно,
   **THEN** допускается отклонение от целей с фиксацией причины в `metadata_json` черновика.
 
@@ -114,11 +118,10 @@
   **THEN** `moderation_deadline_at = created_at + moderation_sla_minutes`; дедлайн не вычисляется от `publish_time`.
 - **WHEN** при scheduler tick целое число оставшихся минут точно совпадает со значением из `moderation_reminders_minutes`,
   **THEN** напоминание выводится в stdout в строке scheduler; доставка во внешний канал — `planned/future`.
-- **WHEN** модератор запрашивает `regenerate` до дедлайна и лимит попыток не исчерпан,
-  **THEN** текущий черновик переводится в `superseded`, а новый `draft_id` создаётся сразу в `awaiting_moderation` с теми же текстом, изображением, ссылками и дедлайном, с `parent_draft_id`, `regenerated_from` и увеличенным счётчиком.
-- **AND** Stage 1 не выполняет повторный вызов генераторов текста или изображения; настоящая перегенерация — `planned/future`.
+- **WHEN** модератор запрашивает `regenerate`,
+  **THEN** без лимита создаётся новый полный вариант текста, изображения и источников с новым `draft_id`; исходный draft становится `superseded` только после успеха.
 - **WHEN** текущее UTC-время превышает `moderation_deadline_at` для `awaiting_moderation`,
-  **THEN** пост переводится в `expired_sla` и пропускается (`skipped`) без автопубликации.
+  **THEN** пост переводится в `expired_sla` без автопубликации, но остаётся доступным для ручного approve/reopen/regenerate.
 
 ### 4.6 Доступ и авторизация
 
@@ -138,10 +141,10 @@
 
 - `draft_created -> awaiting_moderation`
 - `awaiting_moderation -> approved | rejected | expired_sla | superseded`
-- `superseded -> awaiting_moderation` разрешён машиной состояний, но при `regenerate` новый объект сохраняется сразу как `awaiting_moderation`, а исходный остаётся `superseded`
-- `approved -> published | skipped` (в Stage 1 переход в `skipped` явно выполняется при обязательном, но отсутствующем изображении)
-- `rejected -> skipped`
-- `expired_sla -> skipped`
+- `approved -> published | awaiting_moderation | rejected | superseded`
+- `published -> awaiting_moderation` при unpublish
+- `rejected | expired_sla | skipped | superseded -> awaiting_moderation` при reopen
+- повторное действие текущего статуса возвращает `409` с понятным сообщением; UI получает `allowed_actions` и отключает соответствующую кнопку
 
 Примечание по персистентности v1:
 - `draft_created` является внутренним (transient) состоянием;
@@ -201,7 +204,9 @@
 - `on_moderation_timeout = "skip"`
 - `draft_lead_time_hours = 3` — зарезервирован для `planned/future`, scheduler Stage 1 его не использует
 - `moderation_reminders_minutes = [60, 30]`
-- `max_regenerate_attempts = 2`
+- `max_regenerate_attempts = 0` — legacy-настройка; ручная regenerate не ограничивается
+- `post_body_min_chars = 900`
+- `post_body_max_chars = 1400`
 - `ru_ratio = 0.7`
 - `en_ratio = 0.3`
 - `default_style = "brief"` — читается, применение генератором `planned/future`
@@ -214,7 +219,7 @@
 - Источники: `rss_urls=[]`, `gnews_api_key=""`, `gnews_language="en"`, `gnews_query="artificial intelligence"`, `gnews_max_items=20`.
 - DeepSeek: `deepseek_api_key=""`, `deepseek_base_url="https://api.deepseek.com/v1/chat/completions"`, `deepseek_model="deepseek-chat"`.
 - GigaChat: `gigachat_api_key=""`, `gigachat_base_url="https://gigachat.devices.sberbank.ru/api/v1/chat/completions"`, `gigachat_oauth_url="https://ngw.devices.sberbank.ru:9443/api/v2/oauth"`, `gigachat_scope="GIGACHAT_API_PERS"`, `gigachat_model="GigaChat-2-Max"`.
-- YandexART: `yandex_art_api_key=""`, `yandex_art_base_url="https://llm.api.cloud.yandex.net/foundationModels/v1/imageGenerationAsync"`, `yandex_art_operations_url="https://operation.api.cloud.yandex.net/operations"`, `yandex_art_folder_id=""`, `yandex_art_model="yandex-art/latest"`, `yandex_art_poll_timeout_seconds=120`, `yandex_art_poll_interval_seconds=3`, `yandex_art_style="digital illustration"`.
+- YandexART: `yandex_art_api_key=""`, `yandex_art_base_url="https://llm.api.cloud.yandex.net/foundationModels/v1/imageGenerationAsync"`, `yandex_art_operations_url="https://llm.api.cloud.yandex.net/operations"`, `yandex_art_folder_id=""`, `yandex_art_model="yandex-art/latest"`, `yandex_art_prompt_max_chars=500`, `yandex_art_poll_timeout_seconds=120`, `yandex_art_poll_interval_seconds=3`, `yandex_art_style="digital illustration"`.
 - Провайдеры: `content_provider="auto"` (`auto|local|deepseek|gigachat`), `image_provider="auto"` (`auto|local|yandexart`), `source_provider="auto"` (`auto|local|real`).
 - Scheduler: `scheduler_enabled=false`, `scheduler_interval_seconds=30`, `scheduler_auto_publish_approved=true`.
 - Auth: `moderator_login="moderator"`, `moderator_password="stage1-demo"` (plain local password), `session_cookie_name="ai_news_session"`, `session_ttl_minutes=480`, `moderator_token="change-me-token"`.

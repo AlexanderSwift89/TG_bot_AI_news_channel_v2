@@ -3,107 +3,144 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AI News Web Stage 1</title>
+  <meta name="theme-color" content="#f4f1ea" />
+  <title>Signal Desk — AI News</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&amp;family=Source+Serif+4:opsz,wght@8..60,500;8..60,600;8..60,700&amp;display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #0b1220;
-      --surface: #121a2b;
-      --surface-2: #1a2337;
-      --text: #e9edf5;
-      --muted: #9fb0cf;
-      --accent: #4da3ff;
-      --ok: #3ecf8e;
-      --warn: #f5b84a;
-      --danger: #ff6b6b;
-      --border: #2a3550;
+      --ink: #17201f;
+      --ink-soft: #4f5c58;
+      --paper: #f4f1ea;
+      --paper-deep: #ebe7de;
+      --surface: #fffdf8;
+      --surface-2: #f8f6f0;
+      --accent: #1257d5;
+      --accent-dark: #0a3d9d;
+      --accent-soft: #e9f0ff;
+      --ok: #13795b;
+      --ok-soft: #e4f4ed;
+      --warn: #9b5d00;
+      --warn-soft: #fff1d6;
+      --danger: #b3263e;
+      --danger-soft: #fde8ec;
+      --border: #d8d3c8;
+      --border-strong: #b9b2a5;
+      --shadow: 0 18px 60px rgba(39, 43, 38, 0.08);
+      --radius-sm: 8px;
       --radius: 14px;
+      --radius-lg: 22px;
     }
 
     * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
     body {
       margin: 0;
-      font-family: Inter, Segoe UI, Roboto, Arial, sans-serif;
-      background: radial-gradient(circle at top, #12203d 0%, var(--bg) 45%);
-      color: var(--text);
+      font-family: "Manrope", "Segoe UI", sans-serif;
+      background:
+        linear-gradient(rgba(23, 32, 31, 0.025) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(23, 32, 31, 0.025) 1px, transparent 1px),
+        var(--paper);
+      background-size: 32px 32px;
+      color: var(--ink);
       min-height: 100vh;
+      -webkit-font-smoothing: antialiased;
     }
 
     .container {
-      width: min(1200px, 92vw);
+      width: min(1440px, calc(100% - 48px));
       margin: 0 auto;
-      padding: 24px 0 36px;
+      padding: 28px 0 64px;
     }
 
     .topbar {
-      display: flex;
-      justify-content: space-between;
+      display: grid;
+      grid-template-columns: minmax(220px, 1fr) auto minmax(320px, 1fr);
       align-items: center;
-      gap: 12px;
-      margin-bottom: 20px;
-      flex-wrap: wrap;
+      gap: 24px;
+      padding: 0 0 24px;
+      border-bottom: 1px solid var(--border-strong);
     }
 
     .brand {
-      font-size: 20px;
+      font-family: "Source Serif 4", Georgia, serif;
+      font-size: clamp(25px, 3vw, 34px);
       font-weight: 700;
-      letter-spacing: 0.2px;
+      letter-spacing: -0.035em;
+      line-height: 1;
     }
 
     .chip {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      border: 1px solid var(--border);
+      border: 1px solid var(--border-strong);
       border-radius: 999px;
-      padding: 7px 12px;
-      background: rgba(255, 255, 255, 0.02);
-      color: var(--muted);
-      font-size: 13px;
+      padding: 8px 13px;
+      background: rgba(255, 253, 248, 0.74);
+      color: var(--ink-soft);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      white-space: nowrap;
     }
 
     .auth-box {
-      display: flex;
+      display: grid;
+      grid-template-columns: auto minmax(100px, 1fr) minmax(110px, 1fr) auto auto;
       gap: 8px;
       align-items: center;
-      flex-wrap: wrap;
-      justify-content: flex-end;
+      justify-self: end;
     }
 
     .auth-input {
       border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 8px 10px;
-      background: #0f1728;
-      color: var(--text);
-      font-size: 13px;
-      min-width: 150px;
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      background: var(--surface);
+      color: var(--ink);
+      font: inherit;
+      font-size: 12px;
+      min-width: 0;
+      outline: none;
     }
 
-    .auth-btn {
+    .auth-btn, .btn {
       border: 1px solid var(--border);
-      background: #1b2b48;
-      color: #d9e8ff;
-      border-radius: 8px;
-      padding: 8px 11px;
-      font-size: 13px;
+      background: var(--surface);
+      color: var(--ink);
+      border-radius: var(--radius-sm);
+      padding: 10px 13px;
+      font: inherit;
+      font-size: 12px;
       cursor: pointer;
-      font-weight: 600;
+      font-weight: 700;
+      transition: transform 160ms ease, border-color 160ms ease, background 160ms ease;
+    }
+
+    .auth-btn:hover, .btn:hover:not(:disabled) {
+      border-color: var(--ink);
+      transform: translateY(-1px);
     }
 
     .auth-hint {
-      font-size: 12px;
-      color: var(--muted);
-      width: 100%;
+      grid-column: 1 / -1;
+      font-size: 10px;
+      color: var(--ink-soft);
       text-align: right;
     }
 
     .auth-state {
-      font-size: 12px;
-      color: var(--muted);
-      padding: 4px 8px;
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--ink-soft);
+      padding: 6px 9px;
       border-radius: 999px;
       border: 1px solid var(--border);
-      background: #111a2a;
+      background: var(--surface-2);
+      white-space: nowrap;
     }
 
     .dot {
@@ -111,40 +148,51 @@
       height: 8px;
       border-radius: 50%;
       background: var(--ok);
-      box-shadow: 0 0 12px var(--ok);
+      box-shadow: 0 0 0 4px var(--ok-soft);
     }
 
     .tabs {
       display: flex;
-      gap: 8px;
-      margin-bottom: 20px;
+      gap: 2px;
+      margin: 24px 0 28px;
       flex-wrap: wrap;
+      border-bottom: 1px solid var(--border);
     }
 
     .tab {
-      border: 1px solid var(--border);
-      background: var(--surface);
-      color: var(--muted);
-      padding: 10px 14px;
-      border-radius: 10px;
+      position: relative;
+      border: 0;
+      background: transparent;
+      color: var(--ink-soft);
+      padding: 12px 18px 14px;
       cursor: pointer;
-      font-size: 14px;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 700;
     }
 
     .tab.active {
-      color: #fff;
-      border-color: var(--accent);
-      background: #17335f;
+      color: var(--accent);
+    }
+
+    .tab.active::after {
+      content: "";
+      position: absolute;
+      left: 18px;
+      right: 18px;
+      bottom: -1px;
+      height: 3px;
+      background: var(--accent);
+      border-radius: 3px 3px 0 0;
     }
 
     .tab.locked {
-      opacity: 0.72;
-      border-style: dashed;
+      opacity: 0.48;
     }
 
     .panel {
       display: none;
-      gap: 16px;
+      gap: 24px;
     }
 
     .panel.active {
@@ -152,176 +200,226 @@
     }
 
     .grid-main {
-      grid-template-columns: 1.35fr 0.65fr;
+      grid-template-columns: minmax(0, 1.75fr) minmax(280px, 0.65fr);
       align-items: start;
     }
 
     .card {
       border: 1px solid var(--border);
-      background: linear-gradient(180deg, var(--surface) 0%, #10192a 100%);
-      border-radius: var(--radius);
-      padding: 16px;
+      background: rgba(255, 253, 248, 0.94);
+      border-radius: var(--radius-lg);
+      padding: clamp(22px, 3.5vw, 48px);
+      box-shadow: var(--shadow);
     }
 
     .title {
-      margin: 0 0 8px;
-      font-size: 22px;
-      line-height: 1.25;
+      max-width: 22ch;
+      margin: 0 0 12px;
+      font-family: "Source Serif 4", Georgia, serif;
+      font-size: clamp(30px, 4.3vw, 58px);
+      line-height: 1.02;
+      letter-spacing: -0.035em;
+      text-wrap: balance;
     }
 
     .meta {
-      color: var(--muted);
-      font-size: 13px;
-      margin-bottom: 14px;
-      line-height: 1.45;
+      color: var(--ink-soft);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.045em;
+      text-transform: uppercase;
+      margin-bottom: 20px;
+      line-height: 1.55;
     }
 
     .cover {
-      border-radius: 10px;
+      display: block;
+      border-radius: var(--radius);
       width: 100%;
-      height: 240px;
+      height: auto;
+      aspect-ratio: 16 / 9;
       object-fit: cover;
       border: 1px solid var(--border);
-      margin-bottom: 14px;
-      background: #0f1728;
+      margin: 24px 0 30px;
+      background: var(--paper-deep);
     }
 
     .post-text {
-      line-height: 1.55;
-      font-size: 15px;
-      margin-bottom: 14px;
-      white-space: pre-wrap;
+      max-width: 760px;
+      color: #25302d;
+      font-family: "Source Serif 4", Georgia, serif;
+      font-size: clamp(17px, 1.65vw, 21px);
+      line-height: 1.72;
+      margin: 0 0 32px;
+    }
+
+    .post-text p {
+      margin: 0 0 1em;
+    }
+
+    .post-text .text-heading {
+      margin: 1.7em 0 0.5em;
+      color: var(--ink);
+      font-family: "Manrope", "Segoe UI", sans-serif;
+      font-size: 0.72em;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      line-height: 1.35;
+      text-transform: uppercase;
     }
 
     .sources {
-      margin: 0;
-      padding-left: 18px;
-      color: var(--muted);
-      font-size: 14px;
+      margin: 8px 0 0;
+      padding: 0;
+      color: var(--ink-soft);
+      font-size: 13px;
       display: grid;
-      gap: 4px;
+      gap: 0;
+      list-style-position: inside;
+      border-top: 1px solid var(--border);
+    }
+
+    .sources li {
+      padding: 13px 2px;
+      border-bottom: 1px solid var(--border);
     }
 
     .sources a {
-      color: #a8d2ff;
-      text-decoration: none;
+      color: var(--ink);
+      font-weight: 650;
+      text-decoration-color: rgba(18, 87, 213, 0.35);
+      text-underline-offset: 3px;
     }
 
-    .sources a:hover { text-decoration: underline; }
+    .sources a:hover { color: var(--accent); }
 
     .status-list {
       display: grid;
-      gap: 10px;
+      gap: 0;
     }
 
     .status {
-      padding: 12px;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      background: var(--surface-2);
+      padding: 16px 0;
+      border-bottom: 1px solid var(--border);
     }
 
     .label {
-      color: var(--muted);
-      font-size: 12px;
+      color: var(--ink-soft);
+      font-size: 10px;
+      font-weight: 800;
       text-transform: uppercase;
-      letter-spacing: 0.08em;
-      margin-bottom: 6px;
+      letter-spacing: 0.12em;
+      margin-bottom: 8px;
     }
 
-    .value { font-size: 15px; }
+    .value { font-size: 14px; line-height: 1.55; }
     .ok { color: var(--ok); }
     .warn { color: var(--warn); }
     .danger { color: var(--danger); }
 
     .moderation-layout {
-      grid-template-columns: 1.1fr 0.9fr;
+      grid-template-columns: minmax(0, 1.65fr) minmax(300px, 0.55fr);
+      align-items: start;
     }
 
     textarea {
       width: 100%;
-      min-height: 140px;
-      border-radius: 10px;
+      min-height: 112px;
+      border-radius: var(--radius);
       border: 1px solid var(--border);
-      background: #0f1728;
-      color: var(--text);
-      padding: 12px;
+      background: var(--surface-2);
+      color: var(--ink);
+      padding: 14px 16px;
       font-family: inherit;
+      font-size: 13px;
+      line-height: 1.6;
       resize: vertical;
+      outline: none;
+      transition: border-color 160ms ease, box-shadow 160ms ease;
+    }
+
+    textarea:focus, .auth-input:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
     }
 
     .buttons {
       display: flex;
-      gap: 10px;
+      gap: 8px;
       flex-wrap: wrap;
-      margin-top: 12px;
+      margin-top: 14px;
+      padding: 14px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface-2);
     }
 
     .btn {
-      border: 1px solid var(--border);
-      border-radius: 10px;
+      min-height: 42px;
       padding: 10px 14px;
-      font-weight: 600;
-      cursor: pointer;
-      background: #17233a;
-      color: #e8efff;
+      background: var(--surface);
     }
 
     .btn.approve {
-      background: #133924;
-      border-color: #1f5a39;
-      color: #aaf3cc;
+      background: var(--accent);
+      border-color: var(--accent);
+      color: white;
     }
 
     .btn.reject {
-      background: #4a1f27;
-      border-color: #6e2a35;
-      color: #ffc2cb;
+      background: var(--danger-soft);
+      border-color: #e7aeb8;
+      color: var(--danger);
     }
 
     .btn:disabled {
-      opacity: 0.45;
+      opacity: 0.38;
       cursor: not-allowed;
+      transform: none;
     }
 
     .history {
-      margin-top: 14px;
-      padding: 10px;
-      border-radius: 10px;
-      border: 1px dashed var(--border);
-      color: var(--muted);
-      font-size: 14px;
-      line-height: 1.45;
+      margin-top: 18px;
+      padding: 14px 16px;
+      border-radius: var(--radius);
+      border-left: 3px solid var(--accent);
+      background: var(--accent-soft);
+      color: var(--ink-soft);
+      font-size: 12px;
+      line-height: 1.65;
       white-space: pre-wrap;
     }
 
     .prompt-logs {
-      margin-top: 14px;
+      margin-top: 12px;
       display: grid;
-      gap: 10px;
+      gap: 8px;
     }
 
     .prompt-log {
       border: 1px solid var(--border);
-      border-radius: 10px;
-      background: #0f1728;
-      padding: 12px;
+      border-radius: var(--radius);
+      background: var(--surface-2);
+      padding: 14px;
     }
 
     .prompt-log-meta {
-      color: var(--muted);
-      font-size: 12px;
-      margin-bottom: 8px;
+      color: var(--ink-soft);
+      font-size: 10px;
+      font-weight: 700;
+      margin-bottom: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
     }
 
     .prompt-log pre {
       margin: 0 0 10px;
       white-space: pre-wrap;
       word-break: break-word;
-      font-family: Consolas, "Courier New", monospace;
-      font-size: 12px;
-      line-height: 1.45;
-      color: #d7e4ff;
+      font-family: "Cascadia Code", Consolas, monospace;
+      font-size: 11px;
+      line-height: 1.55;
+      color: var(--ink);
       max-height: 220px;
       overflow: auto;
     }
@@ -331,22 +429,39 @@
     }
 
     .queue-item {
-      border: 1px solid var(--border);
-      background: var(--surface-2);
-      border-radius: 10px;
-      padding: 12px;
-      margin-bottom: 10px;
+      position: relative;
+      border: 0;
+      border-bottom: 1px solid var(--border);
+      background: transparent;
+      padding: 16px 10px 16px 14px;
       cursor: pointer;
+      transition: background 160ms ease, padding-left 160ms ease;
     }
 
     .queue-item.active {
-      border-color: var(--accent);
-      background: #1f2f4f;
+      background: var(--accent-soft);
+      padding-left: 20px;
+    }
+
+    .queue-item.active::before {
+      content: "";
+      position: absolute;
+      inset: 10px auto 10px 0;
+      width: 3px;
+      border-radius: 3px;
+      background: var(--accent);
     }
 
     .queue-item h4 {
       margin: 0 0 6px;
-      font-size: 15px;
+      font-family: "Source Serif 4", Georgia, serif;
+      font-size: 17px;
+      line-height: 1.25;
+    }
+
+    .queue-item .meta {
+      margin: 0;
+      font-size: 9px;
     }
 
     .hidden {
@@ -354,48 +469,132 @@
     }
 
     .notice {
-      border: 1px dashed var(--border);
-      background: #111b2c;
-      border-radius: 10px;
-      padding: 12px;
-      color: var(--muted);
-      line-height: 1.45;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      border-radius: var(--radius);
+      padding: 16px;
+      color: var(--ink-soft);
+      font-size: 13px;
+      line-height: 1.6;
     }
 
-    @media (max-width: 920px) {
-      .grid-main, .moderation-layout { grid-template-columns: 1fr; }
-      .cover { height: 210px; }
+    .image-warning {
+      margin: -14px 0 22px;
+      border-color: #e3bd70;
+      background: var(--warn-soft);
+      color: var(--warn);
+    }
+
+    .toast-region {
+      position: fixed;
+      right: 24px;
+      bottom: 24px;
+      z-index: 1000;
+      display: grid;
+      gap: 10px;
+      width: min(390px, calc(100vw - 32px));
+    }
+
+    .toast {
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      background: var(--surface);
+      box-shadow: var(--shadow);
+      color: var(--ink);
+      font-size: 13px;
+      line-height: 1.5;
+      animation: toast-in 180ms ease-out;
+    }
+
+    .toast.error { border-left-color: var(--danger); }
+    .toast.success { border-left-color: var(--ok); }
+
+    @keyframes toast-in {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    aside.card {
+      position: sticky;
+      top: 20px;
+      padding: 24px;
+    }
+
+    code {
+      padding: 2px 5px;
+      border-radius: 4px;
+      background: var(--paper-deep);
+      font-family: "Cascadia Code", Consolas, monospace;
+      font-size: 0.9em;
+    }
+
+    button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visible {
+      outline: 3px solid rgba(18, 87, 213, 0.28);
+      outline-offset: 3px;
+    }
+
+    @media (max-width: 1100px) {
+      .topbar { grid-template-columns: 1fr auto; }
+      .auth-box { grid-column: 1 / -1; justify-self: stretch; }
       .auth-hint { text-align: left; }
+      .grid-main, .moderation-layout { grid-template-columns: 1fr; }
+      aside.card { position: static; }
+    }
+
+    @media (max-width: 680px) {
+      .container { width: min(100% - 24px, 1440px); padding-top: 18px; }
+      .topbar { grid-template-columns: 1fr; gap: 14px; }
+      .chip { justify-self: start; white-space: normal; }
+      .auth-box { grid-template-columns: 1fr 1fr; }
+      .auth-state, .auth-hint { grid-column: 1 / -1; }
+      .tabs { flex-wrap: nowrap; overflow-x: auto; }
+      .tab { flex: 0 0 auto; padding-inline: 12px; }
+      .tab.active::after { left: 12px; right: 12px; }
+      .card { padding: 22px 18px; border-radius: var(--radius); }
+      .buttons { display: grid; grid-template-columns: 1fr 1fr; }
+      .btn { width: 100%; }
+      .toast-region { right: 16px; bottom: 16px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        scroll-behavior: auto !important;
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }
     }
   </style>
 </head>
 <body>
   <div class="container">
     <div class="topbar">
-      <div class="brand">AI News Service · Web v1 Stage 1</div>
-      <div class="chip"><span class="dot"></span>Stage 1 Local / Europe-Moscow / SQLite</div>
+      <div class="brand">Signal Desk</div>
+      <div class="chip"><span class="dot"></span>AI news · Europe/Moscow</div>
       <div class="auth-box">
-        <span class="auth-state" id="authState">Guest mode</span>
-        <input class="auth-input" id="loginInput" type="text" placeholder="login" value="moderator" />
-        <input class="auth-input" id="passwordInput" type="password" placeholder="password" value="stage1-demo" />
+        <span class="auth-state" id="authState">Гостевой режим</span>
+        <input class="auth-input" id="loginInput" type="text" aria-label="Логин" placeholder="Логин" autocomplete="username" />
+        <input class="auth-input" id="passwordInput" type="password" aria-label="Пароль" placeholder="Пароль" autocomplete="current-password" />
         <button class="auth-btn" id="signInBtn">Войти</button>
+        <button class="auth-btn" id="demoAccessBtn" type="button">Демо-вход</button>
         <button class="auth-btn hidden" id="signOutBtn">Выйти</button>
-        <div class="auth-hint">Демо-доступ модератора: <strong>moderator / stage1-demo</strong></div>
+        <div class="auth-hint">«Демо-вход» подставляет локальную учётную запись без сохранённого пароля браузера.</div>
       </div>
     </div>
 
-    <div class="tabs">
-      <button class="tab active" data-tab="public-feed">Публичная лента</button>
-      <button class="tab locked restricted" data-tab="moderation">Кабинет модератора (auth)</button>
-      <button class="tab locked restricted" data-tab="ops">Состояние pipeline (auth)</button>
-    </div>
+    <nav class="tabs" aria-label="Основная навигация" role="tablist">
+      <button class="tab active" id="tab-public-feed" data-tab="public-feed" role="tab" aria-controls="public-feed" aria-selected="true" tabindex="0">Публичная лента</button>
+      <button class="tab locked restricted" id="tab-moderation" data-tab="moderation" role="tab" aria-controls="moderation" aria-selected="false" tabindex="-1">Редакторская</button>
+      <button class="tab locked restricted" id="tab-ops" data-tab="ops" role="tab" aria-controls="ops" aria-selected="false" tabindex="-1">Контроль выпуска</button>
+    </nav>
 
-    <section id="public-feed" class="panel active grid-main">
+    <section id="public-feed" class="panel active grid-main" role="tabpanel" aria-labelledby="tab-public-feed">
       <article class="card">
         <h1 class="title" id="postTitle">Общий пост дня: ожидается публикация</h1>
         <div class="meta" id="postMeta">Публикация: n/a · Язык: RU</div>
         <img class="cover hidden" id="postCover" alt="Обложка поста по теме ИИ" />
-        <div class="post-text" id="postText">Пока опубликованных постов нет. После approve и publish здесь появится общий пост дня.</div>
+        <div class="post-text" id="postText">Пока опубликованных постов нет. После одобрения и публикации здесь появится материал дня.</div>
         <div class="label">Статьи-источники</div>
         <ol class="sources" id="postSources">
           <li>Источники пока отсутствуют.</li>
@@ -432,15 +631,16 @@
       </aside>
     </section>
 
-    <section id="moderation" class="panel moderation-layout">
+    <section id="moderation" class="panel moderation-layout" role="tabpanel" aria-labelledby="tab-moderation" hidden>
       <article class="card">
         <div class="label" id="draftLabel">Черновик: не выбран</div>
         <h2 class="title" id="draftTitle">Проверка перед публикацией</h2>
         <div class="meta" id="draftMeta">deadline_at: n/a · now: n/a</div>
         <img class="cover hidden" id="draftCover" alt="Превью изображения черновика" />
-        <p class="post-text" id="draftBody">
+        <div class="post-text" id="draftBody">
           Выберите черновик из очереди справа. После этого станут доступны действия модерации.
-        </p>
+        </div>
+        <div class="notice image-warning hidden" id="draftImageWarning" role="status"></div>
         <div class="label">Статьи-источники</div>
         <ol class="sources" id="draftSources">
           <li>Выберите черновик, чтобы проверить источники.</li>
@@ -450,12 +650,12 @@
         <textarea id="comment" placeholder="Например: слишком рекламная формулировка в пункте 2..."></textarea>
 
         <div class="buttons">
-          <button class="btn approve" id="approveBtn">Approve</button>
-          <button class="btn approve" id="publishBtn">Publish now</button>
-          <button class="btn" id="unpublishBtn">Unpublish</button>
-          <button class="btn" id="reopenBtn">Reopen</button>
-          <button class="btn reject" id="rejectBtn">Reject with comment</button>
-          <button class="btn" id="requestBtn">Request regenerate</button>
+          <button class="btn approve" id="approveBtn">Одобрить</button>
+          <button class="btn approve" id="publishBtn">Опубликовать</button>
+          <button class="btn" id="unpublishBtn">Снять с публикации</button>
+          <button class="btn" id="reopenBtn">Вернуть в работу</button>
+          <button class="btn reject" id="rejectBtn">Отклонить</button>
+          <button class="btn" id="requestBtn">Новый вариант</button>
         </div>
 
         <div class="history" id="historyBox">
@@ -470,13 +670,13 @@
 
       <aside class="card">
         <div class="label">Очередь модерации</div>
-        <div id="queueList">
+        <div id="queueList" role="listbox" aria-label="Очередь модерации">
           <div class="notice">Загрузка очереди...</div>
         </div>
       </aside>
     </section>
 
-    <section id="ops" class="panel grid-main">
+    <section id="ops" class="panel grid-main" role="tabpanel" aria-labelledby="tab-ops" hidden>
       <article class="card">
         <h2 class="title">Состояние ежедневного pipeline</h2>
         <div class="status-list" id="pipelineList">
@@ -500,6 +700,7 @@
       </aside>
     </section>
   </div>
+  <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="true"></div>
 
   <script>
     const tabs = document.querySelectorAll(".tab");
@@ -507,6 +708,7 @@
     const restrictedTabs = document.querySelectorAll(".tab.restricted");
     const authState = document.getElementById("authState");
     const signInBtn = document.getElementById("signInBtn");
+    const demoAccessBtn = document.getElementById("demoAccessBtn");
     const signOutBtn = document.getElementById("signOutBtn");
     const loginInput = document.getElementById("loginInput");
     const passwordInput = document.getElementById("passwordInput");
@@ -518,11 +720,14 @@
     const pipelinePromptLogs = document.getElementById("pipelinePromptLogs");
     const commentInput = document.getElementById("comment");
     const pipelineList = document.getElementById("pipelineList");
+    const toastRegion = document.getElementById("toastRegion");
+    const draftImageWarning = document.getElementById("draftImageWarning");
 
     let isModeratorAuthorized = false;
     let pendingDrafts = [];
     let selectedDraftId = null;
     let lastDaySummary = null;
+    let actionInFlight = false;
 
     function setPostFallback() {
       document.getElementById("postTitle").textContent = "Общий пост дня: ожидается публикация";
@@ -530,7 +735,10 @@
       const cover = document.getElementById("postCover");
       cover.removeAttribute("src");
       cover.classList.add("hidden");
-      document.getElementById("postText").textContent = "Пока опубликованных постов нет. После approve и publish здесь появится общий пост дня.";
+      renderEditorialText(
+        document.getElementById("postText"),
+        "Пока опубликованных постов нет. После одобрения и публикации здесь появится материал дня.",
+      );
       renderSourceLinks(document.getElementById("postSources"), [], "Источники пока отсутствуют.");
     }
 
@@ -581,6 +789,61 @@
       }).formatToParts(date);
       const get = (type) => parts.find((part) => part.type === type)?.value || "";
       return `${get("hour")}:${get("minute")} · ${get("day")} ${get("month")} ${get("year")}`;
+    }
+
+    function showToast(message, tone = "info") {
+      const toast = document.createElement("div");
+      toast.className = `toast ${tone}`;
+      toast.setAttribute("role", tone === "error" ? "alert" : "status");
+      toast.textContent = message;
+      toastRegion.appendChild(toast);
+      window.setTimeout(() => toast.remove(), 5200);
+    }
+
+    function cleanDisplayText(value) {
+      return String(value || "")
+        .replace(/\r\n?/g, "\n")
+        .replace(/```(?:\w+)?/g, "")
+        .replace(/`/g, "")
+        .replace(/^\s{0,3}#{1,6}\s*/gm, "")
+        .replace(/^\s*[-*•]\s+/gm, "")
+        .replace(/\*\*([\s\S]+?)\*\*/g, "$1")
+        .replace(/__([\s\S]+?)__/g, "$1")
+        .replace(/(^|[^\*])\*([^*\n]+)\*(?!\*)/g, "$1$2")
+        .replace(/(^|[^_])_([^_\n]+)_(?!_)/g, "$1$2")
+        .replace(/[ \t]+\n/g, "\n")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+    }
+
+    function renderEditorialText(container, value, omitFirstLine = false) {
+      container.replaceChildren();
+      let text = cleanDisplayText(value);
+      if (!text) {
+        const paragraph = document.createElement("p");
+        paragraph.textContent = "Контент отсутствует.";
+        container.appendChild(paragraph);
+        return;
+      }
+      if (omitFirstLine) {
+        const lines = text.split("\n");
+        const firstContentLine = lines.findIndex((line) => line.trim());
+        if (firstContentLine >= 0 && lines.length > firstContentLine + 1) {
+          lines.splice(firstContentLine, 1);
+          text = lines.join("\n").trim();
+        }
+      }
+      const blocks = text.split(/\n{2,}/).map((block) => block.trim()).filter(Boolean);
+      blocks.forEach((block) => {
+        const isHeading = block.length <= 90 && (
+          block.endsWith(":")
+          || /^(что это значит|почему это важно|что изменилось|главное|контекст)/i.test(block)
+        );
+        const node = document.createElement(isHeading ? "h3" : "p");
+        if (isHeading) node.className = "text-heading";
+        node.textContent = block;
+        container.appendChild(node);
+      });
     }
 
     function renderPromptLogs(container, logs, emptyMessage) {
@@ -651,28 +914,46 @@
     }
 
     function updateActionButtons(draft) {
-      const state = draft ? draft.state : null;
+      const actions = new Set(
+        draft && Array.isArray(draft.allowed_actions) ? draft.allowed_actions : [],
+      );
       const approveBtn = document.getElementById("approveBtn");
       const publishBtn = document.getElementById("publishBtn");
       const unpublishBtn = document.getElementById("unpublishBtn");
       const reopenBtn = document.getElementById("reopenBtn");
       const rejectBtn = document.getElementById("rejectBtn");
       const requestBtn = document.getElementById("requestBtn");
-      approveBtn.disabled = !["awaiting_moderation", "expired_sla"].includes(state);
-      publishBtn.disabled = state !== "approved";
-      unpublishBtn.disabled = state !== "published";
-      reopenBtn.disabled = !["rejected", "expired_sla", "skipped", "approved"].includes(state);
-      rejectBtn.disabled = !["awaiting_moderation", "approved", "expired_sla"].includes(state);
-      requestBtn.disabled = !["awaiting_moderation", "approved", "rejected", "expired_sla", "skipped"].includes(state);
+      const actionButtons = [
+        [approveBtn, "approve"],
+        [publishBtn, "publish"],
+        [unpublishBtn, "unpublish"],
+        [reopenBtn, "reopen"],
+        [rejectBtn, "reject"],
+        [requestBtn, "regenerate"],
+      ];
+      actionButtons.forEach(([button, action]) => {
+        const disabled = actionInFlight || !actions.has(action);
+        button.disabled = disabled;
+        button.setAttribute("aria-disabled", String(disabled));
+        button.setAttribute("aria-busy", String(actionInFlight));
+      });
+    }
+
+    function setActionBusy(busy) {
+      actionInFlight = busy;
+      const selected = pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null;
+      updateActionButtons(selected);
     }
 
     function refreshAuthUi() {
-      authState.textContent = isModeratorAuthorized ? "Moderator authorized" : "Guest mode";
+      authState.textContent = isModeratorAuthorized ? "Модератор" : "Гостевой режим";
       signInBtn.classList.toggle("hidden", isModeratorAuthorized);
+      demoAccessBtn.classList.toggle("hidden", isModeratorAuthorized);
       signOutBtn.classList.toggle("hidden", !isModeratorAuthorized);
       dailySummary.classList.toggle("hidden", !isModeratorAuthorized);
       dailySummaryGuest.classList.toggle("hidden", isModeratorAuthorized);
       restrictedTabs.forEach((tab) => tab.classList.toggle("locked", !isModeratorAuthorized));
+      restrictedTabs.forEach((tab) => tab.setAttribute("aria-disabled", String(!isModeratorAuthorized)));
     }
 
     async function checkAuth() {
@@ -704,7 +985,7 @@
           cover.classList.add("hidden");
         }
         cover.alt = item.title || "Обложка поста";
-        document.getElementById("postText").textContent = item.body_ru || "Контент отсутствует";
+        renderEditorialText(document.getElementById("postText"), item.body_ru, true);
         const links = Array.isArray(item.source_links) ? item.source_links : [];
         renderSourceLinks(document.getElementById("postSources"), links, "Источники не указаны.");
       } catch (_) {
@@ -751,10 +1032,15 @@
         document.getElementById("draftLabel").textContent = "Черновик: не выбран";
         document.getElementById("draftTitle").textContent = "Проверка перед публикацией";
         document.getElementById("draftMeta").textContent = "deadline_at: n/a · now: n/a";
-        document.getElementById("draftBody").textContent = "Выберите черновик из очереди справа. После этого станут доступны действия модерации.";
+        renderEditorialText(
+          document.getElementById("draftBody"),
+          "Выберите черновик из очереди справа. После этого станут доступны действия модерации.",
+        );
         const cover = document.getElementById("draftCover");
         cover.removeAttribute("src");
         cover.classList.add("hidden");
+        draftImageWarning.classList.add("hidden");
+        draftImageWarning.textContent = "";
         renderSourceLinks(
           document.getElementById("draftSources"),
           [],
@@ -772,16 +1058,27 @@
       }
       document.getElementById("draftLabel").textContent = `Черновик #${draft.draft_id}`;
       document.getElementById("draftTitle").textContent = draft.title || "Проверка перед публикацией";
-      document.getElementById("draftMeta").textContent = `status: ${draft.state} · deadline_at: ${formatDate(draft.moderation_deadline_at)} · now: ${formatDate(new Date().toISOString())}`;
-      document.getElementById("draftBody").textContent = draft.body_ru || "Текст черновика отсутствует";
+      const provider = draft.image_provider || "n/a";
+      const bodyLength = Number.isFinite(draft.body_length)
+        ? draft.body_length
+        : String(draft.body_ru || "").length;
+      document.getElementById("draftMeta").textContent = `${draft.state} · ${bodyLength} символов · ${provider} · до ${formatDate(draft.moderation_deadline_at)}`;
+      renderEditorialText(document.getElementById("draftBody"), draft.body_ru, true);
       const cover = document.getElementById("draftCover");
       if (draft.image_url) {
         cover.src = draft.image_url;
         cover.alt = draft.title || "Превью изображения черновика";
         cover.classList.remove("hidden");
+        draftImageWarning.classList.add("hidden");
+        draftImageWarning.textContent = "";
       } else {
         cover.removeAttribute("src");
         cover.classList.add("hidden");
+        const detail = draft.image_generation_error
+          ? ` Причина последней попытки: ${draft.image_generation_error}.`
+          : "";
+        draftImageWarning.textContent = `Обложка отсутствует. При следующем одобрении или публикации сервис повторно запросит изображение у YandexART.${detail}`;
+        draftImageWarning.classList.remove("hidden");
       }
       renderSourceLinks(
         document.getElementById("draftSources"),
@@ -832,6 +1129,9 @@
         const item = document.createElement("div");
         item.className = `queue-item ${draft.draft_id === selectedDraftId ? "active" : ""}`;
         item.dataset.draftId = draft.draft_id;
+        item.setAttribute("role", "option");
+        item.setAttribute("aria-selected", String(draft.draft_id === selectedDraftId));
+        item.tabIndex = draft.draft_id === selectedDraftId ? 0 : -1;
         const title = document.createElement("h4");
         title.textContent = `#${draft.draft_id} · ${draft.title || "Общий пост"}`;
         const meta = document.createElement("div");
@@ -841,12 +1141,19 @@
         queueList.appendChild(item);
       });
       document.querySelectorAll(".queue-item").forEach((node) => {
-        node.addEventListener("click", async () => {
+        const selectQueueItem = async () => {
           selectedDraftId = node.dataset.draftId;
           renderQueue();
           const selected = pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null;
           renderDraftDetails(selected);
           await loadDraftEvents(selectedDraftId);
+        };
+        node.addEventListener("click", selectQueueItem);
+        node.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            selectQueueItem();
+          }
         });
       });
       const selected = pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null;
@@ -918,14 +1225,16 @@
     }
 
     async function submitModeration(action) {
+      if (actionInFlight) return;
       if (!selectedDraftId) {
-        alert("Сначала выберите черновик в очереди модерации.");
+        showToast("Сначала выберите черновик в очереди.", "error");
         return;
       }
       const payload = {
         request_id: `web-${action}-${Date.now()}`,
         comment_text: commentInput.value.trim() || null,
       };
+      setActionBusy(true);
       try {
         const data = await apiFetch(`/api/moderation/${encodeURIComponent(selectedDraftId)}/${action}`, {
           method: "POST",
@@ -937,16 +1246,29 @@
         await loadPendingDrafts();
         await loadPublicPost();
         await loadPipeline();
+        commentInput.value = "";
+        const messages = {
+          approve: "Черновик одобрен.",
+          reject: "Черновик отклонён.",
+          regenerate: "Новый вариант сформирован.",
+          reopen: "Черновик возвращён в работу.",
+          unpublish: "Публикация снята.",
+        };
+        showToast(messages[action] || "Действие выполнено.", "success");
       } catch (error) {
-        alert(`Ошибка модерации: ${error.message}`);
+        showToast(`Не удалось выполнить действие: ${error.message}`, "error");
+      } finally {
+        setActionBusy(false);
       }
     }
 
     async function submitPublishNow() {
+      if (actionInFlight) return;
       if (!selectedDraftId) {
-        alert("Сначала выберите черновик в очереди модерации.");
+        showToast("Сначала выберите черновик в очереди.", "error");
         return;
       }
+      setActionBusy(true);
       try {
         await apiFetch(`/api/moderation/${encodeURIComponent(selectedDraftId)}/publish`, {
           method: "POST",
@@ -955,22 +1277,50 @@
         await loadPendingDrafts();
         await loadPublicPost();
         await loadPipeline();
+        showToast("Материал опубликован.", "success");
       } catch (error) {
-        alert(`Ошибка публикации: ${error.message}`);
+        showToast(`Не удалось опубликовать: ${error.message}`, "error");
+      } finally {
+        setActionBusy(false);
       }
+    }
+
+    function activateTab(tab) {
+      if (tab.classList.contains("restricted") && !isModeratorAuthorized) {
+        showToast("Войдите как модератор, чтобы открыть этот раздел.", "error");
+        return;
+      }
+      tabs.forEach((item) => {
+        const active = item === tab;
+        item.classList.toggle("active", active);
+        item.setAttribute("aria-selected", String(active));
+        item.tabIndex = active ? 0 : -1;
+      });
+      panels.forEach((panel) => {
+        const active = panel.id === tab.dataset.tab;
+        panel.classList.toggle("active", active);
+        panel.hidden = !active;
+      });
     }
 
     tabs.forEach((tab) => {
       tab.addEventListener("click", () => {
-        if (tab.classList.contains("restricted") && !isModeratorAuthorized) {
-          alert("Раздел доступен только модератору. Выполните вход по логину и паролю.");
-          return;
-        }
-        tabs.forEach((t) => t.classList.remove("active"));
-        panels.forEach((p) => p.classList.remove("active"));
-        tab.classList.add("active");
-        const panel = document.getElementById(tab.dataset.tab);
-        if (panel) panel.classList.add("active");
+        activateTab(tab);
+      });
+      tab.addEventListener("keydown", (event) => {
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const availableTabs = Array.from(tabs).filter(
+          (item) => !item.classList.contains("restricted") || isModeratorAuthorized,
+        );
+        const currentIndex = availableTabs.indexOf(tab);
+        let nextIndex = currentIndex;
+        if (event.key === "ArrowRight") nextIndex = (currentIndex + 1) % availableTabs.length;
+        if (event.key === "ArrowLeft") nextIndex = (currentIndex - 1 + availableTabs.length) % availableTabs.length;
+        if (event.key === "Home") nextIndex = 0;
+        if (event.key === "End") nextIndex = availableTabs.length - 1;
+        availableTabs[nextIndex].focus();
+        activateTab(availableTabs[nextIndex]);
       });
     });
 
@@ -987,9 +1337,20 @@
         refreshAuthUi();
         await loadPendingDrafts();
         await loadPipeline();
+        showToast("Вход выполнен.", "success");
       } catch (error) {
-        alert(`Не удалось войти: ${error.message}`);
+        passwordInput.value = "";
+        const detail = error.message === "invalid credentials"
+          ? "Неверный логин или пароль. Для локального профиля нажмите «Демо-вход»."
+          : error.message;
+        showToast(`Не удалось войти: ${detail}`, "error");
       }
+    });
+
+    demoAccessBtn.addEventListener("click", () => {
+      loginInput.value = "moderator";
+      passwordInput.value = "stage1-demo";
+      signInBtn.click();
     });
 
     signOutBtn.addEventListener("click", async () => {
@@ -998,10 +1359,7 @@
       } catch (_) {}
       isModeratorAuthorized = false;
       refreshAuthUi();
-      tabs.forEach((t) => t.classList.remove("active"));
-      panels.forEach((p) => p.classList.remove("active"));
-      document.querySelector('.tab[data-tab="public-feed"]').classList.add("active");
-      document.getElementById("public-feed").classList.add("active");
+      activateTab(document.querySelector('.tab[data-tab="public-feed"]'));
       await loadPendingDrafts();
       await loadPipeline();
     });

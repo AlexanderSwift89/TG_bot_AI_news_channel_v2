@@ -159,12 +159,12 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 {
   "body_ru": "Самостоятельный аналитический материал по выбранным статьям...",
   "source_links": [
-    "https://example.com/news-1"
+    {"title": "Заголовок статьи", "url": "https://example.com/news-1"}
   ]
 }
 ```
 
-`source_links` не входят в основной текст и отображаются после `body_ru`. Фактическая реализация Stage 1 использует provider-specific prompt/response parsing, а не строгий единый JSON-контракт выше. При ошибке провайдера выбирается local fallback; он формирует детерминированный аналитический RU-текст без URL, без независимых bullet-карточек и без мета-фраз вроде `Тема дня:`. `SOURCE_PROVIDER=local` или `auto` при пустых RSS/GNews подставляет встроенный демо-корпус статей; при непустых `RSS_URLS`/`GNEWS_API_KEY` collector всё равно забирает живые материалы. Общей retry/backoff-политики и персистентного `correlation_id` нет.
+`body_ru` проходит проверку длины 900–1400 символов. `source_links` не входят в основной текст и отображаются после `body_ru` нумерованным списком заголовков-гиперссылок. Фактическая реализация использует provider-specific parsing; local fallback также соблюдает длину и не включает URL в основной материал.
 
 ### 3.4 Обязательный контракт подготовки image prompt
 
@@ -221,7 +221,7 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 - APP сохраняет `image_url` (или локальный временный файл);
 - дефолтная политика v1: `POST_WITHOUT_IMAGE_ALLOWED=false`, `IMAGE_REQUIRED=true`;
 - публикация разрешена только с изображением;
-- если после provider/local fallback `image_url` отсутствует, draft сохраняется; только попытка публикации при `IMAGE_REQUIRED=true` переводит `approved -> skipped` и пишет `skip_reason="image missing"`.
+- если обязательный `image_url` отсутствует, неполный draft не сохраняется; неуспешная regenerate не меняет состояние исходного draft.
 
 ## 5. Контракты для `WEB` (UI + Auth + Moderation API)
 
@@ -246,9 +246,9 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 
 ### 5.4 Очередь и решения модерации
 
-`GET /api/moderation/pending` -> `200 {"items":[...]}`. Элемент содержит UUID-string `draft_id`, `state`, `title`, nullable `topic`/`topic_label` из metadata, `body_ru`, nullable `image_url`, `source_links[]`, UTC-naive `created_at`/`moderation_deadline_at`, `regenerate_attempts`, nullable `skip_reason`, nullable UUID-string `parent_draft_id` и `prompt_logs[]` (аудит промптов генерации).
+`GET /api/moderation/pending` -> `200 {"items":[...]}`. Элемент содержит `draft_id`, `state`, `allowed_actions[]`, `title`, nullable `topic`/`topic_label`, `body_ru`, `body_length`, `image_url`, `image_provider`, `source_links[{title,url}]`, timestamps, counters и `prompt_logs[]`.
 
-`POST /api/moderation/{draft_id}/approve|reject|regenerate` принимает:
+`POST /api/moderation/{draft_id}/approve|reject|regenerate|reopen` принимает:
 
 ```json
 {"request_id":"req-1","comment_text":"optional"}
@@ -266,9 +266,9 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 }
 ```
 
-При `reject` ответ имеет `state:"skipped"` после перехода `rejected -> skipped`. При `regenerate` новый draft копирует `body_ru`, `image_url` и `source_links`; генератор повторно не вызывается. Старый draft становится `superseded`, новый получает UUID, `parent_draft_id`, `regenerate_attempts+1` и исходный deadline.
+При `reject` ответ имеет `state:"rejected"`. При `regenerate` без лимита создаётся новый полный вариант; старый draft становится `superseded` только после успешного создания дочернего. Отдельные `/publish` и `/unpublish` выполняют немедленную ручную публикацию и снятие.
 
-Ошибки: `409` для conflict-состояний на canonical moderation endpoints — превышение regenerate-limit (`max regenerate attempts exceeded`) и истечение SLA (`moderation SLA expired`); прочие `ValueError` -> `400`; Pydantic validation -> `422`. Повтор того же `request_id` возвращает состояние draft первой операции независимо от нового action.
+Ошибки: `409` для повторного действия текущего статуса и действия, недоступного в текущем статусе; прочие `ValueError` -> `400`; Pydantic validation -> `422`. Повтор того же `request_id` возвращает состояние draft первой операции независимо от нового action.
 
 `GET /api/moderation/{draft_id}/events` -> `{"items":[{"request_id","action","actor","comment_text","created_at"}]}`.
 

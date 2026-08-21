@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app.config import Settings
-from app.service import AINewsService, normalize_source_links
+from app.service import AINewsService
 
 
 class LoginRequest(BaseModel):
@@ -89,13 +89,10 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="unauthorized")
 
     def parse_source_links(value: str | None) -> list[dict[str, str]]:
-        if not value:
-            return []
-        try:
-            parsed = json.loads(value)
-        except json.JSONDecodeError:
-            return []
-        return [{"title": item["title"], "url": item["url"]} for item in normalize_source_links(parsed)]
+        return [
+            {"title": item["title"], "url": item["url"]}
+            for item in service.resolve_source_links_json(value)
+        ]
 
     def parse_metadata(value: str | None) -> dict[str, str]:
         if not value:
@@ -170,13 +167,15 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     def build_title(text: str) -> str:
         line = text.strip().splitlines()[0] if text.strip() else "Общий пост дня"
         line = line.replace("Недельный AI digest:", "AI Digest")
+        line = line.replace("**", "").replace("__", "").replace("`", "").lstrip("# ")
         return line[:110]
 
     def moderation_error_status(detail: str) -> int:
-        conflict_errors = {
-            "max regenerate attempts exceeded",
-        }
-        return status.HTTP_409_CONFLICT if detail in conflict_errors else status.HTTP_400_BAD_REQUEST
+        if detail.startswith("publication is already in status"):
+            return status.HTTP_409_CONFLICT
+        if detail.startswith("action ") and " is unavailable for status " in detail:
+            return status.HTTP_409_CONFLICT
+        return status.HTTP_400_BAD_REQUEST
 
     def serialize_post(row: object) -> dict[str, object]:
         post_id = row["id"]
@@ -204,8 +203,12 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "topic": metadata.get("topic"),
             "topic_label": metadata.get("topic_label"),
             "body_ru": row["body_ru"],
+            "body_length": len(row["body_ru"]),
             "image_url": row["image_url"],
+            "image_provider": metadata.get("image_provider"),
+            "image_generation_error": metadata.get("image_generation_error"),
             "source_links": parse_source_links(row["source_links_json"]),
+            "allowed_actions": list(service.actions_for_state(row["state"])),
             "created_at": row["created_at"],
             "moderation_deadline_at": row["moderation_deadline_at"],
             "regenerate_attempts": row["regenerate_attempts"],
@@ -320,13 +323,14 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "action": action,
             "state": result["state"],
             "effective_draft_id": result["effective_draft_id"],
+            "message": f"action '{action}' completed",
         }
 
     @app.get("/")
     def web_ui() -> FileResponse:
         if not web_ui_path.exists():
             raise HTTPException(status_code=404, detail="web ui is not available")
-        return FileResponse(web_ui_path)
+        return FileResponse(web_ui_path, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/auth/login")
     def auth_login(payload: LoginRequest, response: Response) -> dict[str, object]:
@@ -425,7 +429,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                    metadata_json, scheduled_post_date
             FROM post_drafts
             WHERE state IN (
-              'awaiting_moderation', 'approved', 'rejected', 'expired_sla', 'published', 'skipped'
+              'awaiting_moderation', 'approved', 'rejected', 'expired_sla',
+              'published', 'skipped', 'superseded', 'suspended'
             )
             ORDER BY created_at DESC
             LIMIT 40
@@ -513,6 +518,18 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     ) -> dict[str, object]:
         _ = auth
         post_date = payload.post_date or date.today().isoformat()
+        current = service.db.conn.execute(
+            "SELECT state FROM post_drafts WHERE draft_id = ?",
+            (draft_id,),
+        ).fetchone()
+        if current is None:
+            raise HTTPException(status_code=404, detail="draft not found")
+        current_state = service.normalize_state(current["state"])
+        if current_state == "published":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="publication is already in status 'published'",
+            )
         try:
             state = service.publish_if_approved(draft_id, post_date)
         except ValueError as exc:
@@ -534,7 +551,11 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         try:
             state = service.unpublish(draft_id=draft_id, request_id=request_id, actor=auth.actor)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            detail = str(exc)
+            raise HTTPException(
+                status_code=moderation_error_status(detail),
+                detail=detail,
+            ) from exc
         return {
             "draft_id": draft_id,
             "request_id": request_id,

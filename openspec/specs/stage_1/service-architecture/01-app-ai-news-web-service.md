@@ -54,12 +54,12 @@
 ### 3.3 Генерация контента
 
 1. Передаёт в text LLM тему дня и выбранные статьи.
-2. Получает `body_ru`: самостоятельный аналитический материал на русском (факт/вопрос в начале, без мета-описаний процесса), а не список ссылок.
-3. Сохраняет URL использованных статей отдельно в `source_links`; публичный UI выводит их после `body_ru` в нижнем блоке `Статьи-источники`.
+2. Получает `body_ru`: самостоятельный аналитический материал на русском длиной 900–1400 символов.
+3. Сохраняет `{title, url}` использованных статей в `source_links`; UI выводит нумерованный список заголовков-гиперссылок.
 4. Сохраняет все использованные content/image prompts в `metadata_json.prompt_logs_json` для аудита модератором.
 5. Передаёт готовый `body_ru` в DeepSeek или GigaChat отдельным запросом со специализированным system prompt для подготовки image prompt.
 6. Передаёт полученный image prompt в `YandexART`.
-7. Если изображение не получено, черновик всё равно сохраняется. При последующей попытке публикации и `IMAGE_REQUIRED=true` он переводится `approved -> skipped` с `skip_reason="image missing"`.
+7. Если обязательное изображение не получено, неполный черновик не сохраняется.
 
 Implementation status:
 - local fallback `_generate_post_local()` возвращает детерминированный аналитический RU-текст без URL, без независимых bullet-карточек и без мета-фраз вроде `Тема дня:`;
@@ -76,12 +76,8 @@ Implementation status:
    - scheduler tick в/после `publish_time` публикует при `SCHEDULER_AUTO_PUBLISH_APPROVED=true`;
    - `/ops/publish-approved` может опубликовать approved draft немедленно;
    - сохраняет строку `published_posts`; `public_url` вычисляется API как `/news/{integer id}`, но такой HTML-route не зарегистрирован.
-5. При `rejected`:
-   - фиксирует событие отказа;
-   - помечает пост как `skipped`.
-6. При timeout SLA:
-   - фиксирует `expired_sla`;
-   - не публикует пост; итоговый state — `skipped` (`ON_MODERATION_TIMEOUT=skip`).
+5. При `rejected` фиксирует событие отказа и оставляет возможность reopen/regenerate.
+6. При timeout SLA фиксирует `expired_sla`, не публикует автоматически и оставляет ручной lifecycle доступным.
 
 #### 3.4.1 Минимальный контракт взаимодействия через Web API
 
@@ -94,22 +90,17 @@ Implementation status:
 Поток модерации:
 
 1. `APP -> UI`: черновик доступен в `GET /api/moderation/pending`.
-2. `UI -> APP`: `POST /api/moderation/{draft_id}/approve`, `POST /api/moderation/{draft_id}/reject` или `POST /api/moderation/{draft_id}/regenerate`.
-3. `APP` принимает решение только если:
-   - сессия модератора валидна;
-   - `draft_id` в статусе `awaiting_moderation`;
-   - решение получено до `moderation_deadline_at`.
-4. Повторные submit для уже закрытого `draft_id` не меняют финальный статус (идемпотентность).
+2. `UI -> APP`: approve/reject/regenerate/reopen/publish/unpublish по `allowed_actions`.
+3. `APP` проверяет авторизацию и допустимость действия для текущего состояния; SLA не блокирует ручные действия.
+4. Повтор действия текущего статуса возвращает conflict с явным сообщением, а соответствующая UI-кнопка отключена.
 
-Lifecyle `Request regenerate` (норматив Stage 1):
+Lifecycle `Request regenerate`:
 
-1. Допускается только для `awaiting_moderation` и только до `moderation_deadline_at`.
-2. APP закрывает текущий `draft_id` в статус `superseded`; операция состоит из нескольких commit и не является атомарной транзакцией.
-3. APP создает новый черновик с новым `draft_id`, `parent_draft_id=<старый draft_id>`, `regenerate_attempt = previous + 1`.
-4. `moderation_deadline_at` у нового черновика наследуется от исходного (без продления SLA окна).
-5. APP пишет строку `moderation_events` с `action='regenerate'`, `actor`, `request_id` и optional `comment_text`.
-6. Решения `approve/reject` принимаются только для актуального `draft_id` со статусом `awaiting_moderation`.
-7. Лимит перегенераций: `max_regenerate_attempts=2` (конфигурируемо); при превышении запрос отклоняется (`409` в canonical API), отдельная audit-запись не создаётся. Тот же `409` возвращается при попытке модерации после истечения SLA (`moderation SLA expired`).
+1. Доступен без лимита в рабочих состояниях, перечисленных backend в `allowed_actions`.
+2. APP заново вызывает генераторы текста и изображения и создаёт полный дочерний draft.
+3. Исходный `draft_id` становится `superseded` только после успеха; сбой провайдера не блокирует исходный draft.
+4. Новый draft получает свежий moderation deadline, `parent_draft_id` и увеличенный audit-счётчик.
+5. Legacy `suspended` нормализуется в `superseded` и может быть восстановлен через reopen.
 
 Поток публикации:
 

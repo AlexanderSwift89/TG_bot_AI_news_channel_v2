@@ -68,9 +68,10 @@ class Settings(BaseSettings):
     gigachat_model: str = "GigaChat-2-Max"
     yandex_art_api_key: str = ""
     yandex_art_base_url: str = "https://llm.api.cloud.yandex.net/foundationModels/v1/imageGenerationAsync"
-    yandex_art_operations_url: str = "https://operation.api.cloud.yandex.net/operations"
+    yandex_art_operations_url: str = "https://llm.api.cloud.yandex.net/operations"
     yandex_art_folder_id: str = ""
     yandex_art_model: str = "yandex-art/latest"
+    yandex_art_prompt_max_chars: int = Field(default=500, ge=100, le=500)
     yandex_art_poll_timeout_seconds: int = Field(default=120, ge=10, le=600)
     yandex_art_poll_interval_seconds: int = Field(default=3, ge=1, le=30)
     yandex_art_style: str = "digital illustration"
