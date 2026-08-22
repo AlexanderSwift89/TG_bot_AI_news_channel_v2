@@ -1,5 +1,6 @@
 services:
   ai-news-web-service:
+    init: true
     build:
       context: .
       dockerfile: Dockerfile
@@ -10,3 +11,4 @@ services:
     volumes:
       - ./data:/app/data
     restart: unless-stopped
+    stop_grace_period: 20s

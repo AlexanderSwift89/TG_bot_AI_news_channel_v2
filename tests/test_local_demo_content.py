@@ -296,7 +296,7 @@ def test_pipeline_summary_uses_draft_metadata_not_body_title() -> None:
     assert summary["topic"] == "LLM и агенты"
     assert "Selected: 10" in summary["sources"]
     assert "RSS: 10" in summary["sources"]
-    assert summary["moderation"] == "Ожидается решение"
+    assert summary["moderation"] == "Awaiting decision"
     assert isinstance(pipeline.json().get("prompt_logs"), list)
     assert pipeline.json()["prompt_logs"]
 

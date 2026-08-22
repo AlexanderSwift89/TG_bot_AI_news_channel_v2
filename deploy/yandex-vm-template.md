@@ -10,12 +10,13 @@
 
 Copy `.env.example` to `.env` and set:
 
-- Auth/session: `MODERATOR_LOGIN`, `MODERATOR_PASSWORD`, `SESSION_COOKIE_NAME`, `SESSION_TTL_MINUTES`, `MODERATOR_TOKEN`.
+- Environment/network: `APP_ENV=production`, exact `CORS_ALLOW_ORIGINS`, `PUBLIC_API_BASE_URL`, and `DEMO_LOGIN_ENABLED=false`.
+- Auth/session: `MODERATOR_LOGIN`, `MODERATOR_PASSWORD_HASH`, `SESSION_SECRET`, `SESSION_COOKIE_NAME`, `SESSION_TTL_MINUTES`, secure cookie settings, and `MODERATOR_TOKEN`.
 - Storage/runtime: `SQLITE_PATH=/app/data/service.sqlite3`, `SCHEDULER_ENABLED`, `SCHEDULER_INTERVAL_SECONDS`, `SCHEDULER_AUTO_PUBLISH_APPROVED`.
 - Sources/providers: `RSS_URLS`, `GNEWS_API_KEY`, `YANDEX_ART_API_KEY`, `YANDEX_ART_FOLDER_ID`.
 - Optional text providers: `DEEPSEEK_API_KEY`, `GIGACHAT_API_KEY`.
 
-Use non-default secrets for `MODERATOR_PASSWORD` and `MODERATOR_TOKEN`. Keep the complete set of business configuration variables from `.env.example`; the list above highlights deployment-critical values.
+Start from `.env.production.example`, generate the PBKDF2-SHA256 password hash as documented in `docs/deployment-preparation.md`, and use non-default secrets. Keep the complete set of business configuration variables; the list above highlights deployment-critical values.
 
 ## 3) Pull and run image
 
@@ -45,10 +46,10 @@ This is a manual/planned deployment flow; SSH deploy is not implemented in the c
 
 ## 5) Canonical verification
 
-The MVP has no dedicated health endpoint. Verify the endpoints that actually exist:
+Verify the dedicated health endpoint and the public API:
 
 ```bash
-curl -fsS http://127.0.0.1:8000/ > /dev/null
+curl -fsS http://127.0.0.1:8000/healthz
 curl -fsS http://127.0.0.1:8000/api/public/posts/latest
 ```
 

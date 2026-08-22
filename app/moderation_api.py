@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
 import secrets
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
+from time import time
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -50,41 +55,101 @@ class AuthContext:
     actor: str
 
 
+def verify_password(password: str, encoded_hash: str) -> bool:
+    try:
+        algorithm, iterations_raw, salt, expected = encoded_hash.split("$", 3)
+        iterations = int(iterations_raw)
+    except (TypeError, ValueError):
+        return False
+    if algorithm != "pbkdf2_sha256" or iterations < 100_000:
+        return False
+    derived = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        salt.encode("utf-8"),
+        iterations,
+    ).hex()
+    return secrets.compare_digest(derived, expected)
+
+
 def build_app(settings: Settings, service: AINewsService) -> FastAPI:
-    app = FastAPI(title="ai-news-web-service")
+    production = settings.app_env == "production"
+    app = FastAPI(
+        title="ai-news-web-service",
+        docs_url=None if production else "/docs",
+        redoc_url=None if production else "/redoc",
+        openapi_url=None if production else "/openapi.json",
+    )
     web_ui_path = Path(__file__).resolve().parent / "static" / "index.html"
-    session_store: dict[str, datetime] = {}
+    failed_logins: dict[str, list[float]] = {}
+    login_window_seconds = 15 * 60
+    login_attempt_limit = 5
+    if settings.cors_allow_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=settings.cors_allow_origins,
+            allow_credentials=True,
+            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_headers=["Content-Type", "X-Moderator-Token"],
+        )
 
-    def _now_utc() -> datetime:
-        return datetime.utcnow()
-
-    def _prune_sessions() -> None:
-        now = _now_utc()
-        expired = [token for token, expires_at in session_store.items() if expires_at <= now]
-        for token in expired:
-            session_store.pop(token, None)
+    @app.middleware("http")
+    async def add_security_headers(request: Request, call_next) -> Response:
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        return response
 
     def _create_session() -> str:
-        token = secrets.token_urlsafe(24)
-        session_store[token] = _now_utc() + timedelta(minutes=settings.session_ttl_minutes)
-        return token
+        expires_at = int(time()) + settings.session_ttl_minutes * 60
+        payload = f"moderator:{expires_at}:{secrets.token_urlsafe(12)}".encode("utf-8")
+        encoded = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+        signature = hmac.new(
+            settings.session_secret.encode("utf-8"),
+            encoded.encode("ascii"),
+            hashlib.sha256,
+        ).hexdigest()
+        return f"{encoded}.{signature}"
 
     def _authorize_via_session(request: Request) -> AuthContext | None:
-        _prune_sessions()
         token = request.cookies.get(settings.session_cookie_name)
         if not token:
             return None
-        expires_at = session_store.get(token)
-        if expires_at is None or expires_at <= _now_utc():
-            session_store.pop(token, None)
+        try:
+            encoded, supplied_signature = token.rsplit(".", 1)
+            expected_signature = hmac.new(
+                settings.session_secret.encode("utf-8"),
+                encoded.encode("ascii"),
+                hashlib.sha256,
+            ).hexdigest()
+            if not secrets.compare_digest(supplied_signature, expected_signature):
+                return None
+            padded = encoded + "=" * (-len(encoded) % 4)
+            actor, expires_at, _nonce = base64.urlsafe_b64decode(padded).decode("utf-8").split(":", 2)
+        except (ValueError, UnicodeDecodeError):
+            return None
+        if actor != "moderator" or int(expires_at) <= int(time()):
             return None
         return AuthContext(actor="moderator_web_user")
+
+    def _verify_browser_origin(request: Request) -> None:
+        origin = request.headers.get("origin")
+        if not origin:
+            return
+        request_origin = f"{request.url.scheme}://{request.url.netloc}"
+        if origin == request_origin or origin in settings.cors_allow_origins:
+            return
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="origin is not allowed")
 
     def moderator_auth(request: Request, x_moderator_token: str = Header(default="")) -> AuthContext:
         session_auth = _authorize_via_session(request)
         if session_auth is not None:
+            if request.method not in {"GET", "HEAD", "OPTIONS"}:
+                _verify_browser_origin(request)
             return session_auth
-        if x_moderator_token and x_moderator_token == settings.moderator_token:
+        if x_moderator_token and secrets.compare_digest(x_moderator_token, settings.moderator_token):
             return AuthContext(actor="moderator_api_user")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="unauthorized")
 
@@ -132,13 +197,13 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
 
     def moderation_label(state: str) -> str:
         labels = {
-            "awaiting_moderation": "Ожидается решение",
-            "approved": "Approved — можно опубликовать",
-            "published": "Опубликовано (можно снять)",
-            "rejected": "Отклонено — доступен возврат в цикл",
-            "expired_sla": "SLA истёк — доступен возврат в цикл",
-            "skipped": "Skipped — доступен возврат в цикл",
-            "superseded": "Заменён regenerate",
+            "awaiting_moderation": "Awaiting decision",
+            "approved": "Approved — ready to publish",
+            "published": "Published — unpublish available",
+            "rejected": "Rejected — reopen available",
+            "expired_sla": "SLA expired — reopen available",
+            "skipped": "Skipped — reopen available",
+            "superseded": "Superseded by regeneration",
         }
         return labels.get(state, state)
 
@@ -151,7 +216,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         rss_count = metadata.get("rss_count", "n/a")
         gnews_count = metadata.get("gnews_count", "n/a")
         quota_reason = metadata.get("quota_fallback_reason", "")
-        quota = "RU 70% / EN 30% (соблюдена)" if not quota_reason else "RU 70% / EN 30% (fallback)"
+        quota = "RU 70% / EN 30% (met)" if not quota_reason else "RU 70% / EN 30% (fallback)"
         selected = metadata.get("selected_count") or str(len(links))
         sources = f"RSS: {rss_count} · GNews: {gnews_count} · Selected: {selected}"
         warnings = (metadata.get("source_warnings") or "").strip()
@@ -332,26 +397,82 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             raise HTTPException(status_code=404, detail="web ui is not available")
         return FileResponse(web_ui_path, headers={"Cache-Control": "no-store"})
 
+    @app.get("/runtime-config.js", include_in_schema=False)
+    def runtime_config() -> Response:
+        payload = {
+            "apiBaseUrl": settings.public_api_base_url.rstrip("/"),
+            "demoLoginEnabled": settings.demo_login_enabled,
+        }
+        return Response(
+            content=f"window.SIGNAL_DESK_CONFIG = Object.freeze({json.dumps(payload)});",
+            media_type="application/javascript",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/healthz")
+    def healthcheck() -> dict[str, str]:
+        service.db.conn.execute("SELECT 1").fetchone()
+        return {"status": "ok"}
+
     @app.post("/api/auth/login")
-    def auth_login(payload: LoginRequest, response: Response) -> dict[str, object]:
-        if payload.login != settings.moderator_login or payload.password != settings.moderator_password:
+    def auth_login(payload: LoginRequest, request: Request, response: Response) -> dict[str, object]:
+        _verify_browser_origin(request)
+        now = time()
+        client_key = request.client.host if request.client else "unknown"
+        recent_failures = [
+            attempted_at
+            for attempted_at in failed_logins.get(client_key, [])
+            if now - attempted_at < login_window_seconds
+        ]
+        failed_logins[client_key] = recent_failures
+        if len(recent_failures) >= login_attempt_limit:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="too many login attempts; try again later",
+                headers={"Retry-After": str(login_window_seconds)},
+            )
+        login_valid = secrets.compare_digest(payload.login, settings.moderator_login)
+        password_valid = (
+            verify_password(payload.password, settings.moderator_password_hash)
+            if settings.moderator_password_hash
+            else secrets.compare_digest(payload.password, settings.moderator_password)
+        )
+        if not (login_valid and password_valid):
+            recent_failures.append(now)
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid credentials")
+        failed_logins.pop(client_key, None)
         session_token = _create_session()
         response.set_cookie(
             key=settings.session_cookie_name,
             value=session_token,
             max_age=settings.session_ttl_minutes * 60,
             httponly=True,
-            samesite="lax",
+            secure=settings.session_cookie_secure,
+            samesite=settings.session_cookie_samesite,
+            domain=settings.session_cookie_domain,
+            path="/",
         )
         return {"ok": True, "role": "moderator"}
 
+    @app.get("/api/auth/session")
+    def auth_session(request: Request) -> dict[str, object]:
+        authenticated = _authorize_via_session(request) is not None
+        return {
+            "authenticated": authenticated,
+            "role": "moderator" if authenticated else "guest",
+        }
+
     @app.post("/api/auth/logout")
     def auth_logout(request: Request, response: Response) -> dict[str, object]:
-        token = request.cookies.get(settings.session_cookie_name)
-        if token:
-            session_store.pop(token, None)
-        response.delete_cookie(key=settings.session_cookie_name, path="/", samesite="lax")
+        _verify_browser_origin(request)
+        response.delete_cookie(
+            key=settings.session_cookie_name,
+            path="/",
+            domain=settings.session_cookie_domain,
+            secure=settings.session_cookie_secure,
+            httponly=True,
+            samesite=settings.session_cookie_samesite,
+        )
         return {"ok": True}
 
     @app.get("/api/public/posts/latest")

@@ -11,6 +11,15 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
+    app_env: Literal["development", "test", "production"] = "development"
+    cors_allow_origins: list[str] = Field(default_factory=list)
+    public_api_base_url: str = ""
+    demo_login_enabled: bool = True
+    session_secret: str = "local-development-session-secret-change-me"
+    session_cookie_secure: bool = False
+    session_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+    session_cookie_domain: str | None = None
+
     publish_time: str = Field(default="09:00")
     timezone: str = Field(default="Europe/Moscow")
     items_per_post: int = Field(default=10, ge=1, le=30)
@@ -85,6 +94,7 @@ class Settings(BaseSettings):
 
     moderator_login: str = Field(default="moderator", min_length=3)
     moderator_password: str = Field(default="stage1-demo", min_length=6)
+    moderator_password_hash: str = ""
     session_cookie_name: str = Field(default="ai_news_session", min_length=3)
     session_ttl_minutes: int = Field(default=480, ge=30, le=1440)
     moderator_token: str = Field(default="change-me-token", min_length=8)
@@ -131,6 +141,22 @@ class Settings(BaseSettings):
             cleaned[topic_key] = normalized_keywords
         return cleaned
 
+    @field_validator("moderator_password_hash")
+    @classmethod
+    def validate_moderator_password_hash(cls, value: str) -> str:
+        if not value:
+            return value
+        try:
+            algorithm, iterations_raw, salt, digest = value.split("$", 3)
+            iterations = int(iterations_raw)
+        except ValueError as exc:
+            raise ValueError("moderator_password_hash has an invalid format") from exc
+        if algorithm != "pbkdf2_sha256" or iterations < 100_000 or not salt:
+            raise ValueError("moderator_password_hash must use PBKDF2-SHA256 with at least 100000 iterations")
+        if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest.lower()):
+            raise ValueError("moderator_password_hash digest must be 64 hexadecimal characters")
+        return value
+
     @model_validator(mode="after")
     def validate_ratio_sum(self) -> "Settings":
         if round(self.ru_ratio + self.en_ratio, 6) != 1.0:
@@ -142,6 +168,27 @@ class Settings(BaseSettings):
         for topic in self.daily_topics:
             if topic not in self.topic_keywords:
                 raise ValueError(f"topic_keywords must contain config for topic: {topic}")
+        if self.session_cookie_samesite == "none" and not self.session_cookie_secure:
+            raise ValueError("session_cookie_secure must be true when session_cookie_samesite is 'none'")
+        if self.app_env == "production":
+            if self.demo_login_enabled:
+                raise ValueError("demo_login_enabled must be false in production")
+            if not self.moderator_password_hash:
+                raise ValueError("moderator_password_hash must be configured in production")
+            if self.moderator_token == "change-me-token":
+                raise ValueError("moderator_token must be changed in production")
+            if self.session_secret == "local-development-session-secret-change-me":
+                raise ValueError("session_secret must be changed in production")
+            if len(self.session_secret) < 32:
+                raise ValueError("session_secret must contain at least 32 characters in production")
+            if not self.session_cookie_secure:
+                raise ValueError("session_cookie_secure must be true in production")
+            if not self.cors_allow_origins:
+                raise ValueError("cors_allow_origins must contain the production frontend origin")
+            if "*" in self.cors_allow_origins:
+                raise ValueError("cors_allow_origins cannot contain '*' in production")
+            if any(not origin.startswith("https://") for origin in self.cors_allow_origins):
+                raise ValueError("production CORS origins must use HTTPS")
         return self
 
 

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -8,6 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&amp;family=Source+Serif+4:opsz,wght@8..60,500;8..60,600;8..60,700&amp;display=swap" rel="stylesheet" />
+  <script src="runtime-config.js"></script>
   <style>
     :root {
       --ink: #17201f;
@@ -104,6 +105,7 @@
       font: inherit;
       font-size: 12px;
       min-width: 0;
+      min-height: 44px;
       outline: none;
     }
 
@@ -117,6 +119,7 @@
       font-size: 12px;
       cursor: pointer;
       font-weight: 700;
+      min-height: 44px;
       transition: transform 160ms ease, border-color 160ms ease, background 160ms ease;
     }
 
@@ -202,6 +205,16 @@
     .grid-main {
       grid-template-columns: minmax(0, 1.75fr) minmax(280px, 0.65fr);
       align-items: start;
+    }
+
+    .public-layout {
+      grid-template-columns: minmax(0, 1040px);
+      justify-content: center;
+    }
+
+    .public-layout.moderator-view {
+      grid-template-columns: minmax(0, 1.75fr) minmax(280px, 0.65fr);
+      justify-content: initial;
     }
 
     .card {
@@ -382,7 +395,7 @@
       margin-top: 18px;
       padding: 14px 16px;
       border-radius: var(--radius);
-      border-left: 3px solid var(--accent);
+      border: 1px solid #c8d7f5;
       background: var(--accent-soft);
       color: var(--ink-soft);
       font-size: 12px;
@@ -539,7 +552,7 @@
       .topbar { grid-template-columns: 1fr auto; }
       .auth-box { grid-column: 1 / -1; justify-self: stretch; }
       .auth-hint { text-align: left; }
-      .grid-main, .moderation-layout { grid-template-columns: 1fr; }
+      .grid-main, .moderation-layout, .public-layout.moderator-view { grid-template-columns: 1fr; }
       aside.card { position: static; }
     }
 
@@ -572,130 +585,123 @@
     <div class="topbar">
       <div class="brand">Signal Desk</div>
       <div class="chip"><span class="dot"></span>AI news · Europe/Moscow</div>
-      <div class="auth-box">
-        <span class="auth-state" id="authState">Гостевой режим</span>
-        <input class="auth-input" id="loginInput" type="text" aria-label="Логин" placeholder="Логин" autocomplete="username" />
-        <input class="auth-input" id="passwordInput" type="password" aria-label="Пароль" placeholder="Пароль" autocomplete="current-password" />
-        <button class="auth-btn" id="signInBtn">Войти</button>
-        <button class="auth-btn" id="demoAccessBtn" type="button">Демо-вход</button>
-        <button class="auth-btn hidden" id="signOutBtn">Выйти</button>
-        <div class="auth-hint">«Демо-вход» подставляет локальную учётную запись без сохранённого пароля браузера.</div>
-      </div>
+      <form class="auth-box" id="authForm">
+        <span class="auth-state" id="authState">Guest</span>
+        <input class="auth-input" id="loginInput" type="text" aria-label="Username" placeholder="Username" autocomplete="username" required />
+        <input class="auth-input" id="passwordInput" type="password" aria-label="Password" placeholder="Password" autocomplete="current-password" required />
+        <button class="auth-btn" id="signInBtn" type="submit">Sign in</button>
+        <button class="auth-btn" id="demoAccessBtn" type="button">Use demo</button>
+        <button class="auth-btn hidden" id="signOutBtn" type="button">Sign out</button>
+        <div class="auth-hint" id="authHint">Local demo access fills temporary moderator credentials.</div>
+      </form>
     </div>
 
-    <nav class="tabs" aria-label="Основная навигация" role="tablist">
-      <button class="tab active" id="tab-public-feed" data-tab="public-feed" role="tab" aria-controls="public-feed" aria-selected="true" tabindex="0">Публичная лента</button>
-      <button class="tab locked restricted" id="tab-moderation" data-tab="moderation" role="tab" aria-controls="moderation" aria-selected="false" tabindex="-1">Редакторская</button>
-      <button class="tab locked restricted" id="tab-ops" data-tab="ops" role="tab" aria-controls="ops" aria-selected="false" tabindex="-1">Контроль выпуска</button>
+    <nav class="tabs hidden" id="primaryTabs" aria-label="Primary navigation" role="tablist">
+      <button class="tab active" id="tab-public-feed" data-tab="public-feed" role="tab" aria-controls="public-feed" aria-selected="true" tabindex="0">Public feed</button>
+      <button class="tab restricted hidden" id="tab-moderation" data-tab="moderation" role="tab" aria-controls="moderation" aria-selected="false" tabindex="-1">Editorial desk</button>
+      <button class="tab restricted hidden" id="tab-ops" data-tab="ops" role="tab" aria-controls="ops" aria-selected="false" tabindex="-1">Release control</button>
     </nav>
 
-    <section id="public-feed" class="panel active grid-main" role="tabpanel" aria-labelledby="tab-public-feed">
+    <section id="public-feed" class="panel active public-layout" role="tabpanel" aria-labelledby="tab-public-feed">
       <article class="card">
-        <h1 class="title" id="postTitle">Общий пост дня: ожидается публикация</h1>
-        <div class="meta" id="postMeta">Публикация: n/a · Язык: RU</div>
-        <img class="cover hidden" id="postCover" alt="Обложка поста по теме ИИ" />
-        <div class="post-text" id="postText">Пока опубликованных постов нет. После одобрения и публикации здесь появится материал дня.</div>
-        <div class="label">Статьи-источники</div>
+        <h1 class="title" id="postTitle">Today’s story is awaiting publication</h1>
+        <div class="meta" id="postMeta">Published: n/a · Language: RU</div>
+        <img class="cover hidden" id="postCover" alt="AI news story cover" />
+        <div class="post-text" id="postText">No stories have been published yet. The daily story will appear here after editorial approval.</div>
+        <div class="label">Source articles</div>
         <ol class="sources" id="postSources">
-          <li>Источники пока отсутствуют.</li>
+          <li>No sources are available yet.</li>
         </ol>
       </article>
 
       <aside class="card hidden" id="dailySummary">
-        <div class="label">Сводка дня</div>
+        <div class="label">Daily brief</div>
         <div class="status-list">
           <div class="status">
-            <div class="label">Тема</div>
+            <div class="label">Topic</div>
             <div class="value" id="summaryTopic">n/a</div>
           </div>
           <div class="status">
-            <div class="label">Источники</div>
+            <div class="label">Sources</div>
             <div class="value" id="summarySources">RSS/GNews metrics pending</div>
           </div>
           <div class="status">
-            <div class="label">Квота языков</div>
+            <div class="label">Language quota</div>
             <div class="value" id="summaryQuota">RU 70% / EN 30%</div>
           </div>
           <div class="status">
-            <div class="label">Модерация</div>
-            <div class="value" id="summaryModeration">Ожидается решение</div>
+            <div class="label">Moderation</div>
+            <div class="value" id="summaryModeration">Awaiting decision</div>
           </div>
-        </div>
-      </aside>
-      <aside class="card" id="dailySummaryGuest">
-        <div class="label">Сводка дня</div>
-        <div class="notice">
-          Этот виджет доступен только авторизованному модератору. Публичной аудитории
-          показывается только общий пост и ссылки на исходные статьи.
         </div>
       </aside>
     </section>
 
     <section id="moderation" class="panel moderation-layout" role="tabpanel" aria-labelledby="tab-moderation" hidden>
       <article class="card">
-        <div class="label" id="draftLabel">Черновик: не выбран</div>
-        <h2 class="title" id="draftTitle">Проверка перед публикацией</h2>
+        <div class="label" id="draftLabel">Draft: none selected</div>
+        <h2 class="title" id="draftTitle">Pre-publication review</h2>
         <div class="meta" id="draftMeta">deadline_at: n/a · now: n/a</div>
-        <img class="cover hidden" id="draftCover" alt="Превью изображения черновика" />
+        <img class="cover hidden" id="draftCover" alt="Draft cover preview" />
         <div class="post-text" id="draftBody">
-          Выберите черновик из очереди справа. После этого станут доступны действия модерации.
+          Select a draft from the review queue to enable moderation actions.
         </div>
         <div class="notice image-warning hidden" id="draftImageWarning" role="status"></div>
-        <div class="label">Статьи-источники</div>
+        <div class="label">Source articles</div>
         <ol class="sources" id="draftSources">
-          <li>Выберите черновик, чтобы проверить источники.</li>
+          <li>Select a draft to review its sources.</li>
         </ol>
 
-        <label for="comment" class="label">Комментарий модератора (опционально)</label>
-        <textarea id="comment" placeholder="Например: слишком рекламная формулировка в пункте 2..."></textarea>
+        <label for="comment" class="label">Moderator note (optional)</label>
+        <textarea id="comment" placeholder="For example: paragraph 2 sounds too promotional."></textarea>
 
         <div class="buttons">
-          <button class="btn approve" id="approveBtn">Одобрить</button>
-          <button class="btn approve" id="publishBtn">Опубликовать</button>
-          <button class="btn" id="unpublishBtn">Снять с публикации</button>
-          <button class="btn" id="reopenBtn">Вернуть в работу</button>
-          <button class="btn reject" id="rejectBtn">Отклонить</button>
-          <button class="btn" id="requestBtn">Новый вариант</button>
+          <button class="btn approve" id="approveBtn">Approve</button>
+          <button class="btn approve" id="publishBtn">Publish</button>
+          <button class="btn" id="unpublishBtn">Unpublish</button>
+          <button class="btn" id="reopenBtn">Reopen</button>
+          <button class="btn reject" id="rejectBtn">Reject</button>
+          <button class="btn" id="requestBtn">Regenerate</button>
         </div>
 
         <div class="history" id="historyBox">
-          История решения: ожидание действия модератора.
+          Decision history: awaiting moderator action.
         </div>
 
-        <div class="label" style="margin-top: 16px;">Промпты генерации (логи)</div>
+        <div class="label" style="margin-top: 16px;">Generation prompts</div>
         <div class="prompt-logs" id="promptLogsBox">
-          <div class="notice">Выберите черновик, чтобы увидеть промпты, использованные при формировании контента.</div>
+          <div class="notice">Select a draft to inspect the prompts used to generate it.</div>
         </div>
       </article>
 
       <aside class="card">
-        <div class="label">Очередь модерации</div>
-        <div id="queueList" role="listbox" aria-label="Очередь модерации">
-          <div class="notice">Загрузка очереди...</div>
+        <div class="label">Review queue</div>
+        <div id="queueList" role="listbox" aria-label="Review queue">
+          <div class="notice">Loading queue…</div>
         </div>
       </aside>
     </section>
 
     <section id="ops" class="panel grid-main" role="tabpanel" aria-labelledby="tab-ops" hidden>
       <article class="card">
-        <h2 class="title">Состояние ежедневного pipeline</h2>
+        <h2 class="title">Daily pipeline status</h2>
         <div class="status-list" id="pipelineList">
           <div class="status"><span class="label">Scheduler</span><div class="value">loading...</div></div>
         </div>
       </article>
       <aside class="card">
-        <div class="label">Надежность и аудит</div>
+        <div class="label">Reliability and audit</div>
         <div class="post-text">
-          Каждый шаг пишет события в SQLite: <code>post_drafts</code>, <code>moderation_events</code>, <code>published_posts</code>.
-          Промпты генерации сохраняются в metadata черновика и доступны модератору для анализа.
+          Every stage records events in SQLite: <code>post_drafts</code>, <code>moderation_events</code>, and <code>published_posts</code>.
+          Generation prompts are stored in draft metadata for moderator review.
         </div>
         <div class="status">
           <div class="label">Idempotency</div>
-          <div class="value">повторный submit решения не меняет финальный статус</div>
+          <div class="value">Repeating a decision request does not change the final state.</div>
         </div>
-        <div class="label" style="margin-top: 14px;">Промпты последнего черновика</div>
+        <div class="label" style="margin-top: 14px;">Latest draft prompts</div>
         <div class="prompt-logs" id="pipelinePromptLogs">
-          <div class="notice">Загрузка логов промптов...</div>
+          <div class="notice">Loading prompt logs…</div>
         </div>
       </aside>
     </section>
@@ -703,17 +709,22 @@
   <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="true"></div>
 
   <script>
+    const runtimeConfig = window.SIGNAL_DESK_CONFIG || {};
+    const apiBaseUrl = String(runtimeConfig.apiBaseUrl || "").replace(/\/+$/, "");
     const tabs = document.querySelectorAll(".tab");
     const panels = document.querySelectorAll(".panel");
     const restrictedTabs = document.querySelectorAll(".tab.restricted");
+    const primaryTabs = document.getElementById("primaryTabs");
+    const publicFeed = document.getElementById("public-feed");
+    const authForm = document.getElementById("authForm");
     const authState = document.getElementById("authState");
     const signInBtn = document.getElementById("signInBtn");
     const demoAccessBtn = document.getElementById("demoAccessBtn");
     const signOutBtn = document.getElementById("signOutBtn");
     const loginInput = document.getElementById("loginInput");
     const passwordInput = document.getElementById("passwordInput");
+    const authHint = document.getElementById("authHint");
     const dailySummary = document.getElementById("dailySummary");
-    const dailySummaryGuest = document.getElementById("dailySummaryGuest");
     const queueList = document.getElementById("queueList");
     const historyBox = document.getElementById("historyBox");
     const promptLogsBox = document.getElementById("promptLogsBox");
@@ -730,20 +741,20 @@
     let actionInFlight = false;
 
     function setPostFallback() {
-      document.getElementById("postTitle").textContent = "Общий пост дня: ожидается публикация";
-      document.getElementById("postMeta").textContent = "Публикация: n/a · Язык: RU";
+      document.getElementById("postTitle").textContent = "Today’s story is awaiting publication";
+      document.getElementById("postMeta").textContent = "Published: n/a · Language: RU";
       const cover = document.getElementById("postCover");
       cover.removeAttribute("src");
       cover.classList.add("hidden");
       renderEditorialText(
         document.getElementById("postText"),
-        "Пока опубликованных постов нет. После одобрения и публикации здесь появится материал дня.",
+        "No stories have been published yet. The daily story will appear here after editorial approval.",
       );
-      renderSourceLinks(document.getElementById("postSources"), [], "Источники пока отсутствуют.");
+      renderSourceLinks(document.getElementById("postSources"), [], "No sources are available yet.");
     }
 
     async function apiFetch(url, options = {}) {
-      const response = await fetch(url, {
+      const response = await fetch(`${apiBaseUrl}${url}`, {
         credentials: "include",
         ...options,
         headers: {
@@ -768,7 +779,7 @@
       if (!value) return "n/a";
       const date = new Date(value);
       if (Number.isNaN(date.getTime())) return value;
-      return date.toLocaleString("ru-RU");
+      return date.toLocaleString("en-GB");
     }
 
     function formatPublishStamp(value) {
@@ -778,7 +789,7 @@
       const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
       const date = new Date(hasZone ? raw : `${raw.replace(/ /, "T")}Z`);
       if (Number.isNaN(date.getTime())) return String(value);
-      const parts = new Intl.DateTimeFormat("ru-RU", {
+      const parts = new Intl.DateTimeFormat("en-GB", {
         timeZone: "Europe/Moscow",
         hour: "2-digit",
         minute: "2-digit",
@@ -821,7 +832,7 @@
       let text = cleanDisplayText(value);
       if (!text) {
         const paragraph = document.createElement("p");
-        paragraph.textContent = "Контент отсутствует.";
+        paragraph.textContent = "No content is available.";
         container.appendChild(paragraph);
         return;
       }
@@ -866,12 +877,12 @@
         systemLabel.className = "label";
         systemLabel.textContent = "system";
         const systemPre = document.createElement("pre");
-        systemPre.textContent = log.system_prompt || "(пусто)";
+        systemPre.textContent = log.system_prompt || "(empty)";
         const userLabel = document.createElement("div");
         userLabel.className = "label";
         userLabel.textContent = "user";
         const userPre = document.createElement("pre");
-        userPre.textContent = log.user_prompt || "(пусто)";
+        userPre.textContent = log.user_prompt || "(empty)";
         card.append(meta, systemLabel, systemPre, userLabel, userPre);
         container.appendChild(card);
       });
@@ -903,11 +914,11 @@
           anchor.href = url.href;
           anchor.target = "_blank";
           anchor.rel = "noopener noreferrer";
-          anchor.setAttribute("aria-label", `Источник ${idx + 1}`);
+          anchor.setAttribute("aria-label", `Source ${idx + 1}`);
           anchor.textContent = title || url.href;
           item.appendChild(anchor);
         } catch (_) {
-          item.textContent = `Недопустимая ссылка на источник: ${title || href || String(link)}`;
+          item.textContent = `Invalid source link: ${title || href || String(link)}`;
         }
         container.appendChild(item);
       });
@@ -946,20 +957,25 @@
     }
 
     function refreshAuthUi() {
-      authState.textContent = isModeratorAuthorized ? "Модератор" : "Гостевой режим";
+      const demoLoginEnabled = runtimeConfig.demoLoginEnabled === true;
+      authState.textContent = isModeratorAuthorized ? "Moderator" : "Guest";
+      loginInput.classList.toggle("hidden", isModeratorAuthorized);
+      passwordInput.classList.toggle("hidden", isModeratorAuthorized);
       signInBtn.classList.toggle("hidden", isModeratorAuthorized);
-      demoAccessBtn.classList.toggle("hidden", isModeratorAuthorized);
+      demoAccessBtn.classList.toggle("hidden", isModeratorAuthorized || !demoLoginEnabled);
+      authHint.classList.toggle("hidden", isModeratorAuthorized || !demoLoginEnabled);
       signOutBtn.classList.toggle("hidden", !isModeratorAuthorized);
       dailySummary.classList.toggle("hidden", !isModeratorAuthorized);
-      dailySummaryGuest.classList.toggle("hidden", isModeratorAuthorized);
-      restrictedTabs.forEach((tab) => tab.classList.toggle("locked", !isModeratorAuthorized));
+      publicFeed.classList.toggle("moderator-view", isModeratorAuthorized);
+      primaryTabs.classList.toggle("hidden", !isModeratorAuthorized);
+      restrictedTabs.forEach((tab) => tab.classList.toggle("hidden", !isModeratorAuthorized));
       restrictedTabs.forEach((tab) => tab.setAttribute("aria-disabled", String(!isModeratorAuthorized)));
     }
 
     async function checkAuth() {
       try {
-        await apiFetch("/api/moderation/pending");
-        isModeratorAuthorized = true;
+        const session = await apiFetch("/api/auth/session");
+        isModeratorAuthorized = session.authenticated === true && session.role === "moderator";
       } catch (_) {
         isModeratorAuthorized = false;
       }
@@ -974,8 +990,8 @@
           return;
         }
         const item = data.item;
-        document.getElementById("postTitle").textContent = item.title || "Общий пост дня";
-        document.getElementById("postMeta").textContent = `Публикация: ${formatPublishStamp(item.published_at)} · Язык: RU`;
+        document.getElementById("postTitle").textContent = item.title || "Today’s story";
+        document.getElementById("postMeta").textContent = `Published: ${formatPublishStamp(item.published_at)} · Language: RU`;
         const cover = document.getElementById("postCover");
         if (item.image_url) {
           cover.src = item.image_url;
@@ -984,10 +1000,10 @@
           cover.removeAttribute("src");
           cover.classList.add("hidden");
         }
-        cover.alt = item.title || "Обложка поста";
+        cover.alt = item.title || "Story cover";
         renderEditorialText(document.getElementById("postText"), item.body_ru, true);
         const links = Array.isArray(item.source_links) ? item.source_links : [];
-        renderSourceLinks(document.getElementById("postSources"), links, "Источники не указаны.");
+        renderSourceLinks(document.getElementById("postSources"), links, "No sources were provided.");
       } catch (_) {
         setPostFallback();
       }
@@ -999,7 +1015,7 @@
         document.getElementById("summaryTopic").textContent = "n/a";
         document.getElementById("summarySources").textContent = "RSS/GNews metrics pending";
         document.getElementById("summaryQuota").textContent = "RU 70% / EN 30%";
-        document.getElementById("summaryModeration").textContent = "Ожидается решение";
+        document.getElementById("summaryModeration").textContent = "Awaiting decision";
         return;
       }
       document.getElementById("summaryTopic").textContent = summary.topic || "n/a";
@@ -1007,13 +1023,13 @@
       const quota = document.getElementById("summaryQuota");
       quota.textContent = summary.quota || "RU 70% / EN 30%";
       quota.className = "value";
-      if (String(summary.quota || "").includes("соблюдена")) quota.classList.add("ok");
+      if (String(summary.quota || "").toLowerCase().includes("met")) quota.classList.add("ok");
       else if (String(summary.quota || "").includes("fallback")) quota.classList.add("warn");
       const moderation = document.getElementById("summaryModeration");
-      moderation.textContent = summary.moderation || "Ожидается решение";
+      moderation.textContent = summary.moderation || "Awaiting decision";
       moderation.className = "value";
       if (String(summary.moderation || "").toLowerCase().includes("approved")) moderation.classList.add("ok");
-      else if (String(summary.moderation || "").includes("skipped") || String(summary.moderation || "").includes("Отклонено")) {
+      else if (String(summary.moderation || "").toLowerCase().includes("skipped") || String(summary.moderation || "").toLowerCase().includes("rejected")) {
         moderation.classList.add("danger");
       } else {
         moderation.classList.add("warn");
@@ -1029,12 +1045,12 @@
 
     function renderDraftDetails(draft) {
       if (!draft) {
-        document.getElementById("draftLabel").textContent = "Черновик: не выбран";
-        document.getElementById("draftTitle").textContent = "Проверка перед публикацией";
+        document.getElementById("draftLabel").textContent = "Draft: none selected";
+        document.getElementById("draftTitle").textContent = "Pre-publication review";
         document.getElementById("draftMeta").textContent = "deadline_at: n/a · now: n/a";
         renderEditorialText(
           document.getElementById("draftBody"),
-          "Выберите черновик из очереди справа. После этого станут доступны действия модерации.",
+          "Select a draft from the review queue to enable moderation actions.",
         );
         const cover = document.getElementById("draftCover");
         cover.removeAttribute("src");
@@ -1044,30 +1060,30 @@
         renderSourceLinks(
           document.getElementById("draftSources"),
           [],
-          "Выберите черновик, чтобы проверить источники.",
+          "Select a draft to review its sources.",
         );
-        historyBox.textContent = "История решения: ожидание действия модератора.";
+        historyBox.textContent = "Decision history: awaiting moderator action.";
         renderPromptLogs(
           promptLogsBox,
           [],
-          "Выберите черновик, чтобы увидеть промпты, использованные при формировании контента.",
+          "Select a draft to inspect the prompts used to generate it.",
         );
         applyDaySummary(lastDaySummary);
         updateActionButtons(null);
         return;
       }
-      document.getElementById("draftLabel").textContent = `Черновик #${draft.draft_id}`;
-      document.getElementById("draftTitle").textContent = draft.title || "Проверка перед публикацией";
+      document.getElementById("draftLabel").textContent = `Draft #${draft.draft_id}`;
+      document.getElementById("draftTitle").textContent = draft.title || "Pre-publication review";
       const provider = draft.image_provider || "n/a";
       const bodyLength = Number.isFinite(draft.body_length)
         ? draft.body_length
         : String(draft.body_ru || "").length;
-      document.getElementById("draftMeta").textContent = `${draft.state} · ${bodyLength} символов · ${provider} · до ${formatDate(draft.moderation_deadline_at)}`;
+      document.getElementById("draftMeta").textContent = `${draft.state} · ${bodyLength} characters · ${provider} · due ${formatDate(draft.moderation_deadline_at)}`;
       renderEditorialText(document.getElementById("draftBody"), draft.body_ru, true);
       const cover = document.getElementById("draftCover");
       if (draft.image_url) {
         cover.src = draft.image_url;
-        cover.alt = draft.title || "Превью изображения черновика";
+        cover.alt = draft.title || "Draft cover preview";
         cover.classList.remove("hidden");
         draftImageWarning.classList.add("hidden");
         draftImageWarning.textContent = "";
@@ -1075,34 +1091,34 @@
         cover.removeAttribute("src");
         cover.classList.add("hidden");
         const detail = draft.image_generation_error
-          ? ` Причина последней попытки: ${draft.image_generation_error}.`
+          ? ` Last attempt: ${draft.image_generation_error}.`
           : "";
-        draftImageWarning.textContent = `Обложка отсутствует. При следующем одобрении или публикации сервис повторно запросит изображение у YandexART.${detail}`;
+        draftImageWarning.textContent = `This draft has no cover. The service will retry YandexART on the next approval or publication attempt.${detail}`;
         draftImageWarning.classList.remove("hidden");
       }
       renderSourceLinks(
         document.getElementById("draftSources"),
         draft.source_links,
-        "Источники не указаны.",
+        "No sources were provided.",
       );
       renderPromptLogs(
         promptLogsBox,
         draft.prompt_logs,
-        "Для этого черновика логи промптов пока отсутствуют.",
+        "No prompt logs are available for this draft.",
       );
       updateActionButtons(draft);
     }
 
     async function loadDraftEvents(draftId) {
       if (!draftId) {
-        historyBox.textContent = "История решения: ожидание действия модератора.";
+        historyBox.textContent = "Decision history: awaiting moderator action.";
         return;
       }
       try {
         const data = await apiFetch(`/api/moderation/${encodeURIComponent(draftId)}/events`);
         const items = Array.isArray(data.items) ? data.items : [];
         if (!items.length) {
-          historyBox.textContent = "История решения: событий модерации пока нет.";
+          historyBox.textContent = "Decision history: no moderation events yet.";
           return;
         }
         historyBox.textContent = items.map((item) => {
@@ -1110,13 +1126,13 @@
           return `${formatDate(item.created_at)} · ${item.action} · actor=${item.actor}${comment}`;
         }).join("\n");
       } catch (error) {
-        historyBox.textContent = `Не удалось загрузить историю: ${error.message}`;
+        historyBox.textContent = `Could not load decision history: ${error.message}`;
       }
     }
 
     function renderQueue() {
       if (!pendingDrafts.length) {
-        queueList.innerHTML = "<div class='notice'>Очередь пуста. Создайте новый драфт через scheduler/ingest.</div>";
+        queueList.innerHTML = "<div class='notice'>The queue is empty. Create a draft through the scheduler or ingest endpoint.</div>";
         selectedDraftId = null;
         renderDraftDetails(null);
         return;
@@ -1133,7 +1149,7 @@
         item.setAttribute("aria-selected", String(draft.draft_id === selectedDraftId));
         item.tabIndex = draft.draft_id === selectedDraftId ? 0 : -1;
         const title = document.createElement("h4");
-        title.textContent = `#${draft.draft_id} · ${draft.title || "Общий пост"}`;
+        title.textContent = `#${draft.draft_id} · ${draft.title || "Daily story"}`;
         const meta = document.createElement("div");
         meta.className = "meta";
         meta.textContent = `status: ${draft.state} · SLA: ${formatDate(draft.moderation_deadline_at)}`;
@@ -1178,8 +1194,8 @@
 
     async function loadPipeline() {
       if (!isModeratorAuthorized) {
-        pipelineList.innerHTML = "<div class='status'><span class='label'>Pipeline</span><div class='value'>Требуется авторизация модератора</div></div>";
-        renderPromptLogs(pipelinePromptLogs, [], "Требуется авторизация модератора");
+        pipelineList.innerHTML = "<div class='status'><span class='label'>Pipeline</span><div class='value'>Moderator sign-in required</div></div>";
+        renderPromptLogs(pipelinePromptLogs, [], "Moderator sign-in required");
         return;
       }
       try {
@@ -1190,7 +1206,7 @@
         renderPromptLogs(
           pipelinePromptLogs,
           data.prompt_logs,
-          "Логи промптов для последнего черновика отсутствуют.",
+          "No prompt logs are available for the latest draft.",
         );
         stages.forEach((stage) => {
           const styleClass = stage.status === "done"
@@ -1220,14 +1236,14 @@
         value.textContent = error.message;
         item.append(label, value);
         pipelineList.appendChild(item);
-        renderPromptLogs(pipelinePromptLogs, [], `Не удалось загрузить промпты: ${error.message}`);
+        renderPromptLogs(pipelinePromptLogs, [], `Could not load prompt logs: ${error.message}`);
       }
     }
 
     async function submitModeration(action) {
       if (actionInFlight) return;
       if (!selectedDraftId) {
-        showToast("Сначала выберите черновик в очереди.", "error");
+        showToast("Select a draft from the queue first.", "error");
         return;
       }
       const payload = {
@@ -1248,15 +1264,15 @@
         await loadPipeline();
         commentInput.value = "";
         const messages = {
-          approve: "Черновик одобрен.",
-          reject: "Черновик отклонён.",
-          regenerate: "Новый вариант сформирован.",
-          reopen: "Черновик возвращён в работу.",
-          unpublish: "Публикация снята.",
+          approve: "Draft approved.",
+          reject: "Draft rejected.",
+          regenerate: "A new variant was generated.",
+          reopen: "Draft reopened.",
+          unpublish: "Story unpublished.",
         };
-        showToast(messages[action] || "Действие выполнено.", "success");
+        showToast(messages[action] || "Action completed.", "success");
       } catch (error) {
-        showToast(`Не удалось выполнить действие: ${error.message}`, "error");
+        showToast(`Action failed: ${error.message}`, "error");
       } finally {
         setActionBusy(false);
       }
@@ -1265,7 +1281,7 @@
     async function submitPublishNow() {
       if (actionInFlight) return;
       if (!selectedDraftId) {
-        showToast("Сначала выберите черновик в очереди.", "error");
+        showToast("Select a draft from the queue first.", "error");
         return;
       }
       setActionBusy(true);
@@ -1277,9 +1293,9 @@
         await loadPendingDrafts();
         await loadPublicPost();
         await loadPipeline();
-        showToast("Материал опубликован.", "success");
+        showToast("Story published.", "success");
       } catch (error) {
-        showToast(`Не удалось опубликовать: ${error.message}`, "error");
+        showToast(`Could not publish the story: ${error.message}`, "error");
       } finally {
         setActionBusy(false);
       }
@@ -1287,7 +1303,7 @@
 
     function activateTab(tab) {
       if (tab.classList.contains("restricted") && !isModeratorAuthorized) {
-        showToast("Войдите как модератор, чтобы открыть этот раздел.", "error");
+        showToast("Sign in as a moderator to open this section.", "error");
         return;
       }
       tabs.forEach((item) => {
@@ -1324,7 +1340,10 @@
       });
     });
 
-    signInBtn.addEventListener("click", async () => {
+    authForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      signInBtn.disabled = true;
+      signInBtn.setAttribute("aria-busy", "true");
       try {
         await apiFetch("/api/auth/login", {
           method: "POST",
@@ -1337,20 +1356,24 @@
         refreshAuthUi();
         await loadPendingDrafts();
         await loadPipeline();
-        showToast("Вход выполнен.", "success");
+        passwordInput.value = "";
+        showToast("Signed in.", "success");
       } catch (error) {
         passwordInput.value = "";
         const detail = error.message === "invalid credentials"
-          ? "Неверный логин или пароль. Для локального профиля нажмите «Демо-вход»."
+          ? "Incorrect username or password."
           : error.message;
-        showToast(`Не удалось войти: ${detail}`, "error");
+        showToast(`Sign-in failed: ${detail}`, "error");
+      } finally {
+        signInBtn.disabled = false;
+        signInBtn.setAttribute("aria-busy", "false");
       }
     });
 
     demoAccessBtn.addEventListener("click", () => {
       loginInput.value = "moderator";
       passwordInput.value = "stage1-demo";
-      signInBtn.click();
+      authForm.requestSubmit();
     });
 
     signOutBtn.addEventListener("click", async () => {
@@ -1362,6 +1385,7 @@
       activateTab(document.querySelector('.tab[data-tab="public-feed"]'));
       await loadPendingDrafts();
       await loadPipeline();
+      showToast("Signed out.", "success");
     });
 
     document.getElementById("approveBtn").addEventListener("click", () => submitModeration("approve"));

@@ -22,6 +22,11 @@ uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 - Public feed API: `GET http://127.0.0.1:8000/api/public/posts/latest`
 - OpenAPI docs: `http://127.0.0.1:8000/docs`
 
+The local profile keeps demo moderator access enabled. Production settings,
+separate REG.RU static hosting, Yandex Cloud container requirements, password
+hash generation, and local/external-integration parity are documented in
+[`docs/deployment-preparation.md`](docs/deployment-preparation.md).
+
 ## Main API endpoints
 
 Canonical Stage 1 API:
@@ -70,11 +75,11 @@ Stage 1 content behavior:
 - With `SCHEDULER_AUTO_PUBLISH_APPROVED=true`, an approved draft is published by a tick at/after `PUBLISH_TIME`.
 - `POST /ops/publish-approved` publishes immediately and does not enforce `PUBLISH_TIME`; it is a manual local/operations override, not the normal scheduled path.
 - Moderation reminders are printed only to process stdout; no Telegram/email notification transport is implemented.
-- Web sessions are stored only in an in-memory dictionary. They disappear on restart and are not shared between processes.
+- Web sessions are signed, expiring, `HttpOnly` cookies and do not require server-side session storage. Production uses a PBKDF2-SHA256 moderator password hash, secure cookies, exact-origin CORS, origin checks for browser mutations, and login throttling.
 - `SOURCE_PROVIDER=auto` uses the demo corpus only when both `RSS_URLS` and `GNEWS_API_KEY` are empty. Non-empty feeds or a GNews key switch to live items under `auto` and `local`. `real` always uses the network.
 - Sunday stores the digest under `week_key=<Sunday ISO date>`. Its `body_ru` wraps the selected Monday-Friday post bodies with `Недельный AI digest:`; it is not a separately generated summary.
 
 ## Notes
 
-- Runtime UI in `app/static/index.html` is a responsive editorial moderation desk with accessible action states, safe article formatting, non-blocking notifications, image diagnostics, and live API data.
+- Runtime UI in `app/static/index.html` is a responsive editorial news reader and moderator workspace with accessible action states, safe article formatting, non-blocking notifications, image diagnostics, and runtime-configurable API routing. Guest users see only public content; moderator navigation and the Daily brief are rendered only after session verification.
 - Demo moderator credentials for local UX checks: `moderator / stage1-demo` (can be changed in `.env`).

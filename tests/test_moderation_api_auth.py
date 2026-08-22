@@ -1,10 +1,26 @@
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
-from app.moderation_api import build_app
+from app.config import Settings
+from app.moderation_api import build_app, verify_password
+
+
+def _production_settings() -> Settings:
+    return Settings(
+        app_env="production",
+        demo_login_enabled=False,
+        cors_allow_origins=["https://signal-desk.example"],
+        moderator_password_hash=f"pbkdf2_sha256$390000$salt${'0' * 64}",
+        moderator_token="production-operations-token",
+        session_secret="a-production-session-secret-over-32-characters",
+        session_cookie_secure=True,
+    )
 
 
 def test_web_ui_has_accessible_editorial_controls(settings, service) -> None:
@@ -18,6 +34,12 @@ def test_web_ui_has_accessible_editorial_controls(settings, service) -> None:
     assert 'role="listbox"' in response.text
     assert "renderEditorialText" in response.text
     assert 'id="demoAccessBtn"' in response.text
+    assert 'id="dailySummaryGuest"' not in response.text
+    assert 'id="tab-moderation" data-tab="moderation"' in response.text
+    assert 'class="tab restricted hidden" id="tab-moderation"' in response.text
+    assert 'class="tabs hidden" id="primaryTabs"' in response.text
+    assert ">Editorial desk</button>" in response.text
+    assert ">Release control</button>" in response.text
     assert "alert(" not in response.text
 
 
@@ -57,6 +79,128 @@ def test_login_session_allows_moderation_without_token(settings, service, sample
     )
     assert with_session.status_code == 200
     assert with_session.json()["state"] == "approved"
+
+
+def test_session_endpoint_reports_guest_then_moderator(settings, service) -> None:
+    client = TestClient(build_app(settings=settings, service=service))
+
+    assert client.get("/api/auth/session").json() == {
+        "authenticated": False,
+        "role": "guest",
+    }
+    login = client.post(
+        "/api/auth/login",
+        json={"login": settings.moderator_login, "password": settings.moderator_password},
+    )
+    assert login.status_code == 200
+    assert client.get("/api/auth/session").json() == {
+        "authenticated": True,
+        "role": "moderator",
+    }
+    assert client.post("/api/auth/logout", json={}).status_code == 200
+    assert client.get("/api/auth/session").json() == {
+        "authenticated": False,
+        "role": "guest",
+    }
+
+
+def test_tampered_session_cookie_is_rejected(settings, service) -> None:
+    client = TestClient(build_app(settings=settings, service=service))
+    assert client.post(
+        "/api/auth/login",
+        json={"login": settings.moderator_login, "password": settings.moderator_password},
+    ).status_code == 200
+    cookie = client.cookies.get(settings.session_cookie_name)
+    assert cookie
+    client.cookies.set(settings.session_cookie_name, f"{cookie}tampered")
+
+    assert client.get("/api/moderation/pending").status_code == 401
+
+
+def test_session_mutation_rejects_untrusted_browser_origin(settings, service, sample_raw_items) -> None:
+    draft = service.ingest_and_prepare(sample_raw_items)
+    client = TestClient(build_app(settings=settings, service=service))
+    assert client.post(
+        "/api/auth/login",
+        json={"login": settings.moderator_login, "password": settings.moderator_password},
+    ).status_code == 200
+
+    response = client.post(
+        f"/api/moderation/{draft.draft_id}/approve",
+        headers={"Origin": "https://evil.example"},
+        json={"request_id": "untrusted-origin"},
+    )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "origin is not allowed"
+
+
+def test_hashed_moderator_password_is_supported(service) -> None:
+    salt = "test-salt"
+    iterations = 120_000
+    digest = hashlib.pbkdf2_hmac(
+        "sha256",
+        b"production-password",
+        salt.encode("utf-8"),
+        iterations,
+    ).hex()
+    encoded = f"pbkdf2_sha256${iterations}${salt}${digest}"
+    settings = Settings(
+        sqlite_path=":memory:",
+        moderator_token="test-token",
+        moderator_password_hash=encoded,
+    )
+    client = TestClient(build_app(settings=settings, service=service))
+
+    assert verify_password("production-password", encoded) is True
+    assert verify_password("wrong-password", encoded) is False
+    assert client.post(
+        "/api/auth/login",
+        json={"login": settings.moderator_login, "password": "production-password"},
+    ).status_code == 200
+
+
+def test_runtime_config_exposes_environment_safe_ui_settings(settings, service) -> None:
+    settings.public_api_base_url = "https://api.signal-desk.example/"
+    settings.demo_login_enabled = False
+    client = TestClient(build_app(settings=settings, service=service))
+
+    response = client.get("/runtime-config.js")
+
+    assert response.status_code == 200
+    assert '"apiBaseUrl": "https://api.signal-desk.example"' in response.text
+    assert '"demoLoginEnabled": false' in response.text
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_production_rejects_demo_auth_defaults() -> None:
+    with pytest.raises(ValidationError, match="demo_login_enabled must be false"):
+        Settings(app_env="production")
+
+
+def test_production_accepts_hardened_auth_and_exact_https_origin() -> None:
+    settings = _production_settings()
+
+    assert settings.app_env == "production"
+
+
+def test_production_disables_interactive_api_docs(service) -> None:
+    client = TestClient(build_app(settings=_production_settings(), service=service))
+
+    assert client.get("/docs").status_code == 404
+    assert client.get("/openapi.json").status_code == 404
+
+
+def test_login_is_throttled_after_repeated_failures(settings, service) -> None:
+    client = TestClient(build_app(settings=settings, service=service))
+    payload = {"login": settings.moderator_login, "password": "wrong-password"}
+
+    for _ in range(5):
+        assert client.post("/api/auth/login", json=payload).status_code == 401
+
+    blocked = client.post("/api/auth/login", json=payload)
+    assert blocked.status_code == 429
+    assert blocked.headers["retry-after"] == "900"
 
 
 def test_ops_endpoints_require_auth(settings, service) -> None:

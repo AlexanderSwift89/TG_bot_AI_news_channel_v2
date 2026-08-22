@@ -70,7 +70,7 @@ SQLITE_PATH=data/service.sqlite3
 Notes:
 - `MODERATOR_LOGIN` and `MODERATOR_PASSWORD` are used by `POST /api/auth/login`.
 - `MODERATOR_TOKEN` is the single token used by every canonical moderation endpoint and every legacy/ops script call through `X-Moderator-Token`. Commands below use the `.env.example` value `change-me-token`.
-- Cookie sessions are kept in an in-memory dictionary, expire after `SESSION_TTL_MINUTES`, disappear on restart, and are not shared between worker processes.
+- Cookie sessions are signed and expire after `SESSION_TTL_MINUTES`; they require a stable `SESSION_SECRET` across restarts and worker processes.
 - `RSS_URLS` must be valid JSON-like list syntax.
 - `DAILY_TOPICS` and `TOPIC_KEYWORDS` must be valid JSON (`topic_keywords` must contain every topic from `daily_topics`).
 - `SOURCE_PROVIDER=local` or `auto` with empty `RSS_URLS` and empty `GNEWS_API_KEY` uses the built-in demo corpus. If `RSS_URLS` or a GNews key is set, the collector fetches **current articles** from those feeds even under `local`/`auto`: title, description, and the article permalink, not the feed URL itself.
@@ -169,11 +169,11 @@ After `POST /ops/ingest` → approve → `POST /ops/publish-approved` (or a sche
 - a numbered `Статьи-источники` block with article-title hyperlinks to current permalinks, not visible raw URLs;
 - a visible cover image (`data:image/svg+xml;base64,...` for the offline image provider).
 
-After moderator login, `Сводка дня` is filled from the latest draft metadata via `GET /api/pipeline/status/latest`:
-- **Тема** — topic label, for example `LLM и агенты`, not `n/a` and not the first line of `body_ru`;
-- **Источники** — `RSS: N · GNews: M · Selected: K`;
-- **Квота языков** — `RU 70% / EN 30%` plus `соблюдена` or `fallback`;
-- **Модерация** — actual draft state (`Ожидается решение`, `Approved и опубликовано`, and so on).
+After moderator login, **Daily brief** is filled from the latest draft metadata via `GET /api/pipeline/status/latest`:
+- **Topic** — topic label, for example `LLM и агенты`, not `n/a` and not the first line of `body_ru`;
+- **Sources** — `RSS: N · GNews: M · Selected: K`;
+- **Language quota** — `RU 70% / EN 30%` plus `met` or `fallback`;
+- **Moderation** — the actual draft state (`Awaiting decision`, `Published`, and so on).
 
 Moderator also sees generation prompt logs:
 - in the moderation cabinet for the selected draft;
@@ -369,7 +369,7 @@ Minimum check:
 ### 7.6 Moderation checks through integrated UI
 
 1. In UI, login as `moderator / stage1-demo`.
-2. Open **Кабинет модератора** and load `awaiting_moderation` drafts.
+2. Open **Editorial desk** and load `awaiting_moderation` drafts.
 3. Select a draft and execute `Approve`/`Reject`/`Regenerate`.
 4. Confirm state and moderation events update in UI and API responses.
 
