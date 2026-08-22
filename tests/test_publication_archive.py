@@ -1,0 +1,316 @@
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import datetime
+import sqlite3
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.moderation_api import build_app
+from app.config import Settings
+from app.content_generation import ContentGenerator
+from app.db import Database
+from app.models import RawNewsItem
+from app.service import AINewsService
+
+
+def publish_for_date(
+    service: AINewsService,
+    items: list[RawNewsItem],
+    post_date: str,
+    request_suffix: str,
+) -> str:
+    dated_items = [
+        replace(item, published_at=datetime.fromisoformat(f"{post_date}T12:00:00"))
+        for item in items
+    ]
+    draft = service.ingest_and_prepare(dated_items, scheduled_post_date=post_date)
+    service.moderate(
+        draft.draft_id,
+        request_id=f"approve-{request_suffix}",
+        action="approve",
+        actor="moderator",
+    )
+    assert service.publish_if_approved(draft.draft_id, post_date) == "published"
+    return draft.draft_id
+
+
+def test_legacy_schema_migration_preserves_rows_and_reconciles_public_duplicates(tmp_path) -> None:
+    path = str(tmp_path / "legacy.sqlite3")
+    db = Database(path)
+    db.conn.execute(
+        """
+        CREATE TABLE published_posts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          draft_id TEXT NOT NULL UNIQUE,
+          post_date TEXT NOT NULL,
+          body_ru TEXT NOT NULL,
+          image_url TEXT NOT NULL,
+          source_links_json TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        )
+        """
+    )
+    for draft_id in ("old", "new"):
+        db.conn.execute(
+            """
+            INSERT INTO published_posts(
+              draft_id, post_date, body_ru, image_url, source_links_json, created_at
+            ) VALUES(?, '2026-08-03', 'body', 'image', '[]', '2026-08-03T09:00:00')
+            """,
+            (draft_id,),
+        )
+    db.conn.commit()
+    settings = Settings(
+        sqlite_path=path,
+        moderator_token="test-token",
+        content_provider="local",
+        image_provider="local",
+        source_provider="local",
+    )
+    AINewsService(settings, db, ContentGenerator(settings))
+
+    rows = db.conn.execute(
+        "SELECT draft_id, visibility FROM published_posts ORDER BY id"
+    ).fetchall()
+    assert [(row["draft_id"], row["visibility"]) for row in rows] == [
+        ("old", "unpublished"),
+        ("new", "public"),
+    ]
+    with pytest.raises(sqlite3.IntegrityError):
+        db.conn.execute(
+            """
+            INSERT INTO published_posts(
+              draft_id, post_date, body_ru, image_url, source_links_json, created_at, visibility
+            ) VALUES('third', '2026-08-03', 'body', 'image', '[]', '2026-08-03T10:00:00', 'public')
+            """
+        )
+
+
+def test_unpublish_is_soft_and_private_by_direct_link(
+    service: AINewsService,
+    settings,
+    sample_raw_items,
+) -> None:
+    draft_id = publish_for_date(service, sample_raw_items, "2026-08-03", "soft")
+    post_id = service.db.conn.execute(
+        "SELECT id FROM published_posts WHERE draft_id = ?",
+        (draft_id,),
+    ).fetchone()["id"]
+
+    assert service.unpublish(draft_id, "unpublish-soft", "moderator") == "awaiting_moderation"
+    row = service.db.conn.execute(
+        "SELECT visibility FROM published_posts WHERE id = ?",
+        (post_id,),
+    ).fetchone()
+    assert row["visibility"] == "unpublished"
+
+    client = TestClient(build_app(settings=settings, service=service))
+    assert client.get(f"/api/public/posts/{post_id}").status_code == 404
+    assert client.get("/api/public/posts/latest").json()["item"] is None
+
+
+def test_hide_restore_and_publish_keep_one_public_post_per_date(
+    service: AINewsService,
+    settings,
+    sample_raw_items,
+) -> None:
+    first_id = publish_for_date(service, sample_raw_items, "2026-08-04", "first")
+    post_id = service.db.conn.execute(
+        "SELECT id FROM published_posts WHERE draft_id = ?",
+        (first_id,),
+    ).fetchone()["id"]
+    client = TestClient(build_app(settings=settings, service=service))
+    headers = {"X-Moderator-Token": settings.moderator_token}
+    hidden = client.post(
+        f"/api/moderation/{first_id}/hide",
+        headers=headers,
+        json={"request_id": "hide-first"},
+    )
+    assert hidden.status_code == 200
+    assert hidden.json()["visibility"] == "hidden"
+    assert client.get(f"/api/public/posts/{post_id}").status_code == 404
+    restored = client.post(
+        f"/api/moderation/{first_id}/restore",
+        headers=headers,
+        json={"request_id": "restore-first"},
+    )
+    assert restored.status_code == 200
+    assert restored.json()["visibility"] == "public"
+
+    second_id = publish_for_date(service, sample_raw_items, "2026-08-04", "second")
+    rows = service.db.conn.execute(
+        """
+        SELECT draft_id, visibility
+        FROM published_posts
+        WHERE post_date = '2026-08-04'
+        ORDER BY id
+        """
+    ).fetchall()
+    assert [(row["draft_id"], row["visibility"]) for row in rows] == [
+        (first_id, "unpublished"),
+        (second_id, "public"),
+    ]
+
+    service.hide(first_id, "hide-old", "moderator")
+    assert service.restore(first_id, "restore-old", "moderator") == "public"
+    public_count = service.db.conn.execute(
+        """
+        SELECT COUNT(*) AS count
+        FROM published_posts
+        WHERE post_date = '2026-08-04' AND visibility = 'public'
+        """
+    ).fetchone()["count"]
+    assert public_count == 1
+
+
+def test_allowed_actions_follow_publication_visibility(
+    service: AINewsService,
+    settings,
+    sample_raw_items,
+) -> None:
+    draft_id = publish_for_date(service, sample_raw_items, "2026-08-07", "actions")
+    client = TestClient(build_app(settings=settings, service=service))
+    headers = {"X-Moderator-Token": settings.moderator_token}
+
+    def load_item() -> dict[str, object]:
+        response = client.get("/api/moderation/pending", headers=headers)
+        assert response.status_code == 200
+        return next(item for item in response.json()["items"] if item["draft_id"] == draft_id)
+
+    public_item = load_item()
+    assert public_item["state"] == "published"
+    assert set(public_item["allowed_actions"]) == {"hide", "regenerate", "unpublish"}
+
+    assert service.hide(draft_id, "actions-hide", "moderator") == "hidden"
+    hidden_item = load_item()
+    assert hidden_item["publication_visibility"] == "hidden"
+    assert set(hidden_item["allowed_actions"]) == {"regenerate", "restore"}
+
+    assert service.restore(draft_id, "actions-restore", "moderator") == "public"
+    assert service.unpublish(draft_id, "actions-unpublish", "moderator") == "awaiting_moderation"
+    unpublished_item = load_item()
+    assert unpublished_item["state"] == "awaiting_moderation"
+    assert unpublished_item["publication_visibility"] == "unpublished"
+    assert set(unpublished_item["allowed_actions"]) == {"approve", "hide", "regenerate", "reject"}
+
+
+def test_regenerate_published_post_uses_original_day_corpus_without_live_fetch(
+    monkeypatch,
+    service: AINewsService,
+    sample_raw_items,
+) -> None:
+    draft_id = publish_for_date(service, sample_raw_items, "2026-08-05", "regen")
+    monkeypatch.setattr(
+        service.sources,
+        "fetch_rss",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("live RSS used")),
+    )
+    monkeypatch.setattr(
+        service.sources,
+        "fetch_gnews",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("live GNews used")),
+    )
+
+    result = service.moderate_with_result(
+        draft_id,
+        request_id="regenerate-historical",
+        action="regenerate",
+        actor="moderator",
+    )
+    replacement = service.db.conn.execute(
+        "SELECT scheduled_post_date, parent_draft_id FROM post_drafts WHERE draft_id = ?",
+        (result["effective_draft_id"],),
+    ).fetchone()
+    assert replacement["scheduled_post_date"] == "2026-08-05"
+    assert replacement["parent_draft_id"] == draft_id
+    original = service.db.conn.execute(
+        """
+        SELECT d.state, p.visibility
+        FROM post_drafts d JOIN published_posts p ON p.draft_id = d.draft_id
+        WHERE d.draft_id = ?
+        """,
+        (draft_id,),
+    ).fetchone()
+    assert (original["state"], original["visibility"]) == ("superseded", "public")
+    assert service.unpublish(draft_id, "unpublish-regenerated-parent", "moderator") == "awaiting_moderation"
+
+
+def test_regenerate_reports_empty_historical_corpus(
+    service: AINewsService,
+    sample_raw_items,
+) -> None:
+    draft_id = publish_for_date(service, sample_raw_items, "2026-08-06", "empty")
+    service.db.conn.execute("DELETE FROM news_normalized")
+    service.db.conn.execute("DELETE FROM news_raw")
+    service.db.conn.commit()
+
+    with pytest.raises(ValueError, match="news corpus is empty for 2026-08-06"):
+        service.moderate_with_result(
+            draft_id,
+            request_id="regenerate-empty",
+            action="regenerate",
+            actor="moderator",
+        )
+    assert service.db.conn.execute(
+        "SELECT state FROM post_drafts WHERE draft_id = ?",
+        (draft_id,),
+    ).fetchone()["state"] == "published"
+
+
+def test_week_page_contains_only_public_daily_posts_and_public_digest(
+    service: AINewsService,
+    settings,
+    sample_raw_items,
+) -> None:
+    monday_id = publish_for_date(service, sample_raw_items, "2026-08-03", "week-mon")
+    publish_for_date(service, sample_raw_items, "2026-08-04", "week-tue")
+    publish_for_date(service, sample_raw_items, "2026-08-24", "week-next")
+    service.build_weekly_digest(
+        "2026-08-09",
+        ["2026-08-03", "2026-08-04", "2026-08-05", "2026-08-06", "2026-08-07"],
+    )
+    client = TestClient(build_app(settings=settings, service=service))
+
+    page = client.get("/api/public/weeks/2026-08-09")
+    assert page.status_code == 200
+    assert [item["post_date"] for item in page.json()["posts"]] == ["2026-08-03", "2026-08-04"]
+    assert page.json()["digest"]["week_key"] == "2026-08-09"
+    monday_body = page.json()["posts"][0]["body_ru"]
+    assert page.json()["previous_week_key"] is None
+    assert page.json()["next_week_key"] == "2026-08-30"
+    assert page.json()["is_current"] is False
+    current = client.get("/api/public/weeks/current")
+    assert current.status_code == 200
+    assert current.json()["week_key"] == "2026-08-09"
+    assert current.json()["is_current"] is False
+    assert client.get("/api/public/digest/latest").status_code == 200
+    assert client.get("/api/public/digest/2026-08-09").status_code == 200
+    assert client.get("/api/public/digest/2026-08-16").status_code == 404
+
+    service.hide(monday_id, "hide-week-monday", "moderator")
+    refreshed = client.get("/api/public/weeks/2026-08-09").json()
+    assert [item["post_date"] for item in refreshed["posts"]] == ["2026-08-04"]
+    assert monday_body not in refreshed["digest"]["body_ru"]
+
+    assert client.get("/api/public/weeks/2026-08-16").status_code == 404
+    assert client.get("/api/public/weeks/2026-08-23").status_code == 404
+    next_page = client.get("/api/public/weeks/2026-08-30")
+    assert next_page.status_code == 200
+    assert next_page.json()["previous_week_key"] == "2026-08-09"
+    assert next_page.json()["next_week_key"] is None
+
+
+def test_empty_archive_has_no_navigation_and_empty_week_is_not_addressable(
+    service: AINewsService,
+    settings,
+) -> None:
+    client = TestClient(build_app(settings=settings, service=service))
+    current = client.get("/api/public/weeks/current")
+    assert current.status_code == 200
+    payload = current.json()
+    assert payload["is_empty"] is True
+    assert payload["previous_week_key"] is None
+    assert payload["next_week_key"] is None
+    assert client.get(f"/api/public/weeks/{payload['week_key']}").status_code == 404

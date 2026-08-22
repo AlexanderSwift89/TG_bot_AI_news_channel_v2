@@ -43,3 +43,8 @@ def digest_window_dates(sunday_date: date) -> list[date]:
         current -= timedelta(days=1)
     result.reverse()
     return result
+
+
+def week_key_for_date(target_date: date) -> date:
+    """Return the Sunday key for the Monday-Sunday week containing target_date."""
+    return target_date + timedelta(days=6 - target_date.weekday())

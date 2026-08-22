@@ -10,7 +10,7 @@ Do not mark an item complete without saving the listed evidence. Commands assume
 export BASE_URL=http://127.0.0.1:8000
 export MODERATOR_TOKEN=change-me-token
 curl -i "$BASE_URL/api/public/posts/latest"
-pytest -q tests/test_calendar_logic.py tests/test_dedup.py tests/test_state_machine.py tests/test_integration_pipeline.py tests/test_scheduler_tick.py tests/test_moderation_api_auth.py tests/test_moderation_idempotency.py tests/test_edge_cases.py tests/test_local_demo_content.py
+pytest -q tests/test_calendar_logic.py tests/test_dedup.py tests/test_state_machine.py tests/test_integration_pipeline.py tests/test_scheduler_tick.py tests/test_moderation_api_auth.py tests/test_moderation_idempotency.py tests/test_edge_cases.py tests/test_local_demo_content.py tests/test_publication_archive.py
 ```
 
 The pytest command is a focused automated baseline (including offline demo / RSS parsing coverage), not evidence that the manual scenarios below passed.
@@ -78,6 +78,8 @@ The pytest command is a focused automated baseline (including offline demo / RSS
 
 - [ ] public post/digest and pipeline routes
   ```bash
+  curl -i "$BASE_URL/api/public/weeks/current"
+  curl -i "$BASE_URL/api/public/weeks/2026-08-16"
   curl -i "$BASE_URL/api/public/posts/latest"
   curl -i "$BASE_URL/api/public/posts/1"
   curl -i "$BASE_URL/api/public/digest/latest"
@@ -86,6 +88,12 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   curl -i "$BASE_URL/api/pipeline/status/manual-run-id" -H "X-Moderator-Token: $MODERATOR_TOKEN"
   ```
   A `404` for an absent numeric post ID or digest key is valid. Verify the pipeline response echoes `manual-run-id`; remember that Stage 1 still reports the newest draft rather than a persisted run with that ID.
+
+- [ ] soft unpublish / hide / restore
+  1. Publish a draft and retain its numeric post ID.
+  2. Call `/unpublish`; verify the row remains in `published_posts` with `visibility=unpublished`, while the public ID route returns `404`.
+  3. Publish it again, call `/hide`, and verify both the weekly page and direct ID route no longer expose it.
+  4. Call `/restore`; verify it returns to the weekly page and any other public post for that date becomes `unpublished`.
 
 - [ ] article review, source footer, and LLM image-prompt chain
   1. Publish a post produced from at least two source articles.

@@ -34,11 +34,11 @@
 ## 3. Implemented MVP: фактический DDL и время
 
 - `draft_id` и `parent_draft_id` — UUID-строки (`TEXT`), а не integer FK.
-- `moderation_events` хранит `action` (`approve|reject|regenerate` на уровне сервиса) и `actor`; полей `event_type`, `decision`, `moderator_user_id`, `source_channel` нет.
+- `moderation_events` хранит `action` (`approve|reject|regenerate|unpublish|hide|restore` на уровне сервиса) и `actor`; полей `event_type`, `decision`, `moderator_user_id`, `source_channel` нет.
 - Сгенерированные сервисом timestamps записываются как naive ISO-строки UTC через `datetime.utcnow().isoformat()`. SQLite defaults для времени нет. `published_at` входных новостей сохраняется через `.isoformat()` и может содержать offset исходного объекта.
-- Foreign keys, CHECK constraints и дополнительные indexes не создаются.
-- Уникальности: `sources.source_name`, пара `news_normalized(canonical_url,dedup_signature)`, `moderation_events.request_id`, `published_posts.draft_id`, `weekly_summaries.week_key`.
-- `init_schema()` также миграционно добавляет `post_drafts.scheduled_post_date`, `post_drafts.parent_draft_id` и `moderation_events.comment_text`, если их нет.
+- Foreign keys и CHECK constraints не создаются. Создаются индекс `(post_date, visibility)` и частичный unique index по `post_date WHERE visibility='public'`.
+- Уникальности: `sources.source_name`, пара `news_normalized(canonical_url,dedup_signature)`, `moderation_events.request_id`, `published_posts.draft_id`, один public-пост на `published_posts.post_date`, `weekly_summaries.week_key`.
+- `init_schema()` также миграционно добавляет `post_drafts.scheduled_post_date`, `post_drafts.parent_draft_id`, `moderation_events.comment_text`, `published_posts.visibility` и `weekly_summaries.visibility`, если их нет. Startup reconcile сохраняет все legacy-строки и переводит более старые public-дубликаты даты в `unpublished` до создания unique index.
 - Таблица `sources` создаётся как schema placeholder, но текущий ingestion не вставляет в неё строки; имя источника хранится непосредственно в `news_raw.source_name` и `news_normalized.source_name`.
 
 ```sql
@@ -98,15 +98,22 @@ CREATE TABLE IF NOT EXISTS published_posts (
   body_ru TEXT NOT NULL,
   image_url TEXT NOT NULL,
   source_links_json TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  visibility TEXT NOT NULL DEFAULT 'public'
 );
 CREATE TABLE IF NOT EXISTS weekly_summaries (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   week_key TEXT NOT NULL UNIQUE,
   body_ru TEXT NOT NULL,
   source_links_json TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  visibility TEXT NOT NULL DEFAULT 'public'
 );
+CREATE INDEX IF NOT EXISTS idx_published_posts_date_visibility
+ON published_posts(post_date, visibility);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_published_posts_public_date
+ON published_posts(post_date)
+WHERE visibility = 'public';
 ```
 
 ## 4. Целевая архитектура: расширенная ER-диаграмма

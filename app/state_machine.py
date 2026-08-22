@@ -12,7 +12,7 @@ ALLOWED_TRANSITIONS: dict[DraftState, set[DraftState]] = {
     "approved": {"published", "awaiting_moderation", "rejected", "superseded"},
     "rejected": {"awaiting_moderation", "superseded"},
     "expired_sla": {"awaiting_moderation", "approved", "rejected", "superseded"},
-    "published": {"awaiting_moderation", "approved"},
+    "published": {"awaiting_moderation", "approved", "superseded"},
     "skipped": {"awaiting_moderation", "superseded"},
 }
 
@@ -25,7 +25,7 @@ ALLOWED_ACTIONS: dict[DraftState, tuple[str, ...]] = {
     "rejected": ("reopen", "regenerate"),
     "expired_sla": ("approve", "reopen", "reject", "regenerate"),
     "superseded": ("reopen", "regenerate"),
-    "published": ("unpublish",),
+    "published": ("unpublish", "hide", "regenerate"),
     "skipped": ("reopen", "regenerate"),
 }
 

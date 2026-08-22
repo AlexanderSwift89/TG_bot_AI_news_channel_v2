@@ -217,6 +217,54 @@
       justify-content: initial;
     }
 
+    .week-nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 28px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .week-heading {
+      margin: 0 0 5px;
+      color: var(--ink-soft);
+      font-family: "Manrope", "Segoe UI", sans-serif;
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.13em;
+      text-align: center;
+      text-transform: uppercase;
+    }
+
+    .week-range {
+      color: var(--ink);
+      font-family: "Source Serif 4", Georgia, serif;
+      font-size: clamp(17px, 2vw, 22px);
+      font-weight: 600;
+      letter-spacing: -0.018em;
+      line-height: 1.2;
+      text-align: center;
+    }
+
+    .archive-list { display: grid; gap: 22px; }
+
+    .archive-item {
+      padding-bottom: 28px;
+      border-bottom: 1px solid var(--border-strong);
+    }
+
+    .archive-item:last-child { padding-bottom: 0; border-bottom: 0; }
+    .archive-item .title { font-size: clamp(26px, 3.4vw, 44px); }
+
+    .digest-item {
+      padding: 24px;
+      border: 1px solid #c8d7f5;
+      border-radius: var(--radius);
+      background: var(--accent-soft);
+    }
+
     .card {
       border: 1px solid var(--border);
       background: rgba(255, 253, 248, 0.94);
@@ -383,6 +431,12 @@
       background: var(--danger-soft);
       border-color: #e7aeb8;
       color: var(--danger);
+    }
+
+    .btn.hide-action {
+      background: var(--warn-soft);
+      border-color: #e3bd70;
+      color: var(--warn);
     }
 
     .btn:disabled {
@@ -568,6 +622,9 @@
       .card { padding: 22px 18px; border-radius: var(--radius); }
       .buttons { display: grid; grid-template-columns: 1fr 1fr; }
       .btn { width: 100%; }
+      .week-nav { gap: 7px; }
+      .week-nav .btn { width: 42px; padding-inline: 10px; font-size: 17px; }
+      .week-nav-label { display: none; }
       .toast-region { right: 16px; bottom: 16px; }
     }
 
@@ -604,14 +661,21 @@
 
     <section id="public-feed" class="panel active public-layout" role="tabpanel" aria-labelledby="tab-public-feed">
       <article class="card">
-        <h1 class="title" id="postTitle">Today’s story is awaiting publication</h1>
-        <div class="meta" id="postMeta">Published: n/a · Language: RU</div>
-        <img class="cover hidden" id="postCover" alt="AI news story cover" />
-        <div class="post-text" id="postText">No stories have been published yet. The daily story will appear here after editorial approval.</div>
-        <div class="label">Source articles</div>
-        <ol class="sources" id="postSources">
-          <li>No sources are available yet.</li>
-        </ol>
+        <div class="week-nav" aria-label="Навигация по неделям">
+          <button class="btn" id="previousWeekBtn" type="button" aria-label="Предыдущая неделя">
+            <span aria-hidden="true">←</span> <span class="week-nav-label">Предыдущая</span>
+          </button>
+          <div>
+            <h1 class="week-heading" id="weekTitle">Архив недели</h1>
+            <div class="week-range" id="weekMeta">Загрузка…</div>
+          </div>
+          <button class="btn" id="nextWeekBtn" type="button" aria-label="Следующая неделя">
+            <span class="week-nav-label">Следующая</span> <span aria-hidden="true">→</span>
+          </button>
+        </div>
+        <div class="archive-list" id="archiveList">
+          <div class="notice">Загружаем публикации недели…</div>
+        </div>
       </article>
 
       <aside class="card hidden" id="dailySummary">
@@ -659,6 +723,8 @@
           <button class="btn approve" id="approveBtn">Approve</button>
           <button class="btn approve" id="publishBtn">Publish</button>
           <button class="btn" id="unpublishBtn">Unpublish</button>
+          <button class="btn hide-action" id="hideBtn">Hide from site</button>
+          <button class="btn" id="restoreBtn">Restore</button>
           <button class="btn" id="reopenBtn">Reopen</button>
           <button class="btn reject" id="rejectBtn">Reject</button>
           <button class="btn" id="requestBtn">Regenerate</button>
@@ -733,24 +799,34 @@
     const pipelineList = document.getElementById("pipelineList");
     const toastRegion = document.getElementById("toastRegion");
     const draftImageWarning = document.getElementById("draftImageWarning");
+    const archiveList = document.getElementById("archiveList");
+    const previousWeekBtn = document.getElementById("previousWeekBtn");
+    const nextWeekBtn = document.getElementById("nextWeekBtn");
 
     let isModeratorAuthorized = false;
     let pendingDrafts = [];
     let selectedDraftId = null;
     let lastDaySummary = null;
     let actionInFlight = false;
+    let currentWeekKey = null;
+    let previousWeekKey = null;
+    let nextWeekKey = null;
 
     function setPostFallback() {
-      document.getElementById("postTitle").textContent = "Today’s story is awaiting publication";
-      document.getElementById("postMeta").textContent = "Published: n/a · Language: RU";
-      const cover = document.getElementById("postCover");
-      cover.removeAttribute("src");
-      cover.classList.add("hidden");
-      renderEditorialText(
-        document.getElementById("postText"),
-        "No stories have been published yet. The daily story will appear here after editorial approval.",
-      );
-      renderSourceLinks(document.getElementById("postSources"), [], "No sources are available yet.");
+      currentWeekKey = null;
+      previousWeekKey = null;
+      nextWeekKey = null;
+      previousWeekBtn.disabled = true;
+      nextWeekBtn.disabled = true;
+      previousWeekBtn.setAttribute("aria-disabled", "true");
+      nextWeekBtn.setAttribute("aria-disabled", "true");
+      document.getElementById("weekTitle").textContent = "Архив недели";
+      document.getElementById("weekMeta").textContent = "Архив временно недоступен";
+      archiveList.replaceChildren();
+      const notice = document.createElement("div");
+      notice.className = "notice";
+      notice.textContent = "Не удалось загрузить публикации. Попробуйте обновить страницу.";
+      archiveList.appendChild(notice);
     }
 
     async function apiFetch(url, options = {}) {
@@ -780,6 +856,24 @@
       const date = new Date(value);
       if (Number.isNaN(date.getTime())) return value;
       return date.toLocaleString("en-GB");
+    }
+
+    function formatWeekRange(startValue, endValue) {
+      const start = new Date(`${startValue}T12:00:00Z`);
+      const end = new Date(`${endValue}T12:00:00Z`);
+      if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+        return `${startValue} — ${endValue}`;
+      }
+      const dayMonth = new Intl.DateTimeFormat("ru-RU", {
+        day: "numeric",
+        month: "long",
+        timeZone: "Europe/Moscow",
+      });
+      const year = new Intl.DateTimeFormat("ru-RU", {
+        year: "numeric",
+        timeZone: "Europe/Moscow",
+      }).format(end);
+      return `${dayMonth.format(start)} — ${dayMonth.format(end)} ${year}`;
     }
 
     function formatPublishStamp(value) {
@@ -931,6 +1025,8 @@
       const approveBtn = document.getElementById("approveBtn");
       const publishBtn = document.getElementById("publishBtn");
       const unpublishBtn = document.getElementById("unpublishBtn");
+      const hideBtn = document.getElementById("hideBtn");
+      const restoreBtn = document.getElementById("restoreBtn");
       const reopenBtn = document.getElementById("reopenBtn");
       const rejectBtn = document.getElementById("rejectBtn");
       const requestBtn = document.getElementById("requestBtn");
@@ -938,6 +1034,8 @@
         [approveBtn, "approve"],
         [publishBtn, "publish"],
         [unpublishBtn, "unpublish"],
+        [hideBtn, "hide"],
+        [restoreBtn, "restore"],
         [reopenBtn, "reopen"],
         [rejectBtn, "reject"],
         [requestBtn, "regenerate"],
@@ -982,29 +1080,74 @@
       refreshAuthUi();
     }
 
-    async function loadPublicPost() {
+    function createArchiveItem(item, isDigest = false) {
+      const article = document.createElement("article");
+      article.className = `archive-item${isDigest ? " digest-item" : ""}`;
+      const title = document.createElement("h2");
+      title.className = "title";
+      title.textContent = item.title || (isDigest ? "Недельный дайджест" : "Публикация дня");
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = isDigest
+        ? `Воскресный дайджест · ${formatPublishStamp(item.published_at)}`
+        : `${item.post_date} · ${formatPublishStamp(item.published_at)} · RU`;
+      article.append(title, meta);
+      if (item.image_url) {
+        const cover = document.createElement("img");
+        cover.className = "cover";
+        cover.src = item.image_url;
+        cover.alt = item.title || "Обложка публикации";
+        bindCoverFallback(cover);
+        article.appendChild(cover);
+      }
+      const body = document.createElement("div");
+      body.className = "post-text";
+      renderEditorialText(body, item.body_ru, true);
+      article.appendChild(body);
+      const sourceLabel = document.createElement("div");
+      sourceLabel.className = "label";
+      sourceLabel.textContent = "Источники";
+      const sources = document.createElement("ol");
+      sources.className = "sources";
+      renderSourceLinks(sources, item.source_links, "Источники не указаны.");
+      article.append(sourceLabel, sources);
+      return article;
+    }
+
+    async function loadPublicWeek(weekKey = null) {
       try {
-        const data = await apiFetch("/api/public/posts/latest");
-        if (!data.item) {
-          setPostFallback();
+        const data = await apiFetch(weekKey
+          ? `/api/public/weeks/${encodeURIComponent(weekKey)}`
+          : "/api/public/weeks/current");
+        currentWeekKey = data.week_key;
+        previousWeekKey = data.previous_week_key;
+        nextWeekKey = data.next_week_key;
+        previousWeekBtn.disabled = !previousWeekKey;
+        nextWeekBtn.disabled = !nextWeekKey;
+        previousWeekBtn.setAttribute("aria-disabled", String(!previousWeekKey));
+        nextWeekBtn.setAttribute("aria-disabled", String(!nextWeekKey));
+        document.getElementById("weekTitle").textContent = data.is_current
+          ? "Текущая неделя"
+          : "Архив недели";
+        document.getElementById("weekMeta").textContent = formatWeekRange(
+          data.window_start,
+          data.window_end,
+        );
+        archiveList.replaceChildren();
+        const posts = Array.isArray(data.posts) ? data.posts : [];
+        posts.forEach((item) => archiveList.appendChild(createArchiveItem(item)));
+        if (data.digest) archiveList.appendChild(createArchiveItem(data.digest, true));
+        if (!posts.length && !data.digest) {
+          const notice = document.createElement("div");
+          notice.className = "notice";
+          notice.textContent = "На этой неделе публичных публикаций нет.";
+          archiveList.appendChild(notice);
+        }
+      } catch (_) {
+        if (weekKey) {
+          await loadPublicWeek();
           return;
         }
-        const item = data.item;
-        document.getElementById("postTitle").textContent = item.title || "Today’s story";
-        document.getElementById("postMeta").textContent = `Published: ${formatPublishStamp(item.published_at)} · Language: RU`;
-        const cover = document.getElementById("postCover");
-        if (item.image_url) {
-          cover.src = item.image_url;
-          cover.classList.remove("hidden");
-        } else {
-          cover.removeAttribute("src");
-          cover.classList.add("hidden");
-        }
-        cover.alt = item.title || "Story cover";
-        renderEditorialText(document.getElementById("postText"), item.body_ru, true);
-        const links = Array.isArray(item.source_links) ? item.source_links : [];
-        renderSourceLinks(document.getElementById("postSources"), links, "No sources were provided.");
-      } catch (_) {
         setPostFallback();
       }
     }
@@ -1078,15 +1221,26 @@
       const bodyLength = Number.isFinite(draft.body_length)
         ? draft.body_length
         : String(draft.body_ru || "").length;
-      document.getElementById("draftMeta").textContent = `${draft.state} · ${bodyLength} characters · ${provider} · due ${formatDate(draft.moderation_deadline_at)}`;
+      const publicationMeta = draft.publication_visibility
+        ? ` · site: ${draft.publication_visibility} · post date: ${draft.publication_post_date || "n/a"}`
+        : "";
+      document.getElementById("draftMeta").textContent = `${draft.state}${publicationMeta} · ${bodyLength} characters · ${provider} · due ${formatDate(draft.moderation_deadline_at)}`;
       renderEditorialText(document.getElementById("draftBody"), draft.body_ru, true);
       const cover = document.getElementById("draftCover");
       if (draft.image_url) {
         cover.src = draft.image_url;
         cover.alt = draft.title || "Draft cover preview";
         cover.classList.remove("hidden");
-        draftImageWarning.classList.add("hidden");
-        draftImageWarning.textContent = "";
+        if (draft.image_fallback === "inherited_parent_cover") {
+          const detail = draft.image_generation_error
+            ? ` Причина: ${draft.image_generation_error}.`
+            : "";
+          draftImageWarning.textContent = `Новая обложка не была создана, поэтому используется обложка предыдущей версии.${detail}`;
+          draftImageWarning.classList.remove("hidden");
+        } else {
+          draftImageWarning.classList.add("hidden");
+          draftImageWarning.textContent = "";
+        }
       } else {
         cover.removeAttribute("src");
         cover.classList.add("hidden");
@@ -1152,7 +1306,10 @@
         title.textContent = `#${draft.draft_id} · ${draft.title || "Daily story"}`;
         const meta = document.createElement("div");
         meta.className = "meta";
-        meta.textContent = `status: ${draft.state} · SLA: ${formatDate(draft.moderation_deadline_at)}`;
+        const visibility = draft.publication_visibility
+          ? ` · site: ${draft.publication_visibility} · ${draft.publication_post_date || "n/a"}`
+          : "";
+        meta.textContent = `status: ${draft.state}${visibility} · SLA: ${formatDate(draft.moderation_deadline_at)}`;
         item.append(title, meta);
         queueList.appendChild(item);
       });
@@ -1260,7 +1417,7 @@
           selectedDraftId = data.effective_draft_id;
         }
         await loadPendingDrafts();
-        await loadPublicPost();
+        await loadPublicWeek(currentWeekKey);
         await loadPipeline();
         commentInput.value = "";
         const messages = {
@@ -1269,6 +1426,8 @@
           regenerate: "A new variant was generated.",
           reopen: "Draft reopened.",
           unpublish: "Story unpublished.",
+          hide: "Story hidden from the public site.",
+          restore: "Story restored on the public site.",
         };
         showToast(messages[action] || "Action completed.", "success");
       } catch (error) {
@@ -1291,7 +1450,7 @@
           body: JSON.stringify({}),
         });
         await loadPendingDrafts();
-        await loadPublicPost();
+        await loadPublicWeek(currentWeekKey);
         await loadPipeline();
         showToast("Story published.", "success");
       } catch (error) {
@@ -1391,19 +1550,27 @@
     document.getElementById("approveBtn").addEventListener("click", () => submitModeration("approve"));
     document.getElementById("publishBtn").addEventListener("click", () => submitPublishNow());
     document.getElementById("unpublishBtn").addEventListener("click", () => submitModeration("unpublish"));
+    document.getElementById("hideBtn").addEventListener("click", () => submitModeration("hide"));
+    document.getElementById("restoreBtn").addEventListener("click", () => submitModeration("restore"));
     document.getElementById("reopenBtn").addEventListener("click", () => submitModeration("reopen"));
     document.getElementById("rejectBtn").addEventListener("click", () => submitModeration("reject"));
     document.getElementById("requestBtn").addEventListener("click", () => submitModeration("regenerate"));
 
     updateActionButtons(null);
 
-    bindCoverFallback(document.getElementById("postCover"));
     bindCoverFallback(document.getElementById("draftCover"));
+
+    previousWeekBtn.addEventListener("click", () => {
+      if (previousWeekKey) loadPublicWeek(previousWeekKey);
+    });
+    nextWeekBtn.addEventListener("click", () => {
+      if (nextWeekKey) loadPublicWeek(nextWeekKey);
+    });
 
     async function bootstrap() {
       refreshAuthUi();
       await checkAuth();
-      await loadPublicPost();
+      await loadPublicWeek();
       await loadPendingDrafts();
       await loadPipeline();
     }

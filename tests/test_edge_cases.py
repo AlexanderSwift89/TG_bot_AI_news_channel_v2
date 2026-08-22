@@ -89,6 +89,78 @@ def test_failed_regenerate_keeps_parent_workable(
     assert state == "awaiting_moderation"
 
 
+def test_regenerate_inherits_parent_cover_when_image_provider_fails(
+    monkeypatch,
+    service: AINewsService,
+    sample_raw_items,
+) -> None:
+    draft = service.ingest_and_prepare(
+        sample_raw_items,
+        scheduled_post_date=sample_raw_items[0].published_at.date().isoformat(),
+    )
+    parent_cover = draft.image_url
+
+    def fail_image(post_text: str, topic: str) -> None:
+        _ = (post_text, topic)
+        service.generator.last_image_error = "temporary YandexART outage"
+        return None
+
+    monkeypatch.setattr(service.generator, "generate_image", fail_image)
+    result = service.moderate_with_result(
+        draft.draft_id,
+        request_id="regen-cover-fallback",
+        action="regenerate",
+        actor="moderator",
+    )
+
+    child = service.db.conn.execute(
+        "SELECT image_url, metadata_json FROM post_drafts WHERE draft_id = ?",
+        (result["effective_draft_id"],),
+    ).fetchone()
+    metadata = json.loads(child["metadata_json"])
+    assert child["image_url"] == parent_cover
+    assert metadata["image_fallback"] == "inherited_parent_cover"
+    assert metadata["image_inherited_from"] == draft.draft_id
+    assert metadata["image_generation_error"] == "temporary YandexART outage"
+
+
+def test_regenerate_without_fallback_cover_reports_provider_error(
+    monkeypatch,
+    service: AINewsService,
+    sample_raw_items,
+) -> None:
+    draft = service.ingest_and_prepare(
+        sample_raw_items,
+        scheduled_post_date=sample_raw_items[0].published_at.date().isoformat(),
+    )
+    service.db.conn.execute(
+        "UPDATE post_drafts SET image_url = NULL WHERE draft_id = ?",
+        (draft.draft_id,),
+    )
+    service.db.conn.commit()
+
+    def fail_image(post_text: str, topic: str) -> None:
+        _ = (post_text, topic)
+        service.generator.last_image_error = "YandexART quota exhausted"
+        return None
+
+    monkeypatch.setattr(service.generator, "generate_image", fail_image)
+    with pytest.raises(ValueError, match="image generation failed: YandexART quota exhausted"):
+        service.moderate_with_result(
+            draft.draft_id,
+            request_id="regen-no-cover-fallback",
+            action="regenerate",
+            actor="moderator",
+        )
+
+    parent = service.db.conn.execute(
+        "SELECT state FROM post_drafts WHERE draft_id = ?",
+        (draft.draft_id,),
+    ).fetchone()
+    assert parent["state"] == "awaiting_moderation"
+    assert service.generator.drain_prompt_logs() == []
+
+
 def test_publish_repairs_legacy_draft_without_image(
     service: AINewsService,
     sample_raw_items,
@@ -133,10 +205,14 @@ def test_manual_unpublish_and_republish(service: AINewsService, sample_raw_items
     assert service.publish_if_approved(draft.draft_id, "2026-08-03") == "published"
     assert service.unpublish(draft.draft_id, request_id="unpub-1", actor="moderator") == "awaiting_moderation"
     published = service.db.conn.execute(
-        "SELECT COUNT(*) AS count FROM published_posts WHERE draft_id = ?",
+        """
+        SELECT COUNT(*) AS count
+        FROM published_posts
+        WHERE draft_id = ? AND visibility = 'unpublished'
+        """,
         (draft.draft_id,),
     ).fetchone()["count"]
-    assert published == 0
+    assert published == 1
     service.moderate(draft.draft_id, request_id="approve-2", action="approve", actor="moderator")
     assert service.publish_if_approved(draft.draft_id, "2026-08-03") == "published"
 

@@ -163,6 +163,8 @@
 
 ### 6.1 Публичные методы
 
+- `GET /api/public/weeks/current` — текущая недельная страница.
+- `GET /api/public/weeks/{week_key}` — архивная страница недели по воскресному ISO-ключу.
 - `GET /api/public/posts/latest` — получить последний опубликованный общий пост.
 - `GET /api/public/posts/{post_id}` — получить конкретный пост по integer id.
 - `GET /api/public/digest/latest` — получить последний weekly digest.
@@ -176,7 +178,8 @@
 - `POST /api/moderation/{draft_id}/approve` — одобрить.
 - `POST /api/moderation/{draft_id}/reject` — отклонить (с комментарием/без).
 - `POST /api/moderation/{draft_id}/regenerate` — создать новый полный вариант.
-- `POST /api/moderation/{draft_id}/reopen|publish|unpublish` — ручной обратимый lifecycle.
+- `POST /api/moderation/{draft_id}/reopen|publish|unpublish|hide|restore` — ручной обратимый lifecycle и видимость.
+- `GET /api/moderation/publications` — полный архив публикаций, включая unpublished/hidden.
 - `GET /api/pipeline/status/{run_id}` — прогресс этапов.
 - `GET /api/pipeline/status/latest` — тот же статус latest draft.
 
@@ -189,7 +192,7 @@
 
 При Reject сервис сохраняет `state:"rejected"` и предоставляет reopen/regenerate. Доступность всех кнопок определяется `allowed_actions` из backend.
 
-Публичные latest/detail ответы обернуты в `{"item": ...}`; списки — в `{"items":[...]}`. Digest также использует `item` и поля `week_key`, `body_ru`, `source_links`, `published_at`, `title`, `public_url`.
+Публичные latest/detail ответы обернуты в `{"item": ...}`; модераторские списки — в `{"items":[...]}`. Недельная страница возвращает `posts[]`, nullable `digest`, prev/next week keys и `is_empty`. Prev/next указывают только на ближайшие недели с public-контентом; пустые недели недоступны, а граничная кнопка отключена. Empty state показывается только если весь архив пуст. Digest также использует `item` и поля `week_key`, `body_ru`, `source_links`, `published_at`, `title`, `public_url`.
 
 Pipeline limitation: backend не хранит runs. И `/latest`, и `/{run_id}` строят статус по самому новому draft; произвольный `run_id` только повторяется в ответе и не влияет на выборку.
 
@@ -230,7 +233,7 @@ Standalone `web-mockup-stage1/index.html` — UX-макет:
 - не содержит реальной серверной авторизации;
 - не заменяет финальные API-контракты.
 
-Integrated `app/static/index.html` уже реализует login/logout, public latest post, pending queue, events, moderation actions и latest pipeline поверх FastAPI. Он не является production UI из-за demo defaults, in-memory sessions, отсутствия CSRF/production session storage и отсутствия detail `/news/...` routes.
+Integrated `app/static/index.html` уже реализует login/logout, недельный public-архив с previous/next navigation и empty state, pending/publication queue, events, publish/unpublish/hide/restore/regenerate и latest pipeline поверх FastAPI. Detail `/news/...` routes остаются логическими URL из API и отдельно не зарегистрированы.
 
 Назначение макета:
 

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from time import time
+from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,6 +17,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app.config import Settings
+from app.calendar_logic import digest_window_dates, week_key_for_date
 from app.service import AINewsService
 
 
@@ -238,6 +240,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     def moderation_error_status(detail: str) -> int:
         if detail.startswith("publication is already in status"):
             return status.HTTP_409_CONFLICT
+        if detail.startswith("publication is already in visibility"):
+            return status.HTTP_409_CONFLICT
         if detail.startswith("action ") and " is unavailable for status " in detail:
             return status.HTTP_409_CONFLICT
         return status.HTTP_400_BAD_REQUEST
@@ -256,11 +260,20 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "post_date": post_date,
             "published_at": row["created_at"],
             "public_url": f"/news/{post_id}",
+            "visibility": row["visibility"],
         }
 
     def serialize_draft(row: object) -> dict[str, object]:
         row_keys = set(row.keys())  # type: ignore[attr-defined]
         metadata = parse_metadata(row["metadata_json"] if "metadata_json" in row_keys else None)
+        visibility = row["publication_visibility"] if "publication_visibility" in row_keys else None
+        actions = set(service.actions_for_state(row["state"]))
+        if visibility == "hidden":
+            actions = {"restore", "regenerate"}
+        elif visibility == "public":
+            actions.update({"hide", "regenerate", "unpublish"})
+        elif visibility is not None:
+            actions.add("hide")
         return {
             "draft_id": row["draft_id"],
             "state": row["state"],
@@ -272,8 +285,10 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "image_url": row["image_url"],
             "image_provider": metadata.get("image_provider"),
             "image_generation_error": metadata.get("image_generation_error"),
+            "image_fallback": metadata.get("image_fallback"),
+            "image_inherited_from": metadata.get("image_inherited_from"),
             "source_links": parse_source_links(row["source_links_json"]),
-            "allowed_actions": list(service.actions_for_state(row["state"])),
+            "allowed_actions": sorted(actions),
             "created_at": row["created_at"],
             "moderation_deadline_at": row["moderation_deadline_at"],
             "regenerate_attempts": row["regenerate_attempts"],
@@ -281,6 +296,9 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "parent_draft_id": row["parent_draft_id"],
             "scheduled_post_date": row["scheduled_post_date"] if "scheduled_post_date" in row_keys else None,
             "prompt_logs": parse_prompt_logs(metadata),
+            "publication_id": row["publication_id"] if "publication_id" in row_keys else None,
+            "publication_visibility": visibility,
+            "publication_post_date": row["publication_post_date"] if "publication_post_date" in row_keys else None,
         }
 
     def _load_pipeline_status(run_id: str) -> dict[str, object]:
@@ -479,9 +497,10 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     def public_post_latest() -> dict[str, object]:
         row = service.db.conn.execute(
             """
-            SELECT id, draft_id, post_date, body_ru, image_url, source_links_json, created_at
+            SELECT id, draft_id, post_date, body_ru, image_url, source_links_json, created_at, visibility
             FROM published_posts
-            ORDER BY id DESC
+            WHERE visibility = 'public'
+            ORDER BY post_date DESC, id DESC
             LIMIT 1
             """
         ).fetchone()
@@ -493,9 +512,9 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     def public_post_by_id(post_id: int) -> dict[str, object]:
         row = service.db.conn.execute(
             """
-            SELECT id, draft_id, post_date, body_ru, image_url, source_links_json, created_at
+            SELECT id, draft_id, post_date, body_ru, image_url, source_links_json, created_at, visibility
             FROM published_posts
-            WHERE id = ?
+            WHERE id = ? AND visibility = 'public'
             """,
             (post_id,),
         ).fetchone()
@@ -506,7 +525,13 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     @app.get("/api/public/digest/latest")
     def public_digest_latest() -> dict[str, object]:
         row = service.db.conn.execute(
-            "SELECT week_key, body_ru, source_links_json, created_at FROM weekly_summaries ORDER BY created_at DESC LIMIT 1"
+            """
+            SELECT week_key, body_ru, source_links_json, created_at
+            FROM weekly_summaries
+            WHERE visibility = 'public'
+            ORDER BY week_key DESC
+            LIMIT 1
+            """
         ).fetchone()
         if row is None:
             return {"item": None}
@@ -524,7 +549,11 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     @app.get("/api/public/digest/{week_key}")
     def public_digest_by_key(week_key: str) -> dict[str, object]:
         row = service.db.conn.execute(
-            "SELECT week_key, body_ru, source_links_json, created_at FROM weekly_summaries WHERE week_key = ?",
+            """
+            SELECT week_key, body_ru, source_links_json, created_at
+            FROM weekly_summaries
+            WHERE week_key = ? AND visibility = 'public'
+            """,
             (week_key,),
         ).fetchone()
         if row is None:
@@ -540,21 +569,144 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             }
         }
 
+    def serialize_digest(row: object) -> dict[str, object]:
+        return {
+            "week_key": row["week_key"],
+            "body_ru": row["body_ru"],
+            "source_links": parse_source_links(row["source_links_json"]),
+            "published_at": row["created_at"],
+            "title": f"AI Digest: неделя {row['week_key']}",
+            "public_url": f"/news/digest/{row['week_key']}",
+        }
+
+    def public_week_keys() -> list[str]:
+        keys: set[str] = set()
+        post_rows = service.db.conn.execute(
+            """
+            SELECT DISTINCT post_date
+            FROM published_posts
+            WHERE visibility = 'public'
+            """
+        ).fetchall()
+        for row in post_rows:
+            try:
+                post_date = date.fromisoformat(row["post_date"])
+            except (TypeError, ValueError):
+                continue
+            if post_date.weekday() <= 4:
+                keys.add(week_key_for_date(post_date).isoformat())
+        digest_rows = service.db.conn.execute(
+            """
+            SELECT week_key
+            FROM weekly_summaries
+            WHERE visibility = 'public'
+            """
+        ).fetchall()
+        for row in digest_rows:
+            try:
+                digest_key = date.fromisoformat(row["week_key"])
+            except (TypeError, ValueError):
+                continue
+            if digest_key.weekday() == 6:
+                keys.add(digest_key.isoformat())
+        return sorted(keys)
+
+    def load_public_week(week_key: str, *, allow_empty: bool = False) -> dict[str, object]:
+        try:
+            sunday = date.fromisoformat(week_key)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="week_key must use YYYY-MM-DD") from exc
+        if sunday.weekday() != 6:
+            raise HTTPException(status_code=422, detail="week_key must be a Sunday")
+        post_dates = [item.isoformat() for item in digest_window_dates(sunday)]
+        placeholders = ",".join("?" for _ in post_dates)
+        rows = service.db.conn.execute(
+            f"""
+            SELECT id, draft_id, post_date, body_ru, image_url, source_links_json, created_at, visibility
+            FROM published_posts
+            WHERE post_date IN ({placeholders}) AND visibility = 'public'
+            ORDER BY post_date
+            """,
+            tuple(post_dates),
+        ).fetchall()
+        digest = service.db.conn.execute(
+            """
+            SELECT week_key, body_ru, source_links_json, created_at
+            FROM weekly_summaries
+            WHERE week_key = ? AND visibility = 'public'
+            """,
+            (week_key,),
+        ).fetchone()
+        is_empty = not rows and digest is None
+        if is_empty and not allow_empty:
+            raise HTTPException(status_code=404, detail="week has no public publications")
+        available_keys = public_week_keys()
+        previous_keys = [item for item in available_keys if item < week_key]
+        next_keys = [item for item in available_keys if item > week_key]
+        local_today = datetime.now(tz=ZoneInfo(settings.timezone)).date()
+        return {
+            "week_key": week_key,
+            "window_start": post_dates[0],
+            "window_end": week_key,
+            "posts": [serialize_post(row) for row in rows],
+            "digest": serialize_digest(digest) if digest is not None else None,
+            "previous_week_key": previous_keys[-1] if previous_keys else None,
+            "next_week_key": next_keys[0] if next_keys else None,
+            "is_empty": is_empty,
+            "is_current": sunday == week_key_for_date(local_today),
+        }
+
+    @app.get("/api/public/weeks/current")
+    def public_week_current() -> dict[str, object]:
+        local_today = datetime.now(tz=ZoneInfo(settings.timezone)).date()
+        current_key = week_key_for_date(local_today).isoformat()
+        available_keys = public_week_keys()
+        if current_key in available_keys:
+            return load_public_week(current_key)
+        previous_keys = [item for item in available_keys if item < current_key]
+        if previous_keys:
+            return load_public_week(previous_keys[-1])
+        if available_keys:
+            return load_public_week(available_keys[0])
+        return load_public_week(current_key, allow_empty=True)
+
+    @app.get("/api/public/weeks/{week_key}")
+    def public_week_by_key(week_key: str) -> dict[str, object]:
+        return load_public_week(week_key)
+
     @app.get("/api/moderation/pending")
     def moderation_pending(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
         _ = auth
         rows = service.db.conn.execute(
             """
-            SELECT draft_id, state, body_ru, image_url, source_links_json, created_at,
-                   moderation_deadline_at, regenerate_attempts, skip_reason, parent_draft_id,
-                   metadata_json, scheduled_post_date
-            FROM post_drafts
-            WHERE state IN (
+            SELECT d.draft_id, d.state, d.body_ru, d.image_url, d.source_links_json, d.created_at,
+                   d.moderation_deadline_at, d.regenerate_attempts, d.skip_reason, d.parent_draft_id,
+                   d.metadata_json, d.scheduled_post_date, p.id AS publication_id,
+                   p.visibility AS publication_visibility, p.post_date AS publication_post_date
+            FROM post_drafts d
+            LEFT JOIN published_posts p ON p.draft_id = d.draft_id
+            WHERE d.state IN (
               'awaiting_moderation', 'approved', 'rejected', 'expired_sla',
               'published', 'skipped', 'superseded', 'suspended'
             )
-            ORDER BY created_at DESC
-            LIMIT 40
+            ORDER BY d.created_at DESC
+            LIMIT 200
+            """
+        ).fetchall()
+        return {"items": [serialize_draft(row) for row in rows]}
+
+    @app.get("/api/moderation/publications")
+    def moderation_publications(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
+        _ = auth
+        rows = service.db.conn.execute(
+            """
+            SELECT d.draft_id, d.state, d.body_ru, d.image_url, d.source_links_json, d.created_at,
+                   d.moderation_deadline_at, d.regenerate_attempts, d.skip_reason, d.parent_draft_id,
+                   d.metadata_json, d.scheduled_post_date, p.id AS publication_id,
+                   p.visibility AS publication_visibility, p.post_date AS publication_post_date
+            FROM published_posts p
+            JOIN post_drafts d ON d.draft_id = p.draft_id
+            ORDER BY p.post_date DESC, p.id DESC
             """
         ).fetchall()
         return {"items": [serialize_draft(row) for row in rows]}
@@ -638,9 +790,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         auth: AuthContext = Depends(moderator_auth),
     ) -> dict[str, object]:
         _ = auth
-        post_date = payload.post_date or date.today().isoformat()
         current = service.db.conn.execute(
-            "SELECT state FROM post_drafts WHERE draft_id = ?",
+            "SELECT state, scheduled_post_date FROM post_drafts WHERE draft_id = ?",
             (draft_id,),
         ).fetchone()
         if current is None:
@@ -651,6 +802,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                 status_code=status.HTTP_409_CONFLICT,
                 detail="publication is already in status 'published'",
             )
+        post_date = payload.post_date or current["scheduled_post_date"] or date.today().isoformat()
         try:
             state = service.publish_if_approved(draft_id, post_date)
         except ValueError as exc:
@@ -685,6 +837,34 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "effective_draft_id": draft_id,
         }
 
+    @app.post("/api/moderation/{draft_id}/hide")
+    def moderation_hide(
+        draft_id: str,
+        payload: ModerationActionRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        request_id = payload.request_id or f"web-hide-{int(datetime.utcnow().timestamp() * 1000)}"
+        try:
+            visibility = service.hide(draft_id=draft_id, request_id=request_id, actor=auth.actor)
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        return {"draft_id": draft_id, "request_id": request_id, "action": "hide", "visibility": visibility}
+
+    @app.post("/api/moderation/{draft_id}/restore")
+    def moderation_restore(
+        draft_id: str,
+        payload: ModerationActionRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        request_id = payload.request_id or f"web-restore-{int(datetime.utcnow().timestamp() * 1000)}"
+        try:
+            visibility = service.restore(draft_id=draft_id, request_id=request_id, actor=auth.actor)
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        return {"draft_id": draft_id, "request_id": request_id, "action": "restore", "visibility": visibility}
+
     @app.get("/api/pipeline/status/latest")
     def pipeline_status_latest(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
         _ = auth
@@ -699,7 +879,13 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     @app.get("/feed")
     def public_feed() -> dict[str, list[dict[str, object]]]:
         rows = service.db.conn.execute(
-            "SELECT id, draft_id, post_date, body_ru, image_url, source_links_json, created_at FROM published_posts ORDER BY id DESC LIMIT 20"
+            """
+            SELECT id, draft_id, post_date, body_ru, image_url, source_links_json, created_at, visibility
+            FROM published_posts
+            WHERE visibility = 'public'
+            ORDER BY post_date DESC, id DESC
+            LIMIT 20
+            """
         ).fetchall()
         return {"items": [serialize_post(row) for row in rows]}
 

@@ -88,7 +88,8 @@ class Database:
               body_ru TEXT NOT NULL,
               image_url TEXT NOT NULL,
               source_links_json TEXT NOT NULL,
-              created_at TEXT NOT NULL
+              created_at TEXT NOT NULL,
+              visibility TEXT NOT NULL DEFAULT 'public'
             );
 
             CREATE TABLE IF NOT EXISTS weekly_summaries (
@@ -96,13 +97,20 @@ class Database:
               week_key TEXT NOT NULL UNIQUE,
               body_ru TEXT NOT NULL,
               source_links_json TEXT NOT NULL,
-              created_at TEXT NOT NULL
+              created_at TEXT NOT NULL,
+              visibility TEXT NOT NULL DEFAULT 'public'
             );
             """
         )
         self._ensure_column("post_drafts", "scheduled_post_date", "TEXT")
         self._ensure_column("post_drafts", "parent_draft_id", "TEXT")
         self._ensure_column("moderation_events", "comment_text", "TEXT")
+        self._ensure_column("published_posts", "visibility", "TEXT NOT NULL DEFAULT 'public'")
+        self._ensure_column("weekly_summaries", "visibility", "TEXT NOT NULL DEFAULT 'public'")
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_published_posts_date_visibility "
+            "ON published_posts(post_date, visibility)"
+        )
         self.conn.commit()
 
     def insert_raw_news(self, source_name: str, title: str, url: str, language: str, published_at: datetime) -> None:

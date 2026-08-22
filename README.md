@@ -19,7 +19,7 @@ uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ## Local URLs
 
 - Web UI: `http://127.0.0.1:8000/`
-- Public feed API: `GET http://127.0.0.1:8000/api/public/posts/latest`
+- Current week API: `GET http://127.0.0.1:8000/api/public/weeks/current`
 - OpenAPI docs: `http://127.0.0.1:8000/docs`
 
 The local profile keeps demo moderator access enabled. Production settings,
@@ -32,9 +32,10 @@ hash generation, and local/external-integration parity are documented in
 Canonical Stage 1 API:
 - `POST /api/auth/login`, `POST /api/auth/logout` - moderator cookie session.
 - `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}` - latest post or post by numeric ID.
+- `GET /api/public/weeks/current`, `GET /api/public/weeks/{week_key}` - weekly archive page; `week_key` is the Sunday ISO date.
 - `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}` - latest digest or digest by key.
-- `GET /api/moderation/pending` - moderator work list with backend-provided `allowed_actions`.
-- `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/reopen`, `/publish`, `/unpublish` - reversible manual lifecycle.
+- `GET /api/moderation/pending`, `GET /api/moderation/publications` - complete moderator work/publication history with backend-provided `allowed_actions`.
+- `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore` - reversible manual lifecycle.
 - `GET /api/moderation/{draft_id}/events` - moderation history.
 - `GET /api/moderation/{draft_id}/prompts` - content/image prompt audit log for a draft.
 - `GET /api/pipeline/status/latest`, `GET /api/pipeline/status/{run_id}` - stage status. Stage 1 limitation: `run_id` is echoed, but status is reconstructed from the newest draft; runs are not persisted or looked up by ID.
@@ -50,8 +51,9 @@ Compatibility/operations endpoints: `GET /feed`, `GET /moderation/drafts`, `GET 
 5. `body_ru` is cleaned of model Markdown artifacts and enforced to 900–1400 characters; the UI safely renders editorial paragraphs and subheadings. Sources are stored as `{title, url}` and rendered as a numbered list of title hyperlinks.
 6. Required target image flow: send the completed `body_ru` to DeepSeek or GigaChat with a dedicated image-prompt system instruction, then pass the returned prompt to YandexART.
 7. Mandatory image generation before a complete draft is saved.
-8. Reversible moderator lifecycle with unlimited regenerate; scheduler and SLA never block manual actions.
-9. Publication and audit persistence in SQLite.
+8. Reversible moderator lifecycle with unlimited regenerate; historical regeneration uses only the stored corpus for the publication's service-timezone calendar date.
+9. Publication and audit persistence in SQLite. `unpublish` and `hide` retain the row; public APIs expose only `visibility=public`.
+10. A partial unique index enforces one public daily post per `post_date`; publishing/restoring a replacement automatically unpublishes the previous public version.
 
 Stage 1 content behavior:
 - `_generate_post_local()` produces a deterministic connected RU review without embedding source URLs; external providers produce the model-generated review.
@@ -59,7 +61,7 @@ Stage 1 content behavior:
 - For YandexART, `ContentGenerator` performs a separate DeepSeek/GigaChat call over the complete `body_ru`, compacts the final positive prompt to the provider's 500-character limit, and passes it to the image provider. Async operations are polled at `https://llm.api.cloud.yandex.net/operations/{id}`. If a legacy draft has no image, approve/publish retries generation, persists the cover, and reports the provider error when recovery fails.
 - The fully local image provider keeps a deterministic inline SVG cover (`data:image/svg+xml;base64,...`) so the offline development/test path remains visible in the UI.
 
-`regenerate` creates a new full content/image variant without an attempt limit. The parent becomes `superseded` only after the child is successfully created, so provider failures do not strand the working draft.
+`regenerate` creates a new content variant without an attempt limit. It reads `news_normalized` (or `news_raw` as fallback) for the original calendar date and never mixes in current live feeds. It requests a fresh cover; if the image provider temporarily fails and the parent already has a valid cover, the child safely inherits that cover and records `image_fallback`, `image_inherited_from`, and the provider error in metadata. Without either a generated or inherited cover, regeneration fails with the actual provider reason. An empty historical corpus is also a moderator-visible error. The parent becomes `superseded` only after the child is successfully created.
 
 ## Topic configuration
 
@@ -78,8 +80,9 @@ Stage 1 content behavior:
 - Web sessions are signed, expiring, `HttpOnly` cookies and do not require server-side session storage. Production uses a PBKDF2-SHA256 moderator password hash, secure cookies, exact-origin CORS, origin checks for browser mutations, and login throttling.
 - `SOURCE_PROVIDER=auto` uses the demo corpus only when both `RSS_URLS` and `GNEWS_API_KEY` are empty. Non-empty feeds or a GNews key switch to live items under `auto` and `local`. `real` always uses the network.
 - Sunday stores the digest under `week_key=<Sunday ISO date>`. Its `body_ru` wraps the selected Monday-Friday post bodies with `Недельный AI digest:`; it is not a separately generated summary.
+- Hiding, unpublishing, restoring, or replacing a daily post rebuilds an existing digest for that week from the current public Monday-Friday posts. If none remain, the retained digest is marked unpublished.
 
 ## Notes
 
-- Runtime UI in `app/static/index.html` is a responsive editorial news reader and moderator workspace with accessible action states, safe article formatting, non-blocking notifications, image diagnostics, and runtime-configurable API routing. Guest users see only public content; moderator navigation and the Daily brief are rendered only after session verification.
+- Runtime UI in `app/static/index.html` is a responsive weekly archive and moderator workspace. Previous/next controls jump only to weeks containing public posts or a public digest and are disabled at archive boundaries; empty weeks are not navigable. A single empty state remains only when the entire archive has no public content.
 - Demo moderator credentials for local UX checks: `moderator / stage1-demo` (can be changed in `.env`).

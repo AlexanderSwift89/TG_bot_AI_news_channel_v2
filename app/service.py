@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from functools import wraps
 from typing import Any, Callable, TypeVar, cast
 from zoneinfo import ZoneInfo
@@ -11,6 +11,7 @@ from app.calendar_logic import (
     day_decision,
     digest_window_dates,
     parse_publish_time,
+    week_key_for_date,
 )
 from app.config import Settings
 from app.content_generation import ContentGenerator, topic_label
@@ -80,6 +81,39 @@ class AINewsService:
         """Upgrade records created by older service versions without losing content."""
         self.db.conn.execute(
             "UPDATE post_drafts SET state = 'superseded' WHERE state = 'suspended'"
+        )
+        self.db.conn.execute(
+            "UPDATE published_posts SET visibility = 'public' "
+            "WHERE visibility IS NULL OR visibility NOT IN ('public', 'unpublished', 'hidden')"
+        )
+        self.db.conn.execute(
+            "UPDATE weekly_summaries SET visibility = 'public' "
+            "WHERE visibility IS NULL OR visibility NOT IN ('public', 'unpublished', 'hidden')"
+        )
+        duplicate_dates = self.db.conn.execute(
+            """
+            SELECT post_date, MAX(id) AS keep_id
+            FROM published_posts
+            WHERE visibility = 'public'
+            GROUP BY post_date
+            HAVING COUNT(*) > 1
+            """
+        ).fetchall()
+        for duplicate in duplicate_dates:
+            self.db.conn.execute(
+                """
+                UPDATE published_posts
+                SET visibility = 'unpublished'
+                WHERE post_date = ? AND visibility = 'public' AND id != ?
+                """,
+                (duplicate["post_date"], duplicate["keep_id"]),
+            )
+        self.db.conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_published_posts_public_date
+            ON published_posts(post_date)
+            WHERE visibility = 'public'
+            """
         )
         for table in ("post_drafts", "published_posts", "weekly_summaries"):
             rows = self.db.conn.execute(
@@ -240,21 +274,25 @@ class AINewsService:
         regenerate_attempts: int = 0,
         moderation_deadline_at: datetime | None = None,
         extra_metadata: dict[str, str] | None = None,
+        persist_raw_items: bool = True,
+        fallback_image_url: str | None = None,
     ) -> Draft:
         from app.ingestion import normalize_items
 
         resolved_topic = topic or self.resolve_topic_for_date(scheduled_post_date)
-        for item in raw_items:
-            self.db.insert_raw_news(
-                item.source_name,
-                item.title,
-                item.url,
-                item.language,
-                item.published_at,
-            )
+        if persist_raw_items:
+            for item in raw_items:
+                self.db.insert_raw_news(
+                    item.source_name,
+                    item.title,
+                    item.url,
+                    item.language,
+                    item.published_at,
+                )
 
         normalized = normalize_items(raw_items)
-        self.db.insert_normalized_news(normalized)
+        if persist_raw_items:
+            self.db.insert_normalized_news(normalized)
         self.generator.drain_prompt_logs()
         thematic_candidates, thematic_reason = self.generator.select_items_for_topic(
             normalized,
@@ -283,9 +321,16 @@ class AINewsService:
         gnews_count = sum(1 for item in raw_items if item.source_name == "gnews")
         body, source_links = self.generator.generate_post(selected, topic=resolved_topic)
         image_url = self.generator.generate_image(body, topic=resolved_topic)
-        if self.settings.image_required and not image_url:
-            raise ValueError("image generation failed: draft requires cover image")
+        image_error = self.generator.last_image_error
         prompt_logs = self.generator.drain_prompt_logs()
+        image_inherited = False
+        if self.settings.image_required and not image_url:
+            if fallback_image_url:
+                image_url = fallback_image_url
+                image_inherited = True
+            else:
+                detail = image_error or "image provider returned no cover"
+                raise ValueError(f"image generation failed: {detail}")
 
         metadata = {
             "topic": resolved_topic,
@@ -299,6 +344,12 @@ class AINewsService:
             "prompt_logs_json": json.dumps(prompt_logs, ensure_ascii=False),
             "image_provider": self.generator._resolve_image_provider(),
         }
+        if image_error:
+            metadata["image_generation_error"] = image_error
+        if image_inherited:
+            metadata["image_fallback"] = "inherited_parent_cover"
+            if parent_draft_id:
+                metadata["image_inherited_from"] = parent_draft_id
         if extra_metadata:
             metadata.update(extra_metadata)
 
@@ -449,7 +500,7 @@ class AINewsService:
         row = self.db.conn.execute(
             """
             SELECT state, regenerate_attempts, moderation_deadline_at, body_ru, image_url,
-                   source_links_json, metadata_json, scheduled_post_date
+                   source_links_json, metadata_json, scheduled_post_date, created_at
             FROM post_drafts
             WHERE draft_id = ?
             """,
@@ -502,9 +553,21 @@ class AINewsService:
         elif action == "regenerate":
             attempts = int(row["regenerate_attempts"])
             metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
-            topic = str(metadata.get("topic") or self.resolve_topic_for_date(row["scheduled_post_date"]))
+            publication = self.db.conn.execute(
+                "SELECT post_date FROM published_posts WHERE draft_id = ?",
+                (draft_id,),
+            ).fetchone()
+            target_date = row["scheduled_post_date"] or (
+                publication["post_date"] if publication is not None else None
+            )
+            if not target_date:
+                created_at = datetime.fromisoformat(row["created_at"])
+                if created_at.tzinfo is None:
+                    created_at = created_at.replace(tzinfo=UTC)
+                target_date = created_at.astimezone(ZoneInfo(self.settings.timezone)).date().isoformat()
+            topic = str(metadata.get("topic") or self.resolve_topic_for_date(target_date))
             new_draft = self._regenerate_from_sources(
-                scheduled_post_date=row["scheduled_post_date"],
+                scheduled_post_date=target_date,
                 topic=topic,
                 parent_draft_id=draft_id,
                 regenerate_attempts=attempts + 1,
@@ -535,29 +598,94 @@ class AINewsService:
     def _regenerate_from_sources(
         self,
         *,
-        scheduled_post_date: str | None,
+        scheduled_post_date: str,
         topic: str,
         parent_draft_id: str,
         regenerate_attempts: int,
     ) -> Draft:
-        gnews_query = self._build_gnews_query_for_topic(topic)
-        rss_items = self.sources.fetch_rss(self.settings.rss_urls)
-        source_warnings = list(self.sources.fetch_warnings)
-        gnews_items = self.sources.fetch_gnews(
-            self.settings.gnews_api_key,
-            query=gnews_query,
+        target_date = date.fromisoformat(scheduled_post_date)
+        local_tz = ZoneInfo(self.settings.timezone)
+        normalized_rows = self.db.conn.execute(
+            """
+            SELECT source_name, title, canonical_url AS url, language, published_at
+            FROM news_normalized
+            ORDER BY quality_score DESC, id DESC
+            """
+        ).fetchall()
+        corpus: list[RawNewsItem] = []
+        for item in normalized_rows:
+            published_at = datetime.fromisoformat(item["published_at"])
+            if published_at.tzinfo is None:
+                published_at = published_at.replace(tzinfo=local_tz)
+            local_published_at = published_at.astimezone(local_tz)
+            if local_published_at.date() != target_date:
+                continue
+            language = "ru" if item["language"] == "ru" else "en"
+            corpus.append(
+                RawNewsItem(
+                    source_name=item["source_name"],
+                    title=item["title"],
+                    url=item["url"],
+                    language=language,
+                    published_at=local_published_at.replace(tzinfo=None),
+                )
+            )
+        if not corpus:
+            raw_rows = self.db.conn.execute(
+                """
+                SELECT source_name, title, url, language, published_at
+                FROM news_raw
+                ORDER BY id DESC
+                """
+            ).fetchall()
+            for item in raw_rows:
+                published_at = datetime.fromisoformat(item["published_at"])
+                if published_at.tzinfo is None:
+                    published_at = published_at.replace(tzinfo=local_tz)
+                local_published_at = published_at.astimezone(local_tz)
+                if local_published_at.date() != target_date:
+                    continue
+                language = "ru" if item["language"] == "ru" else "en"
+                corpus.append(
+                    RawNewsItem(
+                        source_name=item["source_name"],
+                        title=item["title"],
+                        url=item["url"],
+                        language=language,
+                        published_at=local_published_at.replace(tzinfo=None),
+                    )
+                )
+        if not corpus:
+            raise ValueError(
+                f"cannot regenerate: news corpus is empty for {scheduled_post_date} "
+                f"in timezone {self.settings.timezone}"
+            )
+        parent_cover = self.db.conn.execute(
+            """
+            SELECT COALESCE(NULLIF(d.image_url, ''), NULLIF(p.image_url, '')) AS image_url
+            FROM post_drafts d
+            LEFT JOIN published_posts p ON p.draft_id = d.draft_id
+            WHERE d.draft_id = ?
+            """,
+            (parent_draft_id,),
+        ).fetchone()
+        fallback_image_url = (
+            str(parent_cover["image_url"])
+            if parent_cover is not None and parent_cover["image_url"]
+            else None
         )
-        source_warnings.extend(self.sources.fetch_warnings)
         return self.ingest_and_prepare(
-            rss_items + gnews_items,
+            corpus,
             scheduled_post_date=scheduled_post_date,
             topic=topic,
-            source_warnings=source_warnings,
+            source_warnings=[],
             parent_draft_id=parent_draft_id,
             regenerate_attempts=regenerate_attempts,
             moderation_deadline_at=datetime.utcnow()
             + timedelta(minutes=self.settings.moderation_sla_minutes),
             extra_metadata={"regenerated_from": parent_draft_id},
+            persist_raw_items=False,
+            fallback_image_url=fallback_image_url,
         )
 
     @synchronized
@@ -581,11 +709,33 @@ class AINewsService:
             "SELECT id FROM published_posts WHERE draft_id = ?",
             (draft_id,),
         ).fetchone()
+        replaced = self.db.conn.execute(
+            """
+            SELECT draft_id
+            FROM published_posts
+            WHERE post_date = ? AND visibility = 'public' AND draft_id != ?
+            """,
+            (post_date, draft_id),
+        ).fetchall()
+        self.db.conn.execute(
+            """
+            UPDATE published_posts
+            SET visibility = 'unpublished'
+            WHERE post_date = ? AND visibility = 'public' AND draft_id != ?
+            """,
+            (post_date, draft_id),
+        )
+        for previous in replaced:
+            self.db.conn.execute(
+                "UPDATE post_drafts SET state = 'superseded' WHERE draft_id = ? AND state = 'published'",
+                (previous["draft_id"],),
+            )
         if existing is not None:
             self.db.conn.execute(
                 """
                 UPDATE published_posts
-                SET post_date = ?, body_ru = ?, image_url = ?, source_links_json = ?, created_at = ?
+                SET post_date = ?, body_ru = ?, image_url = ?, source_links_json = ?,
+                    created_at = ?, visibility = 'public'
                 WHERE draft_id = ?
                 """,
                 (
@@ -601,9 +751,9 @@ class AINewsService:
             self.db.conn.execute(
                 """
                 INSERT INTO published_posts(
-                  draft_id, post_date, body_ru, image_url, source_links_json, created_at
+                  draft_id, post_date, body_ru, image_url, source_links_json, created_at, visibility
                 )
-                VALUES(?, ?, ?, ?, ?, ?)
+                VALUES(?, ?, ?, ?, ?, ?, 'public')
                 """,
                 (
                     draft_id,
@@ -614,8 +764,12 @@ class AINewsService:
                     datetime.utcnow().isoformat(),
                 ),
             )
+        self.db.conn.execute(
+            "UPDATE post_drafts SET state = 'published' WHERE draft_id = ?",
+            (draft_id,),
+        )
         self.db.conn.commit()
-        self._set_state(draft_id, self.transition_state("approved", "published"))
+        self._refresh_digest_for_date(post_date)
         return "published"
 
     @synchronized
@@ -634,17 +788,27 @@ class AINewsService:
             return row["state"]
 
         row = self.db.conn.execute(
-            "SELECT state FROM post_drafts WHERE draft_id = ?",
+            """
+            SELECT d.state, p.post_date, p.visibility
+            FROM post_drafts d
+            LEFT JOIN published_posts p ON p.draft_id = d.draft_id
+            WHERE d.draft_id = ?
+            """,
             (draft_id,),
         ).fetchone()
         if row is None:
             raise ValueError("draft not found")
         state = self.normalize_state(row["state"])
-        if state != "published":
-            raise ValueError(f"publication is already in status '{state}'")
+        if row["visibility"] != "public":
+            raise ValueError(f"publication is already in visibility '{row['visibility']}'")
 
-        self.db.conn.execute("DELETE FROM published_posts WHERE draft_id = ?", (draft_id,))
-        next_state = self.transition_state("published", "awaiting_moderation")
+        self.db.conn.execute(
+            "UPDATE published_posts SET visibility = 'unpublished' WHERE draft_id = ?",
+            (draft_id,),
+        )
+        next_state: DraftState = "awaiting_moderation"
+        if state != next_state:
+            self.transition_state(state, next_state)
         self._set_state(
             draft_id,
             next_state,
@@ -660,16 +824,127 @@ class AINewsService:
             (draft_id, request_id, "unpublish", actor, None, datetime.utcnow().isoformat()),
         )
         self.db.conn.commit()
+        self._refresh_digest_for_date(row["post_date"])
         return next_state
+
+    @synchronized
+    def hide(self, draft_id: str, request_id: str, actor: str) -> str:
+        existing = self.db.conn.execute(
+            "SELECT action FROM moderation_events WHERE request_id = ?",
+            (request_id,),
+        ).fetchone()
+        if existing is not None:
+            row = self.db.conn.execute(
+                "SELECT visibility FROM published_posts WHERE draft_id = ?",
+                (draft_id,),
+            ).fetchone()
+            if row is None:
+                raise ValueError("publication not found")
+            return row["visibility"]
+        row = self.db.conn.execute(
+            "SELECT post_date, visibility FROM published_posts WHERE draft_id = ?",
+            (draft_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("publication not found")
+        if row["visibility"] == "hidden":
+            raise ValueError("publication is already in visibility 'hidden'")
+        self.db.conn.execute(
+            "UPDATE published_posts SET visibility = 'hidden' WHERE draft_id = ?",
+            (draft_id,),
+        )
+        self._record_publication_event(draft_id, request_id, "hide", actor)
+        self.db.conn.commit()
+        self._refresh_digest_for_date(row["post_date"])
+        return "hidden"
+
+    @synchronized
+    def restore(self, draft_id: str, request_id: str, actor: str) -> str:
+        existing = self.db.conn.execute(
+            "SELECT action FROM moderation_events WHERE request_id = ?",
+            (request_id,),
+        ).fetchone()
+        if existing is not None:
+            row = self.db.conn.execute(
+                "SELECT visibility FROM published_posts WHERE draft_id = ?",
+                (draft_id,),
+            ).fetchone()
+            if row is None:
+                raise ValueError("publication not found")
+            return row["visibility"]
+        row = self.db.conn.execute(
+            "SELECT post_date, visibility FROM published_posts WHERE draft_id = ?",
+            (draft_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("publication not found")
+        if row["visibility"] != "hidden":
+            raise ValueError(f"publication is already in visibility '{row['visibility']}'")
+        replaced = self.db.conn.execute(
+            """
+            SELECT draft_id FROM published_posts
+            WHERE post_date = ? AND visibility = 'public' AND draft_id != ?
+            """,
+            (row["post_date"], draft_id),
+        ).fetchall()
+        self.db.conn.execute(
+            """
+            UPDATE published_posts SET visibility = 'unpublished'
+            WHERE post_date = ? AND visibility = 'public' AND draft_id != ?
+            """,
+            (row["post_date"], draft_id),
+        )
+        for previous in replaced:
+            self.db.conn.execute(
+                "UPDATE post_drafts SET state = 'superseded' WHERE draft_id = ? AND state = 'published'",
+                (previous["draft_id"],),
+            )
+        self.db.conn.execute(
+            "UPDATE published_posts SET visibility = 'public' WHERE draft_id = ?",
+            (draft_id,),
+        )
+        self.db.conn.execute(
+            "UPDATE post_drafts SET state = 'published' WHERE draft_id = ?",
+            (draft_id,),
+        )
+        self._record_publication_event(draft_id, request_id, "restore", actor)
+        self.db.conn.commit()
+        self._refresh_digest_for_date(row["post_date"])
+        return "public"
+
+    def _record_publication_event(
+        self,
+        draft_id: str,
+        request_id: str,
+        action: str,
+        actor: str,
+    ) -> None:
+        self.db.conn.execute(
+            """
+            INSERT INTO moderation_events(draft_id, request_id, action, actor, comment_text, created_at)
+            VALUES(?, ?, ?, ?, NULL, ?)
+            """,
+            (draft_id, request_id, action, actor, datetime.utcnow().isoformat()),
+        )
 
     @synchronized
     def build_weekly_digest(self, week_key: str, post_dates: list[str]) -> str:
         placeholders = ",".join(["?"] * len(post_dates))
         rows = self.db.conn.execute(
-            f"SELECT body_ru, source_links_json FROM published_posts WHERE post_date IN ({placeholders}) ORDER BY post_date",
+            f"""
+            SELECT body_ru, source_links_json
+            FROM published_posts
+            WHERE post_date IN ({placeholders}) AND visibility = 'public'
+            ORDER BY post_date
+            """,
             tuple(post_dates),
         ).fetchall()
         if not rows:
+            self.db.conn.execute(
+                "UPDATE weekly_summaries SET visibility = 'unpublished', created_at = ? WHERE week_key = ?",
+                (datetime.utcnow().isoformat(), week_key),
+            )
+            self.db.conn.commit()
             return ""
         digest_lines = ["Недельный AI digest:"]
         links: list[SourceLink] = []
@@ -679,13 +954,30 @@ class AINewsService:
         body = "\n\n".join(digest_lines)
         self.db.conn.execute(
             """
-            INSERT OR REPLACE INTO weekly_summaries(week_key, body_ru, source_links_json, created_at)
-            VALUES(?, ?, ?, ?)
+            INSERT INTO weekly_summaries(week_key, body_ru, source_links_json, created_at, visibility)
+            VALUES(?, ?, ?, ?, 'public')
+            ON CONFLICT(week_key) DO UPDATE SET
+              body_ru = excluded.body_ru,
+              source_links_json = excluded.source_links_json,
+              created_at = excluded.created_at,
+              visibility = 'public'
             """,
             (week_key, body, json.dumps(links, ensure_ascii=False), datetime.utcnow().isoformat()),
         )
         self.db.conn.commit()
         return body
+
+    def _refresh_digest_for_date(self, post_date: str) -> None:
+        target = date.fromisoformat(post_date)
+        sunday = week_key_for_date(target)
+        existing = self.db.conn.execute(
+            "SELECT 1 FROM weekly_summaries WHERE week_key = ?",
+            (sunday.isoformat(),),
+        ).fetchone()
+        if existing is None:
+            return
+        window = [item.isoformat() for item in digest_window_dates(sunday)]
+        self.build_weekly_digest(sunday.isoformat(), window)
 
     def _save_draft(self, draft: Draft) -> None:
         self.db.conn.execute(
@@ -750,7 +1042,7 @@ class AINewsService:
 
     def _is_post_published_for_date(self, post_date: str) -> bool:
         row = self.db.conn.execute(
-            "SELECT 1 FROM published_posts WHERE post_date = ? LIMIT 1",
+            "SELECT 1 FROM published_posts WHERE post_date = ? AND visibility = 'public' LIMIT 1",
             (post_date,),
         ).fetchone()
         return row is not None

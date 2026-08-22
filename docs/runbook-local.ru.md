@@ -181,7 +181,7 @@ SCHEDULER_AUTO_PUBLISH_APPROVED=true
 - в разделе pipeline для последнего черновика;
 - через `GET /api/moderation/{draft_id}/prompts` и поле `prompt_logs` в pending/pipeline ответах.
 
-Уже опубликованные строки не переписываются на месте. Если лента всё ещё показывает старый служебный пост, создайте новый драфт и опубликуйте его; публичный UI всегда берёт последнюю запись `published_posts`.
+Опубликованные строки сохраняются с `visibility=public|unpublished|hidden`. Публикация или восстановление поста автоматически снимает с публикации другой public-пост той же даты. Публичные API и прямые ссылки отдают только `public`.
 
 ---
 
@@ -230,9 +230,9 @@ docker compose down
 ## 6) Smoke-проверки API
 
 Полный canonical API:
-- public: `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}`, `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}`;
+- public: `GET /api/public/weeks/current`, `GET /api/public/weeks/{week_key}`, `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}`, `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}`;
 - auth: `POST /api/auth/login`, `POST /api/auth/logout`;
-- moderation: `GET /api/moderation/pending`, `GET /api/moderation/{draft_id}/events`, `GET /api/moderation/{draft_id}/prompts`, `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/reopen`, `/publish`, `/unpublish`;
+- moderation: `GET /api/moderation/pending`, `GET /api/moderation/publications`, `GET /api/moderation/{draft_id}/events`, `GET /api/moderation/{draft_id}/prompts`, `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore`;
 - pipeline: `GET /api/pipeline/status/latest`, `GET /api/pipeline/status/{run_id}`.
 
 Текущее ограничение pipeline: маршрут `{run_id}` возвращает переданный ID, но восстанавливает стадии по самому новому драфту. Stage 1 не сохраняет pipeline runs и не ищет статус по run ID.
@@ -374,7 +374,7 @@ curl -sS http://127.0.0.1:8000/api/public/posts/latest
 3. Выберите драфт и выполните `Approve`/`Reject`/`Regenerate`.
 4. Убедитесь, что состояние и история модерации обновляются и в UI, и через API.
 
-`regenerate` без лимита создаёт новый полный вариант текста, изображения и источников. Исходный draft становится `superseded` только после успешного создания дочернего. Ручные publish-now, unpublish и reopen не зависят от scheduler, `publish_time` или SLA.
+`regenerate` без лимита создаёт новый вариант текста и источников и запрашивает новую обложку. Он использует только сохранённый корпус новостей за исходный календарный день в timezone сервиса и явно завершается ошибкой при пустом корпусе. При временной ошибке image provider новый draft наследует существующую обложку родителя и сохраняет причину в metadata; если наследовать нечего, UI показывает фактическую ошибку provider. Исходный draft становится `superseded` только после успешного создания дочернего. Ручные publish-now, unpublish, hide, restore и reopen не зависят от scheduler, `publish_time` или SLA.
 
 ---
 

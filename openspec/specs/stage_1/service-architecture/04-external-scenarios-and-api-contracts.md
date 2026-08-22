@@ -246,9 +246,11 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 
 ### 5.4 Очередь и решения модерации
 
-`GET /api/moderation/pending` -> `200 {"items":[...]}`. Элемент содержит `draft_id`, `state`, `allowed_actions[]`, `title`, nullable `topic`/`topic_label`, `body_ru`, `body_length`, `image_url`, `image_provider`, `source_links[{title,url}]`, timestamps, counters и `prompt_logs[]`.
+`GET /api/moderation/pending` -> `200 {"items":[...]}`. Элемент содержит `draft_id`, `state`, `allowed_actions[]`, `title`, nullable `topic`/`topic_label`, `body_ru`, `body_length`, `image_url`, `image_provider`, `source_links[{title,url}]`, timestamps, counters, `prompt_logs[]` и nullable `publication_id`/`publication_visibility`/`publication_post_date`.
 
-`POST /api/moderation/{draft_id}/approve|reject|regenerate|reopen` принимает:
+`GET /api/moderation/publications` возвращает полный архив строк `published_posts` вместе с draft-данными и действиями, доступными для текущей visibility.
+
+`POST /api/moderation/{draft_id}/approve|reject|regenerate|reopen|hide|restore` принимает:
 
 ```json
 {"request_id":"req-1","comment_text":"optional"}
@@ -266,7 +268,7 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 }
 ```
 
-При `reject` ответ имеет `state:"rejected"`. При `regenerate` без лимита создаётся новый полный вариант; старый draft становится `superseded` только после успешного создания дочернего. Отдельные `/publish` и `/unpublish` выполняют немедленную ручную публикацию и снятие.
+При `reject` ответ имеет `state:"rejected"`. При `regenerate` без лимита создаётся новый полный вариант из сохранённого корпуса исходной даты; live-источники не вызываются, пустой корпус даёт `400`. Старый draft становится `superseded` только после успешного создания дочернего. Отдельные `/publish` и `/unpublish` выполняют немедленную ручную публикацию и soft-снятие. `/hide` и `/restore` управляют обратимой видимостью.
 
 Ошибки: `409` для повторного действия текущего статуса и действия, недоступного в текущем статусе; прочие `ValueError` -> `400`; Pydantic validation -> `422`. Повтор того же `request_id` возвращает состояние draft первой операции независимо от нового action.
 
@@ -277,8 +279,9 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 ### 5.5 Публичные посты
 
 - `GET /api/public/posts/latest` -> `{"item":null}` либо `{"item":Post}`.
-- `GET /api/public/posts/{post_id}` -> `{"item":Post}`; неизвестный integer id -> `404 {"detail":"post not found"}`.
-- `Post`: `id`, UUID `draft_id`, `title`, `body_ru`, `image_url`, `source_links[]`, `post_date`, `published_at`, `public_url`.
+- `GET /api/public/posts/{post_id}` -> `{"item":Post}`; неизвестный, unpublished или hidden integer id -> `404 {"detail":"post not found"}`.
+- `Post`: `id`, UUID `draft_id`, `title`, `body_ru`, `image_url`, `source_links[]`, `post_date`, `published_at`, `public_url`, `visibility:"public"`.
+- Все public endpoints и legacy `/feed` фильтруют только `visibility=public`.
 
 `public_url` вычисляется как `/news/{id}`, но FastAPI не регистрирует такой route: это логический будущий URL, а не routable страница MVP. Публичный UI сейчас доступен только на `/`.
 
@@ -291,7 +294,16 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 Ответ всегда обернут в `item`. Scheduler передает в `week_key` ISO-дату воскресенья (например, `2026-08-02`), а не `2026-W31`. `public_url=/news/digest/{week_key}` также логический и не имеет HTML-route.
 Поле API `published_at` здесь является alias для `weekly_summaries.created_at`; отдельного publish event для digest нет.
 
-### 5.7 Pipeline и operations
+### 5.7 Недельный архив
+
+- `GET /api/public/weeks/current` возвращает текущую непустую неделю; если она пуста — ближайшую предыдущую непустую, затем ближайшую следующую. Только при полностью пустом архиве возвращается empty state без навигации.
+- `GET /api/public/weeks/{week_key}` принимает ISO-дату воскресенья; другой формат или день недели возвращает `422`, неделя без public-публикаций — `404`.
+- Ответ содержит `week_key`, `window_start`, `window_end`, `posts[]`, nullable `digest`, `previous_week_key`, `next_week_key`, `is_empty`, `is_current`. Последнее поле позволяет UI показать ненавязчивую подпись «Текущая неделя» без сравнения дат на клиенте.
+- `previous_week_key`/`next_week_key` указывают на ближайшие недели с public daily-постом или digest и пропускают пустые календарные недели. На границе соответствующее поле равно `null`, а UI отключает кнопку.
+- Empty response (`200`, `is_empty:true`) допустим только для `/current`, когда во всём архиве нет public-контента.
+- `posts[]` содержит только public daily-посты Пн–Пт. Existing digest пересобирается при publish/unpublish/hide/restore daily-поста и также фильтруется по visibility.
+
+### 5.8 Pipeline и operations
 
 `GET /api/pipeline/status/latest` и `GET /api/pipeline/status/{run_id}` требуют auth и возвращают `run_id`, optional latest `draft_id`/`scheduled_post_date`, optional `summary`, `prompt_logs[]` и `stages[]`. `summary` строится из metadata последнего драфта: `topic` (человекочитаемая подпись), `sources` (`RSS: N · GNews: M · Selected: K`), `quota` и `moderation` по фактическому `state`. `prompt_logs` — аудит промптов того же драфта. Персистентных runs нет: `{run_id}` не используется для выборки, оба routes всегда строят оценочный статус по самому новому `post_drafts`.
 Строка stage `dedup: strict URL + signature check complete` является упрощенным UI-report: уникальность применяется при DB insert, но candidate list не фильтруется по historical rows.

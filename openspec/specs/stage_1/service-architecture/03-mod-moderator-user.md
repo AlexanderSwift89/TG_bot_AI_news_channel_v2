@@ -81,6 +81,10 @@
 
 - фиксируется `action='regenerate'`;
 - заново генерируются текст 900–1400 символов и обязательное изображение;
+- если image provider временно не создал новую обложку, но у исходного draft/публикации есть валидная, новый draft наследует её и сохраняет причину fallback в metadata;
+- если нет ни новой, ни наследуемой обложки, действие завершается с фактической ошибкой provider без смены состояния исходного draft;
+- для исторической публикации используются только сохранённые `news_normalized`/`news_raw` исходного календарного дня в timezone сервиса; live RSS/GNews не вызываются;
+- при пустом корпусе исходный draft и публикация не меняются, модератор получает понятную ошибку;
 - текущий `draft_id` становится `superseded` только после успешного создания нового;
 - создается новый `draft_id` со свежим SLA-дедлайном;
 - старый вариант остается в истории для аудита.
@@ -92,7 +96,9 @@
 - Модератор не может публиковать пост напрямую, минуя сервис.
 - Ручные решения не блокируются `moderation_deadline_at` или `publish_time`.
 - Повторное действие текущего статуса отключено в UI и получает понятный `409` при прямом API-вызове.
-- После publish модератор может выполнить unpublish, reopen и повторную публикацию.
+- После publish модератор может выполнить unpublish, hide, regenerate и повторную публикацию; hidden-публикацию можно restore.
+- `unpublish` и `hide` не удаляют строку `published_posts`. Они исключают её из всех публичных API и делают прямой ID недоступным (`404`).
+- Publish/restore автоматически переводит другой public-пост той же даты в `unpublished`.
 - Запрос без валидной cookie-сессии или корректного `X-Moderator-Token` возвращает `401`; отдельное audit-событие отказа не пишется.
 - Actor определяется сервером: `moderator_web_user` или `moderator_api_user`. Клиент не передает `moderator_user_id`.
 
@@ -110,6 +116,9 @@ awaiting_moderation --(Approve)--> approved --(publish job)--> published
 awaiting_moderation --(Reject)--> rejected --> skipped
 awaiting_moderation --(SLA timeout)--> expired_sla --> skipped
 awaiting_moderation --(Request regenerate)--> superseded --> awaiting_moderation(new draft_id)
+published --(Unpublish)--> awaiting_moderation + visibility=unpublished
+published --(Hide)--> published + visibility=hidden
+hidden --(Restore)--> published + visibility=public
 ```
 
 ## 7. Аудит действий MOD

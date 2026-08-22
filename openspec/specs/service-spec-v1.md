@@ -93,7 +93,11 @@
   **THEN** этот prompt вместе с настроенным style нормализуется и сокращается до лимита YandexART 500 символов, после чего передаётся для генерации тематического изображения; прямое построение production image prompt только строковым шаблоном не соответствует требованию.
 - Статус реализации: перед YandexART сервис выполняет отдельный вызов выбранного DeepSeek/GigaChat по полному `body_ru`; результат без изменений передаётся image provider. При отсутствии или ошибке text LLM YandexART не вызывается, а обязательный image gate блокирует публикацию. Локальная шаблонная сборка применяется только offline image provider.
 - **WHEN** обязательное изображение к посту не сгенерировано,
-  **THEN** неполный черновик не сохраняется; неуспешная regenerate не меняет состояние исходного черновика.
+  **THEN** новый неполный черновик не сохраняется; неуспешная regenerate не меняет состояние исходного черновика.
+- **WHEN** свежая обложка при regenerate не сгенерирована, но исходный draft или его сохранённая публикация имеет валидный `image_url`,
+  **THEN** новый draft наследует эту обложку, а metadata сохраняет `image_fallback=inherited_parent_cover`, `image_inherited_from` и фактическую ошибку provider. Локальная заглушка вместо production-изображения не используется.
+- **WHEN** нет ни новой, ни наследуемой обложки,
+  **THEN** regenerate возвращает фактическую причину ошибки image provider и атомарно сохраняет исходное состояние.
 - **WHEN** legacy-черновик уже сохранён без `image_url`,
   **THEN** approve или publish повторно запускает YandexART, сохраняет полученное изображение до смены статуса, а при ошибке возвращает понятную диагностику и не публикует неполный пост.
 - **WHEN** YandexART вернул asynchronous operation ID,
@@ -119,7 +123,7 @@
 - **WHEN** при scheduler tick целое число оставшихся минут точно совпадает со значением из `moderation_reminders_minutes`,
   **THEN** напоминание выводится в stdout в строке scheduler; доставка во внешний канал — `planned/future`.
 - **WHEN** модератор запрашивает `regenerate`,
-  **THEN** без лимита создаётся новый полный вариант текста, изображения и источников с новым `draft_id`; исходный draft становится `superseded` только после успеха.
+  **THEN** без лимита создаётся новый вариант текста и источников с новым `draft_id`, выполняется попытка создать новую обложку с описанным выше безопасным наследованием; исходный draft становится `superseded` только после успеха.
 - **WHEN** текущее UTC-время превышает `moderation_deadline_at` для `awaiting_moderation`,
   **THEN** пост переводится в `expired_sla` без автопубликации, но остаётся доступным для ручного approve/reopen/regenerate.
 
@@ -142,7 +146,8 @@
 - `draft_created -> awaiting_moderation`
 - `awaiting_moderation -> approved | rejected | expired_sla | superseded`
 - `approved -> published | awaiting_moderation | rejected | superseded`
-- `published -> awaiting_moderation` при unpublish
+- `published -> awaiting_moderation` при unpublish; строка публикации сохраняется с `visibility=unpublished`
+- `published -> superseded` после успешного создания замены через regenerate
 - `rejected | expired_sla | skipped | superseded -> awaiting_moderation` при reopen
 - повторное действие текущего статуса возвращает `409` с понятным сообщением; UI получает `allowed_actions` и отключает соответствующую кнопку
 
@@ -152,7 +157,7 @@
 
 ### 4.8 Хранение и аудит
 
-- **WHEN** выполняется успешное действие `approve`, `reject` или `regenerate`,
+- **WHEN** выполняется успешное действие `approve`, `reject`, `regenerate`, `unpublish`, `hide` или `restore`,
   **THEN** оно сохраняется в `moderation_events` с уникальным `request_id`.
 - **WHEN** авторизация не пройдена или модерационное действие завершилось до вставки события,
   **THEN** отдельная audit-запись Stage 1 не создаётся.
@@ -175,9 +180,22 @@
 - **WHEN** воскресный scheduler строит непустой дайджест,
   **THEN** `week_key` равен ISO-дате этого воскресенья (`YYYY-MM-DD`), а не номеру ISO-недели.
 - **WHEN** дайджест с тем же `week_key` строится повторно,
-  **THEN** запись в `weekly_summaries` заменяется через `INSERT OR REPLACE`.
-- **WHEN** за окно Пн-Пт нет записей в `published_posts`,
-  **THEN** дайджест не сохраняется и scheduler возвращает `digest_no_posts`.
+  **THEN** существующая строка обновляется и получает `visibility=public`.
+- **WHEN** за окно Пн-Пт нет строк `published_posts` с `visibility=public`,
+  **THEN** новый дайджест не создаётся, существующий получает `visibility=unpublished`, а scheduler возвращает `digest_no_posts`.
+- **WHEN** видимость daily-поста меняется после создания дайджеста,
+  **THEN** дайджест недели пересобирается только из текущих public-постов Пн-Пт.
+
+### 4.10 Недельный архив и видимость публикаций
+
+- Страница архива имеет ключ `week_key` — ISO-дата воскресенья и включает public daily-посты Пн-Пт плюс public Sunday digest.
+- `GET /api/public/weeks/current` возвращает текущую неделю при наличии публикаций, иначе ближайшую предыдущую непустую неделю (или ближайшую следующую, если истории ещё нет). При полностью пустом архиве endpoint возвращает единственный empty state без навигации.
+- `GET /api/public/weeks/{week_key}` возвращает только неделю с public daily-постом или public digest; пустая неделя недоступна (`404`).
+- `previous_week_key` и `next_week_key` указывают на ближайшие непустые недели, пропуская календарные недели без публикаций; на границах архива имеют значение `null`.
+- `published_posts.visibility` принимает `public | unpublished | hidden`. Все публичные API и legacy `/feed` возвращают только `public`; остальные варианты недоступны даже по прямому ID (`404`).
+- `unpublish` возвращает draft в `awaiting_moderation`, но не удаляет строку. `hide` скрывает публикацию без изменения контента; `restore` обратимо возвращает её в public.
+- Частичный уникальный индекс гарантирует не более одной строки `visibility=public` на `post_date`. Publish или restore автоматически переводит прежнюю public-строку дня в `unpublished`.
+- Regenerate опубликованного или исторического draft использует `scheduled_post_date`, иначе `published_posts.post_date`, и читает только сохранённый корпус `news_normalized`/`news_raw` календарного дня в timezone сервиса. Live RSS/GNews не вызываются; пустой корпус возвращает явную ошибку.
 
 ## 5. Нефункциональные требования и ограничения
 

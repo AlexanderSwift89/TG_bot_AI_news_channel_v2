@@ -180,7 +180,7 @@ Moderator also sees generation prompt logs:
 - in the pipeline panel for the latest draft;
 - via `GET /api/moderation/{draft_id}/prompts` and `prompt_logs` fields in pending/pipeline responses.
 
-Already published rows are not rewritten in place. If the feed still shows an old plumbing post, ingest a new draft and publish it; the public UI always renders the latest `published_posts` row.
+Published rows are retained with `visibility=public|unpublished|hidden`. Publishing or restoring a post automatically unpublishes another public post for the same date. Public APIs and direct post URLs expose only `public`.
 
 ---
 
@@ -229,9 +229,9 @@ DB persistence check:
 ## 6) API smoke checks
 
 Canonical API list:
-- public: `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}`, `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}`;
+- public: `GET /api/public/weeks/current`, `GET /api/public/weeks/{week_key}`, `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}`, `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}`;
 - auth: `POST /api/auth/login`, `POST /api/auth/logout`;
-- moderation: `GET /api/moderation/pending`, `GET /api/moderation/{draft_id}/events`, `GET /api/moderation/{draft_id}/prompts`, `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/reopen`, `/publish`, `/unpublish`;
+- moderation: `GET /api/moderation/pending`, `GET /api/moderation/publications`, `GET /api/moderation/{draft_id}/events`, `GET /api/moderation/{draft_id}/prompts`, `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore`;
 - pipeline: `GET /api/pipeline/status/latest`, `GET /api/pipeline/status/{run_id}`.
 
 Current pipeline limitation: the `{run_id}` route echoes the supplied ID but reconstructs stages from the newest draft. Stage 1 does not persist pipeline runs or resolve status by run ID.
@@ -373,7 +373,7 @@ Minimum check:
 3. Select a draft and execute `Approve`/`Reject`/`Regenerate`.
 4. Confirm state and moderation events update in UI and API responses.
 
-`regenerate` creates a new full text/image/source variant without an attempt limit. The parent becomes `superseded` only after successful child creation. Manual publish-now, unpublish, and reopen are independent of scheduler, `publish_time`, and SLA.
+`regenerate` creates a new text/source variant without an attempt limit and requests a fresh cover. It uses only the stored news corpus for the original service-timezone calendar date and fails explicitly when that corpus is empty. On a temporary image-provider failure, the child inherits the parent's existing cover and records the fallback reason in metadata; if no cover can be inherited, the UI receives the actual provider error. The parent becomes `superseded` only after successful child creation. Manual publish-now, unpublish, hide, restore, and reopen are independent of scheduler, `publish_time`, and SLA.
 
 ---
 
