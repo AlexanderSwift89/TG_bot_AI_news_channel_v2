@@ -70,7 +70,9 @@ SQLITE_PATH=data/service.sqlite3
 Пояснения:
 - `MODERATOR_LOGIN` и `MODERATOR_PASSWORD` используются в `POST /api/auth/login`.
 - `MODERATOR_TOKEN` — единый токен для всех canonical moderation endpoint'ов и legacy/ops-вызовов из скриптов через `X-Moderator-Token`. В командах ниже используется значение из `.env.example`: `change-me-token`.
-- Cookie-сессии хранятся в словаре в памяти, истекают через `SESSION_TTL_MINUTES`, теряются при рестарте и не разделяются между worker-процессами.
+- Cookie-сессии stateless: payload подписан `SESSION_SECRET`, хранится в HttpOnly
+  cookie и истекает через `SESSION_TTL_MINUTES`. При неизменном секрете сессия
+  переживает рестарт процесса; server-side session store отсутствует.
 - `RSS_URLS` должен быть в корректном формате списка.
 - `DAILY_TOPICS` и `TOPIC_KEYWORDS` должны быть корректным JSON (`topic_keywords` обязан содержать ключи для каждой темы из `daily_topics`).
 - `SOURCE_PROVIDER=local` или `auto` при пустых `RSS_URLS` и `GNEWS_API_KEY` включает встроенный демо-корпус. Если заданы `RSS_URLS` или ключ GNews, collector забирает **текущие статьи** из лент даже при `local`/`auto`: заголовок, описание и permalink статьи, а не URL самой ленты.
@@ -393,6 +395,7 @@ pytest -q tests/test_calendar_logic.py tests/test_dedup.py tests/test_state_mach
 pytest -q tests/test_integration_pipeline.py tests/test_scheduler_tick.py
 pytest -q tests/test_moderation_api_auth.py tests/test_moderation_idempotency.py
 pytest -q tests/test_edge_cases.py tests/test_local_demo_content.py
+pytest -q tests/test_publication_archive.py tests/test_deployment_artifacts.py
 ```
 
 ---

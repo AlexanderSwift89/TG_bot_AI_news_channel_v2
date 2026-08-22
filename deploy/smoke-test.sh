@@ -1,0 +1,24 @@
+#!/usr/bin/env sh
+set -eu
+
+API_BASE_URL=${1:?usage: smoke-test.sh <api-base-url> [frontend-url]}
+FRONTEND_URL=${2:-}
+
+curl --fail --silent --show-error --retry 5 --retry-delay 3 \
+  "$API_BASE_URL/healthz" | python -c "import json,sys; assert json.load(sys.stdin) == {'status': 'ok'}"
+
+curl --fail --silent --show-error --retry 3 \
+  "$API_BASE_URL/api/auth/session" | python -c \
+  "import json,sys; payload=json.load(sys.stdin); assert payload == {'authenticated': False, 'role': 'guest'}"
+
+curl --fail --silent --show-error --retry 3 \
+  "$API_BASE_URL/api/public/posts/latest" >/dev/null
+
+if [ -n "$FRONTEND_URL" ]; then
+  curl --fail --silent --show-error --retry 3 "$FRONTEND_URL/" >/dev/null
+  curl --fail --silent --show-error --retry 3 "$FRONTEND_URL/runtime-config.js" |
+    API_BASE_URL="$API_BASE_URL" python -c \
+      "import os,sys; payload=sys.stdin.read(); assert os.environ['API_BASE_URL'] in payload; assert 'demoLoginEnabled\": false' in payload"
+fi
+
+echo "Smoke checks passed."

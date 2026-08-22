@@ -173,6 +173,15 @@ def test_runtime_config_exposes_environment_safe_ui_settings(settings, service) 
     assert response.headers["cache-control"] == "no-store"
 
 
+def test_healthcheck_verifies_database_connection(settings, service) -> None:
+    client = TestClient(build_app(settings=settings, service=service))
+
+    response = client.get("/healthz")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
 def test_production_rejects_demo_auth_defaults() -> None:
     with pytest.raises(ValidationError, match="demo_login_enabled must be false"):
         Settings(app_env="production")

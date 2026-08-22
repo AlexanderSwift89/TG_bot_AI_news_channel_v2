@@ -1,0 +1,605 @@
+# Публикация Signal Desk: Yandex Cloud, REG.RU и GitHub Actions
+
+Документ описывает подготовку, первый запуск, CI/CD, проверку и откат production-контура. Команды выполняются из корня репозитория, если не указано иное.
+
+## 1. Итоговая архитектура
+
+```text
+GitHub pull request
+  └─ pytest + сборка frontend + сборка и smoke-test Docker
+
+GitHub main
+  └─ CI публикует ghcr.io/<owner>/<repo>/ai-news-web-service:<commit-sha>
+       └─ deploy-production после успешного CI
+            ├─ Yandex Cloud VM: Docker Compose
+            │    ├─ Caddy :80/:443
+            │    └─ FastAPI :8000, одна реплика
+            │         └─ persistent disk: /opt/signal-desk/data/service.sqlite3
+            └─ REG.RU: index.html + runtime-config.js по SFTP
+```
+
+Используйте соседние HTTPS-поддомены одного домена:
+
+- frontend: `https://signal-desk.example`;
+- API: `https://api.signal-desk.example`.
+
+Это сохраняет cookie-сессию модератора в same-site режиме. API на несвязанном домене потребует `SameSite=None` и может быть заблокирован политикой third-party cookies браузера.
+
+Ограничение Stage 1: запускайте ровно одну реплику `api`. SQLite и внутрипроцессный scheduler не имеют распределённой блокировки. Для нескольких реплик сначала нужны общая БД и отдельный scheduler/worker.
+
+## 2. Что уже подготовлено в репозитории
+
+| Файл | Назначение |
+|---|---|
+| `Dockerfile` | production image, non-root user, `/healthz` |
+| `docker-compose.yml` | локальный контейнерный запуск |
+| `compose.production.yml` | API + Caddy для Yandex Cloud VM |
+| `deploy/Caddyfile` | HTTPS reverse proxy и TLS через ACME |
+| `deploy/deploy-backend.sh` | backup, deploy по immutable image SHA, health-check, auto-rollback |
+| `deploy/rollback-backend.sh` | ручной откат на предыдущий image |
+| `deploy/smoke-test.sh` | публичные API/frontend smoke-проверки |
+| `scripts/build_frontend.py` | создание frontend-артефакта для REG.RU |
+| `.github/workflows/ci.yml` | тесты, Docker smoke, публикация image в GHCR |
+| `.github/workflows/deploy.yml` | backend deploy по SSH и frontend deploy по SFTP |
+| `.env.production.example` | полный шаблон production-настроек приложения |
+| `deploy/deploy.env.example` | шаблон домена API и ACME email |
+
+В репозитории нет реальных паролей и API-ключей. Они остаются в GitHub Environment и в `/opt/signal-desk/.env` на VM.
+
+## 3. Предварительные требования
+
+Нужны:
+
+1. GitHub-репозиторий с веткой `main` и включёнными Actions/Packages.
+2. Yandex Cloud folder, платёжный аккаунт, сеть, subnet, статический публичный IPv4.
+3. REG.RU домен и хостинг с SFTP-доступом.
+4. Два DNS-имени из одного родительского домена.
+5. Локально: Python 3.11+, Docker и Docker Compose.
+6. Production credentials внешних провайдеров: GNews/RSS, DeepSeek или GigaChat, YandexART.
+
+Перед инфраструктурными работами проверьте проект локально по разделу 4.
+
+## 4. Полная локальная проверка до CI/CD
+
+### 4.1 Offline-профиль без внешних API
+
+PowerShell:
+
+```powershell
+Copy-Item .env.example .env
+python -m pip install --upgrade pip
+python -m pip install ".[dev]"
+pytest -q
+python scripts/build_frontend.py `
+  --api-base-url https://api.example.test `
+  --output-dir dist/frontend
+docker compose up --build -d
+```
+
+Bash:
+
+```bash
+cp .env.example .env
+python -m pip install --upgrade pip
+python -m pip install '.[dev]'
+pytest -q
+python scripts/build_frontend.py \
+  --api-base-url https://api.example.test \
+  --output-dir dist/frontend
+docker compose up --build -d
+```
+
+Проверьте:
+
+```bash
+curl -fsS http://127.0.0.1:8000/healthz
+curl -fsS http://127.0.0.1:8000/api/auth/session
+curl -fsS http://127.0.0.1:8000/api/public/posts/latest
+```
+
+Откройте `http://127.0.0.1:8000/` и выполните:
+
+1. вход `moderator / stage1-demo`;
+2. ingest;
+3. approve;
+4. publish;
+5. проверку публичной ленты;
+6. перезапуск контейнера и проверку сохранности `data/service.sqlite3`.
+
+Подробный функциональный сценарий находится в `docs/runbook-local.ru.md`. Ручные граничные сценарии перечислены в `docs/manual-scenarios-checklist.md`.
+
+Остановка:
+
+```bash
+docker compose down
+```
+
+### 4.2 Профиль реальных интеграций
+
+В локальном `.env` задайте:
+
+```dotenv
+SOURCE_PROVIDER=real
+CONTENT_PROVIDER=auto
+IMAGE_PROVIDER=auto
+RSS_URLS=["https://..."]
+GNEWS_API_KEY=...
+DEEPSEEK_API_KEY=...
+GIGACHAT_API_KEY=...
+YANDEX_ART_API_KEY=...
+YANDEX_ART_FOLDER_ID=...
+```
+
+Запустите сервис и:
+
+```bash
+python scripts/check_sources.py
+```
+
+Не отправляйте `.env`, ответы с токенами или provider credentials в git и в публичные логи CI.
+
+## 5. Подготовка Yandex Cloud
+
+### 5.1 Создайте VM
+
+Через Yandex Cloud Console создайте:
+
+- Ubuntu 22.04 LTS;
+- 1–2 vCPU, 2 GB RAM для Stage 1;
+- boot disk от 15 GB;
+- отдельный persistent network SSD/HDD от 10 GB для SQLite;
+- статический публичный IPv4;
+- service account при необходимости доступа к другим ресурсам Yandex Cloud;
+- SSH public key пользователя, например `yc-user`.
+
+Security Group:
+
+| Порт | Источник | Назначение |
+|---|---|---|
+| 22/tcp | только IP команды/GitHub runner через разрешённый маршрут | SSH deploy |
+| 80/tcp | `0.0.0.0/0`, `::/0` | ACME и redirect на HTTPS |
+| 443/tcp | `0.0.0.0/0`, `::/0` | публичный API |
+| 8000/tcp | не открывать | API доступен только Caddy внутри Compose |
+
+Если ограничить 22 только фиксированными IP невозможно из-за GitHub-hosted runners, используйте bastion/VPN или self-hosted runner. Не оставляйте password SSH login и root login включёнными.
+
+### 5.2 Подключите постоянный диск
+
+На VM найдите новый диск:
+
+```bash
+ls -l /dev/disk/by-id/
+lsblk -f
+```
+
+Следующая команда уничтожает содержимое выбранного устройства. Выполняйте её только для нового пустого data disk:
+
+```bash
+sudo mkfs.ext4 /dev/disk/by-id/<data-disk-id>
+sudo mkdir -p /opt/signal-desk/data
+sudo blkid /dev/disk/by-id/<data-disk-id>
+```
+
+Добавьте UUID в `/etc/fstab`:
+
+```fstab
+UUID=<uuid> /opt/signal-desk/data ext4 defaults,nofail 0 2
+```
+
+Затем:
+
+```bash
+sudo mount -a
+findmnt /opt/signal-desk/data
+```
+
+Не включайте auto-delete для data disk. Снимки диска не заменяют SQLite backup, но дают второй уровень восстановления.
+Deployment script дополнительно вызывает `mountpoint` и прекращает запуск, если
+диск не смонтирован. Это не позволяет незаметно создать пустую production-БД на
+boot disk при ошибке `fstab` или временной недоступности data disk.
+
+### 5.3 Установите Docker
+
+Установите Docker Engine и Compose plugin из официального Docker apt-репозитория для Ubuntu. После установки:
+
+```bash
+sudo systemctl enable --now docker
+sudo usermod -aG docker yc-user
+sudo install -d -o yc-user -g yc-user -m 755 /opt/signal-desk
+sudo chown -R 10001:10001 /opt/signal-desk/data
+```
+
+Переподключитесь по SSH, чтобы применилось членство в группе:
+
+```bash
+docker version
+docker compose version
+```
+
+UID `10001` задан в `Dockerfile` для non-root пользователя приложения. Корень
+`/opt/signal-desk` принадлежит deploy-user, но каталог persistent data должен
+быть доступен на запись именно UID `10001`.
+
+### 5.4 Создайте production `.env`
+
+Локально скопируйте `.env.production.example`, заполните его и безопасно передайте на VM как `/opt/signal-desk/.env`. Не добавляйте файл в git.
+
+Сгенерируйте парольный hash:
+
+```bash
+python -c 'import hashlib,secrets; p=input("Password: ").encode(); s=secrets.token_urlsafe(18); i=390000; print("pbkdf2_sha256$%d$%s$%s" % (i,s,hashlib.pbkdf2_hmac("sha256",p,s.encode(),i).hex()))'
+```
+
+Сгенерируйте секреты:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+Минимальные обязательные production-значения:
+
+```dotenv
+APP_ENV=production
+CORS_ALLOW_ORIGINS=["https://signal-desk.example"]
+PUBLIC_API_BASE_URL=https://api.signal-desk.example
+DEMO_LOGIN_ENABLED=false
+
+MODERATOR_LOGIN=moderator
+MODERATOR_PASSWORD=unused-when-hash-is-configured
+MODERATOR_PASSWORD_HASH=pbkdf2_sha256$390000$...
+MODERATOR_TOKEN=<случайный operations token>
+SESSION_SECRET=<случайная строка не короче 32 символов>
+SESSION_COOKIE_SECURE=true
+SESSION_COOKIE_SAMESITE=lax
+SESSION_COOKIE_DOMAIN=
+
+SQLITE_PATH=/app/data/service.sqlite3
+SCHEDULER_ENABLED=true
+SOURCE_PROVIDER=real
+CONTENT_PROVIDER=auto
+IMAGE_PROVIDER=auto
+```
+
+Заполните provider keys и весь business config из `.env.production.example`. Установите права:
+
+```bash
+chmod 600 /opt/signal-desk/.env
+```
+
+Приложение fail-closed: при demo login, default token/secret, отсутствии hash, не-HTTPS CORS или insecure cookie production startup завершится ошибкой.
+
+### 5.5 Создайте `.deploy.env`
+
+До первого workflow создайте файл на VM вручную:
+
+```dotenv
+API_DOMAIN=api.signal-desk.example
+ACME_EMAIL=ops@signal-desk.example
+```
+
+`IMAGE_REF` хранится отдельно в `.release.env` и обновляется deployment script. Установите:
+
+```bash
+chmod 600 /opt/signal-desk/.deploy.env
+```
+
+## 6. DNS и HTTPS
+
+Создайте:
+
+1. `A api.signal-desk.example` → статический IPv4 Yandex Cloud VM.
+2. Записи frontend-домена по инструкции REG.RU для выбранного хостинга.
+
+До первого backend deploy проверьте:
+
+```bash
+nslookup api.signal-desk.example
+```
+
+Caddy получает и обновляет TLS-сертификат автоматически. Для этого DNS должен уже указывать на VM, а порты 80/443 должны быть доступны.
+
+## 7. Подготовка REG.RU
+
+В личном кабинете REG.RU найдите:
+
+- SFTP host;
+- port, обычно 22;
+- user/password;
+- document root сайта, например `/www/signal-desk.example`.
+
+Используйте SFTP, а не незашифрованный FTP. Проверьте ручное подключение:
+
+```bash
+sftp -P 22 <user>@<host>
+```
+
+CI загружает только:
+
+- `dist/frontend/index.html`;
+- `dist/frontend/runtime-config.js`.
+
+`runtime-config.js` генерируется из `PRODUCTION_API_BASE_URL`; production-артефакт всегда содержит `demoLoginEnabled: false`.
+
+В REG.RU включите HTTPS. Для `index.html` и `runtime-config.js` используйте `Cache-Control: no-cache` или короткий TTL, если панель хостинга позволяет управлять заголовками.
+
+## 8. Настройка GitHub Environment
+
+Создайте `Settings → Environments → production`.
+
+Рекомендуется:
+
+- разрешить deployment только из `main`;
+- добавить required reviewer;
+- не разрешать self-review;
+- хранить deployment secrets только в environment `production`.
+
+### 8.1 Environment variables
+
+| Variable | Пример |
+|---|---|
+| `PRODUCTION_API_BASE_URL` | `https://api.signal-desk.example` |
+| `PRODUCTION_FRONTEND_URL` | `https://signal-desk.example` |
+| `REG_RU_REMOTE_PATH` | `/www/signal-desk.example` |
+| `REG_RU_SFTP_PORT` | `22` |
+
+### 8.2 Environment secrets
+
+| Secret | Содержимое |
+|---|---|
+| `YC_HOST` | public IP или SSH hostname VM |
+| `YC_USER` | `yc-user` или отдельный deploy user |
+| `YC_SSH_PRIVATE_KEY` | private SSH key GitHub Actions → VM |
+| `YC_SSH_KNOWN_HOSTS` | проверенная host-key строка VM |
+| `REG_RU_HOST` | SFTP host |
+| `REG_RU_USER` | SFTP user |
+| `REG_RU_PASSWORD` | SFTP password |
+| `REG_RU_SSH_KNOWN_HOSTS` | проверенная host-key строка REG.RU |
+
+Получите host key:
+
+```bash
+ssh-keyscan -H <yc-host>
+ssh-keyscan -H -p 22 <reg-ru-host>
+```
+
+Сверьте fingerprint через доверенный канал/панель провайдера до добавления в GitHub. `ssh-keyscan` сам по себе не подтверждает подлинность сервера.
+
+Workflow использует временный `GITHUB_TOKEN` с `packages: read` для `docker login` на VM. Для private GHCR package откройте package settings и разрешите Actions этого репозитория читать package. Отдельный постоянный PAT не требуется.
+
+## 9. Первый deployment
+
+### 9.1 Подготовьте VM к первому workflow
+
+До первого автоматического запуска на VM должны существовать:
+
+```text
+/opt/signal-desk/.env
+/opt/signal-desk/.deploy.env
+/opt/signal-desk/data/       # mount persistent disk
+```
+
+GitHub Actions сам копирует:
+
+```text
+compose.production.yml
+deploy/Caddyfile
+deploy/deploy-backend.sh
+deploy/rollback-backend.sh
+```
+
+### 9.2 Запустите pipeline
+
+1. Создайте pull request.
+2. Дождитесь успешных jobs `test` и `docker-image`.
+3. Merge в `main`.
+4. Workflow `ci`:
+   - выполняет pytest;
+   - собирает frontend;
+   - собирает и запускает контейнер;
+   - проверяет `/healthz`;
+   - публикует GHCR image с тегом commit SHA.
+5. После успешного CI автоматически запускается `deploy-production`.
+6. Одобрите GitHub Environment deployment, если настроен required reviewer.
+7. Workflow:
+   - копирует deployment files на VM;
+   - выполняет GHCR login;
+   - делает SQLite backup текущей версии;
+   - запускает новый immutable image;
+   - проверяет локальный `/healthz`;
+   - автоматически возвращает предыдущий image при ошибке;
+   - генерирует frontend;
+   - загружает frontend на REG.RU по SFTP;
+   - проверяет публичные backend/frontend URL.
+
+Ручной повторный запуск доступен через `deploy-production → Run workflow`. Для отката на уже собранный commit SHA заполните `image_sha`.
+
+## 10. Проверка после deployment
+
+Автоматический smoke:
+
+```bash
+sh deploy/smoke-test.sh \
+  https://api.signal-desk.example \
+  https://signal-desk.example
+```
+
+Проверьте вручную:
+
+1. `GET /healthz` → `{"status":"ok"}`.
+2. `GET /api/auth/session` без cookie → guest.
+3. Frontend загружается без mixed content/CORS ошибок.
+4. Demo login отсутствует.
+5. Moderator login устанавливает Secure HttpOnly cookie.
+6. `GET /api/moderation/pending` без auth → 401.
+7. Ingest → approve → publish проходит с реальными providers.
+8. Публикация видна на REG.RU frontend.
+9. После `docker compose restart api` данные остаются.
+10. На VM работает только одна реплика `api`.
+
+Проверка VM:
+
+```bash
+cd /opt/signal-desk
+docker compose --env-file .release.env -f compose.production.yml ps
+docker compose --env-file .release.env -f compose.production.yml logs --tail=200 api
+docker compose --env-file .release.env -f compose.production.yml logs --tail=100 caddy
+cat .current-image
+findmnt /opt/signal-desk/data
+```
+
+## 11. Backup и восстановление SQLite
+
+Перед каждым backend deploy `deploy-backend.sh` вызывает SQLite backup API внутри работающего контейнера. Файлы сохраняются:
+
+```text
+/opt/signal-desk/data/backups/service-YYYYmmddTHHMMSSZ.sqlite3
+```
+
+Хранятся 14 последних pre-deploy backups. Настройте также:
+
+- ежедневный Yandex Cloud snapshot data disk;
+- копирование backup во внешнее объектное хранилище;
+- периодический тест восстановления.
+
+Ручной backup:
+
+```bash
+cd /opt/signal-desk
+docker compose --env-file .release.env -f compose.production.yml exec -T api python -c \
+"import sqlite3; source=sqlite3.connect('/app/data/service.sqlite3'); target=sqlite3.connect('/app/data/backups/manual.sqlite3'); source.backup(target); target.close(); source.close()"
+```
+
+Восстановление требует остановки API:
+
+```bash
+cd /opt/signal-desk
+docker compose --env-file .release.env -f compose.production.yml stop api
+cp data/service.sqlite3 data/service.sqlite3.before-restore
+cp data/backups/<backup>.sqlite3 data/service.sqlite3
+docker compose --env-file .release.env -f compose.production.yml start api
+```
+
+После восстановления выполните smoke-check. Не восстанавливайте БД автоматически при обычном rollback кода: публикации, созданные после прошлого deployment, являются данными пользователя и не должны исчезать.
+
+## 12. Rollback
+
+### 12.1 Автоматический
+
+Если новый backend не проходит локальный health-check за 60 секунд, `deploy-backend.sh` возвращает image из `.previous-image` и завершает workflow с ошибкой.
+
+### 12.2 Ручной backend rollback
+
+```bash
+ssh yc-user@<yc-host>
+cd /opt/signal-desk
+APP_DIR=/opt/signal-desk sh deploy/rollback-backend.sh
+sh deploy/smoke-test.sh https://api.signal-desk.example
+```
+
+### 12.3 Rollback на конкретный commit
+
+Запустите `deploy-production` вручную и укажите успешный `image_sha`. Image должен существовать в GHCR.
+
+### 12.4 Frontend rollback
+
+Запустите deployment для предыдущего commit SHA. Workflow checkout'ит этот commit, заново создаст `runtime-config.js` и загрузит оба файла на REG.RU.
+
+## 13. Обновление production-конфигурации
+
+Изменения `/opt/signal-desk/.env` не выполняются CI. Это намеренное разделение кода и секретов.
+
+Порядок:
+
+1. Сделайте backup текущего `.env` в защищённое место.
+2. Измените значения на VM.
+3. Проверьте права `600`.
+4. Пересоздайте API:
+
+```bash
+cd /opt/signal-desk
+docker compose --env-file .release.env -f compose.production.yml up -d --force-recreate api
+```
+
+5. Выполните smoke и moderator login.
+
+При ротации `SESSION_SECRET` все текущие browser-сессии станут недействительными. При ротации `MODERATOR_PASSWORD_HASH` изменится пароль модератора.
+
+## 14. Диагностика
+
+### CI не может скачать GHCR image на VM
+
+- проверьте, что CI успешно опубликовал тег commit SHA;
+- проверьте package Actions access;
+- проверьте `packages: read` в `deploy.yml`;
+- повторите workflow, не заменяйте immutable SHA тегом `latest`.
+
+### Caddy не получает сертификат
+
+- DNS API-домена ещё не указывает на VM;
+- порт 80/443 закрыт Security Group или локальным firewall;
+- `API_DOMAIN` или `ACME_EMAIL` ошибочны;
+- смотрите `docker compose ... logs caddy`.
+
+### Login работает напрямую, но не с REG.RU
+
+- `CORS_ALLOW_ORIGINS` должен в точности совпасть с frontend origin;
+- URL должен быть HTTPS без лишнего path;
+- frontend и API должны быть sibling subdomains;
+- `SESSION_COOKIE_SECURE=true`, `SESSION_COOKIE_SAMESITE=lax`;
+- запросы frontend должны уходить на URL из `runtime-config.js`.
+
+### SFTP deployment завершается ошибкой
+
+- проверьте `REG_RU_REMOTE_PATH` и права пользователя;
+- проверьте port и known_hosts;
+- убедитесь, что хостинг поддерживает SFTP для указанного аккаунта;
+- выполните ручной `sftp` с теми же реквизитами.
+
+### API не стартует после изменения `.env`
+
+```bash
+docker compose --env-file .release.env -f compose.production.yml logs api
+```
+
+Чаще всего production validator отклоняет demo login, default secrets, пустой password hash, wildcard CORS или insecure cookie.
+
+### SQLite недоступен
+
+- `findmnt /opt/signal-desk/data`;
+- права каталога должны разрешать запись UID 10001 из контейнера;
+- проверьте свободное место `df -h`;
+- не запускайте вторую API-реплику.
+
+Для UID контейнера:
+
+```bash
+sudo chown -R 10001:10001 /opt/signal-desk/data
+```
+
+## 15. Контрольный чеклист публикации
+
+- [ ] `pytest -q` проходит локально.
+- [ ] Локальный Docker `/healthz` проходит.
+- [ ] Offline ingest/moderate/publish/UI проверен.
+- [ ] Реальные providers проверены локально.
+- [ ] Yandex data disk смонтирован и не auto-delete.
+- [ ] На VM существуют защищённые `.env` и `.deploy.env`.
+- [ ] DNS frontend/API настроен.
+- [ ] Порты 80/443 открыты, 8000 закрыт.
+- [ ] REG.RU SFTP и HTTPS проверены.
+- [ ] GitHub `production` environment, variables и secrets настроены.
+- [ ] Required reviewer включён.
+- [ ] CI публикует immutable SHA image.
+- [ ] Production deployment и публичный smoke прошли.
+- [ ] Moderator E2E прошёл с REG.RU frontend.
+- [ ] Persistence после restart проверена.
+- [ ] Backup создан и тест восстановления запланирован.
+- [ ] Rollback на предыдущий SHA проверен.
+
+## 16. Официальные справочные материалы
+
+- Yandex Cloud: VM с Docker/Container Registry и дополнительным диском: <https://yandex.cloud/en/docs/compute/tutorials/vm-create-with-second-disk>
+- Yandex Cloud: запуск Docker image на VM: <https://yandex.cloud/en/docs/compute/tutorials/docker-cloud-registry>
+- REG.RU: SFTP: <https://help.reg.ru/support/hosting/dostupy-i-podklyucheniye-panel-upravleniya-ftp-ssh/protokol-peredachi-dannykh-sftp>
+- GitHub: environments и deployment protection: <https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/control-deployments>

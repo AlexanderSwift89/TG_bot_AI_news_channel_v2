@@ -392,6 +392,7 @@ pytest -q tests/test_calendar_logic.py tests/test_dedup.py tests/test_state_mach
 pytest -q tests/test_integration_pipeline.py tests/test_scheduler_tick.py
 pytest -q tests/test_moderation_api_auth.py tests/test_moderation_idempotency.py
 pytest -q tests/test_edge_cases.py tests/test_local_demo_content.py
+pytest -q tests/test_publication_archive.py tests/test_deployment_artifacts.py
 ```
 
 ---

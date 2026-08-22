@@ -3,6 +3,12 @@
 .env.*
 !.env.example
 !.env.production.example
+.deploy.env
+.release.env
+*.pem
+*.key
+*.p12
+*.pfx
 
 # Python
 __pycache__/

@@ -1,0 +1,119 @@
+name: deploy-production
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      image_sha:
+        description: Existing successful image commit SHA; defaults to the selected branch SHA
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ vars.PRODUCTION_FRONTEND_URL }}
+    env:
+      IMAGE_SHA: ${{ inputs.image_sha || github.event.workflow_run.head_sha || github.sha }}
+      API_BASE_URL: ${{ vars.PRODUCTION_API_BASE_URL }}
+      FRONTEND_URL: ${{ vars.PRODUCTION_FRONTEND_URL }}
+      YC_HOST: ${{ secrets.YC_HOST }}
+      YC_USER: ${{ secrets.YC_USER }}
+      REG_RU_HOST: ${{ secrets.REG_RU_HOST }}
+      REG_RU_USER: ${{ secrets.REG_RU_USER }}
+      REG_RU_REMOTE_PATH: ${{ vars.REG_RU_REMOTE_PATH }}
+      REG_RU_PORT: ${{ vars.REG_RU_SFTP_PORT || '22' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.IMAGE_SHA }}
+
+      - name: Validate deployment configuration
+        shell: bash
+        run: |
+          test -n "$API_BASE_URL"
+          test -n "$FRONTEND_URL"
+          test -n "$YC_HOST"
+          test -n "$YC_USER"
+          test -n "$REG_RU_HOST"
+          test -n "$REG_RU_USER"
+          test -n "$REG_RU_REMOTE_PATH"
+          [[ "$API_BASE_URL" == https://* ]]
+          [[ "$FRONTEND_URL" == https://* ]]
+
+      - name: Configure SSH trust
+        shell: bash
+        env:
+          YC_SSH_PRIVATE_KEY: ${{ secrets.YC_SSH_PRIVATE_KEY }}
+          YC_SSH_KNOWN_HOSTS: ${{ secrets.YC_SSH_KNOWN_HOSTS }}
+          REG_RU_SSH_KNOWN_HOSTS: ${{ secrets.REG_RU_SSH_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s' "$YC_SSH_PRIVATE_KEY" > "$HOME/.ssh/yc_deploy"
+          chmod 600 "$HOME/.ssh/yc_deploy"
+          printf '%s\n' "$YC_SSH_KNOWN_HOSTS" "$REG_RU_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+
+      - name: Prepare backend release files
+        shell: bash
+        run: |
+          ssh -i "$HOME/.ssh/yc_deploy" "$YC_USER@$YC_HOST" \
+            "install -d -m 755 /opt/signal-desk/deploy"
+          scp -i "$HOME/.ssh/yc_deploy" \
+            compose.production.yml deploy/Caddyfile deploy/deploy-backend.sh \
+            deploy/rollback-backend.sh deploy/smoke-test.sh \
+            "$YC_USER@$YC_HOST:/opt/signal-desk/"
+          ssh -i "$HOME/.ssh/yc_deploy" "$YC_USER@$YC_HOST" \
+            "mv /opt/signal-desk/Caddyfile /opt/signal-desk/deploy/Caddyfile && \
+             mv /opt/signal-desk/deploy-backend.sh /opt/signal-desk/deploy/deploy-backend.sh && \
+             mv /opt/signal-desk/rollback-backend.sh /opt/signal-desk/deploy/rollback-backend.sh && \
+             mv /opt/signal-desk/smoke-test.sh /opt/signal-desk/deploy/smoke-test.sh"
+
+      - name: Deploy backend to Yandex Cloud
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          repository="${GITHUB_REPOSITORY,,}"
+          image_ref="ghcr.io/${repository}/ai-news-web-service:${IMAGE_SHA}"
+          printf '%s' "$GHCR_TOKEN" | ssh -i "$HOME/.ssh/yc_deploy" "$YC_USER@$YC_HOST" \
+            "docker login ghcr.io -u '$GITHUB_ACTOR' --password-stdin"
+          ssh -i "$HOME/.ssh/yc_deploy" "$YC_USER@$YC_HOST" \
+            "APP_DIR=/opt/signal-desk sh /opt/signal-desk/deploy/deploy-backend.sh '$image_ref'"
+
+      - name: Build REG.RU frontend artifact
+        run: python scripts/build_frontend.py --api-base-url "$API_BASE_URL"
+
+      - name: Deploy frontend to REG.RU over SFTP
+        shell: bash
+        env:
+          SSHPASS: ${{ secrets.REG_RU_PASSWORD }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes sshpass
+          sshpass -e sftp -oBatchMode=no -P "$REG_RU_PORT" \
+            "$REG_RU_USER@$REG_RU_HOST" <<EOF
+          cd $REG_RU_REMOTE_PATH
+          put dist/frontend/runtime-config.js runtime-config.js
+          put dist/frontend/index.html index.html
+          bye
+          EOF
+
+      - name: Verify public deployment
+        run: sh deploy/smoke-test.sh "$API_BASE_URL" "$FRONTEND_URL"

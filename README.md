@@ -25,7 +25,30 @@ uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 The local profile keeps demo moderator access enabled. Production settings,
 separate REG.RU static hosting, Yandex Cloud container requirements, password
 hash generation, and local/external-integration parity are documented in
-[`docs/deployment-preparation.md`](docs/deployment-preparation.md).
+[`docs/deployment-guide.ru.md`](docs/deployment-guide.ru.md).
+
+## Delivery and operations
+
+- [`docs/runbook-local.ru.md`](docs/runbook-local.ru.md) — complete local run,
+  external-provider checks, functional flow, and troubleshooting.
+- [`docs/manual-scenarios-checklist.md`](docs/manual-scenarios-checklist.md) —
+  manual QA scenarios whose evidence cannot be replaced by unit tests.
+- [`docs/deployment-guide.ru.md`](docs/deployment-guide.ru.md) — Yandex Cloud
+  VM, persistent SQLite disk, REG.RU SFTP, GitHub Environment, first deploy,
+  backups, rollback, and incident diagnostics.
+
+Production delivery uses a single API replica:
+
+1. Pull requests run pytest, build the static frontend, and smoke-test the
+   Docker image.
+2. A successful `main` build publishes an immutable GHCR image tagged with the
+   commit SHA.
+3. GitHub Actions deploys the backend to Yandex Cloud over SSH and uploads the
+   generated frontend to REG.RU over SFTP.
+
+SQLite and the in-process scheduler do not support horizontal scaling. Do not
+increase the API replica count until the service uses a shared database and a
+durable single scheduler/worker.
 
 ## Main API endpoints
 
