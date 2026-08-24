@@ -1,7 +1,9 @@
 # Deployment Preparation
 
 The production path is implemented and documented in
-[`deployment-guide.ru.md`](deployment-guide.ru.md).
+[`deployment-guide.ru.md`](deployment-guide.ru.md). Click-by-click instructions
+for each external service are in the same directory; start from
+[`README.md`](README.md).
 
 ## Prepared topology
 

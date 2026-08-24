@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app.config import Settings
-from app.calendar_logic import digest_window_dates, week_key_for_date
+from app.calendar_logic import digest_window_dates, draft_generation_time, week_key_for_date
 from app.service import AINewsService
 
 
@@ -244,6 +244,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             return status.HTTP_409_CONFLICT
         if detail.startswith("action ") and " is unavailable for status " in detail:
             return status.HTTP_409_CONFLICT
+        if detail.startswith("daily post is not scheduled"):
+            return status.HTTP_409_CONFLICT
         return status.HTTP_400_BAD_REQUEST
 
     def serialize_post(row: object) -> dict[str, object]:
@@ -311,13 +313,24 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             LIMIT 1
             """
         ).fetchone()
+        last_error = service.last_pipeline_error
         if row is None:
+            window_opens_at = draft_generation_time(
+                settings.publish_time, settings.draft_lead_time_hours
+            ).strftime("%H:%M")
+            waiting_result = (
+                f"waiting for the draft window that opens at {window_opens_at} "
+                f"({settings.timezone}); publication at {settings.publish_time}"
+            )
             return {
                 "run_id": run_id,
                 "summary": None,
                 "prompt_logs": [],
+                "last_error": last_error,
                 "stages": [
-                    {"name": "scheduler", "status": "pending", "result": "waiting first run"},
+                    {"name": "scheduler", "status": "failed", "result": f"last generation failed: {last_error}"}
+                    if last_error
+                    else {"name": "scheduler", "status": "pending", "result": waiting_result},
                     {"name": "ingestion", "status": "pending", "result": "no data yet"},
                     {"name": "dedup", "status": "pending", "result": "no data yet"},
                     {"name": "LLM", "status": "pending", "result": "no data yet"},
@@ -362,8 +375,17 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "scheduled_post_date": row["scheduled_post_date"],
             "summary": build_day_summary(row),
             "prompt_logs": parse_prompt_logs(metadata),
+            "last_error": last_error,
             "stages": [
-                {"name": "scheduler", "status": "done", "result": f"run planned for {row['scheduled_post_date'] or date.today().isoformat()}"},
+                {
+                    "name": "scheduler",
+                    "status": "failed" if last_error else "done",
+                    "result": (
+                        f"last generation failed: {last_error}"
+                        if last_error
+                        else f"run planned for {row['scheduled_post_date'] or date.today().isoformat()}"
+                    ),
+                },
                 {"name": "ingestion", "status": "done", "result": "rss/gnews collected"},
                 {"name": "dedup", "status": "done", "result": "strict URL + signature check complete"},
                 {"name": "LLM", "status": "done", "result": "draft generated"},
@@ -749,6 +771,29 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         return {
             "draft_id": row["draft_id"],
             "items": parse_prompt_logs(parse_metadata(row["metadata_json"])),
+        }
+
+    @app.post("/api/moderation/generate")
+    def moderation_generate_now(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
+        _ = auth
+        try:
+            result = service.generate_daily_draft_now()
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        previous_draft_id = result.get("previous_draft_id") or None
+        message = f"daily draft for {result['post_date']} is queued for moderation"
+        if previous_draft_id:
+            message = (
+                f"new daily draft for {result['post_date']} is queued for moderation; "
+                f"previous version {previous_draft_id} is superseded"
+            )
+        return {
+            "draft_id": result["draft_id"],
+            "state": result["state"],
+            "post_date": result["post_date"],
+            "previous_draft_id": previous_draft_id,
+            "message": message,
         }
 
     @app.post("/api/moderation/{draft_id}/approve")

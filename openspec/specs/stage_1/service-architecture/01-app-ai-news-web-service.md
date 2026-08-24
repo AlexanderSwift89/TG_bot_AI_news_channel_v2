@@ -39,7 +39,7 @@
 ### 3.1 Инициация
 
 1. Runtime scheduler делает tick каждые `SCHEDULER_INTERVAL_SECONDS` (default 30), если `SCHEDULER_ENABLED=true`.
-2. До `PUBLISH_TIME` (default `09:00`, `Europe/Moscow`) tick ничего не создает. `DRAFT_LEAD_TIME_HOURS=3` сейчас не используется.
+2. Окно подготовки черновика открывается в `PUBLISH_TIME` минус `DRAFT_LEAD_TIME_HOURS` (default `09:00 - 3ч = 06:00`, `Europe/Moscow`, но не раньше `00:00` того же дня). До окна tick возвращает `waiting_draft_window`, внутри окна создает черновик и возвращает `daily_draft_prepared`, а публикует его только в `PUBLISH_TIME` или позже. Ручная инициация доступна модератору через `POST /api/moderation/generate`: она создает daily-драфт на текущую дату сервисного часового пояса в любое время, а последующий tick переиспользует его. Повторный вызов не блокируется наличием черновика: сервис дописывает новую версию (`parent_draft_id`, `regenerate_attempts + 1`), возвращает `previous_draft_id` и переводит заменённую версию в `superseded` только после успешного сохранения новой.
 3. Для Пн-Пт тема выбирается по индексу weekday в `DAILY_TOPICS`; недельного shuffle нет.
 
 ### 3.2 Сбор и отбор новостей
@@ -60,6 +60,7 @@
 5. Передаёт готовый `body_ru` в DeepSeek или GigaChat отдельным запросом со специализированным system prompt для подготовки image prompt.
 6. Передаёт полученный image prompt в `YandexART`.
 7. Если обязательное изображение не получено, неполный черновик не сохраняется.
+8. Причина несохранения запоминается: tick возвращает `daily_generation_failed` с текстом ошибки, `GET /api/pipeline/status/latest` отдает её в `last_error` и в упавшей стадии `scheduler`. Хранение — только in-memory, до рестарта процесса.
 
 Implementation status:
 - local fallback `_generate_post_local()` возвращает детерминированный аналитический RU-текст без URL, без независимых bullet-карточек и без мета-фраз вроде `Тема дня:`;

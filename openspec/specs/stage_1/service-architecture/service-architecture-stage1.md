@@ -101,11 +101,11 @@ Implementation status: перед YandexART `ContentGenerator.generate_image()` 
 
 Implemented MVP:
 - runtime scheduler включается только при `SCHEDULER_ENABLED=true`, интервал `SCHEDULER_INTERVAL_SECONDS=30`;
-- tick до `PUBLISH_TIME=09:00` возвращает `waiting_publish_time`; отдельного запуска за lead time нет;
-- `DRAFT_LEAD_TIME_HOURS=3` валидируется, но scheduler его не использует;
-- Пн-Пт создается/проверяется daily draft; Сб — `skip_day`; Вс строится digest;
+- tick рабочего дня до окна подготовки (`PUBLISH_TIME=09:00` минус `DRAFT_LEAD_TIME_HOURS=3`, т.е. до 06:00) возвращает `waiting_draft_window`;
+- `DRAFT_LEAD_TIME_HOURS=3` открывает окно подготовки черновика; внутри окна tick возвращает `daily_draft_prepared` и не публикует пост;
+- Пн-Пт создается/проверяется daily draft; Сб — `skip_day`; Вс строится digest в `publish_time` или позже (раньше — `waiting_publish_time`);
 - при `SCHEDULER_AUTO_PUBLISH_APPROVED=true` tick после publish time публикует уже approved draft;
-- SLA считается как `created_at + MODERATION_SLA_MINUTES`, а не как `publish_time - 30 минут`;
+- SLA считается как `created_at + MODERATION_SLA_MINUTES`; для черновика, подготовленного до `publish_time`, дедлайн поднимается до момента публикации;
 - темы сопоставлены индексом дня недели: Пн `llm_and_agents`, Вт `ai_in_business`, Ср `ai_in_development`, Чт `robotics_and_hardware`, Пт `ai_regulation_and_security`; shuffle и история ротации отсутствуют;
 - `quality_score` вычисляется из длины title (`0.4 + до 0.4`) и freshness bonus (до `0.2`, линейно убывает по возрасту);
 - локальный тематический ranking: число совпавших keywords, затем этот `quality_score`; после этого языковая квота снова сортирует по `quality_score`. Формулы `0.45/0.35/0.20` нет.

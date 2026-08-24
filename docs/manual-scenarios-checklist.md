@@ -10,7 +10,7 @@ Do not mark an item complete without saving the listed evidence. Commands assume
 export BASE_URL=http://127.0.0.1:8000
 export MODERATOR_TOKEN=change-me-token
 curl -i "$BASE_URL/api/public/posts/latest"
-pytest -q tests/test_calendar_logic.py tests/test_dedup.py tests/test_state_machine.py tests/test_integration_pipeline.py tests/test_scheduler_tick.py tests/test_moderation_api_auth.py tests/test_moderation_idempotency.py tests/test_edge_cases.py tests/test_local_demo_content.py tests/test_publication_archive.py
+pytest -q tests/test_calendar_logic.py tests/test_dedup.py tests/test_state_machine.py tests/test_integration_pipeline.py tests/test_scheduler_tick.py tests/test_manual_draft_generation.py tests/test_moderation_api_auth.py tests/test_moderation_idempotency.py tests/test_edge_cases.py tests/test_local_demo_content.py tests/test_publication_archive.py
 ```
 
 The pytest command is a focused automated baseline (including offline demo / RSS parsing coverage), not evidence that the manual scenarios below passed.
@@ -31,7 +31,7 @@ The pytest command is a focused automated baseline (including offline demo / RSS
      curl -sS -X POST "$BASE_URL/ops/scheduler/tick" -H "X-Moderator-Token: $MODERATOR_TOKEN"
      curl -sS "$BASE_URL/api/public/posts/latest"
      ```
-  4. Expect the second tick action `daily_published`. If the first action is `waiting_publish_time`, the precondition was not met; do not mark complete.
+  4. Expect the second tick action `daily_published`. If the first action is `waiting_draft_window`, the draft window (`PUBLISH_TIME` minus `DRAFT_LEAD_TIME_HOURS`) has not opened; if it is `daily_draft_prepared`, the draft exists but `PUBLISH_TIME` has not arrived. In both cases the precondition was not met; do not mark complete.
 
 - [ ] `rejected`
   1. Create and reject a fresh draft:
@@ -75,6 +75,19 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   2. Verify the child is `awaiting_moderation`, has a new 900–1400 character body and a non-empty image, while the parent becomes `superseded`.
   3. Simulate image-provider failure and verify the parent keeps its previous working state.
   4. Repeat regeneration more than `MAX_REGENERATE_ATTEMPTS`; no attempt limit should block the moderator.
+
+- [ ] repeatable `Generate today's draft`
+  1. On a weekday, create the daily draft on demand and repeat the same call:
+     ```bash
+     FIRST=$(curl -sS -X POST "$BASE_URL/api/moderation/generate" -H "X-Moderator-Token: $MODERATOR_TOKEN")
+     printf '%s\n' "$FIRST"
+     SECOND=$(curl -sS -X POST "$BASE_URL/api/moderation/generate" -H "X-Moderator-Token: $MODERATOR_TOKEN")
+     printf '%s\n' "$SECOND"
+     ```
+  2. Verify both calls return `200`; the second carries `previous_draft_id` equal to the first `draft_id` and a message about the superseded version. No `409` may appear.
+  3. Verify in `post_drafts` that the second row has `parent_draft_id` of the first, `regenerate_attempts=1`, and that the first row is `superseded` while remaining in `/api/moderation/pending` with `reopen` available.
+  4. Simulate an image-provider failure on the third call and verify the second draft stays current (`awaiting_moderation`) with the queue unchanged.
+  5. On a Saturday-dated run verify `409 daily post is not scheduled`.
 
 - [ ] public post/digest and pipeline routes
   ```bash

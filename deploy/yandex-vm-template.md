@@ -1,7 +1,9 @@
 # Yandex Cloud VM Deploy Reference
 
 The canonical step-by-step guide is
-[`docs/deployment-guide.ru.md`](../docs/deployment-guide.ru.md).
+[`docs/deployment/deployment-guide.ru.md`](../docs/deployment/deployment-guide.ru.md).
+Console-by-console instructions for Yandex Cloud, REG.RU, GitHub, and the content
+providers live in [`docs/deployment/`](../docs/deployment/README.md).
 
 VM runtime layout:
 

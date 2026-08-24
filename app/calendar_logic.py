@@ -26,6 +26,18 @@ def parse_publish_time(value: str) -> time:
     return time(hour=int(hours), minute=int(minutes))
 
 
+def draft_generation_time(publish_time: str, lead_time_hours: int) -> time:
+    """Local time when the daily draft may be prepared: `publish_time` minus lead time.
+
+    Stage 1 keeps preparation inside the publication day, so a lead time that would
+    cross midnight opens the window at 00:00 instead of the previous evening.
+    """
+    publish = parse_publish_time(publish_time)
+    start_minutes = publish.hour * 60 + publish.minute - lead_time_hours * 60
+    start_minutes = max(start_minutes, 0)
+    return time(hour=start_minutes // 60, minute=start_minutes % 60)
+
+
 def publish_moment_for_date(target_date: date, publish_time: str, timezone: str) -> datetime:
     local_tz = ZoneInfo(timezone)
     local_dt = datetime.combine(target_date, parse_publish_time(publish_time), tzinfo=local_tz)

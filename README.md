@@ -25,7 +25,7 @@ uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 The local profile keeps demo moderator access enabled. Production settings,
 separate REG.RU static hosting, Yandex Cloud container requirements, password
 hash generation, and local/external-integration parity are documented in
-[`docs/deployment-guide.ru.md`](docs/deployment-guide.ru.md).
+[`docs/deployment/`](docs/deployment/README.md).
 
 ## Delivery and operations
 
@@ -33,9 +33,12 @@ hash generation, and local/external-integration parity are documented in
   external-provider checks, functional flow, and troubleshooting.
 - [`docs/manual-scenarios-checklist.md`](docs/manual-scenarios-checklist.md) —
   manual QA scenarios whose evidence cannot be replaced by unit tests.
-- [`docs/deployment-guide.ru.md`](docs/deployment-guide.ru.md) — Yandex Cloud
-  VM, persistent SQLite disk, REG.RU SFTP, GitHub Environment, first deploy,
-  backups, rollback, and incident diagnostics.
+- [`docs/deployment/`](docs/deployment/README.md) — deployment directory:
+  per-service UI walkthroughs for Yandex Cloud, REG.RU, content providers,
+  GitHub, and production acceptance in the moderator console.
+- [`docs/deployment/deployment-guide.ru.md`](docs/deployment/deployment-guide.ru.md) —
+  Yandex Cloud VM, persistent SQLite disk, REG.RU SFTP, GitHub Environment,
+  first deploy, backups, rollback, and incident diagnostics.
 
 Production delivery uses a single API replica:
 
@@ -58,6 +61,7 @@ Canonical Stage 1 API:
 - `GET /api/public/weeks/current`, `GET /api/public/weeks/{week_key}` - weekly archive page; `week_key` is the Sunday ISO date.
 - `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}` - latest digest or digest by key.
 - `GET /api/moderation/pending`, `GET /api/moderation/publications` - complete moderator work/publication history with backend-provided `allowed_actions`.
+- `POST /api/moderation/generate` - create today's daily draft on demand instead of waiting for `PUBLISH_TIME`. Repeating the call is allowed: it writes a new version next to the previous one, returns its id in `previous_draft_id` and moves it to `superseded`. Returns `409` only when the date carries no daily post, and `400` with the provider reason when generation fails.
 - `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore` - reversible manual lifecycle.
 - `GET /api/moderation/{draft_id}/events` - moderation history.
 - `GET /api/moderation/{draft_id}/prompts` - content/image prompt audit log for a draft.
@@ -96,7 +100,10 @@ Stage 1 content behavior:
 ## Scheduler and Stage 1 limitations
 
 - `SCHEDULER_ENABLED=false` by default. When enabled, the app starts the custom in-process `SchedulerRuntime`: one daemon thread calls `run_scheduler_tick()` every `SCHEDULER_INTERVAL_SECONDS`. This is not APScheduler or a durable/distributed job queue.
-- A scheduler tick returns `waiting_publish_time` before `PUBLISH_TIME`; it creates/uses a daily draft only at or after that time. `DRAFT_LEAD_TIME_HOURS` is configured but not currently used for pre-generation.
+- The daily draft is prepared ahead of publication: a tick creates/uses it from `PUBLISH_TIME` minus `DRAFT_LEAD_TIME_HOURS` (clamped to `00:00` of the same day) and returns `daily_draft_prepared` until `PUBLISH_TIME`. Before that window a tick returns `waiting_draft_window` with `draft_window_opens_at`. Publication itself still happens only at/after `PUBLISH_TIME`. To prepare the draft even earlier, the moderator uses **Generate today's draft** in the review queue (`POST /api/moderation/generate`); the scheduler then reuses that draft rather than creating a second one.
+- **Generate today's draft** is repeatable. An existing draft never blocks it: each run collects sources again, stores a new draft version with `parent_draft_id` and an incremented `regenerate_attempts`, and marks the replaced version `superseded` — only after the new one is written, so a failed run leaves the current draft untouched. The replacement inherits the previous cover when the image provider fails, and the superseded version stays in the queue with `reopen` available.
+- A draft prepared before `PUBLISH_TIME` keeps `moderation_deadline_at` at the publish moment instead of `created_at + MODERATION_SLA_MINUTES`, so lead-time preparation cannot expire the draft hours before it is due. A draft created at/after `PUBLISH_TIME` keeps the full SLA window.
+- Generation is all-or-nothing: because the cover is mandatory, an image-provider failure discards the draft entirely, including the generated `body_ru`. The tick then returns `daily_generation_failed`, and `GET /api/pipeline/status/latest` reports the provider reason as `last_error` plus a failed `scheduler` stage. The reason is held in memory only and is lost on restart.
 - With `SCHEDULER_AUTO_PUBLISH_APPROVED=true`, an approved draft is published by a tick at/after `PUBLISH_TIME`.
 - `POST /ops/publish-approved` publishes immediately and does not enforce `PUBLISH_TIME`; it is a manual local/operations override, not the normal scheduled path.
 - Moderation reminders are printed only to process stdout; no Telegram/email notification transport is implemented.
@@ -107,5 +114,5 @@ Stage 1 content behavior:
 
 ## Notes
 
-- Runtime UI in `app/static/index.html` is a responsive weekly archive and moderator workspace. Previous/next controls jump only to weeks containing public posts or a public digest and are disabled at archive boundaries; empty weeks are not navigable. A single empty state remains only when the entire archive has no public content.
+- Runtime UI in `app/static/index.html` is a responsive weekly archive and moderator workspace. Previous/next controls jump only to weeks containing public posts or a public digest and are disabled at archive boundaries; empty weeks are not navigable. A single empty state remains only when the entire archive has no public content. The review queue carries a **Generate today's draft** control for on-demand generation; it is disabled while another moderation action is running and reports provider failures as a toast.
 - Demo moderator credentials for local UX checks: `moderator / stage1-demo` (can be changed in `.env`).

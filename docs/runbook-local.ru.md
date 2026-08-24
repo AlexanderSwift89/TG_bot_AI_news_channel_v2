@@ -154,10 +154,13 @@ SCHEDULER_AUTO_PUBLISH_APPROVED=true
 
 Поведение:
 - Приложение использует собственный внутрипроцессный `SchedulerRuntime`: daemon-thread вызывает `run_scheduler_tick()` с заданным интервалом. Это не APScheduler; durable/distributed job storage отсутствует.
-- До `PUBLISH_TIME` tick возвращает `waiting_publish_time`; daily-драфт создаётся только в момент или после `PUBLISH_TIME`. `DRAFT_LEAD_TIME_HOURS` сейчас не используется.
-- Пн-Пт: планировщик в момент или после publish time создаёт/использует daily-драфт и при `SCHEDULER_AUTO_PUBLISH_APPROVED=true` публикует его после `approved`.
+- Окно подготовки черновика открывается в `PUBLISH_TIME` минус `DRAFT_LEAD_TIME_HOURS` (с ограничением снизу на `00:00` того же дня). До него tick возвращает `waiting_draft_window` и поле `draft_window_opens_at`. Внутри окна tick создаёт/использует daily-драфт и возвращает `daily_draft_prepared` вместе с `state` черновика; публикация по-прежнему ждёт `PUBLISH_TIME`. Чтобы подготовить черновик ещё раньше, нажмите **Generate today's draft** в очереди модератора или вызовите `POST /api/moderation/generate`; планировщик затем переиспользует этот черновик и не создаёт второй.
+- **Generate today's draft** можно вызывать повторно: наличие черновика не блокирует генерацию. Каждый запуск заново опрашивает источники и дописывает новую версию (`parent_draft_id` — заменённый черновик, `regenerate_attempts` + 1). Предыдущая версия переходит в `superseded` только после того, как новая сохранена, и остаётся доступной через `reopen`, поэтому упавшая генерация не ломает текущий черновик. Если image-провайдер не ответил, новая версия наследует обложку предыдущей (`metadata_json.image_fallback = inherited_parent_cover`).
+- У черновика, подготовленного до `PUBLISH_TIME`, `moderation_deadline_at` равен моменту публикации, а не `created_at + MODERATION_SLA_MINUTES`: ранняя подготовка не должна «просрочить» черновик за часы до публикации. Черновик, созданный в момент или после `PUBLISH_TIME`, сохраняет полное окно SLA.
+- Пн-Пт: планировщик создаёт/использует daily-драфт с момента открытия окна, а в момент или после publish time при `SCHEDULER_AUTO_PUBLISH_APPROVED=true` публикует его после `approved`.
 - Сб: день пропускается.
 - Вс: собирается digest за предыдущие даты Пн-Пт. В `week_key` сохраняется ISO-дата воскресенья, а `body_ru` оборачивает тела постов префиксом `Недельный AI digest:`; отдельной генерации summary нет.
+- Если генерация упала (чаще всего это ошибка провайдера на обязательной обложке), строка черновика не создаётся. Tick возвращает `daily_generation_failed` с причиной от провайдера, та же причина отдаётся в поле `last_error` и в упавшей стадии `scheduler` через `GET /api/pipeline/status/latest`. Причина хранится только в памяти процесса и теряется при рестарте.
 - Напоминания о модерации выводятся только в stdout процесса.
 - Связь weekday→topic фиксирована позицией: Пн-Пт используют `DAILY_TOPICS[0]`—`[4]`.
 
@@ -293,7 +296,21 @@ curl -i -X POST http://127.0.0.1:8000/api/moderation/non-existent/approve \
 
 ### 6.3 Ops-endpoint'ы (ручной триггер для реального прогона)
 
-Создание драфта из реальных источников через API:
+Создание сегодняшнего запланированного daily-драфта по требованию, не дожидаясь `PUBLISH_TIME`:
+
+```bash
+curl -sS -X POST http://127.0.0.1:8000/api/moderation/generate \
+  -H "X-Moderator-Token: change-me-token"
+```
+
+Ожидаемо: `200` с `draft_id`, `state=awaiting_moderation` и `post_date` в текущей дате сервисного
+часового пояса. Повторный вызов на ту же дату разрешён и тоже возвращает `200`: в ответе появляется
+`previous_draft_id`, новый драфт становится текущей версией дня, а предыдущий переходит в
+`superseded` и остаётся доступным для `reopen`. `409` означает, что дата приходится на
+субботу/воскресенье, для которых daily-поста нет. `400` возвращает ошибку провайдера, из-за которой
+генерация остановилась; в этом случае ранее созданный драфт остаётся текущим.
+
+Создание незапланированного драфта из реальных источников через compatibility-endpoint:
 
 ```bash
 curl -sS -X POST http://127.0.0.1:8000/ops/ingest \
@@ -453,6 +470,43 @@ print(*rows, sep='\n'); c.close()"
 2. Убедитесь, что драфт появился в `post_drafts`.
 3. Выполните approve и publish (секции 7.2-7.3).
 4. Если нужен режим с реальными внешними провайдерами, повторно проверьте smoke-check из секции 3.2.
+
+### Драфт не создаётся, таблица `post_drafts` пустая
+
+Одинаковый симптом дают две независимые причины.
+
+1. Ещё не открылось окно подготовки черновика: `PUBLISH_TIME` минус `DRAFT_LEAD_TIME_HOURS`.
+   При `PUBLISH_TIME=18:00` и `DRAFT_LEAD_TIME_HOURS=3` tick до 15:00 по местному времени
+   возвращает `waiting_draft_window` и ничего не делает, поэтому пустая очередь утром — штатное
+   поведение. Точное время открытия окна печатается в стадии `scheduler` ответа
+   `GET /api/pipeline/status/latest`. Уменьшите `PUBLISH_TIME`, увеличьте `DRAFT_LEAD_TIME_HOURS`
+   (максимум 24 — окно откроется в `00:00`) либо нажмите **Generate today's draft** в очереди
+   модератора / вызовите `POST /api/moderation/generate`.
+2. Генерация запускалась и упала. Поскольку `IMAGE_REQUIRED=true` делает обложку обязательной,
+   отказ image-провайдера отбрасывает весь драфт вместе с уже сгенерированным `body_ru`.
+   Посмотрите `GET /api/pipeline/status/latest`: причина провайдера будет в `last_error` и в
+   стадии `scheduler`.
+
+### YandexART падает с `URLError: _ssl.c:1063: The handshake operation timed out`
+
+Причина:
+- TCP-соединение с `llm.api.cloud.yandex.net` устанавливается, но TLS-handshake не завершается.
+  Это фильтрация на сети по SNI-имени хоста, а не проблема сервиса или ключей.
+
+Проверка:
+
+```bash
+python -c "import socket,ssl;h='llm.api.cloud.yandex.net';s=socket.create_connection((h,443),timeout=15);print('tcp ok');ssl.create_default_context().wrap_socket(s,server_hostname=h);print('tls ok')"
+```
+
+Строка `tcp ok` с последующим таймаутом handshake подтверждает фильтрацию по SNI. Повторите
+проверку из другой сети или через VPN: там та же команда печатает `tls ok`.
+
+Обходные пути на время фильтрации:
+- Запускать сервис из сети, из которой доступен Yandex Cloud (например, с production-ВМ в Yandex
+  Cloud).
+- Для локальной работы с UI и flow задать `IMAGE_PROVIDER=local` — детерминированная offline
+  SVG-обложка. Для production-контента так делать нельзя.
 
 ### Лента показывает `RSS item from ...` или битую обложку
 

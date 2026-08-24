@@ -495,6 +495,25 @@
       margin-bottom: 0;
     }
 
+    .queue-actions {
+      margin-bottom: 14px;
+      padding: 14px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface-2);
+    }
+
+    .queue-actions .btn {
+      width: 100%;
+    }
+
+    .queue-actions-hint {
+      margin: 10px 0 0;
+      color: var(--ink-soft);
+      font-size: 12px;
+      line-height: 1.6;
+    }
+
     .queue-item {
       position: relative;
       border: 0;
@@ -742,6 +761,15 @@
 
       <aside class="card">
         <div class="label">Review queue</div>
+        <div class="queue-actions">
+          <button class="btn" id="generateDraftBtn" type="button">Generate today's draft</button>
+          <p class="queue-actions-hint">
+            The scheduler prepares the daily draft at <code>PUBLISH_TIME</code> minus
+            <code>DRAFT_LEAD_TIME_HOURS</code>. Use this to prepare it even earlier, or to rebuild
+            it from fresh sources: every run adds a new version and marks the previous one
+            superseded. Generation calls the live providers and can take several minutes.
+          </p>
+        </div>
         <div id="queueList" role="listbox" aria-label="Review queue">
           <div class="notice">Loading queue…</div>
         </div>
@@ -802,12 +830,14 @@
     const archiveList = document.getElementById("archiveList");
     const previousWeekBtn = document.getElementById("previousWeekBtn");
     const nextWeekBtn = document.getElementById("nextWeekBtn");
+    const generateDraftBtn = document.getElementById("generateDraftBtn");
 
     let isModeratorAuthorized = false;
     let pendingDrafts = [];
     let selectedDraftId = null;
     let lastDaySummary = null;
     let actionInFlight = false;
+    let generationInFlight = false;
     let currentWeekKey = null;
     let previousWeekKey = null;
     let nextWeekKey = null;
@@ -1046,6 +1076,12 @@
         button.setAttribute("aria-disabled", String(disabled));
         button.setAttribute("aria-busy", String(actionInFlight));
       });
+      generateDraftBtn.disabled = actionInFlight;
+      generateDraftBtn.setAttribute("aria-disabled", String(actionInFlight));
+      generateDraftBtn.setAttribute("aria-busy", String(generationInFlight));
+      generateDraftBtn.textContent = generationInFlight
+        ? "Generating…"
+        : "Generate today's draft";
     }
 
     function setActionBusy(busy) {
@@ -1437,6 +1473,33 @@
       }
     }
 
+    async function generateDraftNow() {
+      if (actionInFlight) return;
+      generationInFlight = true;
+      setActionBusy(true);
+      showToast("Generating today's draft. This can take several minutes.", "info");
+      try {
+        const data = await apiFetch("/api/moderation/generate", {
+          method: "POST",
+          body: "{}",
+        });
+        selectedDraftId = data.draft_id || selectedDraftId;
+        await loadPendingDrafts();
+        showToast(
+          data.previous_draft_id
+            ? "New draft generated. The previous version is kept as superseded."
+            : "Draft generated and queued for moderation.",
+          "success",
+        );
+      } catch (error) {
+        showToast(`Could not generate the draft: ${error.message}`, "error");
+      } finally {
+        generationInFlight = false;
+        setActionBusy(false);
+      }
+      await loadPipeline();
+    }
+
     async function submitPublishNow() {
       if (actionInFlight) return;
       if (!selectedDraftId) {
@@ -1555,6 +1618,7 @@
     document.getElementById("reopenBtn").addEventListener("click", () => submitModeration("reopen"));
     document.getElementById("rejectBtn").addEventListener("click", () => submitModeration("reject"));
     document.getElementById("requestBtn").addEventListener("click", () => submitModeration("regenerate"));
+    generateDraftBtn.addEventListener("click", () => generateDraftNow());
 
     updateActionButtons(null);
 

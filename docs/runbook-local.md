@@ -151,10 +151,13 @@ SCHEDULER_AUTO_PUBLISH_APPROVED=true
 
 Behavior:
 - The app uses its own in-process `SchedulerRuntime`: one daemon thread calls `run_scheduler_tick()` at the configured interval. It is not APScheduler and has no durable/distributed job storage.
-- Before `PUBLISH_TIME`, a tick returns `waiting_publish_time`; a daily draft is created only at or after `PUBLISH_TIME`. `DRAFT_LEAD_TIME_HOURS` is currently not used.
-- Mon-Fri: scheduler prepares/uses the daily draft at or after publish time and, when `SCHEDULER_AUTO_PUBLISH_APPROVED=true`, publishes once its state is `approved`.
+- The draft window opens at `PUBLISH_TIME` minus `DRAFT_LEAD_TIME_HOURS` (clamped to `00:00` of the same day). Before it, a tick returns `waiting_draft_window` and reports `draft_window_opens_at`. Inside it, the tick creates/uses the daily draft and returns `daily_draft_prepared` plus the draft `state`; publication still waits for `PUBLISH_TIME`. To prepare the draft even earlier, use **Generate today's draft** in the moderator review queue or `POST /api/moderation/generate`; the scheduler then reuses that draft instead of creating a second one.
+- **Generate today's draft** is repeatable and never conflicts with an existing draft: each run fetches sources again and stores a new version (`parent_draft_id` = replaced draft, `regenerate_attempts` + 1). The previous version becomes `superseded` only after the new one is written and stays available through `reopen`; a failed run therefore leaves the current draft in place. If the image provider fails, the new version inherits the previous cover (`metadata_json.image_fallback = inherited_parent_cover`).
+- A draft prepared before `PUBLISH_TIME` gets `moderation_deadline_at` = publish moment, not `created_at + MODERATION_SLA_MINUTES`, so early preparation does not expire the draft before it is due. Drafts created at/after `PUBLISH_TIME` keep the full SLA window.
+- Mon-Fri: scheduler prepares/uses the daily draft from the draft window and, at/after publish time with `SCHEDULER_AUTO_PUBLISH_APPROVED=true`, publishes once its state is `approved`.
 - Sat: skip day.
 - Sun: builds a digest from the preceding Mon-Fri dates. It stores `week_key` as the Sunday ISO date and wraps the post bodies in `body_ru` beginning with `Недельный AI digest:`; this is not a separately generated summary.
+- When generation fails (most often a provider error while the mandatory cover is produced), no draft row is written. The tick returns `daily_generation_failed` with the provider reason, and the same reason is reported as `last_error` and a failed `scheduler` stage by `GET /api/pipeline/status/latest`. The reason is kept in memory only and is lost on restart.
 - Moderation reminders are emitted only to process stdout.
 - Weekday-to-topic mapping is positional and fixed: Monday-Friday use `DAILY_TOPICS[0]` through `[4]`.
 
@@ -290,7 +293,21 @@ Expected: `400` with `draft not found` (this means auth/session is correct).
 
 ### 6.3 Ops endpoints (manual trigger for real run)
 
-Create draft from real sources through API:
+Create today's scheduled daily draft on demand, without waiting for `PUBLISH_TIME`:
+
+```bash
+curl -sS -X POST http://127.0.0.1:8000/api/moderation/generate \
+  -H "X-Moderator-Token: change-me-token"
+```
+
+Expected: `200` with `draft_id`, `state=awaiting_moderation`, and `post_date` set to the current
+service-timezone date. Calling it again for the same date is allowed and returns `200`: the response
+carries `previous_draft_id`, the new draft becomes the current version of the day, and the previous
+one moves to `superseded` and stays reopenable. `409` means the date is a Saturday/Sunday, which
+carries no daily post. `400` reports the provider failure that stopped generation; in that case the
+previously generated draft stays current.
+
+Create an unscheduled draft from real sources through the compatibility endpoint:
 
 ```bash
 curl -sS -X POST http://127.0.0.1:8000/ops/ingest \
@@ -450,6 +467,42 @@ Verify:
 2. Confirm draft appears in `post_drafts`.
 3. Approve and publish explicitly (sections 7.2-7.3).
 4. Re-check provider smoke checks from section 3.2 if your scenario requires real external providers.
+
+### No draft is created and `post_drafts` stays empty
+
+Two independent causes produce the same symptom.
+
+1. The draft window has not opened yet. It opens at `PUBLISH_TIME` minus `DRAFT_LEAD_TIME_HOURS`,
+   so with `PUBLISH_TIME=18:00` and `DRAFT_LEAD_TIME_HOURS=3` a tick does nothing but return
+   `waiting_draft_window` until 15:00 local time, and an empty queue before that is expected.
+   `GET /api/pipeline/status/latest` spells the opening time out in the `scheduler` stage. Lower
+   `PUBLISH_TIME`, raise `DRAFT_LEAD_TIME_HOURS` (max 24, which opens the window at `00:00`), or use
+   **Generate today's draft** in the review queue / `POST /api/moderation/generate` to prepare it now.
+2. Generation ran and failed. Because `IMAGE_REQUIRED=true` makes the cover mandatory, a failing
+   image provider discards the whole draft, including the already generated `body_ru`. Check
+   `GET /api/pipeline/status/latest`: `last_error` and the `scheduler` stage carry the provider
+   reason.
+
+### YandexART fails with `URLError: _ssl.c:1063: The handshake operation timed out`
+
+Cause:
+- The TCP connection to `llm.api.cloud.yandex.net` succeeds but the TLS handshake never completes.
+  This is network-side filtering on the SNI hostname, not a service or credentials problem.
+
+Confirm:
+
+```bash
+python -c "import socket,ssl;h='llm.api.cloud.yandex.net';s=socket.create_connection((h,443),timeout=15);print('tcp ok');ssl.create_default_context().wrap_socket(s,server_hostname=h);print('tls ok')"
+```
+
+A `tcp ok` line followed by a handshake timeout confirms SNI-based filtering. Verify it from a
+different network or VPN; the same command from an unfiltered network prints `tls ok`.
+
+Workarounds while the network is filtered:
+- Run the service from a network that can reach Yandex Cloud (for example the Yandex Cloud VM used
+  for production).
+- For local UI and flow work, set `IMAGE_PROVIDER=local` to use the deterministic offline SVG cover.
+  Do not use this for production content.
 
 ### Feed shows `RSS item from ...` or a broken cover
 

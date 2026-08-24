@@ -37,10 +37,14 @@
 
 ### 4.1 Расписание публикаций
 
-- **WHEN** выполняется scheduler tick до `publish_time`,
-  **THEN** сервис возвращает `waiting_publish_time` и не создаёт ежедневный черновик.
+- **WHEN** выполняется scheduler tick рабочего дня до `publish_time - draft_lead_time_hours`,
+  **THEN** сервис возвращает `waiting_draft_window` с полем `draft_window_opens_at` и не создаёт ежедневный черновик.
+- **WHEN** выполняется scheduler tick рабочего дня в окне `[publish_time - draft_lead_time_hours, publish_time)`,
+  **THEN** сервис находит или создаёт черновик дня и возвращает `daily_draft_prepared` вместе с его `state`, но не публикует его.
 - **WHEN** выполняется первый scheduler tick рабочего дня в `publish_time` или позже,
   **THEN** сервис находит или создаёт черновик дня и пытается опубликовать его только при статусе `approved`.
+- **WHEN** воскресный scheduler tick выполняется до `publish_time`,
+  **THEN** сервис возвращает `waiting_publish_time` и не строит дайджест.
 - **WHEN** scheduler повторно выполняется после ручного `approved` в `publish_time` или позже,
   **THEN** approved-черновик публикуется; само действие `approve` публикацию не запускает.
 - **WHEN** авторизованный оператор вызывает `POST /ops/publish-approved`,
@@ -51,7 +55,16 @@
   **THEN** сервис строит дайджест по предыдущим пяти рабочим дням и сохраняет его в `weekly_summaries`.
 - **AND** дайджест не создаёт запись в `published_posts` и не появляется в ежедневном `/feed`;
   он доступен через `/api/public/digest/latest` и `/api/public/digest/{week_key}`.
-- Параметр `draft_lead_time_hours` зарезервирован: создание черновика до `publish_time` — `planned/future`.
+- **WHEN** черновик дня создан до `publish_time`,
+  **THEN** `moderation_deadline_at` равен моменту публикации этого дня, а не `created_at + moderation_sla_minutes`.
+- **WHEN** модератор вызывает `POST /api/moderation/generate` и черновик на эту дату уже существует,
+  **THEN** сервис заново собирает источники, дописывает новую версию черновика с `parent_draft_id`
+  и `regenerate_attempts + 1`, возвращает `previous_draft_id` и переводит заменённую версию в `superseded`.
+- **AND** заменённая версия переводится в `superseded` только после успешного сохранения новой:
+  при ошибке генерации текущий черновик дня не меняется.
+- **AND** при отказе image-провайдера новая версия наследует обложку заменяемой
+  (`metadata_json.image_fallback = inherited_parent_cover`).
+- Параметр `draft_lead_time_hours` реализован: он открывает окно подготовки черновика и ограничен снизу `00:00` того же дня (перенос на предыдущие сутки — `planned/future`).
 
 ### 4.2 Ротация тем
 
@@ -220,7 +233,7 @@
 - `moderation_required = true`
 - `moderation_sla_minutes = 30`
 - `on_moderation_timeout = "skip"`
-- `draft_lead_time_hours = 3` — зарезервирован для `planned/future`, scheduler Stage 1 его не использует
+- `draft_lead_time_hours = 3` — окно подготовки черновика открывается в `publish_time` минус это значение (не раньше `00:00` того же дня)
 - `moderation_reminders_minutes = [60, 30]`
 - `max_regenerate_attempts = 0` — legacy-настройка; ручная regenerate не ограничивается
 - `post_body_min_chars = 900`

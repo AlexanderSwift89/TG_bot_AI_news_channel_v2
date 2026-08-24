@@ -10,7 +10,9 @@ from zoneinfo import ZoneInfo
 from app.calendar_logic import (
     day_decision,
     digest_window_dates,
+    draft_generation_time,
     parse_publish_time,
+    publish_moment_for_date,
     week_key_for_date,
 )
 from app.config import Settings
@@ -19,7 +21,7 @@ from app.db import Database
 from app.dedup import select_items_with_ratio
 from app.models import Draft, DraftState, RawNewsItem, SourceLink
 from app.sources import SourceClient
-from app.state_machine import allowed_actions, ensure_transition, is_final_state
+from app.state_machine import allowed_actions, can_transition, ensure_transition, is_final_state
 
 ServiceMethod = TypeVar("ServiceMethod", bound=Callable[..., Any])
 
@@ -74,6 +76,8 @@ class AINewsService:
         self.db = db
         self.generator = generator
         self.sources = SourceClient(settings)
+        # Stage 1 keeps the last generation failure in memory only; it is lost on restart.
+        self.last_pipeline_error: str | None = None
         self.db.init_schema()
         self._reconcile_persisted_data()
 
@@ -245,7 +249,16 @@ class AINewsService:
         return image_url
 
     @synchronized
-    def ingest_from_sources(self, scheduled_post_date: str | None = None) -> Draft:
+    def ingest_from_sources(
+        self,
+        scheduled_post_date: str | None = None,
+        *,
+        moderation_deadline_floor: datetime | None = None,
+        parent_draft_id: str | None = None,
+        regenerate_attempts: int = 0,
+        extra_metadata: dict[str, str] | None = None,
+        fallback_image_url: str | None = None,
+    ) -> Draft:
         topic = self.resolve_topic_for_date(scheduled_post_date)
         gnews_query = self._build_gnews_query_for_topic(topic)
         rss_items = self.sources.fetch_rss(self.settings.rss_urls)
@@ -260,6 +273,11 @@ class AINewsService:
             scheduled_post_date=scheduled_post_date,
             topic=topic,
             source_warnings=source_warnings,
+            moderation_deadline_floor=moderation_deadline_floor,
+            parent_draft_id=parent_draft_id,
+            regenerate_attempts=regenerate_attempts,
+            extra_metadata=extra_metadata,
+            fallback_image_url=fallback_image_url,
         )
 
     @synchronized
@@ -273,6 +291,7 @@ class AINewsService:
         parent_draft_id: str | None = None,
         regenerate_attempts: int = 0,
         moderation_deadline_at: datetime | None = None,
+        moderation_deadline_floor: datetime | None = None,
         extra_metadata: dict[str, str] | None = None,
         persist_raw_items: bool = True,
         fallback_image_url: str | None = None,
@@ -357,6 +376,9 @@ class AINewsService:
         deadline = moderation_deadline_at or (
             created_at + timedelta(minutes=self.settings.moderation_sla_minutes)
         )
+        if moderation_deadline_floor is not None and moderation_deadline_floor > deadline:
+            # A draft prepared ahead of PUBLISH_TIME must stay reviewable until publication.
+            deadline = moderation_deadline_floor
         draft = Draft(
             draft_id=str(uuid.uuid4()),
             state="draft_created",
@@ -384,18 +406,33 @@ class AINewsService:
         self._run_moderation_reminders(now=datetime.utcnow())
 
         publish_time = parse_publish_time(self.settings.publish_time)
-        if now_local.time() < publish_time:
-            result["action"] = "waiting_publish_time"
-            return result
-
+        generation_time = draft_generation_time(
+            self.settings.publish_time,
+            self.settings.draft_lead_time_hours,
+        )
         decision = day_decision(today)
         if decision.should_skip_day:
             result["action"] = "skip_day"
             return result
 
         if decision.should_publish_daily:
-            draft_id = self._ensure_daily_draft(today.isoformat())
+            if now_local.time() < generation_time:
+                result["action"] = "waiting_draft_window"
+                result["draft_window_opens_at"] = generation_time.strftime("%H:%M")
+                return result
+            try:
+                draft_id = self._ensure_daily_draft(today.isoformat())
+            except Exception as exc:
+                result["action"] = "daily_generation_failed"
+                result["error"] = str(exc)
+                return result
             draft_state = self._draft_state(draft_id)
+            if now_local.time() < publish_time:
+                # Lead-time window: the draft is ready, publication still waits for PUBLISH_TIME.
+                result["action"] = "daily_draft_prepared"
+                result["state"] = draft_state
+                result["draft_id"] = draft_id
+                return result
             if self.settings.scheduler_auto_publish_approved and draft_state == "approved":
                 # Scheduler may auto-publish once; moderator can still unpublish/republish manually.
                 if self._is_post_published_for_date(today.isoformat()):
@@ -409,6 +446,9 @@ class AINewsService:
             return result
 
         if decision.should_publish_digest:
+            if now_local.time() < publish_time:
+                result["action"] = "waiting_publish_time"
+                return result
             week_dates = digest_window_dates(today)
             digest_body = self.build_weekly_digest(
                 week_key=today.isoformat(),
@@ -418,6 +458,28 @@ class AINewsService:
             return result
 
         return result
+
+    @synchronized
+    def generate_daily_draft_now(self, now: datetime | None = None) -> dict[str, str]:
+        """Create the daily draft on moderator demand, without waiting for PUBLISH_TIME.
+
+        An already generated draft is never a blocker: the new version is written next to
+        the previous one, becomes the current draft of the day and inherits its cover if
+        the image provider fails. The replaced draft moves to `superseded` and stays
+        reopenable, so nothing generated earlier is lost.
+        """
+        today = self._resolve_local_now(now).date()
+        post_date = today.isoformat()
+        if not day_decision(today).should_publish_daily:
+            raise ValueError(f"daily post is not scheduled for {post_date}")
+        previous_draft_id = self._existing_daily_draft(post_date)
+        draft_id = self._create_daily_draft(post_date, parent_draft_id=previous_draft_id)
+        return {
+            "draft_id": draft_id,
+            "state": self._draft_state(draft_id),
+            "post_date": post_date,
+            "previous_draft_id": previous_draft_id or "",
+        }
 
     def transition_state(self, current: DraftState, target: DraftState) -> DraftState:
         ensure_transition(current, target)
@@ -572,9 +634,7 @@ class AINewsService:
                 parent_draft_id=draft_id,
                 regenerate_attempts=attempts + 1,
             )
-            if current != "superseded":
-                target = self.transition_state(current, "superseded")
-                self._set_state(draft_id, target)
+            self._supersede_draft(draft_id)
             effective_draft_id = new_draft.draft_id
             target = new_draft.state
         else:
@@ -660,20 +720,7 @@ class AINewsService:
                 f"cannot regenerate: news corpus is empty for {scheduled_post_date} "
                 f"in timezone {self.settings.timezone}"
             )
-        parent_cover = self.db.conn.execute(
-            """
-            SELECT COALESCE(NULLIF(d.image_url, ''), NULLIF(p.image_url, '')) AS image_url
-            FROM post_drafts d
-            LEFT JOIN published_posts p ON p.draft_id = d.draft_id
-            WHERE d.draft_id = ?
-            """,
-            (parent_draft_id,),
-        ).fetchone()
-        fallback_image_url = (
-            str(parent_cover["image_url"])
-            if parent_cover is not None and parent_cover["image_url"]
-            else None
-        )
+        fallback_image_url = self._draft_cover_url(parent_draft_id)
         return self.ingest_and_prepare(
             corpus,
             scheduled_post_date=scheduled_post_date,
@@ -683,6 +730,7 @@ class AINewsService:
             regenerate_attempts=regenerate_attempts,
             moderation_deadline_at=datetime.utcnow()
             + timedelta(minutes=self.settings.moderation_sla_minutes),
+            moderation_deadline_floor=self._daily_moderation_deadline_floor(scheduled_post_date),
             extra_metadata={"regenerated_from": parent_draft_id},
             persist_raw_items=False,
             fallback_image_url=fallback_image_url,
@@ -1054,7 +1102,7 @@ class AINewsService:
         ).fetchone()
         return row["state"] if row else "unknown"
 
-    def _ensure_daily_draft(self, post_date: str) -> str:
+    def _existing_daily_draft(self, post_date: str) -> str | None:
         row = self.db.conn.execute(
             """
             SELECT draft_id FROM post_drafts
@@ -1065,10 +1113,80 @@ class AINewsService:
             """,
             (post_date,),
         ).fetchone()
-        if row:
-            return row["draft_id"]
-        draft = self.ingest_from_sources(scheduled_post_date=post_date)
+        return row["draft_id"] if row else None
+
+    def _daily_moderation_deadline_floor(self, post_date: str) -> datetime:
+        """Publish moment of the day, as naive UTC, used as the SLA floor for early drafts."""
+        publish_moment = publish_moment_for_date(
+            date.fromisoformat(post_date),
+            self.settings.publish_time,
+            self.settings.timezone,
+        )
+        return publish_moment.astimezone(UTC).replace(tzinfo=None)
+
+    def _draft_cover_url(self, draft_id: str) -> str | None:
+        """Cover of an existing draft, including the one kept by its publication."""
+        row = self.db.conn.execute(
+            """
+            SELECT COALESCE(NULLIF(d.image_url, ''), NULLIF(p.image_url, '')) AS image_url
+            FROM post_drafts d
+            LEFT JOIN published_posts p ON p.draft_id = d.draft_id
+            WHERE d.draft_id = ?
+            """,
+            (draft_id,),
+        ).fetchone()
+        if row is None or not row["image_url"]:
+            return None
+        return str(row["image_url"])
+
+    def _supersede_draft(self, draft_id: str) -> str:
+        """Mark a replaced draft as `superseded`; the moderator can still reopen it."""
+        current = self.normalize_state(self._draft_state(draft_id))
+        if current == "superseded":
+            return current
+        if not can_transition(current, "superseded"):
+            # Legacy or unknown row: the newer draft already wins by created_at, so keep the
+            # old state instead of failing a generation that has produced a valid draft.
+            return current
+        self._set_state(draft_id, "superseded")
+        return "superseded"
+
+    def _create_daily_draft(self, post_date: str, *, parent_draft_id: str | None = None) -> str:
+        """Generate the daily draft from live sources, optionally replacing a previous version."""
+        attempts = 0
+        extra_metadata: dict[str, str] | None = None
+        fallback_image_url: str | None = None
+        if parent_draft_id:
+            row = self.db.conn.execute(
+                "SELECT regenerate_attempts FROM post_drafts WHERE draft_id = ?",
+                (parent_draft_id,),
+            ).fetchone()
+            attempts = int(row["regenerate_attempts"]) + 1 if row else 1
+            extra_metadata = {"regenerated_from": parent_draft_id}
+            fallback_image_url = self._draft_cover_url(parent_draft_id)
+        try:
+            draft = self.ingest_from_sources(
+                scheduled_post_date=post_date,
+                moderation_deadline_floor=self._daily_moderation_deadline_floor(post_date),
+                parent_draft_id=parent_draft_id,
+                regenerate_attempts=attempts,
+                extra_metadata=extra_metadata,
+                fallback_image_url=fallback_image_url,
+            )
+        except Exception as exc:
+            self.last_pipeline_error = f"{post_date}: {exc}"
+            raise
+        self.last_pipeline_error = None
+        # Supersede only after the replacement exists: a failed run must keep the old draft current.
+        if parent_draft_id:
+            self._supersede_draft(parent_draft_id)
         return draft.draft_id
+
+    def _ensure_daily_draft(self, post_date: str) -> str:
+        existing = self._existing_daily_draft(post_date)
+        if existing:
+            return existing
+        return self._create_daily_draft(post_date)
 
     def _apply_moderation_sla(self, now: datetime) -> None:
         rows = self.db.conn.execute(

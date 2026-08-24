@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app.calendar_logic import week_key_for_date
 from app.moderation_api import build_app
 from app.config import Settings
 from app.content_generation import ContentGenerator
@@ -264,41 +266,52 @@ def test_week_page_contains_only_public_daily_posts_and_public_digest(
     settings,
     sample_raw_items,
 ) -> None:
-    monday_id = publish_for_date(service, sample_raw_items, "2026-08-03", "week-mon")
-    publish_for_date(service, sample_raw_items, "2026-08-04", "week-tue")
-    publish_for_date(service, sample_raw_items, "2026-08-24", "week-next")
-    service.build_weekly_digest(
-        "2026-08-09",
-        ["2026-08-03", "2026-08-04", "2026-08-05", "2026-08-06", "2026-08-07"],
+    # Anchor the archive relative to the current week so that `weeks/current` always has to
+    # fall back to a past week, whatever calendar date the suite runs on.
+    current_sunday = week_key_for_date(datetime.now(tz=ZoneInfo(settings.timezone)).date())
+    archive_sunday = current_sunday - timedelta(days=21)
+    gap_sundays = [archive_sunday + timedelta(days=7), archive_sunday + timedelta(days=14)]
+    later_sunday = current_sunday + timedelta(days=7)
+    archive_week = [(archive_sunday - timedelta(days=6 - offset)).isoformat() for offset in range(5)]
+    archive_key = archive_sunday.isoformat()
+
+    monday_id = publish_for_date(service, sample_raw_items, archive_week[0], "week-mon")
+    publish_for_date(service, sample_raw_items, archive_week[1], "week-tue")
+    publish_for_date(
+        service,
+        sample_raw_items,
+        (later_sunday - timedelta(days=6)).isoformat(),
+        "week-next",
     )
+    service.build_weekly_digest(archive_key, archive_week)
     client = TestClient(build_app(settings=settings, service=service))
 
-    page = client.get("/api/public/weeks/2026-08-09")
+    page = client.get(f"/api/public/weeks/{archive_key}")
     assert page.status_code == 200
-    assert [item["post_date"] for item in page.json()["posts"]] == ["2026-08-03", "2026-08-04"]
-    assert page.json()["digest"]["week_key"] == "2026-08-09"
+    assert [item["post_date"] for item in page.json()["posts"]] == archive_week[:2]
+    assert page.json()["digest"]["week_key"] == archive_key
     monday_body = page.json()["posts"][0]["body_ru"]
     assert page.json()["previous_week_key"] is None
-    assert page.json()["next_week_key"] == "2026-08-30"
+    assert page.json()["next_week_key"] == later_sunday.isoformat()
     assert page.json()["is_current"] is False
     current = client.get("/api/public/weeks/current")
     assert current.status_code == 200
-    assert current.json()["week_key"] == "2026-08-09"
+    assert current.json()["week_key"] == archive_key
     assert current.json()["is_current"] is False
     assert client.get("/api/public/digest/latest").status_code == 200
-    assert client.get("/api/public/digest/2026-08-09").status_code == 200
-    assert client.get("/api/public/digest/2026-08-16").status_code == 404
+    assert client.get(f"/api/public/digest/{archive_key}").status_code == 200
+    assert client.get(f"/api/public/digest/{gap_sundays[0].isoformat()}").status_code == 404
 
     service.hide(monday_id, "hide-week-monday", "moderator")
-    refreshed = client.get("/api/public/weeks/2026-08-09").json()
-    assert [item["post_date"] for item in refreshed["posts"]] == ["2026-08-04"]
+    refreshed = client.get(f"/api/public/weeks/{archive_key}").json()
+    assert [item["post_date"] for item in refreshed["posts"]] == archive_week[1:2]
     assert monday_body not in refreshed["digest"]["body_ru"]
 
-    assert client.get("/api/public/weeks/2026-08-16").status_code == 404
-    assert client.get("/api/public/weeks/2026-08-23").status_code == 404
-    next_page = client.get("/api/public/weeks/2026-08-30")
+    for gap_sunday in gap_sundays:
+        assert client.get(f"/api/public/weeks/{gap_sunday.isoformat()}").status_code == 404
+    next_page = client.get(f"/api/public/weeks/{later_sunday.isoformat()}")
     assert next_page.status_code == 200
-    assert next_page.json()["previous_week_key"] == "2026-08-09"
+    assert next_page.json()["previous_week_key"] == archive_key
     assert next_page.json()["next_week_key"] is None
 
 

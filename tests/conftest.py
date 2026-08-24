@@ -11,6 +11,16 @@ from app.models import RawNewsItem
 from app.service import AINewsService
 
 
+@pytest.fixture(scope="session", autouse=True)
+def isolate_settings_from_local_env() -> None:
+    """Build every Settings() in the suite from code defaults, never from the local .env.
+
+    Schedule-dependent assertions (publish time, draft lead time, SLA) must not change
+    with the developer's own configuration.
+    """
+    Settings.model_config["env_file"] = None
+
+
 @pytest.fixture()
 def settings() -> Settings:
     return Settings(
@@ -26,6 +36,8 @@ def settings() -> Settings:
         rss_urls=[],
         publish_time="09:00",
         timezone="Europe/Moscow",
+        draft_lead_time_hours=3,
+        moderation_sla_minutes=30,
         max_regenerate_attempts=0,
         post_body_min_chars=900,
         post_body_max_chars=1400,
