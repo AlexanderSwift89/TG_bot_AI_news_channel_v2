@@ -675,6 +675,7 @@
     <nav class="tabs hidden" id="primaryTabs" aria-label="Primary navigation" role="tablist">
       <button class="tab active" id="tab-public-feed" data-tab="public-feed" role="tab" aria-controls="public-feed" aria-selected="true" tabindex="0">Public feed</button>
       <button class="tab restricted hidden" id="tab-moderation" data-tab="moderation" role="tab" aria-controls="moderation" aria-selected="false" tabindex="-1">Editorial desk</button>
+      <button class="tab restricted hidden" id="tab-digest" data-tab="digest" role="tab" aria-controls="digest" aria-selected="false" tabindex="-1">Weekly digest</button>
       <button class="tab restricted hidden" id="tab-ops" data-tab="ops" role="tab" aria-controls="ops" aria-selected="false" tabindex="-1">Release control</button>
     </nav>
 
@@ -747,6 +748,7 @@
           <button class="btn" id="reopenBtn">Reopen</button>
           <button class="btn reject" id="rejectBtn">Reject</button>
           <button class="btn" id="requestBtn">Regenerate</button>
+          <button class="btn" id="regenerateImageBtn">Regenerate cover</button>
         </div>
 
         <div class="history" id="historyBox">
@@ -768,10 +770,54 @@
             <code>DRAFT_LEAD_TIME_HOURS</code>. Use this to prepare it even earlier, or to rebuild
             it from fresh sources: every run adds a new version and marks the previous one
             superseded. Generation calls the live providers and can take several minutes.
+            On Saturday the calendar has no scheduled post, so the button asks for confirmation
+            and then prepares a manual off-schedule draft that you publish yourself.
           </p>
         </div>
         <div id="queueList" role="listbox" aria-label="Review queue">
           <div class="notice">Loading queue…</div>
+        </div>
+      </aside>
+    </section>
+
+    <section id="digest" class="panel moderation-layout" role="tabpanel" aria-labelledby="tab-digest" hidden>
+      <article class="card">
+        <div class="label" id="digestLabel">Digest: no week selected</div>
+        <h2 class="title" id="digestTitle">Sunday digest</h2>
+        <div class="meta" id="digestMeta">week: n/a</div>
+        <img class="cover hidden" id="digestCover" alt="Digest cover preview" />
+        <div class="post-text" id="digestBody">
+          Select a week to review its Sunday digest.
+        </div>
+        <div class="notice image-warning hidden" id="digestImageWarning" role="status"></div>
+        <div class="label">Source articles</div>
+        <ol class="sources" id="digestSources">
+          <li>Select a week to review its sources.</li>
+        </ol>
+
+        <div class="buttons">
+          <button class="btn approve" id="digestRegenerateBtn">Regenerate digest</button>
+          <button class="btn" id="digestRegenerateImageBtn">Regenerate cover</button>
+        </div>
+
+        <div class="label" style="margin-top: 16px;">Generation prompts</div>
+        <div class="prompt-logs" id="digestPromptLogs">
+          <div class="notice">Select a week to inspect the prompts used to generate its digest.</div>
+        </div>
+      </article>
+
+      <aside class="card">
+        <div class="label">Weeks</div>
+        <div class="queue-actions">
+          <p class="queue-actions-hint">
+            The Sunday digest is assembled from the public Monday-Saturday posts of the week.
+            <strong>Regenerate digest</strong> rebuilds the text and the cover from the posts that
+            are public right now; <strong>Regenerate cover</strong> replaces only the image and
+            keeps the digest text. Both calls reach the live providers and can take a while.
+          </p>
+        </div>
+        <div id="digestList" role="listbox" aria-label="Digest weeks">
+          <div class="notice">Loading weeks…</div>
         </div>
       </aside>
     </section>
@@ -831,6 +877,14 @@
     const previousWeekBtn = document.getElementById("previousWeekBtn");
     const nextWeekBtn = document.getElementById("nextWeekBtn");
     const generateDraftBtn = document.getElementById("generateDraftBtn");
+    const digestList = document.getElementById("digestList");
+    const digestPromptLogs = document.getElementById("digestPromptLogs");
+    const digestImageWarning = document.getElementById("digestImageWarning");
+    const digestRegenerateBtn = document.getElementById("digestRegenerateBtn");
+    const digestRegenerateImageBtn = document.getElementById("digestRegenerateImageBtn");
+
+    // Backend action names map to hyphenated endpoint paths.
+    const actionPaths = { regenerate_image: "regenerate-image" };
 
     let isModeratorAuthorized = false;
     let pendingDrafts = [];
@@ -841,6 +895,9 @@
     let currentWeekKey = null;
     let previousWeekKey = null;
     let nextWeekKey = null;
+    let digestWeeks = [];
+    let selectedDigestKey = null;
+    let digestActionInFlight = false;
 
     function setPostFallback() {
       currentWeekKey = null;
@@ -1060,6 +1117,7 @@
       const reopenBtn = document.getElementById("reopenBtn");
       const rejectBtn = document.getElementById("rejectBtn");
       const requestBtn = document.getElementById("requestBtn");
+      const regenerateImageBtn = document.getElementById("regenerateImageBtn");
       const actionButtons = [
         [approveBtn, "approve"],
         [publishBtn, "publish"],
@@ -1069,6 +1127,7 @@
         [reopenBtn, "reopen"],
         [rejectBtn, "reject"],
         [requestBtn, "regenerate"],
+        [regenerateImageBtn, "regenerate_image"],
       ];
       actionButtons.forEach(([button, action]) => {
         const disabled = actionInFlight || !actions.has(action);
@@ -1260,7 +1319,8 @@
       const publicationMeta = draft.publication_visibility
         ? ` · site: ${draft.publication_visibility} · post date: ${draft.publication_post_date || "n/a"}`
         : "";
-      document.getElementById("draftMeta").textContent = `${draft.state}${publicationMeta} · ${bodyLength} characters · ${provider} · due ${formatDate(draft.moderation_deadline_at)}`;
+      const manualMeta = draft.manual_day_post ? " · manual off-schedule post" : "";
+      document.getElementById("draftMeta").textContent = `${draft.state}${publicationMeta}${manualMeta} · ${bodyLength} characters · ${provider} · due ${formatDate(draft.moderation_deadline_at)}`;
       renderEditorialText(document.getElementById("draftBody"), draft.body_ru, true);
       const cover = document.getElementById("draftCover");
       if (draft.image_url) {
@@ -1445,7 +1505,8 @@
       };
       setActionBusy(true);
       try {
-        const data = await apiFetch(`/api/moderation/${encodeURIComponent(selectedDraftId)}/${action}`, {
+        const path = actionPaths[action] || action;
+        const data = await apiFetch(`/api/moderation/${encodeURIComponent(selectedDraftId)}/${path}`, {
           method: "POST",
           body: JSON.stringify(payload),
         });
@@ -1460,6 +1521,7 @@
           approve: "Draft approved.",
           reject: "Draft rejected.",
           regenerate: "A new variant was generated.",
+          regenerate_image: "A new cover was generated; the text is unchanged.",
           reopen: "Draft reopened.",
           unpublish: "Story unpublished.",
           hide: "Story hidden from the public site.",
@@ -1473,7 +1535,7 @@
       }
     }
 
-    async function generateDraftNow() {
+    async function generateDraftNow(allowSkippedDay = false) {
       if (actionInFlight) return;
       generationInFlight = true;
       setActionBusy(true);
@@ -1481,7 +1543,7 @@
       try {
         const data = await apiFetch("/api/moderation/generate", {
           method: "POST",
-          body: "{}",
+          body: JSON.stringify({ allow_skipped_day: allowSkippedDay }),
         });
         selectedDraftId = data.draft_id || selectedDraftId;
         await loadPendingDrafts();
@@ -1492,6 +1554,22 @@
           "success",
         );
       } catch (error) {
+        // Saturday carries no scheduled post: offer the explicit manual off-schedule run.
+        if (!allowSkippedDay && /daily post is not scheduled for/.test(error.message)) {
+          generationInFlight = false;
+          setActionBusy(false);
+          const confirmed = window.confirm(
+            `${error.message}.\n\nCreate a manual off-schedule post for this day anyway? `
+            + "The scheduler will not publish it — you publish it yourself.",
+          );
+          if (confirmed) {
+            await generateDraftNow(true);
+            return;
+          }
+          showToast("Off-schedule generation cancelled.", "info");
+          await loadPipeline();
+          return;
+        }
         showToast(`Could not generate the draft: ${error.message}`, "error");
       } finally {
         generationInFlight = false;
@@ -1520,6 +1598,189 @@
         showToast(`Could not publish the story: ${error.message}`, "error");
       } finally {
         setActionBusy(false);
+      }
+    }
+
+    function updateDigestButtons(digest) {
+      const actions = new Set(
+        digest && Array.isArray(digest.allowed_actions) ? digest.allowed_actions : [],
+      );
+      [
+        [digestRegenerateBtn, "regenerate"],
+        [digestRegenerateImageBtn, "regenerate_image"],
+      ].forEach(([button, action]) => {
+        const disabled = digestActionInFlight || !actions.has(action);
+        button.disabled = disabled;
+        button.setAttribute("aria-disabled", String(disabled));
+        button.setAttribute("aria-busy", String(digestActionInFlight));
+      });
+    }
+
+    function setDigestBusy(busy) {
+      digestActionInFlight = busy;
+      updateDigestButtons(digestWeeks.find((item) => item.week_key === selectedDigestKey) || null);
+    }
+
+    function renderDigestDetails(digest) {
+      const cover = document.getElementById("digestCover");
+      const label = document.getElementById("digestLabel");
+      const title = document.getElementById("digestTitle");
+      const meta = document.getElementById("digestMeta");
+      if (!digest) {
+        label.textContent = "Digest: no week selected";
+        title.textContent = "Sunday digest";
+        meta.textContent = "week: n/a";
+        cover.removeAttribute("src");
+        cover.classList.add("hidden");
+        digestImageWarning.classList.add("hidden");
+        digestImageWarning.textContent = "";
+        renderEditorialText(
+          document.getElementById("digestBody"),
+          "Select a week to review its Sunday digest.",
+        );
+        renderSourceLinks(
+          document.getElementById("digestSources"),
+          [],
+          "Select a week to review its sources.",
+        );
+        renderPromptLogs(
+          digestPromptLogs,
+          [],
+          "Select a week to inspect the prompts used to generate its digest.",
+        );
+        updateDigestButtons(null);
+        return;
+      }
+      label.textContent = `Digest ${digest.week_key}`;
+      title.textContent = digest.title || "Sunday digest";
+      const state = digest.body_ru ? (digest.visibility || "unknown") : "not built yet";
+      meta.textContent = `${digest.window_start} — ${digest.window_end} · ${state} · `
+        + `${digest.post_count} public posts · ${digest.image_provider || "n/a"}`;
+      if (digest.image_url) {
+        cover.src = digest.image_url;
+        cover.alt = digest.title || "Digest cover preview";
+        cover.classList.remove("hidden");
+      } else {
+        cover.removeAttribute("src");
+        cover.classList.add("hidden");
+      }
+      if (digest.image_generation_error) {
+        digestImageWarning.textContent = `Последняя попытка генерации обложки не удалась: ${digest.image_generation_error}.`;
+        digestImageWarning.classList.remove("hidden");
+      } else {
+        digestImageWarning.classList.add("hidden");
+        digestImageWarning.textContent = "";
+      }
+      renderEditorialText(
+        document.getElementById("digestBody"),
+        digest.body_ru
+          || (digest.post_count
+            ? "Дайджест ещё не собран. Нажмите «Regenerate digest», чтобы собрать его из публикаций недели."
+            : "На этой неделе нет публичных публикаций, из которых можно собрать дайджест."),
+        Boolean(digest.body_ru),
+      );
+      renderSourceLinks(
+        document.getElementById("digestSources"),
+        digest.source_links,
+        "No sources were provided.",
+      );
+      renderPromptLogs(
+        digestPromptLogs,
+        digest.prompt_logs,
+        "No prompt logs are available for this digest.",
+      );
+      updateDigestButtons(digest);
+    }
+
+    function renderDigestList() {
+      if (!digestWeeks.length) {
+        digestList.replaceChildren();
+        const notice = document.createElement("div");
+        notice.className = "notice";
+        notice.textContent = "No weeks with public posts yet.";
+        digestList.appendChild(notice);
+        selectedDigestKey = null;
+        renderDigestDetails(null);
+        return;
+      }
+      if (!selectedDigestKey || !digestWeeks.find((item) => item.week_key === selectedDigestKey)) {
+        selectedDigestKey = digestWeeks[0].week_key;
+      }
+      digestList.replaceChildren();
+      digestWeeks.forEach((digest) => {
+        const item = document.createElement("div");
+        item.className = `queue-item ${digest.week_key === selectedDigestKey ? "active" : ""}`;
+        item.dataset.weekKey = digest.week_key;
+        item.setAttribute("role", "option");
+        item.setAttribute("aria-selected", String(digest.week_key === selectedDigestKey));
+        item.tabIndex = digest.week_key === selectedDigestKey ? 0 : -1;
+        const title = document.createElement("h4");
+        title.textContent = `Неделя ${digest.window_start} — ${digest.window_end}`;
+        const meta = document.createElement("div");
+        meta.className = "meta";
+        meta.textContent = `digest: ${digest.body_ru ? (digest.visibility || "unknown") : "not built"}`
+          + ` · posts: ${digest.post_count}`
+          + ` · cover: ${digest.image_url ? "yes" : "no"}`;
+        item.append(title, meta);
+        const select = () => {
+          selectedDigestKey = item.dataset.weekKey;
+          renderDigestList();
+        };
+        item.addEventListener("click", select);
+        item.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            select();
+          }
+        });
+        digestList.appendChild(item);
+      });
+      renderDigestDetails(
+        digestWeeks.find((item) => item.week_key === selectedDigestKey) || null,
+      );
+    }
+
+    async function loadDigests() {
+      if (!isModeratorAuthorized) {
+        digestWeeks = [];
+        renderDigestList();
+        return;
+      }
+      try {
+        const data = await apiFetch("/api/moderation/digests");
+        digestWeeks = Array.isArray(data.items) ? data.items : [];
+      } catch (_) {
+        digestWeeks = [];
+      }
+      renderDigestList();
+    }
+
+    async function submitDigestAction(action) {
+      if (digestActionInFlight) return;
+      if (!selectedDigestKey) {
+        showToast("Select a week first.", "error");
+        return;
+      }
+      const path = action === "regenerate_image" ? "regenerate-image" : "regenerate";
+      setDigestBusy(true);
+      showToast("Rebuilding the digest. This can take several minutes.", "info");
+      try {
+        await apiFetch(
+          `/api/moderation/digests/${encodeURIComponent(selectedDigestKey)}/${path}`,
+          { method: "POST", body: JSON.stringify({ request_id: `web-digest-${action}-${Date.now()}` }) },
+        );
+        await loadDigests();
+        await loadPublicWeek(currentWeekKey);
+        showToast(
+          action === "regenerate_image"
+            ? "A new digest cover was generated; the digest text is unchanged."
+            : "The digest was rebuilt from this week's public posts.",
+          "success",
+        );
+      } catch (error) {
+        showToast(`Digest action failed: ${error.message}`, "error");
+      } finally {
+        setDigestBusy(false);
       }
     }
 
@@ -1577,6 +1838,7 @@
         isModeratorAuthorized = true;
         refreshAuthUi();
         await loadPendingDrafts();
+        await loadDigests();
         await loadPipeline();
         passwordInput.value = "";
         showToast("Signed in.", "success");
@@ -1606,6 +1868,7 @@
       refreshAuthUi();
       activateTab(document.querySelector('.tab[data-tab="public-feed"]'));
       await loadPendingDrafts();
+      await loadDigests();
       await loadPipeline();
       showToast("Signed out.", "success");
     });
@@ -1618,11 +1881,16 @@
     document.getElementById("reopenBtn").addEventListener("click", () => submitModeration("reopen"));
     document.getElementById("rejectBtn").addEventListener("click", () => submitModeration("reject"));
     document.getElementById("requestBtn").addEventListener("click", () => submitModeration("regenerate"));
+    document.getElementById("regenerateImageBtn").addEventListener("click", () => submitModeration("regenerate_image"));
     generateDraftBtn.addEventListener("click", () => generateDraftNow());
+    digestRegenerateBtn.addEventListener("click", () => submitDigestAction("regenerate"));
+    digestRegenerateImageBtn.addEventListener("click", () => submitDigestAction("regenerate_image"));
 
     updateActionButtons(null);
+    updateDigestButtons(null);
 
     bindCoverFallback(document.getElementById("draftCover"));
+    bindCoverFallback(document.getElementById("digestCover"));
 
     previousWeekBtn.addEventListener("click", () => {
       if (previousWeekKey) loadPublicWeek(previousWeekKey);
@@ -1636,6 +1904,7 @@
       await checkAuth();
       await loadPublicWeek();
       await loadPendingDrafts();
+      await loadDigests();
       await loadPipeline();
     }
 

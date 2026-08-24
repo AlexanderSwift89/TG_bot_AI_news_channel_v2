@@ -18,15 +18,17 @@ ALLOWED_TRANSITIONS: dict[DraftState, set[DraftState]] = {
 
 FINAL_STATES: set[DraftState] = set()
 
+# `regenerate_image` replaces only the cover and keeps `body_ru`; it is available
+# wherever a full `regenerate` is, because it never changes the moderated text.
 ALLOWED_ACTIONS: dict[DraftState, tuple[str, ...]] = {
     "draft_created": (),
-    "awaiting_moderation": ("approve", "reject", "regenerate"),
-    "approved": ("publish", "reopen", "reject", "regenerate"),
-    "rejected": ("reopen", "regenerate"),
-    "expired_sla": ("approve", "reopen", "reject", "regenerate"),
-    "superseded": ("reopen", "regenerate"),
-    "published": ("unpublish", "hide", "regenerate"),
-    "skipped": ("reopen", "regenerate"),
+    "awaiting_moderation": ("approve", "reject", "regenerate", "regenerate_image"),
+    "approved": ("publish", "reopen", "reject", "regenerate", "regenerate_image"),
+    "rejected": ("reopen", "regenerate", "regenerate_image"),
+    "expired_sla": ("approve", "reopen", "reject", "regenerate", "regenerate_image"),
+    "superseded": ("reopen", "regenerate", "regenerate_image"),
+    "published": ("unpublish", "hide", "regenerate", "regenerate_image"),
+    "skipped": ("reopen", "regenerate", "regenerate_image"),
 }
 
 

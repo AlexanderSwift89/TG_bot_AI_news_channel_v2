@@ -158,11 +158,12 @@ SCHEDULER_AUTO_PUBLISH_APPROVED=true
 - **Generate today's draft** можно вызывать повторно: наличие черновика не блокирует генерацию. Каждый запуск заново опрашивает источники и дописывает новую версию (`parent_draft_id` — заменённый черновик, `regenerate_attempts` + 1). Предыдущая версия переходит в `superseded` только после того, как новая сохранена, и остаётся доступной через `reopen`, поэтому упавшая генерация не ломает текущий черновик. Если image-провайдер не ответил, новая версия наследует обложку предыдущей (`metadata_json.image_fallback = inherited_parent_cover`).
 - У черновика, подготовленного до `PUBLISH_TIME`, `moderation_deadline_at` равен моменту публикации, а не `created_at + MODERATION_SLA_MINUTES`: ранняя подготовка не должна «просрочить» черновик за часы до публикации. Черновик, созданный в момент или после `PUBLISH_TIME`, сохраняет полное окно SLA.
 - Пн-Пт: планировщик создаёт/использует daily-драфт с момента открытия окна, а в момент или после publish time при `SCHEDULER_AUTO_PUBLISH_APPROVED=true` публикует его после `approved`.
-- Сб: день пропускается.
-- Вс: собирается digest за предыдущие даты Пн-Пт. В `week_key` сохраняется ISO-дата воскресенья, а `body_ru` оборачивает тела постов префиксом `Недельный AI digest:`; отдельной генерации summary нет.
+- Сб: день пропускается. Он остаётся пропущенным даже если субботний ручной черновик уже `approved` — такой пост публикует модератор, а не tick.
+- Вс: собирается digest по окну Пн-Сб этой недели. В `week_key` сохраняется ISO-дата воскресенья. При настроенных DeepSeek/GigaChat `body_ru` — это сгенерированный моделью обзор опубликованных постов недели; offline-провайдер сохраняет детерминированную сборку тел постов. Оба варианта начинаются с `Недельный AI digest:`. У дайджеста есть собственная обложка в `weekly_summaries.image_url`; при ошибке провайдера tick возвращает `digest_generation_failed` с причиной.
 - Если генерация упала (чаще всего это ошибка провайдера на обязательной обложке), строка черновика не создаётся. Tick возвращает `daily_generation_failed` с причиной от провайдера, та же причина отдаётся в поле `last_error` и в упавшей стадии `scheduler` через `GET /api/pipeline/status/latest`. Причина хранится только в памяти процесса и теряется при рестарте.
 - Напоминания о модерации выводятся только в stdout процесса.
-- Связь weekday→topic фиксирована позицией: Пн-Пт используют `DAILY_TOPICS[0]`—`[4]`.
+- Связь weekday→topic фиксирована позицией: Пн-Пт используют `DAILY_TOPICS[0]`—`[4]`. Ручной субботний пост берёт последнюю настроенную тему, так как индекс ограничен количеством тем.
+- **Generate today's draft** в субботу сначала возвращает `409 daily post is not scheduled`. UI запрашивает подтверждение и повторяет вызов с `{"allow_skipped_day": true}`, что создаёт ручной внеплановый черновик с `metadata_json.manual_day_post="true"`. Воскресенье остаётся за дайджестом и флаг не принимает.
 
 ### 3.4 Ожидаемый вид local-демо в веб-UI
 
@@ -237,7 +238,8 @@ docker compose down
 Полный canonical API:
 - public: `GET /api/public/weeks/current`, `GET /api/public/weeks/{week_key}`, `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}`, `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}`;
 - auth: `POST /api/auth/login`, `POST /api/auth/logout`;
-- moderation: `GET /api/moderation/pending`, `GET /api/moderation/publications`, `GET /api/moderation/{draft_id}/events`, `GET /api/moderation/{draft_id}/prompts`, `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore`;
+- moderation: `GET /api/moderation/pending`, `GET /api/moderation/publications`, `GET /api/moderation/{draft_id}/events`, `GET /api/moderation/{draft_id}/prompts`, `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/regenerate-image`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore`;
+- модерация дайджеста: `GET /api/moderation/digests`, `POST /api/moderation/digests/{week_key}/regenerate`, `POST /api/moderation/digests/{week_key}/regenerate-image`;
 - pipeline: `GET /api/pipeline/status/latest`, `GET /api/pipeline/status/{run_id}`.
 
 Текущее ограничение pipeline: маршрут `{run_id}` возвращает переданный ID, но восстанавливает стадии по самому новому драфту. Stage 1 не сохраняет pipeline runs и не ищет статус по run ID.
@@ -307,8 +309,49 @@ curl -sS -X POST http://127.0.0.1:8000/api/moderation/generate \
 часового пояса. Повторный вызов на ту же дату разрешён и тоже возвращает `200`: в ответе появляется
 `previous_draft_id`, новый драфт становится текущей версией дня, а предыдущий переходит в
 `superseded` и остаётся доступным для `reopen`. `409` означает, что дата приходится на
-субботу/воскресенье, для которых daily-поста нет. `400` возвращает ошибку провайдера, из-за которой
-генерация остановилась; в этом случае ранее созданный драфт остаётся текущим.
+субботу/воскресенье, для которых daily-поста по расписанию нет. `400` возвращает ошибку провайдера,
+из-за которой генерация остановилась; в этом случае ранее созданный драфт остаётся текущим.
+
+Только для субботы: создать ручной внеплановый пост, который модератор решил выпустить.
+
+```bash
+curl -sS -X POST http://127.0.0.1:8000/api/moderation/generate \
+  -H "X-Moderator-Token: change-me-token" \
+  -H "Content-Type: application/json" \
+  -d '{"allow_skipped_day": true}'
+```
+
+Ожидаемо: `200` с `manual_day_post=true`. Планировщик для этой даты по-прежнему возвращает
+`skip_day`, поэтому черновик нужно подтвердить и опубликовать через
+`POST /api/moderation/{draft_id}/publish`. В воскресенье флаг ничего не меняет: день остаётся за
+дайджестом, вызов возвращает `409`.
+
+Перегенерация только обложки черновика без изменения согласованного текста:
+
+```bash
+curl -sS -X POST "http://127.0.0.1:8000/api/moderation/$DRAFT_ID/regenerate-image" \
+  -H "X-Moderator-Token: change-me-token" \
+  -H "Content-Type: application/json" \
+  -d '{"request_id":"manual-cover-1"}'
+```
+
+Ожидаемо: `200` с новым `image_url` и неизменным `state`. Ошибка провайдера возвращает `400` с
+причиной и оставляет прежнюю обложку.
+
+Пересборка воскресного дайджеста или только его обложки:
+
+```bash
+curl -sS "http://127.0.0.1:8000/api/moderation/digests" -H "X-Moderator-Token: change-me-token"
+curl -sS -X POST "http://127.0.0.1:8000/api/moderation/digests/2026-08-09/regenerate" \
+  -H "X-Moderator-Token: change-me-token" \
+  -H "Content-Type: application/json" -d '{"request_id":"manual-digest-1"}'
+curl -sS -X POST "http://127.0.0.1:8000/api/moderation/digests/2026-08-09/regenerate-image" \
+  -H "X-Moderator-Token: change-me-token" \
+  -H "Content-Type: application/json" -d '{"request_id":"manual-digest-cover-1"}'
+```
+
+Ожидаемо: `200` с пересобранным дайджестом в `item`. `422` — `week_key` не воскресенье, `409` — на
+неделе нет публичных постов, `404` — дайджест за эту неделю ещё не создан.
 
 Создание незапланированного драфта из реальных источников через compatibility-endpoint:
 
@@ -393,7 +436,7 @@ curl -sS http://127.0.0.1:8000/api/public/posts/latest
 3. Выберите драфт и выполните `Approve`/`Reject`/`Regenerate`.
 4. Убедитесь, что состояние и история модерации обновляются и в UI, и через API.
 
-`regenerate` без лимита создаёт новый вариант текста и источников и запрашивает новую обложку. Он использует только сохранённый корпус новостей за исходный календарный день в timezone сервиса и явно завершается ошибкой при пустом корпусе. При временной ошибке image provider новый draft наследует существующую обложку родителя и сохраняет причину в metadata; если наследовать нечего, UI показывает фактическую ошибку provider. Исходный draft становится `superseded` только после успешного создания дочернего. Ручные publish-now, unpublish, hide, restore и reopen не зависят от scheduler, `publish_time` или SLA.
+`regenerate` без лимита создаёт новый вариант текста и источников и запрашивает новую обложку. Он использует только сохранённый корпус новостей за исходный календарный день в timezone сервиса и явно завершается ошибкой при пустом корпусе. При временной ошибке image provider новый draft наследует существующую обложку родителя и сохраняет причину в metadata; если наследовать нечего, UI показывает фактическую ошибку provider. Исходный draft становится `superseded` только после успешного создания дочернего. `regenerate_image` — узкий вариант: он сохраняет `draft_id`, `body_ru` и `source_links` и перезапускает только image-флоу, поэтому обложку можно заменить без повторной модерации текста; при ошибке остаётся прежняя обложка. Ручные publish-now, unpublish, hide, restore и reopen не зависят от scheduler, `publish_time` или SLA.
 
 ---
 

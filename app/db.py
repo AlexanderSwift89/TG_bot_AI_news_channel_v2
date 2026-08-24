@@ -96,9 +96,11 @@ class Database:
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               week_key TEXT NOT NULL UNIQUE,
               body_ru TEXT NOT NULL,
+              image_url TEXT,
               source_links_json TEXT NOT NULL,
               created_at TEXT NOT NULL,
-              visibility TEXT NOT NULL DEFAULT 'public'
+              visibility TEXT NOT NULL DEFAULT 'public',
+              metadata_json TEXT NOT NULL DEFAULT '{}'
             );
             """
         )
@@ -107,6 +109,8 @@ class Database:
         self._ensure_column("moderation_events", "comment_text", "TEXT")
         self._ensure_column("published_posts", "visibility", "TEXT NOT NULL DEFAULT 'public'")
         self._ensure_column("weekly_summaries", "visibility", "TEXT NOT NULL DEFAULT 'public'")
+        self._ensure_column("weekly_summaries", "image_url", "TEXT")
+        self._ensure_column("weekly_summaries", "metadata_json", "TEXT NOT NULL DEFAULT '{}'")
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_published_posts_date_visibility "
             "ON published_posts(post_date, visibility)"

@@ -61,8 +61,9 @@ Canonical Stage 1 API:
 - `GET /api/public/weeks/current`, `GET /api/public/weeks/{week_key}` - weekly archive page; `week_key` is the Sunday ISO date.
 - `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}` - latest digest or digest by key.
 - `GET /api/moderation/pending`, `GET /api/moderation/publications` - complete moderator work/publication history with backend-provided `allowed_actions`.
-- `POST /api/moderation/generate` - create today's daily draft on demand instead of waiting for `PUBLISH_TIME`. Repeating the call is allowed: it writes a new version next to the previous one, returns its id in `previous_draft_id` and moves it to `superseded`. Returns `409` only when the date carries no daily post, and `400` with the provider reason when generation fails.
-- `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore` - reversible manual lifecycle.
+- `POST /api/moderation/generate` - create today's daily draft on demand instead of waiting for `PUBLISH_TIME`. Repeating the call is allowed: it writes a new version next to the previous one, returns its id in `previous_draft_id` and moves it to `superseded`. Body `{"allow_skipped_day": true}` also creates the draft on a day the calendar skips (Saturday). Returns `409` when the date carries no daily post and the flag was not sent, and `400` with the provider reason when generation fails.
+- `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/regenerate-image`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore` - reversible manual lifecycle.
+- `GET /api/moderation/digests`, `POST /api/moderation/digests/{week_key}/regenerate`, `POST /api/moderation/digests/{week_key}/regenerate-image` - Sunday digest workspace: list the weeks a moderator can work with, rebuild the digest post from the week's public posts, or replace only its cover.
 - `GET /api/moderation/{draft_id}/events` - moderation history.
 - `GET /api/moderation/{draft_id}/prompts` - content/image prompt audit log for a draft.
 - `GET /api/pipeline/status/latest`, `GET /api/pipeline/status/{run_id}` - stage status. Stage 1 limitation: `run_id` is echoed, but status is reconstructed from the newest draft; runs are not persisted or looked up by ID.
@@ -81,12 +82,15 @@ Compatibility/operations endpoints: `GET /feed`, `GET /moderation/drafts`, `GET 
 8. Reversible moderator lifecycle with unlimited regenerate; historical regeneration uses only the stored corpus for the publication's service-timezone calendar date.
 9. Publication and audit persistence in SQLite. `unpublish` and `hide` retain the row; public APIs expose only `visibility=public`.
 10. A partial unique index enforces one public daily post per `post_date`; publishing/restoring a replacement automatically unpublishes the previous public version.
+11. Covers can be replaced on their own: `regenerate_image` reruns only the image flow over the unchanged `body_ru`, for both a daily draft and the Sunday digest.
 
 Stage 1 content behavior:
 - `_generate_post_local()` produces a deterministic connected RU review without embedding source URLs; external providers produce the model-generated review.
 - `SOURCE_PROVIDER=local` or `auto` with empty `RSS_URLS` and empty `GNEWS_API_KEY` uses the demo corpus. If `RSS_URLS` (or a GNews key) is set, the collector fetches current articles even under `local`/`auto`; `source_links` are article permalinks, not feed URLs. `.env.example` ships the offline defaults.
 - For YandexART, `ContentGenerator` performs a separate DeepSeek/GigaChat call over the complete `body_ru`, compacts the final positive prompt to the provider's 500-character limit, and passes it to the image provider. Async operations are polled at `https://llm.api.cloud.yandex.net/operations/{id}`. If a legacy draft has no image, approve/publish retries generation, persists the cover, and reports the provider error when recovery fails.
 - The fully local image provider keeps a deterministic inline SVG cover (`data:image/svg+xml;base64,...`) so the offline development/test path remains visible in the UI.
+
+`regenerate_image` is the narrow counterpart of `regenerate`: it keeps `draft_id`, `body_ru`, and `source_links` and only reruns the image flow (DeepSeek/GigaChat image prompt, then YandexART) over the unchanged text. It is available for every state that allows `regenerate`, does not change the draft state, and appends its prompts to `metadata_json.prompt_logs_json`. A provider failure keeps the previous cover, records `image_generation_error`, and is not written to `moderation_events`. When the draft already has a publication, its stored cover is updated too, so the public post and the draft never diverge.
 
 `regenerate` creates a new content variant without an attempt limit. It reads `news_normalized` (or `news_raw` as fallback) for the original calendar date and never mixes in current live feeds. It requests a fresh cover; if the image provider temporarily fails and the parent already has a valid cover, the child safely inherits that cover and records `image_fallback`, `image_inherited_from`, and the provider error in metadata. Without either a generated or inherited cover, regeneration fails with the actual provider reason. An empty historical corpus is also a moderator-visible error. The parent becomes `superseded` only after the child is successfully created.
 
@@ -95,7 +99,8 @@ Stage 1 content behavior:
 - Daily topics are configured in `.env` via `DAILY_TOPICS` (JSON list, at least 5 items for weekdays).
 - Topic vocabulary is configured via `TOPIC_KEYWORDS` (JSON object `{topic: [keywords...]}`).
 - GNews query for the day is built from topic keywords; RSS+GNews candidates are then filtered by thematic relevance.
-- The mapping is positional and fixed: Monday through Friday use `DAILY_TOPICS[0]` through `[4]`. Saturday is skipped; Sunday builds a digest.
+- The mapping is positional and fixed: Monday through Friday use `DAILY_TOPICS[0]` through `[4]`. Saturday is skipped by the scheduler; Sunday builds a digest.
+- A manual Saturday post reuses the last configured topic (`DAILY_TOPICS[-1]`), because the positional mapping is clamped to the number of topics.
 
 ## Scheduler and Stage 1 limitations
 
@@ -109,10 +114,13 @@ Stage 1 content behavior:
 - Moderation reminders are printed only to process stdout; no Telegram/email notification transport is implemented.
 - Web sessions are signed, expiring, `HttpOnly` cookies and do not require server-side session storage. Production uses a PBKDF2-SHA256 moderator password hash, secure cookies, exact-origin CORS, origin checks for browser mutations, and login throttling.
 - `SOURCE_PROVIDER=auto` uses the demo corpus only when both `RSS_URLS` and `GNEWS_API_KEY` are empty. Non-empty feeds or a GNews key switch to live items under `auto` and `local`. `real` always uses the network.
-- Sunday stores the digest under `week_key=<Sunday ISO date>`. Its `body_ru` wraps the selected Monday-Friday post bodies with `Недельный AI digest:`; it is not a separately generated summary.
-- Hiding, unpublishing, restoring, or replacing a daily post rebuilds an existing digest for that week from the current public Monday-Friday posts. If none remain, the retained digest is marked unpublished.
+- Saturday remains `skip_day` for the scheduler even when a manual Saturday draft is already `approved`: such a post is published by the moderator through publish-now, never by a tick.
+- Sunday stores the digest under `week_key=<Sunday ISO date>`, over the Monday-Saturday window of that week. With DeepSeek/GigaChat configured, `body_ru` is a model-written review of the week's published posts; the offline local provider keeps the deterministic assembly of those post bodies. Both start with `Недельный AI digest:`.
+- The digest has its own cover in `weekly_summaries.image_url`, generated from the digest text under the `weekly_digest` topic. It is created on the first build and replaced only by an explicit regeneration.
+- Hiding, unpublishing, restoring, or replacing a daily post rebuilds an existing digest for that week from the current public Monday-Saturday posts and keeps the stored cover, so a routine moderation action never calls the image provider. If no public post remains, the retained digest is marked unpublished.
 
 ## Notes
 
-- Runtime UI in `app/static/index.html` is a responsive weekly archive and moderator workspace. Previous/next controls jump only to weeks containing public posts or a public digest and are disabled at archive boundaries; empty weeks are not navigable. A single empty state remains only when the entire archive has no public content. The review queue carries a **Generate today's draft** control for on-demand generation; it is disabled while another moderation action is running and reports provider failures as a toast.
+- Runtime UI in `app/static/index.html` is a responsive weekly archive and moderator workspace. Previous/next controls jump only to weeks containing public posts or a public digest and are disabled at archive boundaries; empty weeks are not navigable. A single empty state remains only when the entire archive has no public content. The review queue carries a **Generate today's draft** control for on-demand generation; it is disabled while another moderation action is running and reports provider failures as a toast. On a skipped day it asks for confirmation first and then repeats the call with `allow_skipped_day`.
+- The moderator console has three sections: **Editorial desk** (draft review, including **Regenerate cover**), **Weekly digest** (week list, digest preview, **Regenerate digest** and **Regenerate cover**), and **Release control** (pipeline status).
 - Demo moderator credentials for local UX checks: `moderator / stage1-demo` (can be changed in `.env`).

@@ -12,16 +12,25 @@ def test_weekday_daily_publish() -> None:
     assert decision.should_skip_day is False
 
 
-def test_saturday_skip() -> None:
+def test_saturday_is_skipped_by_the_scheduler_but_stays_manually_publishable() -> None:
     decision = day_decision(date(2026, 8, 1))  # Saturday
     assert decision.should_skip_day is True
     assert decision.should_publish_daily is False
+    assert decision.allows_manual_post is True
 
 
-def test_sunday_digest_window() -> None:
+def test_sunday_is_reserved_for_the_digest() -> None:
+    decision = day_decision(date(2026, 8, 2))  # Sunday
+    assert decision.should_publish_digest is True
+    assert decision.allows_manual_post is False
+
+
+def test_sunday_digest_window_covers_monday_to_saturday() -> None:
     window = digest_window_dates(date(2026, 8, 2))  # Sunday
-    assert len(window) == 5
-    assert [d.weekday() for d in window] == [0, 1, 2, 3, 4]
+    assert len(window) == 6
+    assert [d.weekday() for d in window] == [0, 1, 2, 3, 4, 5]
+    assert window[0] == date(2026, 7, 27)
+    assert window[-1] == date(2026, 8, 1)
 
 
 def test_draft_generation_time_subtracts_the_lead_time() -> None:

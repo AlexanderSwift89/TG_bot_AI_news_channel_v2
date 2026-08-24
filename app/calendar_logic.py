@@ -10,15 +10,17 @@ class CalendarDecision:
     should_publish_daily: bool
     should_publish_digest: bool
     should_skip_day: bool
+    allows_manual_post: bool
 
 
 def day_decision(target_date: date) -> CalendarDecision:
     weekday = target_date.weekday()  # Monday=0, Sunday=6
     if weekday <= 4:
-        return CalendarDecision(True, False, False)
+        return CalendarDecision(True, False, False, True)
     if weekday == 5:
-        return CalendarDecision(False, False, True)
-    return CalendarDecision(False, True, False)
+        # Saturday is skipped by the scheduler, but a moderator may still publish manually.
+        return CalendarDecision(False, False, True, True)
+    return CalendarDecision(False, True, False, False)
 
 
 def parse_publish_time(value: str) -> time:
@@ -45,16 +47,14 @@ def publish_moment_for_date(target_date: date, publish_time: str, timezone: str)
 
 
 def digest_window_dates(sunday_date: date) -> list[date]:
+    """Monday-Saturday of the week that ends on `sunday_date`.
+
+    Saturday belongs to the window because a moderator may publish a manual
+    Saturday post; on a week without one the date simply has no publication.
+    """
     if sunday_date.weekday() != 6:
         raise ValueError("digest_window_dates expects Sunday date")
-    result: list[date] = []
-    current = sunday_date - timedelta(days=1)
-    while len(result) < 5:
-        if current.weekday() <= 4:
-            result.append(current)
-        current -= timedelta(days=1)
-    result.reverse()
-    return result
+    return [sunday_date - timedelta(days=offset) for offset in range(6, 0, -1)]
 
 
 def week_key_for_date(target_date: date) -> date:

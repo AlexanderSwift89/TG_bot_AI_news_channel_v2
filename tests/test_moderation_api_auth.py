@@ -282,7 +282,12 @@ def test_api_exposes_allowed_actions_and_titled_sources(
     item = next(
         item for item in pending.json()["items"] if item["draft_id"] == draft.draft_id
     )
-    assert set(item["allowed_actions"]) == {"approve", "reject", "regenerate"}
+    assert set(item["allowed_actions"]) == {
+        "approve",
+        "reject",
+        "regenerate",
+        "regenerate_image",
+    }
     assert 900 <= item["body_length"] <= 1400
     assert item["image_url"]
     assert all(link["title"] != link["url"] for link in item["source_links"])

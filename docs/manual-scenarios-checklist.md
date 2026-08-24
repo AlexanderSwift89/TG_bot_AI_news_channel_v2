@@ -89,6 +89,41 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   4. Simulate an image-provider failure on the third call and verify the second draft stays current (`awaiting_moderation`) with the queue unchanged.
   5. On a Saturday-dated run verify `409 daily post is not scheduled`.
 
+- [ ] cover-only regeneration against the live image provider
+  1. With YandexART configured, pick a draft and record its current fields:
+     ```bash
+     python -c "import sqlite3,sys; c=sqlite3.connect('data/service.sqlite3'); print(c.execute('select body_ru,image_url,source_links_json from post_drafts where draft_id=?',(sys.argv[1],)).fetchone()); c.close()" "$DRAFT_ID"
+     curl -sS -X POST "$BASE_URL/api/moderation/$DRAFT_ID/regenerate-image" -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json" -d '{"request_id":"manual-cover-1"}'
+     ```
+  2. Verify `200`, a visibly different cover in the UI, and that `body_ru`, `source_links_json`, `draft_id`, and `state` are unchanged.
+  3. Verify the new image prompt appears in **Generation prompts** for the same draft.
+  4. Repeat the call with the same `request_id` and verify the cover is not regenerated again.
+  5. Simulate a provider failure and verify `400` with the provider reason, the previous cover still in place, and `metadata_json.image_generation_error` visible in the UI.
+  6. For an already published draft, verify the public post shows the new cover without re-approval.
+
+- [ ] manual Saturday post
+  1. On a Saturday, press **Generate today's draft**, confirm the off-schedule prompt, or call the API directly:
+     ```bash
+     curl -sS -X POST "$BASE_URL/api/moderation/generate" -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json" -d '{"allow_skipped_day": true}'
+     ```
+  2. Verify `200` with `manual_day_post=true` and the Saturday `post_date`; the draft detail shows `manual off-schedule post`.
+  3. Run a scheduler tick and verify it still returns `skip_day` and publishes nothing, even after the draft is approved.
+  4. Approve and publish through `POST /api/moderation/{draft_id}/publish`; verify the post appears on the public weekly page for that week.
+  5. Rebuild that week's digest and verify the Saturday post is included.
+  6. On a Sunday verify the same flag still returns `409 daily post is not scheduled`.
+
+- [ ] Sunday digest regeneration against live providers
+  1. List the weeks and rebuild one that has public posts:
+     ```bash
+     curl -sS "$BASE_URL/api/moderation/digests" -H "X-Moderator-Token: $MODERATOR_TOKEN"
+     curl -sS -X POST "$BASE_URL/api/moderation/digests/$WEEK_KEY/regenerate" -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json" -d '{"request_id":"manual-digest-1"}'
+     ```
+  2. Verify the digest text is a coherent review of that week's posts (not a concatenation) when DeepSeek/GigaChat is configured, and that a cover is present.
+  3. Call `/regenerate-image` for the same week and verify only the cover changed.
+  4. Verify the public routes (`/api/public/digest/{week_key}` and the weekly page) show the new digest and cover.
+  5. Hide one weekday post and verify the digest is rebuilt without it while keeping the same cover.
+  6. Verify `422` for a non-Sunday `week_key` and `409` for a week without public posts.
+
 - [ ] public post/digest and pipeline routes
   ```bash
   curl -i "$BASE_URL/api/public/weeks/current"

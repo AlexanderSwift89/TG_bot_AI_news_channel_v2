@@ -31,6 +31,10 @@ class ModerationActionRequest(BaseModel):
     comment_text: str | None = None
 
 
+class GenerateDraftRequest(BaseModel):
+    allow_skipped_day: bool = False
+
+
 class ModerationRequest(BaseModel):
     draft_id: str = Field(min_length=1)
     request_id: str = Field(min_length=1)
@@ -246,6 +250,12 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             return status.HTTP_409_CONFLICT
         if detail.startswith("daily post is not scheduled"):
             return status.HTTP_409_CONFLICT
+        if detail.startswith("week_key must"):
+            return status.HTTP_422_UNPROCESSABLE_ENTITY
+        if detail.endswith("no public posts to build a digest from"):
+            return status.HTTP_409_CONFLICT
+        if detail in {"draft not found", "digest not found", "publication not found"}:
+            return status.HTTP_404_NOT_FOUND
         return status.HTTP_400_BAD_REQUEST
 
     def serialize_post(row: object) -> dict[str, object]:
@@ -271,9 +281,9 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         visibility = row["publication_visibility"] if "publication_visibility" in row_keys else None
         actions = set(service.actions_for_state(row["state"]))
         if visibility == "hidden":
-            actions = {"restore", "regenerate"}
+            actions = {"restore", "regenerate", "regenerate_image"}
         elif visibility == "public":
-            actions.update({"hide", "regenerate", "unpublish"})
+            actions.update({"hide", "regenerate", "regenerate_image", "unpublish"})
         elif visibility is not None:
             actions.add("hide")
         return {
@@ -289,6 +299,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "image_generation_error": metadata.get("image_generation_error"),
             "image_fallback": metadata.get("image_fallback"),
             "image_inherited_from": metadata.get("image_inherited_from"),
+            "manual_day_post": metadata.get("manual_day_post") == "true",
             "source_links": parse_source_links(row["source_links_json"]),
             "allowed_actions": sorted(actions),
             "created_at": row["created_at"],
@@ -544,11 +555,22 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             raise HTTPException(status_code=404, detail="post not found")
         return {"item": serialize_post(row)}
 
+    def serialize_digest(row: object) -> dict[str, object]:
+        return {
+            "week_key": row["week_key"],
+            "body_ru": row["body_ru"],
+            "image_url": row["image_url"],
+            "source_links": parse_source_links(row["source_links_json"]),
+            "published_at": row["created_at"],
+            "title": f"AI Digest: неделя {row['week_key']}",
+            "public_url": f"/news/digest/{row['week_key']}",
+        }
+
     @app.get("/api/public/digest/latest")
     def public_digest_latest() -> dict[str, object]:
         row = service.db.conn.execute(
             """
-            SELECT week_key, body_ru, source_links_json, created_at
+            SELECT week_key, body_ru, image_url, source_links_json, created_at
             FROM weekly_summaries
             WHERE visibility = 'public'
             ORDER BY week_key DESC
@@ -557,22 +579,13 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         ).fetchone()
         if row is None:
             return {"item": None}
-        return {
-            "item": {
-                "week_key": row["week_key"],
-                "body_ru": row["body_ru"],
-                "source_links": parse_source_links(row["source_links_json"]),
-                "published_at": row["created_at"],
-                "title": f"AI Digest: неделя {row['week_key']}",
-                "public_url": f"/news/digest/{row['week_key']}",
-            }
-        }
+        return {"item": serialize_digest(row)}
 
     @app.get("/api/public/digest/{week_key}")
     def public_digest_by_key(week_key: str) -> dict[str, object]:
         row = service.db.conn.execute(
             """
-            SELECT week_key, body_ru, source_links_json, created_at
+            SELECT week_key, body_ru, image_url, source_links_json, created_at
             FROM weekly_summaries
             WHERE week_key = ? AND visibility = 'public'
             """,
@@ -580,26 +593,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         ).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="digest not found")
-        return {
-            "item": {
-                "week_key": row["week_key"],
-                "body_ru": row["body_ru"],
-                "source_links": parse_source_links(row["source_links_json"]),
-                "published_at": row["created_at"],
-                "title": f"AI Digest: неделя {row['week_key']}",
-                "public_url": f"/news/digest/{row['week_key']}",
-            }
-        }
-
-    def serialize_digest(row: object) -> dict[str, object]:
-        return {
-            "week_key": row["week_key"],
-            "body_ru": row["body_ru"],
-            "source_links": parse_source_links(row["source_links_json"]),
-            "published_at": row["created_at"],
-            "title": f"AI Digest: неделя {row['week_key']}",
-            "public_url": f"/news/digest/{row['week_key']}",
-        }
+        return {"item": serialize_digest(row)}
 
     def public_week_keys() -> list[str]:
         keys: set[str] = set()
@@ -615,7 +609,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                 post_date = date.fromisoformat(row["post_date"])
             except (TypeError, ValueError):
                 continue
-            if post_date.weekday() <= 4:
+            # Monday-Saturday: Saturday only ever holds a manually created post.
+            if post_date.weekday() <= 5:
                 keys.add(week_key_for_date(post_date).isoformat())
         digest_rows = service.db.conn.execute(
             """
@@ -653,7 +648,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         ).fetchall()
         digest = service.db.conn.execute(
             """
-            SELECT week_key, body_ru, source_links_json, created_at
+            SELECT week_key, body_ru, image_url, source_links_json, created_at
             FROM weekly_summaries
             WHERE week_key = ? AND visibility = 'public'
             """,
@@ -774,18 +769,24 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         }
 
     @app.post("/api/moderation/generate")
-    def moderation_generate_now(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
+    def moderation_generate_now(
+        payload: GenerateDraftRequest | None = None,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
         _ = auth
+        request = payload or GenerateDraftRequest()
         try:
-            result = service.generate_daily_draft_now()
+            result = service.generate_daily_draft_now(allow_skipped_day=request.allow_skipped_day)
         except ValueError as exc:
             detail = str(exc)
             raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
         previous_draft_id = result.get("previous_draft_id") or None
-        message = f"daily draft for {result['post_date']} is queued for moderation"
+        manual_day_post = result.get("manual_day_post") == "true"
+        kind = "manual off-schedule draft" if manual_day_post else "daily draft"
+        message = f"{kind} for {result['post_date']} is queued for moderation"
         if previous_draft_id:
             message = (
-                f"new daily draft for {result['post_date']} is queued for moderation; "
+                f"new {kind} for {result['post_date']} is queued for moderation; "
                 f"previous version {previous_draft_id} is superseded"
             )
         return {
@@ -793,6 +794,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "state": result["state"],
             "post_date": result["post_date"],
             "previous_draft_id": previous_draft_id,
+            "manual_day_post": manual_day_post,
             "message": message,
         }
 
@@ -819,6 +821,35 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         auth: AuthContext = Depends(moderator_auth),
     ) -> dict[str, object]:
         return _apply_moderation_decision(draft_id=draft_id, action="regenerate", payload=payload, auth=auth)
+
+    @app.post("/api/moderation/{draft_id}/regenerate-image")
+    def moderation_regenerate_image(
+        draft_id: str,
+        payload: ModerationActionRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        request_id = payload.request_id or (
+            f"web-regenerate-image-{int(datetime.utcnow().timestamp() * 1000)}"
+        )
+        try:
+            result = service.regenerate_draft_image(
+                draft_id=draft_id,
+                request_id=request_id,
+                actor=auth.actor,
+                comment_text=payload.comment_text,
+            )
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        return {
+            "draft_id": draft_id,
+            "request_id": request_id,
+            "action": "regenerate_image",
+            "state": result["state"],
+            "image_url": result["image_url"],
+            "effective_draft_id": draft_id,
+            "message": "cover regenerated; the moderated text is unchanged",
+        }
 
     @app.post("/api/moderation/{draft_id}/reopen")
     def moderation_reopen(
@@ -909,6 +940,132 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             detail = str(exc)
             raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
         return {"draft_id": draft_id, "request_id": request_id, "action": "restore", "visibility": visibility}
+
+    def moderation_week_keys(limit: int = 20) -> list[str]:
+        """Weeks a moderator can work with: any public post week plus stored digests."""
+        keys: set[str] = set()
+        for row in service.db.conn.execute(
+            "SELECT DISTINCT post_date FROM published_posts WHERE visibility = 'public'"
+        ).fetchall():
+            try:
+                post_date = date.fromisoformat(row["post_date"])
+            except (TypeError, ValueError):
+                continue
+            if post_date.weekday() <= 5:
+                keys.add(week_key_for_date(post_date).isoformat())
+        for row in service.db.conn.execute("SELECT week_key FROM weekly_summaries").fetchall():
+            try:
+                digest_key = date.fromisoformat(row["week_key"])
+            except (TypeError, ValueError):
+                continue
+            if digest_key.weekday() == 6:
+                keys.add(digest_key.isoformat())
+        return sorted(keys, reverse=True)[:limit]
+
+    def serialize_moderation_digest(week_key: str) -> dict[str, object]:
+        sunday = date.fromisoformat(week_key)
+        window = [item.isoformat() for item in digest_window_dates(sunday)]
+        placeholders = ",".join("?" for _ in window)
+        post_rows = service.db.conn.execute(
+            f"""
+            SELECT post_date
+            FROM published_posts
+            WHERE post_date IN ({placeholders}) AND visibility = 'public'
+            ORDER BY post_date
+            """,
+            tuple(window),
+        ).fetchall()
+        digest = service.db.conn.execute(
+            """
+            SELECT week_key, body_ru, image_url, source_links_json, created_at, visibility, metadata_json
+            FROM weekly_summaries
+            WHERE week_key = ?
+            """,
+            (week_key,),
+        ).fetchone()
+        metadata = parse_metadata(digest["metadata_json"]) if digest is not None else {}
+        actions: list[str] = []
+        if post_rows:
+            actions.append("regenerate")
+        if digest is not None:
+            # A stored digest can always get a new cover, including one that never got a first.
+            actions.append("regenerate_image")
+        return {
+            "week_key": week_key,
+            "window_start": window[0],
+            "window_end": week_key,
+            "title": f"AI Digest: неделя {week_key}",
+            "body_ru": digest["body_ru"] if digest is not None else None,
+            "image_url": digest["image_url"] if digest is not None else None,
+            "image_provider": metadata.get("image_provider"),
+            "image_generation_error": metadata.get("image_generation_error"),
+            "source_links": parse_source_links(
+                digest["source_links_json"] if digest is not None else None
+            ),
+            "prompt_logs": parse_prompt_logs(metadata),
+            "visibility": digest["visibility"] if digest is not None else None,
+            "created_at": digest["created_at"] if digest is not None else None,
+            "post_dates": [row["post_date"] for row in post_rows],
+            "post_count": len(post_rows),
+            "allowed_actions": actions,
+        }
+
+    @app.get("/api/moderation/digests")
+    def moderation_digests(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
+        _ = auth
+        return {"items": [serialize_moderation_digest(key) for key in moderation_week_keys()]}
+
+    @app.post("/api/moderation/digests/{week_key}/regenerate")
+    def moderation_digest_regenerate(
+        week_key: str,
+        payload: ModerationActionRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        request_id = payload.request_id or (
+            f"web-digest-regenerate-{int(datetime.utcnow().timestamp() * 1000)}"
+        )
+        try:
+            result = service.regenerate_weekly_digest(
+                week_key=week_key,
+                request_id=request_id,
+                actor=auth.actor,
+                comment_text=payload.comment_text,
+            )
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        return {
+            "request_id": request_id,
+            "action": "regenerate_digest",
+            "message": f"digest for week {week_key} was rebuilt from the week's public posts",
+            "item": serialize_moderation_digest(result["week_key"]),
+        }
+
+    @app.post("/api/moderation/digests/{week_key}/regenerate-image")
+    def moderation_digest_regenerate_image(
+        week_key: str,
+        payload: ModerationActionRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        request_id = payload.request_id or (
+            f"web-digest-regenerate-image-{int(datetime.utcnow().timestamp() * 1000)}"
+        )
+        try:
+            result = service.regenerate_weekly_digest_image(
+                week_key=week_key,
+                request_id=request_id,
+                actor=auth.actor,
+                comment_text=payload.comment_text,
+            )
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        return {
+            "request_id": request_id,
+            "action": "regenerate_digest_image",
+            "message": "digest cover regenerated; the digest text is unchanged",
+            "item": serialize_moderation_digest(result["week_key"]),
+        }
 
     @app.get("/api/pipeline/status/latest")
     def pipeline_status_latest(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:

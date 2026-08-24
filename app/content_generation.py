@@ -20,7 +20,14 @@ TOPIC_LABELS_RU = {
     "ai_in_development": "ИИ в разработке",
     "robotics_and_hardware": "робототехника и железо",
     "ai_regulation_and_security": "регулирование и безопасность ИИ",
+    "weekly_digest": "недельный AI-дайджест",
 }
+
+# Topic used for the Sunday digest cover; it is not part of `DAILY_TOPICS`.
+WEEKLY_DIGEST_TOPIC = "weekly_digest"
+
+# First line of every digest body; the UI and `build_title()` recognise it as a digest.
+WEEKLY_DIGEST_HEADER = "Недельный AI digest:"
 
 
 def topic_label(topic: str) -> str:
@@ -63,6 +70,18 @@ class ContentGenerator:
         "событиями, затем вывод «что это значит». Не перечисляй URL. "
         "Используй обычный текст с абзацами и короткими подзаголовками без Markdown-разметки: "
         "не добавляй **, __, #, обратные кавычки и другие служебные маркеры. "
+        "Объём текста: строго от 900 до 1400 символов включая пробелы и знаки препинания."
+    )
+
+    DIGEST_SYSTEM_PROMPT = (
+        "Ты выпускающий редактор AI-издания и готовишь недельный дайджест. "
+        "На вход даны опубликованные посты недели. Собери из них один связный "
+        "обзор на русском языке: что было главным на неделе, какие сюжеты "
+        "повторялись, какие выводы можно сделать. Не пересказывай посты по "
+        "очереди и не нумеруй дни. Без мета-описаний процесса сборки и без URL. "
+        "Используй обычный текст с абзацами и короткими подзаголовками без "
+        "Markdown-разметки: не добавляй **, __, #, обратные кавычки и другие "
+        "служебные маркеры. "
         "Объём текста: строго от 900 до 1400 символов включая пробелы и знаки препинания."
     )
 
@@ -157,6 +176,57 @@ class ContentGenerator:
                 return self.enforce_body_length(text), self._source_links_from_items(items)
         body, links = self._generate_post_local(items=items, topic=topic)
         return self.enforce_body_length(body), links
+
+    def generate_weekly_digest(self, post_bodies: list[str], week_key: str) -> str:
+        """Weekly digest body built from the already published posts of that week.
+
+        The provider path returns a model-written review of the week; the local
+        path keeps the deterministic offline assembly of the same post bodies.
+        Both start with `WEEKLY_DIGEST_HEADER`.
+        """
+        bodies = [body.strip() for body in post_bodies if body and body.strip()]
+        if not bodies:
+            return ""
+        provider = self._resolve_content_provider()
+        if provider in {"deepseek", "gigachat"}:
+            text = self._complete_text(
+                provider=provider,
+                kind="weekly_digest",
+                system_prompt=self.DIGEST_SYSTEM_PROMPT,
+                user_prompt=self._build_digest_prompt(bodies=bodies, week_key=week_key),
+            )
+            if text:
+                return f"{WEEKLY_DIGEST_HEADER}\n\n{self.enforce_body_length(text)}"
+        self._log_prompt(
+            kind="weekly_digest",
+            provider="local",
+            system_prompt=self.DIGEST_SYSTEM_PROMPT,
+            user_prompt=self._build_digest_prompt(bodies=bodies, week_key=week_key),
+        )
+        return "\n\n".join([WEEKLY_DIGEST_HEADER, *bodies])
+
+    def _build_digest_prompt(self, bodies: list[str], week_key: str) -> str:
+        min_chars = self.settings.post_body_min_chars
+        max_chars = self.settings.post_body_max_chars
+        lines = [
+            f"Подготовь недельный AI-дайджест за неделю, завершающуюся {week_key}.",
+            "Формат ответа:",
+            "1) Заголовок: главный итог недели, без мета-фраз вроде «дайджест недели».",
+            "2) Вводный абзац: сквозной тезис недели.",
+            "3) 2–4 блока: повторяющиеся сюжеты и заметные события недели.",
+            "4) Финальный блок «Что это значит для индустрии:» с выводом.",
+            "Требования:",
+            "- собери связный обзор недели, а не пересказ постов по очереди;",
+            "- конкретно и по делу, без воды и без URL;",
+            "- только обычный текст: без Markdown-маркеров **, __, # и обратных кавычек;",
+            f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
+            "- опирайся только на приведённые публикации, не выдумывай факты.",
+            "",
+            "Опубликованные посты недели:",
+        ]
+        for idx, body in enumerate(bodies, start=1):
+            lines.append(f"{idx}. {body}")
+        return "\n".join(lines)
 
     def generate_image(self, post_text: str, topic: str) -> str | None:
         self.last_image_error = None

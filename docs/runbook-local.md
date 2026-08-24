@@ -155,11 +155,12 @@ Behavior:
 - **Generate today's draft** is repeatable and never conflicts with an existing draft: each run fetches sources again and stores a new version (`parent_draft_id` = replaced draft, `regenerate_attempts` + 1). The previous version becomes `superseded` only after the new one is written and stays available through `reopen`; a failed run therefore leaves the current draft in place. If the image provider fails, the new version inherits the previous cover (`metadata_json.image_fallback = inherited_parent_cover`).
 - A draft prepared before `PUBLISH_TIME` gets `moderation_deadline_at` = publish moment, not `created_at + MODERATION_SLA_MINUTES`, so early preparation does not expire the draft before it is due. Drafts created at/after `PUBLISH_TIME` keep the full SLA window.
 - Mon-Fri: scheduler prepares/uses the daily draft from the draft window and, at/after publish time with `SCHEDULER_AUTO_PUBLISH_APPROVED=true`, publishes once its state is `approved`.
-- Sat: skip day.
-- Sun: builds a digest from the preceding Mon-Fri dates. It stores `week_key` as the Sunday ISO date and wraps the post bodies in `body_ru` beginning with `Недельный AI digest:`; this is not a separately generated summary.
+- Sat: skip day. It stays a skip day even when a manual Saturday draft is already `approved` — such a post is published by the moderator, never by a tick.
+- Sun: builds a digest over the Monday-Saturday window of that week. It stores `week_key` as the Sunday ISO date. With DeepSeek/GigaChat configured, `body_ru` is a model-written review of the week's published posts; the offline local provider keeps the deterministic assembly of the post bodies. Both begin with `Недельный AI digest:`. The digest also gets its own cover in `weekly_summaries.image_url`; a failure there returns `digest_generation_failed` with the provider reason.
 - When generation fails (most often a provider error while the mandatory cover is produced), no draft row is written. The tick returns `daily_generation_failed` with the provider reason, and the same reason is reported as `last_error` and a failed `scheduler` stage by `GET /api/pipeline/status/latest`. The reason is kept in memory only and is lost on restart.
 - Moderation reminders are emitted only to process stdout.
-- Weekday-to-topic mapping is positional and fixed: Monday-Friday use `DAILY_TOPICS[0]` through `[4]`.
+- Weekday-to-topic mapping is positional and fixed: Monday-Friday use `DAILY_TOPICS[0]` through `[4]`. A manual Saturday post reuses the last configured topic, because the index is clamped to the number of topics.
+- **Generate today's draft** on a Saturday first returns `409 daily post is not scheduled`. The UI then asks for confirmation and repeats the call with `{"allow_skipped_day": true}`, which creates a manual off-schedule draft marked `metadata_json.manual_day_post="true"`. Sunday stays reserved for the digest and rejects the flag.
 
 ### 3.4 Expected local demo result in the web UI
 
@@ -234,7 +235,8 @@ DB persistence check:
 Canonical API list:
 - public: `GET /api/public/weeks/current`, `GET /api/public/weeks/{week_key}`, `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}`, `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}`;
 - auth: `POST /api/auth/login`, `POST /api/auth/logout`;
-- moderation: `GET /api/moderation/pending`, `GET /api/moderation/publications`, `GET /api/moderation/{draft_id}/events`, `GET /api/moderation/{draft_id}/prompts`, `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore`;
+- moderation: `GET /api/moderation/pending`, `GET /api/moderation/publications`, `GET /api/moderation/{draft_id}/events`, `GET /api/moderation/{draft_id}/prompts`, `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/regenerate-image`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore`;
+- digest moderation: `GET /api/moderation/digests`, `POST /api/moderation/digests/{week_key}/regenerate`, `POST /api/moderation/digests/{week_key}/regenerate-image`;
 - pipeline: `GET /api/pipeline/status/latest`, `GET /api/pipeline/status/{run_id}`.
 
 Current pipeline limitation: the `{run_id}` route echoes the supplied ID but reconstructs stages from the newest draft. Stage 1 does not persist pipeline runs or resolve status by run ID.
@@ -304,8 +306,48 @@ Expected: `200` with `draft_id`, `state=awaiting_moderation`, and `post_date` se
 service-timezone date. Calling it again for the same date is allowed and returns `200`: the response
 carries `previous_draft_id`, the new draft becomes the current version of the day, and the previous
 one moves to `superseded` and stays reopenable. `409` means the date is a Saturday/Sunday, which
-carries no daily post. `400` reports the provider failure that stopped generation; in that case the
-previously generated draft stays current.
+carries no scheduled daily post. `400` reports the provider failure that stopped generation; in that
+case the previously generated draft stays current.
+
+Saturday only: create the manual off-schedule post the moderator decided the week needs.
+
+```bash
+curl -sS -X POST http://127.0.0.1:8000/api/moderation/generate \
+  -H "X-Moderator-Token: change-me-token" \
+  -H "Content-Type: application/json" \
+  -d '{"allow_skipped_day": true}'
+```
+
+Expected: `200` with `manual_day_post=true`. The scheduler still reports `skip_day` for that date, so
+approve the draft and publish it through `POST /api/moderation/{draft_id}/publish`. On Sunday the flag
+changes nothing: the day stays reserved for the digest and the call still returns `409`.
+
+Replace only the cover of a draft, keeping the moderated text:
+
+```bash
+curl -sS -X POST "http://127.0.0.1:8000/api/moderation/$DRAFT_ID/regenerate-image" \
+  -H "X-Moderator-Token: change-me-token" \
+  -H "Content-Type: application/json" \
+  -d '{"request_id":"manual-cover-1"}'
+```
+
+Expected: `200` with the new `image_url` and an unchanged `state`. A provider failure returns `400`
+with the reason and leaves the previous cover in place.
+
+Rebuild the Sunday digest, or only its cover:
+
+```bash
+curl -sS "http://127.0.0.1:8000/api/moderation/digests" -H "X-Moderator-Token: change-me-token"
+curl -sS -X POST "http://127.0.0.1:8000/api/moderation/digests/2026-08-09/regenerate" \
+  -H "X-Moderator-Token: change-me-token" \
+  -H "Content-Type: application/json" -d '{"request_id":"manual-digest-1"}'
+curl -sS -X POST "http://127.0.0.1:8000/api/moderation/digests/2026-08-09/regenerate-image" \
+  -H "X-Moderator-Token: change-me-token" \
+  -H "Content-Type: application/json" -d '{"request_id":"manual-digest-cover-1"}'
+```
+
+Expected: `200` with the rebuilt digest in `item`. `422` means `week_key` is not a Sunday, `409` that
+the week has no public posts, and `404` that no digest exists for that week yet.
 
 Create an unscheduled draft from real sources through the compatibility endpoint:
 
@@ -390,7 +432,7 @@ Minimum check:
 3. Select a draft and execute `Approve`/`Reject`/`Regenerate`.
 4. Confirm state and moderation events update in UI and API responses.
 
-`regenerate` creates a new text/source variant without an attempt limit and requests a fresh cover. It uses only the stored news corpus for the original service-timezone calendar date and fails explicitly when that corpus is empty. On a temporary image-provider failure, the child inherits the parent's existing cover and records the fallback reason in metadata; if no cover can be inherited, the UI receives the actual provider error. The parent becomes `superseded` only after successful child creation. Manual publish-now, unpublish, hide, restore, and reopen are independent of scheduler, `publish_time`, and SLA.
+`regenerate` creates a new text/source variant without an attempt limit and requests a fresh cover. It uses only the stored news corpus for the original service-timezone calendar date and fails explicitly when that corpus is empty. On a temporary image-provider failure, the child inherits the parent's existing cover and records the fallback reason in metadata; if no cover can be inherited, the UI receives the actual provider error. The parent becomes `superseded` only after successful child creation. `regenerate_image` is the narrow variant: it keeps `draft_id`, `body_ru`, and `source_links` and reruns only the image flow, so a cover can be replaced without re-moderating the text; a failure keeps the previous cover. Manual publish-now, unpublish, hide, restore, and reopen are independent of scheduler, `publish_time`, and SLA.
 
 ---
 

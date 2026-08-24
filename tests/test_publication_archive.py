@@ -183,19 +183,30 @@ def test_allowed_actions_follow_publication_visibility(
 
     public_item = load_item()
     assert public_item["state"] == "published"
-    assert set(public_item["allowed_actions"]) == {"hide", "regenerate", "unpublish"}
+    assert set(public_item["allowed_actions"]) == {
+        "hide",
+        "regenerate",
+        "regenerate_image",
+        "unpublish",
+    }
 
     assert service.hide(draft_id, "actions-hide", "moderator") == "hidden"
     hidden_item = load_item()
     assert hidden_item["publication_visibility"] == "hidden"
-    assert set(hidden_item["allowed_actions"]) == {"regenerate", "restore"}
+    assert set(hidden_item["allowed_actions"]) == {"regenerate", "regenerate_image", "restore"}
 
     assert service.restore(draft_id, "actions-restore", "moderator") == "public"
     assert service.unpublish(draft_id, "actions-unpublish", "moderator") == "awaiting_moderation"
     unpublished_item = load_item()
     assert unpublished_item["state"] == "awaiting_moderation"
     assert unpublished_item["publication_visibility"] == "unpublished"
-    assert set(unpublished_item["allowed_actions"]) == {"approve", "hide", "regenerate", "reject"}
+    assert set(unpublished_item["allowed_actions"]) == {
+        "approve",
+        "hide",
+        "regenerate",
+        "regenerate_image",
+        "reject",
+    }
 
 
 def test_regenerate_published_post_uses_original_day_corpus_without_live_fetch(

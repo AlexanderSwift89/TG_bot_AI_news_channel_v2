@@ -16,7 +16,7 @@ from app.calendar_logic import (
     week_key_for_date,
 )
 from app.config import Settings
-from app.content_generation import ContentGenerator, topic_label
+from app.content_generation import WEEKLY_DIGEST_TOPIC, ContentGenerator, topic_label
 from app.db import Database
 from app.dedup import select_items_with_ratio
 from app.models import Draft, DraftState, RawNewsItem, SourceLink
@@ -190,6 +190,16 @@ class AINewsService:
 
     def _ensure_draft_image(self, draft_id: str) -> str:
         """Generate and persist a missing cover before approval or publication."""
+        return self._apply_draft_cover(draft_id, force=False)
+
+    def _apply_draft_cover(self, draft_id: str, *, force: bool) -> str:
+        """Generate a cover from the stored `body_ru` and persist it on the draft.
+
+        With `force=False` an existing cover is kept as-is. With `force=True` the
+        moderator asked for a new cover for unchanged text: the previous cover is
+        replaced only when the provider returns a new one, so a provider failure
+        never leaves the draft without an image.
+        """
         row = self.db.conn.execute(
             """
             SELECT body_ru, image_url, metadata_json
@@ -200,7 +210,7 @@ class AINewsService:
         ).fetchone()
         if row is None:
             raise ValueError("draft not found")
-        if row["image_url"]:
+        if row["image_url"] and not force:
             return str(row["image_url"])
 
         try:
@@ -234,9 +244,12 @@ class AINewsService:
                 (json.dumps(metadata, ensure_ascii=False), draft_id),
             )
             self.db.conn.commit()
-            raise ValueError(f"YandexART image generation failed: {detail}")
+            raise ValueError(f"image generation failed: {detail}")
 
         metadata.pop("image_generation_error", None)
+        # A freshly generated cover is no longer an inherited one.
+        metadata.pop("image_fallback", None)
+        metadata.pop("image_inherited_from", None)
         self.db.conn.execute(
             """
             UPDATE post_drafts
@@ -245,8 +258,67 @@ class AINewsService:
             """,
             (image_url, json.dumps(metadata, ensure_ascii=False), draft_id),
         )
+        # Keep an existing publication of the same draft in sync with its cover.
+        self.db.conn.execute(
+            "UPDATE published_posts SET image_url = ? WHERE draft_id = ?",
+            (image_url, draft_id),
+        )
         self.db.conn.commit()
         return image_url
+
+    @synchronized
+    def regenerate_draft_image(
+        self,
+        draft_id: str,
+        request_id: str,
+        actor: str,
+        comment_text: str | None = None,
+    ) -> dict[str, str]:
+        """Replace only the cover of a draft; `body_ru` and its sources stay untouched."""
+        existing = self.db.conn.execute(
+            "SELECT draft_id FROM moderation_events WHERE request_id = ?",
+            (request_id,),
+        ).fetchone()
+        if existing is not None:
+            row = self.db.conn.execute(
+                "SELECT state, image_url FROM post_drafts WHERE draft_id = ?",
+                (existing["draft_id"],),
+            ).fetchone()
+            if row is None:
+                raise ValueError("draft not found")
+            return {
+                "draft_id": existing["draft_id"],
+                "state": row["state"],
+                "image_url": row["image_url"] or "",
+            }
+
+        row = self.db.conn.execute(
+            "SELECT state FROM post_drafts WHERE draft_id = ?",
+            (draft_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("draft not found")
+        current = self.normalize_state(row["state"])
+        if "regenerate_image" not in self.actions_for_state(current):
+            raise ValueError(f"action 'regenerate_image' is unavailable for status '{current}'")
+
+        image_url = self._apply_draft_cover(draft_id, force=True)
+        self.db.conn.execute(
+            """
+            INSERT INTO moderation_events(draft_id, request_id, action, actor, comment_text, created_at)
+            VALUES(?, ?, ?, ?, ?, ?)
+            """,
+            (
+                draft_id,
+                request_id,
+                "regenerate_image",
+                actor,
+                comment_text,
+                datetime.utcnow().isoformat(),
+            ),
+        )
+        self.db.conn.commit()
+        return {"draft_id": draft_id, "state": current, "image_url": image_url}
 
     @synchronized
     def ingest_from_sources(
@@ -450,35 +522,58 @@ class AINewsService:
                 result["action"] = "waiting_publish_time"
                 return result
             week_dates = digest_window_dates(today)
-            digest_body = self.build_weekly_digest(
-                week_key=today.isoformat(),
-                post_dates=[d.isoformat() for d in week_dates],
-            )
+            try:
+                digest_body = self.build_weekly_digest(
+                    week_key=today.isoformat(),
+                    post_dates=[d.isoformat() for d in week_dates],
+                )
+            except Exception as exc:
+                result["action"] = "digest_generation_failed"
+                result["error"] = str(exc)
+                return result
             result["action"] = "digest_built" if digest_body else "digest_no_posts"
             return result
 
         return result
 
     @synchronized
-    def generate_daily_draft_now(self, now: datetime | None = None) -> dict[str, str]:
+    def generate_daily_draft_now(
+        self,
+        now: datetime | None = None,
+        *,
+        allow_skipped_day: bool = False,
+    ) -> dict[str, str]:
         """Create the daily draft on moderator demand, without waiting for PUBLISH_TIME.
 
         An already generated draft is never a blocker: the new version is written next to
         the previous one, becomes the current draft of the day and inherits its cover if
         the image provider fails. The replaced draft moves to `superseded` and stays
         reopenable, so nothing generated earlier is lost.
+
+        `allow_skipped_day=True` is the moderator's explicit decision to also run on a day
+        the calendar skips (Saturday). The scheduler still skips that day, so such a post
+        is prepared and published manually. Sunday stays reserved for the digest.
         """
         today = self._resolve_local_now(now).date()
         post_date = today.isoformat()
-        if not day_decision(today).should_publish_daily:
-            raise ValueError(f"daily post is not scheduled for {post_date}")
+        decision = day_decision(today)
+        manual_day = False
+        if not decision.should_publish_daily:
+            if not (allow_skipped_day and decision.allows_manual_post):
+                raise ValueError(f"daily post is not scheduled for {post_date}")
+            manual_day = True
         previous_draft_id = self._existing_daily_draft(post_date)
-        draft_id = self._create_daily_draft(post_date, parent_draft_id=previous_draft_id)
+        draft_id = self._create_daily_draft(
+            post_date,
+            parent_draft_id=previous_draft_id,
+            extra_metadata={"manual_day_post": "true"} if manual_day else None,
+        )
         return {
             "draft_id": draft_id,
             "state": self._draft_state(draft_id),
             "post_date": post_date,
             "previous_draft_id": previous_draft_id or "",
+            "manual_day_post": "true" if manual_day else "",
         }
 
     def transition_state(self, current: DraftState, target: DraftState) -> DraftState:
@@ -976,7 +1071,20 @@ class AINewsService:
         )
 
     @synchronized
-    def build_weekly_digest(self, week_key: str, post_dates: list[str]) -> str:
+    def build_weekly_digest(
+        self,
+        week_key: str,
+        post_dates: list[str],
+        *,
+        force_image: bool = False,
+        require_image: bool | None = None,
+    ) -> str:
+        """Rebuild the Sunday digest from the public posts of `post_dates`.
+
+        The cover is generated only when the digest has none yet or when
+        `force_image=True`; a refresh triggered by another moderation action keeps
+        the stored cover so it does not call the image provider on every publish.
+        """
         placeholders = ",".join(["?"] * len(post_dates))
         rows = self.db.conn.execute(
             f"""
@@ -994,26 +1102,211 @@ class AINewsService:
             )
             self.db.conn.commit()
             return ""
-        digest_lines = ["Недельный AI digest:"]
+
+        existing = self.db.conn.execute(
+            "SELECT image_url, metadata_json FROM weekly_summaries WHERE week_key = ?",
+            (week_key,),
+        ).fetchone()
+        metadata = self._digest_metadata(existing["metadata_json"] if existing else None)
+        image_url = str(existing["image_url"]) if existing and existing["image_url"] else None
+
         links: list[SourceLink] = []
+        bodies: list[str] = []
         for row in rows:
-            digest_lines.append(row["body_ru"])
+            bodies.append(row["body_ru"])
             links.extend(normalize_source_links(json.loads(row["source_links_json"])))
-        body = "\n\n".join(digest_lines)
+
+        self.generator.drain_prompt_logs()
+        body = self.generator.generate_weekly_digest(bodies, week_key=week_key)
+        if force_image or not image_url:
+            new_image = self.generator.generate_image(body, topic=WEEKLY_DIGEST_TOPIC)
+            if new_image:
+                image_url = new_image
+                metadata.pop("image_generation_error", None)
+            else:
+                detail = self.generator.last_image_error or "image provider returned no cover"
+                metadata["image_generation_error"] = detail
+                required = self.settings.image_required if require_image is None else require_image
+                if required and not image_url:
+                    raise ValueError(f"digest image generation failed: {detail}")
+        metadata["prompt_logs_json"] = json.dumps(
+            self.generator.drain_prompt_logs(),
+            ensure_ascii=False,
+        )
+        metadata["image_provider"] = self.generator._resolve_image_provider()
+        metadata["post_count"] = str(len(rows))
+
         self.db.conn.execute(
             """
-            INSERT INTO weekly_summaries(week_key, body_ru, source_links_json, created_at, visibility)
-            VALUES(?, ?, ?, ?, 'public')
+            INSERT INTO weekly_summaries(
+              week_key, body_ru, image_url, source_links_json, created_at, visibility, metadata_json
+            )
+            VALUES(?, ?, ?, ?, ?, 'public', ?)
             ON CONFLICT(week_key) DO UPDATE SET
               body_ru = excluded.body_ru,
+              image_url = excluded.image_url,
               source_links_json = excluded.source_links_json,
               created_at = excluded.created_at,
-              visibility = 'public'
+              visibility = 'public',
+              metadata_json = excluded.metadata_json
             """,
-            (week_key, body, json.dumps(links, ensure_ascii=False), datetime.utcnow().isoformat()),
+            (
+                week_key,
+                body,
+                image_url,
+                json.dumps(links, ensure_ascii=False),
+                datetime.utcnow().isoformat(),
+                json.dumps(metadata, ensure_ascii=False),
+            ),
         )
         self.db.conn.commit()
         return body
+
+    @staticmethod
+    def _digest_metadata(value: str | None) -> dict[str, str]:
+        if not value:
+            return {}
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            return {}
+        if not isinstance(parsed, dict):
+            return {}
+        return {str(key): str(item) for key, item in parsed.items()}
+
+    @staticmethod
+    def digest_week_key(target_date: date) -> str:
+        """Sunday key of the week that contains `target_date`."""
+        return week_key_for_date(target_date).isoformat()
+
+    @staticmethod
+    def _validate_digest_week_key(week_key: str) -> date:
+        try:
+            sunday = date.fromisoformat(week_key)
+        except ValueError as exc:
+            raise ValueError("week_key must use YYYY-MM-DD") from exc
+        if sunday.weekday() != 6:
+            raise ValueError("week_key must be a Sunday")
+        return sunday
+
+    @synchronized
+    def regenerate_weekly_digest(
+        self,
+        week_key: str,
+        request_id: str,
+        actor: str,
+        comment_text: str | None = None,
+    ) -> dict[str, str]:
+        """Rebuild the digest post and its cover from the week's public posts."""
+        existing_event = self._digest_event(request_id)
+        if existing_event is not None:
+            return self._digest_result(week_key)
+        sunday = self._validate_digest_week_key(week_key)
+        window = [item.isoformat() for item in digest_window_dates(sunday)]
+        body = self.build_weekly_digest(week_key, window, force_image=True)
+        if not body:
+            raise ValueError(f"week {week_key} has no public posts to build a digest from")
+        self._record_digest_event(week_key, request_id, "regenerate_digest", actor, comment_text)
+        return self._digest_result(week_key)
+
+    @synchronized
+    def regenerate_weekly_digest_image(
+        self,
+        week_key: str,
+        request_id: str,
+        actor: str,
+        comment_text: str | None = None,
+    ) -> dict[str, str]:
+        """Replace only the digest cover; the digest text stays untouched."""
+        existing_event = self._digest_event(request_id)
+        if existing_event is not None:
+            return self._digest_result(week_key)
+        self._validate_digest_week_key(week_key)
+        row = self.db.conn.execute(
+            "SELECT body_ru, image_url, metadata_json FROM weekly_summaries WHERE week_key = ?",
+            (week_key,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("digest not found")
+        metadata = self._digest_metadata(row["metadata_json"])
+        self.generator.drain_prompt_logs()
+        image_url = self.generator.generate_image(row["body_ru"], topic=WEEKLY_DIGEST_TOPIC)
+        try:
+            previous_logs = json.loads(str(metadata.get("prompt_logs_json") or "[]"))
+        except json.JSONDecodeError:
+            previous_logs = []
+        if not isinstance(previous_logs, list):
+            previous_logs = []
+        metadata["prompt_logs_json"] = json.dumps(
+            [*previous_logs, *self.generator.drain_prompt_logs()],
+            ensure_ascii=False,
+        )
+        metadata["image_provider"] = self.generator._resolve_image_provider()
+        if not image_url:
+            detail = self.generator.last_image_error or "image provider returned no cover"
+            metadata["image_generation_error"] = detail
+            self.db.conn.execute(
+                "UPDATE weekly_summaries SET metadata_json = ? WHERE week_key = ?",
+                (json.dumps(metadata, ensure_ascii=False), week_key),
+            )
+            self.db.conn.commit()
+            raise ValueError(f"digest image generation failed: {detail}")
+        metadata.pop("image_generation_error", None)
+        self.db.conn.execute(
+            "UPDATE weekly_summaries SET image_url = ?, metadata_json = ? WHERE week_key = ?",
+            (image_url, json.dumps(metadata, ensure_ascii=False), week_key),
+        )
+        self._record_digest_event(
+            week_key, request_id, "regenerate_digest_image", actor, comment_text
+        )
+        self.db.conn.commit()
+        return self._digest_result(week_key)
+
+    def _digest_event(self, request_id: str) -> str | None:
+        row = self.db.conn.execute(
+            "SELECT draft_id FROM moderation_events WHERE request_id = ?",
+            (request_id,),
+        ).fetchone()
+        return str(row["draft_id"]) if row is not None else None
+
+    def _record_digest_event(
+        self,
+        week_key: str,
+        request_id: str,
+        action: str,
+        actor: str,
+        comment_text: str | None = None,
+    ) -> None:
+        # Digest audit reuses `moderation_events` with `digest:<week_key>` as the subject id.
+        self.db.conn.execute(
+            """
+            INSERT INTO moderation_events(draft_id, request_id, action, actor, comment_text, created_at)
+            VALUES(?, ?, ?, ?, ?, ?)
+            """,
+            (
+                f"digest:{week_key}",
+                request_id,
+                action,
+                actor,
+                comment_text,
+                datetime.utcnow().isoformat(),
+            ),
+        )
+        self.db.conn.commit()
+
+    def _digest_result(self, week_key: str) -> dict[str, str]:
+        row = self.db.conn.execute(
+            "SELECT body_ru, image_url, visibility FROM weekly_summaries WHERE week_key = ?",
+            (week_key,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("digest not found")
+        return {
+            "week_key": week_key,
+            "body_ru": row["body_ru"],
+            "image_url": row["image_url"] or "",
+            "visibility": row["visibility"],
+        }
 
     def _refresh_digest_for_date(self, post_date: str) -> None:
         target = date.fromisoformat(post_date)
@@ -1025,7 +1318,9 @@ class AINewsService:
         if existing is None:
             return
         window = [item.isoformat() for item in digest_window_dates(sunday)]
-        self.build_weekly_digest(sunday.isoformat(), window)
+        # A refresh must never fail the moderation action that triggered it, so a missing
+        # cover is reported in digest metadata instead of raising.
+        self.build_weekly_digest(sunday.isoformat(), window, require_image=False)
 
     def _save_draft(self, draft: Draft) -> None:
         self.db.conn.execute(
@@ -1151,10 +1446,16 @@ class AINewsService:
         self._set_state(draft_id, "superseded")
         return "superseded"
 
-    def _create_daily_draft(self, post_date: str, *, parent_draft_id: str | None = None) -> str:
+    def _create_daily_draft(
+        self,
+        post_date: str,
+        *,
+        parent_draft_id: str | None = None,
+        extra_metadata: dict[str, str] | None = None,
+    ) -> str:
         """Generate the daily draft from live sources, optionally replacing a previous version."""
         attempts = 0
-        extra_metadata: dict[str, str] | None = None
+        metadata = dict(extra_metadata or {})
         fallback_image_url: str | None = None
         if parent_draft_id:
             row = self.db.conn.execute(
@@ -1162,7 +1463,7 @@ class AINewsService:
                 (parent_draft_id,),
             ).fetchone()
             attempts = int(row["regenerate_attempts"]) + 1 if row else 1
-            extra_metadata = {"regenerated_from": parent_draft_id}
+            metadata["regenerated_from"] = parent_draft_id
             fallback_image_url = self._draft_cover_url(parent_draft_id)
         try:
             draft = self.ingest_from_sources(
@@ -1170,7 +1471,7 @@ class AINewsService:
                 moderation_deadline_floor=self._daily_moderation_deadline_floor(post_date),
                 parent_draft_id=parent_draft_id,
                 regenerate_attempts=attempts,
-                extra_metadata=extra_metadata,
+                extra_metadata=metadata or None,
                 fallback_image_url=fallback_image_url,
             )
         except Exception as exc:

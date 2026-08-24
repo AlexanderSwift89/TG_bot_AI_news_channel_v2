@@ -2,205 +2,25 @@
 platform win32 -- Python 3.14.2, pytest-9.1.1, pluggy-1.6.0
 rootdir: D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2
 configfile: pyproject.toml
+testpaths: tests
 plugins: anyio-4.14.2
-collected 98 items
+collected 123 items
 
-tests\test_calendar_logic.py .....                                       [  5%]
-tests\test_dedup.py ..                                                   [  7%]
-tests\test_deployment_artifacts.py .....                                 [ 12%]
+tests\test_calendar_logic.py ......                                      [  4%]
+tests\test_cover_regeneration.py .......                                 [ 10%]
+tests\test_dedup.py ..                                                   [ 12%]
+tests\test_deployment_artifacts.py .....                                 [ 16%]
 tests\test_edge_cases.py ......................                          [ 34%]
-tests\test_integration_pipeline.py ..                                    [ 36%]
-tests\test_local_demo_content.py ...........                             [ 47%]
-tests\test_manual_draft_generation.py ............                       [ 60%]
-tests\test_moderation_api_auth.py ...................                    [ 79%]
-tests\test_moderation_idempotency.py .                                   [ 80%]
-tests\test_publication_archive.py ........                               [ 88%]
-tests\test_scheduler_tick.py .........                                   [ 97%]
-tests\test_state_machine.py ..                                           [100%]
+tests\test_integration_pipeline.py ..                                    [ 35%]
+tests\test_local_demo_content.py ...........                             [ 44%]
+tests\test_manual_draft_generation.py ............                       [ 54%]
+tests\test_manual_saturday_post.py .......                               [ 60%]
+tests\test_moderation_api_auth.py ...................                    [ 75%]
+tests\test_moderation_idempotency.py .                                   [ 76%]
+tests\test_publication_archive.py ........                               [ 82%]
+tests\test_scheduler_tick.py .........                                   [ 90%]
+tests\test_state_machine.py ..                                           [ 91%]
+tests\test_weekly_digest_regeneration.py ..........                      [100%]
 
-============================== warnings summary ===============================
-tests/test_edge_cases.py: 15 warnings
-tests/test_integration_pipeline.py: 2 warnings
-tests/test_moderation_api_auth.py: 8 warnings
-tests/test_moderation_idempotency.py: 1 warning
-tests/test_publication_archive.py: 6 warnings
-tests/test_scheduler_tick.py: 1 warning
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\tests\conftest.py:56: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    now = datetime.utcnow()
-
-tests/test_edge_cases.py: 190 warnings
-tests/test_integration_pipeline.py: 28 warnings
-tests/test_local_demo_content.py: 45 warnings
-tests/test_manual_draft_generation.py: 195 warnings
-tests/test_moderation_api_auth.py: 127 warnings
-tests/test_moderation_idempotency.py: 14 warnings
-tests/test_publication_archive.py: 126 warnings
-tests/test_scheduler_tick.py: 145 warnings
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\app\db.py:122: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    (source_name, title, url, language, published_at.isoformat(), datetime.utcnow().isoformat()),
-
-tests/test_edge_cases.py: 276 warnings
-tests/test_integration_pipeline.py: 28 warnings
-tests/test_local_demo_content.py: 48 warnings
-tests/test_manual_draft_generation.py: 195 warnings
-tests/test_moderation_api_auth.py: 127 warnings
-tests/test_moderation_idempotency.py: 14 warnings
-tests/test_publication_archive.py: 140 warnings
-tests/test_scheduler_tick.py: 145 warnings
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\app\ingestion.py:44: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    freshness_hours = max((datetime.utcnow() - published_at).total_seconds() / 3600.0, 0.0)
-
-tests/test_edge_cases.py: 61 warnings
-tests/test_integration_pipeline.py: 6 warnings
-tests/test_local_demo_content.py: 10 warnings
-tests/test_manual_draft_generation.py: 38 warnings
-tests/test_moderation_api_auth.py: 27 warnings
-tests/test_moderation_idempotency.py: 3 warnings
-tests/test_publication_archive.py: 30 warnings
-tests/test_scheduler_tick.py: 30 warnings
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\app\content_generation.py:43: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    created_at: str = field(default_factory=lambda: datetime.utcnow().isoformat())
-
-tests/test_edge_cases.py: 18 warnings
-tests/test_integration_pipeline.py: 2 warnings
-tests/test_local_demo_content.py: 3 warnings
-tests/test_manual_draft_generation.py: 13 warnings
-tests/test_moderation_api_auth.py: 9 warnings
-tests/test_moderation_idempotency.py: 1 warning
-tests/test_publication_archive.py: 10 warnings
-tests/test_scheduler_tick.py: 10 warnings
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\app\service.py:375: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    created_at = datetime.utcnow()
-
-tests/test_edge_cases.py::test_sla_timeout_moves_to_expired_sla
-  d:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\tests\test_edge_cases.py:24: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    expired = (datetime.utcnow() - timedelta(minutes=1)).isoformat()
-
-tests/test_edge_cases.py::test_sla_timeout_moves_to_expired_sla
-tests/test_moderation_api_auth.py::test_approve_after_sla_still_allowed
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\app\service.py:498: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    if state == "awaiting_moderation" and datetime.utcnow() > deadline:
-
-tests/test_edge_cases.py: 11 warnings
-tests/test_integration_pipeline.py: 2 warnings
-tests/test_local_demo_content.py: 1 warning
-tests/test_manual_draft_generation.py: 2 warnings
-tests/test_moderation_api_auth.py: 6 warnings
-tests/test_moderation_idempotency.py: 1 warning
-tests/test_publication_archive.py: 9 warnings
-tests/test_scheduler_tick.py: 8 warnings
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\app\service.py:578: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    if datetime.utcnow() > deadline:
-
-tests/test_edge_cases.py::test_regenerate_creates_new_content_variant
-tests/test_edge_cases.py::test_regenerate_inherits_parent_cover_when_image_provider_fails
-tests/test_edge_cases.py::test_regenerate_without_fallback_cover_reports_provider_error
-tests/test_edge_cases.py::test_regenerate_is_unlimited_by_default
-tests/test_edge_cases.py::test_regenerate_is_unlimited_by_default
-tests/test_edge_cases.py::test_regenerate_is_unlimited_by_default
-tests/test_publication_archive.py::test_regenerate_published_post_uses_original_day_corpus_without_live_fetch
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\app\service.py:731: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    moderation_deadline_at=datetime.utcnow()
-
-tests/test_edge_cases.py: 11 warnings
-tests/test_integration_pipeline.py: 2 warnings
-tests/test_local_demo_content.py: 1 warning
-tests/test_manual_draft_generation.py: 2 warnings
-tests/test_moderation_api_auth.py: 6 warnings
-tests/test_moderation_idempotency.py: 1 warning
-tests/test_publication_archive.py: 10 warnings
-tests/test_scheduler_tick.py: 8 warnings
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\app\service.py:648: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    (draft_id, request_id, action, actor, comment_text, datetime.utcnow().isoformat()),
-
-tests/test_edge_cases.py: 2 warnings
-tests/test_integration_pipeline.py: 2 warnings
-tests/test_local_demo_content.py: 1 warning
-tests/test_manual_draft_generation.py: 2 warnings
-tests/test_moderation_api_auth.py: 1 warning
-tests/test_publication_archive.py: 9 warnings
-tests/test_scheduler_tick.py: 7 warnings
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\app\service.py:812: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    datetime.utcnow().isoformat(),
-
-tests/test_edge_cases.py::test_manual_unpublish_and_republish
-tests/test_edge_cases.py::test_reject_can_be_reopened
-tests/test_edge_cases.py::test_legacy_suspended_draft_is_reconciled_and_reopenable
-tests/test_publication_archive.py::test_unpublish_is_soft_and_private_by_direct_link
-tests/test_publication_archive.py::test_allowed_actions_follow_publication_visibility
-tests/test_publication_archive.py::test_regenerate_published_post_uses_original_day_corpus_without_live_fetch
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\app\service.py:1074: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    datetime.utcnow() + timedelta(minutes=self.settings.moderation_sla_minutes)
-
-tests/test_edge_cases.py::test_manual_unpublish_and_republish
-tests/test_publication_archive.py::test_unpublish_is_soft_and_private_by_direct_link
-tests/test_publication_archive.py::test_allowed_actions_follow_publication_visibility
-tests/test_publication_archive.py::test_regenerate_published_post_uses_original_day_corpus_without_live_fetch
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\app\service.py:872: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    (draft_id, request_id, "unpublish", actor, None, datetime.utcnow().isoformat()),
-
-tests/test_edge_cases.py::test_manual_unpublish_and_republish
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\app\service.py:794: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    datetime.utcnow().isoformat(),
-
-tests/test_local_demo_content.py: 60 warnings
-tests/test_manual_draft_generation.py: 195 warnings
-tests/test_moderation_api_auth.py: 15 warnings
-tests/test_scheduler_tick.py: 75 warnings
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\app\sources.py:22: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    published_at=datetime.utcnow(),
-
-tests/test_local_demo_content.py::test_rss_parser_reads_namespaced_items
-tests/test_local_demo_content.py::test_rss_parser_extracts_article_permalink_and_summary
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\app\sources.py:380: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    return datetime.utcnow()
-
-tests/test_local_demo_content.py::test_local_review_summarizes_article_snippets_not_feed_list
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\tests\test_local_demo_content.py:188: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    published_at=datetime.utcnow(),
-
-tests/test_local_demo_content.py::test_local_review_summarizes_article_snippets_not_feed_list
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\tests\test_local_demo_content.py:196: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    published_at=datetime.utcnow(),
-
-tests/test_local_demo_content.py::test_local_review_summarizes_article_snippets_not_feed_list
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\tests\test_local_demo_content.py:204: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    published_at=datetime.utcnow(),
-
-tests/test_local_demo_content.py::test_configured_rss_urls_fetch_live_articles_even_in_local_provider
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\tests\test_local_demo_content.py:241: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    published_at=datetime.utcnow(),
-
-tests/test_manual_draft_generation.py: 3 warnings
-tests/test_scheduler_tick.py: 11 warnings
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\app\service.py:405: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    self._apply_moderation_sla(now=datetime.utcnow())
-
-tests/test_manual_draft_generation.py: 3 warnings
-tests/test_scheduler_tick.py: 11 warnings
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\app\service.py:406: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    self._run_moderation_reminders(now=datetime.utcnow())
-
-tests/test_moderation_api_auth.py::test_approve_after_sla_still_allowed
-  d:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\tests\test_moderation_api_auth.py:231: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    ((datetime.utcnow() - timedelta(minutes=1)).isoformat(), draft.draft_id),
-
-tests/test_publication_archive.py::test_hide_restore_and_publish_keep_one_public_post_per_date
-tests/test_publication_archive.py::test_hide_restore_and_publish_keep_one_public_post_per_date
-tests/test_publication_archive.py::test_hide_restore_and_publish_keep_one_public_post_per_date
-tests/test_publication_archive.py::test_hide_restore_and_publish_keep_one_public_post_per_date
-tests/test_publication_archive.py::test_allowed_actions_follow_publication_visibility
-tests/test_publication_archive.py::test_allowed_actions_follow_publication_visibility
-tests/test_publication_archive.py::test_week_page_contains_only_public_daily_posts_and_public_digest
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\app\service.py:975: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    (draft_id, request_id, action, actor, datetime.utcnow().isoformat()),
-
-tests/test_publication_archive.py::test_week_page_contains_only_public_daily_posts_and_public_digest
-tests/test_publication_archive.py::test_week_page_contains_only_public_daily_posts_and_public_digest
-tests/test_scheduler_tick.py::test_scheduler_builds_sunday_digest_from_previous_week
-  D:\Documents\GPT\AI_actual_prj\2. TG_bot_AI_news_channel_v2\app\service.py:1013: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
-    (week_key, body, json.dumps(links, ensure_ascii=False), datetime.utcnow().isoformat()),
-
--- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-====================== 98 passed, 2663 warnings in 1.73s ======================
+============================= 123 passed in 2.66s =============================
 EXIT:0
