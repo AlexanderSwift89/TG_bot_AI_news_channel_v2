@@ -87,6 +87,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         openapi_url=None if production else "/openapi.json",
     )
     web_ui_path = Path(__file__).resolve().parent / "static" / "index.html"
+    static_dir = web_ui_path.parent
     failed_logins: dict[str, list[float]] = {}
     login_window_seconds = 15 * 60
     login_attempt_limit = 5
@@ -447,6 +448,40 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         if not web_ui_path.exists():
             raise HTTPException(status_code=404, detail="web ui is not available")
         return FileResponse(web_ui_path, headers={"Cache-Control": "no-store"})
+
+    def _static_asset(filename: str, media_type: str) -> FileResponse:
+        path = static_dir / filename
+        if not path.exists():
+            raise HTTPException(status_code=404, detail="asset is not available")
+        return FileResponse(
+            path,
+            media_type=media_type,
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon_ico() -> FileResponse:
+        return _static_asset("favicon.ico", "image/x-icon")
+
+    @app.get("/favicon.svg", include_in_schema=False)
+    def favicon_svg() -> FileResponse:
+        return _static_asset("favicon.svg", "image/svg+xml")
+
+    @app.get("/apple-touch-icon.png", include_in_schema=False)
+    def apple_touch_icon() -> FileResponse:
+        return _static_asset("apple-touch-icon.png", "image/png")
+
+    @app.get("/icon-192.png", include_in_schema=False)
+    def icon_192() -> FileResponse:
+        return _static_asset("icon-192.png", "image/png")
+
+    @app.get("/icon-512.png", include_in_schema=False)
+    def icon_512() -> FileResponse:
+        return _static_asset("icon-512.png", "image/png")
+
+    @app.get("/site.webmanifest", include_in_schema=False)
+    def web_manifest() -> FileResponse:
+        return _static_asset("site.webmanifest", "application/manifest+json")
 
     @app.get("/runtime-config.js", include_in_schema=False)
     def runtime_config() -> Response:

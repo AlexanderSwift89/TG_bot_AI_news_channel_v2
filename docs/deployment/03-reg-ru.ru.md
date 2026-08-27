@@ -15,7 +15,7 @@ DNS-проверки и пробного SFTP.
 
 | Имя | Куда указывает | Что отдает |
 |---|---|---|
-| `ainewsdesk.ru` | хостинг REG.RU (ISPmanager) | `index.html` + `runtime-config.js` |
+| `ainewsdesk.ru` | хостинг REG.RU (ISPmanager) | `index.html`, `runtime-config.js`, favicon |
 | `api.ainewsdesk.ru` | статический IP ВМ Yandex Cloud | FastAPI за Caddy |
 
 Соседние имена одного домена нужны для cookie-сессии модератора в режиме
@@ -159,19 +159,23 @@ sftp -P 22 <user>@<host>
 
 ## 6. Что именно загружает CI
 
-GitHub Actions кладёт в каталог сайта ровно два файла:
+GitHub Actions кладёт в каталог сайта frontend-артефакт:
 
 | Файл | Содержимое |
 |---|---|
-| `index.html` | одностраничный кабинет и публичная лента |
+| `index.html` | публичная лента AI News Desk и кабинет модератора |
 | `runtime-config.js` | `apiBaseUrl` = `https://api.ainewsdesk.ru`, `demoLoginEnabled: false` |
+| `favicon.svg`, `favicon.ico` | иконка вкладки (сигнал на плашке) |
+| `apple-touch-icon.png` | иконка домашнего экрана iOS, 180×180 |
+| `icon-192.png`, `icon-512.png` | иконки Android / манифеста |
+| `site.webmanifest` | имя **AI News Desk**, theme-color `#f4f1ea` |
 
 Ничего вручную загружать не нужно. Не редактируйте эти файлы в менеджере файлов:
 следующий деплой перезапишет правки. Все изменения вносятся в репозиторий.
 
-Если в ISPmanager можно задать заголовки для файлов, укажите для обоих
-`Cache-Control: no-cache` или короткий TTL — иначе после деплоя пользователи
-будут видеть старую версию кабинета.
+Если в ISPmanager можно задать заголовки для файлов, укажите для `index.html` и
+`runtime-config.js` значение `Cache-Control: no-cache` или короткий TTL — иначе
+после деплоя пользователи будут видеть старую версию сайта. Favicon можно кэшировать дольше.
 
 ---
 
@@ -179,14 +183,15 @@ GitHub Actions кладёт в каталог сайта ровно два фа�
 
 После успешного запуска `deploy-production` (см. [02-github.ru.md](02-github.ru.md)):
 
-1. В ISPmanager → **Менеджер файлов**: у `index.html` и `runtime-config.js`
-   свежие дата и время.
+1. В ISPmanager → **Менеджер файлов**: у `index.html`, `runtime-config.js` и
+   `favicon.svg` свежие дата и время.
 2. Откройте `https://ainewsdesk.ru` в приватном окне браузера.
 3. DevTools (F12) → **Console**: не должно быть ошибок CORS и mixed content.
 4. Вкладка **Network**: запросы `/api/public/...` уходят на
    `https://api.ainewsdesk.ru`, а не на `ainewsdesk.ru`.
-5. Кнопки **Use demo** на экране входа быть не должно: production-артефакт
-   собирается с `demoLoginEnabled: false`.
+5. В шапке нет полей логина. Кнопки **Демо-вход** / **Use demo** не должно быть:
+   production-артефакт собирается с `demoLoginEnabled: false`.
+6. На вкладке браузера отображается favicon сигнала, не иконка по умолчанию.
 
 Функциональная приёмка кабинета — в [05-acceptance-ui.ru.md](05-acceptance-ui.ru.md).
 

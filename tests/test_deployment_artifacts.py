@@ -15,10 +15,22 @@ def test_frontend_builder_creates_production_safe_artifact(tmp_path: Path) -> No
 
     build_frontend("https://api.signal-desk.example/", output)
 
-    assert (output / "index.html").read_text(encoding="utf-8")
+    html = (output / "index.html").read_text(encoding="utf-8")
+    assert "AI News Desk" in html
+    assert 'id="authDialog"' in html
+    assert "Вход для редакции" in html
     runtime_config = (output / "runtime-config.js").read_text(encoding="utf-8")
     assert '"apiBaseUrl": "https://api.signal-desk.example"' in runtime_config
     assert '"demoLoginEnabled": false' in runtime_config
+    for filename in (
+        "favicon.svg",
+        "favicon.ico",
+        "apple-touch-icon.png",
+        "icon-192.png",
+        "icon-512.png",
+        "site.webmanifest",
+    ):
+        assert (output / filename).is_file()
 
 
 @pytest.mark.parametrize(

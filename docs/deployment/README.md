@@ -1,4 +1,8 @@
-# Развертывание Signal Desk
+# Развертывание AI News Desk
+
+Публичный сайт называется **AI News Desk** (`https://ainewsdesk.ru`). Пути на ВМ
+и имена Compose (`/opt/signal-desk`) — инфраструктурный идентификатор, его не
+меняют вместе с брендом UI.
 
 Каталог собирает всю документацию по выводу сервиса в production. Пошаговые
 инструкции по каждому внешнему сервису описаны отдельно и рассчитаны на работу
@@ -12,7 +16,7 @@
 | 2 | [03-reg-ru.ru.md](03-reg-ru.ru.md) | REG.RU | DNS для API и сайта, HTTPS, доступы SFTP, путь каталога сайта |
 | 3 | [04-content-providers.ru.md](04-content-providers.ru.md) | GNews, DeepSeek, GigaChat, YandexART | ключи провайдеров в `/opt/signal-desk/.env` |
 | 4 | [02-github.ru.md](02-github.ru.md) | GitHub | environment `production`, переменные, секреты, доступ к GHCR, первый деплой и откат |
-| 5 | [05-acceptance-ui.ru.md](05-acceptance-ui.ru.md) | кабинет Signal Desk | приемка конвейера и прав доступа через браузер |
+| 5 | [05-acceptance-ui.ru.md](05-acceptance-ui.ru.md) | кабинет AI News Desk | приемка конвейера и прав доступа через браузер |
 
 Нумерация файлов отражает их роль, а не жесткую очередность: GitHub (`02`)
 настраивается после REG.RU, потому что в его переменные попадают SFTP-путь и

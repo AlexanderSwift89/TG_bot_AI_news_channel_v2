@@ -16,6 +16,7 @@ curl --fail --silent --show-error --retry 3 \
 
 if [ -n "$FRONTEND_URL" ]; then
   curl --fail --silent --show-error --retry 3 "$FRONTEND_URL/" >/dev/null
+  curl --fail --silent --show-error --retry 3 "$FRONTEND_URL/favicon.svg" >/dev/null
   curl --fail --silent --show-error --retry 3 "$FRONTEND_URL/runtime-config.js" |
     API_BASE_URL="$API_BASE_URL" python -c \
       "import os,sys; payload=sys.stdin.read(); assert os.environ['API_BASE_URL'] in payload; assert 'demoLoginEnabled\": false' in payload"

@@ -11,6 +11,17 @@ ROOT = Path(__file__).resolve().parents[1]
 STATIC_DIR = ROOT / "app" / "static"
 
 
+STATIC_ASSETS = (
+    "index.html",
+    "favicon.svg",
+    "favicon.ico",
+    "apple-touch-icon.png",
+    "icon-192.png",
+    "icon-512.png",
+    "site.webmanifest",
+)
+
+
 def build_frontend(api_base_url: str, output_dir: Path) -> None:
     normalized_url = api_base_url.rstrip("/")
     parsed = urlparse(normalized_url)
@@ -18,7 +29,11 @@ def build_frontend(api_base_url: str, output_dir: Path) -> None:
         raise ValueError("api_base_url must be an absolute HTTPS URL")
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(STATIC_DIR / "index.html", output_dir / "index.html")
+    for filename in STATIC_ASSETS:
+        source = STATIC_DIR / filename
+        if not source.exists():
+            raise FileNotFoundError(f"missing frontend asset: {filename}")
+        shutil.copy2(source, output_dir / filename)
     config = {
         "apiBaseUrl": normalized_url,
         "demoLoginEnabled": False,

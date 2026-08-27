@@ -1,10 +1,15 @@
 <!doctype html>
-<html lang="en">
+<html lang="ru">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#f4f1ea" />
-  <title>Signal Desk — AI News</title>
+  <meta name="color-scheme" content="light" />
+  <title>AI News Desk</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="icon" href="/favicon.ico" sizes="32x32" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <link rel="manifest" href="/site.webmanifest" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&amp;family=Source+Serif+4:opsz,wght@8..60,500;8..60,600;8..60,700&amp;display=swap" rel="stylesheet" />
@@ -30,12 +35,12 @@
       --border-strong: #b9b2a5;
       --shadow: 0 18px 60px rgba(39, 43, 38, 0.08);
       --radius-sm: 8px;
-      --radius: 14px;
-      --radius-lg: 22px;
+      --radius: 12px;
+      --radius-lg: 12px;
     }
 
     * { box-sizing: border-box; }
-    html { scroll-behavior: smooth; }
+    html { scroll-behavior: smooth; color-scheme: light; }
     body {
       margin: 0;
       font-family: "Manrope", "Segoe UI", sans-serif;
@@ -45,55 +50,135 @@
         var(--paper);
       background-size: 32px 32px;
       color: var(--ink);
-      min-height: 100vh;
+      min-height: 100dvh;
+      padding-left: env(safe-area-inset-left);
+      padding-right: env(safe-area-inset-right);
       -webkit-font-smoothing: antialiased;
     }
+
+    .skip-link {
+      position: absolute;
+      left: 16px;
+      top: 12px;
+      z-index: 20;
+      padding: 10px 14px;
+      border-radius: var(--radius-sm);
+      background: var(--ink);
+      color: var(--paper);
+      text-decoration: none;
+      font-size: 14px;
+      font-weight: 700;
+      transform: translateY(-140%);
+    }
+    .skip-link:focus { transform: none; }
 
     .container {
       width: min(1440px, calc(100% - 48px));
       margin: 0 auto;
-      padding: 28px 0 64px;
+      padding: 28px 0 calc(48px + env(safe-area-inset-bottom));
     }
 
     .topbar {
       display: grid;
-      grid-template-columns: minmax(220px, 1fr) auto minmax(320px, 1fr);
+      grid-template-columns: minmax(0, 1fr) auto;
       align-items: center;
-      gap: 24px;
+      gap: 16px 24px;
       padding: 0 0 24px;
       border-bottom: 1px solid var(--border-strong);
     }
 
+    .topbar.is-moderator {
+      grid-template-columns: minmax(0, 1fr) auto auto;
+    }
+
     .brand {
+      color: inherit;
       font-family: "Source Serif 4", Georgia, serif;
-      font-size: clamp(25px, 3vw, 34px);
+      font-size: clamp(22px, 3vw, 34px);
       font-weight: 700;
       letter-spacing: -0.035em;
-      line-height: 1;
+      line-height: 1.1;
+      text-decoration: none;
     }
 
     .chip {
       display: inline-flex;
       align-items: center;
       gap: 8px;
+      margin: 0;
       border: 1px solid var(--border-strong);
       border-radius: 999px;
       padding: 8px 13px;
       background: rgba(255, 253, 248, 0.74);
       color: var(--ink-soft);
-      font-size: 11px;
+      font-size: 12px;
       font-weight: 700;
       letter-spacing: 0.06em;
       text-transform: uppercase;
       white-space: nowrap;
     }
 
-    .auth-box {
-      display: grid;
-      grid-template-columns: auto minmax(100px, 1fr) minmax(110px, 1fr) auto auto;
-      gap: 8px;
+    .session-bar {
+      display: flex;
       align-items: center;
       justify-self: end;
+      gap: 8px;
+    }
+
+    .auth-dialog {
+      width: min(420px, calc(100vw - 32px));
+      padding: 0;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      background: var(--surface);
+      box-shadow: var(--shadow);
+    }
+    .auth-dialog::backdrop {
+      background: rgba(23, 32, 31, 0.38);
+    }
+
+    .auth-box {
+      display: grid;
+      gap: 10px;
+      padding: 22px;
+    }
+
+    .auth-dialog-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .auth-dialog-title {
+      margin: 0;
+      font-family: "Source Serif 4", Georgia, serif;
+      font-size: 24px;
+      line-height: 1.2;
+    }
+
+    .auth-close {
+      border: 0;
+      background: transparent;
+      color: var(--ink-soft);
+      font-size: 24px;
+      line-height: 1;
+      min-width: 44px;
+      min-height: 44px;
+      cursor: pointer;
+    }
+
+    .auth-field {
+      display: grid;
+      gap: 6px;
+    }
+
+    .auth-field label {
+      color: var(--ink-soft);
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
     }
 
     .auth-input {
@@ -103,10 +188,17 @@
       background: var(--surface);
       color: var(--ink);
       font: inherit;
-      font-size: 12px;
+      font-size: 16px;
       min-width: 0;
       min-height: 44px;
       outline: none;
+    }
+
+    .auth-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 4px;
     }
 
     .auth-btn, .btn {
@@ -116,7 +208,7 @@
       border-radius: var(--radius-sm);
       padding: 10px 13px;
       font: inherit;
-      font-size: 12px;
+      font-size: 13px;
       cursor: pointer;
       font-weight: 700;
       min-height: 44px;
@@ -129,17 +221,17 @@
     }
 
     .auth-hint {
-      grid-column: 1 / -1;
-      font-size: 10px;
+      margin: 0;
+      font-size: 12px;
+      line-height: 1.5;
       color: var(--ink-soft);
-      text-align: right;
     }
 
     .auth-state {
-      font-size: 10px;
+      font-size: 12px;
       font-weight: 700;
       color: var(--ink-soft);
-      padding: 6px 9px;
+      padding: 8px 12px;
       border-radius: 999px;
       border: 1px solid var(--border);
       background: var(--surface-2);
@@ -158,8 +250,11 @@
       display: flex;
       gap: 2px;
       margin: 24px 0 28px;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: thin;
       border-bottom: 1px solid var(--border);
+      -webkit-overflow-scrolling: touch;
     }
 
     .tab {
@@ -231,7 +326,7 @@
       margin: 0 0 5px;
       color: var(--ink-soft);
       font-family: "Manrope", "Segoe UI", sans-serif;
-      font-size: 10px;
+      font-size: 12px;
       font-weight: 800;
       letter-spacing: 0.13em;
       text-align: center;
@@ -239,9 +334,10 @@
     }
 
     .week-range {
+      margin: 0;
       color: var(--ink);
       font-family: "Source Serif 4", Georgia, serif;
-      font-size: clamp(17px, 2vw, 22px);
+      font-size: clamp(18px, 2.2vw, 26px);
       font-weight: 600;
       letter-spacing: -0.018em;
       line-height: 1.2;
@@ -285,7 +381,7 @@
 
     .meta {
       color: var(--ink-soft);
-      font-size: 11px;
+      font-size: 12px;
       font-weight: 700;
       letter-spacing: 0.045em;
       text-transform: uppercase;
@@ -352,6 +448,8 @@
       text-underline-offset: 3px;
     }
 
+    .sources a:visited { color: #5a4f8a; }
+
     .sources a:hover { color: var(--accent); }
 
     .status-list {
@@ -366,10 +464,10 @@
 
     .label {
       color: var(--ink-soft);
-      font-size: 10px;
+      font-size: 12px;
       font-weight: 800;
       text-transform: uppercase;
-      letter-spacing: 0.12em;
+      letter-spacing: 0.08em;
       margin-bottom: 8px;
     }
 
@@ -405,9 +503,8 @@
     }
 
     .buttons {
-      display: flex;
-      gap: 8px;
-      flex-wrap: wrap;
+      display: grid;
+      gap: 12px;
       margin-top: 14px;
       padding: 14px;
       border: 1px solid var(--border);
@@ -415,13 +512,19 @@
       background: var(--surface-2);
     }
 
+    .button-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
     .btn {
-      min-height: 42px;
+      min-height: 44px;
       padding: 10px 14px;
       background: var(--surface);
     }
 
-    .btn.approve {
+    .btn.approve, .auth-btn.approve {
       background: var(--accent);
       border-color: var(--accent);
       color: white;
@@ -472,7 +575,7 @@
 
     .prompt-log-meta {
       color: var(--ink-soft);
-      font-size: 10px;
+      font-size: 12px;
       font-weight: 700;
       margin-bottom: 10px;
       text-transform: uppercase;
@@ -547,7 +650,7 @@
 
     .queue-item .meta {
       margin: 0;
-      font-size: 9px;
+      font-size: 12px;
     }
 
     .hidden {
@@ -573,8 +676,8 @@
 
     .toast-region {
       position: fixed;
-      right: 24px;
-      bottom: 24px;
+      right: max(24px, env(safe-area-inset-right));
+      bottom: max(24px, env(safe-area-inset-bottom));
       z-index: 1000;
       display: grid;
       gap: 10px;
@@ -583,7 +686,6 @@
 
     .toast {
       border: 1px solid var(--border);
-      border-left: 4px solid var(--accent);
       border-radius: var(--radius);
       padding: 14px 16px;
       background: var(--surface);
@@ -594,8 +696,8 @@
       animation: toast-in 180ms ease-out;
     }
 
-    .toast.error { border-left-color: var(--danger); }
-    .toast.success { border-left-color: var(--ok); }
+    .toast.error { background: var(--danger-soft); border-color: #e7aeb8; }
+    .toast.success { background: var(--ok-soft); border-color: #b7d9c9; }
 
     @keyframes toast-in {
       from { opacity: 0; transform: translateY(8px); }
@@ -616,35 +718,70 @@
       font-size: 0.9em;
     }
 
-    button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visible {
+    .site-footer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 16px;
+      width: min(1440px, calc(100% - 48px));
+      margin: 0 auto;
+      padding: 8px 0 calc(20px + env(safe-area-inset-bottom));
+      color: var(--ink-soft);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+
+    .site-footer p { margin: 0; }
+
+    .footer-signin {
+      border: 0;
+      background: none;
+      color: var(--ink-soft);
+      font: inherit;
+      font-size: 13px;
+      min-height: 44px;
+      padding: 8px 0;
+      cursor: pointer;
+    }
+    .footer-signin:hover { color: var(--ink); }
+
+    button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visible, dialog:focus-visible {
       outline: 3px solid rgba(18, 87, 213, 0.28);
       outline-offset: 3px;
     }
 
     @media (max-width: 1100px) {
-      .topbar { grid-template-columns: 1fr auto; }
-      .auth-box { grid-column: 1 / -1; justify-self: stretch; }
-      .auth-hint { text-align: left; }
+      .topbar, .topbar.is-moderator { grid-template-columns: minmax(0, 1fr) auto; }
+      .topbar.is-moderator .session-bar { grid-column: 1 / -1; justify-self: end; }
       .grid-main, .moderation-layout, .public-layout.moderator-view { grid-template-columns: 1fr; }
       aside.card { position: static; }
     }
 
+    @media (max-width: 768px) {
+      .container, .site-footer { width: min(100% - 32px, 1440px); }
+      .week-nav { gap: 8px; }
+    }
+
     @media (max-width: 680px) {
-      .container { width: min(100% - 24px, 1440px); padding-top: 18px; }
-      .topbar { grid-template-columns: 1fr; gap: 14px; }
-      .chip { justify-self: start; white-space: normal; }
-      .auth-box { grid-template-columns: 1fr 1fr; }
-      .auth-state, .auth-hint { grid-column: 1 / -1; }
-      .tabs { flex-wrap: nowrap; overflow-x: auto; }
+      .container, .site-footer { width: min(100% - 24px, 1440px); padding-top: 18px; }
+      .topbar, .topbar.is-moderator { grid-template-columns: 1fr; gap: 12px; }
+      .chip, .session-bar { justify-self: start; white-space: normal; }
       .tab { flex: 0 0 auto; padding-inline: 12px; }
       .tab.active::after { left: 12px; right: 12px; }
       .card { padding: 22px 18px; border-radius: var(--radius); }
-      .buttons { display: grid; grid-template-columns: 1fr 1fr; }
+      .button-group { display: grid; grid-template-columns: 1fr 1fr; }
       .btn { width: 100%; }
       .week-nav { gap: 7px; }
-      .week-nav .btn { width: 42px; padding-inline: 10px; font-size: 17px; }
+      .week-nav .btn { width: 44px; min-width: 44px; min-height: 44px; padding-inline: 8px; font-size: 17px; }
       .week-nav-label { display: none; }
-      .toast-region { right: 16px; bottom: 16px; }
+      .toast-region { right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom)); }
+    }
+
+    @media (max-width: 390px) {
+      .brand { font-size: 22px; }
+      .container, .site-footer { width: min(100% - 20px, 1440px); }
+      .button-group { grid-template-columns: 1fr; }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -657,22 +794,18 @@
   </style>
 </head>
 <body>
+  <a class="skip-link" href="#weekMeta">К материалам</a>
   <div class="container">
-    <div class="topbar">
-      <div class="brand">Signal Desk</div>
-      <div class="chip"><span class="dot"></span>AI news · Europe/Moscow</div>
-      <form class="auth-box" id="authForm">
-        <span class="auth-state" id="authState">Guest</span>
-        <input class="auth-input" id="loginInput" type="text" aria-label="Username" placeholder="Username" autocomplete="username" required />
-        <input class="auth-input" id="passwordInput" type="password" aria-label="Password" placeholder="Password" autocomplete="current-password" required />
-        <button class="auth-btn" id="signInBtn" type="submit">Sign in</button>
-        <button class="auth-btn" id="demoAccessBtn" type="button">Use demo</button>
-        <button class="auth-btn hidden" id="signOutBtn" type="button">Sign out</button>
-        <div class="auth-hint" id="authHint">Local demo access fills temporary moderator credentials.</div>
-      </form>
-    </div>
+    <header class="topbar">
+      <a class="brand" href="/">AI News Desk</a>
+      <p class="chip"><span class="dot" aria-hidden="true"></span>Новости ИИ</p>
+      <div class="session-bar hidden" id="sessionBar">
+        <span class="auth-state" id="authState">Модератор</span>
+        <button class="auth-btn" id="signOutBtn" type="button">Выйти</button>
+      </div>
+    </header>
 
-    <nav class="tabs hidden" id="primaryTabs" aria-label="Primary navigation" role="tablist">
+    <nav class="tabs hidden" id="primaryTabs" aria-label="Навигация кабинета" role="tablist">
       <button class="tab active" id="tab-public-feed" data-tab="public-feed" role="tab" aria-controls="public-feed" aria-selected="true" tabindex="0">Public feed</button>
       <button class="tab restricted hidden" id="tab-moderation" data-tab="moderation" role="tab" aria-controls="moderation" aria-selected="false" tabindex="-1">Editorial desk</button>
       <button class="tab restricted hidden" id="tab-digest" data-tab="digest" role="tab" aria-controls="digest" aria-selected="false" tabindex="-1">Weekly digest</button>
@@ -686,8 +819,8 @@
             <span aria-hidden="true">←</span> <span class="week-nav-label">Предыдущая</span>
           </button>
           <div>
-            <h1 class="week-heading" id="weekTitle">Архив недели</h1>
-            <div class="week-range" id="weekMeta">Загрузка…</div>
+            <p class="week-heading" id="weekTitle">Архив недели</p>
+            <h1 class="week-range" id="weekMeta">Загрузка…</h1>
           </div>
           <button class="btn" id="nextWeekBtn" type="button" aria-label="Следующая неделя">
             <span class="week-nav-label">Следующая</span> <span aria-hidden="true">→</span>
@@ -740,15 +873,21 @@
         <textarea id="comment" placeholder="For example: paragraph 2 sounds too promotional."></textarea>
 
         <div class="buttons">
-          <button class="btn approve" id="approveBtn">Approve</button>
-          <button class="btn approve" id="publishBtn">Publish</button>
-          <button class="btn" id="unpublishBtn">Unpublish</button>
-          <button class="btn hide-action" id="hideBtn">Hide from site</button>
-          <button class="btn" id="restoreBtn">Restore</button>
-          <button class="btn" id="reopenBtn">Reopen</button>
-          <button class="btn reject" id="rejectBtn">Reject</button>
-          <button class="btn" id="requestBtn">Regenerate</button>
-          <button class="btn" id="regenerateImageBtn">Regenerate cover</button>
+          <div class="button-group" role="group" aria-label="Decision">
+            <button class="btn approve" id="approveBtn">Approve</button>
+            <button class="btn approve" id="publishBtn">Publish</button>
+            <button class="btn reject" id="rejectBtn">Reject</button>
+          </div>
+          <div class="button-group" role="group" aria-label="Visibility">
+            <button class="btn" id="unpublishBtn">Unpublish</button>
+            <button class="btn hide-action" id="hideBtn">Hide from site</button>
+            <button class="btn" id="restoreBtn">Restore</button>
+            <button class="btn" id="reopenBtn">Reopen</button>
+          </div>
+          <div class="button-group" role="group" aria-label="Generation">
+            <button class="btn" id="requestBtn">Regenerate</button>
+            <button class="btn" id="regenerateImageBtn">Regenerate cover</button>
+          </div>
         </div>
 
         <div class="history" id="historyBox">
@@ -766,12 +905,7 @@
         <div class="queue-actions">
           <button class="btn" id="generateDraftBtn" type="button">Generate today's draft</button>
           <p class="queue-actions-hint">
-            The scheduler prepares the daily draft at <code>PUBLISH_TIME</code> minus
-            <code>DRAFT_LEAD_TIME_HOURS</code>. Use this to prepare it even earlier, or to rebuild
-            it from fresh sources: every run adds a new version and marks the previous one
-            superseded. Generation calls the live providers and can take several minutes.
-            On Saturday the calendar has no scheduled post, so the button asks for confirmation
-            and then prepares a manual off-schedule draft that you publish yourself.
+            Готовит черновик дня из актуальных источников. Каждый запуск создаёт новую версию; предыдущая остаётся в очереди как superseded. Генерация может занять несколько минут.
           </p>
         </div>
         <div id="queueList" role="listbox" aria-label="Review queue">
@@ -810,10 +944,7 @@
         <div class="label">Weeks</div>
         <div class="queue-actions">
           <p class="queue-actions-hint">
-            The Sunday digest is assembled from the public Monday-Saturday posts of the week.
-            <strong>Regenerate digest</strong> rebuilds the text and the cover from the posts that
-            are public right now; <strong>Regenerate cover</strong> replaces only the image and
-            keeps the digest text. Both calls reach the live providers and can take a while.
+            Дайджест собирается из публичных постов недели. Пересборка текста обновляет и обложку; отдельно можно заменить только изображение.
           </p>
         </div>
         <div id="digestList" role="listbox" aria-label="Digest weeks">
@@ -846,6 +977,31 @@
       </aside>
     </section>
   </div>
+  <footer class="site-footer">
+    <p>AI News Desk — обзор новостей об искусственном интеллекте.</p>
+    <button class="footer-signin" id="openSignInBtn" type="button">Вход для редакции</button>
+  </footer>
+  <dialog class="auth-dialog" id="authDialog" aria-labelledby="authDialogTitle">
+    <form class="auth-box" id="authForm">
+      <div class="auth-dialog-head">
+        <h2 class="auth-dialog-title" id="authDialogTitle">Вход для редакции</h2>
+        <button class="auth-close" id="closeAuthBtn" type="button" aria-label="Закрыть">×</button>
+      </div>
+      <div class="auth-field">
+        <label for="loginInput">Логин</label>
+        <input class="auth-input" id="loginInput" type="text" autocomplete="username" required />
+      </div>
+      <div class="auth-field">
+        <label for="passwordInput">Пароль</label>
+        <input class="auth-input" id="passwordInput" type="password" autocomplete="current-password" required />
+      </div>
+      <div class="auth-actions">
+        <button class="auth-btn approve" id="signInBtn" type="submit">Войти</button>
+        <button class="auth-btn hidden" id="demoAccessBtn" type="button">Демо-вход</button>
+      </div>
+      <p class="auth-hint hidden" id="authHint">Локальный демо-вход подставляет учётную запись модератора.</p>
+    </form>
+  </dialog>
   <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="true"></div>
 
   <script>
@@ -857,10 +1013,15 @@
     const primaryTabs = document.getElementById("primaryTabs");
     const publicFeed = document.getElementById("public-feed");
     const authForm = document.getElementById("authForm");
+    const authDialog = document.getElementById("authDialog");
     const authState = document.getElementById("authState");
     const signInBtn = document.getElementById("signInBtn");
     const demoAccessBtn = document.getElementById("demoAccessBtn");
     const signOutBtn = document.getElementById("signOutBtn");
+    const openSignInBtn = document.getElementById("openSignInBtn");
+    const closeAuthBtn = document.getElementById("closeAuthBtn");
+    const sessionBar = document.getElementById("sessionBar");
+    const topbar = document.querySelector(".topbar");
     const loginInput = document.getElementById("loginInput");
     const passwordInput = document.getElementById("passwordInput");
     const authHint = document.getElementById("authHint");
@@ -1180,20 +1341,30 @@
       updateActionButtons(selected);
     }
 
+    function openAuthDialog() {
+      if (isModeratorAuthorized || typeof authDialog.showModal !== "function") return;
+      if (!authDialog.open) authDialog.showModal();
+      loginInput.focus();
+    }
+
+    function closeAuthDialog() {
+      if (authDialog.open) authDialog.close();
+    }
+
     function refreshAuthUi() {
       const demoLoginEnabled = runtimeConfig.demoLoginEnabled === true;
-      authState.textContent = isModeratorAuthorized ? "Moderator" : "Guest";
-      loginInput.classList.toggle("hidden", isModeratorAuthorized);
-      passwordInput.classList.toggle("hidden", isModeratorAuthorized);
-      signInBtn.classList.toggle("hidden", isModeratorAuthorized);
+      authState.textContent = "Модератор";
+      topbar.classList.toggle("is-moderator", isModeratorAuthorized);
+      sessionBar.classList.toggle("hidden", !isModeratorAuthorized);
+      openSignInBtn.classList.toggle("hidden", isModeratorAuthorized);
       demoAccessBtn.classList.toggle("hidden", isModeratorAuthorized || !demoLoginEnabled);
       authHint.classList.toggle("hidden", isModeratorAuthorized || !demoLoginEnabled);
-      signOutBtn.classList.toggle("hidden", !isModeratorAuthorized);
       dailySummary.classList.toggle("hidden", !isModeratorAuthorized);
       publicFeed.classList.toggle("moderator-view", isModeratorAuthorized);
       primaryTabs.classList.toggle("hidden", !isModeratorAuthorized);
       restrictedTabs.forEach((tab) => tab.classList.toggle("hidden", !isModeratorAuthorized));
       restrictedTabs.forEach((tab) => tab.setAttribute("aria-disabled", String(!isModeratorAuthorized)));
+      if (isModeratorAuthorized) closeAuthDialog();
     }
 
     async function checkAuth() {
@@ -1817,7 +1988,7 @@
 
     function activateTab(tab) {
       if (tab.classList.contains("restricted") && !isModeratorAuthorized) {
-        showToast("Sign in as a moderator to open this section.", "error");
+        showToast("Сначала войдите как модератор.", "error");
         return;
       }
       tabs.forEach((item) => {
@@ -1872,13 +2043,13 @@
         await loadDigests();
         await loadPipeline();
         passwordInput.value = "";
-        showToast("Signed in.", "success");
+        showToast("Вы вошли как модератор.", "success");
       } catch (error) {
         passwordInput.value = "";
         const detail = error.message === "invalid credentials"
-          ? "Incorrect username or password."
+          ? "Неверный логин или пароль."
           : error.message;
-        showToast(`Sign-in failed: ${detail}`, "error");
+        showToast(`Вход не удался: ${detail}`, "error");
       } finally {
         signInBtn.disabled = false;
         signInBtn.setAttribute("aria-busy", "false");
@@ -1901,7 +2072,17 @@
       await loadPendingDrafts();
       await loadDigests();
       await loadPipeline();
-      showToast("Signed out.", "success");
+      showToast("Вы вышли из кабинета.", "success");
+    });
+
+    openSignInBtn.addEventListener("click", openAuthDialog);
+    closeAuthBtn.addEventListener("click", closeAuthDialog);
+    authDialog.addEventListener("click", (event) => {
+      if (event.target === authDialog) closeAuthDialog();
+    });
+    window.addEventListener("hashchange", () => {
+      const hash = (location.hash || "").toLowerCase();
+      if (hash === "#desk" || hash === "#login") openAuthDialog();
     });
 
     document.getElementById("approveBtn").addEventListener("click", () => submitModeration("approve"));
@@ -1933,6 +2114,8 @@
     async function bootstrap() {
       refreshAuthUi();
       await checkAuth();
+      const hash = (location.hash || "").toLowerCase();
+      if (hash === "#desk" || hash === "#login") openAuthDialog();
       await loadPublicWeek();
       await loadPendingDrafts();
       await loadDigests();

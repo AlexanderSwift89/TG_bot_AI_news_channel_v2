@@ -29,6 +29,13 @@ def test_web_ui_has_accessible_editorial_controls(settings, service) -> None:
     response = client.get("/")
 
     assert response.status_code == 200
+    assert 'lang="ru"' in response.text
+    assert "AI News Desk" in response.text
+    assert "Signal Desk" not in response.text
+    assert 'id="authDialog"' in response.text
+    assert "Вход для редакции" in response.text
+    assert 'id="openSignInBtn"' in response.text
+    assert 'class="session-bar hidden"' in response.text or "session-bar hidden" in response.text
     assert 'role="tablist"' in response.text
     assert 'aria-live="polite"' in response.text
     assert 'role="listbox"' in response.text
@@ -41,6 +48,24 @@ def test_web_ui_has_accessible_editorial_controls(settings, service) -> None:
     assert ">Editorial desk</button>" in response.text
     assert ">Release control</button>" in response.text
     assert "alert(" not in response.text
+    assert 'rel="icon"' in response.text
+
+
+def test_brand_assets_are_served(settings, service) -> None:
+    client = TestClient(build_app(settings=settings, service=service))
+
+    svg = client.get("/favicon.svg")
+    ico = client.get("/favicon.ico")
+    manifest = client.get("/site.webmanifest")
+    apple = client.get("/apple-touch-icon.png")
+
+    assert svg.status_code == 200
+    assert "image/svg+xml" in svg.headers["content-type"]
+    assert ico.status_code == 200
+    assert manifest.status_code == 200
+    assert "AI News Desk" in manifest.text
+    assert apple.status_code == 200
+    assert apple.headers["content-type"].startswith("image/png")
 
 
 def test_moderation_requires_auth(settings, service, sample_raw_items) -> None:

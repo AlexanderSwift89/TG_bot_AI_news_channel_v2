@@ -23,7 +23,14 @@
 
 ## Демонстрационный вход в макете
 
-В верхней панели предусмотрен вход модератора (только для демонстрации UX):
+Standalone-макет в этом каталоге может показывать поля входа в шапке — это
+исторический UX-базис, не production UI.
+
+Интегрированный сайт (`app/static/index.html`, бренд **AI News Desk**) прячет
+вход от гостя: поля логина в шапке нет. Модератор открывает диалог ссылкой
+**Вход для редакции** в подвале или якорем `/#desk`.
+
+Локальные учётные данные:
 
 - login: `moderator`
 - password: `stage1-demo`
@@ -56,7 +63,9 @@ python -m http.server 8080
 uvicorn app.main:app --reload --port 8000
 ```
 
-откройте `http://localhost:8000`. Это рабочий UI MVP, но не production-hardened frontend: demo credentials/default token, in-memory sessions и single-file HTML требуют усиления перед production.
+откройте `http://localhost:8000`. Публичный бренд — **AI News Desk**. Гость видит
+ленту без формы входа; кабинет открывается из подвала (**Вход для редакции**)
+или по `/#desk`. Это рабочий UI MVP.
 
 ## Что фиксирует standalone макет
 

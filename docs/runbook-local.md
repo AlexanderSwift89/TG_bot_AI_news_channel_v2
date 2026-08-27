@@ -200,7 +200,10 @@ Expected startup outcome:
 - Uvicorn starts without `Settings` validation errors.
 - `data/service.sqlite3` is created automatically if missing.
 - Schema tables are auto-created at startup.
-- Web UI becomes available at `http://127.0.0.1:8000/`.
+- Web UI becomes available at `http://127.0.0.1:8000/` (brand **AI News Desk**).
+  Guests see the public feed with no login fields. The desk opens from the footer
+  link **Вход для редакции**, `/#desk`, or the local **Демо-вход** button
+  (`moderator` / `stage1-demo`).
 
 Stop process with `Ctrl+C`.
 
@@ -249,7 +252,7 @@ Compatibility/ops routes are `GET /feed`, `GET /moderation/drafts`, `GET /modera
 curl -i http://127.0.0.1:8000/
 ```
 
-Expected: `200 OK` and HTML response.
+Expected: `200 OK` and HTML for **AI News Desk**, including `authDialog` and no login fields in the header. Favicon is served at `/favicon.svg`.
 
 ### 6.1 Basic availability
 
@@ -427,7 +430,7 @@ Minimum check:
 
 ### 7.6 Moderation checks through integrated UI
 
-1. In UI, login as `moderator / stage1-demo`.
+1. In UI, open **Вход для редакции** (or `/#desk`) and sign in as `moderator / stage1-demo`.
 2. Open **Editorial desk** and load `awaiting_moderation` drafts.
 3. Select a draft and execute `Approve`/`Reject`/`Regenerate`.
 4. Confirm state and moderation events update in UI and API responses.

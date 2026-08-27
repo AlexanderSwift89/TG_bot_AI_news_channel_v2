@@ -1,4 +1,8 @@
-# Публикация Signal Desk: Yandex Cloud, REG.RU и GitHub Actions
+# Публикация AI News Desk: Yandex Cloud, REG.RU и GitHub Actions
+
+Публичный бренд сайта — **AI News Desk** (`ainewsdesk.ru`). Каталоги на ВМ и
+имена Compose по-прежнему используют `signal-desk` (`/opt/signal-desk`) — это
+инфраструктурный идентификатор, его не переименовывают вместе с UI.
 
 Документ описывает подготовку, первый запуск, CI/CD, проверку и откат production-контура. Команды выполняются из корня репозитория, если не указано иное.
 
@@ -108,7 +112,7 @@ curl -fsS http://127.0.0.1:8000/api/public/posts/latest
 
 Откройте `http://127.0.0.1:8000/` и выполните:
 
-1. вход `moderator / stage1-demo`;
+1. вход через подвал **Вход для редакции** (`moderator / stage1-demo`; локально видна кнопка **Демо-вход**);
 2. ingest;
 3. approve;
 4. publish;
@@ -328,10 +332,12 @@ Caddy получает и обновляет TLS-сертификат автом
 sftp -P 22 <user>@<host>
 ```
 
-CI загружает только:
+CI загружает:
 
 - `dist/frontend/index.html`;
-- `dist/frontend/runtime-config.js`.
+- `dist/frontend/runtime-config.js`;
+- favicon-набор: `favicon.svg`, `favicon.ico`, `apple-touch-icon.png`,
+  `icon-192.png`, `icon-512.png`, `site.webmanifest`.
 
 `runtime-config.js` генерируется из `PRODUCTION_API_BASE_URL`; production-артефакт всегда содержит `demoLoginEnabled: false`.
 

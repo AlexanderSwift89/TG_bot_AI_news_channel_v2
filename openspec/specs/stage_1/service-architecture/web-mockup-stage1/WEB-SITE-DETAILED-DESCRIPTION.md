@@ -148,16 +148,24 @@
 
 ## 5. Аутентификация (Stage 1)
 
-Для стартовой реализации допустима простая схема:
+Публичная лента — издание для гостя. Кабинет модератора — рабочий стол одного оператора.
+Гостевой первый экран не содержит полей логина и пароля.
 
-- форма входа `login + password`;
-- серверная сессия (cookie) после успешной авторизации;
-- route guard для закрытых разделов.
+Как входит модератор:
+
+- тихая ссылка **Вход для редакции** в подвале публичной ленты;
+- или прямой якорь `/#desk` (также `/#login`);
+- диалог с видимыми подписями «Логин» / «Пароль» и кнопкой «Войти»;
+- после успеха в шапке появляется компактная строка **Модератор · Выйти** и вкладки кабинета.
 
 Требования:
 
 - доступ к модераторским разделам только после входа;
-- разлогин очищает доступ и возвращает в публичный режим.
+- разлогин очищает доступ и возвращает в публичный режим;
+- кнопка демо-входа и подсказка о локальных учётных данных видны только при `demoLoginEnabled: true`;
+- на production `demoLoginEnabled` всегда `false`.
+
+Бренд публичного сайта: **AI News Desk**. Инфраструктурные имена (`signal-desk`, `/opt/signal-desk`) к UI не относятся.
 
 ## 6. Backend API (черновой ориентир)
 
@@ -224,7 +232,60 @@ Pipeline limitation: backend не хранит runs. И `/latest`, и `/{run_id}
 - Сервис устойчив к повторным запросам решения (идемпотентность).
 - `publish_time` сравнивается в `Europe/Moscow`; persisted timestamps и SLA используют naive UTC ISO-строки.
 
-## 9. Границы макета и стадия готовности
+## 9. Публичный UI: адаптивность, бренд и favicon
+
+Публичная лента — editorial/magazine. Кабинет модератора — app UI.
+Гостевой и модераторский хром не смешиваются на первом экране.
+
+### Бренд и язык
+
+- Wordmark и `<title>`: **AI News Desk**.
+- Публичный чип: **Новости ИИ**.
+- `html lang="ru"` на публичной странице.
+- `h1` — диапазон текущей недели; подпись «Архив недели» / «Текущая неделя» — служебный kicker, не главный заголовок страницы.
+
+### Favicon
+
+Обязательный набор в `app/static/` и в production-артефакте REG.RU:
+
+- `favicon.svg` — основной знак (точка сигнала и кольцо на плашке `#17201f`);
+- `favicon.ico` — 32×32 для старых вкладок;
+- `apple-touch-icon.png` — 180×180;
+- `icon-192.png`, `icon-512.png`;
+- `site.webmanifest`;
+- `theme-color: #f4f1ea`.
+
+Знак без градиентов и без текста `SD`. Пересборка растров: `python scripts/generate_favicons.py`.
+
+### Брейкпоинты
+
+- 360 / 390: телефон
+- 680: крупный телефон
+- 768: планшет portrait
+- 1024–1100: планшет landscape / малый ноут (кабинет в одну колонку)
+- 1280+: десктоп, контент не шире контейнера 1440px
+
+### Обязательная визуальная приёмка
+
+| Класс | Устройство | CSS-ширина × высота |
+|---|---|---|
+| Малый Android | Xiaomi Redmi / Samsung Galaxy A | 360 × 800 |
+| iPhone SE | iPhone SE 3 | 375 × 667 |
+| iPhone | iPhone 14 / 15 / 16 | 390 × 844 |
+| Android flagship | Pixel / Galaxy S | 412 × 915 |
+| iPhone Max | iPhone 15/16 Pro Max | 430 × 932 |
+| Малый планшет | iPad mini | 744 × 1133 |
+| Планшет | iPad 10/11 | 820 × 1180 |
+| Планшет landscape | iPad landscape | 1180 × 820 |
+| Малый ноут | HD-laptop | 1366 × 768 |
+| Рабочий десктоп | FHD | 1920 × 1080 |
+
+Браузеры: iOS Safari, Chrome Android, Chrome/Edge Windows.
+На каждом: нет горизонтального скролла; touch ≥ 44px; body ≥ 16px;
+подписи ≥ 12px; `viewport-fit=cover` и `env(safe-area-inset-*)`.
+Гость не видит поля логина в шапке.
+
+## 10. Границы макета и стадия готовности
 
 Standalone `web-mockup-stage1/index.html` — UX-макет:
 
@@ -233,7 +294,7 @@ Standalone `web-mockup-stage1/index.html` — UX-макет:
 - не содержит реальной серверной авторизации;
 - не заменяет финальные API-контракты.
 
-Integrated `app/static/index.html` уже реализует login/logout, недельный public-архив с previous/next navigation и empty state, pending/publication queue, events, publish/unpublish/hide/restore/regenerate и latest pipeline поверх FastAPI. Detail `/news/...` routes остаются логическими URL из API и отдельно не зарегистрированы.
+Integrated `app/static/index.html` уже реализует login/logout через диалог «Вход для редакции», недельный public-архив с previous/next navigation и empty state, pending/publication queue, events, publish/unpublish/hide/restore/regenerate и latest pipeline поверх FastAPI. Detail `/news/...` routes остаются логическими URL из API и отдельно не зарегистрированы.
 
 Назначение макета:
 
