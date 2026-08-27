@@ -28,13 +28,13 @@ GitHub main
             │    ├─ Caddy :80/:443
             │    └─ FastAPI :8000, одна реплика
             │         └─ persistent disk: /opt/signal-desk/data/service.sqlite3
-            └─ REG.RU: index.html + runtime-config.js по SFTP
+            └─ REG.RU: frontend + robots.txt + sitemap.xml по SFTP
 ```
 
 Используйте соседние HTTPS-поддомены одного домена:
 
-- frontend: `https://signal-desk.example`;
-- API: `https://api.signal-desk.example`.
+- frontend: `https://ainewsdesk.ru`;
+- API: `https://api.ainewsdesk.ru`.
 
 Это сохраняет cookie-сессию модератора в same-site режиме. API на несвязанном домене потребует `SameSite=None` и может быть заблокирован политикой third-party cookies браузера.
 
@@ -85,6 +85,7 @@ python -m pip install ".[dev]"
 pytest -q
 python scripts/build_frontend.py `
   --api-base-url https://api.example.test `
+  --site-url https://site.example.test `
   --output-dir dist/frontend
 docker compose up --build -d
 ```
@@ -98,6 +99,7 @@ python -m pip install '.[dev]'
 pytest -q
 python scripts/build_frontend.py \
   --api-base-url https://api.example.test \
+  --site-url https://site.example.test \
   --output-dir dist/frontend
 docker compose up --build -d
 ```
@@ -259,8 +261,8 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"
 
 ```dotenv
 APP_ENV=production
-CORS_ALLOW_ORIGINS=["https://signal-desk.example"]
-PUBLIC_API_BASE_URL=https://api.signal-desk.example
+CORS_ALLOW_ORIGINS=["https://ainewsdesk.ru"]
+PUBLIC_API_BASE_URL=https://api.ainewsdesk.ru
 DEMO_LOGIN_ENABLED=false
 
 MODERATOR_LOGIN=moderator
@@ -292,8 +294,8 @@ chmod 600 /opt/signal-desk/.env
 До первого workflow создайте файл на VM вручную:
 
 ```dotenv
-API_DOMAIN=api.signal-desk.example
-ACME_EMAIL=ops@signal-desk.example
+API_DOMAIN=api.ainewsdesk.ru
+ACME_EMAIL=<email администратора для ACME>
 ```
 
 `IMAGE_REF` хранится отдельно в `.release.env` и обновляется deployment script. Установите:
@@ -306,13 +308,13 @@ chmod 600 /opt/signal-desk/.deploy.env
 
 Создайте:
 
-1. `A api.signal-desk.example` → статический IPv4 Yandex Cloud VM.
+1. `A api.ainewsdesk.ru` → статический IPv4 Yandex Cloud VM.
 2. Записи frontend-домена по инструкции REG.RU для выбранного хостинга.
 
 До первого backend deploy проверьте:
 
 ```bash
-nslookup api.signal-desk.example
+nslookup api.ainewsdesk.ru
 ```
 
 Caddy получает и обновляет TLS-сертификат автоматически. Для этого DNS должен уже указывать на VM, а порты 80/443 должны быть доступны.
@@ -324,7 +326,7 @@ Caddy получает и обновляет TLS-сертификат автом
 - SFTP host;
 - port, обычно 22;
 - user/password;
-- document root сайта, например `/www/signal-desk.example`.
+- document root сайта, например `/var/www/<пользователь>/data/www/ainewsdesk.ru`.
 
 Используйте SFTP, а не незашифрованный FTP. Проверьте ручное подключение:
 
@@ -337,9 +339,13 @@ CI загружает:
 - `dist/frontend/index.html`;
 - `dist/frontend/runtime-config.js`;
 - favicon-набор: `favicon.svg`, `favicon.ico`, `apple-touch-icon.png`,
-  `icon-192.png`, `icon-512.png`, `site.webmanifest`.
+  `icon-192.png`, `icon-512.png`, `site.webmanifest`;
+- `dist/frontend/robots.txt`;
+- `dist/frontend/sitemap.xml`.
 
-`runtime-config.js` генерируется из `PRODUCTION_API_BASE_URL`; production-артефакт всегда содержит `demoLoginEnabled: false`.
+`runtime-config.js` генерируется из `PRODUCTION_API_BASE_URL`, а canonical,
+Open Graph, `robots.txt` и `sitemap.xml` — из `PRODUCTION_FRONTEND_URL`;
+production-артефакт всегда содержит `demoLoginEnabled: false`.
 
 В REG.RU включите HTTPS. Для `index.html` и `runtime-config.js` используйте `Cache-Control: no-cache` или короткий TTL, если панель хостинга позволяет управлять заголовками.
 
@@ -358,9 +364,9 @@ CI загружает:
 
 | Variable | Пример |
 |---|---|
-| `PRODUCTION_API_BASE_URL` | `https://api.signal-desk.example` |
-| `PRODUCTION_FRONTEND_URL` | `https://signal-desk.example` |
-| `REG_RU_REMOTE_PATH` | `/www/signal-desk.example` |
+| `PRODUCTION_API_BASE_URL` | `https://api.ainewsdesk.ru` |
+| `PRODUCTION_FRONTEND_URL` | `https://ainewsdesk.ru` |
+| `REG_RU_REMOTE_PATH` | `/var/www/<пользователь>/data/www/ainewsdesk.ru` |
 | `REG_RU_SFTP_PORT` | `22` |
 
 ### 8.2 Environment secrets
@@ -406,6 +412,7 @@ compose.production.yml
 deploy/Caddyfile
 deploy/deploy-backend.sh
 deploy/rollback-backend.sh
+deploy/smoke-test.sh
 ```
 
 ### 9.2 Запустите pipeline
@@ -440,8 +447,8 @@ deploy/rollback-backend.sh
 
 ```bash
 sh deploy/smoke-test.sh \
-  https://api.signal-desk.example \
-  https://signal-desk.example
+  https://api.ainewsdesk.ru \
+  https://ainewsdesk.ru
 ```
 
 Проверьте вручную:
@@ -456,6 +463,10 @@ sh deploy/smoke-test.sh \
 8. Публикация видна на REG.RU frontend.
 9. После `docker compose restart api` данные остаются.
 10. На VM работает только одна реплика `api`.
+11. `https://ainewsdesk.ru/robots.txt` и
+    `https://ainewsdesk.ru/sitemap.xml` возвращают `200 OK`.
+12. `https://api.ainewsdesk.ru/robots.txt` запрещает обход API, а ответы API
+    содержат `X-Robots-Tag: noindex, nofollow`.
 
 Проверка VM:
 
@@ -467,6 +478,18 @@ docker compose --env-file .release.env -f compose.production.yml logs --tail=100
 cat .current-image
 findmnt /opt/signal-desk/data
 ```
+
+### 10.1 Регистрация в Яндекс Вебмастере
+
+После первого успешного deployment добавьте `https://ainewsdesk.ru` в
+[Яндекс Вебмастер](https://webmaster.yandex.ru/), подтвердите права, добавьте
+`https://ainewsdesk.ru/sitemap.xml` и отправьте главную страницу на переобход.
+Если доступен `www.ainewsdesk.ru`, настройте постоянный редирект на канонический
+домен без `www`.
+
+Автоматизация размещает технические файлы, но не может подтвердить права на сайт
+в аккаунте Яндекса. Sitemap Stage 1 содержит только главную страницу, потому что
+архив пока является клиентским SPA без отдельных серверных HTML-страниц публикаций.
 
 ## 11. Backup и восстановление SQLite
 
@@ -517,7 +540,7 @@ docker compose --env-file .release.env -f compose.production.yml start api
 ssh yc-user@<yc-host>
 cd /opt/signal-desk
 APP_DIR=/opt/signal-desk sh deploy/rollback-backend.sh
-sh deploy/smoke-test.sh https://api.signal-desk.example
+sh deploy/smoke-test.sh https://api.ainewsdesk.ru https://ainewsdesk.ru
 ```
 
 ### 12.3 Rollback на конкретный commit
@@ -526,7 +549,8 @@ sh deploy/smoke-test.sh https://api.signal-desk.example
 
 ### 12.4 Frontend rollback
 
-Запустите deployment для предыдущего commit SHA. Workflow checkout'ит этот commit, заново создаст `runtime-config.js` и загрузит оба файла на REG.RU.
+Запустите deployment для предыдущего commit SHA. Workflow checkout'ит этот commit,
+заново создаст весь frontend-артефакт и загрузит его на REG.RU.
 
 ## 13. Обновление production-конфигурации
 

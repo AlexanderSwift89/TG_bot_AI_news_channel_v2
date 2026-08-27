@@ -41,4 +41,6 @@ APP_DIR=/opt/signal-desk sh deploy/rollback-backend.sh
 
 Do not expose port 8000 publicly. Caddy is the only public entry point on ports
 80/443. Keep one API replica and mount the persistent data disk at
-`/opt/signal-desk/data`.
+`/opt/signal-desk/data`. The production Caddyfile also serves a restrictive
+API `robots.txt` and adds `X-Robots-Tag: noindex, nofollow`; indexing is enabled
+only for the REG.RU frontend.

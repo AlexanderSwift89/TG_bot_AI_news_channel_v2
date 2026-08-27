@@ -57,7 +57,10 @@ python -m http.server 8080
 
 ### Integrated implemented UI
 
-Фактический UI находится в `app/static/index.html`, отдается FastAPI route `/` и работает с реальными API/session endpoints. При стандартном запуске:
+Фактический UI находится в `app/static/index.html`, работает с реальными
+API/session endpoints и локально отдаётся FastAPI route `/`. Production build
+публикует тот же UI на `https://ainewsdesk.ru` через REG.RU. При стандартном
+локальном запуске:
 
 ```bash
 uvicorn app.main:app --reload --port 8000

@@ -3,8 +3,11 @@
 ## Статус макета
 
 - `web-mockup-stage1/index.html` — standalone статический UX-базис, обычно на `http://localhost:8080`; его API-вызовы без proxy не подключены к backend.
-- Реализованный integrated UI — `app/static/index.html`, отдается FastAPI на `/` (обычно `http://localhost:8000`) и вызывает реальные API.
-- Integrated UI является рабочим MVP, но не production-ready frontend. Целевые UX-рекомендации ниже не следует путать с уже реализованным поведением.
+- Реализованный integrated UI — `app/static/index.html`: локально отдаётся
+  FastAPI на `/`, а production artifact публикуется на REG.RU и вызывает API
+  Yandex Cloud через `runtime-config.js`.
+- Integrated UI является production frontend Stage 1. Его известное ограничение:
+  клиентский SPA пока не имеет отдельных HTML-route для публикаций.
 
 ## 1. Назначение
 
@@ -239,7 +242,8 @@ Pipeline limitation: backend не хранит runs. И `/latest`, и `/{run_id}
 
 ### Бренд и язык
 
-- Wordmark и `<title>`: **AI News Desk**.
+- Wordmark: **AI News Desk**. SEO `<title>`:
+  **AI News Desk — новости и аналитика об искусственном интеллекте**.
 - Публичный чип: **Новости ИИ**.
 - `html lang="ru"` на публичной странице.
 - `h1` — диапазон текущей недели; подпись «Архив недели» / «Текущая неделя» — служебный kicker, не главный заголовок страницы.
@@ -253,6 +257,8 @@ Pipeline limitation: backend не хранит runs. И `/latest`, и `/{run_id}
 - `apple-touch-icon.png` — 180×180;
 - `icon-192.png`, `icon-512.png`;
 - `site.webmanifest`;
+- `robots.txt`, разрешающий обход frontend и указывающий sitemap;
+- `sitemap.xml` с канонической главной `https://ainewsdesk.ru/`;
 - `theme-color: #f4f1ea`.
 
 Знак без градиентов и без текста `SD`. Пересборка растров: `python scripts/generate_favicons.py`.
@@ -294,7 +300,7 @@ Standalone `web-mockup-stage1/index.html` — UX-макет:
 - не содержит реальной серверной авторизации;
 - не заменяет финальные API-контракты.
 
-Integrated `app/static/index.html` уже реализует login/logout через диалог «Вход для редакции», недельный public-архив с previous/next navigation и empty state, pending/publication queue, events, publish/unpublish/hide/restore/regenerate и latest pipeline поверх FastAPI. Detail `/news/...` routes остаются логическими URL из API и отдельно не зарегистрированы.
+Integrated `app/static/index.html` уже реализует login/logout через диалог «Вход для редакции», недельный public-архив с previous/next navigation и empty state, pending/publication queue, events, publish/unpublish/hide/restore/regenerate и latest pipeline поверх FastAPI. Главная содержит canonical/Open Graph/Schema.org metadata. Detail `/news/...` routes остаются логическими URL из API и отдельно не зарегистрированы, поэтому Stage 1 sitemap перечисляет только корень сайта.
 
 Назначение макета:
 

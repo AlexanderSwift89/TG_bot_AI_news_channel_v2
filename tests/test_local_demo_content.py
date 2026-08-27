@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from xml.etree import ElementTree as ET
 
 from fastapi.testclient import TestClient
@@ -170,6 +170,13 @@ def test_rss_parser_extracts_article_permalink_and_summary() -> None:
     assert "multi-step tasks" in parsed[0].summary
 
 
+def test_source_datetime_is_normalized_to_naive_utc() -> None:
+    parsed = SourceClient._parse_datetime("2026-08-17T10:00:00+03:00")
+
+    assert parsed == datetime(2026, 8, 17, 7, 0)
+    assert parsed.tzinfo is None
+
+
 def test_local_review_summarizes_article_snippets_not_feed_list() -> None:
     settings = Settings(
         sqlite_path=":memory:",
@@ -185,7 +192,7 @@ def test_local_review_summarizes_article_snippets_not_feed_list() -> None:
                 title="GPT-агент вышел в copilot для аналитиков",
                 url="https://habr.com/ru/articles/current-gpt-agent/",
                 language="ru",
-                published_at=datetime.utcnow(),
+                published_at=datetime.now(UTC).replace(tzinfo=None),
                 summary="Команды начали использовать агента для многошаговых проверок отчётов.",
             ),
             RawNewsItem(
@@ -193,7 +200,7 @@ def test_local_review_summarizes_article_snippets_not_feed_list() -> None:
                 title="Claude prompt-интерфейс ускорил исследование",
                 url="https://nplus1.ru/news/current-claude-prompt",
                 language="ru",
-                published_at=datetime.utcnow(),
+                published_at=datetime.now(UTC).replace(tzinfo=None),
                 summary="Новый интерфейс сокращает цикл проверки гипотез в продуктовых командах.",
             ),
             RawNewsItem(
@@ -201,7 +208,7 @@ def test_local_review_summarizes_article_snippets_not_feed_list() -> None:
                 title="Enterprise AI startup closes funding round",
                 url="https://venturebeat.com/ai/current-funding-round/",
                 language="en",
-                published_at=datetime.utcnow(),
+                published_at=datetime.now(UTC).replace(tzinfo=None),
                 summary="The round targets productivity software for large companies.",
             ),
         ]
@@ -238,7 +245,7 @@ def test_configured_rss_urls_fetch_live_articles_even_in_local_provider(monkeypa
         title="Live GPT copilot article",
         url="https://techcrunch.com/2026/08/17/live-gpt-copilot/",
         language="en",
-        published_at=datetime.utcnow(),
+        published_at=datetime.now(UTC).replace(tzinfo=None),
         summary="A current article about GPT copilot agents.",
     )
     monkeypatch.setattr(client, "_fetch_rss_real", lambda urls: [live_item])

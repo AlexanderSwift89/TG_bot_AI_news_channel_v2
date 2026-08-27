@@ -34,8 +34,10 @@
 ## 3. Implemented MVP: фактический DDL и время
 
 - `draft_id` и `parent_draft_id` — UUID-строки (`TEXT`), а не integer FK.
-- `moderation_events` хранит `action` (`approve|reject|regenerate|unpublish|hide|restore` на уровне сервиса) и `actor`; полей `event_type`, `decision`, `moderator_user_id`, `source_channel` нет.
-- Сгенерированные сервисом timestamps записываются как naive ISO-строки UTC через `datetime.utcnow().isoformat()`. SQLite defaults для времени нет. `published_at` входных новостей сохраняется через `.isoformat()` и может содержать offset исходного объекта.
+- `moderation_events` хранит `action` (`approve|reject|regenerate|regenerate_image|reopen|publish|unpublish|hide|restore` на уровне сервиса) и `actor`; полей `event_type`, `decision`, `moderator_user_id`, `source_channel` нет.
+- Все timestamps записываются в legacy-совместимом формате naive ISO UTC.
+  Offset-aware даты источников перед сохранением переводятся в UTC; naive
+  входные даты трактуются как UTC. SQLite defaults для времени нет.
 - Foreign keys и CHECK constraints не создаются. Создаются индекс `(post_date, visibility)` и частичный unique index по `post_date WHERE visibility='public'`.
 - Уникальности: `sources.source_name`, пара `news_normalized(canonical_url,dedup_signature)`, `moderation_events.request_id`, `published_posts.draft_id`, один public-пост на `published_posts.post_date`, `weekly_summaries.week_key`. Список `source_links_json` уникален на уровне приложения (canonical URL и нормализованный заголовок), отдельного DB-constraint нет.
 - `init_schema()` также миграционно добавляет `post_drafts.scheduled_post_date`, `post_drafts.parent_draft_id`, `moderation_events.comment_text`, `published_posts.visibility` и `weekly_summaries.visibility`, если их нет. Startup reconcile сохраняет все legacy-строки, переводит более старые public-дубликаты даты в `unpublished` до создания unique index и схлопывает повторные элементы в `source_links_json`.

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -21,7 +23,7 @@ def test_quota_fallback_reason_is_saved(service: AINewsService, sample_raw_items
 
 def test_sla_timeout_moves_to_expired_sla(service: AINewsService, sample_raw_items) -> None:
     draft = service.ingest_and_prepare(sample_raw_items)
-    expired = (datetime.utcnow() - timedelta(minutes=1)).isoformat()
+    expired = (datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)).isoformat()
     service.db.conn.execute(
         "UPDATE post_drafts SET moderation_deadline_at = ? WHERE draft_id = ?",
         (expired, draft.draft_id),
@@ -96,7 +98,11 @@ def test_regenerate_inherits_parent_cover_when_image_provider_fails(
 ) -> None:
     draft = service.ingest_and_prepare(
         sample_raw_items,
-        scheduled_post_date=sample_raw_items[0].published_at.date().isoformat(),
+        scheduled_post_date=sample_raw_items[0]
+        .published_at.replace(tzinfo=UTC)
+        .astimezone(ZoneInfo(service.settings.timezone))
+        .date()
+        .isoformat(),
     )
     parent_cover = draft.image_url
 
@@ -131,7 +137,11 @@ def test_regenerate_without_fallback_cover_reports_provider_error(
 ) -> None:
     draft = service.ingest_and_prepare(
         sample_raw_items,
-        scheduled_post_date=sample_raw_items[0].published_at.date().isoformat(),
+        scheduled_post_date=sample_raw_items[0]
+        .published_at.replace(tzinfo=UTC)
+        .astimezone(ZoneInfo(service.settings.timezone))
+        .date()
+        .isoformat(),
     )
     service.db.conn.execute(
         "UPDATE post_drafts SET image_url = NULL WHERE draft_id = ?",
@@ -197,6 +207,27 @@ def test_regenerate_is_unlimited_by_default(service: AINewsService, sample_raw_i
         (current_draft_id,),
     ).fetchone()
     assert row["regenerate_attempts"] == 3
+
+
+def test_regenerate_raw_fallback_uses_source_utc_day(
+    service: AINewsService,
+    sample_raw_items,
+) -> None:
+    source_time = datetime(2026, 8, 27, 21, 15)
+    items = [replace(item, published_at=source_time) for item in sample_raw_items]
+    draft = service.ingest_and_prepare(items, scheduled_post_date="2026-08-28")
+    service.db.conn.execute("DELETE FROM news_normalized")
+    service.db.conn.commit()
+
+    result = service.moderate_with_result(
+        draft.draft_id,
+        request_id="raw-fallback-next-local-day",
+        action="regenerate",
+        actor="moderator",
+    )
+
+    assert result["effective_draft_id"] != draft.draft_id
+    assert result["state"] == "awaiting_moderation"
 
 
 def test_manual_unpublish_and_republish(service: AINewsService, sample_raw_items) -> None:

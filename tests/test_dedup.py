@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from app.dedup import select_items_with_ratio, unique_news_items, unique_source_links
 from app.ingestion import canonicalize_url, dedup_signature, normalize_items
@@ -34,12 +34,12 @@ def _item(
         dedup_signature=dedup_signature(title, canonical, language),
         language=language,  # type: ignore[arg-type]
         quality_score=quality,
-        published_at=datetime.utcnow(),
+        published_at=datetime.now(UTC).replace(tzinfo=None),
     )
 
 
 def test_normalize_items_drops_duplicate_canonical_urls() -> None:
-    now = datetime.utcnow()
+    now = datetime.now(UTC).replace(tzinfo=None)
     raw = [
         RawNewsItem("rss", "First", "https://news.site/path?utm_source=x", "ru", now),
         RawNewsItem("gnews", "First copy", "https://news.site/path/", "en", now),
@@ -118,7 +118,7 @@ def test_select_items_with_ratio_does_not_repeat_sources() -> None:
 def test_post_source_links_are_unique_when_raw_feed_repeats(
     service: AINewsService,
 ) -> None:
-    now = datetime.utcnow()
+    now = datetime.now(UTC).replace(tzinfo=None)
     raw_items = [
         RawNewsItem("rss", f"AI update RU {idx}", f"https://example.ru/news/{idx}", "ru", now)
         for idx in range(1, 9)

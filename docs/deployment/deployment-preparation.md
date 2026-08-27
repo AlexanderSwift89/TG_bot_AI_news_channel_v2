@@ -36,15 +36,16 @@ Production frontend artifact:
 
 ```bash
 python scripts/build_frontend.py \
-  --api-base-url https://api.signal-desk.example
+  --api-base-url https://api.ainewsdesk.ru \
+  --site-url https://ainewsdesk.ru
 ```
 
 Public production smoke:
 
 ```bash
 sh deploy/smoke-test.sh \
-  https://api.signal-desk.example \
-  https://signal-desk.example
+  https://api.ainewsdesk.ru \
+  https://ainewsdesk.ru
 ```
 
 Use the Russian guide for Yandex Cloud disk mounting, VM configuration,

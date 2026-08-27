@@ -196,18 +196,29 @@ Implementation status: отдельный DeepSeek/GigaChat-вызов по по
 - `items_per_post`
 - `moderation_sla_minutes`
 - `moderation_reminders_minutes`
+- `draft_lead_time_hours`
 - `on_moderation_timeout`
 - `max_regenerate_attempts` принимается для обратной совместимости, но не ограничивает ручную регенерацию
 - `ru_ratio`, `en_ratio`
 - `image_required`
 
 #### Scenario: Зарезервированные параметры
-- **WHEN** заданы `moderation_required`, `draft_lead_time_hours`, `default_style`, `humor_topic_style` или `post_without_image_allowed`
+- **WHEN** заданы `moderation_required`, `default_style`, `humor_topic_style` или `post_without_image_allowed`
 - **THEN** Settings принимает и валидирует их
 - **AND** Stage 1 не обещает изменение runtime-поведения по этим значениям
 
+### Requirement: Индексация публичного сайта
+Production frontend SHALL публиковать канонические metadata и доступные
+`robots.txt`/`sitemap.xml`, а API SHALL быть закрыт от поисковой индексации.
+
+#### Scenario: Production artifact развёрнут
+- **WHEN** workflow загружает frontend на REG.RU
+- **THEN** `robots.txt` разрешает обход публичного сайта и указывает
+  `https://ainewsdesk.ru/sitemap.xml`
+- **AND** sitemap содержит каноническую главную страницу
+- **AND** API через Caddy возвращает `X-Robots-Tag: noindex, nofollow`
+
 ## Planned после MVP (не требования текущей версии)
 
-- автоматизированный SSH deploy из GHCR на Yandex Cloud VM;
-- отдельный health endpoint и production monitoring/alerting;
+- централизованные production monitoring/alerting;
 - production-grade доставка модерационных уведомлений во внешние каналы вместо текущей runtime-обработки напоминаний.

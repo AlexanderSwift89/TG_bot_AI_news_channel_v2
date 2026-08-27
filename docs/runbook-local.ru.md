@@ -240,8 +240,8 @@ docker compose down
 
 Полный canonical API:
 - public: `GET /api/public/weeks/current`, `GET /api/public/weeks/{week_key}`, `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}`, `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}`;
-- auth: `POST /api/auth/login`, `POST /api/auth/logout`;
-- moderation: `GET /api/moderation/pending`, `GET /api/moderation/publications`, `GET /api/moderation/{draft_id}/events`, `GET /api/moderation/{draft_id}/prompts`, `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/regenerate-image`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore`;
+- auth: `GET /api/auth/session`, `POST /api/auth/login`, `POST /api/auth/logout`;
+- moderation: `POST /api/moderation/generate`, `GET /api/moderation/pending`, `GET /api/moderation/publications`, `GET /api/moderation/{draft_id}/events`, `GET /api/moderation/{draft_id}/prompts`, `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/regenerate-image`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore`;
 - модерация дайджеста: `GET /api/moderation/digests`, `POST /api/moderation/digests/{week_key}/regenerate`, `POST /api/moderation/digests/{week_key}/regenerate-image`;
 - pipeline: `GET /api/pipeline/status/latest`, `GET /api/pipeline/status/{run_id}`.
 

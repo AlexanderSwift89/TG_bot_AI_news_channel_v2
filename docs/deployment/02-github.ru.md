@@ -50,8 +50,8 @@ Yandex Cloud ВМ и выкладывает frontend на REG.RU.
 
 | Variable | Значение | Откуда взять |
 |---|---|---|
-| `PRODUCTION_API_BASE_URL` | `https://api.signal-desk.example` | поддомен API из [03-reg-ru.ru.md](03-reg-ru.ru.md) |
-| `PRODUCTION_FRONTEND_URL` | `https://signal-desk.example` | основной домен сайта |
+| `PRODUCTION_API_BASE_URL` | `https://api.ainewsdesk.ru` | поддомен API из [03-reg-ru.ru.md](03-reg-ru.ru.md) |
+| `PRODUCTION_FRONTEND_URL` | `https://ainewsdesk.ru` | основной домен сайта |
 | `REG_RU_REMOTE_PATH` | точный путь каталога сайта на хостинге | панель REG.RU, «Менеджер файлов» |
 | `REG_RU_SFTP_PORT` | `22` | панель REG.RU, раздел доступов |
 
@@ -127,7 +127,7 @@ SSH-сессия. Сам по себе `ssh-keyscan` подлинность се
      `Caddyfile` и скриптов деплоя на ВМ;
    - *Deploy backend to Yandex Cloud* — бэкап SQLite, запуск нового образа,
      health-check, авто-откат при неудаче;
-   - *Build REG.RU frontend artifact* — генерация `index.html`, `runtime-config.js` и набора favicon;
+   - *Build REG.RU frontend artifact* — генерация `index.html`, `runtime-config.js`, favicon, `robots.txt` и `sitemap.xml`;
    - *Deploy frontend to REG.RU over SFTP* — загрузка статики сайта;
    - *Verify public deployment* — публичный smoke-тест API и сайта.
 

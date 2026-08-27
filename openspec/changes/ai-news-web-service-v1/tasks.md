@@ -97,8 +97,8 @@
   - Проверка: шаблон согласован с GHCR, существующим Compose-файлом и canonical API; фактический VM dry-run не заявлен.
 
 - [x] **T18. GitHub Actions baseline pipeline**
-  - Результат: `pytest`; для `main` — сборка Docker image и публикация в GHCR.
-  - Проверка: `.github/workflows/ci.yml` содержит test job и GHCR image job; отдельного lint шага и SSH deploy в baseline нет.
+  - Результат: `pytest`, сборка frontend и Docker smoke; для `main` — публикация immutable image в GHCR, SSH deploy на Yandex Cloud VM и SFTP deploy frontend на REG.RU.
+  - Проверка: `.github/workflows/ci.yml` содержит test и GHCR image jobs, `.github/workflows/deploy.yml` — backup/rollback backend deploy, сборку frontend, SFTP и public smoke.
 
 - [x] **T19. Совместимость с legacy-данными и UI-регрессии**
   - Результат: `suspended` мигрируется в `superseded`, старые URL-only источники обогащаются заголовками из SQLite, старые тела постов очищаются от Markdown-маркеров и приводятся к диапазону 900–1400. Legacy-черновик без картинки восстанавливает YandexART-обложку при approve/publish.
@@ -119,6 +119,10 @@
 - [x] **T23. Ручной субботний пост**
   - Результат: `day_decision()` различает пропуск планировщиком и допустимость ручного поста; `POST /api/moderation/generate` принимает `allow_skipped_day`, помечает черновик `manual_day_post` и оставляет публикацию за модератором. Окно недели и дайджеста расширено до Пн-Сб.
   - Проверка: `tests/test_manual_saturday_post.py` покрывает отказ без флага, создание с флагом, неизменный `skip_day` планировщика, ручную публикацию, попадание поста в архив недели и дайджест, и зарезервированное воскресенье.
+
+- [x] **T24. Индексация публичного frontend**
+  - Результат: главная содержит canonical, description, Open Graph и Schema.org metadata; `robots.txt` и `sitemap.xml` входят в REG.RU artifact, а API закрыт через Caddy `X-Robots-Tag` и отдельный `robots.txt`.
+  - Проверка: deployment artifact tests и public smoke проверяют SEO-файлы; документация описывает регистрацию sitemap и переобход в Яндекс Вебмастере.
 
 ## 5) Критерии завершения change
 

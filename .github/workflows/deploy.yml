@@ -54,8 +54,22 @@ jobs:
           test -n "$REG_RU_HOST"
           test -n "$REG_RU_USER"
           test -n "$REG_RU_REMOTE_PATH"
-          [[ "$API_BASE_URL" == https://* ]]
-          [[ "$FRONTEND_URL" == https://* ]]
+          python - "$API_BASE_URL" "$FRONTEND_URL" <<'PY'
+          import sys
+          from urllib.parse import urlparse
+
+          for value in sys.argv[1:]:
+              parsed = urlparse(value)
+              if (
+                  parsed.scheme != "https"
+                  or not parsed.netloc
+                  or parsed.path
+                  or parsed.params
+                  or parsed.query
+                  or parsed.fragment
+              ):
+                  raise SystemExit(f"deployment URL must be an HTTPS origin without trailing slash or path: {value}")
+          PY
 
       - name: Configure SSH trust
         shell: bash
@@ -98,7 +112,10 @@ jobs:
             "APP_DIR=/opt/signal-desk sh /opt/signal-desk/deploy/deploy-backend.sh '$image_ref'"
 
       - name: Build REG.RU frontend artifact
-        run: python scripts/build_frontend.py --api-base-url "$API_BASE_URL"
+        run: >-
+          python scripts/build_frontend.py
+          --api-base-url "$API_BASE_URL"
+          --site-url "$FRONTEND_URL"
 
       - name: Deploy frontend to REG.RU over SFTP
         shell: bash
@@ -118,6 +135,8 @@ jobs:
           put dist/frontend/icon-192.png icon-192.png
           put dist/frontend/icon-512.png icon-512.png
           put dist/frontend/site.webmanifest site.webmanifest
+          put dist/frontend/robots.txt robots.txt
+          put dist/frontend/sitemap.xml sitemap.xml
           bye
           EOF
 

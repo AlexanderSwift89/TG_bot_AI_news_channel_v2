@@ -15,7 +15,7 @@ DNS-проверки и пробного SFTP.
 
 | Имя | Куда указывает | Что отдает |
 |---|---|---|
-| `ainewsdesk.ru` | хостинг REG.RU (ISPmanager) | `index.html`, `runtime-config.js`, favicon |
+| `ainewsdesk.ru` | хостинг REG.RU (ISPmanager) | frontend, favicon, `robots.txt`, `sitemap.xml` |
 | `api.ainewsdesk.ru` | статический IP ВМ Yandex Cloud | FastAPI за Caddy |
 
 Соседние имена одного домена нужны для cookie-сессии модератора в режиме
@@ -169,6 +169,8 @@ GitHub Actions кладёт в каталог сайта frontend-артефак
 | `apple-touch-icon.png` | иконка домашнего экрана iOS, 180×180 |
 | `icon-192.png`, `icon-512.png` | иконки Android / манифеста |
 | `site.webmanifest` | имя **AI News Desk**, theme-color `#f4f1ea` |
+| `robots.txt` | разрешает обход публичного сайта и указывает sitemap |
+| `sitemap.xml` | содержит канонический URL главной страницы |
 
 Ничего вручную загружать не нужно. Не редактируйте эти файлы в менеджере файлов:
 следующий деплой перезапишет правки. Все изменения вносятся в репозиторий.
@@ -183,8 +185,8 @@ GitHub Actions кладёт в каталог сайта frontend-артефак
 
 После успешного запуска `deploy-production` (см. [02-github.ru.md](02-github.ru.md)):
 
-1. В ISPmanager → **Менеджер файлов**: у `index.html`, `runtime-config.js` и
-   `favicon.svg` свежие дата и время.
+1. В ISPmanager → **Менеджер файлов**: у `index.html`, `runtime-config.js`,
+   `robots.txt`, `sitemap.xml` и `favicon.svg` свежие дата и время.
 2. Откройте `https://ainewsdesk.ru` в приватном окне браузера.
 3. DevTools (F12) → **Console**: не должно быть ошибок CORS и mixed content.
 4. Вкладка **Network**: запросы `/api/public/...` уходят на
@@ -192,8 +194,34 @@ GitHub Actions кладёт в каталог сайта frontend-артефак
 5. В шапке нет полей логина. Кнопки **Демо-вход** / **Use demo** не должно быть:
    production-артефакт собирается с `demoLoginEnabled: false`.
 6. На вкладке браузера отображается favicon сигнала, не иконка по умолчанию.
+7. `https://ainewsdesk.ru/robots.txt` возвращает `200 OK` и строку
+   `Sitemap: https://ainewsdesk.ru/sitemap.xml`.
+8. `https://ainewsdesk.ru/sitemap.xml` возвращает `200 OK` и содержит
+   `<loc>https://ainewsdesk.ru/</loc>`.
 
 Функциональная приёмка кабинета — в [05-acceptance-ui.ru.md](05-acceptance-ui.ru.md).
+
+---
+
+## 8. Подключите Яндекс Вебмастер
+
+Код и деплой делают сайт доступным для робота, но не регистрируют его в
+поисковой системе автоматически.
+
+1. Добавьте `https://ainewsdesk.ru` в
+   [Яндекс Вебмастер](https://webmaster.yandex.ru/).
+2. Подтвердите права через существующий счётчик Яндекс Метрики или предложенный
+   Вебмастером HTML/meta-способ.
+3. В разделе **Индексирование → Файлы Sitemap** добавьте
+   `https://ainewsdesk.ru/sitemap.xml`.
+4. В разделе **Индексирование → Переобход страниц** отправьте
+   `https://ainewsdesk.ru/`.
+5. Если используется `www.ainewsdesk.ru`, настройте постоянный редирект на
+   канонический `https://ainewsdesk.ru/`.
+
+Stage 1 имеет одну клиентскую HTML-страницу, поэтому sitemap содержит только
+корень сайта. Отдельные публикации появятся в индексе как самостоятельные
+страницы только после реализации стабильных URL с SSR или пререндерингом.
 
 ---
 
@@ -205,7 +233,9 @@ GitHub Actions кладёт в каталог сайта frontend-артефак
 - [ ] Сайт `ainewsdesk.ru` есть в **Сайты**, Let's Encrypt выпущен, HTTPS-редирект включён.
 - [ ] SFTP-доступ проверен ручным подключением.
 - [ ] Точный путь каталога сайта записан в `REG_RU_REMOTE_PATH`.
-- [ ] После деплоя оба файла обновились, консоль браузера чистая.
+- [ ] После деплоя frontend-файлы обновились, консоль браузера чистая.
+- [ ] `robots.txt` и `sitemap.xml` доступны с `200 OK`.
+- [ ] Сайт подтверждён в Яндекс Вебмастере, sitemap добавлен, главная отправлена на переобход.
 
 ---
 

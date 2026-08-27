@@ -22,6 +22,7 @@ from app.dedup import select_items_with_ratio, unique_news_items, unique_source_
 from app.models import Draft, DraftState, RawNewsItem, SourceLink
 from app.sources import SourceClient
 from app.state_machine import allowed_actions, can_transition, ensure_transition, is_final_state
+from app.time_utils import utc_now_naive
 
 ServiceMethod = TypeVar("ServiceMethod", bound=Callable[..., Any])
 
@@ -314,7 +315,7 @@ class AINewsService:
                 "regenerate_image",
                 actor,
                 comment_text,
-                datetime.utcnow().isoformat(),
+                utc_now_naive().isoformat(),
             ),
         )
         self.db.conn.commit()
@@ -444,7 +445,7 @@ class AINewsService:
         if extra_metadata:
             metadata.update(extra_metadata)
 
-        created_at = datetime.utcnow()
+        created_at = utc_now_naive()
         deadline = moderation_deadline_at or (
             created_at + timedelta(minutes=self.settings.moderation_sla_minutes)
         )
@@ -474,8 +475,8 @@ class AINewsService:
         today = now_local.date()
         result = {"date": today.isoformat(), "action": "none"}
 
-        self._apply_moderation_sla(now=datetime.utcnow())
-        self._run_moderation_reminders(now=datetime.utcnow())
+        self._apply_moderation_sla(now=utc_now_naive())
+        self._run_moderation_reminders(now=utc_now_naive())
 
         publish_time = parse_publish_time(self.settings.publish_time)
         generation_time = draft_generation_time(
@@ -590,7 +591,7 @@ class AINewsService:
             raise ValueError("draft not found")
         state = row["state"]
         deadline = datetime.fromisoformat(row["moderation_deadline_at"])
-        if state == "awaiting_moderation" and datetime.utcnow() > deadline:
+        if state == "awaiting_moderation" and utc_now_naive() > deadline:
             next_state = self.transition_state("awaiting_moderation", "expired_sla")
             self._set_state(draft_id, next_state, skip_reason="moderation SLA expired")
             return next_state
@@ -598,7 +599,7 @@ class AINewsService:
 
     @synchronized
     def due_moderation_reminders(self, now: datetime | None = None) -> list[tuple[str, int]]:
-        now = now or datetime.utcnow()
+        now = now or utc_now_naive()
         rows = self.db.conn.execute(
             """
             SELECT draft_id, moderation_deadline_at
@@ -670,7 +671,7 @@ class AINewsService:
         # Soft SLA: mark expired, but do not block moderator from continuing the cycle.
         if current == "awaiting_moderation":
             deadline = datetime.fromisoformat(row["moderation_deadline_at"])
-            if datetime.utcnow() > deadline:
+            if utc_now_naive() > deadline:
                 current = self.moderation_deadline_action(draft_id)
 
         same_state = {
@@ -740,7 +741,7 @@ class AINewsService:
             INSERT INTO moderation_events(draft_id, request_id, action, actor, comment_text, created_at)
             VALUES(?, ?, ?, ?, ?, ?)
             """,
-            (draft_id, request_id, action, actor, comment_text, datetime.utcnow().isoformat()),
+            (draft_id, request_id, action, actor, comment_text, utc_now_naive().isoformat()),
         )
         self.db.conn.commit()
         state_row = self.db.conn.execute(
@@ -771,7 +772,9 @@ class AINewsService:
         for item in normalized_rows:
             published_at = datetime.fromisoformat(item["published_at"])
             if published_at.tzinfo is None:
-                published_at = published_at.replace(tzinfo=local_tz)
+                # Source timestamps are persisted as naive UTC for compatibility
+                # with the rest of the SQLite schema.
+                published_at = published_at.replace(tzinfo=UTC)
             local_published_at = published_at.astimezone(local_tz)
             if local_published_at.date() != target_date:
                 continue
@@ -796,7 +799,7 @@ class AINewsService:
             for item in raw_rows:
                 published_at = datetime.fromisoformat(item["published_at"])
                 if published_at.tzinfo is None:
-                    published_at = published_at.replace(tzinfo=local_tz)
+                    published_at = published_at.replace(tzinfo=UTC)
                 local_published_at = published_at.astimezone(local_tz)
                 if local_published_at.date() != target_date:
                     continue
@@ -823,7 +826,7 @@ class AINewsService:
             source_warnings=[],
             parent_draft_id=parent_draft_id,
             regenerate_attempts=regenerate_attempts,
-            moderation_deadline_at=datetime.utcnow()
+            moderation_deadline_at=utc_now_naive()
             + timedelta(minutes=self.settings.moderation_sla_minutes),
             moderation_deadline_floor=self._daily_moderation_deadline_floor(scheduled_post_date),
             extra_metadata={"regenerated_from": parent_draft_id},
@@ -886,7 +889,7 @@ class AINewsService:
                     row["body_ru"],
                     row["image_url"],
                     row["source_links_json"],
-                    datetime.utcnow().isoformat(),
+                    utc_now_naive().isoformat(),
                     draft_id,
                 ),
             )
@@ -904,7 +907,7 @@ class AINewsService:
                     row["body_ru"],
                     row["image_url"],
                     row["source_links_json"],
-                    datetime.utcnow().isoformat(),
+                    utc_now_naive().isoformat(),
                 ),
             )
         self.db.conn.execute(
@@ -964,7 +967,7 @@ class AINewsService:
             INSERT INTO moderation_events(draft_id, request_id, action, actor, comment_text, created_at)
             VALUES(?, ?, ?, ?, ?, ?)
             """,
-            (draft_id, request_id, "unpublish", actor, None, datetime.utcnow().isoformat()),
+            (draft_id, request_id, "unpublish", actor, None, utc_now_naive().isoformat()),
         )
         self.db.conn.commit()
         self._refresh_digest_for_date(row["post_date"])
@@ -1067,7 +1070,7 @@ class AINewsService:
             INSERT INTO moderation_events(draft_id, request_id, action, actor, comment_text, created_at)
             VALUES(?, ?, ?, ?, NULL, ?)
             """,
-            (draft_id, request_id, action, actor, datetime.utcnow().isoformat()),
+            (draft_id, request_id, action, actor, utc_now_naive().isoformat()),
         )
 
     @synchronized
@@ -1098,7 +1101,7 @@ class AINewsService:
         if not rows:
             self.db.conn.execute(
                 "UPDATE weekly_summaries SET visibility = 'unpublished', created_at = ? WHERE week_key = ?",
-                (datetime.utcnow().isoformat(), week_key),
+                (utc_now_naive().isoformat(), week_key),
             )
             self.db.conn.commit()
             return ""
@@ -1156,7 +1159,7 @@ class AINewsService:
                 body,
                 image_url,
                 json.dumps(links, ensure_ascii=False),
-                datetime.utcnow().isoformat(),
+                utc_now_naive().isoformat(),
                 json.dumps(metadata, ensure_ascii=False),
             ),
         )
@@ -1290,7 +1293,7 @@ class AINewsService:
                 action,
                 actor,
                 comment_text,
-                datetime.utcnow().isoformat(),
+                utc_now_naive().isoformat(),
             ),
         )
         self.db.conn.commit()
@@ -1367,7 +1370,7 @@ class AINewsService:
             fields.append("moderation_deadline_at = ?")
             params.append(
                 (
-                    datetime.utcnow() + timedelta(minutes=self.settings.moderation_sla_minutes)
+                    utc_now_naive() + timedelta(minutes=self.settings.moderation_sla_minutes)
                 ).isoformat()
             )
         params.append(draft_id)

@@ -1,4 +1,4 @@
-# AI News Web Service (Stage 1 MVP)
+# AI News Desk (Stage 1 MVP)
 
 Local-first implementation of OpenSpec change `ai-news-web-service-v1`.
 
@@ -20,7 +20,7 @@ uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 
 - Web UI: `http://127.0.0.1:8000/`
 - Current week API: `GET http://127.0.0.1:8000/api/public/weeks/current`
-- OpenAPI docs: `http://127.0.0.1:8000/docs`
+- OpenAPI docs: `http://127.0.0.1:8000/docs` (disabled in production)
 
 The local profile keeps demo moderator access enabled. Production settings,
 separate REG.RU static hosting, Yandex Cloud container requirements, password
@@ -53,10 +53,24 @@ SQLite and the in-process scheduler do not support horizontal scaling. Do not
 increase the API replica count until the service uses a shared database and a
 durable single scheduler/worker.
 
+### Search indexing
+
+The REG.RU artifact includes `robots.txt`, `sitemap.xml`, canonical/Open Graph
+metadata, and Schema.org `WebSite` markup for `https://ainewsdesk.ru/`.
+The deployment smoke test verifies both SEO files. Caddy returns a restrictive
+`robots.txt` and `X-Robots-Tag: noindex, nofollow` for
+`https://api.ainewsdesk.ru`, so only the public frontend is indexable.
+
+Stage 1 exposes the archive as a single client-rendered HTML page. The sitemap
+therefore contains only the site root. Indexable per-publication pages require
+stable frontend routes with server-rendered or pre-rendered HTML and are not
+implemented in this stage.
+
 ## Main API endpoints
 
 Canonical Stage 1 API:
 - `POST /api/auth/login`, `POST /api/auth/logout` - moderator cookie session.
+- `GET /api/auth/session` - current guest/moderator session state.
 - `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}` - latest post or post by numeric ID.
 - `GET /api/public/weeks/current`, `GET /api/public/weeks/{week_key}` - weekly archive page; `week_key` is the Sunday ISO date.
 - `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}` - latest digest or digest by key.

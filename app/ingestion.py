@@ -5,6 +5,7 @@ from datetime import datetime
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 from app.models import NormalizedNewsItem, RawNewsItem
+from app.time_utils import as_utc_naive, utc_now_naive
 
 
 def canonicalize_url(url: str) -> str:
@@ -45,6 +46,9 @@ def normalize_items(raw_items: list[RawNewsItem]) -> list[NormalizedNewsItem]:
 
 def quality_score(title: str, published_at: datetime) -> float:
     base = 0.4 + min(len(title) / 100.0, 0.4)
-    freshness_hours = max((datetime.utcnow() - published_at).total_seconds() / 3600.0, 0.0)
+    freshness_hours = max(
+        (utc_now_naive() - as_utc_naive(published_at)).total_seconds() / 3600.0,
+        0.0,
+    )
     freshness_bonus = max(0.2 - freshness_hours / 240.0, 0.0)
     return round(min(base + freshness_bonus, 1.0), 4)

@@ -9,7 +9,8 @@
 - формировать, хранить и отдавать через отдельный API воскресный недельный дайджест;
 - обеспечивать обязательную ручную модерацию;
 - хранить историю и анти-дубли в БД;
-- локально работать через FastAPI/Docker Compose; production-деплой в Yandex Cloud — `planned/future`.
+- локально работать через FastAPI/Docker Compose и разворачиваться в production
+  на Yandex Cloud VM с отдельным frontend на REG.RU.
 
 ## 2. Зафиксированные решения
 
@@ -29,10 +30,10 @@
 - Суббота: публикация по расписанию отсутствует; ручной внеплановый пост создаётся и публикуется модератором.
 - Воскресенье: сохранение недельного дайджеста по опубликованным постам окна Пн-Сб в `weekly_summaries`, вместе с собственной обложкой.
 - Отдельная перегенерация обложки (`regenerate_image`) для черновика дня и для воскресного дайджеста.
-- Гейт модерации: публикация только после ручного `Approved`.
+- Гейт модерации: публикация только после ручного `approved`.
 - Конфигурируемые темы, время, квоты, провайдеры и параметры модерации в пределах полей `Settings`.
 - Персистентное хранение в SQLite для новостей, дедупликации, черновиков, успешных модерационных действий, публикаций и дайджестов.
-- Ранняя подготовка черновика, внешние уведомления, случайная недельная ротация тем и production-деплой — `planned/future`.
+- Внешние уведомления и случайная недельная ротация тем — `planned/future`.
 
 ## 4. Функциональные требования (проверяемый формат)
 
@@ -237,8 +238,13 @@
 - Хранилище: `SQLite` + персистентный volume.
 - Runtime scheduler: собственный `SchedulerRuntime` на daemon-thread с интервалом `scheduler_interval_seconds`; APScheduler не используется.
 - Локальный контейнер: `Docker Compose`, порт `8000`, volume `./data:/app/data`.
-- Текущий CI: `GitHub Actions` запускает `pytest`; для `main` собирает image и публикует тег `${github.sha}` в `GHCR`.
-- `Yandex Cloud VM`, Yandex Container Registry и автоматический SSH-деплой — `planned/future`.
+- Текущий CI: `GitHub Actions` запускает `pytest`, собирает frontend и выполняет
+  Docker smoke; для `main` публикует тег `${github.sha}` в `GHCR`.
+- Production runtime: одна реплика API на Yandex Cloud VM за Caddy; workflow
+  выполняет автоматический SSH deploy с backup/rollback и SFTP deploy frontend
+  на REG.RU.
+- Публичный frontend `https://ainewsdesk.ru` публикует canonical SEO metadata,
+  `robots.txt` и `sitemap.xml`; API-домен закрыт от индексации.
 - Таймзона: `Europe/Moscow`.
 
 ## 6. Параметры конфигурации v1 (default)
@@ -272,7 +278,10 @@
 - Auth: `moderator_login="moderator"`, `moderator_password="stage1-demo"` (plain local password), `session_cookie_name="ai_news_session"`, `session_ttl_minutes=480`, `moderator_token="change-me-token"`.
 - Хранилище: `sqlite_path="data/service.sqlite3"`.
 - Порт `8000` задан командой запуска/Docker Compose и не является полем `Settings`.
-- Все поля `Settings` читаются из одноимённых переменных окружения в верхнем регистре. Не поддерживаются отсутствующие в `Settings` параметры `web_base_url`, `moderator_password_hash` и `session_secret`.
+- Все поля `Settings` читаются из одноимённых переменных окружения в верхнем
+  регистре. `moderator_password_hash` и `session_secret` обязательны для
+  production hardening; отсутствующий в `Settings` параметр `web_base_url` не
+  поддерживается.
 - Проверенный режим Stage 1 требует `image_required=true` и `post_without_image_allowed=false`; сквозная публикация без изображения не реализована.
 - `moderation_required` читается из окружения, но Stage 1 всегда применяет ручной moderation gate; отключение gate — `planned/future`.
 - `on_moderation_timeout` в Stage 1 принимает только значение `skip`.
@@ -290,7 +299,8 @@
 - публичная лента доступна без авторизации;
 - модераторские разделы закрыты авторизацией;
 - `Daily brief` и логи промптов доступны только модератору;
-- публичная мета-строка имеет вид `Published: HH:MM · D Month YYYY · Language: RU`;
+- публичная мета-строка daily-поста содержит `post_date`, время публикации в
+  `Europe/Moscow` и язык `RU`; дайджест помечается как воскресный;
 - `body_ru` — аналитический материал без мета-фраз вроде `Тема дня:`;
 - scheduler публикует только после `approved` и не раньше `publish_time`;
 - `/ops/publish-approved` может немедленно опубликовать approved-черновик как явный операционный override;
@@ -299,12 +309,15 @@
 
 ### Этап 2. Развертывание в Yandex Cloud
 
-Статус: `planned/future`.
+Статус: deployment-конфигурация и автоматизация реализованы; фактическая
+приёмка конкретной VM выполняется оператором по `docs/deployment/`.
 
 Цель: перенести локально валидированный сервис в production-среду Yandex Cloud и подтвердить стабильную работу расписания, модерации и публикации web-ленты.
 
 ### Этап 3. Автоматизированный CI/CD
 
-Статус: частично реализовано.
+Статус: реализовано.
 
-Текущий GitHub Actions workflow запускает тесты и публикует image в GHCR для `main`. Автоматический деплой на VM и публикация в Yandex Container Registry — `planned/future`.
+GitHub Actions запускает тесты и Docker smoke, публикует immutable image в GHCR
+для `main`, разворачивает его на VM и загружает frontend на REG.RU. Yandex
+Container Registry не используется.

@@ -6,13 +6,13 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
 
 
 from app.config import Settings
 from app.dedup import unique_news_items, unique_source_links
 from app.http_client import get_json, post_bytes, post_json, short_error
 from app.models import NormalizedNewsItem, SourceLink
+from app.time_utils import utc_now_naive
 
 
 TOPIC_LABELS_RU = {
@@ -48,7 +48,7 @@ class PromptLogEntry:
     provider: str
     system_prompt: str
     user_prompt: str
-    created_at: str = field(default_factory=lambda: datetime.utcnow().isoformat())
+    created_at: str = field(default_factory=lambda: utc_now_naive().isoformat())
 
     def as_dict(self) -> dict[str, str]:
         return {

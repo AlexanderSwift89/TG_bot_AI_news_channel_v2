@@ -99,7 +99,9 @@ req-4d3f-1042
 
 ## Быстрые правила для команды
 
-- Для контроля доступа используем in-memory cookie-сессию или `X-Moderator-Token`; в событии сохраняем `actor`.
+- Для контроля доступа используем подписанную expiring HttpOnly cookie без
+  server-side session storage или `X-Moderator-Token`; в событии сохраняем
+  `actor`.
 - Для идемпотентности решений модерации используем `request_id`.
 - Для жизненного цикла поста используем UUID-строку `draft_id` как основной ключ.
 - Для API опубликованного поста используем integer `published_posts.id`; `public_url` пока является логическим значением.

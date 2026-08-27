@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -253,7 +253,10 @@ def test_approve_after_sla_still_allowed(settings, service, sample_raw_items) ->
     draft = service.ingest_and_prepare(sample_raw_items)
     service.db.conn.execute(
         "UPDATE post_drafts SET moderation_deadline_at = ? WHERE draft_id = ?",
-        ((datetime.utcnow() - timedelta(minutes=1)).isoformat(), draft.draft_id),
+        (
+            (datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)).isoformat(),
+            draft.draft_id,
+        ),
     )
     service.db.conn.commit()
     client = TestClient(build_app(settings=settings, service=service))

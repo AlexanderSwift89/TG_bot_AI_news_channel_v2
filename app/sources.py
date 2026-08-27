@@ -11,6 +11,7 @@ from xml.etree import ElementTree as ET
 from app.config import Settings
 from app.http_client import get_bytes, short_error
 from app.models import Language, RawNewsItem
+from app.time_utils import as_utc_naive, utc_now_naive
 
 
 def _demo_item(source_name: str, title: str, url: str, language: Language, summary: str = "") -> RawNewsItem:
@@ -19,7 +20,7 @@ def _demo_item(source_name: str, title: str, url: str, language: Language, summa
         title=title,
         url=url,
         language=language,
-        published_at=datetime.utcnow(),
+        published_at=utc_now_naive(),
         summary=summary,
     )
 
@@ -377,15 +378,15 @@ class SourceClient:
     @staticmethod
     def _parse_datetime(value: str) -> datetime:
         if not value:
-            return datetime.utcnow()
+            return utc_now_naive()
         try:
-            return datetime.fromisoformat(value.replace("Z", "+00:00")).replace(tzinfo=None)
+            return as_utc_naive(datetime.fromisoformat(value.replace("Z", "+00:00")))
         except Exception:
             pass
         try:
-            return parsedate_to_datetime(value).replace(tzinfo=None)
+            return as_utc_naive(parsedate_to_datetime(value))
         except Exception:
-            return datetime.utcnow()
+            return utc_now_naive()
 
     @staticmethod
     def _guess_language(text: str) -> str:

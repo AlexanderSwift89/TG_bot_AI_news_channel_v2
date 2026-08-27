@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Iterable
 
 from app.models import NormalizedNewsItem
+from app.time_utils import as_utc_naive, utc_now_naive
 
 
 class Database:
@@ -123,7 +124,14 @@ class Database:
             INSERT INTO news_raw(source_name, title, url, language, published_at, fetched_at)
             VALUES(?, ?, ?, ?, ?, ?)
             """,
-            (source_name, title, url, language, published_at.isoformat(), datetime.utcnow().isoformat()),
+            (
+                source_name,
+                title,
+                url,
+                language,
+                as_utc_naive(published_at).isoformat(),
+                utc_now_naive().isoformat(),
+            ),
         )
         self.conn.commit()
 
@@ -145,7 +153,7 @@ class Database:
                         item.dedup_signature,
                         item.language,
                         item.quality_score,
-                        item.published_at.isoformat(),
+                        as_utc_naive(item.published_at).isoformat(),
                     ),
                 )
                 inserted += 1

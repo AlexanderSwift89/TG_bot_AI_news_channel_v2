@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,8 @@ def test_frontend_builder_creates_production_safe_artifact(tmp_path: Path) -> No
     assert "AI News Desk" in html
     assert 'id="authDialog"' in html
     assert "Вход для редакции" in html
+    assert '<link rel="canonical" href="https://ainewsdesk.ru/"' in html
+    assert '<meta name="robots" content="index, follow, max-image-preview:large"' in html
     runtime_config = (output / "runtime-config.js").read_text(encoding="utf-8")
     assert '"apiBaseUrl": "https://api.signal-desk.example"' in runtime_config
     assert '"demoLoginEnabled": false' in runtime_config
@@ -29,17 +32,64 @@ def test_frontend_builder_creates_production_safe_artifact(tmp_path: Path) -> No
         "icon-192.png",
         "icon-512.png",
         "site.webmanifest",
+        "robots.txt",
+        "sitemap.xml",
     ):
         assert (output / filename).is_file()
+    assert "Sitemap: https://ainewsdesk.ru/sitemap.xml" in (
+        output / "robots.txt"
+    ).read_text(encoding="utf-8")
+    assert "<loc>https://ainewsdesk.ru/</loc>" in (output / "sitemap.xml").read_text(
+        encoding="utf-8"
+    )
+    manifest = json.loads((output / "site.webmanifest").read_text(encoding="utf-8"))
+    assert manifest["name"] == "AI News Desk"
+    assert manifest["lang"] == "ru"
+
+
+def test_frontend_builder_rewrites_canonical_site_url(tmp_path: Path) -> None:
+    output = tmp_path / "frontend"
+
+    build_frontend(
+        "https://api.example.test",
+        output,
+        site_url="https://news.example.test/",
+    )
+
+    html = (output / "index.html").read_text(encoding="utf-8")
+    robots = (output / "robots.txt").read_text(encoding="utf-8")
+    sitemap = (output / "sitemap.xml").read_text(encoding="utf-8")
+    assert '<link rel="canonical" href="https://news.example.test/"' in html
+    assert "Sitemap: https://news.example.test/sitemap.xml" in robots
+    assert "<loc>https://news.example.test/</loc>" in sitemap
+    assert "https://ainewsdesk.ru" not in html + robots + sitemap
 
 
 @pytest.mark.parametrize(
     "api_base_url",
-    ["", "api.signal-desk.example", "http://api.signal-desk.example"],
+    [
+        "",
+        "api.signal-desk.example",
+        "http://api.signal-desk.example",
+        "https://api.signal-desk.example/path",
+    ],
 )
 def test_frontend_builder_rejects_non_https_api_urls(tmp_path: Path, api_base_url: str) -> None:
-    with pytest.raises(ValueError, match="absolute HTTPS URL"):
+    with pytest.raises(ValueError, match="api_base_url"):
         build_frontend(api_base_url, tmp_path / "frontend")
+
+
+@pytest.mark.parametrize(
+    "site_url",
+    ["", "ainewsdesk.ru", "http://ainewsdesk.ru", "https://ainewsdesk.ru/path"],
+)
+def test_frontend_builder_rejects_invalid_site_urls(tmp_path: Path, site_url: str) -> None:
+    with pytest.raises(ValueError, match="site_url"):
+        build_frontend(
+            "https://api.ainewsdesk.ru",
+            tmp_path / "frontend",
+            site_url=site_url,
+        )
 
 
 def test_production_compose_uses_immutable_external_image_and_persistent_data() -> None:
@@ -49,3 +99,24 @@ def test_production_compose_uses_immutable_external_image_and_persistent_data() 
     assert "build:" not in compose
     assert "./data:/app/data" in compose
     assert "replicas:" not in compose
+
+
+def test_api_proxy_blocks_search_indexing() -> None:
+    caddyfile = (ROOT / "deploy" / "Caddyfile").read_text(encoding="utf-8")
+
+    assert '@robots path /robots.txt' in caddyfile
+    assert 'respond @robots "User-agent: *\\nDisallow: /\\n" 200' in caddyfile
+    assert 'X-Robots-Tag "noindex, nofollow"' in caddyfile
+
+
+def test_deploy_parameterizes_and_verifies_frontend_site_url() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(
+        encoding="utf-8"
+    )
+    smoke_test = (ROOT / "deploy" / "smoke-test.sh").read_text(encoding="utf-8")
+
+    assert '--site-url "$FRONTEND_URL"' in workflow
+    assert "put dist/frontend/robots.txt robots.txt" in workflow
+    assert "put dist/frontend/sitemap.xml sitemap.xml" in workflow
+    assert "Sitemap: $FRONTEND_URL/sitemap.xml" in smoke_test
+    assert "<loc>$FRONTEND_URL/</loc>" in smoke_test

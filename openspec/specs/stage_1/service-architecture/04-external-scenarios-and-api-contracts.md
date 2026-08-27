@@ -239,9 +239,13 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 
 ### 5.3 Авторизация
 
-- `POST /api/auth/login`, body `{"login":"moderator","password":"stage1-demo"}` -> `200 {"ok":true,"role":"moderator"}` и in-memory session cookie.
+- `POST /api/auth/login`, body `{"login":"moderator","password":"stage1-demo"}` в
+  локальном профиле -> `200 {"ok":true,"role":"moderator"}` и подписанная
+  expiring HttpOnly cookie без server-side session storage.
 - Неверные credentials -> `401 {"detail":"invalid credentials"}`.
 - `POST /api/auth/logout` -> `200 {"ok":true}`.
+- `GET /api/auth/session` -> guest
+  `{"authenticated":false,"role":"guest"}` либо состояние moderator session.
 - Закрытые методы принимают cookie либо `X-Moderator-Token`. Без них -> `401 {"detail":"unauthorized"}`.
 
 ### 5.4 Очередь и решения модерации
@@ -250,13 +254,18 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 
 `GET /api/moderation/publications` возвращает полный архив строк `published_posts` вместе с draft-данными и действиями, доступными для текущей visibility.
 
-`POST /api/moderation/{draft_id}/approve|reject|regenerate|reopen|hide|restore` принимает:
+`POST /api/moderation/generate` создаёт новую версию черновика текущего
+локального дня; `allow_skipped_day=true` разрешает ручную субботнюю публикацию,
+но не воскресенье.
+
+`POST /api/moderation/{draft_id}/approve|reject|regenerate|regenerate-image|reopen|publish|unpublish|hide|restore` принимает:
 
 ```json
 {"request_id":"req-1","comment_text":"optional"}
 ```
 
-`request_id` optional; сервер сгенерирует `web-{action}-{milliseconds}`. Канонический ответ:
+`request_id` optional; сервер сгенерирует уникальный `web-{action}-{time_ns}`.
+Канонический ответ:
 
 ```json
 {
@@ -274,7 +283,11 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 
 `GET /api/moderation/{draft_id}/events` -> `{"items":[{"request_id","action","actor","comment_text","created_at"}]}`.
 
-`GET /api/moderation/{draft_id}/prompts` -> `{"draft_id":"...","items":[{"kind","provider","system_prompt","user_prompt","created_at"}]}`. Требует auth; неизвестный draft -> `404`. Промпты читаются из `metadata_json.prompt_logs_json`.
+`GET /api/moderation/{draft_id}/prompts` -> `{"draft_id":"...","items":[{"kind","provider","system_prompt","user_prompt","created_at"}]}`. Требует auth; неизвестный draft -> `404`. Промпты читаются из `metadata_json.prompt_logs_json`. `regenerate-image` сохраняет draft/state/text/sources и меняет только обложку; при наличии публикации её `image_url` синхронизируется.
+
+`GET /api/moderation/digests` и
+`POST /api/moderation/digests/{week_key}/regenerate|regenerate-image`
+обслуживают moderator workspace недельных дайджестов.
 
 ### 5.5 Публичные посты
 
@@ -289,7 +302,9 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 
 - `GET /api/public/digest/latest` -> `{"item":null}` либо `{"item":Digest}`.
 - `GET /api/public/digest/{week_key}` -> `{"item":Digest}`; неизвестный ключ -> `404`.
-- `Digest`: `week_key`, `body_ru`, уникальные `source_links[]` (без повторов статей из нескольких дней недели), `published_at`, `title`, `public_url`.
+- `Digest`: `week_key`, `body_ru`, `image_url`, уникальные `source_links[]`
+  (без повторов статей из нескольких дней недели), `published_at`, `title`,
+  `public_url`.
 
 Ответ всегда обернут в `item`. Scheduler передает в `week_key` ISO-дату воскресенья (например, `2026-08-02`), а не `2026-W31`. `public_url=/news/digest/{week_key}` также логический и не имеет HTML-route.
 Поле API `published_at` здесь является alias для `weekly_summaries.created_at`; отдельного publish event для digest нет.
@@ -301,7 +316,9 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 - Ответ содержит `week_key`, `window_start`, `window_end`, `posts[]`, nullable `digest`, `previous_week_key`, `next_week_key`, `is_empty`, `is_current`. Последнее поле позволяет UI показать ненавязчивую подпись «Текущая неделя» без сравнения дат на клиенте.
 - `previous_week_key`/`next_week_key` указывают на ближайшие недели с public daily-постом или digest и пропускают пустые календарные недели. На границе соответствующее поле равно `null`, а UI отключает кнопку.
 - Empty response (`200`, `is_empty:true`) допустим только для `/current`, когда во всём архиве нет public-контента.
-- `posts[]` содержит только public daily-посты Пн–Пт. Existing digest пересобирается при publish/unpublish/hide/restore daily-поста и также фильтруется по visibility.
+- `posts[]` содержит public daily-посты Пн–Пт и возможный ручной субботний
+  пост. Existing digest пересобирается при publish/unpublish/hide/restore
+  daily-поста и также фильтруется по visibility.
 
 ### 5.8 Pipeline и operations
 

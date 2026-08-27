@@ -54,6 +54,9 @@
 - [`docs/runbook-local.md`](../../../../docs/runbook-local.md) — локальный runbook.
 - [`docs/runbook-local.ru.md`](../../../../docs/runbook-local.ru.md) — локальный runbook на русском.
 - [`docs/manual-scenarios-checklist.md`](../../../../docs/manual-scenarios-checklist.md) — ручные сценарии проверки.
+- [`docs/deployment/README.md`](../../../../docs/deployment/README.md) —
+  production deployment на Yandex Cloud VM и REG.RU, CI/CD, SEO-файлы и
+  регистрация в Яндекс Вебмастере.
 - [`app/config.py`](../../../../app/config.py) — фактические env names, defaults и validation.
 - [`app/db.py`](../../../../app/db.py) — implemented SQLite DDL.
 - [`app/service.py`](../../../../app/service.py) и [`app/moderation_api.py`](../../../../app/moderation_api.py) — pipeline и канонические HTTP response shapes.

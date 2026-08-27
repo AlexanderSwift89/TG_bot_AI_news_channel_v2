@@ -13,7 +13,7 @@
 | # | Документ | Сервис | Что получаем |
 |---|---|---|---|
 | 1 | [01-yandex-cloud.ru.md](01-yandex-cloud.ru.md) | Yandex Cloud Console | ВМ, диск под SQLite, статический IP, порты, API-ключ YandexART |
-| 2 | [03-reg-ru.ru.md](03-reg-ru.ru.md) | REG.RU | DNS для API и сайта, HTTPS, доступы SFTP, путь каталога сайта |
+| 2 | [03-reg-ru.ru.md](03-reg-ru.ru.md) | REG.RU / Яндекс Вебмастер | DNS для API и сайта, HTTPS, SFTP, SEO-файлы и регистрация индексации |
 | 3 | [04-content-providers.ru.md](04-content-providers.ru.md) | GNews, DeepSeek, GigaChat, YandexART | ключи провайдеров в `/opt/signal-desk/.env` |
 | 4 | [02-github.ru.md](02-github.ru.md) | GitHub | environment `production`, переменные, секреты, доступ к GHCR, первый деплой и откат |
 | 5 | [05-acceptance-ui.ru.md](05-acceptance-ui.ru.md) | кабинет AI News Desk | приемка конвейера и прав доступа через браузер |

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pytest
 
@@ -53,7 +53,7 @@ def service(settings: Settings) -> AINewsService:
 
 @pytest.fixture()
 def sample_raw_items() -> list[RawNewsItem]:
-    now = datetime.utcnow()
+    now = datetime.now(UTC).replace(tzinfo=None)
     return [
         RawNewsItem(
             source_name="rss",

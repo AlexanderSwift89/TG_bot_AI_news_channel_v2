@@ -8,7 +8,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
-from time import time
+from time import time, time_ns
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
@@ -252,7 +252,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         if detail.startswith("daily post is not scheduled"):
             return status.HTTP_409_CONFLICT
         if detail.startswith("week_key must"):
-            return status.HTTP_422_UNPROCESSABLE_ENTITY
+            return status.HTTP_422_UNPROCESSABLE_CONTENT
         if detail.endswith("no public posts to build a digest from"):
             return status.HTTP_409_CONFLICT
         if detail in {"draft not found", "digest not found", "publication not found"}:
@@ -422,7 +422,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         payload: ModerationActionRequest,
         auth: AuthContext,
     ) -> dict[str, object]:
-        request_id = payload.request_id or f"web-{action}-{int(datetime.utcnow().timestamp() * 1000)}"
+        request_id = payload.request_id or f"web-{action}-{time_ns()}"
         try:
             result = service.moderate_with_result(
                 draft_id=draft_id,
@@ -864,7 +864,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         auth: AuthContext = Depends(moderator_auth),
     ) -> dict[str, object]:
         request_id = payload.request_id or (
-            f"web-regenerate-image-{int(datetime.utcnow().timestamp() * 1000)}"
+            f"web-regenerate-image-{time_ns()}"
         )
         try:
             result = service.regenerate_draft_image(
@@ -931,7 +931,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         payload: UnpublishRequest,
         auth: AuthContext = Depends(moderator_auth),
     ) -> dict[str, object]:
-        request_id = payload.request_id or f"web-unpublish-{int(datetime.utcnow().timestamp() * 1000)}"
+        request_id = payload.request_id or f"web-unpublish-{time_ns()}"
         try:
             state = service.unpublish(draft_id=draft_id, request_id=request_id, actor=auth.actor)
         except ValueError as exc:
@@ -954,7 +954,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         payload: ModerationActionRequest,
         auth: AuthContext = Depends(moderator_auth),
     ) -> dict[str, object]:
-        request_id = payload.request_id or f"web-hide-{int(datetime.utcnow().timestamp() * 1000)}"
+        request_id = payload.request_id or f"web-hide-{time_ns()}"
         try:
             visibility = service.hide(draft_id=draft_id, request_id=request_id, actor=auth.actor)
         except ValueError as exc:
@@ -968,7 +968,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         payload: ModerationActionRequest,
         auth: AuthContext = Depends(moderator_auth),
     ) -> dict[str, object]:
-        request_id = payload.request_id or f"web-restore-{int(datetime.utcnow().timestamp() * 1000)}"
+        request_id = payload.request_id or f"web-restore-{time_ns()}"
         try:
             visibility = service.restore(draft_id=draft_id, request_id=request_id, actor=auth.actor)
         except ValueError as exc:
@@ -1057,7 +1057,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         auth: AuthContext = Depends(moderator_auth),
     ) -> dict[str, object]:
         request_id = payload.request_id or (
-            f"web-digest-regenerate-{int(datetime.utcnow().timestamp() * 1000)}"
+            f"web-digest-regenerate-{time_ns()}"
         )
         try:
             result = service.regenerate_weekly_digest(
@@ -1083,7 +1083,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         auth: AuthContext = Depends(moderator_auth),
     ) -> dict[str, object]:
         request_id = payload.request_id or (
-            f"web-digest-regenerate-image-{int(datetime.utcnow().timestamp() * 1000)}"
+            f"web-digest-regenerate-image-{time_ns()}"
         )
         try:
             result = service.regenerate_weekly_digest_image(

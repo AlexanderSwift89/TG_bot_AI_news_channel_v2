@@ -114,14 +114,18 @@
 
 - Целевой runtime: Yandex Cloud VM (Ubuntu 22.04).
 - Упаковка и запуск: Docker Compose.
-- Текущий pipeline: GitHub Actions запускает `pytest`; для `main` собирает образ и публикует его в GHCR.
-- Ручной запуск на VM описан в `deploy/yandex-vm-template.md`; автоматизированного SSH deploy в текущем workflow нет.
-- Канонические проверки доступности выполняются через существующие `GET /`, `GET /api/public/posts/latest` и auth/moderation API; отдельный health endpoint в MVP не реализован.
+- Текущий pipeline: GitHub Actions запускает `pytest`, собирает frontend и
+  Docker image; для `main` публикует immutable image в GHCR.
+- `deploy-production` доставляет backend на VM по SSH, выполняет backup,
+  health-check и автоматический rollback, затем загружает frontend на REG.RU
+  по SFTP.
+- Каноническая проверка доступности backend выполняется через `GET /healthz`;
+  public smoke также проверяет auth/session, latest post, frontend,
+  `robots.txt` и `sitemap.xml`.
 
 ## Planned после MVP
 
-- автоматизированный SSH deploy образа из GHCR на Yandex Cloud VM;
-- отдельный health endpoint и production-наблюдаемость;
+- централизованная production-наблюдаемость;
 - горизонтальное масштабирование и отказоустойчивость хранилища/провайдеров.
 
 ## Риски и trade-offs
