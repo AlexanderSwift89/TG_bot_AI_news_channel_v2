@@ -158,6 +158,8 @@ python scripts/check_sources.py
 - boot disk от 15 GB;
 - отдельный persistent network SSD/HDD от 10 GB для SQLite;
 - статический публичный IPv4;
+- при создании ВМ можно включить **Cloud Backup** (см. консольный гайд,
+  раздел 6) либо позже настроить расписание снимков диска данных;
 - service account при необходимости доступа к другим ресурсам Yandex Cloud;
 - SSH public key пользователя, например `yc-user`.
 
@@ -202,7 +204,10 @@ sudo mount -a
 findmnt /opt/signal-desk/data
 ```
 
-Не включайте auto-delete для data disk. Снимки диска не заменяют SQLite backup, но дают второй уровень восстановления.
+Не включайте auto-delete для data disk. Cloud Backup (или ежедневные снимки
+диска `signal-desk-data`) не заменяют SQLite backup, но дают второй уровень
+восстановления. Настройка в консоли — в
+[01-yandex-cloud.ru.md](01-yandex-cloud.ru.md), раздел 6.
 Deployment script дополнительно вызывает `mountpoint` и прекращает запуск, если
 диск не смонтирован. Это не позволяет незаметно создать пустую production-БД на
 boot disk при ошибке `fstab` или временной недоступности data disk.
@@ -467,7 +472,10 @@ findmnt /opt/signal-desk/data
 
 Хранятся 14 последних pre-deploy backups. Настройте также:
 
-- ежедневный Yandex Cloud snapshot data disk;
+- ежедневный Yandex Cloud **Cloud Backup** на ВМ (предпочтительно, если уже
+  включён при создании) **или** расписание снимков диска `signal-desk-data`
+  (см. [01-yandex-cloud.ru.md](01-yandex-cloud.ru.md), раздел 6); достаточно
+  одного облачного механизма, без двойной оплаты за тот же уровень;
 - копирование backup во внешнее объектное хранилище;
 - периодический тест восстановления.
 
@@ -603,7 +611,7 @@ sudo chown -R 10001:10001 /opt/signal-desk/data
 - [ ] Production deployment и публичный smoke прошли.
 - [ ] Moderator E2E прошёл с REG.RU frontend.
 - [ ] Persistence после restart проверена.
-- [ ] Backup создан и тест восстановления запланирован.
+- [ ] Cloud Backup или расписание снимков data disk настроено; SQLite backup и тест восстановления запланированы.
 - [ ] Rollback на предыдущий SHA проверен.
 
 ## 16. Официальные справочные материалы
