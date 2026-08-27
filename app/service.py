@@ -18,7 +18,7 @@ from app.calendar_logic import (
 from app.config import Settings
 from app.content_generation import WEEKLY_DIGEST_TOPIC, ContentGenerator, topic_label
 from app.db import Database
-from app.dedup import select_items_with_ratio
+from app.dedup import select_items_with_ratio, unique_news_items, unique_source_links
 from app.models import Draft, DraftState, RawNewsItem, SourceLink
 from app.sources import SourceClient
 from app.state_machine import allowed_actions, can_transition, ensure_transition, is_final_state
@@ -50,7 +50,7 @@ def normalize_source_links(raw: object) -> list[SourceLink]:
                 continue
             title = str(item.get("title") or "").strip() or url
             links.append({"title": title, "url": url})
-    return links
+    return unique_source_links(links)
 
 
 def source_link_urls(links: list[SourceLink] | list[str] | list[object]) -> list[str]:
@@ -178,7 +178,7 @@ class AINewsService:
                 if row is not None and row["title"]:
                     title = str(row["title"])
             resolved.append({"title": title, "url": link["url"]})
-        return resolved
+        return unique_source_links(resolved)
 
     @staticmethod
     def normalize_state(state: str) -> DraftState:
@@ -381,7 +381,7 @@ class AINewsService:
                     item.published_at,
                 )
 
-        normalized = normalize_items(raw_items)
+        normalized = unique_news_items(normalize_items(raw_items), by_title=True)
         if persist_raw_items:
             self.db.insert_normalized_news(normalized)
         self.generator.drain_prompt_logs()
@@ -1115,6 +1115,7 @@ class AINewsService:
         for row in rows:
             bodies.append(row["body_ru"])
             links.extend(normalize_source_links(json.loads(row["source_links_json"])))
+        links = unique_source_links(links)
 
         self.generator.drain_prompt_logs()
         body = self.generator.generate_weekly_digest(bodies, week_key=week_key)

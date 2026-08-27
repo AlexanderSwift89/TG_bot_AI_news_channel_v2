@@ -86,7 +86,7 @@ Compatibility/operations endpoints: `GET /feed`, `GET /moderation/drafts`, `GET 
 
 Stage 1 content behavior:
 - `_generate_post_local()` produces a deterministic connected RU review without embedding source URLs; external providers produce the model-generated review.
-- `SOURCE_PROVIDER=local` or `auto` with empty `RSS_URLS` and empty `GNEWS_API_KEY` uses the demo corpus. If `RSS_URLS` (or a GNews key) is set, the collector fetches current articles even under `local`/`auto`; `source_links` are article permalinks, not feed URLs. `.env.example` ships the offline defaults.
+- `SOURCE_PROVIDER=local` or `auto` with empty `RSS_URLS` and empty `GNEWS_API_KEY` uses the demo corpus. If `RSS_URLS` (or a GNews key) is set, the collector fetches current articles even under `local`/`auto`; `source_links` are unique article permalinks, not feed URLs. Duplicate canonical URLs and matching titles are dropped. `.env.example` ships the offline defaults.
 - For YandexART, `ContentGenerator` performs a separate DeepSeek/GigaChat call over the complete `body_ru`, compacts the final positive prompt to the provider's 500-character limit, and passes it to the image provider. Async operations are polled at `https://llm.api.cloud.yandex.net/operations/{id}`. If a legacy draft has no image, approve/publish retries generation, persists the cover, and reports the provider error when recovery fails.
 - The fully local image provider keeps a deterministic inline SVG cover (`data:image/svg+xml;base64,...`) so the offline development/test path remains visible in the UI.
 

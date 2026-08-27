@@ -22,8 +22,12 @@ def dedup_signature(title: str, canonical_url: str, language: str) -> str:
 
 def normalize_items(raw_items: list[RawNewsItem]) -> list[NormalizedNewsItem]:
     result: list[NormalizedNewsItem] = []
+    seen_urls: set[str] = set()
     for item in raw_items:
         canonical_url = canonicalize_url(item.url)
+        if not canonical_url or canonical_url in seen_urls:
+            continue
+        seen_urls.add(canonical_url)
         signature = dedup_signature(item.title, canonical_url, item.language)
         normalized = NormalizedNewsItem(
             source_name=item.source_name,

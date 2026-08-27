@@ -146,7 +146,7 @@ The pytest command is a focused automated baseline (including offline demo / RSS
 - [ ] article review, source footer, and LLM image-prompt chain
   1. Publish a post produced from at least two source articles.
   2. Verify `body_ru` is a coherent 900–1400 character review of source facts and trends.
-  3. Verify every source is `{title, url}` and rendered as a numbered article-title hyperlink under `Статьи-источники`.
+  3. Verify every source is `{title, url}`, the list has no duplicate URLs or titles, and each item is rendered as a numbered article-title hyperlink under `Статьи-источники`.
   4. Verify neither API payload nor rendered text contains model Markdown markers such as `**text**`, `__text__`, headings prefixed with `#`, or backticks; paragraphs and short subheadings remain readable.
   5. Capture provider requests or test doubles proving two separate text-LLM calls: source articles → `body_ru`, then `body_ru` + dedicated image system prompt → `image_prompt`.
   6. Verify the exact result of the second call is supplied to YandexART.

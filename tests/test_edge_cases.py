@@ -278,6 +278,10 @@ def test_local_generator_builds_summary_not_raw_links(service: AINewsService, sa
     assert service.settings.post_body_min_chars <= len(draft.body_ru) <= service.settings.post_body_max_chars
     assert all(isinstance(link, dict) and link["title"] and link["url"] for link in draft.source_links)
     assert all(link["url"] not in draft.body_ru for link in draft.source_links)
+    urls = [link["url"] for link in draft.source_links]
+    titles = [link["title"].casefold() for link in draft.source_links]
+    assert len(urls) == len(set(urls))
+    assert len(titles) == len(set(titles))
     assert draft.image_url
 
 

@@ -1,6 +1,63 @@
 from __future__ import annotations
 
-from app.models import NormalizedNewsItem
+from app.ingestion import canonicalize_url
+from app.models import NormalizedNewsItem, SourceLink
+
+
+def _title_key(title: str) -> str:
+    return " ".join(title.split()).casefold()
+
+
+def unique_news_items(
+    items: list[NormalizedNewsItem],
+    *,
+    by_title: bool = False,
+) -> list[NormalizedNewsItem]:
+    """Keep first occurrence of each article in the current selection.
+
+    Identity is `canonical_url`. When `by_title` is true, a later item with the
+    same normalized title is also dropped so syndicated copies do not occupy
+    extra slots in the post.
+    """
+    unique: list[NormalizedNewsItem] = []
+    seen_urls: set[str] = set()
+    seen_titles: set[str] = set()
+    for item in items:
+        url = item.canonical_url.strip()
+        if not url or url in seen_urls:
+            continue
+        title_key = _title_key(item.title or "")
+        if by_title and title_key and title_key in seen_titles:
+            continue
+        seen_urls.add(url)
+        if by_title and title_key:
+            seen_titles.add(title_key)
+        unique.append(item)
+    return unique
+
+
+def unique_source_links(links: list[SourceLink]) -> list[SourceLink]:
+    """Keep first `{title, url}` per canonical URL and per normalized title."""
+    unique: list[SourceLink] = []
+    seen_urls: set[str] = set()
+    seen_titles: set[str] = set()
+    for link in links:
+        raw_url = str(link.get("url") or "").strip()
+        if not raw_url:
+            continue
+        url = canonicalize_url(raw_url) or raw_url
+        url_key = url.casefold()
+        if url_key in seen_urls:
+            continue
+        title = " ".join(str(link.get("title") or "").split()) or url
+        title_key = title.casefold()
+        if title_key != url_key and title_key in seen_titles:
+            continue
+        seen_urls.add(url_key)
+        if title_key != url_key:
+            seen_titles.add(title_key)
+        unique.append({"title": title, "url": url})
+    return unique
 
 
 def select_items_with_ratio(
@@ -9,7 +66,8 @@ def select_items_with_ratio(
     ru_ratio: float,
     en_ratio: float,
 ) -> tuple[list[NormalizedNewsItem], str | None]:
-    sorted_items = sorted(items, key=lambda item: item.quality_score, reverse=True)
+    unique_pool = unique_news_items(items, by_title=True)
+    sorted_items = sorted(unique_pool, key=lambda item: item.quality_score, reverse=True)
     ru_items = [item for item in sorted_items if item.language == "ru"]
     en_items = [item for item in sorted_items if item.language == "en"]
 
@@ -23,7 +81,13 @@ def select_items_with_ratio(
         return selected[:items_per_post], None
 
     used_urls = {item.canonical_url for item in selected}
-    fallback = [item for item in sorted_items if item.canonical_url not in used_urls]
+    used_titles = {_title_key(item.title or "") for item in selected if item.title}
+    fallback = [
+        item
+        for item in sorted_items
+        if item.canonical_url not in used_urls
+        and _title_key(item.title or "") not in used_titles
+    ]
     for item in fallback:
         if len(selected) >= items_per_post:
             break

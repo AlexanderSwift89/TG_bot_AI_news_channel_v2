@@ -260,6 +260,10 @@ def test_offline_ingest_builds_review_cover_and_source_metrics() -> None:
     assert draft.image_url.startswith("data:image/svg+xml;base64,")
     assert service.settings.post_body_min_chars <= len(draft.body_ru) <= service.settings.post_body_max_chars
     assert all(isinstance(link, dict) and "title" in link and "url" in link for link in draft.source_links)
+    urls = [link["url"] for link in draft.source_links]
+    titles = [link["title"].casefold() for link in draft.source_links]
+    assert len(urls) == len(set(urls))
+    assert len(titles) == len(set(titles))
     assert draft.metadata["topic"] == "llm_and_agents"
     assert draft.metadata["topic_label"] == "LLM и агенты"
     assert int(draft.metadata["rss_count"]) == 10

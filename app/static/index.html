@@ -1069,9 +1069,40 @@
       });
     }
 
+    function uniqueSourceLinks(links) {
+      const unique = [];
+      const seenUrls = new Set();
+      const seenTitles = new Set();
+      for (const link of links) {
+        let href = "";
+        let title = "";
+        if (link && typeof link === "object") {
+          href = String(link.url || "").trim();
+          title = String(link.title || "").trim();
+        } else {
+          href = String(link || "").trim();
+        }
+        let urlKey = href.replace(/\/+$/, "").toLowerCase();
+        try {
+          const parsed = new URL(href);
+          parsed.hash = "";
+          urlKey = parsed.href.replace(/\/+$/, "").toLowerCase();
+        } catch (_) {
+          // Keep the fallback key for non-URL values.
+        }
+        const titleKey = title.toLowerCase().replace(/\s+/g, " ").trim();
+        if (urlKey && seenUrls.has(urlKey)) continue;
+        if (titleKey && titleKey !== urlKey && seenTitles.has(titleKey)) continue;
+        if (urlKey) seenUrls.add(urlKey);
+        if (titleKey && titleKey !== urlKey) seenTitles.add(titleKey);
+        unique.push(link);
+      }
+      return unique;
+    }
+
     function renderSourceLinks(container, links, emptyMessage) {
       container.replaceChildren();
-      const safeLinks = Array.isArray(links) ? links : [];
+      const safeLinks = uniqueSourceLinks(Array.isArray(links) ? links : []);
       if (!safeLinks.length) {
         const item = document.createElement("li");
         item.textContent = emptyMessage;

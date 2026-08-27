@@ -170,7 +170,7 @@ After `POST /ops/ingest` → approve → `POST /ops/publish-approved` (or a sche
 - a Russian headline that starts with a fact or question (first line of `body_ru`), without the meta phrase `Тема дня:` and without `RSS item from ...`;
 - an analytical `body_ru` built from current article titles and RSS/GNews descriptions, with a concrete structure and a `Что это значит для индустрии:` closing block, not a numbered list of feed URLs;
 - a publication meta line like `Публикация: HH:MM · D месяц YYYY · Язык: RU`;
-- a numbered `Статьи-источники` block with article-title hyperlinks to current permalinks, not visible raw URLs;
+- a numbered `Статьи-источники` block with unique article-title hyperlinks to current permalinks, not visible raw URLs and not repeated sources;
 - a visible cover image (`data:image/svg+xml;base64,...` for the offline image provider).
 
 After moderator login, **Daily brief** is filled from the latest draft metadata via `GET /api/pipeline/status/latest`:

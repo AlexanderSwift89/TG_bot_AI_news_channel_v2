@@ -164,7 +164,7 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 }
 ```
 
-`body_ru` проходит проверку длины 900–1400 символов. `source_links` не входят в основной текст и отображаются после `body_ru` нумерованным списком заголовков-гиперссылок. Фактическая реализация использует provider-specific parsing; local fallback также соблюдает длину и не включает URL в основной материал.
+`body_ru` проходит проверку длины 900–1400 символов. `source_links` не входят в основной текст, не содержат повторов (canonical URL и нормализованный заголовок) и отображаются после `body_ru` нумерованным списком заголовков-гиперссылок. Фактическая реализация использует provider-specific parsing; local fallback также соблюдает длину и не включает URL в основной материал.
 
 ### 3.4 Обязательный контракт подготовки image prompt
 
@@ -280,7 +280,7 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 
 - `GET /api/public/posts/latest` -> `{"item":null}` либо `{"item":Post}`.
 - `GET /api/public/posts/{post_id}` -> `{"item":Post}`; неизвестный, unpublished или hidden integer id -> `404 {"detail":"post not found"}`.
-- `Post`: `id`, UUID `draft_id`, `title`, `body_ru`, `image_url`, `source_links[]`, `post_date`, `published_at`, `public_url`, `visibility:"public"`.
+- `Post`: `id`, UUID `draft_id`, `title`, `body_ru`, `image_url`, уникальные `source_links[]`, `post_date`, `published_at`, `public_url`, `visibility:"public"`.
 - Все public endpoints и legacy `/feed` фильтруют только `visibility=public`.
 
 `public_url` вычисляется как `/news/{id}`, но FastAPI не регистрирует такой route: это логический будущий URL, а не routable страница MVP. Публичный UI сейчас доступен только на `/`.
@@ -289,7 +289,7 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 
 - `GET /api/public/digest/latest` -> `{"item":null}` либо `{"item":Digest}`.
 - `GET /api/public/digest/{week_key}` -> `{"item":Digest}`; неизвестный ключ -> `404`.
-- `Digest`: `week_key`, `body_ru`, `source_links[]`, `published_at`, `title`, `public_url`.
+- `Digest`: `week_key`, `body_ru`, уникальные `source_links[]` (без повторов статей из нескольких дней недели), `published_at`, `title`, `public_url`.
 
 Ответ всегда обернут в `item`. Scheduler передает в `week_key` ISO-дату воскресенья (например, `2026-08-02`), а не `2026-W31`. `public_url=/news/digest/{week_key}` также логический и не имеет HTML-route.
 Поле API `published_at` здесь является alias для `weekly_summaries.created_at`; отдельного publish event для digest нет.
@@ -306,7 +306,7 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 ### 5.8 Pipeline и operations
 
 `GET /api/pipeline/status/latest` и `GET /api/pipeline/status/{run_id}` требуют auth и возвращают `run_id`, optional latest `draft_id`/`scheduled_post_date`, optional `summary`, `prompt_logs[]` и `stages[]`. `summary` строится из metadata последнего драфта: `topic` (человекочитаемая подпись), `sources` (`RSS: N · GNews: M · Selected: K`), `quota` и `moderation` по фактическому `state`. `prompt_logs` — аудит промптов того же драфта. Персистентных runs нет: `{run_id}` не используется для выборки, оба routes всегда строят оценочный статус по самому новому `post_drafts`.
-Строка stage `dedup: strict URL + signature check complete` является упрощенным UI-report: уникальность применяется при DB insert, но candidate list не фильтруется по historical rows.
+Строка stage `dedup: strict URL + signature check complete` является упрощенным UI-report: уникальность применяется при DB insert, текущая выборка схлопывается по URL/заголовку перед генерацией поста, а `source_links` поста и дайджеста сохраняются без повторов. Historical rows по-прежнему не исключаются из candidate list.
 Строки `LLM: done / draft generated` и `image: cover generated` также показывают только наличие draft/image. Они не подтверждают выполнение T5 (аналитический материал во всех provider paths) или T6a (отдельный LLM-вызов для image prompt).
 
 Auth-required operations: `POST /ops/ingest`, `POST /ops/publish-approved`, `POST /ops/scheduler/tick`. Legacy endpoints `/feed`, `/moderation/drafts`, `/moderation/events/{draft_id}`, `/moderation/decision` сохранены для совместимости и имеют несколько отличающиеся response shapes/status handling.

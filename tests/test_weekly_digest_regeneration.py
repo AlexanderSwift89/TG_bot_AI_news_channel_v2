@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -56,6 +57,17 @@ def test_scheduled_sunday_digest_gets_a_cover(
     assert row["body_ru"].startswith("Недельный AI digest:")
     assert row["image_url"]
     assert row["visibility"] == "public"
+    links = json.loads(
+        service.db.conn.execute(
+            "SELECT source_links_json FROM weekly_summaries WHERE week_key = ?",
+            (WEEK_KEY,),
+        ).fetchone()["source_links_json"]
+    )
+    urls = [link["url"] for link in links]
+    titles = [link["title"].casefold() for link in links]
+    assert urls
+    assert len(urls) == len(set(urls))
+    assert len(titles) == len(set(titles))
 
 
 def test_digest_regeneration_rebuilds_body_and_cover_from_the_week(

@@ -10,6 +10,7 @@ from datetime import datetime
 
 
 from app.config import Settings
+from app.dedup import unique_news_items, unique_source_links
 from app.http_client import get_json, post_bytes, post_json, short_error
 from app.models import NormalizedNewsItem, SourceLink
 
@@ -132,7 +133,10 @@ class ContentGenerator:
                 limit=limit,
             )
             if indices:
-                selected = [items[idx] for idx in indices if 0 <= idx < len(items)]
+                selected = unique_news_items(
+                    [items[idx] for idx in indices if 0 <= idx < len(items)],
+                    by_title=True,
+                )
                 if selected:
                     return selected[:limit], None
         selected_local = self._select_items_for_topic_local(items=items, topic=topic, limit=limit)
@@ -151,6 +155,7 @@ class ContentGenerator:
         )
 
     def generate_post(self, items: list[NormalizedNewsItem], topic: str) -> tuple[str, list[SourceLink]]:
+        items = unique_news_items(items, by_title=True)
         if not items:
             body = (
                 f"Что происходит в теме «{topic_label(topic)}»?\n\n"
@@ -313,10 +318,10 @@ class ContentGenerator:
     @staticmethod
     def _source_links_from_items(items: list[NormalizedNewsItem]) -> list[SourceLink]:
         links: list[SourceLink] = []
-        for item in items:
+        for item in unique_news_items(items, by_title=True):
             title = " ".join((item.title or "").split()) or item.canonical_url
             links.append({"title": title, "url": item.canonical_url})
-        return links
+        return unique_source_links(links)
 
     def enforce_body_length(self, body: str) -> str:
         text = self.clean_editorial_text(body)
@@ -676,10 +681,11 @@ class ContentGenerator:
         limit: int,
     ) -> list[NormalizedNewsItem]:
         keywords = [word.lower() for word in self.settings.topic_keywords.get(topic, [])]
+        unique_items = unique_news_items(items, by_title=True)
         if not keywords:
-            return items[:limit]
+            return unique_items[:limit]
         ranked = sorted(
-            items,
+            unique_items,
             key=lambda item: (
                 sum(1 for word in keywords if word in f"{item.title} {item.summary}".lower()),
                 item.quality_score,
