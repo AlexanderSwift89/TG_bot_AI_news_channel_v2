@@ -352,14 +352,51 @@
     }
 
     .week-nav {
-      display: flex;
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
       align-items: center;
-      justify-content: space-between;
-      gap: 12px;
+      gap: 18px;
       margin-bottom: 28px;
       padding-bottom: 20px;
       border-bottom: 1px solid var(--border);
     }
+
+    .week-nav-copy {
+      min-width: 0;
+      text-align: center;
+    }
+
+    .week-nav .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      min-width: 136px;
+      border-color: var(--border-strong);
+      border-radius: 999px;
+      background: rgba(255, 253, 248, 0.72);
+    }
+
+    .week-nav-icon {
+      display: grid;
+      flex: 0 0 24px;
+      width: 24px;
+      height: 24px;
+      place-items: center;
+      border-radius: 50%;
+      background: var(--paper-deep);
+      color: var(--accent-dark);
+      transition: transform 160ms ease, background 160ms ease;
+    }
+
+    .week-nav-icon svg {
+      display: block;
+      width: 14px;
+      height: 14px;
+    }
+
+    #previousWeekBtn:hover:not(:disabled) .week-nav-icon { transform: translateX(-2px); }
+    #nextWeekBtn:hover:not(:disabled) .week-nav-icon { transform: translateX(2px); }
 
     .week-heading {
       margin: 0 0 5px;
@@ -383,6 +420,13 @@
       text-align: center;
     }
 
+    .week-nav-summary {
+      max-width: 54ch;
+      margin: 10px auto 0;
+      text-align: center;
+      text-wrap: balance;
+    }
+
     .archive-list { display: grid; gap: 22px; }
 
     .archive-item {
@@ -391,7 +435,11 @@
     }
 
     .archive-item:last-child { padding-bottom: 0; border-bottom: 0; }
-    .archive-item .title { font-size: clamp(26px, 3.4vw, 44px); }
+    .archive-item .title {
+      width: 100%;
+      max-width: none;
+      font-size: clamp(26px, 3.4vw, 44px);
+    }
 
     .digest-item {
       padding: 24px;
@@ -799,7 +847,7 @@
 
     @media (max-width: 768px) {
       .container, .site-footer { width: min(100% - 32px, 1440px); }
-      .week-nav { gap: 8px; }
+      .week-nav { gap: 10px; }
     }
 
     @media (max-width: 680px) {
@@ -811,9 +859,16 @@
       .card { padding: 22px 18px; border-radius: var(--radius); }
       .button-group { display: grid; grid-template-columns: 1fr 1fr; }
       .btn { width: 100%; }
-      .week-nav { gap: 7px; }
-      .week-nav .btn { width: 44px; min-width: 44px; min-height: 44px; padding-inline: 8px; font-size: 17px; }
+      .week-nav { grid-template-columns: 44px minmax(0, 1fr) 44px; gap: 8px; }
+      .week-nav .btn {
+        width: 44px;
+        min-width: 44px;
+        min-height: 44px;
+        padding: 0;
+        border-radius: 50%;
+      }
       .week-nav-label { display: none; }
+      .week-nav-summary { margin-top: 8px; font-size: 11px; line-height: 1.5; }
       .toast-region { right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom)); }
     }
 
@@ -864,15 +919,25 @@
       <article class="card">
         <div class="week-nav" aria-label="Навигация по неделям">
           <button class="btn" id="previousWeekBtn" type="button" aria-label="Предыдущая неделя">
-            <span aria-hidden="true">←</span> <span class="week-nav-label">Предыдущая</span>
+            <span class="week-nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 16 16" fill="none">
+                <path d="M10.5 3.5 6 8l4.5 4.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </span>
+            <span class="week-nav-label">Предыдущая</span>
           </button>
-          <div>
+          <div class="week-nav-copy">
             <p class="week-heading" id="weekTitle">Архив недели</p>
             <h1 class="week-range" id="weekMeta">Загрузка…</h1>
-            <p class="meta">Новости, аналитические обзоры и еженедельные дайджесты о развитии искусственного интеллекта.</p>
+            <p class="meta week-nav-summary">Новости, аналитические обзоры и еженедельные дайджесты о развитии искусственного интеллекта.</p>
           </div>
           <button class="btn" id="nextWeekBtn" type="button" aria-label="Следующая неделя">
-            <span class="week-nav-label">Следующая</span> <span aria-hidden="true">→</span>
+            <span class="week-nav-label">Следующая</span>
+            <span class="week-nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 16 16" fill="none">
+                <path d="m5.5 3.5 4.5 4.5-4.5 4.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </span>
           </button>
         </div>
         <div class="archive-list" id="archiveList">
