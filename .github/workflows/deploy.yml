@@ -40,7 +40,7 @@ jobs:
       REG_RU_REMOTE_PATH: ${{ vars.REG_RU_REMOTE_PATH }}
       REG_RU_PORT: ${{ vars.REG_RU_SFTP_PORT || '22' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ env.IMAGE_SHA }}
 

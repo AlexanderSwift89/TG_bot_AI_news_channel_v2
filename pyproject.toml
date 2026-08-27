@@ -17,11 +17,13 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+  "httpx2>=2.0.0",
   "pytest>=8.4.0",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 
 [tool.flake8]
 max-line-length = 130
