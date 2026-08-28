@@ -317,7 +317,8 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 - `previous_week_key`/`next_week_key` указывают на ближайшие недели с public daily-постом или digest и пропускают пустые календарные недели. На границе соответствующее поле равно `null`, а UI отключает кнопку.
 - Empty response (`200`, `is_empty:true`) допустим только для `/current`, когда во всём архиве нет public-контента.
 - `posts[]` содержит public daily-посты Пн–Пт и возможный ручной субботний
-  пост. Existing digest пересобирается при publish/unpublish/hide/restore
+  пост, отсортированные по `post_date` от более новых к более старым.
+  Existing digest пересобирается при publish/unpublish/hide/restore
   daily-поста и также фильтруется по visibility.
 
 ### 5.8 Pipeline и operations

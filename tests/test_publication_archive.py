@@ -299,9 +299,10 @@ def test_week_page_contains_only_public_daily_posts_and_public_digest(
 
     page = client.get(f"/api/public/weeks/{archive_key}")
     assert page.status_code == 200
-    assert [item["post_date"] for item in page.json()["posts"]] == archive_week[:2]
+    posts = page.json()["posts"]
+    assert [item["post_date"] for item in posts] == list(reversed(archive_week[:2]))
     assert page.json()["digest"]["week_key"] == archive_key
-    monday_body = page.json()["posts"][0]["body_ru"]
+    monday_body = next(item["body_ru"] for item in posts if item["post_date"] == archive_week[0])
     assert page.json()["previous_week_key"] is None
     assert page.json()["next_week_key"] == later_sunday.isoformat()
     assert page.json()["is_current"] is False

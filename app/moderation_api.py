@@ -677,7 +677,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             SELECT id, draft_id, post_date, body_ru, image_url, source_links_json, created_at, visibility
             FROM published_posts
             WHERE post_date IN ({placeholders}) AND visibility = 'public'
-            ORDER BY post_date
+            ORDER BY post_date DESC, id DESC
             """,
             tuple(post_dates),
         ).fetchall()
