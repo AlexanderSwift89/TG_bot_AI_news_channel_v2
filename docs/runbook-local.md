@@ -106,7 +106,7 @@ Important:
 - Source behavior follows the exact `SOURCE_PROVIDER=auto` rule above; content/image `auto` behavior depends on their credentials.
 - `CONTENT_PROVIDER=auto` prefers DeepSeek, then GigaChat, then local fallback.
 - `IMAGE_PROVIDER=auto` selects YandexART when credentials exist; external generation failures are not replaced by a local placeholder.
-- The published `body_ru` is enforced to 900–1400 characters. Sources are rendered as a numbered list whose article titles link to their permalinks.
+- The published `body_ru` is enforced to 900–1400 characters. Sources are rendered as a numbered list whose article titles link to their permalinks; the first three are visible immediately, the rest stay collapsed under «Ещё N источников».
 - Model Markdown artifacts are removed before persistence; the web UI safely renders paragraphs and short subheadings without exposing `**`, `__`, `#`, or backticks.
 - Required YandexART flow is `body_ru -> dedicated DeepSeek/GigaChat image-prompt call -> compact final positive prompt to 500 characters -> YandexART`. The implementation performs that second call over the complete article; provider smoke tests should capture both text calls and the prompt supplied to YandexART. The local prompt is only for the offline image provider.
 - Real publication in local mode means: draft approved and published, then visible through `GET /feed` and on the local web site.
@@ -170,7 +170,7 @@ After `POST /ops/ingest` → approve → `POST /ops/publish-approved` (or a sche
 - a Russian headline that starts with a fact or question (first line of `body_ru`), without the meta phrase `Тема дня:` and without `RSS item from ...`;
 - an analytical `body_ru` built from current article titles and RSS/GNews descriptions, with a concrete structure and a `Что это значит для индустрии:` closing block, not a numbered list of feed URLs;
 - a publication meta line like `Публикация: HH:MM · D месяц YYYY · Язык: RU`;
-- a numbered `Статьи-источники` block with unique article-title hyperlinks to current permalinks, not visible raw URLs and not repeated sources;
+- a numbered `Статьи-источники` block with unique article-title hyperlinks to current permalinks, not visible raw URLs and not repeated sources; the first three links are visible immediately, the rest stay collapsed under «Ещё N источников» until expanded;
 - a visible cover image (`data:image/svg+xml;base64,...` for the offline image provider).
 
 After moderator login, **Daily brief** is filled from the latest draft metadata via `GET /api/pipeline/status/latest`:

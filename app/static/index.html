@@ -512,8 +512,12 @@
       text-transform: uppercase;
     }
 
-    .sources {
+    .sources-block {
       margin: 8px 0 0;
+    }
+
+    .sources {
+      margin: 0;
       padding: 0;
       color: var(--ink-soft);
       font-size: 13px;
@@ -538,6 +542,51 @@
     .sources a:visited { color: #5a4f8a; }
 
     .sources a:hover { color: var(--accent); }
+
+    .sources-more {
+      margin: 0;
+    }
+
+    .sources-more .sources {
+      border-top: 0;
+    }
+
+    .sources-more summary {
+      list-style: none;
+      cursor: pointer;
+      box-sizing: border-box;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 44px;
+      padding: 13px 2px;
+      border-bottom: 1px solid var(--border);
+      color: var(--accent);
+      font-size: 13px;
+      font-weight: 650;
+    }
+
+    .sources-more summary::-webkit-details-marker,
+    .sources-more summary::marker {
+      display: none;
+      content: "";
+    }
+
+    .sources-more summary::before {
+      content: "▸";
+      display: inline-block;
+      transform-origin: center;
+      transition: transform 0.15s ease;
+    }
+
+    .sources-more[open] summary::before {
+      transform: rotate(90deg);
+    }
+
+    .sources-more summary:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
 
     .status-list {
       display: grid;
@@ -979,9 +1028,11 @@
         </div>
         <div class="notice image-warning hidden" id="draftImageWarning" role="status"></div>
         <div class="label">Source articles</div>
-        <ol class="sources" id="draftSources">
-          <li>Select a draft to review its sources.</li>
-        </ol>
+        <div class="sources-block" id="draftSources">
+          <ol class="sources">
+            <li>Select a draft to review its sources.</li>
+          </ol>
+        </div>
 
         <label for="comment" class="label">Moderator note (optional)</label>
         <textarea id="comment" placeholder="For example: paragraph 2 sounds too promotional."></textarea>
@@ -1039,9 +1090,11 @@
         </div>
         <div class="notice image-warning hidden" id="digestImageWarning" role="status"></div>
         <div class="label">Source articles</div>
-        <ol class="sources" id="digestSources">
-          <li>Select a week to review its sources.</li>
-        </ol>
+        <div class="sources-block" id="digestSources">
+          <ol class="sources">
+            <li>Select a week to review its sources.</li>
+          </ol>
+        </div>
 
         <div class="buttons">
           <button class="btn approve" id="digestRegenerateBtn">Regenerate digest</button>
@@ -1375,40 +1428,74 @@
       return unique;
     }
 
+    const VISIBLE_SOURCE_LIMIT = 3;
+
+    function formatMoreSourcesLabel(count) {
+      const abs = Math.abs(count) % 100;
+      const last = abs % 10;
+      const teen = abs > 10 && abs < 20;
+      let word = "источников";
+      if (!teen && last === 1) word = "источник";
+      else if (!teen && last >= 2 && last <= 4) word = "источника";
+      return `Ещё ${count} ${word}`;
+    }
+
+    function appendSourceListItem(list, link, idx) {
+      const item = document.createElement("li");
+      let href = "";
+      let title = "";
+      if (link && typeof link === "object") {
+        href = String(link.url || "").trim();
+        title = String(link.title || "").trim();
+      } else {
+        href = String(link || "").trim();
+      }
+      try {
+        const url = new URL(href);
+        if (!["http:", "https:"].includes(url.protocol)) throw new Error("unsupported URL scheme");
+        const anchor = document.createElement("a");
+        anchor.href = url.href;
+        anchor.target = "_blank";
+        anchor.rel = "noopener noreferrer";
+        anchor.setAttribute("aria-label", `Source ${idx + 1}`);
+        anchor.textContent = title || url.href;
+        item.appendChild(anchor);
+      } catch (_) {
+        item.textContent = `Invalid source link: ${title || href || String(link)}`;
+      }
+      list.appendChild(item);
+    }
+
+    function renderSourceList(links, startIndex) {
+      const list = document.createElement("ol");
+      list.className = "sources";
+      if (startIndex > 0) list.start = startIndex + 1;
+      links.forEach((link, offset) => appendSourceListItem(list, link, startIndex + offset));
+      return list;
+    }
+
     function renderSourceLinks(container, links, emptyMessage) {
+      container.classList.add("sources-block");
       container.replaceChildren();
       const safeLinks = uniqueSourceLinks(Array.isArray(links) ? links : []);
       if (!safeLinks.length) {
+        const list = renderSourceList([], 0);
         const item = document.createElement("li");
         item.textContent = emptyMessage;
-        container.appendChild(item);
+        list.appendChild(item);
+        container.appendChild(list);
         return;
       }
-      safeLinks.forEach((link, idx) => {
-        const item = document.createElement("li");
-        let href = "";
-        let title = "";
-        if (link && typeof link === "object") {
-          href = String(link.url || "").trim();
-          title = String(link.title || "").trim();
-        } else {
-          href = String(link || "").trim();
-        }
-        try {
-          const url = new URL(href);
-          if (!["http:", "https:"].includes(url.protocol)) throw new Error("unsupported URL scheme");
-          const anchor = document.createElement("a");
-          anchor.href = url.href;
-          anchor.target = "_blank";
-          anchor.rel = "noopener noreferrer";
-          anchor.setAttribute("aria-label", `Source ${idx + 1}`);
-          anchor.textContent = title || url.href;
-          item.appendChild(anchor);
-        } catch (_) {
-          item.textContent = `Invalid source link: ${title || href || String(link)}`;
-        }
-        container.appendChild(item);
-      });
+      const visible = safeLinks.slice(0, VISIBLE_SOURCE_LIMIT);
+      const hidden = safeLinks.slice(VISIBLE_SOURCE_LIMIT);
+      container.appendChild(renderSourceList(visible, 0));
+      if (!hidden.length) return;
+      const details = document.createElement("details");
+      details.className = "sources-more";
+      const summary = document.createElement("summary");
+      summary.textContent = formatMoreSourcesLabel(hidden.length);
+      details.append(summary, renderSourceList(hidden, VISIBLE_SOURCE_LIMIT));
+      container.appendChild(details);
     }
 
     function updateActionButtons(draft) {
@@ -1518,8 +1605,8 @@
       const sourceLabel = document.createElement("div");
       sourceLabel.className = "label";
       sourceLabel.textContent = "Источники";
-      const sources = document.createElement("ol");
-      sources.className = "sources";
+      const sources = document.createElement("div");
+      sources.className = "sources-block";
       renderSourceLinks(sources, item.source_links, "Источники не указаны.");
       article.append(sourceLabel, sources);
       return article;

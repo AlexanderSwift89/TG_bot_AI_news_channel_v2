@@ -206,6 +206,31 @@
 
     .sources a:hover { text-decoration: underline; }
 
+    .sources-more {
+      margin-top: 8px;
+    }
+
+    .sources-more summary {
+      list-style: none;
+      cursor: pointer;
+      color: var(--accent);
+      font-size: 13px;
+      font-weight: 650;
+      min-height: 44px;
+      display: flex;
+      align-items: center;
+    }
+
+    .sources-more summary::-webkit-details-marker,
+    .sources-more summary::marker {
+      display: none;
+      content: "";
+    }
+
+    .sources-more .sources {
+      margin-top: 6px;
+    }
+
     .status-list {
       display: grid;
       gap: 10px;
@@ -364,11 +389,20 @@
           Безопасность ИИ перестаёт быть теоретической задачей и превращается в набор обязательных инженерных практик. Команды, которые внедряют их раньше, получают конкурентное преимущество в доверии пользователей.
         </div>
         <div class="label">Статьи-источники</div>
-        <ul class="sources">
-          <li><a href="https://www.technologyreview.com/" target="_blank" rel="noopener noreferrer" aria-label="Источник 1">MIT Technology Review — AI safety testing</a></li>
-          <li><a href="https://gnews.io/" target="_blank" rel="noopener noreferrer" aria-label="Источник 2">GNews digest — production guardrails</a></li>
-          <li><a href="https://openai.com/safety/" target="_blank" rel="noopener noreferrer" aria-label="Источник 3">Open research note — model uncertainty policy</a></li>
-        </ul>
+        <div class="sources-block">
+          <ol class="sources">
+            <li><a href="https://www.technologyreview.com/" target="_blank" rel="noopener noreferrer" aria-label="Источник 1">MIT Technology Review — AI safety testing</a></li>
+            <li><a href="https://gnews.io/" target="_blank" rel="noopener noreferrer" aria-label="Источник 2">GNews digest — production guardrails</a></li>
+            <li><a href="https://openai.com/safety/" target="_blank" rel="noopener noreferrer" aria-label="Источник 3">Open research note — model uncertainty policy</a></li>
+          </ol>
+          <details class="sources-more">
+            <summary>Ещё 2 источника</summary>
+            <ol class="sources" start="4">
+              <li><a href="https://www.nist.gov/artificial-intelligence" target="_blank" rel="noopener noreferrer" aria-label="Источник 4">NIST — AI risk management</a></li>
+              <li><a href="https://ai.google/responsibility/" target="_blank" rel="noopener noreferrer" aria-label="Источник 5">Google — responsible AI practices</a></li>
+            </ol>
+          </details>
+        </div>
       </article>
 
       <aside class="card hidden" id="dailySummary">
