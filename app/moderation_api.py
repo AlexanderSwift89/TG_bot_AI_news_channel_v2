@@ -280,13 +280,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         row_keys = set(row.keys())  # type: ignore[attr-defined]
         metadata = parse_metadata(row["metadata_json"] if "metadata_json" in row_keys else None)
         visibility = row["publication_visibility"] if "publication_visibility" in row_keys else None
-        actions = set(service.actions_for_state(row["state"]))
-        if visibility == "hidden":
-            actions = {"restore", "regenerate", "regenerate_image"}
-        elif visibility == "public":
-            actions.update({"hide", "regenerate", "regenerate_image", "unpublish"})
-        elif visibility is not None:
-            actions.add("hide")
+        actions = service.actions_for_publication(row["state"], visibility)
         return {
             "draft_id": row["draft_id"],
             "state": row["state"],
@@ -302,7 +296,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "image_inherited_from": metadata.get("image_inherited_from"),
             "manual_day_post": metadata.get("manual_day_post") == "true",
             "source_links": parse_source_links(row["source_links_json"]),
-            "allowed_actions": sorted(actions),
+            "allowed_actions": list(actions),
             "created_at": row["created_at"],
             "moderation_deadline_at": row["moderation_deadline_at"],
             "regenerate_attempts": row["regenerate_attempts"],
@@ -1012,7 +1006,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         ).fetchall()
         digest = service.db.conn.execute(
             """
-            SELECT week_key, body_ru, image_url, source_links_json, created_at, visibility, metadata_json
+            SELECT week_key, state, body_ru, image_url, source_links_json, created_at,
+                   visibility, metadata_json
             FROM weekly_summaries
             WHERE week_key = ?
             """,
@@ -1023,8 +1018,12 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         if post_rows:
             actions.append("regenerate")
         if digest is not None:
-            # A stored digest can always get a new cover, including one that never got a first.
-            actions.append("regenerate_image")
+            actions = list(
+                service.actions_for_publication(
+                    digest["state"],
+                    digest["visibility"],
+                )
+            )
         return {
             "week_key": week_key,
             "window_start": window[0],
@@ -1038,6 +1037,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                 digest["source_links_json"] if digest is not None else None
             ),
             "prompt_logs": parse_prompt_logs(metadata),
+            "state": digest["state"] if digest is not None else None,
             "visibility": digest["visibility"] if digest is not None else None,
             "created_at": digest["created_at"] if digest is not None else None,
             "post_dates": [row["post_date"] for row in post_rows],
@@ -1049,6 +1049,98 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     def moderation_digests(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
         _ = auth
         return {"items": [serialize_moderation_digest(key) for key in moderation_week_keys()]}
+
+    def _digest_action_response(
+        week_key: str,
+        action: str,
+        payload: ModerationActionRequest,
+        auth: AuthContext,
+    ) -> dict[str, object]:
+        request_id = payload.request_id or f"web-digest-{action}-{time_ns()}"
+        try:
+            if action in {"approve", "reject", "reopen"}:
+                service.moderate_weekly_digest(
+                    week_key=week_key,
+                    request_id=request_id,
+                    action=action,
+                    actor=auth.actor,
+                    comment_text=payload.comment_text,
+                )
+            elif action == "publish":
+                service.publish_weekly_digest(week_key, request_id, auth.actor)
+            elif action == "unpublish":
+                service.unpublish_weekly_digest(week_key, request_id, auth.actor)
+            elif action == "hide":
+                service.hide_weekly_digest(week_key, request_id, auth.actor)
+            elif action == "restore":
+                service.restore_weekly_digest(week_key, request_id, auth.actor)
+            else:
+                raise ValueError("unsupported action")
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        return {
+            "request_id": request_id,
+            "action": action,
+            "message": f"digest action '{action}' completed",
+            "item": serialize_moderation_digest(week_key),
+        }
+
+    @app.post("/api/moderation/digests/{week_key}/approve")
+    def moderation_digest_approve(
+        week_key: str,
+        payload: ModerationActionRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        return _digest_action_response(week_key, "approve", payload, auth)
+
+    @app.post("/api/moderation/digests/{week_key}/publish")
+    def moderation_digest_publish(
+        week_key: str,
+        payload: ModerationActionRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        return _digest_action_response(week_key, "publish", payload, auth)
+
+    @app.post("/api/moderation/digests/{week_key}/reject")
+    def moderation_digest_reject(
+        week_key: str,
+        payload: ModerationActionRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        return _digest_action_response(week_key, "reject", payload, auth)
+
+    @app.post("/api/moderation/digests/{week_key}/unpublish")
+    def moderation_digest_unpublish(
+        week_key: str,
+        payload: ModerationActionRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        return _digest_action_response(week_key, "unpublish", payload, auth)
+
+    @app.post("/api/moderation/digests/{week_key}/hide")
+    def moderation_digest_hide(
+        week_key: str,
+        payload: ModerationActionRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        return _digest_action_response(week_key, "hide", payload, auth)
+
+    @app.post("/api/moderation/digests/{week_key}/restore")
+    def moderation_digest_restore(
+        week_key: str,
+        payload: ModerationActionRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        return _digest_action_response(week_key, "restore", payload, auth)
+
+    @app.post("/api/moderation/digests/{week_key}/reopen")
+    def moderation_digest_reopen(
+        week_key: str,
+        payload: ModerationActionRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        return _digest_action_response(week_key, "reopen", payload, auth)
 
     @app.post("/api/moderation/digests/{week_key}/regenerate")
     def moderation_digest_regenerate(

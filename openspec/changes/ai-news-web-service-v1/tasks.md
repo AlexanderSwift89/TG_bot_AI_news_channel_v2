@@ -132,9 +132,13 @@
   - Результат: публичная лента, кабинет черновика и кабинет дайджеста показывают не более трёх источников сразу; остальные скрыты в `<details class="sources-more">` с подписью «Ещё N источников». API и SQLite продолжают хранить полный уникальный `source_links[]`.
   - Проверка: `tests/test_source_links_ui.py` фиксирует лимит 3, `slice`/`details`/`ol.start` и согласованность макета и спецификаций.
 
+- [x] **T27. Полный moderation lifecycle недельного дайджеста**
+  - Результат: `weekly_summaries` хранит `state` и `visibility`; новый/пересобранный дайджест ожидает модерацию. API и вкладка **Weekly digest** поддерживают Approve, Publish, Reject, Unpublish, Hide from site, Restore, Reopen, Regenerate и Regenerate cover по той же матрице действий, что daily-пост.
+  - Проверка: `tests/test_weekly_digest_regeneration.py` покрывает переходы, видимость, public gate, идемпотентность, аудит и legacy migration; `tests/test_weekly_digest_ui.py` фиксирует полный набор UI-кнопок и canonical endpoints.
+
 ## 5) Критерии завершения change
 
-Статус: **implementation done / verification pending** — код и автотесты Stage 1 MVP закрыты; незакрыты только ручная верификация T15 и финальные критерии ниже.
+Статус: **implementation done / verification pending** — код и автотесты Stage 1 MVP, включая T27, закрыты; незакрыты только ручная верификация T15 и финальные критерии ниже.
 
 - [ ] `proposal.md`, `design.md`, `tasks.md`, spec-дельта заполнены и согласованы.
 - [ ] Все задачи Stage 1, помеченные как обязательные для MVP, закрыты.

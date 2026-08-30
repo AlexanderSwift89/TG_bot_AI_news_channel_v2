@@ -104,7 +104,7 @@ Implemented MVP:
 - runtime scheduler включается только при `SCHEDULER_ENABLED=true`, интервал `SCHEDULER_INTERVAL_SECONDS=30`;
 - tick рабочего дня до окна подготовки (`PUBLISH_TIME=09:00` минус `DRAFT_LEAD_TIME_HOURS=3`, т.е. до 06:00) возвращает `waiting_draft_window`;
 - `DRAFT_LEAD_TIME_HOURS=3` открывает окно подготовки черновика; внутри окна tick возвращает `daily_draft_prepared` и не публикует пост;
-- Пн-Пт создается/проверяется daily draft; Сб — `skip_day`; Вс строится digest в `publish_time` или позже (раньше — `waiting_publish_time`);
+- Пн-Пт создается/проверяется daily draft; Сб — `skip_day`; Вс строится digest в `publish_time` или позже (раньше — `waiting_publish_time`) со стартовым состоянием `awaiting_moderation/unpublished`;
 - при `SCHEDULER_AUTO_PUBLISH_APPROVED=true` tick после publish time публикует уже approved draft;
 - SLA считается как `created_at + MODERATION_SLA_MINUTES`; для черновика, подготовленного до `publish_time`, дедлайн поднимается до момента публикации;
 - темы сопоставлены индексом дня недели: Пн `llm_and_agents`, Вт `ai_in_business`, Ср `ai_in_development`, Чт `robotics_and_hardware`, Пт `ai_regulation_and_security`; shuffle и история ротации отсутствуют;
@@ -218,5 +218,6 @@ sequenceDiagram
 - Авторизация модератора работает и ограничивает доступ к закрытым разделам.
 - Виджет `Сводка дня` недоступен для гостя и доступен только модератору.
 - Ежедневный flow проходит через модерационный gate без автопубликации при SLA timeout.
+- Недельный дайджест проходит тот же ручной lifecycle и набор действий, что daily-пост: Approve, Publish, Reject, Unpublish, Hide from site, Restore, Reopen, Regenerate и Regenerate cover.
 - Публичная лента публикует `body_ru` с изображением и отдельным нижним блоком ссылок. Local fallback даёт аналитический материал по демо-корпусу; offline image provider отдаёт видимый inline SVG. Для YandexART image prompt готовится отдельным text-LLM вызовом. Мета-строка публикации: `HH:MM · D месяц YYYY · Язык: RU`. Модератору доступны логи промптов генерации. Карточки недели упорядочены по актуальности календарной даты: public Sunday digest (`week_key`) стоит выше daily-постов (`post_date`) той же недели.
 - SQLite хранит сущности pipeline и действия модерации, но не отдельный журнал каждого технического шага.

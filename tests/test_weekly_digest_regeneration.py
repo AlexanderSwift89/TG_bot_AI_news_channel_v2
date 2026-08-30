@@ -35,7 +35,11 @@ def publish_week(service: AINewsService, items: list[RawNewsItem], dates: list[s
 
 def digest_row(service: AINewsService, week_key: str = WEEK_KEY):
     return service.db.conn.execute(
-        "SELECT body_ru, image_url, visibility, metadata_json FROM weekly_summaries WHERE week_key = ?",
+        """
+        SELECT state, body_ru, image_url, visibility, metadata_json
+        FROM weekly_summaries
+        WHERE week_key = ?
+        """,
         (week_key,),
     ).fetchone()
 
@@ -56,7 +60,8 @@ def test_scheduled_sunday_digest_gets_a_cover(
     row = digest_row(service)
     assert row["body_ru"].startswith("Недельный AI digest:")
     assert row["image_url"]
-    assert row["visibility"] == "public"
+    assert row["state"] == "awaiting_moderation"
+    assert row["visibility"] == "unpublished"
     links = json.loads(
         service.db.conn.execute(
             "SELECT source_links_json FROM weekly_summaries WHERE week_key = ?",
@@ -218,6 +223,40 @@ def test_digest_refresh_after_hiding_a_post_keeps_the_stored_cover(
     after = digest_row(service)
     assert after["image_url"] == before["image_url"]
     assert hidden_body not in after["body_ru"]
+    assert (after["state"], after["visibility"]) == (
+        "awaiting_moderation",
+        "unpublished",
+    )
+
+
+def test_daily_visibility_change_does_not_overwrite_hidden_digest(
+    service: AINewsService,
+    sample_raw_items,
+) -> None:
+    publish_week(service, sample_raw_items, WEEKDAYS)
+    service.run_scheduler_tick(
+        now=datetime(2026, 8, 9, 10, 0, tzinfo=ZoneInfo(service.settings.timezone))
+    )
+    service.moderate_weekly_digest(
+        WEEK_KEY,
+        request_id="hidden-digest-approve",
+        action="approve",
+        actor="moderator",
+    )
+    service.publish_weekly_digest(WEEK_KEY, "hidden-digest-publish", "moderator")
+    service.hide_weekly_digest(WEEK_KEY, "hidden-digest-hide", "moderator")
+    before = digest_row(service)
+    daily_draft_id = service.db.conn.execute(
+        "SELECT draft_id FROM published_posts WHERE post_date = ?",
+        (WEEKDAYS[0],),
+    ).fetchone()["draft_id"]
+
+    service.hide(daily_draft_id, "hide-daily-under-hidden-digest", "moderator")
+
+    after = digest_row(service)
+    assert after["body_ru"] == before["body_ru"]
+    assert after["image_url"] == before["image_url"]
+    assert (after["state"], after["visibility"]) == ("published", "hidden")
 
 
 def test_digest_refresh_survives_a_legacy_row_without_a_cover(
@@ -278,7 +317,15 @@ def test_digest_moderation_api_lists_and_regenerates(
     )
     assert built.status_code == 200
     assert built.json()["item"]["image_url"] == "data:image/png;base64,QVBJMQ=="
-    assert set(built.json()["item"]["allowed_actions"]) == {"regenerate", "regenerate_image"}
+    assert built.json()["item"]["state"] == "awaiting_moderation"
+    assert built.json()["item"]["visibility"] == "unpublished"
+    assert set(built.json()["item"]["allowed_actions"]) == {
+        "approve",
+        "hide",
+        "regenerate",
+        "regenerate_image",
+        "reject",
+    }
     assert built.json()["item"]["prompt_logs"]
 
     stub_cover(service, monkeypatch, "data:image/png;base64,QVBJMg==")
@@ -308,6 +355,113 @@ def test_digest_moderation_api_lists_and_regenerates(
     ).status_code == 404
 
 
+def test_digest_moderation_lifecycle_matches_daily_post_actions(
+    settings,
+    service: AINewsService,
+    sample_raw_items,
+    monkeypatch,
+) -> None:
+    publish_week(service, sample_raw_items, WEEKDAYS)
+    service.run_scheduler_tick(
+        now=datetime(2026, 8, 9, 10, 0, tzinfo=ZoneInfo(service.settings.timezone))
+    )
+    client = TestClient(build_app(settings=settings, service=service))
+    headers = {"X-Moderator-Token": settings.moderator_token}
+
+    def act(action: str, request_id: str):
+        response = client.post(
+            f"/api/moderation/digests/{WEEK_KEY}/{action}",
+            headers=headers,
+            json={"request_id": request_id, "comment_text": f"check {action}"},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()["item"]
+
+    rejected = act("reject", "digest-lifecycle-reject")
+    assert rejected["state"] == "rejected"
+    assert set(rejected["allowed_actions"]) == {
+        "hide",
+        "regenerate",
+        "regenerate_image",
+        "reopen",
+    }
+
+    reopened = act("reopen", "digest-lifecycle-reopen")
+    assert reopened["state"] == "awaiting_moderation"
+    approved = act("approve", "digest-lifecycle-approve")
+    assert approved["state"] == "approved"
+    assert "publish" in approved["allowed_actions"]
+
+    published = act("publish", "digest-lifecycle-publish")
+    assert published["state"] == "published"
+    assert published["visibility"] == "public"
+    assert set(published["allowed_actions"]) == {
+        "hide",
+        "regenerate",
+        "regenerate_image",
+        "unpublish",
+    }
+    assert client.get(f"/api/public/digest/{WEEK_KEY}").status_code == 200
+
+    hidden = act("hide", "digest-lifecycle-hide")
+    assert hidden["visibility"] == "hidden"
+    assert set(hidden["allowed_actions"]) == {
+        "regenerate",
+        "regenerate_image",
+        "restore",
+    }
+    assert client.get(f"/api/public/digest/{WEEK_KEY}").status_code == 404
+
+    restored = act("restore", "digest-lifecycle-restore")
+    assert (restored["state"], restored["visibility"]) == ("published", "public")
+    unpublished = act("unpublish", "digest-lifecycle-unpublish")
+    assert (unpublished["state"], unpublished["visibility"]) == (
+        "awaiting_moderation",
+        "unpublished",
+    )
+    assert client.get(f"/api/public/digest/{WEEK_KEY}").status_code == 404
+
+    duplicate = client.post(
+        f"/api/moderation/digests/{WEEK_KEY}/unpublish",
+        headers=headers,
+        json={"request_id": "digest-lifecycle-unpublish"},
+    )
+    assert duplicate.status_code == 200
+    conflict = client.post(
+        f"/api/moderation/digests/{WEEK_KEY}/approve",
+        headers=headers,
+        json={"request_id": "digest-lifecycle-approve-again"},
+    )
+    assert conflict.status_code == 200
+    same_state = client.post(
+        f"/api/moderation/digests/{WEEK_KEY}/approve",
+        headers=headers,
+        json={"request_id": "digest-lifecycle-approve-conflict"},
+    )
+    assert same_state.status_code == 409
+    act("publish", "digest-lifecycle-republish")
+    regenerated = act("regenerate", "digest-lifecycle-regenerate")
+    assert (regenerated["state"], regenerated["visibility"]) == (
+        "awaiting_moderation",
+        "unpublished",
+    )
+    before_cover = regenerated["image_url"]
+    stub_cover(service, monkeypatch, "data:image/png;base64,TGlmZWN5Y2xl")
+    cover_only = act("regenerate-image", "digest-lifecycle-regenerate-image")
+    assert cover_only["state"] == "awaiting_moderation"
+    assert cover_only["body_ru"] == regenerated["body_ru"]
+    assert cover_only["image_url"] != before_cover
+
+    events = client.get(
+        f"/api/moderation/{f'digest:{WEEK_KEY}'}/events",
+        headers=headers,
+    )
+    assert events.status_code == 200
+    assert {
+        item["action"] for item in events.json()["items"]
+    } >= {"approve", "publish", "reject", "unpublish", "hide", "restore", "reopen"}
+
+
 def test_public_digest_exposes_its_cover(
     settings,
     service: AINewsService,
@@ -316,6 +470,17 @@ def test_public_digest_exposes_its_cover(
     publish_week(service, sample_raw_items, WEEKDAYS)
     service.run_scheduler_tick(
         now=datetime(2026, 8, 9, 10, 0, tzinfo=ZoneInfo(service.settings.timezone))
+    )
+    service.moderate_weekly_digest(
+        WEEK_KEY,
+        request_id="public-digest-approve",
+        action="approve",
+        actor="moderator",
+    )
+    service.publish_weekly_digest(
+        WEEK_KEY,
+        request_id="public-digest-publish",
+        actor="moderator",
     )
     client = TestClient(build_app(settings=settings, service=service))
 

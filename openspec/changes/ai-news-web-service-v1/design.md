@@ -13,7 +13,7 @@
 
 - Пн-Пт: первый scheduler tick в `publish_time` или позже создаёт daily draft; следующий tick после `approved` публикует его.
 - Сб: публикация по умолчанию не выполняется.
-- Вс: строится и сохраняется недельный дайджест только по предыдущим пяти рабочим дням; он доступен через digest API и не создаёт строку в `published_posts`. На публичной недельной странице дайджест — отдельная карточка и участвует в том же порядке актуальности, что и daily-посты: более поздняя календарная дата выше, поэтому `week_key` (воскресенье) ставит его над постами Пн-Сб.
+- Вс: строится и сохраняется недельный дайджест по публичным постам Пн-Сб; новый вариант получает `awaiting_moderation/unpublished`, проходит ручные `approve -> publish` и не создаёт строку в `published_posts`. После публикации на недельной странице это отдельная карточка: `week_key` (воскресенье) ставит её над постами Пн-Сб.
 - Таймзона для всех вычислений: `Europe/Moscow`.
 
 ### Модерационный gate и SLA
@@ -22,7 +22,7 @@
 - Runtime сравнивает целое число оставшихся минут со значениями `60` и `30` и пишет due reminders в stdout. При default SLA `30` значение `60` недостижимо; внешняя доставка уведомлений относится к planned scope.
 - Дедлайн вычисляется как `created_at + moderation_sla_minutes` в UTC и не привязан к `publish_time`.
 - При нарушении SLA автопубликация запрещена, но модератор может вернуть `expired_sla` в рабочий цикл.
-- Ручные действия не зависят от `publish_time`, scheduler или даты: approve, publish-now, unpublish, reopen и regenerate доступны по текущему состоянию.
+- Ручные действия не зависят от `publish_time`, scheduler или даты: approve, publish-now, reject, unpublish, hide, restore, reopen, regenerate и regenerate cover доступны по текущему состоянию для daily-постов и дайджестов.
 
 ### Квота RU/EN
 
@@ -73,7 +73,7 @@
 Ключевые связи:
 - `post_drafts(draft_id)` -> `moderation_events(draft_id)`
 - `post_drafts(draft_id)` -> `published_posts(draft_id)`
-- `published_posts` и `weekly_summaries` используются для сборки воскресного дайджеста.
+- `published_posts` используется для сборки воскресного дайджеста; `weekly_summaries.state` и `visibility` хранят его moderation/publication lifecycle.
 
 ## Машина состояний поста
 
@@ -85,6 +85,8 @@
 - regenerate доступен без лимита и создаёт новый полный дочерний черновик с новым текстом и изображением;
 - исходный черновик получает `superseded` только после успешного создания дочернего, поэтому сбой провайдера не блокирует исходную версию;
 - backend возвращает conflict с понятным сообщением для повторного действия, а UI отключает действие, уже соответствующее текущему статусу.
+- недельный дайджест применяет ту же матрицу `allowed_actions`: `awaiting_moderation -> approved|rejected`, `approved -> published|awaiting_moderation|rejected`, `published -> awaiting_moderation` при unpublish; `hide/restore` меняют `visibility`, а regenerate возвращает новый контент в `awaiting_moderation/unpublished`;
+- `regenerate_image` не меняет state/visibility ни daily-поста, ни дайджеста.
 
 ## Обработка сбоев и edge-cases
 

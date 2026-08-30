@@ -6,7 +6,7 @@
 
 ## 1. Назначение роли
 
-`MOD` — человек-модератор, который осуществляет обязательный quality gate перед публикацией поста в публичную web-ленту.
+`MOD` — человек-модератор, который осуществляет обязательный quality gate перед публикацией daily-поста или недельного дайджеста в публичную web-ленту.
 
 Роль обеспечивает:
 
@@ -98,6 +98,7 @@
 - Повторное действие текущего статуса отключено в UI и получает понятный `409` при прямом API-вызове.
 - После publish модератор может выполнить unpublish, hide, regenerate и повторную публикацию; hidden-публикацию можно restore.
 - `unpublish` и `hide` не удаляют строку `published_posts`. Они исключают её из всех публичных API и делают прямой ID недоступным (`404`).
+- Вкладка **Weekly digest** предоставляет тот же набор действий: Approve, Publish, Reject, Unpublish, Hide from site, Restore, Reopen, Regenerate и Regenerate cover. Дайджест хранит state/visibility в `weekly_summaries` и доступен public API только при `visibility=public`.
 - Publish/restore автоматически переводит другой public-пост той же даты в `unpublished`.
 - Запрос без валидной cookie-сессии или корректного `X-Moderator-Token` возвращает `401`; отдельное audit-событие отказа не пишется.
 - Actor определяется сервером: `moderator_web_user` или `moderator_api_user`. Клиент не передает `moderator_user_id`.
@@ -120,6 +121,10 @@ published --(Unpublish)--> awaiting_moderation + visibility=unpublished
 published --(Hide)--> published + visibility=hidden
 hidden --(Restore)--> published + visibility=public
 ```
+
+Та же схема применяется к недельному дайджесту. Новый и пересобранный
+дайджест имеет `awaiting_moderation + visibility=unpublished`; отдельный
+Approve переводит его в `approved`, а Publish — в `published + visibility=public`.
 
 ## 7. Аудит действий MOD
 

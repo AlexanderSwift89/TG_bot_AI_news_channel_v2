@@ -96,7 +96,17 @@
 - повторное отправление решения не меняет финальный статус (идемпотентность);
 - при отсутствии решения до дедлайна пост уходит в `expired_sla` и `skipped`.
 
-### 3.3 Состояние pipeline
+### 3.3 Недельный дайджест
+
+Вкладка **Weekly digest** показывает week key, state/visibility, текст, обложку,
+источники, комментарий и историю решений. Для сохранённого дайджеста доступны
+те же действия, что для daily-поста: Approve, Publish, Reject, Unpublish,
+Hide from site, Restore, Reopen, Regenerate и Regenerate cover. Кнопки
+включаются только по backend `allowed_actions`; новый или пересобранный
+дайджест имеет `awaiting_moderation/unpublished` и не показывается гостю до
+Approve → Publish.
+
+### 3.4 Состояние pipeline
 
 Назначение:
 

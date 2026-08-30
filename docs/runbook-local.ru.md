@@ -159,7 +159,7 @@ SCHEDULER_AUTO_PUBLISH_APPROVED=true
 - У черновика, подготовленного до `PUBLISH_TIME`, `moderation_deadline_at` равен моменту публикации, а не `created_at + MODERATION_SLA_MINUTES`: ранняя подготовка не должна «просрочить» черновик за часы до публикации. Черновик, созданный в момент или после `PUBLISH_TIME`, сохраняет полное окно SLA.
 - Пн-Пт: планировщик создаёт/использует daily-драфт с момента открытия окна, а в момент или после publish time при `SCHEDULER_AUTO_PUBLISH_APPROVED=true` публикует его после `approved`.
 - Сб: день пропускается. Он остаётся пропущенным даже если субботний ручной черновик уже `approved` — такой пост публикует модератор, а не tick.
-- Вс: собирается digest по окну Пн-Сб этой недели. В `week_key` сохраняется ISO-дата воскресенья. При настроенных DeepSeek/GigaChat `body_ru` — это сгенерированный моделью обзор опубликованных постов недели; offline-провайдер сохраняет детерминированную сборку тел постов. Оба варианта начинаются с `Недельный AI digest:`. У дайджеста есть собственная обложка в `weekly_summaries.image_url`; при ошибке провайдера tick возвращает `digest_generation_failed` с причиной. На публичной недельной странице дайджест стоит выше daily-постов: ключ актуальности — `week_key` (воскресенье), у поста — `post_date`.
+- Вс: собирается digest по окну Пн-Сб этой недели со стартовым состоянием `awaiting_moderation/unpublished`. В `week_key` сохраняется ISO-дата воскресенья. При настроенных DeepSeek/GigaChat `body_ru` — это сгенерированный моделью обзор опубликованных постов недели; offline-провайдер сохраняет детерминированную сборку тел постов. Оба варианта начинаются с `Недельный AI digest:`. У дайджеста есть собственная обложка в `weekly_summaries.image_url`; при ошибке провайдера tick возвращает `digest_generation_failed` с причиной. В public API он появляется только после **Approve** и **Publish**, после чего `week_key` ставит его выше daily-постов недели.
 - Если генерация упала (чаще всего это ошибка провайдера на обязательной обложке), строка черновика не создаётся. Tick возвращает `daily_generation_failed` с причиной от провайдера, та же причина отдаётся в поле `last_error` и в упавшей стадии `scheduler` через `GET /api/pipeline/status/latest`. Причина хранится только в памяти процесса и теряется при рестарте.
 - Напоминания о модерации выводятся только в stdout процесса.
 - Связь weekday→topic фиксирована позицией: Пн-Пт используют `DAILY_TOPICS[0]`—`[4]`. Ручной субботний пост берёт последнюю настроенную тему, так как индекс ограничен количеством тем.
@@ -242,7 +242,7 @@ docker compose down
 - public: `GET /api/public/weeks/current`, `GET /api/public/weeks/{week_key}`, `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}`, `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}`;
 - auth: `GET /api/auth/session`, `POST /api/auth/login`, `POST /api/auth/logout`;
 - moderation: `POST /api/moderation/generate`, `GET /api/moderation/pending`, `GET /api/moderation/publications`, `GET /api/moderation/{draft_id}/events`, `GET /api/moderation/{draft_id}/prompts`, `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/regenerate-image`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore`;
-- модерация дайджеста: `GET /api/moderation/digests`, `POST /api/moderation/digests/{week_key}/regenerate`, `POST /api/moderation/digests/{week_key}/regenerate-image`;
+- модерация дайджеста: `GET /api/moderation/digests`, `POST /api/moderation/digests/{week_key}/approve`, `/publish`, `/reject`, `/unpublish`, `/hide`, `/restore`, `/reopen`, `/regenerate`, `/regenerate-image`;
 - pipeline: `GET /api/pipeline/status/latest`, `GET /api/pipeline/status/{run_id}`.
 
 Текущее ограничение pipeline: маршрут `{run_id}` возвращает переданный ID, но восстанавливает стадии по самому новому драфту. Stage 1 не сохраняет pipeline runs и не ищет статус по run ID.
@@ -353,8 +353,13 @@ curl -sS -X POST "http://127.0.0.1:8000/api/moderation/digests/2026-08-09/regene
   -H "Content-Type: application/json" -d '{"request_id":"manual-digest-cover-1"}'
 ```
 
-Ожидаемо: `200` с пересобранным дайджестом в `item`. `422` — `week_key` не воскресенье, `409` — на
-неделе нет публичных постов, `404` — дайджест за эту неделю ещё не создан.
+Ожидаемо: `200` с пересобранным дайджестом в `item`,
+`state=awaiting_moderation` и `visibility=unpublished`. Чтобы показать его на
+сайте, вызовите для того же prefix сначала `/approve`, затем `/publish`.
+Действия `/reject`, `/unpublish`, `/hide`, `/restore`, `/reopen` следуют той же
+state/visibility-логике, что daily-пост. `422` — `week_key` не воскресенье,
+`409` — действие недоступно или на неделе нет публичных постов, `404` —
+дайджест за эту неделю ещё не создан.
 
 Создание незапланированного драфта из реальных источников через compatibility-endpoint:
 

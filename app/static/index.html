@@ -1096,9 +1096,29 @@
           </ol>
         </div>
 
+        <label for="digestComment" class="label">Moderator note (optional)</label>
+        <textarea id="digestComment" placeholder="For example: clarify the weekly conclusion."></textarea>
+
         <div class="buttons">
-          <button class="btn approve" id="digestRegenerateBtn">Regenerate digest</button>
-          <button class="btn" id="digestRegenerateImageBtn">Regenerate cover</button>
+          <div class="button-group" role="group" aria-label="Digest decision">
+            <button class="btn approve" id="digestApproveBtn">Approve</button>
+            <button class="btn approve" id="digestPublishBtn">Publish</button>
+            <button class="btn reject" id="digestRejectBtn">Reject</button>
+          </div>
+          <div class="button-group" role="group" aria-label="Digest visibility">
+            <button class="btn" id="digestUnpublishBtn">Unpublish</button>
+            <button class="btn hide-action" id="digestHideBtn">Hide from site</button>
+            <button class="btn" id="digestRestoreBtn">Restore</button>
+            <button class="btn" id="digestReopenBtn">Reopen</button>
+          </div>
+          <div class="button-group" role="group" aria-label="Digest generation">
+            <button class="btn" id="digestRegenerateBtn">Regenerate</button>
+            <button class="btn" id="digestRegenerateImageBtn">Regenerate cover</button>
+          </div>
+        </div>
+
+        <div class="history" id="digestHistoryBox">
+          Decision history: awaiting moderator action.
         </div>
 
         <div class="label" style="margin-top: 16px;">Generation prompts</div>
@@ -1111,7 +1131,7 @@
         <div class="label">Weeks</div>
         <div class="queue-actions">
           <p class="queue-actions-hint">
-            Дайджест собирается из публичных постов недели. Пересборка текста обновляет и обложку; отдельно можно заменить только изображение.
+            Дайджест собирается из публичных постов недели и проходит тот же цикл модерации, публикации и видимости, что и daily-пост.
           </p>
         </div>
         <div id="digestList" role="listbox" aria-label="Digest weeks">
@@ -1208,6 +1228,15 @@
     const digestList = document.getElementById("digestList");
     const digestPromptLogs = document.getElementById("digestPromptLogs");
     const digestImageWarning = document.getElementById("digestImageWarning");
+    const digestComment = document.getElementById("digestComment");
+    const digestHistoryBox = document.getElementById("digestHistoryBox");
+    const digestApproveBtn = document.getElementById("digestApproveBtn");
+    const digestPublishBtn = document.getElementById("digestPublishBtn");
+    const digestRejectBtn = document.getElementById("digestRejectBtn");
+    const digestUnpublishBtn = document.getElementById("digestUnpublishBtn");
+    const digestHideBtn = document.getElementById("digestHideBtn");
+    const digestRestoreBtn = document.getElementById("digestRestoreBtn");
+    const digestReopenBtn = document.getElementById("digestReopenBtn");
     const digestRegenerateBtn = document.getElementById("digestRegenerateBtn");
     const digestRegenerateImageBtn = document.getElementById("digestRegenerateImageBtn");
 
@@ -1776,25 +1805,34 @@
       updateActionButtons(draft);
     }
 
-    async function loadDraftEvents(draftId) {
-      if (!draftId) {
-        historyBox.textContent = "Decision history: awaiting moderator action.";
+    async function loadDecisionEvents(subjectId, target) {
+      if (!subjectId) {
+        target.textContent = "Decision history: awaiting moderator action.";
         return;
       }
       try {
-        const data = await apiFetch(`/api/moderation/${encodeURIComponent(draftId)}/events`);
+        const data = await apiFetch(`/api/moderation/${encodeURIComponent(subjectId)}/events`);
         const items = Array.isArray(data.items) ? data.items : [];
         if (!items.length) {
-          historyBox.textContent = "Decision history: no moderation events yet.";
+          target.textContent = "Decision history: no moderation events yet.";
           return;
         }
-        historyBox.textContent = items.map((item) => {
+        target.textContent = items.map((item) => {
           const comment = item.comment_text ? ` · comment="${item.comment_text}"` : "";
           return `${formatDate(item.created_at)} · ${item.action} · actor=${item.actor}${comment}`;
         }).join("\n");
       } catch (error) {
-        historyBox.textContent = `Could not load decision history: ${error.message}`;
+        target.textContent = `Could not load decision history: ${error.message}`;
       }
+    }
+
+    async function loadDraftEvents(draftId) {
+      return loadDecisionEvents(draftId, historyBox);
+    }
+
+    async function loadDigestEvents(weekKey) {
+      const subjectId = weekKey ? `digest:${weekKey}` : null;
+      return loadDecisionEvents(subjectId, digestHistoryBox);
     }
 
     function renderQueue() {
@@ -2023,6 +2061,13 @@
         digest && Array.isArray(digest.allowed_actions) ? digest.allowed_actions : [],
       );
       [
+        [digestApproveBtn, "approve"],
+        [digestPublishBtn, "publish"],
+        [digestRejectBtn, "reject"],
+        [digestUnpublishBtn, "unpublish"],
+        [digestHideBtn, "hide"],
+        [digestRestoreBtn, "restore"],
+        [digestReopenBtn, "reopen"],
         [digestRegenerateBtn, "regenerate"],
         [digestRegenerateImageBtn, "regenerate_image"],
       ].forEach(([button, action]) => {
@@ -2065,12 +2110,15 @@
           [],
           "Select a week to inspect the prompts used to generate its digest.",
         );
+        digestHistoryBox.textContent = "Decision history: awaiting moderator action.";
         updateDigestButtons(null);
         return;
       }
       label.textContent = `Digest ${digest.week_key}`;
       title.textContent = digest.title || "Sunday digest";
-      const state = digest.body_ru ? (digest.visibility || "unknown") : "not built yet";
+      const state = digest.body_ru
+        ? `${digest.state || "unknown"} · site: ${digest.visibility || "unknown"}`
+        : "not built yet";
       meta.textContent = `${digest.window_start} — ${digest.window_end} · ${state} · `
         + `${digest.post_count} public posts · ${digest.image_provider || "n/a"}`;
       if (digest.image_url) {
@@ -2135,7 +2183,10 @@
         title.textContent = `Неделя ${digest.window_start} — ${digest.window_end}`;
         const meta = document.createElement("div");
         meta.className = "meta";
-        meta.textContent = `digest: ${digest.body_ru ? (digest.visibility || "unknown") : "not built"}`
+        const digestState = digest.body_ru
+          ? `${digest.state || "unknown"} · site: ${digest.visibility || "unknown"}`
+          : "not built";
+        meta.textContent = `digest: ${digestState}`
           + ` · posts: ${digest.post_count}`
           + ` · cover: ${digest.image_url ? "yes" : "no"}`;
         item.append(title, meta);
@@ -2155,6 +2206,7 @@
       renderDigestDetails(
         digestWeeks.find((item) => item.week_key === selectedDigestKey) || null,
       );
+      loadDigestEvents(selectedDigestKey);
     }
 
     async function loadDigests() {
@@ -2178,22 +2230,37 @@
         showToast("Select a week first.", "error");
         return;
       }
-      const path = action === "regenerate_image" ? "regenerate-image" : "regenerate";
+      const path = actionPaths[action] || action;
       setDigestBusy(true);
-      showToast("Rebuilding the digest. This can take several minutes.", "info");
+      if (action === "regenerate" || action === "regenerate_image") {
+        showToast("Rebuilding the digest. This can take several minutes.", "info");
+      }
       try {
         await apiFetch(
           `/api/moderation/digests/${encodeURIComponent(selectedDigestKey)}/${path}`,
-          { method: "POST", body: JSON.stringify({ request_id: `web-digest-${action}-${Date.now()}` }) },
+          {
+            method: "POST",
+            body: JSON.stringify({
+              request_id: `web-digest-${action}-${Date.now()}`,
+              comment_text: digestComment.value || null,
+            }),
+          },
         );
         await loadDigests();
         await loadPublicWeek(currentWeekKey);
-        showToast(
-          action === "regenerate_image"
-            ? "A new digest cover was generated; the digest text is unchanged."
-            : "The digest was rebuilt from this week's public posts.",
-          "success",
-        );
+        digestComment.value = "";
+        const messages = {
+          approve: "Digest approved.",
+          publish: "Digest published.",
+          reject: "Digest rejected.",
+          unpublish: "Digest unpublished and returned to moderation.",
+          hide: "Digest hidden from the public site.",
+          restore: "Digest restored on the public site.",
+          reopen: "Digest reopened for moderation.",
+          regenerate: "The digest was rebuilt and returned to moderation.",
+          regenerate_image: "A new digest cover was generated; the digest text is unchanged.",
+        };
+        showToast(messages[action] || "Digest action completed.", "success");
       } catch (error) {
         showToast(`Digest action failed: ${error.message}`, "error");
       } finally {
@@ -2310,6 +2377,13 @@
     document.getElementById("requestBtn").addEventListener("click", () => submitModeration("regenerate"));
     document.getElementById("regenerateImageBtn").addEventListener("click", () => submitModeration("regenerate_image"));
     generateDraftBtn.addEventListener("click", () => generateDraftNow());
+    digestApproveBtn.addEventListener("click", () => submitDigestAction("approve"));
+    digestPublishBtn.addEventListener("click", () => submitDigestAction("publish"));
+    digestRejectBtn.addEventListener("click", () => submitDigestAction("reject"));
+    digestUnpublishBtn.addEventListener("click", () => submitDigestAction("unpublish"));
+    digestHideBtn.addEventListener("click", () => submitDigestAction("hide"));
+    digestRestoreBtn.addEventListener("click", () => submitDigestAction("restore"));
+    digestReopenBtn.addEventListener("click", () => submitDigestAction("reopen"));
     digestRegenerateBtn.addEventListener("click", () => submitDigestAction("regenerate"));
     digestRegenerateImageBtn.addEventListener("click", () => submitDigestAction("regenerate_image"));
 

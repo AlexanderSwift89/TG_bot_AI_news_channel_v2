@@ -118,11 +118,14 @@ The pytest command is a focused automated baseline (including offline demo / RSS
      curl -sS "$BASE_URL/api/moderation/digests" -H "X-Moderator-Token: $MODERATOR_TOKEN"
      curl -sS -X POST "$BASE_URL/api/moderation/digests/$WEEK_KEY/regenerate" -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json" -d '{"request_id":"manual-digest-1"}'
      ```
-  2. Verify the digest text is a coherent review of that week's posts (not a concatenation) when DeepSeek/GigaChat is configured, and that a cover is present.
-  3. Call `/regenerate-image` for the same week and verify only the cover changed.
-  4. Verify the public routes (`/api/public/digest/{week_key}` and the weekly page) show the new digest and cover above that week's daily posts.
-  5. Hide one weekday post and verify the digest is rebuilt without it while keeping the same cover.
-  6. Verify `422` for a non-Sunday `week_key` and `409` for a week without public posts.
+  2. Verify the digest text is a coherent review of that week's posts (not a concatenation) when DeepSeek/GigaChat is configured, a cover is present, and the result is `awaiting_moderation/unpublished`.
+  3. Exercise the same lifecycle as a daily post: Reject → Reopen → Approve → Publish. Verify `allowed_actions` and disabled UI buttons after every transition.
+  4. Verify the public routes return `404` before Publish and show the digest above that week's daily posts only after Publish.
+  5. Exercise Hide from site → Restore → Unpublish; verify public routes return `404` while hidden/unpublished and the digest returns to `awaiting_moderation` after Unpublish.
+  6. Call `/regenerate` and verify text/cover are rebuilt and state returns to `awaiting_moderation/unpublished`; call `/regenerate-image` and verify only the cover changes without a state transition.
+  7. Repeat one action with the same `request_id` and verify no duplicate transition/event. Verify all successful actions in `moderation_events` under `draft_id=digest:<week_key>`.
+  8. Hide one weekday post and verify the stored digest is rebuilt without it, keeps the same cover, and returns to `awaiting_moderation/unpublished`.
+  9. Verify `422` for a non-Sunday `week_key`, `409` for an unavailable action or a week without public posts, and `404` for a missing digest.
 
 - [ ] public post/digest and pipeline routes
   ```bash

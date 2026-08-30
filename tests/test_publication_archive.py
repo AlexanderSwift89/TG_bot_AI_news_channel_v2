@@ -90,6 +90,57 @@ def test_legacy_schema_migration_preserves_rows_and_reconciles_public_duplicates
         )
 
 
+def test_legacy_digest_is_migrated_to_published_state(tmp_path) -> None:
+    path = str(tmp_path / "legacy-digest.sqlite3")
+    db = Database(path)
+    db.conn.execute(
+        """
+        CREATE TABLE weekly_summaries (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          week_key TEXT NOT NULL UNIQUE,
+          body_ru TEXT NOT NULL,
+          image_url TEXT,
+          source_links_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          visibility TEXT NOT NULL DEFAULT 'public',
+          metadata_json TEXT NOT NULL DEFAULT '{}'
+        )
+        """
+    )
+    db.conn.execute(
+        """
+        INSERT INTO weekly_summaries(
+          week_key, body_ru, image_url, source_links_json, created_at, visibility
+        ) VALUES('2026-08-09', 'digest', 'image', '[]', '2026-08-09T09:00:00', 'public')
+        """
+    )
+    db.conn.execute(
+        """
+        INSERT INTO weekly_summaries(
+          week_key, body_ru, image_url, source_links_json, created_at, visibility
+        ) VALUES('2026-08-16', 'draft digest', 'image', '[]', '2026-08-16T09:00:00', 'unpublished')
+        """
+    )
+    db.conn.commit()
+    settings = Settings(
+        sqlite_path=path,
+        moderator_token="test-token",
+        content_provider="local",
+        image_provider="local",
+        source_provider="local",
+    )
+
+    AINewsService(settings, db, ContentGenerator(settings))
+
+    rows = db.conn.execute(
+        "SELECT week_key, state, visibility FROM weekly_summaries ORDER BY week_key"
+    ).fetchall()
+    assert [(row["week_key"], row["state"], row["visibility"]) for row in rows] == [
+        ("2026-08-09", "published", "public"),
+        ("2026-08-16", "awaiting_moderation", "unpublished"),
+    ]
+
+
 def test_unpublish_is_soft_and_private_by_direct_link(
     service: AINewsService,
     settings,
@@ -295,6 +346,17 @@ def test_week_page_contains_only_public_daily_posts_and_public_digest(
         "week-next",
     )
     service.build_weekly_digest(archive_key, archive_week)
+    service.moderate_weekly_digest(
+        archive_key,
+        request_id="archive-digest-approve",
+        action="approve",
+        actor="moderator",
+    )
+    service.publish_weekly_digest(
+        archive_key,
+        request_id="archive-digest-publish",
+        actor="moderator",
+    )
     client = TestClient(build_app(settings=settings, service=service))
 
     page = client.get(f"/api/public/weeks/{archive_key}")
@@ -322,7 +384,20 @@ def test_week_page_contains_only_public_daily_posts_and_public_digest(
     service.hide(monday_id, "hide-week-monday", "moderator")
     refreshed = client.get(f"/api/public/weeks/{archive_key}").json()
     assert [item["post_date"] for item in refreshed["posts"]] == archive_week[1:2]
-    assert monday_body not in refreshed["digest"]["body_ru"]
+    assert refreshed["digest"] is None
+    moderated_digest = service.db.conn.execute(
+        """
+        SELECT state, visibility, body_ru
+        FROM weekly_summaries
+        WHERE week_key = ?
+        """,
+        (archive_key,),
+    ).fetchone()
+    assert (moderated_digest["state"], moderated_digest["visibility"]) == (
+        "awaiting_moderation",
+        "unpublished",
+    )
+    assert monday_body not in moderated_digest["body_ru"]
 
     for gap_sunday in gap_sundays:
         assert client.get(f"/api/public/weeks/{gap_sunday.isoformat()}").status_code == 404

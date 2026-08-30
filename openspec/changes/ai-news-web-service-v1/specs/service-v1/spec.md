@@ -32,6 +32,8 @@
 - **WHEN** наступает воскресенье и scheduler tick выполняется в `publish_time` или позже
 - **THEN** сервис формирует weekly digest по публичным постам окна понедельник-суббота и сохраняет его в `weekly_summaries`
 - **AND** дайджест получает собственную обложку в `weekly_summaries.image_url`
+- **AND** новый дайджест получает `state=awaiting_moderation` и `visibility=unpublished`
+- **AND** только последовательность `approve -> publish` переводит его в `state=published`, `visibility=public`
 - **AND** digest доступен через отдельный API и не создаёт запись в ежедневном `published_posts`
 - **AND** на публичной недельной странице дайджест отображается выше daily-постов этой недели: ключ актуальности — `week_key` (воскресенье), у daily-поста — `post_date`
 - **AND** при отказе провайдера изображения tick возвращает `digest_generation_failed` с причиной
@@ -39,9 +41,20 @@
 #### Scenario: Перегенерация воскресного дайджеста
 - **WHEN** модератор вызывает `POST /api/moderation/digests/{week_key}/regenerate`
 - **THEN** текст дайджеста собирается заново из публичных постов недели, а обложка генерируется заново
+- **AND** пересобранный дайджест возвращается в `awaiting_moderation/unpublished`
 - **AND** `week_key`, не являющийся воскресеньем, отклоняется с `422`
 - **AND** неделя без публичных постов отклоняется с `409`
 - **AND** повтор запроса с тем же `request_id` не выполняет генерацию повторно
+
+#### Scenario: Полный lifecycle недельного дайджеста
+- **WHEN** модератор работает с сохранённым дайджестом
+- **THEN** API и вкладка **Weekly digest** предоставляют действия `approve`, `publish`, `reject`, `unpublish`, `hide`, `restore`, `reopen`, `regenerate`, `regenerate_image`
+- **AND** допустимость действий вычисляется той же state/visibility-логикой, что для daily-поста
+- **AND** `reject` переводит дайджест в `rejected`, `reopen` — в `awaiting_moderation`, `unpublish` — в `awaiting_moderation/unpublished`
+- **AND** `hide` переводит public-дайджест в `visibility=hidden` без изменения контента, а `restore` возвращает `published/public`
+- **AND** автоматическая пересборка после изменения daily-постов не перезаписывает явно скрытый snapshot дайджеста
+- **AND** недоступное или повторное действие возвращает `409`, а UI отключает соответствующую кнопку
+- **AND** все public digest endpoints возвращают только строки с `visibility=public`
 
 ### Requirement: Порядок актуальности публичной ленты
 Система SHALL показывать материалы недели от более поздней календарной даты к более ранней, включая воскресный дайджест.
@@ -180,6 +193,7 @@ Implementation status: отдельный DeepSeek/GigaChat-вызов по по
 - **WHEN** модератор публикует `approved`-черновик через publish-now
 - **THEN** действие не зависит от scheduler и `publish_time`
 - **AND** опубликованный пост можно снять, вернуть в модерацию и опубликовать повторно
+- **AND** недельный дайджест использует те же переходы и правила видимости
 
 #### Scenario: Повтор действия текущего статуса
 - **WHEN** запрошенное действие уже соответствует текущему статусу
@@ -190,7 +204,7 @@ Implementation status: отдельный DeepSeek/GigaChat-вызов по по
 Система SHALL сохранять историю и предотвращать некорректные повторные действия.
 
 #### Scenario: Аудит событий
-- **WHEN** успешно выполняется `approve`, `reject`, `regenerate` или `regenerate_image`
+- **WHEN** успешно выполняется `approve`, `publish`, `reject`, `unpublish`, `hide`, `restore`, `reopen`, `regenerate` или `regenerate_image`
 - **THEN** действие записывается в `moderation_events`
 - **AND** действия над дайджестом записываются туда же с `draft_id` вида `digest:<week_key>`
 - **AND** неуспешная авторизация и ошибки внешних API не имеют отдельной гарантированной audit-записи в Stage 1

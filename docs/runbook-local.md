@@ -156,7 +156,7 @@ Behavior:
 - A draft prepared before `PUBLISH_TIME` gets `moderation_deadline_at` = publish moment, not `created_at + MODERATION_SLA_MINUTES`, so early preparation does not expire the draft before it is due. Drafts created at/after `PUBLISH_TIME` keep the full SLA window.
 - Mon-Fri: scheduler prepares/uses the daily draft from the draft window and, at/after publish time with `SCHEDULER_AUTO_PUBLISH_APPROVED=true`, publishes once its state is `approved`.
 - Sat: skip day. It stays a skip day even when a manual Saturday draft is already `approved` — such a post is published by the moderator, never by a tick.
-- Sun: builds a digest over the Monday-Saturday window of that week. It stores `week_key` as the Sunday ISO date. With DeepSeek/GigaChat configured, `body_ru` is a model-written review of the week's published posts; the offline local provider keeps the deterministic assembly of the post bodies. Both begin with `Недельный AI digest:`. The digest also gets its own cover in `weekly_summaries.image_url`; a failure there returns `digest_generation_failed` with the provider reason. On the public weekly page the digest sits above that week's daily posts: its recency key is `week_key` (Sunday), a daily post uses `post_date`.
+- Sun: builds a digest over the Monday-Saturday window of that week as `awaiting_moderation/unpublished`. It stores `week_key` as the Sunday ISO date. With DeepSeek/GigaChat configured, `body_ru` is a model-written review of the week's published posts; the offline local provider keeps the deterministic assembly of the post bodies. Both begin with `Недельный AI digest:`. The digest also gets its own cover in `weekly_summaries.image_url`; a failure there returns `digest_generation_failed` with the provider reason. It becomes public only after **Approve** and **Publish**; then its Sunday `week_key` places it above the week's daily posts.
 - When generation fails (most often a provider error while the mandatory cover is produced), no draft row is written. The tick returns `daily_generation_failed` with the provider reason, and the same reason is reported as `last_error` and a failed `scheduler` stage by `GET /api/pipeline/status/latest`. The reason is kept in memory only and is lost on restart.
 - Moderation reminders are emitted only to process stdout.
 - Weekday-to-topic mapping is positional and fixed: Monday-Friday use `DAILY_TOPICS[0]` through `[4]`. A manual Saturday post reuses the last configured topic, because the index is clamped to the number of topics.
@@ -239,7 +239,7 @@ Canonical API list:
 - public: `GET /api/public/weeks/current`, `GET /api/public/weeks/{week_key}`, `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}`, `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}`;
 - auth: `GET /api/auth/session`, `POST /api/auth/login`, `POST /api/auth/logout`;
 - moderation: `POST /api/moderation/generate`, `GET /api/moderation/pending`, `GET /api/moderation/publications`, `GET /api/moderation/{draft_id}/events`, `GET /api/moderation/{draft_id}/prompts`, `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/regenerate-image`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore`;
-- digest moderation: `GET /api/moderation/digests`, `POST /api/moderation/digests/{week_key}/regenerate`, `POST /api/moderation/digests/{week_key}/regenerate-image`;
+- digest moderation: `GET /api/moderation/digests`, `POST /api/moderation/digests/{week_key}/approve`, `/publish`, `/reject`, `/unpublish`, `/hide`, `/restore`, `/reopen`, `/regenerate`, `/regenerate-image`;
 - pipeline: `GET /api/pipeline/status/latest`, `GET /api/pipeline/status/{run_id}`.
 
 Current pipeline limitation: the `{run_id}` route echoes the supplied ID but reconstructs stages from the newest draft. Stage 1 does not persist pipeline runs or resolve status by run ID.
@@ -349,8 +349,13 @@ curl -sS -X POST "http://127.0.0.1:8000/api/moderation/digests/2026-08-09/regene
   -H "Content-Type: application/json" -d '{"request_id":"manual-digest-cover-1"}'
 ```
 
-Expected: `200` with the rebuilt digest in `item`. `422` means `week_key` is not a Sunday, `409` that
-the week has no public posts, and `404` that no digest exists for that week yet.
+Expected: `200` with the rebuilt digest in `item` and
+`state=awaiting_moderation`, `visibility=unpublished`. Use the same endpoint
+prefix with `/approve` and then `/publish` to expose it. The remaining actions
+(`/reject`, `/unpublish`, `/hide`, `/restore`, `/reopen`) follow the daily-post
+state/visibility rules. `422` means `week_key` is not a Sunday, `409` that the
+action is unavailable or the week has no public posts, and `404` that no digest
+exists for that week yet.
 
 Create an unscheduled draft from real sources through the compatibility endpoint:
 

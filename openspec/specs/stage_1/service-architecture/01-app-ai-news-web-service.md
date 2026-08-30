@@ -91,7 +91,7 @@ Implementation status:
 Поток модерации:
 
 1. `APP -> UI`: черновик доступен в `GET /api/moderation/pending`.
-2. `UI -> APP`: approve/reject/regenerate/reopen/publish/unpublish по `allowed_actions`.
+2. `UI -> APP`: approve/reject/regenerate/regenerate-image/reopen/publish/unpublish/hide/restore по `allowed_actions`; та же матрица используется во вкладке недельного дайджеста.
 3. `APP` проверяет авторизацию и допустимость действия для текущего состояния; SLA не блокирует ручные действия.
 4. Повтор действия текущего статуса возвращает conflict с явным сообщением, а соответствующая UI-кнопка отключена.
 
@@ -115,9 +115,12 @@ Lifecycle `Request regenerate`:
    попадает в дайджест только при наличии ручной публичной публикации.
 2. `week_key` в текущем scheduler равен ISO-дате воскресенья, а не ISO week (`2026-W31`).
 3. Формирует тело с префиксом `Недельный AI digest:`, создаёт собственную
-   обложку и сохраняет/заменяет строку `weekly_summaries`; отдельного факта
-   публикации и stored `public_url` нет.
-4. Отдает weekly-материал через публичный API (`/api/public/digest/latest`, `/api/public/digest/{week_key}`) и на недельной странице публичной ленты. Ключ актуальности дайджеста — `week_key` (воскресенье), поэтому UI ставит его выше daily-постов Пн-Сб той же недели.
+   обложку и сохраняет строку `weekly_summaries` как
+   `state=awaiting_moderation`, `visibility=unpublished`.
+4. Модератор управляет дайджестом теми же действиями, что daily-постом:
+   Approve, Publish, Reject, Unpublish, Hide from site, Restore, Reopen,
+   Regenerate и Regenerate cover. Доступность приходит из `allowed_actions`.
+5. Только после `approve -> publish` weekly-материал появляется в публичном API и на недельной странице. Ключ актуальности дайджеста — `week_key` (воскресенье), поэтому UI ставит его выше daily-постов Пн-Сб той же недели.
 
 ## 4. Внутренние подкомпоненты APP (логические модули)
 

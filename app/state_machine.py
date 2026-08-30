@@ -47,3 +47,18 @@ def is_final_state(state: DraftState) -> bool:
 
 def allowed_actions(state: DraftState) -> tuple[str, ...]:
     return ALLOWED_ACTIONS.get(state, ())
+
+
+def allowed_publication_actions(
+    state: DraftState,
+    visibility: str | None,
+) -> tuple[str, ...]:
+    """Apply the visibility rules shared by daily posts and weekly digests."""
+    actions = set(allowed_actions(state))
+    if visibility == "hidden":
+        actions = {"restore", "regenerate", "regenerate_image"}
+    elif visibility == "public":
+        actions.update({"hide", "regenerate", "regenerate_image", "unpublish"})
+    elif visibility is not None:
+        actions.add("hide")
+    return tuple(sorted(actions))

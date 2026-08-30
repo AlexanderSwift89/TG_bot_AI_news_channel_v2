@@ -57,9 +57,9 @@
   **THEN** создаётся черновик на эту дату с `metadata_json.manual_day_post="true"`, который публикуется только вручную.
 - **AND** без этого флага вызов возвращает `409`, а в воскресенье флаг не действует.
 - **WHEN** выполняется воскресный scheduler tick в `publish_time` или позже,
-  **THEN** сервис строит дайджест по опубликованным постам окна Пн-Сб и сохраняет его в `weekly_summaries` вместе с обложкой.
+  **THEN** сервис строит дайджест по опубликованным постам окна Пн-Сб, сохраняет его в `weekly_summaries` вместе с обложкой и статусом `awaiting_moderation/unpublished`.
 - **AND** дайджест не создаёт запись в `published_posts` и не появляется в ежедневном `/feed`;
-  он доступен через `/api/public/digest/latest` и `/api/public/digest/{week_key}`.
+  в public API он появляется только после отдельных действий `approve` и `publish`.
 - **WHEN** черновик дня создан до `publish_time`,
   **THEN** `moderation_deadline_at` равен моменту публикации этого дня, а не `created_at + moderation_sla_minutes`.
 - **WHEN** модератор вызывает `POST /api/moderation/generate` и черновик на эту дату уже существует,
@@ -172,6 +172,7 @@
 - `published -> superseded` после успешного создания замены через regenerate
 - `rejected | expired_sla | skipped | superseded -> awaiting_moderation` при reopen
 - повторное действие текущего статуса возвращает `409` с понятным сообщением; UI получает `allowed_actions` и отключает соответствующую кнопку
+- Матрица применяется и к `weekly_summaries.state`; для daily и digest одинаково доступны Approve, Publish, Reject, Unpublish, Hide from site, Restore, Reopen, Regenerate и Regenerate cover согласно текущим `state`/`visibility`.
 
 Примечание по персистентности v1:
 - `draft_created` является внутренним (transient) состоянием;
@@ -181,7 +182,7 @@
 
 - **WHEN** выполняется успешное действие `approve`, `reject`, `regenerate`, `regenerate_image`, `unpublish`, `hide` или `restore`,
   **THEN** оно сохраняется в `moderation_events` с уникальным `request_id`.
-- **AND** действия над дайджестом (`regenerate_digest`, `regenerate_digest_image`) сохраняются там же с `draft_id` вида `digest:<week_key>`.
+- **AND** все действия над дайджестом (`approve`, `publish`, `reject`, `unpublish`, `hide`, `restore`, `reopen`, `regenerate_digest`, `regenerate_digest_image`) сохраняются там же с `draft_id` вида `digest:<week_key>`.
 - **WHEN** авторизация не пройдена или модерационное действие завершилось до вставки события,
   **THEN** отдельная audit-запись Stage 1 не создаётся.
 - **WHEN** выполняется анти-дубликация в v1,
@@ -203,18 +204,21 @@
 ### 4.9 Недельный дайджест
 
 - **WHEN** воскресный scheduler строит непустой дайджест,
-  **THEN** `week_key` равен ISO-дате этого воскресенья (`YYYY-MM-DD`), а не номеру ISO-недели.
-- **WHEN** дайджест с тем же `week_key` строится повторно,
-  **THEN** существующая строка обновляется и получает `visibility=public`.
+  **THEN** `week_key` равен ISO-дате этого воскресенья (`YYYY-MM-DD`), а строка получает `state=awaiting_moderation`, `visibility=unpublished`.
+- **WHEN** scheduler повторно видит уже сохранённый дайджест,
+  **THEN** он не перезаписывает вручную согласованный контент и возвращает действие с текущим state.
 - **WHEN** за окно Пн-Сб нет строк `published_posts` с `visibility=public`,
   **THEN** новый дайджест не создаётся, существующий получает `visibility=unpublished`, а scheduler возвращает `digest_no_posts`.
 - **WHEN** видимость daily-поста меняется после создания дайджеста,
-  **THEN** дайджест недели пересобирается только из текущих public-постов Пн-Сб, а сохранённая обложка не перегенерируется.
+  **THEN** дайджест недели пересобирается только из текущих public-постов Пн-Сб, сохраняет обложку и возвращается в `awaiting_moderation/unpublished` до повторных Approve/Publish.
+- **AND** если сам дайджест имеет `visibility=hidden`, его скрытый snapshot не перезаписывается до явного Restore или Regenerate.
 - **WHEN** модератор вызывает `POST /api/moderation/digests/{week_key}/regenerate`,
-  **THEN** текст и обложка дайджеста собираются заново из публичных постов недели.
+  **THEN** текст и обложка дайджеста собираются заново из публичных постов недели, а state/visibility становятся `awaiting_moderation/unpublished`.
 - **WHEN** модератор вызывает `POST /api/moderation/digests/{week_key}/regenerate-image`,
   **THEN** заменяется только `weekly_summaries.image_url`, а `body_ru` остаётся прежним.
 - **AND** при отказе провайдера изображения прежняя обложка сохраняется, а причина пишется в `weekly_summaries.metadata_json.image_generation_error`.
+- **WHEN** модератор выполняет approve/publish/reject/unpublish/hide/restore/reopen,
+  **THEN** дайджест проходит те же state/visibility-переходы, что daily-пост, и public API отдаёт его только при `visibility=public`.
 
 ### 4.10 Недельный архив и видимость публикаций
 
@@ -224,7 +228,7 @@
 - `GET /api/public/weeks/current` возвращает текущую неделю при наличии публикаций, иначе ближайшую предыдущую непустую неделю (или ближайшую следующую, если истории ещё нет). При полностью пустом архиве endpoint возвращает единственный empty state без навигации.
 - `GET /api/public/weeks/{week_key}` возвращает только неделю с public daily-постом или public digest; пустая неделя недоступна (`404`).
 - `previous_week_key` и `next_week_key` указывают на ближайшие непустые недели, пропуская календарные недели без публикаций; на границах архива имеют значение `null`.
-- `published_posts.visibility` принимает `public | unpublished | hidden`. Все публичные API и legacy `/feed` возвращают только `public`; остальные варианты недоступны даже по прямому ID (`404`).
+- `published_posts.visibility` и `weekly_summaries.visibility` принимают `public | unpublished | hidden`. Все публичные API возвращают только `public`; остальные варианты недоступны даже по прямому ID/key (`404`).
 - `unpublish` возвращает draft в `awaiting_moderation`, но не удаляет строку. `hide` скрывает публикацию без изменения контента; `restore` обратимо возвращает её в public.
 - Частичный уникальный индекс гарантирует не более одной строки `visibility=public` на `post_date`. Publish или restore автоматически переводит прежнюю public-строку дня в `unpublished`.
 - Regenerate опубликованного или исторического draft использует `scheduled_post_date`, иначе `published_posts.post_date`, и читает только сохранённый корпус `news_normalized`/`news_raw` календарного дня в timezone сервиса. Live RSS/GNews не вызываются; пустой корпус возвращает явную ошибку.

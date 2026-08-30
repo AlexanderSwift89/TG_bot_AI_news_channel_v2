@@ -17,9 +17,9 @@
   - доступ только к разделу `Публичная лента`;
   - видит общий пост дня и ссылки на статьи-источники (сразу не более трёх, остальные в выпадающем списке).
 - `Moderator` (авторизованный пользователь):
-  - доступ к `Публичная лента`, `Кабинет модератора`, `Состояние pipeline`;
+  - доступ к `Публичная лента`, `Кабинет модератора`, `Weekly digest`, `Состояние pipeline`;
   - доступ к виджету `Сводка дня`;
-  - может выполнять действия `Approve / Reject with comment / Request regenerate`.
+  - в integrated UI может выполнять для daily-поста и недельного дайджеста Approve, Publish, Reject, Unpublish, Hide from site, Restore, Reopen, Regenerate и Regenerate cover по backend `allowed_actions`.
 
 ## Демонстрационный вход в макете
 

@@ -34,13 +34,13 @@
 ## 3. Implemented MVP: фактический DDL и время
 
 - `draft_id` и `parent_draft_id` — UUID-строки (`TEXT`), а не integer FK.
-- `moderation_events` хранит `action` (`approve|reject|regenerate|regenerate_image|reopen|publish|unpublish|hide|restore` на уровне сервиса) и `actor`; полей `event_type`, `decision`, `moderator_user_id`, `source_channel` нет.
+- `moderation_events` хранит `action` (`approve|reject|regenerate|regenerate_image|reopen|publish|unpublish|hide|restore` и digest-аналоги) и `actor`; действия дайджеста используют `draft_id=digest:<week_key>`.
 - Все timestamps записываются в legacy-совместимом формате naive ISO UTC.
   Offset-aware даты источников перед сохранением переводятся в UTC; naive
   входные даты трактуются как UTC. SQLite defaults для времени нет.
 - Foreign keys и CHECK constraints не создаются. Создаются индекс `(post_date, visibility)` и частичный unique index по `post_date WHERE visibility='public'`.
 - Уникальности: `sources.source_name`, пара `news_normalized(canonical_url,dedup_signature)`, `moderation_events.request_id`, `published_posts.draft_id`, один public-пост на `published_posts.post_date`, `weekly_summaries.week_key`. Список `source_links_json` уникален на уровне приложения (canonical URL и нормализованный заголовок), отдельного DB-constraint нет.
-- `init_schema()` также миграционно добавляет `post_drafts.scheduled_post_date`, `post_drafts.parent_draft_id`, `moderation_events.comment_text`, `published_posts.visibility` и `weekly_summaries.visibility`, если их нет. Startup reconcile сохраняет все legacy-строки, переводит более старые public-дубликаты даты в `unpublished` до создания unique index и схлопывает повторные элементы в `source_links_json`.
+- `init_schema()` также миграционно добавляет `post_drafts.scheduled_post_date`, `post_drafts.parent_draft_id`, `moderation_events.comment_text`, `published_posts.visibility`, `weekly_summaries.visibility` и `weekly_summaries.state`, если их нет. Legacy public-дайджест получает `state=published`; startup reconcile сохраняет строки, переводит более старые public-дубликаты daily-даты в `unpublished` и схлопывает повторы в `source_links_json`.
 - Таблица `sources` создаётся как schema placeholder, но текущий ingestion не вставляет в неё строки; имя источника хранится непосредственно в `news_raw.source_name` и `news_normalized.source_name`.
 
 ```sql
@@ -106,10 +106,13 @@ CREATE TABLE IF NOT EXISTS published_posts (
 CREATE TABLE IF NOT EXISTS weekly_summaries (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   week_key TEXT NOT NULL UNIQUE,
+  state TEXT NOT NULL DEFAULT 'published',
   body_ru TEXT NOT NULL,
+  image_url TEXT,
   source_links_json TEXT NOT NULL,
   created_at TEXT NOT NULL,
-  visibility TEXT NOT NULL DEFAULT 'public'
+  visibility TEXT NOT NULL DEFAULT 'public',
+  metadata_json TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_published_posts_date_visibility
 ON published_posts(post_date, visibility);

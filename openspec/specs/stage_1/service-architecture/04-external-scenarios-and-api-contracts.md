@@ -285,9 +285,13 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 
 `GET /api/moderation/{draft_id}/prompts` -> `{"draft_id":"...","items":[{"kind","provider","system_prompt","user_prompt","created_at"}]}`. Требует auth; неизвестный draft -> `404`. Промпты читаются из `metadata_json.prompt_logs_json`. `regenerate-image` сохраняет draft/state/text/sources и меняет только обложку; при наличии публикации её `image_url` синхронизируется.
 
-`GET /api/moderation/digests` и
-`POST /api/moderation/digests/{week_key}/regenerate|regenerate-image`
-обслуживают moderator workspace недельных дайджестов.
+`GET /api/moderation/digests` возвращает `state`, `visibility` и
+`allowed_actions`. Маршруты
+`POST /api/moderation/digests/{week_key}/approve|publish|reject|unpublish|hide|restore|reopen|regenerate|regenerate-image`
+обслуживают полный lifecycle недельного дайджеста по тем же правилам, что
+daily-пост. Новый или пересобранный дайджест имеет
+`awaiting_moderation/unpublished`; public API начинает отдавать его только
+после `approve -> publish`.
 
 ### 5.5 Публичные посты
 
@@ -307,7 +311,8 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
   `public_url`.
 
 Ответ всегда обернут в `item`. Scheduler передает в `week_key` ISO-дату воскресенья (например, `2026-08-02`), а не `2026-W31`. `public_url=/news/digest/{week_key}` также логический и не имеет HTML-route.
-Поле API `published_at` здесь является alias для `weekly_summaries.created_at`; отдельного publish event для digest нет.
+Поле API `published_at` здесь является alias для `weekly_summaries.created_at`;
+publish фиксируется в `moderation_events` с subject `digest:<week_key>`.
 
 ### 5.7 Недельный архив
 

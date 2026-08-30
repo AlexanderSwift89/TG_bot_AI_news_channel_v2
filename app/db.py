@@ -96,6 +96,7 @@ class Database:
             CREATE TABLE IF NOT EXISTS weekly_summaries (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               week_key TEXT NOT NULL UNIQUE,
+              state TEXT NOT NULL DEFAULT 'published',
               body_ru TEXT NOT NULL,
               image_url TEXT,
               source_links_json TEXT NOT NULL,
@@ -110,6 +111,7 @@ class Database:
         self._ensure_column("moderation_events", "comment_text", "TEXT")
         self._ensure_column("published_posts", "visibility", "TEXT NOT NULL DEFAULT 'public'")
         self._ensure_column("weekly_summaries", "visibility", "TEXT NOT NULL DEFAULT 'public'")
+        self._ensure_column("weekly_summaries", "state", "TEXT NOT NULL DEFAULT 'published'")
         self._ensure_column("weekly_summaries", "image_url", "TEXT")
         self._ensure_column("weekly_summaries", "metadata_json", "TEXT NOT NULL DEFAULT '{}'")
         self.conn.execute(

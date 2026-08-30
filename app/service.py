@@ -21,7 +21,13 @@ from app.db import Database
 from app.dedup import select_items_with_ratio, unique_news_items, unique_source_links
 from app.models import Draft, DraftState, RawNewsItem, SourceLink
 from app.sources import SourceClient
-from app.state_machine import allowed_actions, can_transition, ensure_transition, is_final_state
+from app.state_machine import (
+    allowed_actions,
+    allowed_publication_actions,
+    can_transition,
+    ensure_transition,
+    is_final_state,
+)
 from app.time_utils import utc_now_naive
 
 ServiceMethod = TypeVar("ServiceMethod", bound=Callable[..., Any])
@@ -94,6 +100,26 @@ class AINewsService:
         self.db.conn.execute(
             "UPDATE weekly_summaries SET visibility = 'public' "
             "WHERE visibility IS NULL OR visibility NOT IN ('public', 'unpublished', 'hidden')"
+        )
+        self.db.conn.execute(
+            """
+            UPDATE weekly_summaries
+            SET state = CASE
+              WHEN visibility IN ('public', 'hidden') THEN 'published'
+              ELSE 'awaiting_moderation'
+            END
+            WHERE state IS NULL OR state NOT IN (
+              'awaiting_moderation', 'approved', 'rejected', 'expired_sla',
+              'superseded', 'published', 'skipped'
+            )
+            """
+        )
+        self.db.conn.execute(
+            """
+            UPDATE weekly_summaries
+            SET state = 'awaiting_moderation'
+            WHERE visibility = 'unpublished' AND state = 'published'
+            """
         )
         duplicate_dates = self.db.conn.execute(
             """
@@ -188,6 +214,13 @@ class AINewsService:
 
     def actions_for_state(self, state: str) -> tuple[str, ...]:
         return allowed_actions(self.normalize_state(state))
+
+    def actions_for_publication(
+        self,
+        state: str,
+        visibility: str | None,
+    ) -> tuple[str, ...]:
+        return allowed_publication_actions(self.normalize_state(state), visibility)
 
     def _ensure_draft_image(self, draft_id: str) -> str:
         """Generate and persist a missing cover before approval or publication."""
@@ -522,6 +555,14 @@ class AINewsService:
             if now_local.time() < publish_time:
                 result["action"] = "waiting_publish_time"
                 return result
+            existing_digest = self.db.conn.execute(
+                "SELECT state FROM weekly_summaries WHERE week_key = ?",
+                (today.isoformat(),),
+            ).fetchone()
+            if existing_digest is not None:
+                result["action"] = f"digest_{existing_digest['state']}"
+                result["state"] = existing_digest["state"]
+                return result
             week_dates = digest_window_dates(today)
             try:
                 digest_body = self.build_weekly_digest(
@@ -533,6 +574,8 @@ class AINewsService:
                 result["error"] = str(exc)
                 return result
             result["action"] = "digest_built" if digest_body else "digest_no_posts"
+            if digest_body:
+                result["state"] = "awaiting_moderation"
             return result
 
         return result
@@ -1100,14 +1143,22 @@ class AINewsService:
         ).fetchall()
         if not rows:
             self.db.conn.execute(
-                "UPDATE weekly_summaries SET visibility = 'unpublished', created_at = ? WHERE week_key = ?",
+                """
+                UPDATE weekly_summaries
+                SET state = 'awaiting_moderation', visibility = 'unpublished', created_at = ?
+                WHERE week_key = ?
+                """,
                 (utc_now_naive().isoformat(), week_key),
             )
             self.db.conn.commit()
             return ""
 
         existing = self.db.conn.execute(
-            "SELECT image_url, metadata_json FROM weekly_summaries WHERE week_key = ?",
+            """
+            SELECT state, visibility, image_url, metadata_json
+            FROM weekly_summaries
+            WHERE week_key = ?
+            """,
             (week_key,),
         ).fetchone()
         metadata = self._digest_metadata(existing["metadata_json"] if existing else None)
@@ -1143,15 +1194,15 @@ class AINewsService:
         self.db.conn.execute(
             """
             INSERT INTO weekly_summaries(
-              week_key, body_ru, image_url, source_links_json, created_at, visibility, metadata_json
+              week_key, state, body_ru, image_url, source_links_json, created_at,
+              visibility, metadata_json
             )
-            VALUES(?, ?, ?, ?, ?, 'public', ?)
+            VALUES(?, 'awaiting_moderation', ?, ?, ?, ?, 'unpublished', ?)
             ON CONFLICT(week_key) DO UPDATE SET
               body_ru = excluded.body_ru,
               image_url = excluded.image_url,
               source_links_json = excluded.source_links_json,
               created_at = excluded.created_at,
-              visibility = 'public',
               metadata_json = excluded.metadata_json
             """,
             (
@@ -1193,6 +1244,169 @@ class AINewsService:
             raise ValueError("week_key must be a Sunday")
         return sunday
 
+    def _digest_row(self, week_key: str):
+        row = self.db.conn.execute(
+            """
+            SELECT state, visibility, body_ru, image_url
+            FROM weekly_summaries
+            WHERE week_key = ?
+            """,
+            (week_key,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("digest not found")
+        return row
+
+    def _ensure_digest_action(self, week_key: str, action: str):
+        row = self._digest_row(week_key)
+        state = self.normalize_state(row["state"])
+        if action not in self.actions_for_publication(state, row["visibility"]):
+            raise ValueError(f"action '{action}' is unavailable for status '{state}'")
+        return row
+
+    @synchronized
+    def moderate_weekly_digest(
+        self,
+        week_key: str,
+        request_id: str,
+        action: str,
+        actor: str,
+        comment_text: str | None = None,
+    ) -> dict[str, str]:
+        """Apply the daily-post decision transitions to a stored weekly digest."""
+        if self._digest_event(request_id) is not None:
+            return self._digest_result(week_key)
+        self._validate_digest_week_key(week_key)
+        row = self._digest_row(week_key)
+        current = self.normalize_state(row["state"])
+        same_state = {
+            "approve": "approved",
+            "reject": "rejected",
+            "reopen": "awaiting_moderation",
+        }
+        if same_state.get(action) == current:
+            raise ValueError(f"publication is already in status '{current}'")
+        self._ensure_digest_action(week_key, action)
+        if action not in {"approve", "reject", "reopen"}:
+            raise ValueError("unsupported action")
+        if current == "expired_sla":
+            current = self.transition_state(current, "awaiting_moderation")
+        target: DraftState
+        if action == "approve":
+            target = self.transition_state(current, "approved")
+        elif action == "reject":
+            target = self.transition_state(current, "rejected")
+        else:
+            target = self.transition_state(current, "awaiting_moderation")
+        self.db.conn.execute(
+            "UPDATE weekly_summaries SET state = ? WHERE week_key = ?",
+            (target, week_key),
+        )
+        self._record_digest_event(week_key, request_id, action, actor, comment_text)
+        return self._digest_result(week_key)
+
+    @synchronized
+    def publish_weekly_digest(
+        self,
+        week_key: str,
+        request_id: str,
+        actor: str,
+    ) -> dict[str, str]:
+        if self._digest_event(request_id) is not None:
+            return self._digest_result(week_key)
+        self._validate_digest_week_key(week_key)
+        row = self._digest_row(week_key)
+        state = self.normalize_state(row["state"])
+        if state == "published" and row["visibility"] == "public":
+            raise ValueError("publication is already in status 'published'")
+        self._ensure_digest_action(week_key, "publish")
+        if self.settings.image_required and not row["image_url"]:
+            raise ValueError("image missing: cannot publish digest without cover image")
+        self.transition_state(state, "published")
+        self.db.conn.execute(
+            """
+            UPDATE weekly_summaries
+            SET state = 'published', visibility = 'public', created_at = ?
+            WHERE week_key = ?
+            """,
+            (utc_now_naive().isoformat(), week_key),
+        )
+        self._record_digest_event(week_key, request_id, "publish", actor)
+        return self._digest_result(week_key)
+
+    @synchronized
+    def unpublish_weekly_digest(
+        self,
+        week_key: str,
+        request_id: str,
+        actor: str,
+    ) -> dict[str, str]:
+        if self._digest_event(request_id) is not None:
+            return self._digest_result(week_key)
+        self._validate_digest_week_key(week_key)
+        row = self._digest_row(week_key)
+        state = self.normalize_state(row["state"])
+        if row["visibility"] != "public":
+            raise ValueError(f"publication is already in visibility '{row['visibility']}'")
+        self._ensure_digest_action(week_key, "unpublish")
+        self.transition_state(state, "awaiting_moderation")
+        self.db.conn.execute(
+            """
+            UPDATE weekly_summaries
+            SET state = 'awaiting_moderation', visibility = 'unpublished'
+            WHERE week_key = ?
+            """,
+            (week_key,),
+        )
+        self._record_digest_event(week_key, request_id, "unpublish", actor)
+        return self._digest_result(week_key)
+
+    @synchronized
+    def hide_weekly_digest(
+        self,
+        week_key: str,
+        request_id: str,
+        actor: str,
+    ) -> dict[str, str]:
+        if self._digest_event(request_id) is not None:
+            return self._digest_result(week_key)
+        self._validate_digest_week_key(week_key)
+        row = self._digest_row(week_key)
+        if row["visibility"] == "hidden":
+            raise ValueError("publication is already in visibility 'hidden'")
+        self._ensure_digest_action(week_key, "hide")
+        self.db.conn.execute(
+            "UPDATE weekly_summaries SET visibility = 'hidden' WHERE week_key = ?",
+            (week_key,),
+        )
+        self._record_digest_event(week_key, request_id, "hide", actor)
+        return self._digest_result(week_key)
+
+    @synchronized
+    def restore_weekly_digest(
+        self,
+        week_key: str,
+        request_id: str,
+        actor: str,
+    ) -> dict[str, str]:
+        if self._digest_event(request_id) is not None:
+            return self._digest_result(week_key)
+        self._validate_digest_week_key(week_key)
+        row = self._digest_row(week_key)
+        if row["visibility"] != "hidden":
+            raise ValueError(f"publication is already in visibility '{row['visibility']}'")
+        self._ensure_digest_action(week_key, "restore")
+        self.db.conn.execute(
+            """
+            UPDATE weekly_summaries
+            SET state = 'published', visibility = 'public'
+            WHERE week_key = ?
+            """,
+            (week_key,),
+        )
+        self._record_digest_event(week_key, request_id, "restore", actor)
+        return self._digest_result(week_key)
+
     @synchronized
     def regenerate_weekly_digest(
         self,
@@ -1206,10 +1420,24 @@ class AINewsService:
         if existing_event is not None:
             return self._digest_result(week_key)
         sunday = self._validate_digest_week_key(week_key)
+        existing = self.db.conn.execute(
+            "SELECT 1 FROM weekly_summaries WHERE week_key = ?",
+            (week_key,),
+        ).fetchone()
+        if existing is not None:
+            self._ensure_digest_action(week_key, "regenerate")
         window = [item.isoformat() for item in digest_window_dates(sunday)]
         body = self.build_weekly_digest(week_key, window, force_image=True)
         if not body:
             raise ValueError(f"week {week_key} has no public posts to build a digest from")
+        self.db.conn.execute(
+            """
+            UPDATE weekly_summaries
+            SET state = 'awaiting_moderation', visibility = 'unpublished'
+            WHERE week_key = ?
+            """,
+            (week_key,),
+        )
         self._record_digest_event(week_key, request_id, "regenerate_digest", actor, comment_text)
         return self._digest_result(week_key)
 
@@ -1226,6 +1454,7 @@ class AINewsService:
         if existing_event is not None:
             return self._digest_result(week_key)
         self._validate_digest_week_key(week_key)
+        self._ensure_digest_action(week_key, "regenerate_image")
         row = self.db.conn.execute(
             "SELECT body_ru, image_url, metadata_json FROM weekly_summaries WHERE week_key = ?",
             (week_key,),
@@ -1300,13 +1529,18 @@ class AINewsService:
 
     def _digest_result(self, week_key: str) -> dict[str, str]:
         row = self.db.conn.execute(
-            "SELECT body_ru, image_url, visibility FROM weekly_summaries WHERE week_key = ?",
+            """
+            SELECT state, body_ru, image_url, visibility
+            FROM weekly_summaries
+            WHERE week_key = ?
+            """,
             (week_key,),
         ).fetchone()
         if row is None:
             raise ValueError("digest not found")
         return {
             "week_key": week_key,
+            "state": row["state"],
             "body_ru": row["body_ru"],
             "image_url": row["image_url"] or "",
             "visibility": row["visibility"],
@@ -1316,15 +1550,31 @@ class AINewsService:
         target = date.fromisoformat(post_date)
         sunday = week_key_for_date(target)
         existing = self.db.conn.execute(
-            "SELECT 1 FROM weekly_summaries WHERE week_key = ?",
+            "SELECT visibility FROM weekly_summaries WHERE week_key = ?",
             (sunday.isoformat(),),
         ).fetchone()
         if existing is None:
             return
+        if existing["visibility"] == "hidden":
+            # Hide/restore is a reversible visibility operation. Keep the exact hidden
+            # snapshot until the moderator explicitly restores or regenerates it.
+            return
         window = [item.isoformat() for item in digest_window_dates(sunday)]
         # A refresh must never fail the moderation action that triggered it, so a missing
         # cover is reported in digest metadata instead of raising.
-        self.build_weekly_digest(sunday.isoformat(), window, require_image=False)
+        body = self.build_weekly_digest(sunday.isoformat(), window, require_image=False)
+        if body:
+            # The aggregate changed, so the new digest text must pass the same gate as
+            # any other regenerated publication before it can return to the public site.
+            self.db.conn.execute(
+                """
+                UPDATE weekly_summaries
+                SET state = 'awaiting_moderation', visibility = 'unpublished'
+                WHERE week_key = ?
+                """,
+                (sunday.isoformat(),),
+            )
+            self.db.conn.commit()
 
     def _save_draft(self, draft: Draft) -> None:
         self.db.conn.execute(
