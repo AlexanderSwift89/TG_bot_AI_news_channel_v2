@@ -11,6 +11,24 @@ from scripts.build_frontend import build_frontend
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _week_archive_helper() -> str:
+    html = (ROOT / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    start = html.index("function weekArchiveEntries(data)")
+    end = html.index("\n    async function loadPublicWeek")
+    return html[start:end]
+
+
+def test_public_week_feed_orders_digest_above_daily_posts() -> None:
+    html = (ROOT / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    helper = _week_archive_helper()
+    assert "data.digest.week_key" in helper
+    assert "item.post_date" in helper
+    assert "localeCompare" in helper
+    assert html.index("weekArchiveEntries(data)") < html.index(
+        "createArchiveItem(item, isDigest)"
+    )
+
+
 def test_frontend_builder_creates_production_safe_artifact(tmp_path: Path) -> None:
     output = tmp_path / "frontend"
 

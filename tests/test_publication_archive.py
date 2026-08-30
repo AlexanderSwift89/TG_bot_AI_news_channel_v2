@@ -300,8 +300,13 @@ def test_week_page_contains_only_public_daily_posts_and_public_digest(
     page = client.get(f"/api/public/weeks/{archive_key}")
     assert page.status_code == 200
     posts = page.json()["posts"]
+    digest = page.json()["digest"]
     assert [item["post_date"] for item in posts] == list(reversed(archive_week[:2]))
-    assert page.json()["digest"]["week_key"] == archive_key
+    assert digest["week_key"] == archive_key
+    assert all(item["post_date"] < archive_key for item in posts)
+    feed = [("digest", digest["week_key"])] + [("post", item["post_date"]) for item in posts]
+    feed.sort(key=lambda pair: pair[1], reverse=True)
+    assert feed[0] == ("digest", archive_key)
     monday_body = next(item["body_ru"] for item in posts if item["post_date"] == archive_week[0])
     assert page.json()["previous_week_key"] is None
     assert page.json()["next_week_key"] == later_sunday.isoformat()

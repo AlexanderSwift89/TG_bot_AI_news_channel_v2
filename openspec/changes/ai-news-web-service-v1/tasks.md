@@ -124,6 +124,10 @@
   - Результат: главная содержит canonical, description, Open Graph и Schema.org metadata; `robots.txt` и `sitemap.xml` входят в REG.RU artifact, а API закрыт через Caddy `X-Robots-Tag` и отдельный `robots.txt`.
   - Проверка: deployment artifact tests и public smoke проверяют SEO-файлы; документация описывает регистрацию sitemap и переобход в Яндекс Вебмастере.
 
+- [x] **T25. Порядок актуальности дайджеста в публичной ленте**
+  - Результат: публичная недельная страница ставит Sunday digest выше daily-постов той же недели. Ключ актуальности дайджеста — `week_key`, daily-поста — `post_date`; чем ближе дата к текущей, тем выше карточка.
+  - Проверка: `tests/test_publication_archive.py` фиксирует, что `week_key` дайджеста новее всех `post_date`; `tests/test_deployment_artifacts.py` проверяет, что UI сортирует ленту по этим ключам.
+
 ## 5) Критерии завершения change
 
 Статус: **implementation done / verification pending** — код и автотесты Stage 1 MVP закрыты; незакрыты только ручная верификация T15 и финальные критерии ниже.

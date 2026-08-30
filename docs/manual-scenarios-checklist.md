@@ -120,7 +120,7 @@ The pytest command is a focused automated baseline (including offline demo / RSS
      ```
   2. Verify the digest text is a coherent review of that week's posts (not a concatenation) when DeepSeek/GigaChat is configured, and that a cover is present.
   3. Call `/regenerate-image` for the same week and verify only the cover changed.
-  4. Verify the public routes (`/api/public/digest/{week_key}` and the weekly page) show the new digest and cover.
+  4. Verify the public routes (`/api/public/digest/{week_key}` and the weekly page) show the new digest and cover above that week's daily posts.
   5. Hide one weekday post and verify the digest is rebuilt without it while keeping the same cover.
   6. Verify `422` for a non-Sunday `week_key` and `409` for a week without public posts.
 

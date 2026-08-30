@@ -320,6 +320,10 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
   пост, отсортированные по `post_date` от более новых к более старым.
   Existing digest пересобирается при publish/unpublish/hide/restore
   daily-поста и также фильтруется по visibility.
+- Публичный UI собирает ленту недели по правилу актуальности: ключ
+  daily-поста — `post_date`, ключ дайджеста — `week_key` (воскресенье).
+  Более поздняя календарная дата отображается выше, поэтому public digest
+  стоит над всеми daily-постами той же недели.
 
 ### 5.8 Pipeline и operations
 

@@ -1525,6 +1525,19 @@
       return article;
     }
 
+    function weekArchiveEntries(data) {
+      const posts = Array.isArray(data.posts) ? data.posts : [];
+      const entries = [];
+      if (data.digest) {
+        entries.push({ item: data.digest, isDigest: true, recency: data.digest.week_key });
+      }
+      posts.forEach((item) => {
+        entries.push({ item, isDigest: false, recency: item.post_date });
+      });
+      entries.sort((left, right) => String(right.recency || "").localeCompare(String(left.recency || "")));
+      return entries;
+    }
+
     async function loadPublicWeek(weekKey = null) {
       try {
         const data = await apiFetch(weekKey
@@ -1545,10 +1558,11 @@
           data.window_end,
         );
         archiveList.replaceChildren();
-        const posts = Array.isArray(data.posts) ? data.posts : [];
-        posts.forEach((item) => archiveList.appendChild(createArchiveItem(item)));
-        if (data.digest) archiveList.appendChild(createArchiveItem(data.digest, true));
-        if (!posts.length && !data.digest) {
+        const entries = weekArchiveEntries(data);
+        entries.forEach(({ item, isDigest }) => {
+          archiveList.appendChild(createArchiveItem(item, isDigest));
+        });
+        if (!entries.length) {
           const notice = document.createElement("div");
           notice.className = "notice";
           notice.textContent = "На этой неделе публичных публикаций нет.";

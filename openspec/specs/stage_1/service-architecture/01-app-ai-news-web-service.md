@@ -117,7 +117,7 @@ Lifecycle `Request regenerate`:
 3. Формирует тело с префиксом `Недельный AI digest:`, создаёт собственную
    обложку и сохраняет/заменяет строку `weekly_summaries`; отдельного факта
    публикации и stored `public_url` нет.
-4. Отдает weekly-материал через публичный API (`/api/public/digest/latest`, `/api/public/digest/{week_key}`).
+4. Отдает weekly-материал через публичный API (`/api/public/digest/latest`, `/api/public/digest/{week_key}`) и на недельной странице публичной ленты. Ключ актуальности дайджеста — `week_key` (воскресенье), поэтому UI ставит его выше daily-постов Пн-Сб той же недели.
 
 ## 4. Внутренние подкомпоненты APP (логические модули)
 
