@@ -26,6 +26,27 @@ BLOCKING_SEVERITIES = frozenset({"blocker", "major"})
 MIN_SCORE = 1
 MAX_SCORE = 5
 
+# --------------------------------------------------------------------------
+# Structure contract
+# --------------------------------------------------------------------------
+# One layout, quoted verbatim into the author prompt, the revision prompt and
+# the editor prompt, measured by `analyze_structure()` and repaired by
+# `normalize_structure()`. A weaker model (GigaChat in particular) ignores a
+# prose description of "write it structured" but follows a literal skeleton it
+# can copy, so the skeleton -- not an adjective -- is what the prompts carry.
+
+# The closing block opens with this line, letter for letter. The console styles
+# a standalone short line ending in a colon as a subheading, so this wording is
+# also what makes the block render as one.
+CONCLUSION_HEADING = "Что это значит для индустрии:"
+CONCLUSION_HEADING_EN = "What this means for the industry:"
+
+HEADLINE_MAX_CHARS = 90
+SUBHEADING_MAX_CHARS = 70
+PARAGRAPH_MAX_CHARS = 700
+MIN_SEMANTIC_BLOCKS = 2
+MAX_SEMANTIC_BLOCKS = 4
+
 
 @dataclass(frozen=True, slots=True)
 class QualityCriterion:
@@ -73,10 +94,17 @@ _STRUCTURE = QualityCriterion(
     key="structure",
     title="Структура",
     rule=(
-        "заголовок, вводный абзац, 2–4 смысловых блока, финальный блок "
-        "«Что это значит для индустрии:»"
+        "заголовок отдельной строкой; вводный абзац; "
+        f"{MIN_SEMANTIC_BLOCKS}–{MAX_SEMANTIC_BLOCKS} смысловых блока, у каждого "
+        "подзаголовок отдельной строкой с двоеточием и следующий за ним абзац; "
+        f"финальный блок, открывающийся строкой «{CONCLUSION_HEADING}»; "
+        "между всеми блоками — пустая строка"
     ),
-    blocker="нет заголовка или нет финального блока с выводом",
+    blocker=(
+        "нет заголовка отдельной строкой, нет финального блока с выводом, "
+        "подзаголовок стоит в одной строке с текстом абзаца или материал идёт "
+        "сплошным полотном без пустых строк между блоками"
+    ),
 )
 
 _SPECIFICITY = QualityCriterion(
@@ -148,6 +176,60 @@ def criteria_for(*, digest: bool) -> tuple[QualityCriterion, ...]:
     return DIGEST_QUALITY_CRITERIA if digest else QUALITY_CRITERIA
 
 
+def render_structure_template(*, digest: bool = False) -> list[str]:
+    """The required layout, written out as a skeleton the model can copy.
+
+    Returned as prompt lines rather than one string so every builder can splice
+    it into its own list. The author, the reviser and the editor all receive
+    this exact text: when they disagree about "structured", they disagree about
+    a skeleton with measurable parts instead of about a word.
+    """
+    # The wording stays neutral: these same lines are read by the author, who
+    # has to reproduce the skeleton, and by the editor, who has to check a body
+    # against it.
+    subject = "дайджеста" if digest else "поста"
+    lead = "сквозной тезис недели" if digest else "главный факт или вопрос дня"
+    block_topic = (
+        "повторяющийся сюжет недели"
+        if digest
+        else "конкретная практика, решение или событие"
+    )
+    return [
+        f"Обязательная разметка {subject} — блоки строго в этом порядке, каждый "
+        "отделён от соседнего пустой строкой:",
+        "",
+        "<Заголовок одной строкой>",
+        "",
+        "<Вводный абзац>",
+        "",
+        "<Подзаголовок первого блока>:",
+        "",
+        "<Абзац первого блока>",
+        "",
+        "<Подзаголовок второго блока>:",
+        "",
+        "<Абзац второго блока>",
+        "",
+        CONCLUSION_HEADING,
+        "",
+        "<Абзац с выводом>",
+        "",
+        "Правила разметки:",
+        f"- заголовок — первая строка, до {HEADLINE_MAX_CHARS} символов, без точки в конце;",
+        f"- вводный абзац — 2–3 предложения, первое из них даёт {lead};",
+        f"- смысловых блоков {MIN_SEMANTIC_BLOCKS}–{MAX_SEMANTIC_BLOCKS}, в каждом — "
+        f"{block_topic};",
+        f"- подзаголовок блока — ОТДЕЛЬНАЯ строка до {SUBHEADING_MAX_CHARS} символов, "
+        "заканчивается двоеточием; текст блока начинается со следующего абзаца, "
+        "а не в одной строке с подзаголовком;",
+        f"- последний блок открывается строкой «{CONCLUSION_HEADING}» слово в слово;",
+        "- между всеми блоками — пустая строка; сплошное полотно текста недопустимо;",
+        f"- абзац — 2–4 предложения, не длиннее {PARAGRAPH_MAX_CHARS} символов;",
+        "- никаких маркированных и нумерованных списков, никаких Markdown-маркеров "
+        "(**, __, #, обратные кавычки) и никаких URL.",
+    ]
+
+
 EDITOR_SYSTEM_PROMPT = (
     "Ты требовательный выпускающий редактор AI-издания. Тебе присылают готовый "
     "текст, и ты решаешь, можно ли его публиковать. Ты не переписываешь текст: "
@@ -155,6 +237,11 @@ EDITOR_SYSTEM_PROMPT = (
     "автор мог их исправить за один заход. Замечание без конкретной цитаты и "
     "без предложенного исправления бесполезно. Не придирайся к стилю ради "
     "придирки: если материал готов, так и скажи. "
+    "Вёрстку проверяй так же строго, как факты: читатель видит текст блоками, "
+    "поэтому отсутствие заголовка отдельной строкой, подзаголовок, склеенный с "
+    "абзацем, пропущенный финальный блок с выводом или сплошное полотно без "
+    "пустых строк — это замечание уровня blocker по критерию structure, даже "
+    "если содержание безупречно. "
     "Отвечай только JSON без пояснений и без Markdown."
 )
 
@@ -176,6 +263,10 @@ REVISION_SYSTEM_PROMPT = (
     "списком замечаний. Выпусти исправленную версию: устрани каждое замечание, "
     "сохрани всё, что было хорошо, и не переписывай материал с нуля. "
     "Не выдумывай новых фактов — работай только с переданными источниками. "
+    "Исправленная версия обязана быть свёрстана по разметке из задания: "
+    "заголовок отдельной строкой, вводный абзац, блоки с подзаголовками на "
+    f"отдельных строках и финальный блок «{CONCLUSION_HEADING}», между блоками — "
+    "пустая строка. "
     "Не отвечай редактору и не комментируй правки. "
     "Отвечай только готовым текстом статьи."
 )
@@ -450,6 +541,221 @@ _MARKDOWN_PATTERNS = (
 
 _URL_PATTERN = re.compile(r"https?://\S+|\bwww\.\S+", re.IGNORECASE)
 
+_BULLET_PREFIX = re.compile(r"^[ \t]*(?:[-–—*•·]|\d{1,2}[.)])[ \t]+")
+
+# A subheading glued to the first sentence of its own paragraph: the failure the
+# console cannot recover from, because it splits blocks on blank lines only. The
+# remainder has to be long enough to be a paragraph, so "По данным отчёта: 12%"
+# stays one sentence.
+_INLINE_HEADING = re.compile(
+    rf"^([^.!?:\n]{{8,{SUBHEADING_MAX_CHARS - 1}}}:)[ \t]+(\S[^\n]{{40,}})$"
+)
+
+_CONCLUSION_LINE = re.compile(
+    r"^что (?:это|всё это) значит(?: для [а-яё]+)?\s*[:?!.]*$", re.IGNORECASE
+)
+
+# The closing heading swallowed by the preceding sentence -- the shape a weaker
+# model reproduces most often ("...множеством агентов. Что это значит для
+# индустрии? Применение..."). Matched only at a sentence boundary and only when
+# what follows opens a new sentence, so an ordinary clause carrying the same
+# words is left alone.
+_CONCLUSION_INLINE = re.compile(
+    r"(?:(?<=[.!?…])[ \t]+|^)"
+    r"(Что (?:это|всё это) значит(?: для [а-яё]+)?)"
+    r"[ \t]*[:?!.]*[ \t]*(?=\n|$|[А-ЯЁ])",
+    re.MULTILINE,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class StructureReport:
+    """What the layout of a body actually is, measured rather than judged.
+
+    `deterministic_checks()` renders this into the editor prompt for the same
+    reason it renders the character count: a structural defect is arithmetic
+    over blank lines, and handing the editor the measurement stops it from
+    guessing at one.
+    """
+
+    blocks: tuple[str, ...]
+    headline: str
+    subheadings: tuple[str, ...]
+    paragraphs: tuple[str, ...]
+    conclusion_index: int
+    longest_paragraph: int
+
+    @property
+    def has_headline(self) -> bool:
+        return bool(self.headline)
+
+    @property
+    def has_conclusion(self) -> bool:
+        return self.conclusion_index >= 0
+
+
+def split_blocks(text: str) -> list[str]:
+    """Blocks as the reader sees them: text separated by at least one blank line."""
+    return [
+        block.strip()
+        for block in re.split(r"\n{2,}", (text or "").strip())
+        if block.strip()
+    ]
+
+
+def is_subheading(block: str) -> bool:
+    """A short standalone line ending in a colon -- what the console styles as one."""
+    line = block.strip()
+    if not line or "\n" in line:
+        return False
+    if _CONCLUSION_LINE.match(line):
+        return True
+    return line.endswith(":") and len(line) <= SUBHEADING_MAX_CHARS
+
+
+def _is_conclusion(block: str) -> bool:
+    lowered = block.strip().lower()
+    return lowered.startswith("что это значит") or lowered.startswith("what this means")
+
+
+def analyze_structure(body: str) -> StructureReport:
+    blocks = tuple(split_blocks(body))
+    headline = ""
+    if blocks:
+        first = blocks[0]
+        if (
+            "\n" not in first
+            and len(first) <= HEADLINE_MAX_CHARS
+            and not is_subheading(first)
+        ):
+            headline = first
+    body_blocks = blocks[1:] if headline else blocks
+    subheadings = tuple(block for block in body_blocks if is_subheading(block))
+    paragraphs = tuple(block for block in body_blocks if not is_subheading(block))
+    conclusion_index = next(
+        (index for index, block in enumerate(blocks) if _is_conclusion(block)),
+        -1,
+    )
+    return StructureReport(
+        blocks=blocks,
+        headline=headline,
+        subheadings=subheadings,
+        paragraphs=paragraphs,
+        conclusion_index=conclusion_index,
+        longest_paragraph=max((len(block) for block in paragraphs), default=0),
+    )
+
+
+def _split_inline_heading(line: str) -> tuple[str, str]:
+    match = _INLINE_HEADING.match(line)
+    if not match:
+        return "", ""
+    heading = match.group(1).strip()
+    if " " not in heading.rstrip(":"):
+        return "", ""
+    return heading, match.group(2).strip()
+
+
+def _normalize_block(block: str) -> list[str]:
+    result: list[str] = []
+    sentences: list[str] = []
+
+    def flush() -> None:
+        if sentences:
+            result.append(" ".join(sentences))
+            sentences.clear()
+
+    for raw_line in block.split("\n"):
+        line = raw_line.strip()
+        if not line:
+            continue
+        bullet = _BULLET_PREFIX.match(line)
+        if bullet:
+            item = line[bullet.end():].strip()
+            if item:
+                flush()
+                result.append(f"— {item}")
+            continue
+        if is_subheading(line):
+            flush()
+            result.append(line)
+            continue
+        heading, remainder = _split_inline_heading(line)
+        if heading:
+            flush()
+            result.append(heading)
+            sentences.append(remainder)
+            continue
+        sentences.append(line)
+    flush()
+    return [item for item in result if item]
+
+
+def normalize_structure(text: str) -> str:
+    """Rebuild the block layout of a body the model returned as a wall of text.
+
+    The prompts ask for the skeleton; this is the answer to a model that ignores
+    it anyway -- subheadings glued to their paragraphs, list markers, the closing
+    heading swallowed by the previous sentence. The console splits blocks on
+    blank lines, so a missing blank line is invisible to the reader: recovering
+    it is the difference between a formatted post and one long paragraph.
+
+    It only moves text between blocks. Nothing is rewritten, dropped or invented,
+    a body that already follows the skeleton passes through unchanged, and a
+    second pass changes nothing.
+    """
+    source = (text or "").strip()
+    if not source:
+        return ""
+    source = _CONCLUSION_INLINE.sub(lambda match: f"\n\n{match.group(1)}:\n\n", source)
+    blocks: list[str] = []
+    for raw_block in re.split(r"\n{2,}", source):
+        blocks.extend(_normalize_block(raw_block))
+    return "\n\n".join(blocks)
+
+
+def structure_checks(body: str) -> list[str]:
+    """Layout facts for the editor prompt, phrased as verdicts it must not re-derive."""
+    report = analyze_structure(body)
+    checks: list[str] = []
+
+    if report.has_headline:
+        checks.append(f"заголовок: отдельная строка, {len(report.headline)} символов")
+    else:
+        first = report.blocks[0] if report.blocks else ""
+        checks.append(
+            f"ЗАГОЛОВКА НЕТ отдельной строкой — первый блок это абзац из {len(first)} "
+            f"символов (лимит заголовка {HEADLINE_MAX_CHARS})"
+        )
+
+    count = len(report.subheadings)
+    if MIN_SEMANTIC_BLOCKS <= count <= MAX_SEMANTIC_BLOCKS:
+        checks.append(f"подзаголовков-строк: {count} — в норме")
+    else:
+        checks.append(
+            f"подзаголовков-строк: {count} — вне нормы "
+            f"{MIN_SEMANTIC_BLOCKS}–{MAX_SEMANTIC_BLOCKS}; подзаголовок должен стоять "
+            "отдельной строкой и заканчиваться двоеточием"
+        )
+
+    if not report.has_conclusion:
+        checks.append(f"финального блока «{CONCLUSION_HEADING}» НЕТ")
+    elif report.conclusion_index < len(report.blocks) - 1:
+        checks.append(f"финальный блок «{CONCLUSION_HEADING}» есть")
+    else:
+        checks.append(
+            f"строка «{CONCLUSION_HEADING}» есть, но за ней НЕТ абзаца с выводом"
+        )
+
+    if report.longest_paragraph > PARAGRAPH_MAX_CHARS:
+        checks.append(
+            f"самый длинный абзац: {report.longest_paragraph} символов — ПОЛОТНО, "
+            f"максимум {PARAGRAPH_MAX_CHARS}; его нужно разбить на блоки"
+        )
+    else:
+        checks.append(f"самый длинный абзац: {report.longest_paragraph} символов")
+    return checks
+
 
 def deterministic_checks(body: str, *, min_chars: int, max_chars: int) -> list[str]:
     """Mechanical facts about the body, measured in Python.
@@ -483,8 +789,8 @@ def deterministic_checks(body: str, *, min_chars: int, max_chars: int) -> list[s
     if urls:
         checks.append(f"в тексте есть URL ({len(urls)} шт.) — их быть не должно")
 
-    paragraphs = [block for block in re.split(r"\n{2,}", text.strip()) if block.strip()]
-    checks.append(f"абзацев: {len(paragraphs)}")
+    checks.append(f"блоков (разделённых пустой строкой): {len(split_blocks(text))}")
+    checks.extend(structure_checks(text))
     return checks
 
 
@@ -523,6 +829,8 @@ def build_editor_prompt(
             "",
             "Критерии (оценка от 1 до 5 по каждому):",
             *_render_criteria(criteria),
+            "",
+            *render_structure_template(digest=digest),
             "",
             "Автоматические проверки (считаны программой, они верны — не оспаривай их):",
             *[f"- {check}" for check in checks],
@@ -595,8 +903,9 @@ def build_revision_prompt(
             "Требования, которые должны остаться выполненными:",
             *_render_criteria(criteria),
             f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
-            "- только обычный текст: без Markdown-маркеров **, __, # и обратных кавычек;",
-            "- без URL и без мета-описаний процесса подготовки.",
+            "- без мета-описаний процесса подготовки.",
+            "",
+            *render_structure_template(digest=digest),
             "",
             "Источники (единственный допустимый источник фактов):",
             *_render_sources(sources),

@@ -11,9 +11,16 @@ from dataclasses import dataclass, field
 from app.config import Settings
 from app.dedup import source_link_language, unique_news_items, unique_source_links
 from app.editorial_review import (
+    CONCLUSION_HEADING,
+    CONCLUSION_HEADING_EN,
     EDITOR_SYSTEM_PROMPT,
     FACT_CHECK_SYSTEM_PROMPT,
+    HEADLINE_MAX_CHARS,
+    MAX_SEMANTIC_BLOCKS,
+    MIN_SEMANTIC_BLOCKS,
+    PARAGRAPH_MAX_CHARS,
     REVISION_SYSTEM_PROMPT,
+    SUBHEADING_MAX_CHARS,
     ReviewCandidate,
     ReviewVerdict,
     build_editor_prompt,
@@ -22,9 +29,11 @@ from app.editorial_review import (
     criteria_for,
     deterministic_checks,
     is_ready,
+    normalize_structure,
     parse_fact_check,
     parse_review,
     pick_best,
+    render_structure_template,
 )
 from app.http_client import get_json, post_bytes, post_json, short_error
 from app.models import NormalizedNewsItem, SourceLink
@@ -136,13 +145,29 @@ class PromptLogEntry:
 class ContentGenerator:
     """Content/image generator with real-provider and local fallback modes."""
 
+    # The layout is spelled out as a skeleton rather than described, and the
+    # separators are named literally ("пустая строка", "отдельная строка"):
+    # a weaker model reads "структурированно" as an adjective and answers with
+    # one paragraph, but it does copy a shape it can see. The same contract is
+    # rendered into the user prompt by `render_structure_template()`, checked by
+    # the editor agent and repaired by `normalize_structure()`.
     POST_SYSTEM_PROMPT = (
         "Ты аналитический редактор AI-издания. Пиши самостоятельный аналитический материал "
         "на русском языке. Без мета-описаний процесса («тема дня», «ниже обзор», "
-        "«собрано из источников»). Начинай с факта или вопроса. Пиши конкретно и структурированно: "
-        "короткий заголовок, вводный абзац, 2–4 смысловых блока с конкретными практиками или "
-        "событиями, затем вывод «что это значит». Не перечисляй URL. "
-        "Используй обычный текст с абзацами и короткими подзаголовками без Markdown-разметки: "
+        "«собрано из источников»). Начинай с факта или вопроса. "
+        "Материал верстается блоками, и разметка так же обязательна, как содержание:\n"
+        f"1) заголовок — первая строка, до {HEADLINE_MAX_CHARS} символов, без точки в конце;\n"
+        "2) вводный абзац — 2–3 предложения сразу с главного факта или вопроса;\n"
+        f"3) {MIN_SEMANTIC_BLOCKS}–{MAX_SEMANTIC_BLOCKS} смысловых блока: у каждого "
+        f"подзаголовок ОТДЕЛЬНОЙ строкой до {SUBHEADING_MAX_CHARS} символов с двоеточием "
+        "в конце, а текст блока — со следующего абзаца;\n"
+        f"4) финальный блок открывается строкой «{CONCLUSION_HEADING}», вывод — "
+        "следующим абзацем.\n"
+        "Между всеми блоками — пустая строка. Никогда не ставь подзаголовок в одну строку "
+        "с текстом абзаца и не выдавай материал сплошным полотном. "
+        f"Абзац — 2–4 предложения, не длиннее {PARAGRAPH_MAX_CHARS} символов. "
+        "Не перечисляй URL и не используй маркированные или нумерованные списки. "
+        "Используй обычный текст без Markdown-разметки: "
         "не добавляй **, __, #, обратные кавычки и другие служебные маркеры. "
         "Объём текста: строго от 900 до 1400 символов включая пробелы и знаки препинания."
     )
@@ -153,9 +178,18 @@ class ContentGenerator:
         "обзор на русском языке: что было главным на неделе, какие сюжеты "
         "повторялись, какие выводы можно сделать. Не пересказывай посты по "
         "очереди и не нумеруй дни. Без мета-описаний процесса сборки и без URL. "
-        "Используй обычный текст с абзацами и короткими подзаголовками без "
-        "Markdown-разметки: не добавляй **, __, #, обратные кавычки и другие "
-        "служебные маркеры. "
+        "Разметка обязательна и совпадает с разметкой дневного поста:\n"
+        f"1) заголовок — первая строка, до {HEADLINE_MAX_CHARS} символов, без точки в конце;\n"
+        "2) вводный абзац — сквозной тезис недели;\n"
+        f"3) {MIN_SEMANTIC_BLOCKS}–{MAX_SEMANTIC_BLOCKS} блока с повторяющимися сюжетами "
+        f"недели: подзаголовок ОТДЕЛЬНОЙ строкой до {SUBHEADING_MAX_CHARS} символов "
+        "с двоеточием, текст блока — со следующего абзаца;\n"
+        f"4) финальный блок открывается строкой «{CONCLUSION_HEADING}».\n"
+        "Между всеми блоками — пустая строка; подзаголовок никогда не стоит в одной "
+        f"строке с текстом абзаца. Абзац — не длиннее {PARAGRAPH_MAX_CHARS} символов. "
+        "Никаких маркированных и нумерованных списков. "
+        "Используй обычный текст без Markdown-разметки: не добавляй **, __, #, "
+        "обратные кавычки и другие служебные маркеры. "
         "Объём текста: строго от 900 до 1400 символов включая пробелы и знаки препинания."
     )
 
@@ -164,11 +198,15 @@ class ContentGenerator:
         "finished Russian editorial piece and produce its English edition. This is "
         "editorial localisation, not a word-for-word transcription: keep every fact, "
         "figure, product name and conclusion of the original, but write natural "
-        "English prose. Preserve the structure exactly: the same headline line, the "
-        "same paragraph breaks, the same short subheadings, and the same closing "
-        "block. Do not add commentary, notes about the translation, or URLs. "
-        "Use plain text with paragraphs and short subheadings, without Markdown "
-        "markup: no **, __, #, backticks or other service markers. "
+        "English prose. The layout is part of the translation and must survive it "
+        "block for block: the headline stays a single first line, every subheading "
+        "stays on a line of its own ending with a colon, every paragraph stays a "
+        "paragraph, and blocks stay separated by a blank line. Never merge a "
+        "subheading into the paragraph that follows it. Render the closing block "
+        f"heading as «{CONCLUSION_HEADING_EN}». "
+        "Do not add commentary, notes about the translation, or URLs. "
+        "Use plain text without Markdown markup: no **, __, #, backticks or other "
+        "service markers, and no bulleted or numbered lists. "
         "Answer with the English text only."
     )
 
@@ -572,15 +610,13 @@ class ContentGenerator:
         max_chars = self.settings.post_body_max_chars
         lines = [
             f"Подготовь недельный AI-дайджест за неделю, завершающуюся {week_key}.",
-            "Формат ответа:",
-            "1) Заголовок: главный итог недели, без мета-фраз вроде «дайджест недели».",
-            "2) Вводный абзац: сквозной тезис недели.",
-            "3) 2–4 блока: повторяющиеся сюжеты и заметные события недели.",
-            "4) Финальный блок «Что это значит для индустрии:» с выводом.",
-            "Требования:",
+            "",
+            *render_structure_template(digest=True),
+            "",
+            "Содержательные требования:",
             "- собери связный обзор недели, а не пересказ постов по очереди;",
-            "- конкретно и по делу, без воды и без URL;",
-            "- только обычный текст: без Markdown-маркеров **, __, # и обратных кавычек;",
+            "- заголовок — главный итог недели, без мета-фраз вроде «дайджест недели»;",
+            "- конкретно и по делу, без воды;",
             f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
             "- опирайся только на приведённые публикации, не выдумывай факты.",
             "",
@@ -663,10 +699,13 @@ class ContentGenerator:
                 "Produce the English edition of the finished Russian piece below.",
                 "Requirements:",
                 "- keep every fact, figure, product name and conclusion of the original;",
-                "- keep the structure: headline line, paragraphs, short subheadings,",
-                "  and the closing block that states what this means for the industry;",
+                "- keep the layout block for block: the headline stays the single first",
+                "  line, every subheading stays on its own line ending with a colon, and",
+                "  blocks stay separated by a blank line;",
+                "- never merge a subheading into the paragraph that follows it;",
+                f"- render the closing block heading as \"{CONCLUSION_HEADING_EN}\";",
                 "- write natural editorial English, not a word-for-word transcription;",
-                "- plain text only: no **, __, # or backticks, and no URLs;",
+                "- plain text only: no **, __, # or backticks, no lists, and no URLs;",
                 f"- length of the finished text: {min_chars} to {max_chars} characters",
                 "  including spaces;",
                 "- answer with the English text only, without notes about the translation.",
@@ -902,7 +941,7 @@ class ContentGenerator:
                 self._as_sentence(fact) for fact in more_facts
             )
         conclusion = (
-            "Что это значит для индустрии:\n"
+            f"{CONCLUSION_HEADING}\n\n"
             f"Тема «{label}» перестаёт быть набором разрозненных новостей и складывается "
             "в набор рабочих практик. Команды, которые раньше других собирают такие сигналы "
             "в систему решений, получают преимущество в скорости и доверии пользователей. "
@@ -983,19 +1022,25 @@ class ContentGenerator:
 
     @staticmethod
     def clean_editorial_text(body: str) -> str:
-        """Remove model formatting artifacts while preserving readable paragraphs."""
+        """Strip model formatting artifacts, then restore the block layout.
+
+        The list markers used to be deleted in place, which left the items as
+        single-newline lines inside one block -- invisible to a reader, because
+        the console splits blocks on blank lines only. `normalize_structure()`
+        turns them into blocks instead, and repairs the rest of the layout a
+        model returned as a wall of text.
+        """
         text = body.replace("\r\n", "\n").replace("\r", "\n").strip()
         text = re.sub(r"```(?:\w+)?\s*", "", text)
         text = text.replace("```", "").replace("`", "")
         text = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", text)
-        text = re.sub(r"(?m)^\s*[-*•]\s+", "", text)
         text = re.sub(r"\*\*(.+?)\*\*", r"\1", text, flags=re.DOTALL)
         text = re.sub(r"__(.+?)__", r"\1", text, flags=re.DOTALL)
         text = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"\1", text)
         text = re.sub(r"(?<!_)_([^_\n]+)_(?!_)", r"\1", text)
         text = re.sub(r"[ \t]+\n", "\n", text)
         text = re.sub(r"\n{3,}", "\n\n", text)
-        return text.strip()
+        return normalize_structure(text)
 
     @staticmethod
     def _local_headline(lead_fact: str, label: str) -> str:
@@ -1342,18 +1387,16 @@ class ContentGenerator:
         max_chars = self.settings.post_body_max_chars
         lines = [
             f"Подготовь русскоязычный аналитический пост по теме: {topic_label(topic)}.",
-            "Формат ответа:",
-            "1) Заголовок: факт или вопрос, без мета-фраз вроде «тема дня» / «обзор источников».",
-            "2) Вводный абзац: сразу с факта или тезиса, без описания процесса сборки.",
-            "3) 2–4 структурированных блока: конкретные практики, решения или события.",
-            "4) Финальный блок «Что это значит для индустрии:» с выводом.",
-            "Требования:",
+            "",
+            *render_structure_template(),
+            "",
+            "Содержательные требования:",
             "- пиши как самостоятельный аналитический материал, а не техническую сводку;",
-            "- конкретно и по делу, без воды и без URL;",
-            "- только обычный текст: без Markdown-маркеров **, __, # и обратных кавычек;",
+            "- заголовок — факт или вопрос, без мета-фраз вроде «тема дня» / «обзор источников»;",
+            "- каждый блок сообщает то, чего читатель не знал: компании, продукты, цифры, практики;",
+            "- конкретно и по делу, без воды;",
             f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
-            "- опирайся только на заголовки и краткие описания источников, не выдумывай факты;",
-            "- можно использовать короткие подзаголовки и абзацы, но не маркированный список ссылок.",
+            "- опирайся только на заголовки и краткие описания источников, не выдумывай факты.",
             "",
             "Новости:",
         ]

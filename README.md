@@ -98,11 +98,11 @@ Compatibility/operations endpoints: `GET /feed`, `GET /moderation/drafts`, `GET 
 1. Ingestion and normalization of source news.
 2. LLM-first thematic selection for the day topic (with keyword fallback).
 3. Deduplication and quota-aware selection.
-4. RU article generation as one coherent summary/review of the selected source articles, not a link list.
+4. RU article generation as one coherent summary/review of the selected source articles, not a link list, laid out according to the structure contract (see "Post structure" below).
 5. Multi-agent editorial review of the generated body (see "Editorial review" below): an
    editor agent scores it against explicit quality criteria and the author agent revises,
    for at most `EDITORIAL_REVIEW_MAX_ROUNDS` exchanges.
-6. `body_ru` is cleaned of model Markdown artifacts and enforced to 900–1400 characters; the UI safely renders editorial paragraphs and subheadings. Sources are stored as `{title, url, language}` plus `title_en` for a translated headline, and rendered as a numbered list of title hyperlinks.
+6. `body_ru` is cleaned of model Markdown artifacts, its block layout is restored by `normalize_structure()`, and it is enforced to 900–1400 characters; the UI safely renders editorial paragraphs and subheadings. Sources are stored as `{title, url, language}` plus `title_en` for a translated headline, and rendered as a numbered list of title hyperlinks.
 7. English edition of the approved `body_ru` through one extra call to the
    selected text provider; it is mandatory unless `TRANSLATION_REQUIRED=false`.
    The headlines of non-English sources are translated in one batched call and
@@ -114,6 +114,57 @@ Compatibility/operations endpoints: `GET /feed`, `GET /moderation/drafts`, `GET 
 12. A partial unique index enforces one public daily post per `post_date`; publishing/restoring a replacement automatically unpublishes the previous public version.
 13. Covers can be replaced on their own: `regenerate_image` reruns only the image flow over the unchanged `body_ru`, for both a daily draft and the Sunday digest.
 14. Every draft and digest records the networks that actually produced it (`metadata_json.content_provider`, `metadata_json.image_provider`); the public subtitle credits them as `ИИ: DeepSeek/YandexART`.
+
+## Post structure
+
+The prompt used to ask for a "structured" post in prose: *short headline, lead
+paragraph, 2-4 blocks, then a "what this means" conclusion*. A strong model
+complied; a weaker one (GigaChat in particular) read the adjective and answered
+with a single wall of text -- no headline line, subheadings swallowed by their
+own paragraphs, and the closing heading buried mid-sentence. The console splits
+blocks on blank lines only, so a missing blank line is invisible to the reader.
+
+The layout is now a contract with three enforcement points, all of them in
+`app/editorial_review.py`:
+
+- **One skeleton, quoted verbatim.** `render_structure_template()` writes the
+  layout out as a shape the model can copy -- headline line, lead paragraph,
+  `MIN_SEMANTIC_BLOCKS`-`MAX_SEMANTIC_BLOCKS` blocks each opening with its own
+  subheading line, then the block that starts with `CONCLUSION_HEADING`
+  (`Что это значит для индустрии:`) -- plus the rules that name the separators
+  literally. The author prompt, the revision prompt and the editor prompt all
+  splice in the same lines, and `POST_SYSTEM_PROMPT` / `DIGEST_SYSTEM_PROMPT`
+  state the same layout as a numbered contract. The digest variant differs only
+  in what a block is about.
+- **The editor is handed measurements, not impressions.** `analyze_structure()`
+  reports the headline line, the subheading lines, where the conclusion block
+  sits and the longest paragraph; `structure_checks()` renders that into the
+  editor prompt next to the character count, in the same "these are correct, do
+  not dispute them" section. A missing headline line, a subheading count outside
+  the range, an absent conclusion block and a paragraph over
+  `PARAGRAPH_MAX_CHARS` each arrive as a stated fact, and the editor's system
+  prompt makes them `structure` blockers regardless of how good the content is.
+- **What the model still gets wrong is repaired mechanically.**
+  `normalize_structure()` runs inside `clean_editorial_text()`, so it covers
+  every path into storage. It splits a subheading off the paragraph glued to it,
+  turns list items into blocks of their own (they used to have their markers
+  deleted in place, which left them as invisible single-newline lines), and
+  lifts the closing heading out of the sentence that swallowed it. It only moves
+  text between blocks: nothing is rewritten, dropped or invented, a body that
+  already follows the skeleton passes through untouched, and a second pass
+  changes nothing.
+
+Two consequences worth knowing:
+
+- A subheading with no colon and no line break of its own is not recoverable by
+  code -- it is indistinguishable from a sentence. That case is what the editor
+  loop is for, and it is why the structure measurements go into its prompt.
+- `app/static/index.html` mirrors `normalize_structure()` as
+  `normalizeDisplayStructure()`, so bodies stored before this contract landed
+  render as blocks too, without rewriting the database. The English edition is
+  covered by the translation prompt instead, which requires the layout to
+  survive block for block and names the closing heading
+  (`What this means for the industry:`).
 
 ## Editorial review
 
@@ -127,6 +178,10 @@ editor agent in that gap.
   `language` -- as one source of truth rendered into both the editor's prompt
   and the author's revision instructions. The editor scores each 1-5 and states
   issues at `blocker` / `major` / `minor`.
+- **Layout is judged like content.** `structure` is measured before it is
+  judged: the editor prompt carries the skeleton it must check against and the
+  numbers `analyze_structure()` read off the body (see "Post structure" above),
+  so a wall of text is a blocker even when every fact in it is sound.
 - **Readiness is decided in Python, not by the model's word.** A body is ready
   only when the editor answered `approve`, left no blocking issue, and reported
   no score below `EDITORIAL_REVIEW_MIN_SCORE`.

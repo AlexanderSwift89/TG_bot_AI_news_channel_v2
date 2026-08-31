@@ -1987,13 +1987,76 @@
       window.setTimeout(() => toast.remove(), 5200);
     }
 
+    // Mirrors `normalize_structure()` in app/editorial_review.py. Bodies stored
+    // before the structure contract landed are still one wall of text, and this
+    // renderer splits blocks on blank lines only -- running the same repair here
+    // makes a legacy post read like a new one without rewriting the database.
+    const DISPLAY_SUBHEADING_MAX = 70;
+    const BULLET_PREFIX = /^[ \t]*(?:[-–—*•·]|\d{1,2}[.)])[ \t]+/;
+    const CONCLUSION_LINE = /^что (?:это|всё это) значит(?: для [а-яё]+)?\s*[:?!.]*$/i;
+    const CONCLUSION_AFTER_SENTENCE =
+      /([.!?…])[ \t]+(Что (?:это|всё это) значит(?: для [а-яё]+)?)[ \t]*[:?!.]*[ \t]*(?=\n|$|[А-ЯЁ])/g;
+    const CONCLUSION_AT_LINE_START =
+      /^(Что (?:это|всё это) значит(?: для [а-яё]+)?)[ \t]*[:?!.]*[ \t]*(?=\n|$|[А-ЯЁ])/gm;
+    const INLINE_HEADING = /^([^.!?:\n]{8,69}:)[ \t]+(\S[^\n]{40,})$/;
+
+    function isDisplaySubheading(line) {
+      const value = line.trim();
+      if (!value) return false;
+      if (CONCLUSION_LINE.test(value)) return true;
+      return value.endsWith(":") && value.length <= DISPLAY_SUBHEADING_MAX;
+    }
+
+    function normalizeDisplayStructure(text) {
+      const source = text
+        .replace(CONCLUSION_AFTER_SENTENCE, "$1\n\n$2:\n\n")
+        .replace(CONCLUSION_AT_LINE_START, "$1:\n\n");
+      const blocks = [];
+      source.split(/\n{2,}/).forEach((rawBlock) => {
+        let sentences = [];
+        const flush = () => {
+          if (sentences.length) {
+            blocks.push(sentences.join(" "));
+            sentences = [];
+          }
+        };
+        rawBlock.split("\n").forEach((rawLine) => {
+          const line = rawLine.trim();
+          if (!line) return;
+          const bullet = line.match(BULLET_PREFIX);
+          if (bullet) {
+            const item = line.slice(bullet[0].length).trim();
+            if (item) {
+              flush();
+              blocks.push(`— ${item}`);
+            }
+            return;
+          }
+          if (isDisplaySubheading(line)) {
+            flush();
+            blocks.push(line);
+            return;
+          }
+          const inline = line.match(INLINE_HEADING);
+          if (inline && inline[1].replace(/:$/, "").includes(" ")) {
+            flush();
+            blocks.push(inline[1].trim());
+            sentences.push(inline[2].trim());
+            return;
+          }
+          sentences.push(line);
+        });
+        flush();
+      });
+      return blocks.filter(Boolean).join("\n\n");
+    }
+
     function cleanDisplayText(value) {
-      return String(value || "")
+      const stripped = String(value || "")
         .replace(/\r\n?/g, "\n")
         .replace(/```(?:\w+)?/g, "")
         .replace(/`/g, "")
         .replace(/^\s{0,3}#{1,6}\s*/gm, "")
-        .replace(/^\s*[-*•]\s+/gm, "")
         .replace(/\*\*([\s\S]+?)\*\*/g, "$1")
         .replace(/__([\s\S]+?)__/g, "$1")
         .replace(/(^|[^\*])\*([^*\n]+)\*(?!\*)/g, "$1$2")
@@ -2001,6 +2064,7 @@
         .replace(/[ \t]+\n/g, "\n")
         .replace(/\n{3,}/g, "\n\n")
         .trim();
+      return normalizeDisplayStructure(stripped);
     }
 
     function renderEditorialText(container, value, omitFirstLine = false) {
