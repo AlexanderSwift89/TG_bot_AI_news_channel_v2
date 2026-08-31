@@ -261,20 +261,20 @@ Pipeline limitation: backend не хранит runs. И `/latest`, и `/{run_id}
 
 ### Favicon
 
-Обязательный набор в `app/static/` и в production-артефакте REG.RU:
+В `app/static/` и в production-артефакте REG.RU только канонические файлы:
 
-- `favicon.svg` — основной знак (точка сигнала и кольцо на плашке `#17201f`); для Яндекса и современных вкладок;
-- `favicon.ico` — слои 32×32 и 48×48; 48×48 нужен краулерам, которые берут только `/favicon.ico`;
-- `icon-192.png` — PNG ≥ 48×48, который главная отдаёт первым `rel="icon"`: Google Search не берёт SVG в сниппете;
-- `apple-touch-icon.png` — 180×180;
-- `icon-512.png`;
+- `icon-192.png` — 256×256, первый `rel="icon"` для Google Search / Яндекса;
+- `favicon.ico` — слои 32×32 и 256×256;
+- `icon-512.png`, `apple-touch-icon.png` — тот же 256×256 растр;
 - `site.webmanifest`;
 - `robots.txt`, разрешающий обход frontend и указывающий sitemap;
 - `sitemap.xml` с канонической главной `https://ainewsdesk.ru/`;
 - `theme-color: #f4f1ea`.
 
-Знак без градиентов и без текста `SD`. Пересборка растров: `python scripts/generate_favicons.py`.
-После деплоя иконка в выдаче появляется только после обхода: Яндекс Вебмастер → Переобход страниц; Google Search Console → проверка URL главной. До обхода в сниппете может быть глобус.
+SVG и промежуточные `*_new` файлы в каталоге не хранятся. Пересборка копий:
+`python scripts/generate_favicons.py`. После деплоя иконка в выдаче появляется
+только после обхода: Яндекс Вебмастер → Переобход страниц; Google Search Console
+→ проверка URL главной. До обхода в сниппете может быть глобус.
 
 ### Брейкпоинты
 

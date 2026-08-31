@@ -165,9 +165,9 @@ GitHub Actions кладёт в каталог сайта frontend-артефак
 |---|---|
 | `index.html` | публичная лента AI News Desk и кабинет модератора |
 | `runtime-config.js` | `apiBaseUrl` = `https://api.ainewsdesk.ru`, `demoLoginEnabled: false` |
-| `favicon.svg`, `favicon.ico` | вкладка браузера: SVG и ICO со слоями 32×32 и 48×48 |
-| `apple-touch-icon.png` | иконка домашнего экрана iOS, 180×180 |
-| `icon-192.png`, `icon-512.png` | Android / манифест; PNG 192×192 — favicon для Google/Яндекс |
+| `favicon.ico` | ICO со слоями 32×32 и 256×256 |
+| `apple-touch-icon.png` | 256×256, домашний экран iOS |
+| `icon-192.png`, `icon-512.png` | 256×256 PNG; `icon-192.png` — favicon для Google/Яндекс |
 | `site.webmanifest` | имя **AI News Desk**, theme-color `#f4f1ea` |
 | `robots.txt` | разрешает обход публичного сайта и указывает sitemap |
 | `sitemap.xml` | содержит канонический URL главной страницы |
@@ -186,7 +186,7 @@ GitHub Actions кладёт в каталог сайта frontend-артефак
 После успешного запуска `deploy-production` (см. [02-github.ru.md](02-github.ru.md)):
 
 1. В ISPmanager → **Менеджер файлов**: у `index.html`, `runtime-config.js`,
-   `robots.txt`, `sitemap.xml`, `favicon.svg` и `icon-192.png` свежие дата и время.
+   `robots.txt`, `sitemap.xml` и `icon-192.png` свежие дата и время.
 2. Откройте `https://ainewsdesk.ru` в приватном окне браузера.
 3. DevTools (F12) → **Console**: не должно быть ошибок CORS и mixed content.
 4. Вкладка **Network**: запросы `/api/public/...` уходят на
@@ -196,7 +196,7 @@ GitHub Actions кладёт в каталог сайта frontend-артефак
 6. На вкладке браузера отображается favicon сигнала, не иконка по умолчанию.
    `https://ainewsdesk.ru/icon-192.png` и `https://ainewsdesk.ru/favicon.ico`
    возвращают `200 OK` без редиректа. В исходнике главной первым `rel="icon"`
-   стоит PNG 192×192 — Google не показывает SVG в сниппете.
+   стоит PNG 256×256 — Google не показывает SVG в сниппете.
 7. `https://ainewsdesk.ru/robots.txt` возвращает `200 OK` и строку
    `Sitemap: https://ainewsdesk.ru/sitemap.xml`.
 8. `https://ainewsdesk.ru/sitemap.xml` возвращает `200 OK` и содержит
@@ -222,7 +222,8 @@ GitHub Actions кладёт в каталог сайта frontend-артефак
 5. В **Оптимизация сайта → Диагностика** проверьте статус фавиконки
    («Всё в порядке»). Если в выдаче глобус, робот ещё не скачал PNG:
    после успешного деплоя подождите до двух недель или повторите переобход.
-   Google Search игнорирует SVG; для сниппета нужен `icon-192.png`.
+   Google Search игнорирует SVG; для сниппета нужен `/icon-192.png`
+   (256×256).
 6. Если используется `www.ainewsdesk.ru`, настройте постоянный редирект на
    канонический `https://ainewsdesk.ru/`. Иконка на `http`/`www` должна
    совпадать с каноническим доменом, иначе в сниппет может попасть

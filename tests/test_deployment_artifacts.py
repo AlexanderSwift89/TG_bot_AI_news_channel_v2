@@ -42,12 +42,11 @@ def test_frontend_builder_creates_production_safe_artifact(tmp_path: Path) -> No
     assert '<meta name="robots" content="index, follow, max-image-preview:large"' in html
     assert 'href="/icon-192.png"' in html
     assert 'type="image/png"' in html
-    assert 'sizes="192x192"' in html
+    assert 'sizes="256x256"' in html
     runtime_config = (output / "runtime-config.js").read_text(encoding="utf-8")
     assert '"apiBaseUrl": "https://api.signal-desk.example"' in runtime_config
     assert '"demoLoginEnabled": false' in runtime_config
     for filename in (
-        "favicon.svg",
         "favicon.ico",
         "apple-touch-icon.png",
         "icon-192.png",

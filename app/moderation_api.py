@@ -457,10 +457,6 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     def favicon_ico() -> FileResponse:
         return _static_asset("favicon.ico", "image/x-icon")
 
-    @app.get("/favicon.svg", include_in_schema=False)
-    def favicon_svg() -> FileResponse:
-        return _static_asset("favicon.svg", "image/svg+xml")
-
     @app.get("/apple-touch-icon.png", include_in_schema=False)
     def apple_touch_icon() -> FileResponse:
         return _static_asset("apple-touch-icon.png", "image/png")

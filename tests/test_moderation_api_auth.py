@@ -50,20 +50,17 @@ def test_web_ui_has_accessible_editorial_controls(settings, service) -> None:
     assert "alert(" not in response.text
     assert 'rel="icon"' in response.text
     assert 'href="/icon-192.png"' in response.text
-    assert 'sizes="192x192"' in response.text
+    assert 'sizes="256x256"' in response.text
 
 
 def test_brand_assets_are_served(settings, service) -> None:
     client = TestClient(build_app(settings=settings, service=service))
 
-    svg = client.get("/favicon.svg")
     ico = client.get("/favicon.ico")
     png = client.get("/icon-192.png")
     manifest = client.get("/site.webmanifest")
     apple = client.get("/apple-touch-icon.png")
 
-    assert svg.status_code == 200
-    assert "image/svg+xml" in svg.headers["content-type"]
     assert ico.status_code == 200
     assert png.status_code == 200
     assert png.headers["content-type"].startswith("image/png")

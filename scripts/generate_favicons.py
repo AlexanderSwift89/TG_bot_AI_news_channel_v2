@@ -1,8 +1,10 @@
-"""Rasterize the AI News Desk signal mark into PNG and ICO assets.
+"""Keep production favicon rasters in sync.
 
-Search crawlers ignore SVG and historically skip 16×16 / 32×32 ICO files.
-`favicon.ico` therefore includes a 48×48 layer, and the homepage links
-`icon-192.png` as `rel="icon"` for Google Search and Yandex.
+Canonical files in `app/static/`:
+
+- `icon-192.png` — 256×256 search PNG (`rel="icon"`)
+- `icon-512.png`, `apple-touch-icon.png` — same 256×256 raster
+- `favicon.ico` — 32×32 and 256×256 PNG layers
 """
 
 from __future__ import annotations
@@ -13,6 +15,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC_DIR = ROOT / "app" / "static"
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 INK = (23, 32, 31, 255)
 PAPER = (244, 241, 234, 255)
@@ -26,7 +30,7 @@ def encode_png(width: int, pixels: bytes) -> bytes:
     height = width
     raw = b"".join(b"\x00" + pixels[y * width * 4 : (y + 1) * width * 4] for y in range(height))
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(raw, 9)) + _chunk(b"IEND", b"")
+    return PNG_SIGNATURE + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(raw, 9)) + _chunk(b"IEND", b"")
 
 
 def write_png(path: Path, width: int, pixels: bytes) -> None:
@@ -99,18 +103,51 @@ def ico_layer_sizes(data: bytes) -> list[int]:
     return sizes
 
 
+def ico_png_layers(data: bytes) -> list[tuple[int, bytes]]:
+    count = struct.unpack_from("<H", data, 4)[0]
+    layers: list[tuple[int, bytes]] = []
+    for index in range(count):
+        entry = 6 + index * 16
+        width = data[entry]
+        size = 256 if width == 0 else width
+        nbytes, offset = struct.unpack_from("<II", data, entry + 8)
+        layers.append((size, data[offset : offset + nbytes]))
+    return layers
+
+
 def png_dimensions(data: bytes) -> tuple[int, int]:
     return struct.unpack(">II", data[16:24])
 
 
+def read_png_file(path: Path, expected_size: int) -> bytes:
+    if not path.is_file():
+        raise FileNotFoundError(f"missing favicon source: {path.name}")
+    data = path.read_bytes()
+    if data[:8] != PNG_SIGNATURE:
+        raise ValueError(f"{path.name} is not a PNG")
+    width, height = png_dimensions(data)
+    if (width, height) != (expected_size, expected_size):
+        raise ValueError(
+            f"{path.name} must be {expected_size}×{expected_size}, got {width}×{height}"
+        )
+    return data
+
+
+def assemble_canonical_favicons(static_dir: Path | None = None) -> None:
+    output_dir = static_dir or STATIC_DIR
+    output_dir.mkdir(parents=True, exist_ok=True)
+    png_256 = read_png_file(STATIC_DIR / "icon-192.png", 256)
+    layers = dict(ico_png_layers((STATIC_DIR / "favicon.ico").read_bytes()))
+    png_32 = layers.get(32)
+    if not png_32:
+        raise ValueError("favicon.ico must contain a 32×32 PNG layer")
+    write_ico(output_dir / "favicon.ico", [(32, png_32), (256, png_256)])
+    for filename in ("icon-192.png", "icon-512.png", "apple-touch-icon.png"):
+        (output_dir / filename).write_bytes(png_256)
+
+
 def main() -> None:
-    STATIC_DIR.mkdir(parents=True, exist_ok=True)
-    png_32 = encode_png(32, render_mark(32, rounded=True))
-    png_48 = encode_png(48, render_mark(48, rounded=True))
-    write_ico(STATIC_DIR / "favicon.ico", [(32, png_32), (48, png_48)])
-    write_png(STATIC_DIR / "apple-touch-icon.png", 180, render_mark(180, rounded=False))
-    write_png(STATIC_DIR / "icon-192.png", 192, render_mark(192, rounded=True))
-    write_png(STATIC_DIR / "icon-512.png", 512, render_mark(512, rounded=True))
+    assemble_canonical_favicons()
 
 
 if __name__ == "__main__":

@@ -14,7 +14,6 @@ DEFAULT_SITE_URL = "https://ainewsdesk.ru"
 
 STATIC_ASSETS = (
     "index.html",
-    "favicon.svg",
     "favicon.ico",
     "apple-touch-icon.png",
     "icon-192.png",

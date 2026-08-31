@@ -16,7 +16,6 @@ curl --fail --silent --show-error --retry 3 \
 
 if [ -n "$FRONTEND_URL" ]; then
   curl --fail --silent --show-error --retry 3 "$FRONTEND_URL/" >/dev/null
-  curl --fail --silent --show-error --retry 3 "$FRONTEND_URL/favicon.svg" >/dev/null
   curl --fail --silent --show-error --retry 3 "$FRONTEND_URL/favicon.ico" >/dev/null
   curl --fail --silent --show-error --retry 3 "$FRONTEND_URL/icon-192.png" >/dev/null
   curl --fail --silent --show-error --retry 3 "$FRONTEND_URL/robots.txt" |

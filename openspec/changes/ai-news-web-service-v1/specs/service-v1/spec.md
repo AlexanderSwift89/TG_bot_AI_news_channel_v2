@@ -253,8 +253,8 @@ Production frontend SHALL публиковать канонические metada
 - **THEN** `robots.txt` разрешает обход публичного сайта и указывает
   `https://ainewsdesk.ru/sitemap.xml`
 - **AND** sitemap содержит каноническую главную страницу
-- **AND** главная содержит `rel="icon"` на `/icon-192.png` (192×192, `image/png`)
-- **AND** `/favicon.ico` содержит слой не меньше 48×48
+- **AND** главная содержит `rel="icon"` на `/icon-192.png` (256×256, `image/png`)
+- **AND** `/favicon.ico` содержит слои 32×32 и 256×256
 - **AND** API через Caddy возвращает `X-Robots-Tag: noindex, nofollow`
 
 ## Planned после MVP (не требования текущей версии)
