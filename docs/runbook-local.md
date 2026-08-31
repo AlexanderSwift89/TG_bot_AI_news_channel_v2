@@ -545,6 +545,54 @@ Notes:
 - Do not confuse this with `RU_RATIO`/`EN_RATIO`: that quota governs the language
   of the **source articles**, not the language of the publication.
 
+## 7b) Editorial review checks (the multi-agent loop)
+
+After generation an editor agent reads the body, scores it against seven
+criteria, and the author issues a revision. The loop is capped by
+`EDITORIAL_REVIEW_MAX_ROUNDS` (default 2, ceiling 3).
+
+1. Review protocol of the latest draft:
+
+```bash
+curl -s -H "X-Moderator-Token: change-me-token" http://127.0.0.1:8000/api/moderation/pending \
+  | python -c "import json,sys; r=json.load(sys.stdin)['items'][0]['editorial_review']; print(json.dumps(r, ensure_ascii=False, indent=2))"
+```
+
+   `ready` is decided by the service, not by the word the model chose: it is true
+   only when the editor answered `approve`, left no `blocker`/`major` issue, and
+   reported no score below `EDITORIAL_REVIEW_MIN_SCORE`.
+
+2. The whole agent dialogue, with round numbers and answers:
+
+```bash
+curl -s -H "X-Moderator-Token: change-me-token" http://127.0.0.1:8000/api/moderation/<draft_id>/prompts \
+  | python -c "import json,sys; [print(i['kind'], '| round', i['round'] or '-', '|', len(i['response']), 'chars of answer') for i in json.load(sys.stdin)['items']]"
+```
+
+   The same cards appear in the console under **Editorial desk → Generation
+   prompts** as `editorial_review`, `editorial_fact_check` and
+   `editorial_revision`. The **Editorial review** panel above them carries the
+   verdict and the scores.
+
+Notes:
+
+- The loop never fails a generation. An unreachable provider, an unreadable
+  verdict and an empty revision all end it and keep the text that entered it; the
+  reason lands in `metadata_json.editorial_review_error` and the panel reports
+  that no review ran.
+- `EDITORIAL_REVIEW_MAX_ROUNDS=0` disables the loop entirely. It is the kill
+  switch when generation gets too slow: each round costs 1-2 extra model calls
+  and generation is synchronous.
+- `EDITORIAL_FACT_CHECK_ENABLED` turns on a separate fact-checking pass. It runs
+  on the first round only, and only when the editor raised a `grounding` issue.
+  It verifies claims **against the supplied sources**: there is no external
+  verification in this service, so a plausible error copied faithfully from a
+  source will not be caught. Doubts the model raises from its own knowledge
+  become advisory notes and never block publication.
+- With `CONTENT_PROVIDER=local` no review runs and not a single prompt is logged:
+  there is no offline critic, and a stub pretending to be one would mislead. A
+  local draft carries no `editorial_review_*` metadata at all.
+
 ## 8) Local test suite (recommended before commits)
 
 Run all tests:

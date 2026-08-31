@@ -10,6 +10,22 @@ from dataclasses import dataclass, field
 
 from app.config import Settings
 from app.dedup import source_link_language, unique_news_items, unique_source_links
+from app.editorial_review import (
+    EDITOR_SYSTEM_PROMPT,
+    FACT_CHECK_SYSTEM_PROMPT,
+    REVISION_SYSTEM_PROMPT,
+    ReviewCandidate,
+    ReviewVerdict,
+    build_editor_prompt,
+    build_fact_check_prompt,
+    build_revision_prompt,
+    criteria_for,
+    deterministic_checks,
+    is_ready,
+    parse_fact_check,
+    parse_review,
+    pick_best,
+)
 from app.http_client import get_json, post_bytes, post_json, short_error
 from app.models import NormalizedNewsItem, SourceLink
 from app.time_utils import utc_now_naive
@@ -89,10 +105,20 @@ class DraftContent:
 
 @dataclass(slots=True)
 class PromptLogEntry:
+    """One model call in the audit trail shown under "Generation prompts".
+
+    `response` and `round` exist for the editorial review: a dialogue between an
+    author agent and an editor agent is unreadable without the answers, and the
+    round number is what tells a reader which exchange they are looking at.
+    Single-shot calls leave `round` at 0 and render without it.
+    """
+
     kind: str
     provider: str
     system_prompt: str
     user_prompt: str
+    response: str = ""
+    round: int = 0
     created_at: str = field(default_factory=lambda: utc_now_naive().isoformat())
 
     def as_dict(self) -> dict[str, str]:
@@ -101,6 +127,8 @@ class PromptLogEntry:
             "provider": self.provider,
             "system_prompt": self.system_prompt,
             "user_prompt": self.user_prompt,
+            "response": self.response,
+            "round": str(self.round) if self.round else "",
             "created_at": self.created_at,
         }
 
@@ -170,6 +198,9 @@ class ContentGenerator:
         self.last_translation_provider: str | None = None
         self.last_translation_error: str | None = None
         self.last_source_titles_error: str | None = None
+        # Protocol of the last author/editor review, persisted into draft
+        # metadata and rendered as the quality panel in the Editorial desk.
+        self.last_editorial_review: dict[str, object] = {}
 
     def set_provider_overrides(
         self,
@@ -217,15 +248,18 @@ class ContentGenerator:
         provider: str,
         system_prompt: str,
         user_prompt: str,
-    ) -> None:
-        self._prompt_logs.append(
-            PromptLogEntry(
-                kind=kind,
-                provider=provider,
-                system_prompt=system_prompt,
-                user_prompt=user_prompt,
-            )
+        round: int = 0,
+    ) -> PromptLogEntry:
+        """Record a call and hand the entry back so the answer can be attached."""
+        entry = PromptLogEntry(
+            kind=kind,
+            provider=provider,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            round=round,
         )
+        self._prompt_logs.append(entry)
+        return entry
 
     def select_items_for_topic(
         self,
@@ -268,6 +302,7 @@ class ContentGenerator:
     def generate_post(self, items: list[NormalizedNewsItem], topic: str) -> tuple[str, list[SourceLink]]:
         items = unique_news_items(items, by_title=True)
         self.last_content_provider = "local"
+        self.last_editorial_review = {}
         if not items:
             body = (
                 f"Что происходит в теме «{topic_label(topic)}»?\n\n"
@@ -283,18 +318,214 @@ class ContentGenerator:
             )
             return self.enforce_body_length(body), []
         provider = self.resolve_content_provider()
+        sources = self._source_digest(items)
         if provider == "deepseek":
             text = self._generate_via_deepseek(items=items, topic=topic)
             if text:
                 self.last_content_provider = "deepseek"
-                return self.enforce_body_length(text), self._source_links_from_items(items)
+                reviewed = self.run_editorial_review(text, topic=topic, sources=sources)
+                return self.enforce_body_length(reviewed), self._source_links_from_items(items)
         if provider == "gigachat":
             text = self._generate_via_gigachat(items=items, topic=topic)
             if text:
                 self.last_content_provider = "gigachat"
-                return self.enforce_body_length(text), self._source_links_from_items(items)
+                reviewed = self.run_editorial_review(text, topic=topic, sources=sources)
+                return self.enforce_body_length(reviewed), self._source_links_from_items(items)
         body, links = self._generate_post_local(items=items, topic=topic)
         return self.enforce_body_length(body), links
+
+    def run_editorial_review(
+        self,
+        body: str,
+        *,
+        topic: str,
+        sources: list[str],
+        digest: bool = False,
+    ) -> str:
+        """Author/editor round trips over a freshly generated body.
+
+        Deliberately runs *before* `enforce_body_length()`: the editor has to see
+        the real length, so a short piece is expanded with content the author
+        writes instead of the canned `_LENGTH_FILLER` paragraph.
+
+        Only versions an editor actually read become candidates. When the loop
+        breaks right after a revision, that unreviewed revision is dropped -- the
+        published body then always matches the verdict shown to the moderator.
+
+        The loop never fails a generation: a refused provider, an unreadable
+        verdict or an empty revision all end it and return the text that entered.
+        The protocol, including the reason it stopped, lands in
+        `last_editorial_review`.
+        """
+        max_rounds = self.settings.editorial_review_max_rounds
+        record: dict[str, object] = {
+            "enabled": False,
+            "provider": "",
+            "rounds": 0,
+            "max_rounds": max_rounds,
+            "verdict": "",
+            "ready": False,
+            "summary": "",
+            "scores": {},
+            "unresolved_issues": [],
+            "advisory_notes": [],
+            "revisions_applied": 0,
+            "fact_check_ran": False,
+            "unreviewed_revision_dropped": False,
+            "error": "",
+        }
+        self.last_editorial_review = record
+
+        current = self.clean_editorial_text(body)
+        if not current or not self.settings.editorial_review_enabled or max_rounds <= 0:
+            return current
+
+        provider = self.resolve_review_provider()
+        author_provider = self.resolve_content_provider()
+        if provider not in {"deepseek", "gigachat"}:
+            # There is no offline critic, and returning before the first
+            # `_log_prompt` keeps the local pipeline's audit trail unchanged.
+            return current
+
+        record["enabled"] = True
+        record["provider"] = provider
+
+        criteria = criteria_for(digest=digest)
+        min_chars = self.settings.post_body_min_chars
+        max_chars = self.settings.post_body_max_chars
+        min_score = self.settings.editorial_review_min_score
+        label = topic_label(topic)
+        candidates: list[ReviewCandidate] = []
+        pending_revision = False
+
+        for round_no in range(1, max_rounds + 1):
+            checks = deterministic_checks(current, min_chars=min_chars, max_chars=max_chars)
+            answer = self._complete_text(
+                provider=provider,
+                kind="editorial_review",
+                round=round_no,
+                system_prompt=EDITOR_SYSTEM_PROMPT,
+                user_prompt=build_editor_prompt(
+                    current,
+                    topic_label=label,
+                    sources=sources,
+                    checks=checks,
+                    criteria=criteria,
+                    min_chars=min_chars,
+                    max_chars=max_chars,
+                    min_score=min_score,
+                    digest=digest,
+                ),
+            )
+            verdict = parse_review(answer or "", criteria=criteria)
+            if verdict is None:
+                record["error"] = (
+                    self._last_request_error or "editor returned no readable verdict"
+                )
+                break
+
+            record["rounds"] = round_no
+            if (
+                round_no == 1
+                and self.settings.editorial_fact_check_enabled
+                and verdict.touches("grounding")
+            ):
+                self._apply_fact_check(
+                    verdict,
+                    body=current,
+                    sources=sources,
+                    provider=provider,
+                    round_no=round_no,
+                )
+                record["fact_check_ran"] = True
+
+            ready = is_ready(verdict, min_score=min_score)
+            candidates.append(
+                ReviewCandidate(round=round_no, body=current, verdict=verdict, ready=ready)
+            )
+            pending_revision = False
+            if ready or round_no == max_rounds:
+                break
+
+            revised = self._complete_text(
+                provider=author_provider,
+                kind="editorial_revision",
+                round=round_no,
+                system_prompt=REVISION_SYSTEM_PROMPT,
+                user_prompt=build_revision_prompt(
+                    current,
+                    topic_label=label,
+                    sources=sources,
+                    issues=verdict.issues,
+                    criteria=criteria,
+                    min_chars=min_chars,
+                    max_chars=max_chars,
+                    digest=digest,
+                ),
+            )
+            revised_text = self.clean_editorial_text(revised or "")
+            if not revised_text:
+                record["error"] = str(record["error"]) or (
+                    self._last_request_error or "author returned no revision"
+                )
+                break
+            current = revised_text
+            pending_revision = True
+            record["revisions_applied"] = int(record["revisions_applied"]) + 1
+
+        if not candidates:
+            return current
+
+        best = pick_best(candidates)
+        verdict = best.verdict
+        record["ready"] = best.ready
+        record["unreviewed_revision_dropped"] = pending_revision
+        if verdict is not None:
+            record["verdict"] = verdict.verdict
+            record["summary"] = verdict.summary
+            record["scores"] = dict(verdict.scores)
+            record["unresolved_issues"] = [issue.as_dict() for issue in verdict.issues]
+            record["advisory_notes"] = list(verdict.advisory_notes)
+        return best.body
+
+    def _apply_fact_check(
+        self,
+        verdict: ReviewVerdict,
+        *,
+        body: str,
+        sources: list[str],
+        provider: str,
+        round_no: int,
+    ) -> None:
+        """Focused grounding pass, run only when the editor doubts the sourcing.
+
+        Claims the sources do not carry become grounding blockers. Doubts the
+        model raises from its own knowledge stay advisory: this service cannot
+        verify the outside world, so such a doubt informs the moderator rather
+        than rewriting the post.
+        """
+        answer = self._complete_text(
+            provider=provider,
+            kind="editorial_fact_check",
+            round=round_no,
+            system_prompt=FACT_CHECK_SYSTEM_PROMPT,
+            user_prompt=build_fact_check_prompt(body, sources=sources),
+        )
+        issues, notes = parse_fact_check(answer or "")
+        verdict.issues.extend(issues)
+        verdict.advisory_notes.extend(notes)
+
+    @staticmethod
+    def _source_digest(items: list[NormalizedNewsItem]) -> list[str]:
+        """Source lines the editor and the fact-checker verify the body against."""
+        lines: list[str] = []
+        for item in items:
+            snippet = " ".join((item.summary or "").split())
+            if len(snippet) > 400:
+                snippet = f"{snippet[:397]}..."
+            extra = f" Кратко: {snippet}" if snippet else ""
+            lines.append(f"[{item.language}] {item.title}.{extra}")
+        return lines
 
     def generate_weekly_digest(self, post_bodies: list[str], week_key: str) -> str:
         """Weekly digest body built from the already published posts of that week.
@@ -305,6 +536,7 @@ class ContentGenerator:
         """
         bodies = [body.strip() for body in post_bodies if body and body.strip()]
         self.last_content_provider = "local"
+        self.last_editorial_review = {}
         if not bodies:
             return ""
         provider = self.resolve_content_provider()
@@ -317,7 +549,16 @@ class ContentGenerator:
             )
             if text:
                 self.last_content_provider = provider
-                return f"{WEEKLY_DIGEST_HEADER}\n\n{self.enforce_body_length(text)}"
+                # The published posts of the week are the digest's sources: the
+                # review checks it against them exactly as a daily post is
+                # checked against its news items.
+                reviewed = self.run_editorial_review(
+                    text,
+                    topic=WEEKLY_DIGEST_TOPIC,
+                    sources=[body[:600] for body in bodies],
+                    digest=True,
+                )
+                return f"{WEEKLY_DIGEST_HEADER}\n\n{self.enforce_body_length(reviewed)}"
         self._log_prompt(
             kind="weekly_digest",
             provider="local",
@@ -800,6 +1041,20 @@ class ContentGenerator:
             return "gigachat"
         return "local"
 
+    def resolve_review_provider(self) -> str:
+        """Provider for the editor agent.
+
+        `same` follows whichever model wrote the post. A named provider is used
+        only when its credentials exist -- an editor that cannot be called at all
+        is worse than an editor sharing the author's blind spots -- otherwise
+        this falls back to the author's provider.
+        """
+        author = self.resolve_content_provider()
+        selection = self.settings.editorial_review_provider
+        if selection in {"deepseek", "gigachat"} and self.content_provider_available(selection):
+            return selection
+        return author
+
     def resolve_image_provider(self) -> str:
         """Provider for the next cover: moderator choice, then `.env`, then auto."""
         selection = self.image_provider_override or self.settings.image_provider
@@ -1116,12 +1371,16 @@ class ContentGenerator:
         system_prompt: str,
         user_prompt: str,
         kind: str = "llm_completion",
+        round: int = 0,
     ) -> str | None:
-        self._log_prompt(
+        # Logged before the request so a call that dies on the wire still leaves
+        # a trace; the answer is attached to the same entry afterwards.
+        entry = self._log_prompt(
             kind=kind,
             provider=provider,
             system_prompt=system_prompt,
             user_prompt=user_prompt,
+            round=round,
         )
         payload = {
             "messages": [
@@ -1132,6 +1391,7 @@ class ContentGenerator:
         }
         if provider == "deepseek":
             if not self.settings.deepseek_api_key:
+                entry.response = "(not called: no DeepSeek API key configured)"
                 return None
             payload["model"] = self.settings.deepseek_model
             response = self._post_json(
@@ -1143,6 +1403,7 @@ class ContentGenerator:
         elif provider == "gigachat":
             access_token = self._gigachat_access_token()
             if not access_token:
+                entry.response = "(not called: no GigaChat access token)"
                 return None
             payload["model"] = self.settings.gigachat_model
             response = self._post_json(
@@ -1152,16 +1413,22 @@ class ContentGenerator:
                 timeout=40,
             )
         else:
+            entry.response = f"(not called: unknown provider {provider!r})"
             return None
         if not response:
+            entry.response = (
+                f"(no answer: {self._last_request_error or 'provider returned nothing'})"
+            )
             return None
-        return (
+        answer = (
             response.get("choices", [{}])[0]
             .get("message", {})
             .get("content", "")
             .strip()
             or None
         )
+        entry.response = answer or "(no answer: empty completion)"
+        return answer
 
     def _build_image_prompt(self, post_text: str, topic: str) -> str:
         trimmed = post_text.strip()

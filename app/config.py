@@ -45,6 +45,18 @@ class Settings(BaseSettings):
     # Mirror of `image_required` for the English translation: when true, a daily
     # draft or a digest without `body_en` is neither stored nor published.
     translation_required: bool = True
+    # Multi-agent editorial review of a generated body. The author model writes,
+    # an editor model scores it against `app.editorial_review.QUALITY_CRITERIA`,
+    # and the author revises. `0` rounds disables the loop entirely and restores
+    # the single-shot behaviour; the ceiling of 3 is the agreed round budget.
+    editorial_review_enabled: bool = True
+    editorial_review_max_rounds: int = Field(default=2, ge=0, le=3)
+    editorial_review_min_score: int = Field(default=4, ge=1, le=5)
+    # `same` reviews with the model that wrote the post. Naming a different
+    # provider is the stronger setup -- two models miss different defects -- but
+    # it needs that provider's credentials, so it stays opt-in.
+    editorial_review_provider: Literal["same", "deepseek", "gigachat"] = "same"
+    editorial_fact_check_enabled: bool = True
     daily_topics: list[str] = Field(
         default_factory=lambda: [
             "llm_and_agents",

@@ -44,11 +44,17 @@ def mixed_raw_items() -> list[RawNewsItem]:
 def _translating_generator(settings: Settings, answers: dict[str, str]) -> ContentGenerator:
     """Generator whose text provider is configured but answered by a stub."""
     configured = settings.model_copy(
-        update={"content_provider": "deepseek", "deepseek_api_key": "k"}
+        update={
+            "content_provider": "deepseek",
+            "deepseek_api_key": "k",
+            # These tests assert on the headline-translation call; the editorial
+            # review has its own suite.
+            "editorial_review_enabled": False,
+        }
     )
     generator = ContentGenerator(settings=configured)
 
-    def complete(provider, system_prompt, user_prompt, kind="llm_completion"):
+    def complete(provider, system_prompt, user_prompt, kind="llm_completion", **_):
         generator._log_prompt(
             kind=kind, provider=provider, system_prompt=system_prompt, user_prompt=user_prompt
         )

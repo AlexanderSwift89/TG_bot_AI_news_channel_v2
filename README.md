@@ -99,18 +99,69 @@ Compatibility/operations endpoints: `GET /feed`, `GET /moderation/drafts`, `GET 
 2. LLM-first thematic selection for the day topic (with keyword fallback).
 3. Deduplication and quota-aware selection.
 4. RU article generation as one coherent summary/review of the selected source articles, not a link list.
-5. `body_ru` is cleaned of model Markdown artifacts and enforced to 900–1400 characters; the UI safely renders editorial paragraphs and subheadings. Sources are stored as `{title, url, language}` plus `title_en` for a translated headline, and rendered as a numbered list of title hyperlinks.
-6. English edition of the approved `body_ru` through one extra call to the
+5. Multi-agent editorial review of the generated body (see "Editorial review" below): an
+   editor agent scores it against explicit quality criteria and the author agent revises,
+   for at most `EDITORIAL_REVIEW_MAX_ROUNDS` exchanges.
+6. `body_ru` is cleaned of model Markdown artifacts and enforced to 900–1400 characters; the UI safely renders editorial paragraphs and subheadings. Sources are stored as `{title, url, language}` plus `title_en` for a translated headline, and rendered as a numbered list of title hyperlinks.
+7. English edition of the approved `body_ru` through one extra call to the
    selected text provider; it is mandatory unless `TRANSLATION_REQUIRED=false`.
    The headlines of non-English sources are translated in one batched call and
    stored as `title_en`; a failure there degrades to the original headline.
-7. Required target image flow: send the completed `body_ru` to DeepSeek or GigaChat with a dedicated image-prompt system instruction, then pass the returned prompt to YandexART.
-8. Mandatory image generation before a complete draft is saved.
-9. Reversible moderator lifecycle with unlimited regenerate; historical regeneration uses only the stored corpus for the publication's service-timezone calendar date.
-10. Publication and audit persistence in SQLite. `unpublish` and `hide` retain the row; public APIs expose only `visibility=public`.
-11. A partial unique index enforces one public daily post per `post_date`; publishing/restoring a replacement automatically unpublishes the previous public version.
-12. Covers can be replaced on their own: `regenerate_image` reruns only the image flow over the unchanged `body_ru`, for both a daily draft and the Sunday digest.
-13. Every draft and digest records the networks that actually produced it (`metadata_json.content_provider`, `metadata_json.image_provider`); the public subtitle credits them as `ИИ: DeepSeek/YandexART`.
+8. Required target image flow: send the completed `body_ru` to DeepSeek or GigaChat with a dedicated image-prompt system instruction, then pass the returned prompt to YandexART.
+9. Mandatory image generation before a complete draft is saved.
+10. Reversible moderator lifecycle with unlimited regenerate; historical regeneration uses only the stored corpus for the publication's service-timezone calendar date.
+11. Publication and audit persistence in SQLite. `unpublish` and `hide` retain the row; public APIs expose only `visibility=public`.
+12. A partial unique index enforces one public daily post per `post_date`; publishing/restoring a replacement automatically unpublishes the previous public version.
+13. Covers can be replaced on their own: `regenerate_image` reruns only the image flow over the unchanged `body_ru`, for both a daily draft and the Sunday digest.
+14. Every draft and digest records the networks that actually produced it (`metadata_json.content_provider`, `metadata_json.image_provider`); the public subtitle credits them as `ИИ: DeepSeek/YandexART`.
+
+## Editorial review
+
+A generated body used to reach the moderator unread: the only things between the
+model and the review queue were a Markdown cleanup and a length enforcer that
+pads a short piece with a canned filler paragraph. The editorial review puts an
+editor agent in that gap.
+
+- **Criteria.** `app/editorial_review.py` holds the rubric -- `grounding`,
+  `topic_relevance`, `structure`, `specificity`, `no_meta`, `format`,
+  `language` -- as one source of truth rendered into both the editor's prompt
+  and the author's revision instructions. The editor scores each 1-5 and states
+  issues at `blocker` / `major` / `minor`.
+- **Readiness is decided in Python, not by the model's word.** A body is ready
+  only when the editor answered `approve`, left no blocking issue, and reported
+  no score below `EDITORIAL_REVIEW_MIN_SCORE`.
+- **Round budget.** At most `EDITORIAL_REVIEW_MAX_ROUNDS` (default 2, ceiling 3)
+  author/editor exchanges. `0` disables the loop and restores the single-shot
+  behaviour exactly.
+- **Order matters.** The review runs *before* `enforce_body_length()`, so the
+  editor sees the real length and a short body is expanded with content the
+  author writes rather than with `_LENGTH_FILLER`.
+- **Fact check.** A focused grounding pass runs only when the editor doubts the
+  sourcing. A claim the supplied sources do not carry becomes a blocker; a doubt
+  the model raises from its own knowledge is advisory and shown to the moderator
+  without blocking. There is no external verification in this service, so a
+  plausible error faithfully copied from a source will not be caught.
+- **Reviewer model.** `EDITORIAL_REVIEW_PROVIDER=same` reviews with the model
+  that wrote the post; naming a different provider gives a stronger review but
+  needs that provider's credentials, and falls back to the author without them.
+  Revisions always stay with the author's model.
+- **The loop never fails a generation.** A refused provider, an unreadable
+  verdict or an empty revision end the loop and keep the text that entered it;
+  the reason lands in `metadata_json.editorial_review_error`.
+- **Only reviewed versions ship.** When the loop breaks right after a revision,
+  that unreviewed revision is dropped, so the published body always matches the
+  verdict the moderator sees.
+- **Audit.** The protocol is stored in `metadata_json.editorial_review_json`
+  (plus flat `editorial_review_verdict` / `_rounds` / `_ready` / `_error` keys)
+  and rendered as a quality panel in the Editorial desk. Every exchange -- the
+  prompt *and the agent's answer*, tagged with its round -- appears under
+  "Generation prompts" as `editorial_review`, `editorial_fact_check` and
+  `editorial_revision` entries. `PromptLogEntry` gained `response` and `round`
+  for this; drafts generated before the change have neither and render as they
+  did.
+- **Scope.** Daily posts and the Sunday digest. The English edition is not
+  reviewed: it is derived from an already reviewed Russian body and never
+  re-reads the sources.
 
 ## Bilingual RU/EN
 

@@ -193,6 +193,19 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   8. Run **Regenerate EN** and verify the source headlines were rebuilt together with `body_en`, for both a daily post and the digest, and that an existing publication was updated in step with the draft.
   9. Failure path: make the provider return an unusable answer for the headline call and verify the draft is still created and published — the links keep their original headlines with the badge, and the release is not blocked.
 
+- [ ] multi-agent editorial review and its agent dialogue
+  1. With `CONTENT_PROVIDER=deepseek|gigachat` and `EDITORIAL_REVIEW_MAX_ROUNDS=2`, generate a draft. Capture the provider requests proving the chain `post_summary → editorial_review → (editorial_revision → editorial_review)*`, and that the review call carries the seven criteria, the computed automatic checks and the full source list.
+  2. In **Editorial desk → Редакторская проверка**, verify the verdict badge, the rounds counter (`Раундов: N из M`), the per-criterion 1–5 scores and any unresolved issues match `metadata_json.editorial_review_json`.
+  3. In **Editorial desk → Промпты генерации**, verify each `editorial_*` card shows its round number **and the agent's answer**, so the whole author/editor exchange can be read end to end. Verify non-review cards show no round and no empty answer block.
+  4. Round budget: verify the number of `editorial_review` calls never exceeds `EDITORIAL_REVIEW_MAX_ROUNDS`, and that an approval on round 1 stops the chain immediately (no revision call).
+  5. Readiness rule: make the editor answer `approve` while listing a `blocker` issue, and verify the draft is *not* marked ready — the panel shows «Требует внимания» and the issue is listed.
+  6. Fact check: make the editor raise a `grounding` issue and verify exactly one `editorial_fact_check` call happens, on round 1 only. Verify an `unsupported`/`contradicted` claim reaches the author as a blocker, while an advisory note appears under «Заметки фактчекера» without blocking readiness.
+  7. Short-body path: make the author return a body under `POST_BODY_MIN_CHARS` and verify the editor prompt reports `НЕДОБОР <n>`, the author expands it with real content, and the published body does **not** contain the `_LENGTH_FILLER` paragraph («Дополнительный акцент редакции»).
+  8. Failure path: point `EDITORIAL_REVIEW_PROVIDER` at a provider with no key, or make the editor return prose instead of JSON, and verify the draft is still created and publishable — the body is the pre-review text, the panel shows «Проверка не выполнялась», and `metadata_json.editorial_review_error` carries the reason.
+  9. Kill switch: set `EDITORIAL_REVIEW_MAX_ROUNDS=0`, regenerate, and verify no `editorial_*` prompt is logged and the draft metadata carries no `editorial_review_*` key at all.
+  10. Digest: rebuild a Sunday digest against live providers and verify it went through the same loop against the week's published posts, with its own panel and dialogue under the digest tab.
+  11. Offline profile: with `CONTENT_PROVIDER=local`, verify no `editorial_*` prompt is logged and the panel reports that no review ran — there is no offline critic by design.
+
 Evidence to capture per scenario:
 
 - API request/response payloads.

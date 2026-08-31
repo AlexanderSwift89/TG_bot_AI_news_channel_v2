@@ -225,10 +225,25 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                     "provider": str(item.get("provider") or "unknown"),
                     "system_prompt": str(item.get("system_prompt") or ""),
                     "user_prompt": str(item.get("user_prompt") or ""),
+                    # Present since the editorial review: an agent dialogue is
+                    # unreadable without the answers. Older drafts have neither.
+                    "response": str(item.get("response") or ""),
+                    "round": str(item.get("round") or ""),
                     "created_at": str(item.get("created_at") or ""),
                 }
             )
         return logs
+
+    def parse_editorial_review(metadata: dict[str, str]) -> dict[str, object] | None:
+        """Review protocol of a draft, or `None` when no review ever ran."""
+        raw = metadata.get("editorial_review_json")
+        if not raw:
+            return None
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+        return parsed if isinstance(parsed, dict) else None
 
     def moderation_label(state: str) -> str:
         labels = {
@@ -372,6 +387,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "parent_draft_id": row["parent_draft_id"],
             "scheduled_post_date": row["scheduled_post_date"] if "scheduled_post_date" in row_keys else None,
             "prompt_logs": parse_prompt_logs(metadata),
+            "editorial_review": parse_editorial_review(metadata),
             "publication_id": row["publication_id"] if "publication_id" in row_keys else None,
             "publication_visibility": visibility,
             "publication_post_date": row["publication_post_date"] if "publication_post_date" in row_keys else None,
@@ -449,6 +465,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "scheduled_post_date": row["scheduled_post_date"],
             "summary": build_day_summary(row),
             "prompt_logs": parse_prompt_logs(metadata),
+            "editorial_review": parse_editorial_review(metadata),
             "last_error": last_error,
             "stages": [
                 {
@@ -1176,6 +1193,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                 digest["source_links_json"] if digest is not None else None
             ),
             "prompt_logs": parse_prompt_logs(metadata),
+            "editorial_review": parse_editorial_review(metadata),
             "state": digest["state"] if digest is not None else None,
             "visibility": digest["visibility"] if digest is not None else None,
             "created_at": digest["created_at"] if digest is not None else None,

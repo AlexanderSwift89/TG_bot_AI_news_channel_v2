@@ -325,11 +325,16 @@ def test_yandexart_uses_a_separate_llm_image_prompt_call(monkeypatch, sample_raw
         image_provider="yandexart",
         yandex_art_api_key="yandex-test-key",
         yandex_art_folder_id="folder-id",
+        # This test counts the calls of the image path; the editorial review is
+        # exercised in tests/test_editorial_review.py.
+        editorial_review_enabled=False,
     )
     generator = ContentGenerator(settings)
     calls: list[dict[str, str]] = []
 
-    def fake_complete_text(*, provider: str, system_prompt: str, user_prompt: str, kind: str = "llm_completion") -> str:
+    def fake_complete_text(
+        *, provider: str, system_prompt: str, user_prompt: str, kind: str = "llm_completion", **_: object
+    ) -> str:
         calls.append(
             {
                 "provider": provider,

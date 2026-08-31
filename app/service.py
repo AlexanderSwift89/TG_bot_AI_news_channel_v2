@@ -52,6 +52,34 @@ def synchronized(method: ServiceMethod) -> ServiceMethod:
     return wrapper  # type: ignore[return-value]
 
 
+EDITORIAL_REVIEW_METADATA_KEYS = (
+    "editorial_review_json",
+    "editorial_review_verdict",
+    "editorial_review_rounds",
+    "editorial_review_ready",
+    "editorial_review_error",
+)
+
+
+def editorial_review_metadata(review: dict[str, object] | None) -> dict[str, str]:
+    """Review protocol as `metadata_json` entries.
+
+    The full protocol goes in as JSON next to `prompt_logs_json`; the flat keys
+    beside it exist so a verdict can be read off a draft without parsing the
+    whole record. A review that never ran contributes nothing at all, keeping
+    the metadata of a local-provider draft byte-identical to before.
+    """
+    if not review or not review.get("enabled"):
+        return {}
+    return {
+        "editorial_review_json": json.dumps(review, ensure_ascii=False),
+        "editorial_review_verdict": str(review.get("verdict") or ""),
+        "editorial_review_rounds": str(review.get("rounds") or 0),
+        "editorial_review_ready": "true" if review.get("ready") else "false",
+        "editorial_review_error": str(review.get("error") or ""),
+    }
+
+
 def normalize_source_links(raw: object) -> list[SourceLink]:
     if not isinstance(raw, list):
         return []
@@ -711,6 +739,7 @@ class AINewsService:
         rss_count = sum(1 for item in raw_items if item.source_name != "gnews")
         gnews_count = sum(1 for item in raw_items if item.source_name == "gnews")
         body, source_links = self.generator.generate_post(selected, topic=resolved_topic)
+        editorial_review = self.generator.last_editorial_review
         source_links = self.generator.translate_source_titles(source_links)
         body_en = self.generator.translate_to_en(body)
         translation_error = self.generator.last_translation_error
@@ -751,6 +780,7 @@ class AINewsService:
             "image_provider": self.generator.last_image_provider
             or self.generator.resolve_image_provider(),
             "translation_provider": self.generator.last_translation_provider or "",
+            **editorial_review_metadata(editorial_review),
         }
         if image_error:
             metadata["image_generation_error"] = image_error
@@ -1484,6 +1514,11 @@ class AINewsService:
         metadata["content_provider"] = (
             self.generator.last_content_provider or self.generator.resolve_content_provider()
         )
+        # A rebuild that skipped the review must not leave the previous
+        # rebuild's verdict standing next to a body it never saw.
+        for key in EDITORIAL_REVIEW_METADATA_KEYS:
+            metadata.pop(key, None)
+        metadata.update(editorial_review_metadata(self.generator.last_editorial_review))
         body_en = self.generator.translate_to_en(
             body,
             kind="digest_translation",

@@ -793,6 +793,91 @@
       margin-bottom: 0;
     }
 
+    .review-panel {
+      margin-top: 12px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface-2);
+      padding: 14px;
+      display: grid;
+      gap: 10px;
+    }
+
+    .review-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .review-badge {
+      border-radius: 999px;
+      padding: 3px 10px;
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      border: 1px solid var(--border);
+    }
+
+    .review-badge.is-ready {
+      color: #0b3d2c;
+      background: #b8f2d8;
+      border-color: #7fdcb4;
+    }
+
+    .review-badge.is-attention {
+      color: #4a2c05;
+      background: #ffe0ad;
+      border-color: #f0bf72;
+    }
+
+    .review-badge.is-skipped {
+      color: var(--ink-soft);
+      background: transparent;
+    }
+
+    .review-meta {
+      color: var(--ink-soft);
+      font-size: 12px;
+    }
+
+    .review-scores {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .review-score {
+      font-size: 12px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 2px 9px;
+      color: var(--ink);
+    }
+
+    .review-score.is-low {
+      border-color: #f0bf72;
+      font-weight: 700;
+    }
+
+    .review-list {
+      margin: 0;
+      padding-left: 18px;
+      display: grid;
+      gap: 6px;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+
+    .review-severity {
+      font-weight: 700;
+      text-transform: uppercase;
+      font-size: 11px;
+      letter-spacing: 0.04em;
+      margin-right: 6px;
+    }
+
     .provider-settings {
       display: grid;
       gap: 12px;
@@ -1162,6 +1247,11 @@
           Decision history: awaiting moderator action.
         </div>
 
+        <div class="label" style="margin-top: 16px;" data-i18n="review.title">Editorial review</div>
+        <div id="editorialReviewBox">
+          <div class="notice" data-i18n="review.empty">No editorial review ran for this material.</div>
+        </div>
+
         <div class="label" style="margin-top: 16px;" data-i18n="common.prompts">Generation prompts</div>
         <div class="prompt-logs" id="promptLogsBox">
           <div class="notice" data-i18n="desk.promptsEmpty">Select a draft to inspect the prompts used to generate it.</div>
@@ -1237,6 +1327,11 @@
 
         <div class="history" id="digestHistoryBox" data-i18n="common.historyEmpty">
           Decision history: awaiting moderator action.
+        </div>
+
+        <div class="label" style="margin-top: 16px;" data-i18n="review.title">Editorial review</div>
+        <div id="digestEditorialReview">
+          <div class="notice" data-i18n="review.empty">No editorial review ran for this material.</div>
         </div>
 
         <div class="label" style="margin-top: 16px;" data-i18n="common.prompts">Generation prompts</div>
@@ -1356,6 +1451,24 @@
         "common.note": "Комментарий модератора (необязательно)",
         "common.historyEmpty": "История решений: ожидается действие модератора.",
         "common.prompts": "Промпты генерации",
+        "prompts.system": "система",
+        "prompts.user": "запрос",
+        "prompts.response": "ответ",
+        "prompts.empty": "(пусто)",
+        "prompts.round": "раунд {round}",
+        "review.title": "Редакторская проверка",
+        "review.empty": "Проверка не выполнялась для этого материала.",
+        "review.skipped": "Проверка не выполнялась",
+        "review.ready": "Готов к публикации",
+        "review.needsAttention": "Требует внимания",
+        "review.rounds": "Раундов: {used} из {max}",
+        "review.revisions": "Правок автора: {count}",
+        "review.factCheck": "Фактчек выполнен",
+        "review.scores": "Оценки по критериям",
+        "review.issues": "Нерешённые замечания",
+        "review.advisory": "Заметки фактчекера (не блокируют публикацию)",
+        "review.error": "Сбой проверки: {detail}",
+        "review.droppedRevision": "Последняя правка не была проверена редактором и не опубликована.",
         "common.moreSources.one": "Ещё {count} источник",
         "common.moreSources.few": "Ещё {count} источника",
         "common.moreSources.many": "Ещё {count} источников",
@@ -1495,6 +1608,24 @@
         "common.note": "Moderator note (optional)",
         "common.historyEmpty": "Decision history: awaiting moderator action.",
         "common.prompts": "Generation prompts",
+        "prompts.system": "system",
+        "prompts.user": "user",
+        "prompts.response": "response",
+        "prompts.empty": "(empty)",
+        "prompts.round": "round {round}",
+        "review.title": "Editorial review",
+        "review.empty": "No editorial review ran for this material.",
+        "review.skipped": "Review did not run",
+        "review.ready": "Ready to publish",
+        "review.needsAttention": "Needs attention",
+        "review.rounds": "Rounds: {used} of {max}",
+        "review.revisions": "Author revisions: {count}",
+        "review.factCheck": "Fact check ran",
+        "review.scores": "Scores by criterion",
+        "review.issues": "Unresolved issues",
+        "review.advisory": "Fact-checker notes (non-blocking)",
+        "review.error": "Review failed: {detail}",
+        "review.droppedRevision": "The last revision was never reviewed and was not published.",
         "common.moreSources.one": "{count} more source",
         "common.moreSources.few": "{count} more sources",
         "common.moreSources.many": "{count} more sources",
@@ -1708,6 +1839,7 @@
     const queueList = document.getElementById("queueList");
     const historyBox = document.getElementById("historyBox");
     const promptLogsBox = document.getElementById("promptLogsBox");
+    const editorialReviewBox = document.getElementById("editorialReviewBox");
     const pipelinePromptLogs = document.getElementById("pipelinePromptLogs");
     const commentInput = document.getElementById("comment");
     const pipelineList = document.getElementById("pipelineList");
@@ -1721,6 +1853,7 @@
     const generateDraftBtn = document.getElementById("generateDraftBtn");
     const digestList = document.getElementById("digestList");
     const digestPromptLogs = document.getElementById("digestPromptLogs");
+    const digestEditorialReview = document.getElementById("digestEditorialReview");
     const digestImageWarning = document.getElementById("digestImageWarning");
     const digestComment = document.getElementById("digestComment");
     const digestHistoryBox = document.getElementById("digestHistoryBox");
@@ -1916,20 +2049,146 @@
         card.className = "prompt-log";
         const meta = document.createElement("div");
         meta.className = "prompt-log-meta";
-        meta.textContent = `#${index + 1} · ${log.kind || "unknown"} · ${log.provider || "n/a"} · ${formatDate(log.created_at)}`;
-        const systemLabel = document.createElement("div");
-        systemLabel.className = "label";
-        systemLabel.textContent = "system";
-        const systemPre = document.createElement("pre");
-        systemPre.textContent = log.system_prompt || "(empty)";
-        const userLabel = document.createElement("div");
-        userLabel.className = "label";
-        userLabel.textContent = "user";
-        const userPre = document.createElement("pre");
-        userPre.textContent = log.user_prompt || "(empty)";
-        card.append(meta, systemLabel, systemPre, userLabel, userPre);
+        const parts = [`#${index + 1}`, log.kind || "unknown", log.provider || "n/a"];
+        // Only the editorial review numbers its exchanges; single-shot calls
+        // send an empty round and render exactly as they did before.
+        if (log.round) parts.push(t("prompts.round", { round: log.round }));
+        parts.push(formatDate(log.created_at));
+        meta.textContent = parts.join(" · ");
+        card.append(meta);
+        const blocks = [
+          ["prompts.system", log.system_prompt],
+          ["prompts.user", log.user_prompt],
+          ["prompts.response", log.response],
+        ];
+        blocks.forEach(([key, value]) => {
+          // Drafts generated before responses were recorded have none: showing
+          // an empty "response" block for them would read as a failed call.
+          if (key === "prompts.response" && !value) return;
+          const label = document.createElement("div");
+          label.className = "label";
+          label.textContent = t(key);
+          const pre = document.createElement("pre");
+          pre.textContent = value || t("prompts.empty");
+          card.append(label, pre);
+        });
         container.appendChild(card);
       });
+    }
+
+    function renderEditorialReview(container, review) {
+      container.replaceChildren();
+      if (!review || !review.enabled) {
+        const notice = document.createElement("div");
+        notice.className = "notice";
+        notice.textContent = t("review.empty");
+        container.appendChild(notice);
+        return;
+      }
+
+      const panel = document.createElement("div");
+      panel.className = "review-panel";
+
+      const head = document.createElement("div");
+      head.className = "review-head";
+      const badge = document.createElement("span");
+      badge.className = "review-badge";
+      if (review.error && !review.rounds) {
+        badge.classList.add("is-skipped");
+        badge.textContent = t("review.skipped");
+      } else if (review.ready) {
+        badge.classList.add("is-ready");
+        badge.textContent = t("review.ready");
+      } else {
+        badge.classList.add("is-attention");
+        badge.textContent = t("review.needsAttention");
+      }
+      head.appendChild(badge);
+      const meta = document.createElement("span");
+      meta.className = "review-meta";
+      const bits = [
+        t("review.rounds", { used: review.rounds || 0, max: review.max_rounds || 0 }),
+        t("review.revisions", { count: review.revisions_applied || 0 }),
+      ];
+      if (review.fact_check_ran) bits.push(t("review.factCheck"));
+      if (review.provider) bits.push(review.provider);
+      meta.textContent = bits.join(" · ");
+      head.appendChild(meta);
+      panel.appendChild(head);
+
+      if (review.summary) {
+        const summary = document.createElement("div");
+        summary.textContent = review.summary;
+        panel.appendChild(summary);
+      }
+
+      const scores = review.scores && typeof review.scores === "object" ? review.scores : {};
+      const scoreKeys = Object.keys(scores);
+      if (scoreKeys.length) {
+        const label = document.createElement("div");
+        label.className = "label";
+        label.textContent = t("review.scores");
+        const row = document.createElement("div");
+        row.className = "review-scores";
+        scoreKeys.forEach((key) => {
+          const chip = document.createElement("span");
+          chip.className = "review-score";
+          if (Number(scores[key]) < 4) chip.classList.add("is-low");
+          chip.textContent = `${key} ${scores[key]}/5`;
+          row.appendChild(chip);
+        });
+        panel.append(label, row);
+      }
+
+      const issues = Array.isArray(review.unresolved_issues) ? review.unresolved_issues : [];
+      if (issues.length) {
+        const label = document.createElement("div");
+        label.className = "label";
+        label.textContent = t("review.issues");
+        const list = document.createElement("ul");
+        list.className = "review-list";
+        issues.forEach((issue) => {
+          const item = document.createElement("li");
+          const severity = document.createElement("span");
+          severity.className = "review-severity";
+          severity.textContent = `${issue.severity || "minor"} · ${issue.criterion || "general"}`;
+          item.append(severity, document.createTextNode(issue.problem || ""));
+          if (issue.fix) item.append(document.createTextNode(` → ${issue.fix}`));
+          list.appendChild(item);
+        });
+        panel.append(label, list);
+      }
+
+      const notes = Array.isArray(review.advisory_notes) ? review.advisory_notes : [];
+      if (notes.length) {
+        const label = document.createElement("div");
+        label.className = "label";
+        label.textContent = t("review.advisory");
+        const list = document.createElement("ul");
+        list.className = "review-list";
+        notes.forEach((note) => {
+          const item = document.createElement("li");
+          item.textContent = note;
+          list.appendChild(item);
+        });
+        panel.append(label, list);
+      }
+
+      if (review.unreviewed_revision_dropped) {
+        const dropped = document.createElement("div");
+        dropped.className = "review-meta";
+        dropped.textContent = t("review.droppedRevision");
+        panel.appendChild(dropped);
+      }
+
+      if (review.error) {
+        const error = document.createElement("div");
+        error.className = "review-meta";
+        error.textContent = t("review.error", { detail: review.error });
+        panel.appendChild(error);
+      }
+
+      container.appendChild(panel);
     }
 
     function uniqueSourceLinks(links) {
@@ -2337,6 +2596,7 @@
           [],
           t("desk.promptsEmpty"),
         );
+        renderEditorialReview(editorialReviewBox, null);
         applyDaySummary(lastDaySummary);
         updateActionButtons(null);
         return;
@@ -2387,8 +2647,9 @@
       renderPromptLogs(
         promptLogsBox,
         draft.prompt_logs,
-        "No prompt logs are available for this draft.",
+        t("desk.promptsEmpty"),
       );
+      renderEditorialReview(editorialReviewBox, draft.editorial_review);
       updateActionButtons(draft);
     }
 
@@ -2781,8 +3042,9 @@
         renderPromptLogs(
           digestPromptLogs,
           [],
-          "Select a week to inspect the prompts used to generate its digest.",
+          t("digest.promptsEmpty"),
         );
+        renderEditorialReview(digestEditorialReview, null);
         digestHistoryBox.textContent = t("common.historyEmpty");
         updateDigestButtons(null);
         return;
@@ -2825,8 +3087,9 @@
       renderPromptLogs(
         digestPromptLogs,
         digest.prompt_logs,
-        "No prompt logs are available for this digest.",
+        t("digest.promptsEmpty"),
       );
+      renderEditorialReview(digestEditorialReview, digest.editorial_review);
       updateDigestButtons(digest);
     }
 
