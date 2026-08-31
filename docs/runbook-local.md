@@ -512,6 +512,25 @@ curl -s -X POST http://127.0.0.1:8000/api/moderation/<draft_id>/regenerate-trans
    falls back to the Russian text with a "Russian only" badge and the page keeps
    working. Recovery is the same `regenerate-translation` call.
 
+6. Source headlines. Every link stores `language` — the language of the linked
+   article — and, for a non-English source, `title_en`:
+
+```bash
+curl -s http://127.0.0.1:8000/api/public/posts/latest \
+  | python -c "import json,sys; [print(l['language'], '|', l.get('title_en','-')[:40], '|', l['title'][:40]) for l in json.load(sys.stdin)['item']['source_links']]"
+```
+
+   On the English page a Russian source shows its translated headline with a
+   **Russian original** badge; an English source is neither translated nor
+   badged. The badge reports the language of the *article*, not of the headline,
+   so it stays correct when no translation was produced — the original Russian
+   headline is then shown with the same badge.
+
+   Headline translation never blocks a release: `TRANSLATION_REQUIRED` does not
+   cover it. With `CONTENT_PROVIDER=local` headlines are not translated at all
+   and the English page shows the originals with the badge, which is the
+   expected offline behaviour.
+
 Notes:
 
 - `TRANSLATION_REQUIRED=true` (default) makes the English edition as mandatory as

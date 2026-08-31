@@ -99,9 +99,11 @@ Compatibility/operations endpoints: `GET /feed`, `GET /moderation/drafts`, `GET 
 2. LLM-first thematic selection for the day topic (with keyword fallback).
 3. Deduplication and quota-aware selection.
 4. RU article generation as one coherent summary/review of the selected source articles, not a link list.
-5. `body_ru` is cleaned of model Markdown artifacts and enforced to 900–1400 characters; the UI safely renders editorial paragraphs and subheadings. Sources are stored as `{title, url}` and rendered as a numbered list of title hyperlinks.
+5. `body_ru` is cleaned of model Markdown artifacts and enforced to 900–1400 characters; the UI safely renders editorial paragraphs and subheadings. Sources are stored as `{title, url, language}` plus `title_en` for a translated headline, and rendered as a numbered list of title hyperlinks.
 6. English edition of the approved `body_ru` through one extra call to the
    selected text provider; it is mandatory unless `TRANSLATION_REQUIRED=false`.
+   The headlines of non-English sources are translated in one batched call and
+   stored as `title_en`; a failure there degrades to the original headline.
 7. Required target image flow: send the completed `body_ru` to DeepSeek or GigaChat with a dedicated image-prompt system instruction, then pass the returned prompt to YandexART.
 8. Mandatory image generation before a complete draft is saved.
 9. Reversible moderator lifecycle with unlimited regenerate; historical regeneration uses only the stored corpus for the publication's service-timezone calendar date.
@@ -160,8 +162,31 @@ Behavior:
   test profiles keep working when the English edition is mandatory; it is not a
   translation and must not reach production.
 - The public post/digest APIs return `body_ru`, `body_en`, `title_ru` and
-  `title_en` in every payload, and the browser picks the edition. There is no
-  `lang` parameter on the API.
+  `title_en` in every payload, and every entry of `source_links` carries
+  `title`, `url`, `language` and — for a translated source — `title_en`. The
+  browser picks the edition; there is no `lang` parameter on the API.
+
+Source headlines follow the same rule as the body:
+
+- Every source link stores `language` — the language of the article behind the
+  URL, recorded at generation time from the corpus item. Links written before
+  this existed fall back to a script check on the headline.
+- Headlines of non-English sources are translated in one batched call to the
+  same text provider, and the result is stored as `title_en` next to the
+  original `title`. English sources are neither sent for translation nor marked.
+- The English page shows `title_en` and appends a **Russian original** badge, so
+  a reader knows the article behind the link is still in Russian before
+  clicking. The badge reports the language of the *article*, not of the
+  headline, so it stays correct even when no translation was produced.
+- A failed headline translation degrades instead of blocking: the link keeps its
+  original headline and still carries the badge. Source titles are secondary to
+  the article, and `TRANSLATION_REQUIRED` deliberately does not cover them.
+- **Regenerate EN** rebuilds the source headlines together with `body_en`, for a
+  daily post and for the digest. A digest assembled from already translated
+  posts reuses their headlines and costs no extra provider call.
+- Deduplication of sources always keys on the original `title`: two Russian
+  headlines can share one English rendering, and keying on `title_en` would
+  silently drop a source.
 
 Do not confuse this with `RU_RATIO`/`EN_RATIO`: that quota governs the language
 of the **source articles** picked for a post, not the language it is published

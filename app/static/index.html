@@ -142,6 +142,22 @@
     }
     .lang-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
+    .source-note {
+      display: inline-block;
+      margin-left: 8px;
+      padding: 0 6px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--ink-soft);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+      white-space: nowrap;
+      vertical-align: 1px;
+    }
+
     .lang-note {
       display: inline-block;
       margin-left: 8px;
@@ -1335,6 +1351,8 @@
         "common.loading": "Загрузка…",
         "common.sourceArticles": "Источники",
         "common.sourcesMissing": "Источники не указаны.",
+        "sources.russianOriginal": "оригинал на русском",
+        "sources.russianOriginalHint": "Заголовок переведён на английский; статья по ссылке — на русском языке.",
         "common.note": "Комментарий модератора (необязательно)",
         "common.historyEmpty": "История решений: ожидается действие модератора.",
         "common.prompts": "Промпты генерации",
@@ -1472,6 +1490,8 @@
         "common.loading": "Loading…",
         "common.sourceArticles": "Source articles",
         "common.sourcesMissing": "No sources listed.",
+        "sources.russianOriginal": "Russian original",
+        "sources.russianOriginalHint": "The headline is translated into English; the linked article itself is in Russian.",
         "common.note": "Moderator note (optional)",
         "common.historyEmpty": "Decision history: awaiting moderator action.",
         "common.prompts": "Generation prompts",
@@ -1954,16 +1974,28 @@
       return t(key, { count });
     }
 
+    // Headline shown for a source link, plus whether the article behind it is in
+    // a language the current reader does not get. The English edition shows the
+    // translated headline; the note tells the reader the article itself is
+    // still in Russian, which is true whether or not a translation was produced.
+    function localizedSourceLink(link) {
+      if (!link || typeof link !== "object") {
+        return { href: String(link || "").trim(), title: "", note: null };
+      }
+      const original = String(link.title || "").trim();
+      const translated = String(link.title_en || "").trim();
+      const language = String(link.language || "").trim().toLowerCase();
+      const useEnglish = currentLanguage === "en" && Boolean(translated);
+      return {
+        href: String(link.url || "").trim(),
+        title: useEnglish ? translated : original,
+        note: currentLanguage === "en" && language === "ru" ? "sources.russianOriginal" : null,
+      };
+    }
+
     function appendSourceListItem(list, link, idx) {
       const item = document.createElement("li");
-      let href = "";
-      let title = "";
-      if (link && typeof link === "object") {
-        href = String(link.url || "").trim();
-        title = String(link.title || "").trim();
-      } else {
-        href = String(link || "").trim();
-      }
+      const { href, title, note } = localizedSourceLink(link);
       try {
         const url = new URL(href);
         if (!["http:", "https:"].includes(url.protocol)) throw new Error("unsupported URL scheme");
@@ -1974,6 +2006,13 @@
         anchor.setAttribute("aria-label", `Source ${idx + 1}`);
         anchor.textContent = title || url.href;
         item.appendChild(anchor);
+        if (note) {
+          const badge = document.createElement("span");
+          badge.className = "source-note";
+          badge.textContent = t(note);
+          badge.title = t("sources.russianOriginalHint");
+          item.appendChild(badge);
+        }
       } catch (_) {
         item.textContent = `Invalid source link: ${title || href || String(link)}`;
       }

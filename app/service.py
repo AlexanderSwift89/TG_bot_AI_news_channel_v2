@@ -25,7 +25,7 @@ from app.content_generation import (
 )
 from app.db import Database
 from app.dedup import select_items_with_ratio, unique_news_items, unique_source_links
-from app.models import Draft, DraftState, RawNewsItem, SourceLink
+from app.models import Draft, DraftState, Language, RawNewsItem, SourceLink
 from app.sources import SourceClient
 from app.state_machine import (
     allowed_actions,
@@ -66,7 +66,17 @@ def normalize_source_links(raw: object) -> list[SourceLink]:
             if not url:
                 continue
             title = str(item.get("title") or "").strip() or url
-            links.append({"title": title, "url": url})
+            link: SourceLink = {"title": title, "url": url}
+            # Optional keys are carried through untouched: dropping them here
+            # would strip the English titles from every stored publication on
+            # the next read.
+            title_en = str(item.get("title_en") or "").strip()
+            if title_en:
+                link["title_en"] = title_en
+            language = str(item.get("language") or "").strip().lower()
+            if language in {"ru", "en"}:
+                link["language"] = cast(Language, language)
+            links.append(link)
     return unique_source_links(links)
 
 
@@ -301,7 +311,8 @@ class AINewsService:
                     ).fetchone()
                 if row is not None and row["title"]:
                     title = str(row["title"])
-            resolved.append({"title": title, "url": link["url"]})
+            recovered: SourceLink = {**link, "title": title}
+            resolved.append(recovered)
         return unique_source_links(resolved)
 
     @staticmethod
@@ -482,7 +493,7 @@ class AINewsService:
         """
         row = self.db.conn.execute(
             """
-            SELECT body_ru, body_en, metadata_json
+            SELECT body_ru, body_en, source_links_json, metadata_json
             FROM post_drafts
             WHERE draft_id = ?
             """,
@@ -502,6 +513,12 @@ class AINewsService:
 
         self.generator.drain_prompt_logs()
         body_en = self.generator.translate_to_en(row["body_ru"])
+        # The English headlines of the sources belong to the same edition, so a
+        # rebuild refreshes them together with the body.
+        source_links = self.generator.translate_source_titles(
+            self.resolve_source_links_json(row["source_links_json"]),
+            force=force,
+        )
         new_logs = self.generator.drain_prompt_logs()
         try:
             previous_logs = json.loads(str(metadata.get("prompt_logs_json") or "[]"))
@@ -529,18 +546,19 @@ class AINewsService:
         # A freshly generated translation is no longer an inherited one.
         metadata.pop("translation_fallback", None)
         metadata.pop("translation_inherited_from", None)
+        source_links_json = json.dumps(source_links, ensure_ascii=False)
         self.db.conn.execute(
             """
             UPDATE post_drafts
-            SET body_en = ?, metadata_json = ?
+            SET body_en = ?, source_links_json = ?, metadata_json = ?
             WHERE draft_id = ?
             """,
-            (body_en, json.dumps(metadata, ensure_ascii=False), draft_id),
+            (body_en, source_links_json, json.dumps(metadata, ensure_ascii=False), draft_id),
         )
         # Keep an existing publication of the same draft in sync with its text.
         self.db.conn.execute(
-            "UPDATE published_posts SET body_en = ? WHERE draft_id = ?",
-            (body_en, draft_id),
+            "UPDATE published_posts SET body_en = ?, source_links_json = ? WHERE draft_id = ?",
+            (body_en, source_links_json, draft_id),
         )
         self.db.conn.commit()
         return body_en
@@ -693,6 +711,7 @@ class AINewsService:
         rss_count = sum(1 for item in raw_items if item.source_name != "gnews")
         gnews_count = sum(1 for item in raw_items if item.source_name == "gnews")
         body, source_links = self.generator.generate_post(selected, topic=resolved_topic)
+        source_links = self.generator.translate_source_titles(source_links)
         body_en = self.generator.translate_to_en(body)
         translation_error = self.generator.last_translation_error
         translation_inherited = False
@@ -1458,6 +1477,9 @@ class AINewsService:
         links = unique_source_links(links)
 
         self.generator.drain_prompt_logs()
+        # Links inherited from already translated posts keep their English
+        # headline; only the ones still missing it cost a provider call.
+        links = self.generator.translate_source_titles(links)
         body = self.generator.generate_weekly_digest(bodies, week_key=week_key)
         metadata["content_provider"] = (
             self.generator.last_content_provider or self.generator.resolve_content_provider()
@@ -1820,7 +1842,11 @@ class AINewsService:
         self._validate_digest_week_key(week_key)
         self._ensure_digest_action(week_key, "regenerate_translation")
         row = self.db.conn.execute(
-            "SELECT body_ru, body_en, metadata_json FROM weekly_summaries WHERE week_key = ?",
+            """
+            SELECT body_ru, body_en, source_links_json, metadata_json
+            FROM weekly_summaries
+            WHERE week_key = ?
+            """,
             (week_key,),
         ).fetchone()
         if row is None:
@@ -1831,6 +1857,10 @@ class AINewsService:
             row["body_ru"],
             kind="digest_translation",
             digest=True,
+        )
+        source_links = self.generator.translate_source_titles(
+            self.resolve_source_links_json(row["source_links_json"]),
+            force=True,
         )
         try:
             previous_logs = json.loads(str(metadata.get("prompt_logs_json") or "[]"))
@@ -1857,8 +1887,17 @@ class AINewsService:
             raise ValueError(f"digest translation failed: {detail}")
         metadata.pop("translation_error", None)
         self.db.conn.execute(
-            "UPDATE weekly_summaries SET body_en = ?, metadata_json = ? WHERE week_key = ?",
-            (body_en, json.dumps(metadata, ensure_ascii=False), week_key),
+            """
+            UPDATE weekly_summaries
+            SET body_en = ?, source_links_json = ?, metadata_json = ?
+            WHERE week_key = ?
+            """,
+            (
+                body_en,
+                json.dumps(source_links, ensure_ascii=False),
+                json.dumps(metadata, ensure_ascii=False),
+                week_key,
+            ),
         )
         self._record_digest_event(
             week_key, request_id, "regenerate_digest_translation", actor, comment_text

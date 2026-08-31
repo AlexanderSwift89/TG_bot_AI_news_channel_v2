@@ -24,6 +24,7 @@ from app.content_generation import (
     generated_by_label,
     provider_label,
 )
+from app.dedup import source_link_language
 from app.service import AINewsService
 
 
@@ -174,10 +175,24 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="unauthorized")
 
     def parse_source_links(value: str | None) -> list[dict[str, str]]:
-        return [
-            {"title": item["title"], "url": item["url"]}
-            for item in service.resolve_source_links_json(value)
-        ]
+        """Public shape of a source link.
+
+        `title` stays the original headline, `title_en` is its English rendering
+        when the original is not English, and `language` lets the page mark a
+        Russian-language source for the reader of the English edition.
+        """
+        links: list[dict[str, str]] = []
+        for item in service.resolve_source_links_json(value):
+            link = {
+                "title": item["title"],
+                "url": item["url"],
+                "language": source_link_language(item),
+            }
+            title_en = item.get("title_en")
+            if title_en:
+                link["title_en"] = title_en
+            links.append(link)
+        return links
 
     def parse_metadata(value: str | None) -> dict[str, str]:
         if not value:

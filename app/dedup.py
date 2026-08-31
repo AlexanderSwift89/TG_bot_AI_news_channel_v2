@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from typing import cast
+
 from app.ingestion import canonicalize_url
-from app.models import NormalizedNewsItem, SourceLink
+from app.models import Language, NormalizedNewsItem, SourceLink
 
 
 def _title_key(title: str) -> str:
@@ -36,8 +38,32 @@ def unique_news_items(
     return unique
 
 
+# Cyrillic block, used to tell a Russian headline from an English one when the
+# stored link predates the recorded `language` field.
+_CYRILLIC = frozenset(chr(code) for code in range(0x0400, 0x0500))
+
+
+def source_link_language(link: SourceLink) -> Language:
+    """Language of the article behind a source link.
+
+    The recorded value wins. Links stored before the field existed fall back to
+    a script check on the headline, which separates Russian from English
+    reliably enough to decide whether the reader needs the "in Russian" note.
+    """
+    recorded = str(link.get("language") or "").strip().lower()
+    if recorded in {"ru", "en"}:
+        return cast(Language, recorded)
+    title = str(link.get("title") or "")
+    return "ru" if any(char in _CYRILLIC for char in title) else "en"
+
+
 def unique_source_links(links: list[SourceLink]) -> list[SourceLink]:
-    """Keep first `{title, url}` per canonical URL and per normalized title."""
+    """Keep the first link per canonical URL and per normalized title.
+
+    Deduplication always uses the original `title`, never `title_en`: two
+    different Russian headlines may share an English rendering, and dropping one
+    of them would silently lose a source.
+    """
     unique: list[SourceLink] = []
     seen_urls: set[str] = set()
     seen_titles: set[str] = set()
@@ -56,7 +82,14 @@ def unique_source_links(links: list[SourceLink]) -> list[SourceLink]:
         seen_urls.add(url_key)
         if title_key != url_key:
             seen_titles.add(title_key)
-        unique.append({"title": title, "url": url})
+        resolved: SourceLink = {"title": title, "url": url}
+        title_en = " ".join(str(link.get("title_en") or "").split())
+        if title_en:
+            resolved["title_en"] = title_en
+        language = str(link.get("language") or "").strip().lower()
+        if language in {"ru", "en"}:
+            resolved["language"] = cast(Language, language)
+        unique.append(resolved)
     return unique
 
 

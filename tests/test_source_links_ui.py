@@ -277,3 +277,82 @@ console.log(JSON.stringify({
     assert result["few"]["visibleCount"] == 3
     assert result["few"]["hasOverflow"] is False
     assert result["emptyText"] == "Источники не указаны."
+
+
+def test_english_edition_shows_translated_source_titles() -> None:
+    html = _index_html()
+    helper = _function_body(html, "function localizedSourceLink(", "function appendSourceListItem(")
+
+    assert 'currentLanguage === "en" && Boolean(translated)' in helper
+    assert "useEnglish ? translated : original" in helper
+    # The note reports the language of the linked article, not of the headline.
+    assert 'language === "ru" ? "sources.russianOriginal" : null' in helper
+    item = _function_body(html, "function appendSourceListItem(", "function renderSourceList(")
+    assert 'badge.className = "source-note"' in item
+    assert 't("sources.russianOriginalHint")' in item
+
+
+def test_source_dedup_still_keys_on_the_original_title() -> None:
+    # Two Russian headlines may share one English rendering; deduplicating on
+    # `title_en` would silently drop a source.
+    helper = _function_body(_index_html(), "function uniqueSourceLinks(", "const VISIBLE_SOURCE_LIMIT")
+
+    assert "title_en" not in helper
+
+
+def _render_sources(language: str, links: list[dict[str, str]]) -> dict:
+    script = (
+        _DOM_SHIM
+        + _i18n_runtime()
+        + _function_body(_index_html(), "function uniqueSourceLinks(", "function updateActionButtons(")
+        + f"currentLanguage = {json.dumps(language)};"
+        + f"const links = {json.dumps(links, ensure_ascii=False)};"
+        + """
+const container = document.createElement("div");
+renderSourceLinks(container, links, "empty");
+const list = container.children[0];
+console.log(JSON.stringify(list.children.map((li) => ({
+  text: li.textContent,
+  childTags: li.children.map((c) => c.tagName),
+  noteClass: li.children[1] ? li.children[1].className : null,
+  noteText: li.children[1] ? li.children[1].textContent : null,
+}))));
+"""
+    )
+    return json.loads(_run_node(script))
+
+
+_MIXED_LINKS = [
+    {
+        "title": "Нейросети меняют отрасль",
+        "url": "https://example.ru/a",
+        "title_en": "Neural networks reshape the industry",
+        "language": "ru",
+    },
+    {"title": "OpenAI ships a model", "url": "https://example.com/b", "language": "en"},
+    {"title": "Роботы на складах", "url": "https://example.ru/c", "language": "ru"},
+]
+
+
+def test_russian_edition_keeps_original_titles_and_adds_no_note() -> None:
+    rendered = _render_sources("ru", _MIXED_LINKS)
+
+    assert rendered[0]["text"] == "Нейросети меняют отрасль"
+    assert rendered[1]["text"] == "OpenAI ships a model"
+    assert rendered[2]["text"] == "Роботы на складах"
+    assert all(item["noteText"] is None for item in rendered)
+
+
+def test_english_edition_translates_and_marks_russian_sources() -> None:
+    rendered = _render_sources("en", _MIXED_LINKS)
+
+    assert rendered[0]["childTags"] == ["a", "span"]
+    assert rendered[0]["noteClass"] == "source-note"
+    assert rendered[0]["noteText"] == "Russian original"
+    assert rendered[0]["text"].startswith("Neural networks reshape the industry")
+    # An English source needs neither a translation nor the note.
+    assert rendered[1]["childTags"] == ["a"]
+    assert rendered[1]["noteText"] is None
+    # A Russian source without a translation keeps its headline but is still marked.
+    assert rendered[2]["text"].startswith("Роботы на складах")
+    assert rendered[2]["noteText"] == "Russian original"

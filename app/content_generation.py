@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 
 
 from app.config import Settings
-from app.dedup import unique_news_items, unique_source_links
+from app.dedup import source_link_language, unique_news_items, unique_source_links
 from app.http_client import get_json, post_bytes, post_json, short_error
 from app.models import NormalizedNewsItem, SourceLink
 from app.time_utils import utc_now_naive
@@ -144,6 +144,15 @@ class ContentGenerator:
         "Answer with the English text only."
     )
 
+    SOURCE_TITLES_SYSTEM_PROMPT = (
+        "You translate news headlines into English for the English edition of an "
+        "AI publication. Translate the meaning, not the words: the result must "
+        "read like an English headline written by an editor. Keep proper nouns, "
+        "product names, company names and figures exactly as they appear. Never "
+        "add, drop, merge or reorder entries, and never add commentary. Answer "
+        "with JSON only."
+    )
+
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self._gigachat_token: str | None = None
@@ -160,6 +169,7 @@ class ContentGenerator:
         self.last_image_provider: str | None = None
         self.last_translation_provider: str | None = None
         self.last_translation_error: str | None = None
+        self.last_source_titles_error: str | None = None
 
     def set_provider_overrides(
         self,
@@ -468,6 +478,126 @@ class ContentGenerator:
         )
         return self.enforce_body_length(body, language="en")
 
+    def translate_source_titles(
+        self,
+        links: list[SourceLink],
+        *,
+        force: bool = False,
+    ) -> list[SourceLink]:
+        """Attach an English headline to every non-English source link.
+
+        Source titles are secondary to the article itself, so a failure here
+        degrades instead of blocking: the link keeps its original headline and
+        the English page still marks it as a Russian-language source. Links that
+        already carry `title_en` are skipped unless `force` is set, which keeps
+        a digest rebuilt from translated posts almost free.
+        """
+        pending: list[int] = []
+        for index, link in enumerate(links):
+            if source_link_language(link) == "en":
+                continue
+            if link.get("title_en") and not force:
+                continue
+            pending.append(index)
+        if not pending:
+            return [dict(link) for link in links]  # type: ignore[misc]
+
+        provider = self.resolve_content_provider()
+        translations: dict[int, str] = {}
+        if provider in {"deepseek", "gigachat"}:
+            translations = self._translate_titles_via_llm(
+                titles=[links[index]["title"] for index in pending],
+                provider=provider,
+            )
+        else:
+            self._log_prompt(
+                kind="source_titles_translation",
+                provider="local",
+                system_prompt=self.SOURCE_TITLES_SYSTEM_PROMPT,
+                user_prompt=self._build_source_titles_prompt(
+                    [links[index]["title"] for index in pending]
+                ),
+            )
+
+        result: list[SourceLink] = []
+        for index, link in enumerate(links):
+            updated: SourceLink = dict(link)  # type: ignore[assignment]
+            updated["language"] = source_link_language(link)
+            position = pending.index(index) if index in pending else None
+            if position is not None:
+                translated = translations.get(position, "")
+                if translated:
+                    updated["title_en"] = translated
+                elif force:
+                    # An explicit rebuild must not leave a stale English title
+                    # next to a headline it no longer matches.
+                    updated.pop("title_en", None)
+            result.append(updated)
+        return result
+
+    def _translate_titles_via_llm(self, titles: list[str], provider: str) -> dict[int, str]:
+        """Translate the batch in one call and return `{position: english title}`."""
+        answer = self._complete_text(
+            provider=provider,
+            kind="source_titles_translation",
+            system_prompt=self.SOURCE_TITLES_SYSTEM_PROMPT,
+            user_prompt=self._build_source_titles_prompt(titles),
+        )
+        if not answer:
+            self.last_source_titles_error = (
+                self._last_request_error or f"{provider} returned no source titles"
+            )
+            return {}
+        payload = self._parse_json_object(answer)
+        raw = payload.get("titles") if isinstance(payload, dict) else None
+        if not isinstance(raw, dict):
+            self.last_source_titles_error = "source title response is not a JSON object"
+            return {}
+        translations: dict[int, str] = {}
+        for key, value in raw.items():
+            try:
+                position = int(str(key)) - 1
+            except ValueError:
+                continue
+            text = " ".join(str(value or "").split())
+            if 0 <= position < len(titles) and text:
+                translations[position] = text[:300]
+        if not translations:
+            self.last_source_titles_error = "source title response carried no usable titles"
+            return {}
+        self.last_source_titles_error = None
+        return translations
+
+    def _build_source_titles_prompt(self, titles: list[str]) -> str:
+        lines = [
+            "Translate each source headline below into English.",
+            "Requirements:",
+            "- keep proper nouns, product names and figures exactly as they are;",
+            "- keep each headline a headline: no trailing period, no added commentary;",
+            "- do not merge, split, reorder or omit entries;",
+            '- answer with JSON only: {"titles": {"1": "...", "2": "..."}}',
+            "",
+            "Headlines:",
+        ]
+        for index, title in enumerate(titles, start=1):
+            lines.append(f"{index}. {title}")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _parse_json_object(answer: str) -> dict[str, object]:
+        """Best-effort JSON object out of a model answer, bare or fenced in prose."""
+        try:
+            parsed = json.loads(answer)
+        except json.JSONDecodeError:
+            match = re.search(r"\{[\s\S]*\}", answer)
+            if not match:
+                return {}
+            try:
+                parsed = json.loads(match.group(0))
+            except json.JSONDecodeError:
+                return {}
+        return parsed if isinstance(parsed, dict) else {}
+
     def generate_image(self, post_text: str, topic: str) -> str | None:
         self.last_image_error = None
         provider = self.resolve_image_provider()
@@ -556,7 +686,11 @@ class ContentGenerator:
         links: list[SourceLink] = []
         for item in unique_news_items(items, by_title=True):
             title = " ".join((item.title or "").split()) or item.canonical_url
-            links.append({"title": title, "url": item.canonical_url})
+            # The article language is known here and nowhere later, so it is
+            # recorded on the link instead of being guessed at render time.
+            links.append(
+                {"title": title, "url": item.canonical_url, "language": item.language}
+            )
         return unique_source_links(links)
 
     # Padding used when a generated body is shorter than `post_body_min_chars`.

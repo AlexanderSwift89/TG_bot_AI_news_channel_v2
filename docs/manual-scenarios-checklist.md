@@ -182,6 +182,17 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   8. Recovery: call `POST /api/moderation/{draft_id}/regenerate-translation` and verify only `body_en` changed — `body_ru`, `image_url`, `source_links` and the draft state are untouched, and an existing publication was updated in step with the draft.
   9. Blocking check: make the translation provider fail (invalid key) with `TRANSLATION_REQUIRED=true` and verify generation fails with `translation failed: ...` and stores no draft. Repeat with `TRANSLATION_REQUIRED=false` and verify the draft is stored with `metadata_json.translation_error`.
 
+- [ ] English source headlines and the Russian-original badge
+  1. With `CONTENT_PROVIDER=deepseek|gigachat`, generate a draft from a mix of Russian and English sources. Capture the provider request proving one batched headline call that contains only the non-English headlines and returns `{"titles": {...}}`.
+  2. Verify each translated headline keeps proper nouns, product names and figures, reads as a headline, and that no entry was merged, dropped or reordered — the count of `title_en` values must equal the count of Russian sources.
+  3. Verify `GET /api/public/posts/latest` returns `language` on every entry of `source_links` and `title_en` only on the non-English ones.
+  4. On the English page, verify a Russian source shows its English headline followed by the **Russian original** badge, and that the badge tooltip explains the linked article is in Russian. Verify an English source has neither a translation nor a badge.
+  5. Switch to Russian and verify every source shows its original headline with no badge at all.
+  6. Verify the badge stays correct when a translation is missing: `UPDATE published_posts SET source_links_json = <same list without title_en>` and confirm the English page shows the Russian headline still marked **Russian original**.
+  7. Legacy link without `language`: store `{"title": "Нейросети меняют отрасль", "url": ...}` and verify the API infers `ru` and the page badges it.
+  8. Run **Regenerate EN** and verify the source headlines were rebuilt together with `body_en`, for both a daily post and the digest, and that an existing publication was updated in step with the draft.
+  9. Failure path: make the provider return an unusable answer for the headline call and verify the draft is still created and published — the links keep their original headlines with the badge, and the release is not blocked.
+
 Evidence to capture per scenario:
 
 - API request/response payloads.
