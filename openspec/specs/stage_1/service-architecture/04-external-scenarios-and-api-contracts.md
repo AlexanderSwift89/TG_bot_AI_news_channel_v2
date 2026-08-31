@@ -250,7 +250,7 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 
 ### 5.4 Очередь и решения модерации
 
-`GET /api/moderation/pending` -> `200 {"items":[...]}`. Элемент содержит `draft_id`, `state`, `allowed_actions[]`, `title`, nullable `topic`/`topic_label`, `body_ru`, `body_length`, `image_url`, `image_provider`, `source_links[{title,url}]`, timestamps, counters, `prompt_logs[]` и nullable `publication_id`/`publication_visibility`/`publication_post_date`.
+`GET /api/moderation/pending` -> `200 {"items":[...]}`. Элемент содержит `draft_id`, `state`, `allowed_actions[]`, `title`, nullable `topic`/`topic_label`, `body_ru`, `body_length`, `image_url`, `content_provider`, `image_provider`, `generated_by`, `source_links[{title,url}]`, timestamps, counters, `prompt_logs[]` и nullable `publication_id`/`publication_visibility`/`publication_post_date`.
 
 `GET /api/moderation/publications` возвращает полный архив строк `published_posts` вместе с draft-данными и действиями, доступными для текущей visibility.
 
@@ -293,11 +293,51 @@ daily-пост. Новый или пересобранный дайджест и
 `awaiting_moderation/unpublished`; public API начинает отдавать его только
 после `approve -> publish`.
 
+### 5.4a Выбор нейросетей генерации
+
+`GET /api/moderation/providers` (auth) -> `200`:
+
+```json
+{
+  "content_provider": "auto",
+  "image_provider": "yandexart",
+  "effective_content_provider": "deepseek",
+  "effective_image_provider": "yandexart",
+  "env_content_provider": "auto",
+  "env_image_provider": "auto",
+  "content_options": [{"value":"deepseek","label":"DeepSeek","available":true}],
+  "image_options": [{"value":"yandexart","label":"YandexART","available":true}],
+  "generated_by": "DeepSeek/YandexART"
+}
+```
+
+`POST /api/moderation/providers` (auth) принимает `{"content_provider":"...","image_provider":"..."}`;
+хотя бы одно поле обязательно, иначе `422`. Ответ совпадает с `GET` плюс `message`.
+
+Правила:
+- допустимые значения: `content_provider` — `auto|deepseek|gigachat|local`,
+  `image_provider` — `auto|yandexart|local`; другое значение -> `422`;
+- `available=false` означает отсутствие API-ключа в `Settings`
+  (`yandexart` дополнительно требует `yandex_art_folder_id`); попытка выбрать
+  такой provider -> `409 {"detail":"... has no API key configured"}`;
+- `auto` снимает override: снова действует `CONTENT_PROVIDER`/`IMAGE_PROVIDER` из `.env`;
+- выбор хранится в таблице `runtime_settings` (`key`, `value`, `updated_at`,
+  `updated_by`) и восстанавливается при старте процесса;
+- выбор действует на следующую генерацию текста и обложки: ручная генерация
+  черновика, `regenerate`, `regenerate_image`, пересборка дайджеста и scheduler tick;
+- API-ключи в браузер не передаются, отдаются только флаги доступности.
+
+`metadata_json` черновика и дайджеста хранит `content_provider` и `image_provider`
+как **фактически сработавшие** провайдеры. Если выбранный LLM недоступен и
+генерация ушла в local fallback, записывается `local`. Сохранённая (не
+перегенерированная) обложка дайджеста сохраняет провайдера, который её создал.
+
 ### 5.5 Публичные посты
 
 - `GET /api/public/posts/latest` -> `{"item":null}` либо `{"item":Post}`.
 - `GET /api/public/posts/{post_id}` -> `{"item":Post}`; неизвестный, unpublished или hidden integer id -> `404 {"detail":"post not found"}`.
-- `Post`: `id`, UUID `draft_id`, `title`, `body_ru`, `image_url`, уникальные `source_links[]`, `post_date`, `published_at`, `public_url`, `visibility:"public"`.
+- `Post`: `id`, UUID `draft_id`, `title`, `body_ru`, `image_url`, уникальные `source_links[]`, `post_date`, `published_at`, `public_url`, `visibility:"public"`, nullable `content_provider`/`image_provider` и `generated_by`.
+- `generated_by` — подпись нейросетей в формате `DeepSeek/YandexART` (текст/изображение). Значения читаются из `post_drafts.metadata_json` исходного черновика через LEFT JOIN по `draft_id`; для публикаций, созданных до появления фичи, поля пусты, и UI не выводит подпись.
 - Все public endpoints и legacy `/feed` фильтруют только `visibility=public`.
 
 `public_url` вычисляется как `/news/{id}`, но FastAPI не регистрирует такой route: это логический будущий URL, а не routable страница MVP. Публичный UI сейчас доступен только на `/`.
@@ -308,7 +348,8 @@ daily-пост. Новый или пересобранный дайджест и
 - `GET /api/public/digest/{week_key}` -> `{"item":Digest}`; неизвестный ключ -> `404`.
 - `Digest`: `week_key`, `body_ru`, `image_url`, уникальные `source_links[]`
   (без повторов статей из нескольких дней недели), `published_at`, `title`,
-  `public_url`.
+  `public_url`, nullable `content_provider`/`image_provider` и `generated_by`.
+  Значения читаются из `weekly_summaries.metadata_json`.
 
 Ответ всегда обернут в `item`. Scheduler передает в `week_key` ISO-дату воскресенья (например, `2026-08-02`), а не `2026-W31`. `public_url=/news/digest/{week_key}` также логический и не имеет HTML-route.
 Поле API `published_at` здесь является alias для `weekly_summaries.created_at`;

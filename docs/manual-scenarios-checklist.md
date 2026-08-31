@@ -156,6 +156,21 @@ The pytest command is a focused automated baseline (including offline demo / RSS
 
   The offline local image provider does not prove steps 4–5. Run this scenario with `CONTENT_PROVIDER=deepseek|gigachat` and `IMAGE_PROVIDER=yandexart`, and capture/test-double both text calls plus the exact prompt supplied to YandexART.
 
+- [ ] provider selection in the moderator console and the publication credit
+  1. Sign in, open **Release control**, and read the current selection:
+     ```bash
+     curl -sS "$BASE_URL/api/moderation/providers" -H "X-Moderator-Token: $MODERATOR_TOKEN"
+     ```
+  2. With real keys in `.env`, select `DeepSeek` (or `GigaChat`) and `YandexART`, save, and verify the toast plus the persisted value:
+     ```bash
+     curl -sS -X POST "$BASE_URL/api/moderation/providers" -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json" -d '{"content_provider":"deepseek","image_provider":"yandexart"}'
+     ```
+  3. Verify a provider without a configured key is shown as `— ключ не настроен`, cannot be picked in the UI, and returns `409` when posted directly.
+  4. Generate a draft, approve, and publish it. Verify the public card subtitle reads `ИИ: DeepSeek/YandexART` and `generated_by` matches in `GET /api/public/posts/latest`.
+  5. Rebuild the Sunday digest and verify the same credit appears in its subtitle and in `GET /api/public/digest/latest`.
+  6. Restart the service and verify the selection survived (`GET /api/moderation/providers`).
+  7. Negative check: select a provider whose key is present but invalid, generate a draft, and verify the recorded credit is `Local` — the credit must name the network that actually produced the text, not the requested one.
+
 Evidence to capture per scenario:
 
 - API request/response payloads.

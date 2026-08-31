@@ -100,7 +100,17 @@
 - **WHEN** формируется черновик,
   **THEN** все использованные content/image prompts сохраняются в `post_drafts.metadata_json.prompt_logs_json` и доступны авторизованному модератору через UI и API для анализа.
 - **WHEN** пост отображается в публичной ленте,
-  **THEN** мета-строка публикации имеет вид `Публикация: HH:MM · D месяц YYYY · Язык: RU` (месяц — русское название).
+  **THEN** мета-строка публикации имеет вид `Публикация: HH:MM · D месяц YYYY · Язык: RU` (месяц — русское название) и дополняется подписью нейросетей `ИИ: <текстовая LLM>/<image-провайдер>`, например `ИИ: DeepSeek/YandexART`.
+- **WHEN** отображается недельный дайджест,
+  **THEN** его мета-строка несёт ту же подпись нейросетей, что и ежедневный пост.
+- **WHEN** черновик или дайджест сформирован,
+  **THEN** фактически сработавшие провайдеры сохраняются в `metadata_json.content_provider` и `metadata_json.image_provider`; при уходе в local fallback записывается `local`.
+- **WHEN** публикация создана до появления этой фичи и провайдеры в metadata отсутствуют,
+  **THEN** подпись не выводится, а сама публикация отображается без изменений.
+- **WHEN** модератор выбирает провайдеров в `Release control -> Нейросети генерации`,
+  **THEN** выбор сохраняется в `runtime_settings`, переживает рестарт, имеет приоритет над `.env` и применяется к следующей генерации текста и обложки.
+- **WHEN** модератор выбирает провайдера без настроенного API-ключа,
+  **THEN** UI не даёт его выбрать, а API отвечает `409` и не меняет сохранённый выбор.
 - **WHEN** заданы `RSS_URLS`,
   **THEN** collector забирает текущие элементы лент с permalink статьи и кратким описанием; URL самой ленты (`/feed`, `/rss.xml`) в `source_links` не попадают.
 - **WHEN** `SOURCE_PROVIDER=local` или `SOURCE_PROVIDER=auto` при пустых `RSS_URLS` и `GNEWS_API_KEY`,
@@ -282,6 +292,11 @@
 - GigaChat: `gigachat_api_key=""`, `gigachat_base_url="https://gigachat.devices.sberbank.ru/api/v1/chat/completions"`, `gigachat_oauth_url="https://ngw.devices.sberbank.ru:9443/api/v2/oauth"`, `gigachat_scope="GIGACHAT_API_PERS"`, `gigachat_model="GigaChat-2-Max"`.
 - YandexART: `yandex_art_api_key=""`, `yandex_art_base_url="https://llm.api.cloud.yandex.net/foundationModels/v1/imageGenerationAsync"`, `yandex_art_operations_url="https://llm.api.cloud.yandex.net/operations"`, `yandex_art_folder_id=""`, `yandex_art_model="yandex-art/latest"`, `yandex_art_prompt_max_chars=500`, `yandex_art_poll_timeout_seconds=120`, `yandex_art_poll_interval_seconds=3`, `yandex_art_style="digital illustration"`.
 - Провайдеры: `content_provider="auto"` (`auto|local|deepseek|gigachat`), `image_provider="auto"` (`auto|local|yandexart`), `source_provider="auto"` (`auto|local|real`).
+- `content_provider` и `image_provider` дополнительно переопределяются модератором
+  из кабинета (`Release control -> Нейросети генерации`). Выбор хранится в
+  `runtime_settings`, переживает рестарт и имеет приоритет над `.env`; значение
+  `auto` снимает override. Provider без настроенного API-ключа выбрать нельзя.
+  `source_provider` из кабинета не меняется.
 - Scheduler: `scheduler_enabled=false`, `scheduler_interval_seconds=30`, `scheduler_auto_publish_approved=true`.
 - Auth: `moderator_login="moderator"`, `moderator_password="stage1-demo"` (plain local password), `session_cookie_name="ai_news_session"`, `session_ttl_minutes=480`, `moderator_token="change-me-token"`.
 - Хранилище: `sqlite_path="data/service.sqlite3"`.
@@ -308,7 +323,9 @@
 - модераторские разделы закрыты авторизацией;
 - `Daily brief` и логи промптов доступны только модератору;
 - публичная мета-строка daily-поста содержит `post_date`, время публикации в
-  `Europe/Moscow` и язык `RU`; дайджест помечается как воскресный;
+  `Europe/Moscow`, язык `RU` и подпись нейросетей `ИИ: <текстовая LLM>/<image-провайдер>`
+  (например `ИИ: DeepSeek/YandexART`); дайджест помечается как воскресный и
+  несёт ту же подпись;
 - `body_ru` — аналитический материал без мета-фраз вроде `Тема дня:`;
 - scheduler публикует только после `approved` и не раньше `publish_time`;
 - `/ops/publish-approved` может немедленно опубликовать approved-черновик как явный операционный override;

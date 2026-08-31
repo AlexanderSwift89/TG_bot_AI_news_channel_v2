@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from app.config import Settings
 from app.calendar_logic import digest_window_dates, draft_generation_time, week_key_for_date
+from app.content_generation import generated_by_label, provider_label
 from app.service import AINewsService
 
 
@@ -54,6 +55,13 @@ class PublishNowRequest(BaseModel):
 class UnpublishRequest(BaseModel):
     request_id: str | None = None
     comment_text: str | None = None
+
+
+class ProviderSettingsRequest(BaseModel):
+    """Moderator's choice of the networks used for the next generation run."""
+
+    content_provider: str | None = Field(default=None, min_length=1)
+    image_provider: str | None = Field(default=None, min_length=1)
 
 
 @dataclass(slots=True)
@@ -253,6 +261,12 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             return status.HTTP_409_CONFLICT
         if detail.startswith("week_key must"):
             return status.HTTP_422_UNPROCESSABLE_CONTENT
+        if detail.startswith("unsupported content provider") or detail.startswith(
+            "unsupported image provider"
+        ):
+            return status.HTTP_422_UNPROCESSABLE_CONTENT
+        if detail.endswith("has no API key configured"):
+            return status.HTTP_409_CONFLICT
         if detail.endswith("no public posts to build a digest from"):
             return status.HTTP_409_CONFLICT
         if detail in {"draft not found", "digest not found", "publication not found"}:
@@ -263,6 +277,13 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         post_id = row["id"]
         post_date = row["post_date"]
         title = build_title(row["body_ru"])
+        row_keys = set(row.keys())  # type: ignore[attr-defined]
+        # Public queries join the source draft so the subtitle can credit the networks.
+        metadata = parse_metadata(
+            row["draft_metadata_json"] if "draft_metadata_json" in row_keys else None
+        )
+        content_provider = metadata.get("content_provider")
+        image_provider = metadata.get("image_provider")
         return {
             "id": post_id,
             "draft_id": row["draft_id"],
@@ -274,6 +295,9 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "published_at": row["created_at"],
             "public_url": f"/news/{post_id}",
             "visibility": row["visibility"],
+            "content_provider": content_provider,
+            "image_provider": image_provider,
+            "generated_by": generated_by_label(content_provider, image_provider),
         }
 
     def serialize_draft(row: object) -> dict[str, object]:
@@ -290,7 +314,11 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "body_ru": row["body_ru"],
             "body_length": len(row["body_ru"]),
             "image_url": row["image_url"],
+            "content_provider": metadata.get("content_provider"),
             "image_provider": metadata.get("image_provider"),
+            "generated_by": generated_by_label(
+                metadata.get("content_provider"), metadata.get("image_provider")
+            ),
             "image_generation_error": metadata.get("image_generation_error"),
             "image_fallback": metadata.get("image_fallback"),
             "image_inherited_from": metadata.get("image_inherited_from"),
@@ -555,10 +583,12 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     def public_post_latest() -> dict[str, object]:
         row = service.db.conn.execute(
             """
-            SELECT id, draft_id, post_date, body_ru, image_url, source_links_json, created_at, visibility
-            FROM published_posts
-            WHERE visibility = 'public'
-            ORDER BY post_date DESC, id DESC
+            SELECT p.id, p.draft_id, p.post_date, p.body_ru, p.image_url, p.source_links_json,
+                   p.created_at, p.visibility, d.metadata_json AS draft_metadata_json
+            FROM published_posts p
+            LEFT JOIN post_drafts d ON d.draft_id = p.draft_id
+            WHERE p.visibility = 'public'
+            ORDER BY p.post_date DESC, p.id DESC
             LIMIT 1
             """
         ).fetchone()
@@ -570,9 +600,11 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     def public_post_by_id(post_id: int) -> dict[str, object]:
         row = service.db.conn.execute(
             """
-            SELECT id, draft_id, post_date, body_ru, image_url, source_links_json, created_at, visibility
-            FROM published_posts
-            WHERE id = ? AND visibility = 'public'
+            SELECT p.id, p.draft_id, p.post_date, p.body_ru, p.image_url, p.source_links_json,
+                   p.created_at, p.visibility, d.metadata_json AS draft_metadata_json
+            FROM published_posts p
+            LEFT JOIN post_drafts d ON d.draft_id = p.draft_id
+            WHERE p.id = ? AND p.visibility = 'public'
             """,
             (post_id,),
         ).fetchone()
@@ -581,6 +613,12 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         return {"item": serialize_post(row)}
 
     def serialize_digest(row: object) -> dict[str, object]:
+        row_keys = set(row.keys())  # type: ignore[attr-defined]
+        metadata = parse_metadata(
+            row["metadata_json"] if "metadata_json" in row_keys else None
+        )
+        content_provider = metadata.get("content_provider")
+        image_provider = metadata.get("image_provider")
         return {
             "week_key": row["week_key"],
             "body_ru": row["body_ru"],
@@ -589,13 +627,16 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "published_at": row["created_at"],
             "title": f"AI Digest: неделя {row['week_key']}",
             "public_url": f"/news/digest/{row['week_key']}",
+            "content_provider": content_provider,
+            "image_provider": image_provider,
+            "generated_by": generated_by_label(content_provider, image_provider),
         }
 
     @app.get("/api/public/digest/latest")
     def public_digest_latest() -> dict[str, object]:
         row = service.db.conn.execute(
             """
-            SELECT week_key, body_ru, image_url, source_links_json, created_at
+            SELECT week_key, body_ru, image_url, source_links_json, created_at, metadata_json
             FROM weekly_summaries
             WHERE visibility = 'public'
             ORDER BY week_key DESC
@@ -610,7 +651,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     def public_digest_by_key(week_key: str) -> dict[str, object]:
         row = service.db.conn.execute(
             """
-            SELECT week_key, body_ru, image_url, source_links_json, created_at
+            SELECT week_key, body_ru, image_url, source_links_json, created_at, metadata_json
             FROM weekly_summaries
             WHERE week_key = ? AND visibility = 'public'
             """,
@@ -664,16 +705,18 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         placeholders = ",".join("?" for _ in post_dates)
         rows = service.db.conn.execute(
             f"""
-            SELECT id, draft_id, post_date, body_ru, image_url, source_links_json, created_at, visibility
-            FROM published_posts
-            WHERE post_date IN ({placeholders}) AND visibility = 'public'
-            ORDER BY post_date DESC, id DESC
+            SELECT p.id, p.draft_id, p.post_date, p.body_ru, p.image_url, p.source_links_json,
+                   p.created_at, p.visibility, d.metadata_json AS draft_metadata_json
+            FROM published_posts p
+            LEFT JOIN post_drafts d ON d.draft_id = p.draft_id
+            WHERE p.post_date IN ({placeholders}) AND p.visibility = 'public'
+            ORDER BY p.post_date DESC, p.id DESC
             """,
             tuple(post_dates),
         ).fetchall()
         digest = service.db.conn.execute(
             """
-            SELECT week_key, body_ru, image_url, source_links_json, created_at
+            SELECT week_key, body_ru, image_url, source_links_json, created_at, metadata_json
             FROM weekly_summaries
             WHERE week_key = ? AND visibility = 'public'
             """,
@@ -1027,7 +1070,11 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "title": f"AI Digest: неделя {week_key}",
             "body_ru": digest["body_ru"] if digest is not None else None,
             "image_url": digest["image_url"] if digest is not None else None,
+            "content_provider": metadata.get("content_provider"),
             "image_provider": metadata.get("image_provider"),
+            "generated_by": generated_by_label(
+                metadata.get("content_provider"), metadata.get("image_provider")
+            ),
             "image_generation_error": metadata.get("image_generation_error"),
             "source_links": parse_source_links(
                 digest["source_links_json"] if digest is not None else None
@@ -1190,6 +1237,58 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "item": serialize_moderation_digest(result["week_key"]),
         }
 
+    def serialize_provider_settings(payload: dict[str, object]) -> dict[str, object]:
+        """Add display labels so the console can render the choices as they appear in posts."""
+        def with_labels(options: object) -> list[dict[str, object]]:
+            items = options if isinstance(options, list) else []
+            return [
+                {
+                    "value": item["value"],
+                    "label": provider_label(item["value"]),
+                    "available": item["available"],
+                }
+                for item in items
+                if isinstance(item, dict)
+            ]
+
+        content_provider = str(payload["effective_content_provider"])
+        image_provider = str(payload["effective_image_provider"])
+        return {
+            **payload,
+            "content_options": with_labels(payload.get("content_options")),
+            "image_options": with_labels(payload.get("image_options")),
+            "generated_by": generated_by_label(content_provider, image_provider),
+        }
+
+    @app.get("/api/moderation/providers")
+    def moderation_providers(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
+        _ = auth
+        return serialize_provider_settings(service.provider_settings())
+
+    @app.post("/api/moderation/providers")
+    def moderation_providers_update(
+        payload: ProviderSettingsRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        if payload.content_provider is None and payload.image_provider is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="content_provider or image_provider must be provided",
+            )
+        try:
+            result = service.update_provider_settings(
+                content_provider=payload.content_provider,
+                image_provider=payload.image_provider,
+                actor=auth.actor,
+            )
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        return {
+            "message": "generation providers updated",
+            **serialize_provider_settings(result),
+        }
+
     @app.get("/api/pipeline/status/latest")
     def pipeline_status_latest(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
         _ = auth
@@ -1205,10 +1304,12 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     def public_feed() -> dict[str, list[dict[str, object]]]:
         rows = service.db.conn.execute(
             """
-            SELECT id, draft_id, post_date, body_ru, image_url, source_links_json, created_at, visibility
-            FROM published_posts
-            WHERE visibility = 'public'
-            ORDER BY post_date DESC, id DESC
+            SELECT p.id, p.draft_id, p.post_date, p.body_ru, p.image_url, p.source_links_json,
+                   p.created_at, p.visibility, d.metadata_json AS draft_metadata_json
+            FROM published_posts p
+            LEFT JOIN post_drafts d ON d.draft_id = p.draft_id
+            WHERE p.visibility = 'public'
+            ORDER BY p.post_date DESC, p.id DESC
             LIMIT 20
             """
         ).fetchall()

@@ -98,6 +98,29 @@ req-4d3f-1042
 {"kind":"post_summary","provider":"local","system_prompt":"...","user_prompt":"...","created_at":"2026-08-20T05:30:00"}
 ```
 
+### `content_provider` / `image_provider` (metadata)
+
+- Что это: провайдеры, которые **фактически** сформировали текст и обложку конкретной публикации.
+- Где хранится: строковые поля внутри `post_drafts.metadata_json` и `weekly_summaries.metadata_json`.
+- Значения: `deepseek|gigachat|local` и `yandexart|local`. При уходе в local fallback записывается `local`, а не запрошенный провайдер.
+- Где отдаётся: `content_provider`/`image_provider` и производное `generated_by` в public API поста и дайджеста, в очереди модерации и в разделе дайджестов.
+- Не путать с одноимёнными ключами `runtime_settings`: там хранится *выбор* модератора (включая `auto`), здесь — *результат* генерации.
+
+### `generated_by`
+
+- Что это: подпись нейросетей публикации в формате `<текстовая LLM>/<image-провайдер>`, например `DeepSeek/YandexART`.
+- Как вычисляется: из пары `content_provider`/`image_provider` метаданных; отсутствующая часть опускается, при полном отсутствии данных строка пустая.
+- Где отдаётся: public API поста и дайджеста, очередь модерации, раздел дайджестов, `GET /api/moderation/providers`.
+- Где отображается: подзаголовок публичной карточки ежедневного поста и недельного дайджеста (`ИИ: DeepSeek/YandexART`), мета-строки черновика и дайджеста в кабинете.
+
+### `runtime_settings.content_provider` / `runtime_settings.image_provider`
+
+- Что это: выбор провайдеров, сделанный модератором в кабинете.
+- Значения: `auto|deepseek|gigachat|local` и `auto|yandexart|local`; `auto` снимает override и возвращает конфигурацию `.env`.
+- Где хранится: таблица `runtime_settings` (`key`, `value`, `updated_at`, `updated_by`); переживает рестарт процесса.
+- Где отдаётся/меняется: `GET|POST /api/moderation/providers`; доступ — только авторизованный модератор.
+- API-ключи провайдеров здесь не хранятся: они остаются в окружении и в браузер не передаются.
+
 ## Быстрые правила для команды
 
 - Для контроля доступа используем подписанную expiring HttpOnly cookie без
@@ -108,6 +131,7 @@ req-4d3f-1042
 - Для API опубликованного поста используем integer `published_posts.id`; `public_url` пока является логическим значением.
 - Для weekly digest используем `week_key` как ISO-дату воскресенья.
 - Для аудита генерации используем `prompt_logs_json` в metadata черновика.
+- Для подписи публикации используем `generated_by`, собранный из metadata-полей `content_provider`/`image_provider`; выбор модератора храним отдельно в `runtime_settings`.
 
 ## Анти-паттерны (запрещено)
 

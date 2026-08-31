@@ -93,6 +93,13 @@ class Database:
               visibility TEXT NOT NULL DEFAULT 'public'
             );
 
+            CREATE TABLE IF NOT EXISTS runtime_settings (
+              key TEXT PRIMARY KEY,
+              value TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              updated_by TEXT
+            );
+
             CREATE TABLE IF NOT EXISTS weekly_summaries (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               week_key TEXT NOT NULL UNIQUE,
@@ -114,9 +121,31 @@ class Database:
         self._ensure_column("weekly_summaries", "state", "TEXT NOT NULL DEFAULT 'published'")
         self._ensure_column("weekly_summaries", "image_url", "TEXT")
         self._ensure_column("weekly_summaries", "metadata_json", "TEXT NOT NULL DEFAULT '{}'")
+        self._ensure_column("runtime_settings", "updated_by", "TEXT")
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_published_posts_date_visibility "
             "ON published_posts(post_date, visibility)"
+        )
+        self.conn.commit()
+
+    def read_runtime_setting(self, key: str) -> str | None:
+        row = self.conn.execute(
+            "SELECT value FROM runtime_settings WHERE key = ?",
+            (key,),
+        ).fetchone()
+        return str(row["value"]) if row is not None else None
+
+    def write_runtime_setting(self, key: str, value: str, updated_by: str | None = None) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO runtime_settings(key, value, updated_at, updated_by)
+            VALUES(?, ?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+              value = excluded.value,
+              updated_at = excluded.updated_at,
+              updated_by = excluded.updated_by
+            """,
+            (key, value, utc_now_naive().isoformat(), updated_by),
         )
         self.conn.commit()
 

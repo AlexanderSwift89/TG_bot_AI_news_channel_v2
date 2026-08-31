@@ -734,6 +734,43 @@
       margin-bottom: 0;
     }
 
+    .provider-settings {
+      display: grid;
+      gap: 12px;
+      margin: 12px 0 20px;
+      padding: 14px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface-2);
+    }
+
+    .provider-field {
+      display: grid;
+      gap: 6px;
+    }
+
+    .provider-field .label {
+      margin-bottom: 0;
+    }
+
+    select.auth-input {
+      width: 100%;
+      font-size: 14px;
+      cursor: pointer;
+    }
+
+    select.auth-input:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .provider-hint {
+      margin: 0;
+      color: var(--ink-soft);
+      font-size: 12px;
+      line-height: 1.6;
+    }
+
     .queue-actions {
       margin-bottom: 14px;
       padding: 14px;
@@ -1148,6 +1185,20 @@
         </div>
       </article>
       <aside class="card">
+        <div class="label">Нейросети генерации</div>
+        <div class="provider-settings">
+          <div class="provider-field">
+            <label class="label" for="contentProviderSelect">Текст поста (LLM)</label>
+            <select class="auth-input" id="contentProviderSelect"></select>
+          </div>
+          <div class="provider-field">
+            <label class="label" for="imageProviderSelect">Изображение</label>
+            <select class="auth-input" id="imageProviderSelect"></select>
+          </div>
+          <button class="btn approve" id="saveProvidersBtn" type="button">Сохранить выбор</button>
+          <p class="provider-hint" id="providerHint">Загружаем настройки провайдеров…</p>
+        </div>
+
         <div class="label">Reliability and audit</div>
         <div class="post-text">
           Every stage records events in SQLite: <code>post_drafts</code>, <code>moderation_events</code>, and <code>published_posts</code>.
@@ -1239,6 +1290,10 @@
     const digestReopenBtn = document.getElementById("digestReopenBtn");
     const digestRegenerateBtn = document.getElementById("digestRegenerateBtn");
     const digestRegenerateImageBtn = document.getElementById("digestRegenerateImageBtn");
+    const contentProviderSelect = document.getElementById("contentProviderSelect");
+    const imageProviderSelect = document.getElementById("imageProviderSelect");
+    const saveProvidersBtn = document.getElementById("saveProvidersBtn");
+    const providerHint = document.getElementById("providerHint");
 
     // Backend action names map to hyphenated endpoint paths.
     const actionPaths = { regenerate_image: "regenerate-image" };
@@ -1255,6 +1310,8 @@
     let digestWeeks = [];
     let selectedDigestKey = null;
     let digestActionInFlight = false;
+    let providerSettings = null;
+    let providerSaveInFlight = false;
 
     function setPostFallback() {
       currentWeekKey = null;
@@ -1615,9 +1672,11 @@
       title.textContent = item.title || (isDigest ? "Недельный дайджест" : "Публикация дня");
       const meta = document.createElement("div");
       meta.className = "meta";
+      // Credit the networks that produced the text and the cover, e.g. "DeepSeek/YandexART".
+      const credit = item.generated_by ? ` · ИИ: ${item.generated_by}` : "";
       meta.textContent = isDigest
-        ? `Воскресный дайджест · ${formatPublishStamp(item.published_at)}`
-        : `${item.post_date} · ${formatPublishStamp(item.published_at)} · RU`;
+        ? `Воскресный дайджест · ${formatPublishStamp(item.published_at)}${credit}`
+        : `${item.post_date} · ${formatPublishStamp(item.published_at)} · RU${credit}`;
       article.append(title, meta);
       if (item.image_url) {
         const cover = document.createElement("img");
@@ -1758,7 +1817,7 @@
       }
       document.getElementById("draftLabel").textContent = `Draft #${draft.draft_id}`;
       document.getElementById("draftTitle").textContent = draft.title || "Pre-publication review";
-      const provider = draft.image_provider || "n/a";
+      const provider = draft.generated_by || draft.image_provider || "n/a";
       const bodyLength = Number.isFinite(draft.body_length)
         ? draft.body_length
         : String(draft.body_ru || "").length;
@@ -1948,6 +2007,90 @@
       }
     }
 
+    function fillProviderSelect(select, options, selected) {
+      select.replaceChildren();
+      const items = Array.isArray(options) ? options : [];
+      items.forEach((option) => {
+        const node = document.createElement("option");
+        node.value = option.value;
+        node.textContent = option.available
+          ? option.label
+          : `${option.label} — ключ не настроен`;
+        // A provider without credentials would fail the next generation run.
+        node.disabled = option.available === false;
+        node.selected = option.value === selected;
+        select.appendChild(node);
+      });
+    }
+
+    function renderProviderSettings(data) {
+      providerSettings = data || null;
+      const editable = isModeratorAuthorized && !providerSaveInFlight;
+      [contentProviderSelect, imageProviderSelect, saveProvidersBtn].forEach((node) => {
+        node.disabled = !editable;
+        node.setAttribute("aria-disabled", String(!editable));
+      });
+      if (!providerSettings) {
+        contentProviderSelect.replaceChildren();
+        imageProviderSelect.replaceChildren();
+        providerHint.textContent = isModeratorAuthorized
+          ? "Не удалось загрузить настройки провайдеров."
+          : "Требуется вход модератора.";
+        return;
+      }
+      fillProviderSelect(
+        contentProviderSelect,
+        providerSettings.content_options,
+        providerSettings.content_provider,
+      );
+      fillProviderSelect(
+        imageProviderSelect,
+        providerSettings.image_options,
+        providerSettings.image_provider,
+      );
+      providerHint.textContent =
+        `Сейчас посты и дайджесты подписываются как «${providerSettings.generated_by || "n/a"}». `
+        + "Выбор применяется к следующей генерации текста и обложки; "
+        + "Auto использует конфигурацию из .env.";
+    }
+
+    async function loadProviderSettings() {
+      if (!isModeratorAuthorized) {
+        renderProviderSettings(null);
+        return;
+      }
+      try {
+        renderProviderSettings(await apiFetch("/api/moderation/providers"));
+      } catch (_) {
+        renderProviderSettings(null);
+      }
+    }
+
+    async function saveProviderSettings() {
+      if (providerSaveInFlight || !providerSettings) return;
+      // Read the choice before the busy re-render repaints the option list.
+      const selection = {
+        content_provider: contentProviderSelect.value,
+        image_provider: imageProviderSelect.value,
+      };
+      providerSaveInFlight = true;
+      renderProviderSettings({ ...providerSettings, ...selection });
+      try {
+        const data = await apiFetch("/api/moderation/providers", {
+          method: "POST",
+          body: JSON.stringify(selection),
+        });
+        providerSaveInFlight = false;
+        renderProviderSettings(data);
+        showToast(`Провайдеры сохранены: ${data.generated_by || "n/a"}.`, "success");
+      } catch (error) {
+        providerSaveInFlight = false;
+        // Restore the stored selection so the console never shows an unsaved choice.
+        await loadProviderSettings();
+        showToast(`Не удалось сохранить провайдеров: ${error.message}`, "error");
+      }
+    }
+
     async function submitModeration(action) {
       if (actionInFlight) return;
       if (!selectedDraftId) {
@@ -2120,7 +2263,8 @@
         ? `${digest.state || "unknown"} · site: ${digest.visibility || "unknown"}`
         : "not built yet";
       meta.textContent = `${digest.window_start} — ${digest.window_end} · ${state} · `
-        + `${digest.post_count} public posts · ${digest.image_provider || "n/a"}`;
+        + `${digest.post_count} public posts · `
+        + `${digest.generated_by || digest.image_provider || "n/a"}`;
       if (digest.image_url) {
         cover.src = digest.image_url;
         cover.alt = digest.title || "Digest cover preview";
@@ -2323,6 +2467,7 @@
         refreshAuthUi();
         await loadPendingDrafts();
         await loadDigests();
+        await loadProviderSettings();
         await loadPipeline();
         passwordInput.value = "";
         showToast("Вы вошли как модератор.", "success");
@@ -2353,6 +2498,7 @@
       activateTab(document.querySelector('.tab[data-tab="public-feed"]'));
       await loadPendingDrafts();
       await loadDigests();
+      await loadProviderSettings();
       await loadPipeline();
       showToast("Вы вышли из кабинета.", "success");
     });
@@ -2377,6 +2523,7 @@
     document.getElementById("requestBtn").addEventListener("click", () => submitModeration("regenerate"));
     document.getElementById("regenerateImageBtn").addEventListener("click", () => submitModeration("regenerate_image"));
     generateDraftBtn.addEventListener("click", () => generateDraftNow());
+    saveProvidersBtn.addEventListener("click", () => saveProviderSettings());
     digestApproveBtn.addEventListener("click", () => submitDigestAction("approve"));
     digestPublishBtn.addEventListener("click", () => submitDigestAction("publish"));
     digestRejectBtn.addEventListener("click", () => submitDigestAction("reject"));
@@ -2389,6 +2536,7 @@
 
     updateActionButtons(null);
     updateDigestButtons(null);
+    renderProviderSettings(null);
 
     bindCoverFallback(document.getElementById("draftCover"));
     bindCoverFallback(document.getElementById("digestCover"));
@@ -2408,6 +2556,7 @@
       await loadPublicWeek();
       await loadPendingDrafts();
       await loadDigests();
+      await loadProviderSettings();
       await loadPipeline();
     }
 

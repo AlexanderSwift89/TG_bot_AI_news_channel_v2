@@ -30,9 +30,39 @@ WEEKLY_DIGEST_TOPIC = "weekly_digest"
 # First line of every digest body; the UI and `build_title()` recognise it as a digest.
 WEEKLY_DIGEST_HEADER = "Недельный AI digest:"
 
+# Provider selections a moderator can choose in the console. `auto` keeps the
+# `.env` behaviour: the first provider whose credentials are configured wins.
+CONTENT_PROVIDER_CHOICES = ("auto", "deepseek", "gigachat", "local")
+IMAGE_PROVIDER_CHOICES = ("auto", "yandexart", "local")
+
+# Display names of the networks; they are shown in the public post subtitle.
+PROVIDER_LABELS = {
+    "deepseek": "DeepSeek",
+    "gigachat": "GigaChat",
+    "yandexart": "YandexART",
+    "local": "Local",
+    "auto": "Auto",
+}
+
 
 def topic_label(topic: str) -> str:
     return TOPIC_LABELS_RU.get(topic, topic)
+
+
+def provider_label(provider: str | None) -> str:
+    """Human-readable name of a generation provider, e.g. `deepseek` -> `DeepSeek`."""
+    if not provider:
+        return ""
+    return PROVIDER_LABELS.get(provider, provider)
+
+
+def generated_by_label(content_provider: str | None, image_provider: str | None) -> str:
+    """`DeepSeek/YandexART` style credit line for a post or a digest."""
+    parts = [
+        provider_label(content_provider),
+        provider_label(image_provider),
+    ]
+    return "/".join(part for part in parts if part)
 
 
 @dataclass(slots=True)
@@ -93,6 +123,47 @@ class ContentGenerator:
         self._prompt_logs: list[PromptLogEntry] = []
         self.last_image_error: str | None = None
         self._last_request_error: str | None = None
+        # Moderator-selected providers; `None` keeps the `.env` configuration.
+        self.content_provider_override: str | None = None
+        self.image_provider_override: str | None = None
+        # Provider that actually produced the last text/cover, recorded in draft
+        # metadata and shown in the public subtitle.
+        self.last_content_provider: str | None = None
+        self.last_image_provider: str | None = None
+
+    def set_provider_overrides(
+        self,
+        *,
+        content_provider: str | None,
+        image_provider: str | None,
+    ) -> None:
+        """Apply the moderator's provider selection.
+
+        `auto`, `None`, and any unknown value clear the override, so the `.env`
+        configuration decides again.
+        """
+        self.content_provider_override = (
+            content_provider
+            if content_provider in CONTENT_PROVIDER_CHOICES and content_provider != "auto"
+            else None
+        )
+        self.image_provider_override = (
+            image_provider
+            if image_provider in IMAGE_PROVIDER_CHOICES and image_provider != "auto"
+            else None
+        )
+
+    def content_provider_available(self, provider: str) -> bool:
+        if provider == "deepseek":
+            return bool(self.settings.deepseek_api_key)
+        if provider == "gigachat":
+            return bool(self.settings.gigachat_api_key)
+        return provider in CONTENT_PROVIDER_CHOICES
+
+    def image_provider_available(self, provider: str) -> bool:
+        if provider == "yandexart":
+            return bool(self.settings.yandex_art_api_key and self.settings.yandex_art_folder_id)
+        return provider in IMAGE_PROVIDER_CHOICES
 
     def drain_prompt_logs(self) -> list[dict[str, str]]:
         logs = [entry.as_dict() for entry in self._prompt_logs]
@@ -124,7 +195,7 @@ class ContentGenerator:
     ) -> tuple[list[NormalizedNewsItem], str | None]:
         if not items:
             return [], "no source items for thematic selection"
-        provider = self._resolve_content_provider()
+        provider = self.resolve_content_provider()
         if provider in {"deepseek", "gigachat"}:
             indices = self._select_indices_via_llm(
                 items=items,
@@ -156,6 +227,7 @@ class ContentGenerator:
 
     def generate_post(self, items: list[NormalizedNewsItem], topic: str) -> tuple[str, list[SourceLink]]:
         items = unique_news_items(items, by_title=True)
+        self.last_content_provider = "local"
         if not items:
             body = (
                 f"Что происходит в теме «{topic_label(topic)}»?\n\n"
@@ -170,14 +242,16 @@ class ContentGenerator:
                 user_prompt=f"Нет источников для темы: {topic_label(topic)}",
             )
             return self.enforce_body_length(body), []
-        provider = self._resolve_content_provider()
+        provider = self.resolve_content_provider()
         if provider == "deepseek":
             text = self._generate_via_deepseek(items=items, topic=topic)
             if text:
+                self.last_content_provider = "deepseek"
                 return self.enforce_body_length(text), self._source_links_from_items(items)
         if provider == "gigachat":
             text = self._generate_via_gigachat(items=items, topic=topic)
             if text:
+                self.last_content_provider = "gigachat"
                 return self.enforce_body_length(text), self._source_links_from_items(items)
         body, links = self._generate_post_local(items=items, topic=topic)
         return self.enforce_body_length(body), links
@@ -190,9 +264,10 @@ class ContentGenerator:
         Both start with `WEEKLY_DIGEST_HEADER`.
         """
         bodies = [body.strip() for body in post_bodies if body and body.strip()]
+        self.last_content_provider = "local"
         if not bodies:
             return ""
-        provider = self._resolve_content_provider()
+        provider = self.resolve_content_provider()
         if provider in {"deepseek", "gigachat"}:
             text = self._complete_text(
                 provider=provider,
@@ -201,6 +276,7 @@ class ContentGenerator:
                 user_prompt=self._build_digest_prompt(bodies=bodies, week_key=week_key),
             )
             if text:
+                self.last_content_provider = provider
                 return f"{WEEKLY_DIGEST_HEADER}\n\n{self.enforce_body_length(text)}"
         self._log_prompt(
             kind="weekly_digest",
@@ -235,7 +311,8 @@ class ContentGenerator:
 
     def generate_image(self, post_text: str, topic: str) -> str | None:
         self.last_image_error = None
-        provider = self._resolve_image_provider()
+        provider = self.resolve_image_provider()
+        self.last_image_provider = provider
         if provider == "yandexart":
             for _ in range(2):
                 image_prompt = self._generate_image_prompt_via_llm(post_text=post_text, topic=topic)
@@ -405,18 +482,22 @@ class ContentGenerator:
         encoded = base64.b64encode(svg.encode("utf-8")).decode("ascii")
         return f"data:image/svg+xml;base64,{encoded}"
 
-    def _resolve_content_provider(self) -> str:
-        if self.settings.content_provider in {"deepseek", "gigachat", "local"}:
-            return self.settings.content_provider
+    def resolve_content_provider(self) -> str:
+        """Provider for the next text call: moderator choice, then `.env`, then auto."""
+        selection = self.content_provider_override or self.settings.content_provider
+        if selection in {"deepseek", "gigachat", "local"}:
+            return selection
         if self.settings.deepseek_api_key:
             return "deepseek"
         if self.settings.gigachat_api_key:
             return "gigachat"
         return "local"
 
-    def _resolve_image_provider(self) -> str:
-        if self.settings.image_provider in {"yandexart", "local"}:
-            return self.settings.image_provider
+    def resolve_image_provider(self) -> str:
+        """Provider for the next cover: moderator choice, then `.env`, then auto."""
+        selection = self.image_provider_override or self.settings.image_provider
+        if selection in {"yandexart", "local"}:
+            return selection
         return "yandexart" if self.settings.yandex_art_api_key else "local"
 
     def _generate_via_deepseek(self, items: list[NormalizedNewsItem], topic: str) -> str | None:
@@ -438,7 +519,7 @@ class ContentGenerator:
         )
 
     def _generate_image_prompt_via_llm(self, post_text: str, topic: str) -> str | None:
-        provider = self._resolve_content_provider()
+        provider = self.resolve_content_provider()
         if provider not in {"deepseek", "gigachat"}:
             return None
         return self._complete_text(

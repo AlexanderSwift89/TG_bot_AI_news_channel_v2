@@ -30,6 +30,7 @@
 - `moderation_events`
 - `published_posts`
 - `weekly_summaries`
+- `runtime_settings`
 
 ## 3. Implemented MVP: фактический DDL и время
 
@@ -41,6 +42,11 @@
 - Foreign keys и CHECK constraints не создаются. Создаются индекс `(post_date, visibility)` и частичный unique index по `post_date WHERE visibility='public'`.
 - Уникальности: `sources.source_name`, пара `news_normalized(canonical_url,dedup_signature)`, `moderation_events.request_id`, `published_posts.draft_id`, один public-пост на `published_posts.post_date`, `weekly_summaries.week_key`. Список `source_links_json` уникален на уровне приложения (canonical URL и нормализованный заголовок), отдельного DB-constraint нет.
 - `init_schema()` также миграционно добавляет `post_drafts.scheduled_post_date`, `post_drafts.parent_draft_id`, `moderation_events.comment_text`, `published_posts.visibility`, `weekly_summaries.visibility` и `weekly_summaries.state`, если их нет. Legacy public-дайджест получает `state=published`; startup reconcile сохраняет строки, переводит более старые public-дубликаты daily-даты в `unpublished` и схлопывает повторы в `source_links_json`.
+- `runtime_settings` хранит настройки, которые модератор меняет из кабинета без
+  правки `.env` и передеплоя: ключи `content_provider` и `image_provider`.
+  Значение — выбранный provider (`auto|deepseek|gigachat|local` и
+  `auto|yandexart|local`); `auto` означает возврат к конфигурации `.env`.
+  API-ключи провайдеров в этой таблице не хранятся.
 - Таблица `sources` создаётся как schema placeholder, но текущий ingestion не вставляет в неё строки; имя источника хранится непосредственно в `news_raw.source_name` и `news_normalized.source_name`.
 
 ```sql
@@ -113,6 +119,12 @@ CREATE TABLE IF NOT EXISTS weekly_summaries (
   created_at TEXT NOT NULL,
   visibility TEXT NOT NULL DEFAULT 'public',
   metadata_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS runtime_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  updated_by TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_published_posts_date_visibility
 ON published_posts(post_date, visibility);

@@ -16,7 +16,13 @@ from app.calendar_logic import (
     week_key_for_date,
 )
 from app.config import Settings
-from app.content_generation import WEEKLY_DIGEST_TOPIC, ContentGenerator, topic_label
+from app.content_generation import (
+    CONTENT_PROVIDER_CHOICES,
+    IMAGE_PROVIDER_CHOICES,
+    WEEKLY_DIGEST_TOPIC,
+    ContentGenerator,
+    topic_label,
+)
 from app.db import Database
 from app.dedup import select_items_with_ratio, unique_news_items, unique_source_links
 from app.models import Draft, DraftState, RawNewsItem, SourceLink
@@ -31,6 +37,10 @@ from app.state_machine import (
 from app.time_utils import utc_now_naive
 
 ServiceMethod = TypeVar("ServiceMethod", bound=Callable[..., Any])
+
+# `runtime_settings` keys holding the moderator's provider selection.
+CONTENT_PROVIDER_SETTING_KEY = "content_provider"
+IMAGE_PROVIDER_SETTING_KEY = "image_provider"
 
 
 def synchronized(method: ServiceMethod) -> ServiceMethod:
@@ -87,6 +97,83 @@ class AINewsService:
         self.last_pipeline_error: str | None = None
         self.db.init_schema()
         self._reconcile_persisted_data()
+        self._apply_stored_provider_settings()
+
+    # --- Generation providers selected by the moderator -------------------
+
+    def _apply_stored_provider_settings(self) -> None:
+        """Restore the moderator's provider selection after a restart."""
+        self.generator.set_provider_overrides(
+            content_provider=self.db.read_runtime_setting(CONTENT_PROVIDER_SETTING_KEY),
+            image_provider=self.db.read_runtime_setting(IMAGE_PROVIDER_SETTING_KEY),
+        )
+
+    def provider_settings(self) -> dict[str, object]:
+        """Current selection, the provider it resolves to, and the available options."""
+        content_selection = self.generator.content_provider_override or "auto"
+        image_selection = self.generator.image_provider_override or "auto"
+        return {
+            "content_provider": content_selection,
+            "image_provider": image_selection,
+            "effective_content_provider": self.generator.resolve_content_provider(),
+            "effective_image_provider": self.generator.resolve_image_provider(),
+            "env_content_provider": self.settings.content_provider,
+            "env_image_provider": self.settings.image_provider,
+            "content_options": [
+                {
+                    "value": value,
+                    "available": self.generator.content_provider_available(value),
+                }
+                for value in CONTENT_PROVIDER_CHOICES
+            ],
+            "image_options": [
+                {
+                    "value": value,
+                    "available": self.generator.image_provider_available(value),
+                }
+                for value in IMAGE_PROVIDER_CHOICES
+            ],
+        }
+
+    @synchronized
+    def update_provider_settings(
+        self,
+        *,
+        content_provider: str | None = None,
+        image_provider: str | None = None,
+        actor: str | None = None,
+    ) -> dict[str, object]:
+        """Persist a provider selection; unusable providers are rejected, not silently ignored."""
+        if content_provider is not None:
+            if content_provider not in CONTENT_PROVIDER_CHOICES:
+                raise ValueError(
+                    f"unsupported content provider '{content_provider}'; "
+                    f"allowed: {', '.join(CONTENT_PROVIDER_CHOICES)}"
+                )
+            if not self.generator.content_provider_available(content_provider):
+                raise ValueError(
+                    f"content provider '{content_provider}' has no API key configured"
+                )
+        if image_provider is not None:
+            if image_provider not in IMAGE_PROVIDER_CHOICES:
+                raise ValueError(
+                    f"unsupported image provider '{image_provider}'; "
+                    f"allowed: {', '.join(IMAGE_PROVIDER_CHOICES)}"
+                )
+            if not self.generator.image_provider_available(image_provider):
+                raise ValueError(
+                    f"image provider '{image_provider}' has no API key configured"
+                )
+        if content_provider is not None:
+            self.db.write_runtime_setting(
+                CONTENT_PROVIDER_SETTING_KEY, content_provider, actor
+            )
+        if image_provider is not None:
+            self.db.write_runtime_setting(
+                IMAGE_PROVIDER_SETTING_KEY, image_provider, actor
+            )
+        self._apply_stored_provider_settings()
+        return self.provider_settings()
 
     def _reconcile_persisted_data(self) -> None:
         """Upgrade records created by older service versions without losing content."""
@@ -268,7 +355,9 @@ class AINewsService:
             [*previous_logs, *new_logs],
             ensure_ascii=False,
         )
-        metadata["image_provider"] = self.generator._resolve_image_provider()
+        metadata["image_provider"] = (
+            self.generator.last_image_provider or self.generator.resolve_image_provider()
+        )
 
         if not image_url:
             detail = self.generator.last_image_error or "unknown provider error"
@@ -467,7 +556,10 @@ class AINewsService:
             "selected_count": str(len(source_links)),
             "source_warnings": " | ".join(source_warnings or [])[:1000],
             "prompt_logs_json": json.dumps(prompt_logs, ensure_ascii=False),
-            "image_provider": self.generator._resolve_image_provider(),
+            "content_provider": self.generator.last_content_provider
+            or self.generator.resolve_content_provider(),
+            "image_provider": self.generator.last_image_provider
+            or self.generator.resolve_image_provider(),
         }
         if image_error:
             metadata["image_generation_error"] = image_error
@@ -1173,8 +1265,16 @@ class AINewsService:
 
         self.generator.drain_prompt_logs()
         body = self.generator.generate_weekly_digest(bodies, week_key=week_key)
+        metadata["content_provider"] = (
+            self.generator.last_content_provider or self.generator.resolve_content_provider()
+        )
         if force_image or not image_url:
             new_image = self.generator.generate_image(body, topic=WEEKLY_DIGEST_TOPIC)
+            # Only a real attempt updates the recorded cover provider; a kept cover
+            # keeps the provider that actually produced it.
+            metadata["image_provider"] = (
+                self.generator.last_image_provider or self.generator.resolve_image_provider()
+            )
             if new_image:
                 image_url = new_image
                 metadata.pop("image_generation_error", None)
@@ -1188,7 +1288,6 @@ class AINewsService:
             self.generator.drain_prompt_logs(),
             ensure_ascii=False,
         )
-        metadata["image_provider"] = self.generator._resolve_image_provider()
         metadata["post_count"] = str(len(rows))
 
         self.db.conn.execute(
@@ -1474,7 +1573,9 @@ class AINewsService:
             [*previous_logs, *self.generator.drain_prompt_logs()],
             ensure_ascii=False,
         )
-        metadata["image_provider"] = self.generator._resolve_image_provider()
+        metadata["image_provider"] = (
+            self.generator.last_image_provider or self.generator.resolve_image_provider()
+        )
         if not image_url:
             detail = self.generator.last_image_error or "image provider returned no cover"
             metadata["image_generation_error"] = detail

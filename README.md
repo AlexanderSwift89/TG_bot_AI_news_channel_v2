@@ -81,6 +81,7 @@ Canonical Stage 1 API:
 - `POST /api/moderation/generate` - create today's daily draft on demand instead of waiting for `PUBLISH_TIME`. Repeating the call is allowed: it writes a new version next to the previous one, returns its id in `previous_draft_id` and moves it to `superseded`. Body `{"allow_skipped_day": true}` also creates the draft on a day the calendar skips (Saturday). Returns `409` when the date carries no daily post and the flag was not sent, and `400` with the provider reason when generation fails.
 - `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/regenerate-image`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore` - reversible manual lifecycle.
 - `GET /api/moderation/digests`, `POST /api/moderation/digests/{week_key}/approve|publish|reject|unpublish|hide|restore|reopen|regenerate|regenerate-image` - Sunday digest workspace with the same reversible lifecycle as a daily post.
+- `GET /api/moderation/providers`, `POST /api/moderation/providers` - read and change the networks used for generation. The body accepts `content_provider` (`auto|deepseek|gigachat|local`) and/or `image_provider` (`auto|yandexart|local`); at least one is required. Returns `422` for an unknown value, `409` for a provider whose API key is not configured.
 - `GET /api/moderation/{draft_id}/events` - moderation history.
 - `GET /api/moderation/{draft_id}/prompts` - content/image prompt audit log for a draft.
 - `GET /api/pipeline/status/latest`, `GET /api/pipeline/status/{run_id}` - stage status. Stage 1 limitation: `run_id` is echoed, but status is reconstructed from the newest draft; runs are not persisted or looked up by ID.
@@ -100,6 +101,24 @@ Compatibility/operations endpoints: `GET /feed`, `GET /moderation/drafts`, `GET 
 9. Publication and audit persistence in SQLite. `unpublish` and `hide` retain the row; public APIs expose only `visibility=public`.
 10. A partial unique index enforces one public daily post per `post_date`; publishing/restoring a replacement automatically unpublishes the previous public version.
 11. Covers can be replaced on their own: `regenerate_image` reruns only the image flow over the unchanged `body_ru`, for both a daily draft and the Sunday digest.
+12. Every draft and digest records the networks that actually produced it (`metadata_json.content_provider`, `metadata_json.image_provider`); the public subtitle credits them as `ИИ: DeepSeek/YandexART`.
+
+## Generation providers
+
+The moderator selects the networks in **Release control -> Нейросети генерации**, without a redeploy or an `.env` change:
+
+- Text (LLM): `Auto`, `DeepSeek`, `GigaChat`, `Local`.
+- Image: `Auto`, `YandexART`, `Local`.
+
+Behavior:
+- `Auto` clears the override, so `CONTENT_PROVIDER` / `IMAGE_PROVIDER` from `.env` decide again (and `auto` there still falls back to the first provider with a configured key).
+- A provider whose API key is missing is shown as `— ключ не настроен`, cannot be selected, and is rejected by the API with `409`. YandexART additionally requires `YANDEX_ART_FOLDER_ID`.
+- The selection is stored in the `runtime_settings` table and survives a restart; the API keys themselves stay in `.env` and are never sent to the browser.
+- The choice applies to the next generation of text and cover: **Generate today's draft**, `regenerate`, `regenerate_image`, the digest rebuild, and every scheduler tick.
+- `content_provider`/`image_provider` in metadata record the provider that *actually* produced the content. If DeepSeek is selected but its call fails, generation falls back to the local writer and the post is credited `Local`, not `DeepSeek`.
+- A digest whose cover was kept (not regenerated) keeps the provider that originally produced that cover.
+
+The credit line is exposed as `generated_by` by the public post/digest APIs, the moderation queue, and the digest workspace, and is rendered in the subtitle of both the daily post and the weekly digest.
 
 Stage 1 content behavior:
 - `_generate_post_local()` produces a deterministic connected RU review without embedding source URLs; external providers produce the model-generated review.
@@ -140,5 +159,6 @@ Stage 1 content behavior:
 ## Notes
 
 - Runtime UI in `app/static/index.html` is the public **AI News Desk** weekly archive plus a moderator workspace. Guests see the feed without a login form; the moderator opens **Вход для редакции** in the footer (or `/#desk`). Previous/next controls jump only to weeks containing public posts or a public digest and are disabled at archive boundaries; empty weeks are not navigable. A single empty state remains only when the entire archive has no public content. Within a week the Sunday digest appears above the daily posts, because its `week_key` is later than Monday-Saturday `post_date` values. The review queue carries a **Generate today's draft** control for on-demand generation; it is disabled while another moderation action is running and reports provider failures as a toast. On a skipped day it asks for confirmation first and then repeats the call with `allow_skipped_day`.
-- The moderator console has three sections: **Editorial desk** (draft review), **Weekly digest** (week list, preview, and the full Approve/Publish/Reject/Unpublish/Hide/Restore/Reopen/Regenerate/Regenerate cover lifecycle), and **Release control** (pipeline status).
+- The moderator console has three sections: **Editorial desk** (draft review), **Weekly digest** (week list, preview, and the full Approve/Publish/Reject/Unpublish/Hide/Restore/Reopen/Regenerate/Regenerate cover lifecycle), and **Release control** (pipeline status plus the generation-provider selector).
+- Public post and digest cards, the draft meta line, and the digest meta line show the networks behind the publication as `DeepSeek/YandexART`; drafts created before this feature have no recorded providers and simply omit the credit.
 - Demo moderator credentials for local UX checks: `moderator / stage1-demo` (can be changed in `.env`). Locally the login dialog also shows **Демо-вход**.

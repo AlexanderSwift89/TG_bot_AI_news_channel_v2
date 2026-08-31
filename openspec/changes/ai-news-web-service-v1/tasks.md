@@ -136,9 +136,13 @@
   - Результат: `weekly_summaries` хранит `state` и `visibility`; новый/пересобранный дайджест ожидает модерацию. API и вкладка **Weekly digest** поддерживают Approve, Publish, Reject, Unpublish, Hide from site, Restore, Reopen, Regenerate и Regenerate cover по той же матрице действий, что daily-пост.
   - Проверка: `tests/test_weekly_digest_regeneration.py` покрывает переходы, видимость, public gate, идемпотентность, аудит и legacy migration; `tests/test_weekly_digest_ui.py` фиксирует полный набор UI-кнопок и canonical endpoints.
 
+- [x] **T28. Выбор нейросетей в кабинете и подпись публикации**
+  - Результат: таблица `runtime_settings` хранит выбранные модератором `content_provider` и `image_provider`; `ContentGenerator` применяет их поверх `.env`, а `auto` снимает override. Добавлены `GET|POST /api/moderation/providers` и блок **Нейросети генерации** во вкладке **Release control**. Провайдер без API-ключа помечен недоступным и отклоняется с `409`. Черновик и дайджест сохраняют фактически сработавшие провайдеры в `metadata_json`, а public API поста и дайджеста отдаёт `generated_by`; подзаголовок ежедневного поста и недельного дайджеста показывает подпись вида `ИИ: DeepSeek/YandexART`.
+  - Проверка: `tests/test_provider_selection.py` покрывает приоритет override над `.env`, семантику `auto`, флаги доступности, отказ `409`/`422`, персистентность выбора после рестарта, запись фактического провайдера в metadata (включая local fallback), сохранение провайдера у неперегенерированной обложки дайджеста, поля `generated_by` в public/moderation API и наличие UI-контролов.
+
 ## 5) Критерии завершения change
 
-Статус: **implementation done / verification pending** — код и автотесты Stage 1 MVP, включая T27, закрыты; незакрыты только ручная верификация T15 и финальные критерии ниже.
+Статус: **implementation done / verification pending** — код и автотесты Stage 1 MVP, включая T28, закрыты; незакрыты только ручная верификация T15 и финальные критерии ниже.
 
 - [ ] `proposal.md`, `design.md`, `tasks.md`, spec-дельта заполнены и согласованы.
 - [ ] Все задачи Stage 1, помеченные как обязательные для MVP, закрыты.

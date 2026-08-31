@@ -57,6 +57,7 @@
 2. Получает `body_ru`: самостоятельный аналитический материал на русском длиной 900–1400 символов.
 3. Сохраняет уникальные `{title, url}` использованных статей в `source_links` (без повторов canonical URL и нормализованного заголовка); UI выводит нумерованный список заголовков-гиперссылок, сразу показывая не более трёх пунктов, а остальные скрывая в выпадающем списке.
 4. Сохраняет все использованные content/image prompts в `metadata_json.prompt_logs_json` для аудита модератором.
+4a. Сохраняет фактически сработавшие провайдеры в `metadata_json.content_provider` и `metadata_json.image_provider`. Провайдер берётся из выбора модератора (`runtime_settings`), затем из `.env`. Если выбранный LLM не ответил и генерация ушла в local fallback, записывается `local`: подпись отражает то, что реально сформировало пост, а не заказанное.
 5. Передаёт готовый `body_ru` в DeepSeek или GigaChat отдельным запросом со специализированным system prompt для подготовки image prompt.
 6. Передаёт полученный image prompt в `YandexART`.
 7. Если обязательное изображение не получено, неполный черновик не сохраняется.
@@ -66,7 +67,8 @@ Implementation status:
 - local fallback `_generate_post_local()` возвращает детерминированный аналитический RU-текст без URL, без независимых bullet-карточек и без мета-фраз вроде `Тема дня:`;
 - для YandexART шаг 5 реализован отдельным вызовом выбранного DeepSeek/GigaChat по полному `body_ru`; результат передаётся image provider;
 - локальный шаблон prompt используется только offline image provider;
-- prompt logs доступны в кабинете модератора, pipeline UI и `GET /api/moderation/{draft_id}/prompts`.
+- prompt logs доступны в кабинете модератора, pipeline UI и `GET /api/moderation/{draft_id}/prompts`;
+- выбор провайдеров доступен модератору в `Release control -> Нейросети генерации` и через `GET|POST /api/moderation/providers`; подпись `generated_by` (`DeepSeek/YandexART`) отдаётся public API поста и дайджеста и выводится в подзаголовке публикации.
 
 ### 3.4 Модерация и публикация
 

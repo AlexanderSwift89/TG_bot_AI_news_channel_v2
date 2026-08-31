@@ -169,7 +169,7 @@ The default local profile (`SOURCE_PROVIDER=local` or `auto` with empty RSS/GNew
 After `POST /ops/ingest` → approve → `POST /ops/publish-approved` (or a scheduler tick after approve), the public feed should show:
 - a Russian headline that starts with a fact or question (first line of `body_ru`), without the meta phrase `Тема дня:` and without `RSS item from ...`;
 - an analytical `body_ru` built from current article titles and RSS/GNews descriptions, with a concrete structure and a `Что это значит для индустрии:` closing block, not a numbered list of feed URLs;
-- a publication meta line like `Публикация: HH:MM · D месяц YYYY · Язык: RU`;
+- a publication meta line like `Публикация: HH:MM · D месяц YYYY · Язык: RU · ИИ: Local/Local` (the credit matches the selected providers);
 - a numbered `Статьи-источники` block with unique article-title hyperlinks to current permalinks, not visible raw URLs and not repeated sources; the first three links are visible immediately, the rest stay collapsed under «Ещё N источников» until expanded;
 - a visible cover image (`data:image/svg+xml;base64,...` for the offline image provider).
 
@@ -441,6 +441,32 @@ Minimum check:
 4. Confirm state and moderation events update in UI and API responses.
 
 `regenerate` creates a new text/source variant without an attempt limit and requests a fresh cover. It uses only the stored news corpus for the original service-timezone calendar date and fails explicitly when that corpus is empty. On a temporary image-provider failure, the child inherits the parent's existing cover and records the fallback reason in metadata; if no cover can be inherited, the UI receives the actual provider error. The parent becomes `superseded` only after successful child creation. `regenerate_image` is the narrow variant: it keeps `draft_id`, `body_ru`, and `source_links` and reruns only the image flow, so a cover can be replaced without re-moderating the text; a failure keeps the previous cover. Manual publish-now, unpublish, hide, restore, and reopen are independent of scheduler, `publish_time`, and SLA.
+
+### 7.7 Generation provider selection in the console
+
+1. Sign in and open **Release control** -> `Нейросети генерации`.
+2. Pick the text LLM (`Auto|DeepSeek|GigaChat|Local`) and the cover provider
+   (`Auto|YandexART|Local`), then press `Сохранить выбор`.
+3. A provider without a configured API key is marked `— ключ не настроен` and
+   cannot be selected; a direct API call with it returns `409`. `yandexart`
+   additionally requires `YANDEX_ART_FOLDER_ID`.
+4. Check it through the API:
+
+```bash
+curl -sS "$BASE_URL/api/moderation/providers" -H "X-Moderator-Token: $MODERATOR_TOKEN"
+curl -sS -X POST "$BASE_URL/api/moderation/providers"   -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json"   -d '{"content_provider":"deepseek","image_provider":"yandexart"}'
+```
+
+5. Generate and publish a draft: the public post and digest cards carry the
+   `ИИ: DeepSeek/YandexART` credit in their subtitle.
+
+The selection is stored in the `runtime_settings` table and survives a restart.
+It takes precedence over `CONTENT_PROVIDER`/`IMAGE_PROVIDER` from `.env`, and
+`Auto` clears the override. It applies to the next generation (manual draft
+generation, `regenerate`, `regenerate_image`, digest rebuild, scheduler tick)
+and never relabels existing publications. Metadata records the provider that
+actually produced the content: if the selected LLM is unavailable and the local
+fallback ran, the credit is `Local`.
 
 ---
 

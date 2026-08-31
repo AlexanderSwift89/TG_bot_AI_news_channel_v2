@@ -24,6 +24,31 @@ def _skip(name: str, detail: str) -> None:
     print(f"SKIP  {name}: {detail}")
 
 
+def _console_override(settings: Settings, key: str) -> str:
+    """Report a moderator selection that overrides the `.env` value, if the DB has one.
+
+    The check must not create or migrate a database, so a missing file or table
+    simply means "no override".
+    """
+    import sqlite3
+
+    try:
+        conn = sqlite3.connect(f"file:{settings.sqlite_path}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return ""
+    try:
+        row = conn.execute(
+            "SELECT value FROM runtime_settings WHERE key = ?", (key,)
+        ).fetchone()
+    except sqlite3.Error:
+        return ""
+    finally:
+        conn.close()
+    if row is None or row[0] == "auto":
+        return ""
+    return f" (console override: {row[0]})"
+
+
 def _fetch(url: str, headers: dict[str, str] | None = None, data: bytes | None = None, timeout: int = 20, insecure: bool = False):
     req = Request(url, data=data, headers=headers or _REQUEST_HEADERS, method="POST" if data else "GET")
     ctx = ssl._create_unverified_context() if insecure else None
@@ -37,8 +62,8 @@ def main() -> int:
     settings = Settings()
     print("=== Config parse ===")
     print(f"SOURCE_PROVIDER={settings.source_provider}")
-    print(f"CONTENT_PROVIDER={settings.content_provider}")
-    print(f"IMAGE_PROVIDER={settings.image_provider}")
+    print(f"CONTENT_PROVIDER={settings.content_provider}{_console_override(settings, 'content_provider')}")
+    print(f"IMAGE_PROVIDER={settings.image_provider}{_console_override(settings, 'image_provider')}")
     print(f"RSS_URLS count={len(settings.rss_urls)}")
     print(f"GNEWS key set={bool(settings.gnews_api_key)}")
     print(f"DEEPSEEK key set={bool(settings.deepseek_api_key)}")
