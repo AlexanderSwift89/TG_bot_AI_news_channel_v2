@@ -444,7 +444,8 @@ Minimum check:
 
 ### 7.7 Generation provider selection in the console
 
-1. Sign in and open **Release control** -> `Нейросети генерации`.
+1. Sign in and open **Editorial desk**; the `Нейросети генерации` card is at the
+   top of the right sidebar, above **Generate today's draft**.
 2. Pick the text LLM (`Auto|DeepSeek|GigaChat|Local`) and the cover provider
    (`Auto|YandexART|Local`), then press `Сохранить выбор`.
 3. A provider without a configured API key is marked `— ключ не настроен` and

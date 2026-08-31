@@ -1103,6 +1103,20 @@
       </article>
 
       <aside class="card">
+        <div class="label">Нейросети генерации</div>
+        <div class="provider-settings">
+          <div class="provider-field">
+            <label class="label" for="contentProviderSelect">Текст поста (LLM)</label>
+            <select class="auth-input" id="contentProviderSelect"></select>
+          </div>
+          <div class="provider-field">
+            <label class="label" for="imageProviderSelect">Изображение</label>
+            <select class="auth-input" id="imageProviderSelect"></select>
+          </div>
+          <button class="btn approve" id="saveProvidersBtn" type="button">Сохранить выбор</button>
+          <p class="provider-hint" id="providerHint">Загружаем настройки провайдеров…</p>
+        </div>
+
         <div class="label">Review queue</div>
         <div class="queue-actions">
           <button class="btn" id="generateDraftBtn" type="button">Generate today's draft</button>
@@ -1185,20 +1199,6 @@
         </div>
       </article>
       <aside class="card">
-        <div class="label">Нейросети генерации</div>
-        <div class="provider-settings">
-          <div class="provider-field">
-            <label class="label" for="contentProviderSelect">Текст поста (LLM)</label>
-            <select class="auth-input" id="contentProviderSelect"></select>
-          </div>
-          <div class="provider-field">
-            <label class="label" for="imageProviderSelect">Изображение</label>
-            <select class="auth-input" id="imageProviderSelect"></select>
-          </div>
-          <button class="btn approve" id="saveProvidersBtn" type="button">Сохранить выбор</button>
-          <p class="provider-hint" id="providerHint">Загружаем настройки провайдеров…</p>
-        </div>
-
         <div class="label">Reliability and audit</div>
         <div class="post-text">
           Every stage records events in SQLite: <code>post_drafts</code>, <code>moderation_events</code>, and <code>published_posts</code>.

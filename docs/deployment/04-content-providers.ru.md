@@ -38,7 +38,7 @@ IMAGE_PROVIDER=auto      # auto: yandexart, если задан ключ, ина
 
 `CONTENT_PROVIDER` и `IMAGE_PROVIDER` задают значения по умолчанию. Модератор
 может переключить их без передеплоя в кабинете:
-**Release control -> Нейросети генерации** (см.
+**Editorial desk -> Нейросети генерации** (см.
 [05-acceptance-ui.ru.md](05-acceptance-ui.ru.md), шаг 3a). Выбор хранится в базе
 и переживает рестарт контейнера, а значение `Auto` возвращает конфигурацию из
 `.env`. Ключи провайдеров кабинетом не меняются: без ключа провайдер помечен
@@ -145,7 +145,7 @@ python scripts/check_sources.py
    [../runbook-local.ru.md](../runbook-local.ru.md), раздел про ошибки провайдеров.
 
 **Проверка.** Задайте `CONTENT_PROVIDER=gigachat` (или выберите `GigaChat` в
-кабинете, **Release control -> Нейросети генерации**), пересоздайте контейнер API
+кабинете, **Editorial desk -> Нейросети генерации**), пересоздайте контейнер API
 и сгенерируйте черновик: в блоке **Generation prompts** провайдером будет указан
 `gigachat`, а подпись публикации — `GigaChat/YandexART`.
 

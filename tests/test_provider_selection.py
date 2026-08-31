@@ -305,6 +305,18 @@ def test_moderator_console_exposes_the_provider_controls() -> None:
     assert 'saveProvidersBtn.addEventListener("click", () => saveProviderSettings());' in html
 
 
+def test_provider_controls_sit_in_the_editorial_desk_above_generate() -> None:
+    """The selector decides what the next run uses, so it belongs next to Generate."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    panel_start = html.index('<section id="moderation"')
+    panel_end = html.index('<section id="digest"', panel_start)
+    panel = html[panel_start:panel_end]
+
+    assert 'id="contentProviderSelect"' in panel
+    assert 'id="imageProviderSelect"' in panel
+    assert panel.index('id="contentProviderSelect"') < panel.index('id="generateDraftBtn"')
+
+
 def test_provider_save_reads_the_selection_before_the_busy_repaint() -> None:
     """The busy re-render repaints the option list, so it must not run first."""
     html = INDEX_HTML.read_text(encoding="utf-8")

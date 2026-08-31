@@ -68,7 +68,7 @@ Implementation status:
 - для YandexART шаг 5 реализован отдельным вызовом выбранного DeepSeek/GigaChat по полному `body_ru`; результат передаётся image provider;
 - локальный шаблон prompt используется только offline image provider;
 - prompt logs доступны в кабинете модератора, pipeline UI и `GET /api/moderation/{draft_id}/prompts`;
-- выбор провайдеров доступен модератору в `Release control -> Нейросети генерации` и через `GET|POST /api/moderation/providers`; подпись `generated_by` (`DeepSeek/YandexART`) отдаётся public API поста и дайджеста и выводится в подзаголовке публикации.
+- выбор провайдеров доступен модератору в `Editorial desk -> Нейросети генерации` (вверху правой колонки, над `Generate today's draft`) и через `GET|POST /api/moderation/providers`; подпись `generated_by` (`DeepSeek/YandexART`) отдаётся public API поста и дайджеста и выводится в подзаголовке публикации.
 
 ### 3.4 Модерация и публикация
 

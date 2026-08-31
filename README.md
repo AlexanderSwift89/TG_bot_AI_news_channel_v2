@@ -105,7 +105,7 @@ Compatibility/operations endpoints: `GET /feed`, `GET /moderation/drafts`, `GET 
 
 ## Generation providers
 
-The moderator selects the networks in **Release control -> Нейросети генерации**, without a redeploy or an `.env` change:
+The moderator selects the networks in **Editorial desk -> Нейросети генерации** (top of the review-queue sidebar, right above **Generate today's draft**), without a redeploy or an `.env` change:
 
 - Text (LLM): `Auto`, `DeepSeek`, `GigaChat`, `Local`.
 - Image: `Auto`, `YandexART`, `Local`.
@@ -159,6 +159,7 @@ Stage 1 content behavior:
 ## Notes
 
 - Runtime UI in `app/static/index.html` is the public **AI News Desk** weekly archive plus a moderator workspace. Guests see the feed without a login form; the moderator opens **Вход для редакции** in the footer (or `/#desk`). Previous/next controls jump only to weeks containing public posts or a public digest and are disabled at archive boundaries; empty weeks are not navigable. A single empty state remains only when the entire archive has no public content. Within a week the Sunday digest appears above the daily posts, because its `week_key` is later than Monday-Saturday `post_date` values. The review queue carries a **Generate today's draft** control for on-demand generation; it is disabled while another moderation action is running and reports provider failures as a toast. On a skipped day it asks for confirmation first and then repeats the call with `allow_skipped_day`.
-- The moderator console has three sections: **Editorial desk** (draft review), **Weekly digest** (week list, preview, and the full Approve/Publish/Reject/Unpublish/Hide/Restore/Reopen/Regenerate/Regenerate cover lifecycle), and **Release control** (pipeline status plus the generation-provider selector).
+- The moderator console has three sections: **Editorial desk** (draft review, the generation-provider selector, and the review queue), **Weekly digest** (week list, preview, and the full Approve/Publish/Reject/Unpublish/Hide/Restore/Reopen/Regenerate/Regenerate cover lifecycle), and **Release control** (pipeline status).
+- The provider selector sits at the top of the Editorial desk sidebar, directly above **Generate today's draft**, because it decides what the next generation run uses.
 - Public post and digest cards, the draft meta line, and the digest meta line show the networks behind the publication as `DeepSeek/YandexART`; drafts created before this feature have no recorded providers and simply omit the credit.
 - Demo moderator credentials for local UX checks: `moderator / stage1-demo` (can be changed in `.env`). Locally the login dialog also shows **Демо-вход**.

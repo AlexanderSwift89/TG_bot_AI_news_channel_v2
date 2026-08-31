@@ -107,7 +107,7 @@
   **THEN** фактически сработавшие провайдеры сохраняются в `metadata_json.content_provider` и `metadata_json.image_provider`; при уходе в local fallback записывается `local`.
 - **WHEN** публикация создана до появления этой фичи и провайдеры в metadata отсутствуют,
   **THEN** подпись не выводится, а сама публикация отображается без изменений.
-- **WHEN** модератор выбирает провайдеров в `Release control -> Нейросети генерации`,
+- **WHEN** модератор выбирает провайдеров в `Editorial desk -> Нейросети генерации`,
   **THEN** выбор сохраняется в `runtime_settings`, переживает рестарт, имеет приоритет над `.env` и применяется к следующей генерации текста и обложки.
 - **WHEN** модератор выбирает провайдера без настроенного API-ключа,
   **THEN** UI не даёт его выбрать, а API отвечает `409` и не меняет сохранённый выбор.
@@ -293,7 +293,7 @@
 - YandexART: `yandex_art_api_key=""`, `yandex_art_base_url="https://llm.api.cloud.yandex.net/foundationModels/v1/imageGenerationAsync"`, `yandex_art_operations_url="https://llm.api.cloud.yandex.net/operations"`, `yandex_art_folder_id=""`, `yandex_art_model="yandex-art/latest"`, `yandex_art_prompt_max_chars=500`, `yandex_art_poll_timeout_seconds=120`, `yandex_art_poll_interval_seconds=3`, `yandex_art_style="digital illustration"`.
 - Провайдеры: `content_provider="auto"` (`auto|local|deepseek|gigachat`), `image_provider="auto"` (`auto|local|yandexart`), `source_provider="auto"` (`auto|local|real`).
 - `content_provider` и `image_provider` дополнительно переопределяются модератором
-  из кабинета (`Release control -> Нейросети генерации`). Выбор хранится в
+  из кабинета (`Editorial desk -> Нейросети генерации`). Выбор хранится в
   `runtime_settings`, переживает рестарт и имеет приоритет над `.env`; значение
   `auto` снимает override. Provider без настроенного API-ключа выбрать нельзя.
   `source_provider` из кабинета не меняется.
