@@ -136,6 +136,9 @@ jobs:
           put dist/frontend/site.webmanifest site.webmanifest
           put dist/frontend/robots.txt robots.txt
           put dist/frontend/sitemap.xml sitemap.xml
+          -mkdir en
+          put dist/frontend/en/index.html en/index.html
+          put dist/frontend/en/site.webmanifest en/site.webmanifest
           bye
           EOF
 

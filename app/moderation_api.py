@@ -18,7 +18,12 @@ from pydantic import BaseModel, Field
 
 from app.config import Settings
 from app.calendar_logic import digest_window_dates, draft_generation_time, week_key_for_date
-from app.content_generation import generated_by_label, provider_label
+from app.content_generation import (
+    WEEKLY_DIGEST_HEADER,
+    WEEKLY_DIGEST_HEADER_EN,
+    generated_by_label,
+    provider_label,
+)
 from app.service import AINewsService
 
 
@@ -239,14 +244,22 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             sources = f"{sources} · {warnings[:240]}"
         return {
             "topic": topic,
+            "topic_label_en": metadata.get("topic_label_en") or topic,
             "sources": sources,
             "quota": quota,
+            # `moderation` keeps the ready-made English label for compatibility;
+            # `moderation_state` is the raw key the console localises itself.
             "moderation": moderation_label(row["state"]),
+            "moderation_state": row["state"],
         }
 
-    def build_title(text: str) -> str:
-        line = text.strip().splitlines()[0] if text.strip() else "Общий пост дня"
-        line = line.replace("Недельный AI digest:", "AI Digest")
+    def build_title(text: str | None, language: str = "ru") -> str:
+        fallback = "Общий пост дня" if language == "ru" else "Daily story"
+        stripped = (text or "").strip()
+        line = stripped.splitlines()[0] if stripped else fallback
+        # Both language editions of a digest open with their own marker line.
+        line = line.replace(WEEKLY_DIGEST_HEADER, "AI Digest")
+        line = line.replace(WEEKLY_DIGEST_HEADER_EN, "AI Digest")
         line = line.replace("**", "").replace("__", "").replace("`", "").lstrip("# ")
         return line[:110]
 
@@ -276,8 +289,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     def serialize_post(row: object) -> dict[str, object]:
         post_id = row["id"]
         post_date = row["post_date"]
-        title = build_title(row["body_ru"])
         row_keys = set(row.keys())  # type: ignore[attr-defined]
+        body_en = row["body_en"] if "body_en" in row_keys else None
         # Public queries join the source draft so the subtitle can credit the networks.
         metadata = parse_metadata(
             row["draft_metadata_json"] if "draft_metadata_json" in row_keys else None
@@ -287,8 +300,11 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         return {
             "id": post_id,
             "draft_id": row["draft_id"],
-            "title": title,
+            "title": build_title(row["body_ru"]),
+            "title_ru": build_title(row["body_ru"]),
+            "title_en": build_title(body_en, "en") if body_en else None,
             "body_ru": row["body_ru"],
+            "body_en": body_en,
             "image_url": row["image_url"],
             "source_links": parse_source_links(row["source_links_json"]),
             "post_date": post_date,
@@ -304,21 +320,30 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         row_keys = set(row.keys())  # type: ignore[attr-defined]
         metadata = parse_metadata(row["metadata_json"] if "metadata_json" in row_keys else None)
         visibility = row["publication_visibility"] if "publication_visibility" in row_keys else None
+        draft_body_en = row["body_en"] if "body_en" in row_keys else None
         actions = service.actions_for_publication(row["state"], visibility)
         return {
             "draft_id": row["draft_id"],
             "state": row["state"],
             "title": build_title(row["body_ru"]),
+            "title_en": build_title(draft_body_en, "en") if draft_body_en else None,
             "topic": metadata.get("topic"),
             "topic_label": metadata.get("topic_label"),
+            "topic_label_en": metadata.get("topic_label_en"),
             "body_ru": row["body_ru"],
+            "body_en": draft_body_en,
             "body_length": len(row["body_ru"]),
+            "body_en_length": len(draft_body_en or ""),
             "image_url": row["image_url"],
             "content_provider": metadata.get("content_provider"),
             "image_provider": metadata.get("image_provider"),
             "generated_by": generated_by_label(
                 metadata.get("content_provider"), metadata.get("image_provider")
             ),
+            "translation_provider": metadata.get("translation_provider"),
+            "translation_error": metadata.get("translation_error"),
+            "translation_fallback": metadata.get("translation_fallback"),
+            "translation_inherited_from": metadata.get("translation_inherited_from"),
             "image_generation_error": metadata.get("image_generation_error"),
             "image_fallback": metadata.get("image_fallback"),
             "image_inherited_from": metadata.get("image_inherited_from"),
@@ -465,6 +490,16 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "message": f"action '{action}' completed",
         }
 
+    @app.get("/en", include_in_schema=False)
+    @app.get("/en/", include_in_schema=False)
+    def web_ui_en() -> FileResponse:
+        """English entry point, mirroring the `/en/` directory of the static build.
+
+        The page is the same single-page app; it reads its language from the path,
+        so a local run behaves like the deployed REG.RU artifact.
+        """
+        return web_ui()
+
     @app.get("/")
     def web_ui() -> FileResponse:
         if not web_ui_path.exists():
@@ -583,7 +618,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     def public_post_latest() -> dict[str, object]:
         row = service.db.conn.execute(
             """
-            SELECT p.id, p.draft_id, p.post_date, p.body_ru, p.image_url, p.source_links_json,
+            SELECT p.id, p.draft_id, p.post_date, p.body_ru, p.body_en, p.image_url,
+                   p.source_links_json,
                    p.created_at, p.visibility, d.metadata_json AS draft_metadata_json
             FROM published_posts p
             LEFT JOIN post_drafts d ON d.draft_id = p.draft_id
@@ -600,7 +636,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     def public_post_by_id(post_id: int) -> dict[str, object]:
         row = service.db.conn.execute(
             """
-            SELECT p.id, p.draft_id, p.post_date, p.body_ru, p.image_url, p.source_links_json,
+            SELECT p.id, p.draft_id, p.post_date, p.body_ru, p.body_en, p.image_url,
+                   p.source_links_json,
                    p.created_at, p.visibility, d.metadata_json AS draft_metadata_json
             FROM published_posts p
             LEFT JOIN post_drafts d ON d.draft_id = p.draft_id
@@ -619,13 +656,17 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         )
         content_provider = metadata.get("content_provider")
         image_provider = metadata.get("image_provider")
+        body_en = row["body_en"] if "body_en" in row_keys else None
         return {
             "week_key": row["week_key"],
             "body_ru": row["body_ru"],
+            "body_en": body_en,
             "image_url": row["image_url"],
             "source_links": parse_source_links(row["source_links_json"]),
             "published_at": row["created_at"],
             "title": f"AI Digest: неделя {row['week_key']}",
+            "title_ru": f"AI Digest: неделя {row['week_key']}",
+            "title_en": f"AI Digest: week of {row['week_key']}",
             "public_url": f"/news/digest/{row['week_key']}",
             "content_provider": content_provider,
             "image_provider": image_provider,
@@ -636,7 +677,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     def public_digest_latest() -> dict[str, object]:
         row = service.db.conn.execute(
             """
-            SELECT week_key, body_ru, image_url, source_links_json, created_at, metadata_json
+            SELECT week_key, body_ru, body_en, image_url, source_links_json, created_at,
+                   metadata_json
             FROM weekly_summaries
             WHERE visibility = 'public'
             ORDER BY week_key DESC
@@ -651,7 +693,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     def public_digest_by_key(week_key: str) -> dict[str, object]:
         row = service.db.conn.execute(
             """
-            SELECT week_key, body_ru, image_url, source_links_json, created_at, metadata_json
+            SELECT week_key, body_ru, body_en, image_url, source_links_json, created_at,
+                   metadata_json
             FROM weekly_summaries
             WHERE week_key = ? AND visibility = 'public'
             """,
@@ -705,7 +748,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         placeholders = ",".join("?" for _ in post_dates)
         rows = service.db.conn.execute(
             f"""
-            SELECT p.id, p.draft_id, p.post_date, p.body_ru, p.image_url, p.source_links_json,
+            SELECT p.id, p.draft_id, p.post_date, p.body_ru, p.body_en, p.image_url,
+                   p.source_links_json,
                    p.created_at, p.visibility, d.metadata_json AS draft_metadata_json
             FROM published_posts p
             LEFT JOIN post_drafts d ON d.draft_id = p.draft_id
@@ -716,7 +760,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         ).fetchall()
         digest = service.db.conn.execute(
             """
-            SELECT week_key, body_ru, image_url, source_links_json, created_at, metadata_json
+            SELECT week_key, body_ru, body_en, image_url, source_links_json, created_at,
+                   metadata_json
             FROM weekly_summaries
             WHERE week_key = ? AND visibility = 'public'
             """,
@@ -764,7 +809,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         _ = auth
         rows = service.db.conn.execute(
             """
-            SELECT d.draft_id, d.state, d.body_ru, d.image_url, d.source_links_json, d.created_at,
+            SELECT d.draft_id, d.state, d.body_ru, d.body_en, d.image_url, d.source_links_json,
+                   d.created_at,
                    d.moderation_deadline_at, d.regenerate_attempts, d.skip_reason, d.parent_draft_id,
                    d.metadata_json, d.scheduled_post_date, p.id AS publication_id,
                    p.visibility AS publication_visibility, p.post_date AS publication_post_date
@@ -785,7 +831,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         _ = auth
         rows = service.db.conn.execute(
             """
-            SELECT d.draft_id, d.state, d.body_ru, d.image_url, d.source_links_json, d.created_at,
+            SELECT d.draft_id, d.state, d.body_ru, d.body_en, d.image_url, d.source_links_json,
+                   d.created_at,
                    d.moderation_deadline_at, d.regenerate_attempts, d.skip_reason, d.parent_draft_id,
                    d.metadata_json, d.scheduled_post_date, p.id AS publication_id,
                    p.visibility AS publication_visibility, p.post_date AS publication_post_date
@@ -919,6 +966,35 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "message": "cover regenerated; the moderated text is unchanged",
         }
 
+    @app.post("/api/moderation/{draft_id}/regenerate-translation")
+    def moderation_regenerate_translation(
+        draft_id: str,
+        payload: ModerationActionRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        request_id = payload.request_id or (
+            f"web-regenerate-translation-{time_ns()}"
+        )
+        try:
+            result = service.regenerate_draft_translation(
+                draft_id=draft_id,
+                request_id=request_id,
+                actor=auth.actor,
+                comment_text=payload.comment_text,
+            )
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        return {
+            "draft_id": draft_id,
+            "request_id": request_id,
+            "action": "regenerate_translation",
+            "state": result["state"],
+            "body_en": result["body_en"],
+            "effective_draft_id": draft_id,
+            "message": "English edition regenerated; the Russian text is unchanged",
+        }
+
     @app.post("/api/moderation/{draft_id}/reopen")
     def moderation_reopen(
         draft_id: str,
@@ -1045,7 +1121,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         ).fetchall()
         digest = service.db.conn.execute(
             """
-            SELECT week_key, state, body_ru, image_url, source_links_json, created_at,
+            SELECT week_key, state, body_ru, body_en, image_url, source_links_json, created_at,
                    visibility, metadata_json
             FROM weekly_summaries
             WHERE week_key = ?
@@ -1068,14 +1144,19 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "window_start": window[0],
             "window_end": week_key,
             "title": f"AI Digest: неделя {week_key}",
+            "title_ru": f"AI Digest: неделя {week_key}",
+            "title_en": f"AI Digest: week of {week_key}",
             "body_ru": digest["body_ru"] if digest is not None else None,
+            "body_en": digest["body_en"] if digest is not None else None,
             "image_url": digest["image_url"] if digest is not None else None,
             "content_provider": metadata.get("content_provider"),
             "image_provider": metadata.get("image_provider"),
+            "translation_provider": metadata.get("translation_provider"),
             "generated_by": generated_by_label(
                 metadata.get("content_provider"), metadata.get("image_provider")
             ),
             "image_generation_error": metadata.get("image_generation_error"),
+            "translation_error": metadata.get("translation_error"),
             "source_links": parse_source_links(
                 digest["source_links_json"] if digest is not None else None
             ),
@@ -1237,6 +1318,32 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "item": serialize_moderation_digest(result["week_key"]),
         }
 
+    @app.post("/api/moderation/digests/{week_key}/regenerate-translation")
+    def moderation_digest_regenerate_translation(
+        week_key: str,
+        payload: ModerationActionRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        request_id = payload.request_id or (
+            f"web-digest-regenerate-translation-{time_ns()}"
+        )
+        try:
+            result = service.regenerate_weekly_digest_translation(
+                week_key=week_key,
+                request_id=request_id,
+                actor=auth.actor,
+                comment_text=payload.comment_text,
+            )
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        return {
+            "request_id": request_id,
+            "action": "regenerate_digest_translation",
+            "message": "English digest edition regenerated; the Russian text is unchanged",
+            "item": serialize_moderation_digest(result["week_key"]),
+        }
+
     def serialize_provider_settings(payload: dict[str, object]) -> dict[str, object]:
         """Add display labels so the console can render the choices as they appear in posts."""
         def with_labels(options: object) -> list[dict[str, object]]:
@@ -1304,7 +1411,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     def public_feed() -> dict[str, list[dict[str, object]]]:
         rows = service.db.conn.execute(
             """
-            SELECT p.id, p.draft_id, p.post_date, p.body_ru, p.image_url, p.source_links_json,
+            SELECT p.id, p.draft_id, p.post_date, p.body_ru, p.body_en, p.image_url,
+                   p.source_links_json,
                    p.created_at, p.visibility, d.metadata_json AS draft_metadata_json
             FROM published_posts p
             LEFT JOIN post_drafts d ON d.draft_id = p.draft_id
@@ -1325,7 +1433,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         params: tuple[object, ...] = (state,) if state else tuple()
         rows = service.db.conn.execute(
             f"""
-            SELECT draft_id, state, body_ru, image_url, source_links_json, created_at,
+            SELECT draft_id, state, body_ru, body_en, image_url, source_links_json, created_at,
                    moderation_deadline_at, regenerate_attempts, skip_reason, scheduled_post_date, parent_draft_id
             FROM post_drafts
             {where_sql}

@@ -245,7 +245,7 @@ class AINewsService:
                 )
         for table in ("post_drafts", "published_posts"):
             rows = self.db.conn.execute(
-                f"SELECT rowid AS _rowid, body_ru FROM {table}"
+                f"SELECT rowid AS _rowid, body_ru, body_en FROM {table}"
             ).fetchall()
             for row in rows:
                 body = self.generator.enforce_body_length(row["body_ru"])
@@ -253,6 +253,16 @@ class AINewsService:
                     self.db.conn.execute(
                         f"UPDATE {table} SET body_ru = ? WHERE rowid = ?",
                         (body, row["_rowid"]),
+                    )
+                # Rows written before the bilingual feature keep `body_en` NULL and
+                # are never translated here: startup must not call a provider.
+                if not row["body_en"]:
+                    continue
+                body_en = self.generator.enforce_body_length(row["body_en"], language="en")
+                if body_en != row["body_en"]:
+                    self.db.conn.execute(
+                        f"UPDATE {table} SET body_en = ? WHERE rowid = ?",
+                        (body_en, row["_rowid"]),
                     )
         self.db.conn.commit()
 
@@ -443,6 +453,154 @@ class AINewsService:
         self.db.conn.commit()
         return {"draft_id": draft_id, "state": current, "image_url": image_url}
 
+    def _draft_translation(self, draft_id: str) -> str | None:
+        """English edition of an existing draft, including the published copy."""
+        row = self.db.conn.execute(
+            """
+            SELECT COALESCE(NULLIF(d.body_en, ''), NULLIF(p.body_en, '')) AS body_en
+            FROM post_drafts d
+            LEFT JOIN published_posts p ON p.draft_id = d.draft_id
+            WHERE d.draft_id = ?
+            """,
+            (draft_id,),
+        ).fetchone()
+        if row is None or not row["body_en"]:
+            return None
+        return str(row["body_en"])
+
+    def _ensure_draft_translation(self, draft_id: str) -> str:
+        """Translate a draft that has no English text yet, before publication."""
+        return self._apply_draft_translation(draft_id, force=False)
+
+    def _apply_draft_translation(self, draft_id: str, *, force: bool) -> str:
+        """Translate the stored `body_ru` and persist it as `body_en`.
+
+        With `force=False` an existing translation is kept. With `force=True` the
+        moderator asked for a new English edition of unchanged text: the previous
+        translation is replaced only when the provider returns a new one, so a
+        failure never leaves the draft without an English version.
+        """
+        row = self.db.conn.execute(
+            """
+            SELECT body_ru, body_en, metadata_json
+            FROM post_drafts
+            WHERE draft_id = ?
+            """,
+            (draft_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("draft not found")
+        if row["body_en"] and not force:
+            return str(row["body_en"])
+
+        try:
+            metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
+        except json.JSONDecodeError:
+            metadata = {}
+        if not isinstance(metadata, dict):
+            metadata = {}
+
+        self.generator.drain_prompt_logs()
+        body_en = self.generator.translate_to_en(row["body_ru"])
+        new_logs = self.generator.drain_prompt_logs()
+        try:
+            previous_logs = json.loads(str(metadata.get("prompt_logs_json") or "[]"))
+        except json.JSONDecodeError:
+            previous_logs = []
+        if not isinstance(previous_logs, list):
+            previous_logs = []
+        metadata["prompt_logs_json"] = json.dumps(
+            [*previous_logs, *new_logs],
+            ensure_ascii=False,
+        )
+        metadata["translation_provider"] = self.generator.last_translation_provider or ""
+
+        if not body_en:
+            detail = self.generator.last_translation_error or "unknown provider error"
+            metadata["translation_error"] = detail
+            self.db.conn.execute(
+                "UPDATE post_drafts SET metadata_json = ? WHERE draft_id = ?",
+                (json.dumps(metadata, ensure_ascii=False), draft_id),
+            )
+            self.db.conn.commit()
+            raise ValueError(f"translation failed: {detail}")
+
+        metadata.pop("translation_error", None)
+        # A freshly generated translation is no longer an inherited one.
+        metadata.pop("translation_fallback", None)
+        metadata.pop("translation_inherited_from", None)
+        self.db.conn.execute(
+            """
+            UPDATE post_drafts
+            SET body_en = ?, metadata_json = ?
+            WHERE draft_id = ?
+            """,
+            (body_en, json.dumps(metadata, ensure_ascii=False), draft_id),
+        )
+        # Keep an existing publication of the same draft in sync with its text.
+        self.db.conn.execute(
+            "UPDATE published_posts SET body_en = ? WHERE draft_id = ?",
+            (body_en, draft_id),
+        )
+        self.db.conn.commit()
+        return body_en
+
+    @synchronized
+    def regenerate_draft_translation(
+        self,
+        draft_id: str,
+        request_id: str,
+        actor: str,
+        comment_text: str | None = None,
+    ) -> dict[str, str]:
+        """Replace only the English edition; `body_ru`, cover and sources stay put."""
+        existing = self.db.conn.execute(
+            "SELECT draft_id FROM moderation_events WHERE request_id = ?",
+            (request_id,),
+        ).fetchone()
+        if existing is not None:
+            row = self.db.conn.execute(
+                "SELECT state, body_en FROM post_drafts WHERE draft_id = ?",
+                (existing["draft_id"],),
+            ).fetchone()
+            if row is None:
+                raise ValueError("draft not found")
+            return {
+                "draft_id": existing["draft_id"],
+                "state": row["state"],
+                "body_en": row["body_en"] or "",
+            }
+
+        row = self.db.conn.execute(
+            "SELECT state FROM post_drafts WHERE draft_id = ?",
+            (draft_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("draft not found")
+        current = self.normalize_state(row["state"])
+        if "regenerate_translation" not in self.actions_for_state(current):
+            raise ValueError(
+                f"action 'regenerate_translation' is unavailable for status '{current}'"
+            )
+
+        body_en = self._apply_draft_translation(draft_id, force=True)
+        self.db.conn.execute(
+            """
+            INSERT INTO moderation_events(draft_id, request_id, action, actor, comment_text, created_at)
+            VALUES(?, ?, ?, ?, ?, ?)
+            """,
+            (
+                draft_id,
+                request_id,
+                "regenerate_translation",
+                actor,
+                comment_text,
+                utc_now_naive().isoformat(),
+            ),
+        )
+        self.db.conn.commit()
+        return {"draft_id": draft_id, "state": current, "body_en": body_en}
+
     @synchronized
     def ingest_from_sources(
         self,
@@ -490,6 +648,7 @@ class AINewsService:
         extra_metadata: dict[str, str] | None = None,
         persist_raw_items: bool = True,
         fallback_image_url: str | None = None,
+        fallback_body_en: str | None = None,
     ) -> Draft:
         from app.ingestion import normalize_items
 
@@ -534,6 +693,14 @@ class AINewsService:
         rss_count = sum(1 for item in raw_items if item.source_name != "gnews")
         gnews_count = sum(1 for item in raw_items if item.source_name == "gnews")
         body, source_links = self.generator.generate_post(selected, topic=resolved_topic)
+        body_en = self.generator.translate_to_en(body)
+        translation_error = self.generator.last_translation_error
+        translation_inherited = False
+        if not body_en and fallback_body_en:
+            # A regeneration whose translation failed keeps the parent's English
+            # edition rather than losing the language entirely.
+            body_en = fallback_body_en
+            translation_inherited = True
         image_url = self.generator.generate_image(body, topic=resolved_topic)
         image_error = self.generator.last_image_error
         prompt_logs = self.generator.drain_prompt_logs()
@@ -545,10 +712,14 @@ class AINewsService:
             else:
                 detail = image_error or "image provider returned no cover"
                 raise ValueError(f"image generation failed: {detail}")
+        if self.settings.translation_required and not body_en:
+            detail = translation_error or "translation provider returned no text"
+            raise ValueError(f"translation failed: {detail}")
 
         metadata = {
             "topic": resolved_topic,
             "topic_label": topic_label(resolved_topic),
+            "topic_label_en": topic_label(resolved_topic, "en"),
             "topic_selection_reason": thematic_reason or "",
             "quota_fallback_reason": fallback_reason or "",
             "rss_count": str(rss_count),
@@ -560,9 +731,16 @@ class AINewsService:
             or self.generator.resolve_content_provider(),
             "image_provider": self.generator.last_image_provider
             or self.generator.resolve_image_provider(),
+            "translation_provider": self.generator.last_translation_provider or "",
         }
         if image_error:
             metadata["image_generation_error"] = image_error
+        if translation_error:
+            metadata["translation_error"] = translation_error
+        if translation_inherited:
+            metadata["translation_fallback"] = "inherited_parent_translation"
+            if parent_draft_id:
+                metadata["translation_inherited_from"] = parent_draft_id
         if image_inherited:
             metadata["image_fallback"] = "inherited_parent_cover"
             if parent_draft_id:
@@ -581,6 +759,7 @@ class AINewsService:
             draft_id=str(uuid.uuid4()),
             state="draft_created",
             body_ru=body,
+            body_en=body_en,
             image_url=image_url,
             source_links=source_links,
             created_at=created_at,
@@ -954,6 +1133,7 @@ class AINewsService:
                 f"in timezone {self.settings.timezone}"
             )
         fallback_image_url = self._draft_cover_url(parent_draft_id)
+        fallback_body_en = self._draft_translation(parent_draft_id)
         return self.ingest_and_prepare(
             corpus,
             scheduled_post_date=scheduled_post_date,
@@ -967,6 +1147,7 @@ class AINewsService:
             extra_metadata={"regenerated_from": parent_draft_id},
             persist_raw_items=False,
             fallback_image_url=fallback_image_url,
+            fallback_body_en=fallback_body_en,
         )
 
     @synchronized
@@ -985,6 +1166,16 @@ class AINewsService:
             ).fetchone()
             if row is None or not row["image_url"]:
                 raise ValueError("image missing: cannot publish draft without cover image")
+        if self.settings.translation_required and not row["body_en"]:
+            # Drafts created before the bilingual feature reach publication without a
+            # translation; recover it from the stored Russian body instead of failing.
+            self._ensure_draft_translation(draft_id)
+            row = self.db.conn.execute(
+                "SELECT * FROM post_drafts WHERE draft_id = ?",
+                (draft_id,),
+            ).fetchone()
+            if row is None or not row["body_en"]:
+                raise ValueError("translation missing: cannot publish draft without English text")
 
         existing = self.db.conn.execute(
             "SELECT id FROM published_posts WHERE draft_id = ?",
@@ -1015,13 +1206,14 @@ class AINewsService:
             self.db.conn.execute(
                 """
                 UPDATE published_posts
-                SET post_date = ?, body_ru = ?, image_url = ?, source_links_json = ?,
-                    created_at = ?, visibility = 'public'
+                SET post_date = ?, body_ru = ?, body_en = ?, image_url = ?,
+                    source_links_json = ?, created_at = ?, visibility = 'public'
                 WHERE draft_id = ?
                 """,
                 (
                     post_date,
                     row["body_ru"],
+                    row["body_en"],
                     row["image_url"],
                     row["source_links_json"],
                     utc_now_naive().isoformat(),
@@ -1032,14 +1224,16 @@ class AINewsService:
             self.db.conn.execute(
                 """
                 INSERT INTO published_posts(
-                  draft_id, post_date, body_ru, image_url, source_links_json, created_at, visibility
+                  draft_id, post_date, body_ru, body_en, image_url, source_links_json,
+                  created_at, visibility
                 )
-                VALUES(?, ?, ?, ?, ?, ?, 'public')
+                VALUES(?, ?, ?, ?, ?, ?, ?, 'public')
                 """,
                 (
                     draft_id,
                     post_date,
                     row["body_ru"],
+                    row["body_en"],
                     row["image_url"],
                     row["source_links_json"],
                     utc_now_naive().isoformat(),
@@ -1268,6 +1462,19 @@ class AINewsService:
         metadata["content_provider"] = (
             self.generator.last_content_provider or self.generator.resolve_content_provider()
         )
+        body_en = self.generator.translate_to_en(
+            body,
+            kind="digest_translation",
+            digest=True,
+        )
+        metadata["translation_provider"] = self.generator.last_translation_provider or ""
+        if self.generator.last_translation_error:
+            metadata["translation_error"] = self.generator.last_translation_error
+        else:
+            metadata.pop("translation_error", None)
+        if self.settings.translation_required and not body_en:
+            detail = self.generator.last_translation_error or "translation provider returned no text"
+            raise ValueError(f"digest translation failed: {detail}")
         if force_image or not image_url:
             new_image = self.generator.generate_image(body, topic=WEEKLY_DIGEST_TOPIC)
             # Only a real attempt updates the recorded cover provider; a kept cover
@@ -1293,12 +1500,13 @@ class AINewsService:
         self.db.conn.execute(
             """
             INSERT INTO weekly_summaries(
-              week_key, state, body_ru, image_url, source_links_json, created_at,
+              week_key, state, body_ru, body_en, image_url, source_links_json, created_at,
               visibility, metadata_json
             )
-            VALUES(?, 'awaiting_moderation', ?, ?, ?, ?, 'unpublished', ?)
+            VALUES(?, 'awaiting_moderation', ?, ?, ?, ?, ?, 'unpublished', ?)
             ON CONFLICT(week_key) DO UPDATE SET
               body_ru = excluded.body_ru,
+              body_en = excluded.body_en,
               image_url = excluded.image_url,
               source_links_json = excluded.source_links_json,
               created_at = excluded.created_at,
@@ -1307,6 +1515,7 @@ class AINewsService:
             (
                 week_key,
                 body,
+                body_en,
                 image_url,
                 json.dumps(links, ensure_ascii=False),
                 utc_now_naive().isoformat(),
@@ -1346,7 +1555,7 @@ class AINewsService:
     def _digest_row(self, week_key: str):
         row = self.db.conn.execute(
             """
-            SELECT state, visibility, body_ru, image_url
+            SELECT state, visibility, body_ru, body_en, image_url
             FROM weekly_summaries
             WHERE week_key = ?
             """,
@@ -1596,6 +1805,67 @@ class AINewsService:
         self.db.conn.commit()
         return self._digest_result(week_key)
 
+    @synchronized
+    def regenerate_weekly_digest_translation(
+        self,
+        week_key: str,
+        request_id: str,
+        actor: str,
+        comment_text: str | None = None,
+    ) -> dict[str, str]:
+        """Replace only the English digest edition; the Russian text stays untouched."""
+        existing_event = self._digest_event(request_id)
+        if existing_event is not None:
+            return self._digest_result(week_key)
+        self._validate_digest_week_key(week_key)
+        self._ensure_digest_action(week_key, "regenerate_translation")
+        row = self.db.conn.execute(
+            "SELECT body_ru, body_en, metadata_json FROM weekly_summaries WHERE week_key = ?",
+            (week_key,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("digest not found")
+        metadata = self._digest_metadata(row["metadata_json"])
+        self.generator.drain_prompt_logs()
+        body_en = self.generator.translate_to_en(
+            row["body_ru"],
+            kind="digest_translation",
+            digest=True,
+        )
+        try:
+            previous_logs = json.loads(str(metadata.get("prompt_logs_json") or "[]"))
+        except json.JSONDecodeError:
+            previous_logs = []
+        if not isinstance(previous_logs, list):
+            previous_logs = []
+        metadata["prompt_logs_json"] = json.dumps(
+            [*previous_logs, *self.generator.drain_prompt_logs()],
+            ensure_ascii=False,
+        )
+        metadata["translation_provider"] = self.generator.last_translation_provider or ""
+        if not body_en:
+            detail = (
+                self.generator.last_translation_error
+                or "translation provider returned no text"
+            )
+            metadata["translation_error"] = detail
+            self.db.conn.execute(
+                "UPDATE weekly_summaries SET metadata_json = ? WHERE week_key = ?",
+                (json.dumps(metadata, ensure_ascii=False), week_key),
+            )
+            self.db.conn.commit()
+            raise ValueError(f"digest translation failed: {detail}")
+        metadata.pop("translation_error", None)
+        self.db.conn.execute(
+            "UPDATE weekly_summaries SET body_en = ?, metadata_json = ? WHERE week_key = ?",
+            (body_en, json.dumps(metadata, ensure_ascii=False), week_key),
+        )
+        self._record_digest_event(
+            week_key, request_id, "regenerate_digest_translation", actor, comment_text
+        )
+        self.db.conn.commit()
+        return self._digest_result(week_key)
+
     def _digest_event(self, request_id: str) -> str | None:
         row = self.db.conn.execute(
             "SELECT draft_id FROM moderation_events WHERE request_id = ?",
@@ -1631,7 +1901,7 @@ class AINewsService:
     def _digest_result(self, week_key: str) -> dict[str, str]:
         row = self.db.conn.execute(
             """
-            SELECT state, body_ru, image_url, visibility
+            SELECT state, body_ru, body_en, image_url, visibility
             FROM weekly_summaries
             WHERE week_key = ?
             """,
@@ -1643,6 +1913,7 @@ class AINewsService:
             "week_key": week_key,
             "state": row["state"],
             "body_ru": row["body_ru"],
+            "body_en": row["body_en"] or "",
             "image_url": row["image_url"] or "",
             "visibility": row["visibility"],
         }
@@ -1681,15 +1952,16 @@ class AINewsService:
         self.db.conn.execute(
             """
             INSERT INTO post_drafts(
-              draft_id, state, body_ru, image_url, source_links_json, created_at,
+              draft_id, state, body_ru, body_en, image_url, source_links_json, created_at,
               moderation_deadline_at, regenerate_attempts, skip_reason, metadata_json, scheduled_post_date, parent_draft_id
             )
-            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 draft.draft_id,
                 draft.state,
                 draft.body_ru,
+                draft.body_en,
                 draft.image_url,
                 json.dumps(draft.source_links, ensure_ascii=False),
                 draft.created_at.isoformat(),

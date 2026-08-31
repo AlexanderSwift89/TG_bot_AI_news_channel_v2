@@ -471,6 +471,61 @@ fallback ran, the credit is `Local`.
 
 ---
 
+## 7a) Bilingual RU/EN checks
+
+Russian is the source of truth; the English edition is a translation of the
+finished `body_ru` produced by the same provider and stored in the `body_en`
+column of the same tables (`post_drafts`, `published_posts`, `weekly_summaries`).
+
+1. Generate a draft and confirm the English edition was stored:
+
+```bash
+sqlite3 data/service.sqlite3 "SELECT length(body_ru), length(body_en), json_extract(metadata_json,'\$.translation_provider') FROM post_drafts ORDER BY created_at DESC LIMIT 1;"
+```
+
+2. A public response carries both editions at once; the API has no `lang`
+   parameter:
+
+```bash
+curl -s http://127.0.0.1:8000/api/public/posts/latest | python -m json.tool | grep -E '"(body|title)_(ru|en)"'
+```
+
+3. In the browser, the `RU | EN` switch in the top bar changes both the interface
+   labels and the text of every publication without repeating a request. The
+   choice is stored in `localStorage`, can be forced with `?lang=en`, and is
+   inferred from the `/en/` path. The local server serves `/en/` exactly as the
+   deployed static artifact does:
+
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/en/
+```
+
+4. Rebuild only the translation (text, cover and state stay untouched):
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/moderation/<draft_id>/regenerate-translation \
+  -H "X-Moderator-Token: change-me-token" -H "Content-Type: application/json" \
+  -d '{"request_id":"manual-tr-1"}' | python -m json.tool
+```
+
+5. Records written before this feature have `body_en = NULL`. The public card
+   falls back to the Russian text with a "Russian only" badge and the page keeps
+   working. Recovery is the same `regenerate-translation` call.
+
+Notes:
+
+- `TRANSLATION_REQUIRED=true` (default) makes the English edition as mandatory as
+  the cover: without it a draft is neither stored nor published. If the
+  translation provider is down and the daily release is blocked, set
+  `TRANSLATION_REQUIRED=false`; the draft is then stored with
+  `metadata_json.translation_error`.
+- With `CONTENT_PROVIDER=local` the translation is a deterministic offline
+  stand-in that states plainly that it was produced offline. It exists so the
+  local profile and the test suite keep working while the English edition is
+  mandatory, and must not reach production.
+- Do not confuse this with `RU_RATIO`/`EN_RATIO`: that quota governs the language
+  of the **source articles**, not the language of the publication.
+
 ## 8) Local test suite (recommended before commits)
 
 Run all tests:

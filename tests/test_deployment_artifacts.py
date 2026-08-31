@@ -59,9 +59,11 @@ def test_frontend_builder_creates_production_safe_artifact(tmp_path: Path) -> No
     assert "Sitemap: https://ainewsdesk.ru/sitemap.xml" in (
         output / "robots.txt"
     ).read_text(encoding="utf-8")
-    assert "<loc>https://ainewsdesk.ru/</loc>" in (output / "sitemap.xml").read_text(
-        encoding="utf-8"
-    )
+    sitemap = (output / "sitemap.xml").read_text(encoding="utf-8")
+    assert "<loc>https://ainewsdesk.ru/</loc>" in sitemap
+    assert "<loc>https://ainewsdesk.ru/en/</loc>" in sitemap
+    assert (output / "en" / "index.html").is_file()
+    assert (output / "en" / "site.webmanifest").is_file()
     manifest = json.loads((output / "site.webmanifest").read_text(encoding="utf-8"))
     assert manifest["name"] == "AI News Desk"
     assert manifest["lang"] == "ru"
@@ -82,7 +84,9 @@ def test_frontend_builder_rewrites_canonical_site_url(tmp_path: Path) -> None:
     assert '<link rel="canonical" href="https://news.example.test/"' in html
     assert "Sitemap: https://news.example.test/sitemap.xml" in robots
     assert "<loc>https://news.example.test/</loc>" in sitemap
-    assert "https://ainewsdesk.ru" not in html + robots + sitemap
+    english = (output / "en" / "index.html").read_text(encoding="utf-8")
+    assert '<link rel="canonical" href="https://news.example.test/en/"' in english
+    assert "https://ainewsdesk.ru" not in html + robots + sitemap + english
 
 
 @pytest.mark.parametrize(
@@ -139,7 +143,12 @@ def test_deploy_parameterizes_and_verifies_frontend_site_url() -> None:
     assert "put dist/frontend/robots.txt robots.txt" in workflow
     assert "put dist/frontend/sitemap.xml sitemap.xml" in workflow
     assert "put dist/frontend/icon-192.png icon-192.png" in workflow
+    assert "-mkdir en" in workflow
+    assert "put dist/frontend/en/index.html en/index.html" in workflow
+    assert "put dist/frontend/en/site.webmanifest en/site.webmanifest" in workflow
     assert "Sitemap: $FRONTEND_URL/sitemap.xml" in smoke_test
     assert "<loc>$FRONTEND_URL/</loc>" in smoke_test
     assert "$FRONTEND_URL/icon-192.png" in smoke_test
     assert "$FRONTEND_URL/favicon.ico" in smoke_test
+    assert "<loc>$FRONTEND_URL/en/</loc>" in smoke_test
+    assert "$FRONTEND_URL/en/" in smoke_test

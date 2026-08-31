@@ -50,6 +50,7 @@ class Draft:
     draft_id: str
     state: DraftState
     body_ru: str
+    body_en: str | None
     image_url: str | None
     source_links: list[SourceLink]
     created_at: datetime

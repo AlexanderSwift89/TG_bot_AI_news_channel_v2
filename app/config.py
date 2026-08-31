@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     post_body_max_chars: int = Field(default=1400, ge=100, le=8000)
     post_without_image_allowed: bool = False
     image_required: bool = True
+    # Mirror of `image_required` for the English translation: when true, a daily
+    # draft or a digest without `body_en` is neither stored nor published.
+    translation_required: bool = True
     daily_topics: list[str] = Field(
         default_factory=lambda: [
             "llm_and_agents",

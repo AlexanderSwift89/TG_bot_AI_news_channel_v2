@@ -171,6 +171,17 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   6. Restart the service and verify the selection survived (`GET /api/moderation/providers`).
   7. Negative check: select a provider whose key is present but invalid, generate a draft, and verify the recorded credit is `Local` — the credit must name the network that actually produced the text, not the requested one.
 
+- [ ] bilingual RU/EN publication and interface
+  1. With `CONTENT_PROVIDER=deepseek|gigachat` and `TRANSLATION_REQUIRED=true`, generate a draft and capture the provider request proving a third text call: the finished `body_ru` plus the localisation system prompt → `body_en`. The offline local provider does not prove this step.
+  2. Verify `body_en` is a faithful English edition of `body_ru` — same facts, figures and closing block — and that it is 900–1400 characters with no Markdown markers.
+  3. Approve and publish. Verify `GET /api/public/posts/latest` returns `body_ru`, `body_en`, `title_ru` and `title_en`, and that `published_posts.body_en` equals the draft value.
+  4. In the browser, switch `RU | EN` in the top bar. Verify the interface labels, the dates, the source pluralisation and the publication text all change, that no network request is repeated, and that the choice survives a page reload.
+  5. Open `/en/` directly and verify the page starts in English. In the built artifact (`python scripts/build_frontend.py --api-base-url ... --output-dir dist/frontend`) verify `dist/frontend/en/index.html` has `lang="en"`, an `/en/` canonical, the reciprocal `hreflang` pair, and that `sitemap.xml` lists both locales.
+  6. Run the same flow for the Sunday digest, including **Regenerate EN**, and verify the English digest opens with `Weekly AI digest:`.
+  7. Legacy record: `UPDATE published_posts SET body_en = NULL WHERE id = <id>;`, reload the public feed in English, and verify the card shows the Russian text with the "Russian only" badge instead of failing.
+  8. Recovery: call `POST /api/moderation/{draft_id}/regenerate-translation` and verify only `body_en` changed — `body_ru`, `image_url`, `source_links` and the draft state are untouched, and an existing publication was updated in step with the draft.
+  9. Blocking check: make the translation provider fail (invalid key) with `TRANSLATION_REQUIRED=true` and verify generation fails with `translation failed: ...` and stores no draft. Repeat with `TRANSLATION_REQUIRED=false` and verify the draft is stored with `metadata_json.translation_error`.
+
 Evidence to capture per scenario:
 
 - API request/response payloads.

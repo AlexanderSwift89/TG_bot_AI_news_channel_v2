@@ -324,6 +324,7 @@ def test_digest_moderation_api_lists_and_regenerates(
         "hide",
         "regenerate",
         "regenerate_image",
+        "regenerate_translation",
         "reject",
     }
     assert built.json()["item"]["prompt_logs"]
@@ -383,6 +384,7 @@ def test_digest_moderation_lifecycle_matches_daily_post_actions(
         "hide",
         "regenerate",
         "regenerate_image",
+        "regenerate_translation",
         "reopen",
     }
 
@@ -399,6 +401,7 @@ def test_digest_moderation_lifecycle_matches_daily_post_actions(
         "hide",
         "regenerate",
         "regenerate_image",
+        "regenerate_translation",
         "unpublish",
     }
     assert client.get(f"/api/public/digest/{WEEK_KEY}").status_code == 200
@@ -408,6 +411,7 @@ def test_digest_moderation_lifecycle_matches_daily_post_actions(
     assert set(hidden["allowed_actions"]) == {
         "regenerate",
         "regenerate_image",
+        "regenerate_translation",
         "restore",
     }
     assert client.get(f"/api/public/digest/{WEEK_KEY}").status_code == 404

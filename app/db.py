@@ -60,6 +60,7 @@ class Database:
               draft_id TEXT PRIMARY KEY,
               state TEXT NOT NULL,
               body_ru TEXT NOT NULL,
+              body_en TEXT,
               image_url TEXT,
               source_links_json TEXT NOT NULL,
               created_at TEXT NOT NULL,
@@ -87,6 +88,7 @@ class Database:
               draft_id TEXT NOT NULL UNIQUE,
               post_date TEXT NOT NULL,
               body_ru TEXT NOT NULL,
+              body_en TEXT,
               image_url TEXT NOT NULL,
               source_links_json TEXT NOT NULL,
               created_at TEXT NOT NULL,
@@ -105,6 +107,7 @@ class Database:
               week_key TEXT NOT NULL UNIQUE,
               state TEXT NOT NULL DEFAULT 'published',
               body_ru TEXT NOT NULL,
+              body_en TEXT,
               image_url TEXT,
               source_links_json TEXT NOT NULL,
               created_at TEXT NOT NULL,
@@ -113,6 +116,12 @@ class Database:
             );
             """
         )
+        # `body_en` is nullable on purpose: legacy rows created before the
+        # bilingual feature keep NULL, and the service layer -- not the schema --
+        # enforces that a new publication carries a translation.
+        self._ensure_column("post_drafts", "body_en", "TEXT")
+        self._ensure_column("published_posts", "body_en", "TEXT")
+        self._ensure_column("weekly_summaries", "body_en", "TEXT")
         self._ensure_column("post_drafts", "scheduled_post_date", "TEXT")
         self._ensure_column("post_drafts", "parent_draft_id", "TEXT")
         self._ensure_column("moderation_events", "comment_text", "TEXT")

@@ -64,8 +64,13 @@ deployment smoke test verifies the SEO files and the search favicon URLs.
 Caddy returns a restrictive `robots.txt` and `X-Robots-Tag: noindex, nofollow`
 for `https://api.ainewsdesk.ru`, so only the public frontend is indexable.
 
-Stage 1 exposes the archive as a single client-rendered HTML page. The sitemap
-therefore contains only the site root. Indexable per-publication pages require
+The artifact ships two locales: the Russian document at the site root and the
+English one at `/en/`, cross-linked with `hreflang` and both listed in
+`sitemap.xml`. The English document is derived from the same `index.html` at
+build time, so the markup never exists as two copies that can drift apart.
+
+Stage 1 exposes the archive as a single client-rendered HTML page per locale. The
+sitemap therefore contains only the two locale roots. Indexable per-publication pages require
 stable frontend routes with server-rendered or pre-rendered HTML and are not
 implemented in this stage.
 
@@ -74,13 +79,13 @@ implemented in this stage.
 Canonical Stage 1 API:
 - `POST /api/auth/login`, `POST /api/auth/logout` - moderator cookie session.
 - `GET /api/auth/session` - current guest/moderator session state.
-- `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}` - latest post or post by numeric ID.
+- `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}` - latest post or post by numeric ID. Every public payload carries both language editions (`body_ru`/`body_en`, `title_ru`/`title_en`).
 - `GET /api/public/weeks/current`, `GET /api/public/weeks/{week_key}` - weekly archive page; `week_key` is the Sunday ISO date.
 - `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}` - latest digest or digest by key.
 - `GET /api/moderation/pending`, `GET /api/moderation/publications` - complete moderator work/publication history with backend-provided `allowed_actions`.
 - `POST /api/moderation/generate` - create today's daily draft on demand instead of waiting for `PUBLISH_TIME`. Repeating the call is allowed: it writes a new version next to the previous one, returns its id in `previous_draft_id` and moves it to `superseded`. Body `{"allow_skipped_day": true}` also creates the draft on a day the calendar skips (Saturday). Returns `409` when the date carries no daily post and the flag was not sent, and `400` with the provider reason when generation fails.
-- `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/regenerate-image`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore` - reversible manual lifecycle.
-- `GET /api/moderation/digests`, `POST /api/moderation/digests/{week_key}/approve|publish|reject|unpublish|hide|restore|reopen|regenerate|regenerate-image` - Sunday digest workspace with the same reversible lifecycle as a daily post.
+- `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/regenerate-image`, `/regenerate-translation`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore` - reversible manual lifecycle. `regenerate-translation` rebuilds only `body_en` from the unchanged Russian text.
+- `GET /api/moderation/digests`, `POST /api/moderation/digests/{week_key}/approve|publish|reject|unpublish|hide|restore|reopen|regenerate|regenerate-image|regenerate-translation` - Sunday digest workspace with the same reversible lifecycle as a daily post.
 - `GET /api/moderation/providers`, `POST /api/moderation/providers` - read and change the networks used for generation. The body accepts `content_provider` (`auto|deepseek|gigachat|local`) and/or `image_provider` (`auto|yandexart|local`); at least one is required. Returns `422` for an unknown value, `409` for a provider whose API key is not configured.
 - `GET /api/moderation/{draft_id}/events` - moderation history.
 - `GET /api/moderation/{draft_id}/prompts` - content/image prompt audit log for a draft.
@@ -95,13 +100,72 @@ Compatibility/operations endpoints: `GET /feed`, `GET /moderation/drafts`, `GET 
 3. Deduplication and quota-aware selection.
 4. RU article generation as one coherent summary/review of the selected source articles, not a link list.
 5. `body_ru` is cleaned of model Markdown artifacts and enforced to 900–1400 characters; the UI safely renders editorial paragraphs and subheadings. Sources are stored as `{title, url}` and rendered as a numbered list of title hyperlinks.
-6. Required target image flow: send the completed `body_ru` to DeepSeek or GigaChat with a dedicated image-prompt system instruction, then pass the returned prompt to YandexART.
-7. Mandatory image generation before a complete draft is saved.
-8. Reversible moderator lifecycle with unlimited regenerate; historical regeneration uses only the stored corpus for the publication's service-timezone calendar date.
-9. Publication and audit persistence in SQLite. `unpublish` and `hide` retain the row; public APIs expose only `visibility=public`.
-10. A partial unique index enforces one public daily post per `post_date`; publishing/restoring a replacement automatically unpublishes the previous public version.
-11. Covers can be replaced on their own: `regenerate_image` reruns only the image flow over the unchanged `body_ru`, for both a daily draft and the Sunday digest.
-12. Every draft and digest records the networks that actually produced it (`metadata_json.content_provider`, `metadata_json.image_provider`); the public subtitle credits them as `ИИ: DeepSeek/YandexART`.
+6. English edition of the approved `body_ru` through one extra call to the
+   selected text provider; it is mandatory unless `TRANSLATION_REQUIRED=false`.
+7. Required target image flow: send the completed `body_ru` to DeepSeek or GigaChat with a dedicated image-prompt system instruction, then pass the returned prompt to YandexART.
+8. Mandatory image generation before a complete draft is saved.
+9. Reversible moderator lifecycle with unlimited regenerate; historical regeneration uses only the stored corpus for the publication's service-timezone calendar date.
+10. Publication and audit persistence in SQLite. `unpublish` and `hide` retain the row; public APIs expose only `visibility=public`.
+11. A partial unique index enforces one public daily post per `post_date`; publishing/restoring a replacement automatically unpublishes the previous public version.
+12. Covers can be replaced on their own: `regenerate_image` reruns only the image flow over the unchanged `body_ru`, for both a daily draft and the Sunday digest.
+13. Every draft and digest records the networks that actually produced it (`metadata_json.content_provider`, `metadata_json.image_provider`); the public subtitle credits them as `ИИ: DeepSeek/YandexART`.
+
+## Bilingual RU/EN
+
+The service publishes one story in two language editions. Russian is the source
+of truth; English is derived from the approved Russian body and is attached to
+the same `draft_id` / `week_key`, so both editions share one cover, one source
+list and one moderation decision. There is no second editorial queue.
+
+Three layers make up the feature:
+
+- **Interface.** `app/static/index.html` carries an `I18N` dictionary and a
+  `RU | EN` switch in the top bar. The choice is stored in `localStorage`, can be
+  forced with `?lang=ru|en`, and is inferred from the `/en/` path otherwise.
+  Switching redraws from data already in memory — no request is repeated.
+- **Content.** `body_en` sits next to `body_ru` in `post_drafts`,
+  `published_posts` and `weekly_summaries`. The column is nullable, so records
+  written before this feature keep working; the public card falls back to the
+  Russian text and marks it as Russian-only.
+- **Distribution.** `scripts/build_frontend.py` derives a second document at
+  `<site>/en/index.html` from the same `index.html`, with its own
+  `title`/`description`/`og:*`/Schema.org metadata, `lang="en"` and a
+  `canonical` of `/en/`. Both documents cross-link with `hreflang`, and
+  `sitemap.xml` lists both locales.
+
+Behavior:
+
+- The English edition is produced by one extra call to the selected text
+  provider (DeepSeek or GigaChat) over the finished `body_ru`, with a dedicated
+  localisation system prompt. It never re-reads the sources, so the two
+  languages cannot disagree on facts.
+- `TRANSLATION_REQUIRED=true` (default) makes the English edition as mandatory
+  as the cover: a draft without it is neither stored nor published. Set it to
+  `false` to keep publishing when the translation provider is failing; the draft
+  is then stored with `metadata_json.translation_error`.
+- A selected external provider never falls back to the offline stub — shipping a
+  placeholder as a translation would be worse than reporting the failure. The
+  call is retried twice inside the same run before it gives up.
+- `POST /api/moderation/{draft_id}/regenerate-translation` and
+  `POST /api/moderation/digests/{week_key}/regenerate-translation` rebuild only
+  `body_en` from the unchanged Russian text. They keep the draft state, cover and
+  sources, update an existing publication so the draft and the public post never
+  diverge, and are the recovery path for legacy records. In the console they are
+  the **Regenerate EN** button.
+- `metadata_json.translation_provider` records the network that actually
+  produced the translation. A regeneration whose translation fails inherits the
+  parent's English edition and records `translation_fallback`.
+- With `CONTENT_PROVIDER=local` the translation is a deterministic offline
+  stand-in that says plainly it was produced offline. It exists so the local and
+  test profiles keep working when the English edition is mandatory; it is not a
+  translation and must not reach production.
+- The public post/digest APIs return `body_ru`, `body_en`, `title_ru` and
+  `title_en` in every payload, and the browser picks the edition. There is no
+  `lang` parameter on the API.
+
+Do not confuse this with `RU_RATIO`/`EN_RATIO`: that quota governs the language
+of the **source articles** picked for a post, not the language it is published
+in. It is unchanged.
 
 ## Generation providers
 
@@ -162,4 +226,7 @@ Stage 1 content behavior:
 - The moderator console has three sections: **Editorial desk** (draft review, the generation-provider selector, and the review queue), **Weekly digest** (week list, preview, and the full Approve/Publish/Reject/Unpublish/Hide/Restore/Reopen/Regenerate/Regenerate cover lifecycle), and **Release control** (pipeline status).
 - The provider selector sits at the top of the Editorial desk sidebar, directly above **Generate today's draft**, because it decides what the next generation run uses.
 - Public post and digest cards, the draft meta line, and the digest meta line show the networks behind the publication as `DeepSeek/YandexART`; drafts created before this feature have no recorded providers and simply omit the credit.
+- The `RU | EN` switch in the top bar changes both the interface labels and the
+  language edition of every publication, for guests and moderators alike. The
+  local server also serves `/en/`, mirroring the deployed static artifact.
 - Demo moderator credentials for local UX checks: `moderator / stage1-demo` (can be changed in `.env`). Locally the login dialog also shows **Демо-вход**.

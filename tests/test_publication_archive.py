@@ -238,13 +238,19 @@ def test_allowed_actions_follow_publication_visibility(
         "hide",
         "regenerate",
         "regenerate_image",
+        "regenerate_translation",
         "unpublish",
     }
 
     assert service.hide(draft_id, "actions-hide", "moderator") == "hidden"
     hidden_item = load_item()
     assert hidden_item["publication_visibility"] == "hidden"
-    assert set(hidden_item["allowed_actions"]) == {"regenerate", "regenerate_image", "restore"}
+    assert set(hidden_item["allowed_actions"]) == {
+        "regenerate",
+        "regenerate_image",
+        "regenerate_translation",
+        "restore",
+    }
 
     assert service.restore(draft_id, "actions-restore", "moderator") == "public"
     assert service.unpublish(draft_id, "actions-unpublish", "moderator") == "awaiting_moderation"
@@ -256,6 +262,7 @@ def test_allowed_actions_follow_publication_visibility(
         "hide",
         "regenerate",
         "regenerate_image",
+        "regenerate_translation",
         "reject",
     }
 

@@ -93,6 +93,22 @@ class El {
 globalThis.document = { createElement: (tag) => new El(tag) };
 """
 
+_WINDOW_SHIM = """
+globalThis.window = {
+  location: { search: "", pathname: "/" },
+  localStorage: { getItem() { return null; }, setItem() {} },
+};
+"""
+
+
+def _i18n_runtime() -> str:
+    """Dictionary plus `t()`/`dateLocale()`, the primitives every label needs."""
+    return _WINDOW_SHIM + _function_body(
+        _index_html(),
+        "const I18N = {",
+        "function applyStaticTranslations(",
+    )
+
 
 def test_visible_source_limit_is_three() -> None:
     match = re.search(r"const VISIBLE_SOURCE_LIMIT = (\d+);", _index_html())
@@ -166,19 +182,25 @@ def test_docs_describe_three_visible_sources_with_overflow(path: Path) -> None:
     assert asserts_overflow, f"{path.name} does not mention the overflow control"
 
 
-def test_format_more_sources_label_russian_pluralization() -> None:
+def _more_sources_labels(language: str) -> dict[str, str]:
     fn = _function_body(
         _index_html(),
         "function formatMoreSourcesLabel(",
         "function appendSourceListItem(",
     )
     script = (
-        fn
+        _i18n_runtime()
+        + fn
+        + f"currentLanguage = {json.dumps(language)};"
         + "const counts = [1, 2, 3, 4, 5, 11, 21, 22];"
         + "console.log(JSON.stringify(Object.fromEntries("
         + "counts.map((n) => [String(n), formatMoreSourcesLabel(n)]))));"
     )
-    labels = json.loads(_run_node(script))
+    return json.loads(_run_node(script))
+
+
+def test_format_more_sources_label_russian_pluralization() -> None:
+    labels = _more_sources_labels("ru")
     assert labels["1"] == "Ещё 1 источник"
     assert labels["2"] == "Ещё 2 источника"
     assert labels["3"] == "Ещё 3 источника"
@@ -189,6 +211,14 @@ def test_format_more_sources_label_russian_pluralization() -> None:
     assert labels["22"] == "Ещё 22 источника"
 
 
+def test_format_more_sources_label_english_pluralization() -> None:
+    labels = _more_sources_labels("en")
+    assert labels["1"] == "1 more source"
+    assert labels["2"] == "2 more sources"
+    assert labels["5"] == "5 more sources"
+    assert labels["21"] == "21 more sources"
+
+
 def test_render_source_links_runtime_shows_three_and_hides_the_rest() -> None:
     helpers = _function_body(
         _index_html(),
@@ -197,6 +227,7 @@ def test_render_source_links_runtime_shows_three_and_hides_the_rest() -> None:
     )
     script = (
         _DOM_SHIM
+        + _i18n_runtime()
         + helpers
         + r"""
 const links = Array.from({length: 5}, (_, idx) => ({

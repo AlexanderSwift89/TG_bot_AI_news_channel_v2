@@ -23,6 +23,85 @@ STATIC_ASSETS = (
     "sitemap.xml",
 )
 
+# Assets that make up the English edition served from `<site>/en/`.
+EN_DIR = "en"
+EN_MANIFEST_SOURCE = "site.en.webmanifest"
+
+
+# Head metadata of the English document. The English artifact is derived from the
+# same `index.html` by applying this table, never kept as a second copy of the
+# markup: a duplicated file would drift apart on the first layout change.
+EN_TITLE = "AI News Desk - artificial intelligence news and analysis"
+EN_DESCRIPTION = (
+    "AI News Desk - English news, reviews and weekly digests on artificial "
+    "intelligence technology."
+)
+EN_HEAD_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    ('<html lang="ru">', '<html lang="en">'),
+    (
+        '<meta name="description" content="AI News Desk — русскоязычные новости, обзоры '
+        'и еженедельные дайджесты о технологиях искусственного интеллекта." />',
+        f'<meta name="description" content="{EN_DESCRIPTION}" />',
+    ),
+    (
+        "<title>AI News Desk — новости и аналитика об искусственном интеллекте</title>",
+        f"<title>{EN_TITLE}</title>",
+    ),
+    (
+        f'<link rel="canonical" href="{DEFAULT_SITE_URL}/" />',
+        f'<link rel="canonical" href="{DEFAULT_SITE_URL}/en/" />',
+    ),
+    ('<meta property="og:locale" content="ru_RU" />', '<meta property="og:locale" content="en_US" />'),
+    (
+        '<meta property="og:title" content="AI News Desk — новости и аналитика '
+        'об искусственном интеллекте" />',
+        f'<meta property="og:title" content="{EN_TITLE}" />',
+    ),
+    (
+        '<meta property="og:description" content="Русскоязычные новости, обзоры '
+        'и еженедельные дайджесты о технологиях искусственного интеллекта." />',
+        f'<meta property="og:description" content="{EN_DESCRIPTION}" />',
+    ),
+    (
+        f'<meta property="og:url" content="{DEFAULT_SITE_URL}/" />',
+        f'<meta property="og:url" content="{DEFAULT_SITE_URL}/en/" />',
+    ),
+    ('<meta property="og:image:alt" content="Логотип AI News Desk" />',
+     '<meta property="og:image:alt" content="AI News Desk logo" />'),
+    (
+        '<meta name="twitter:title" content="AI News Desk — новости и аналитика '
+        'об искусственном интеллекте" />',
+        f'<meta name="twitter:title" content="{EN_TITLE}" />',
+    ),
+    (
+        '<meta name="twitter:description" content="Русскоязычные новости, обзоры '
+        'и еженедельные дайджесты о технологиях искусственного интеллекта." />',
+        f'<meta name="twitter:description" content="{EN_DESCRIPTION}" />',
+    ),
+    ('<link rel="manifest" href="/site.webmanifest" />',
+     '<link rel="manifest" href="/en/site.webmanifest" />'),
+    ('"inLanguage": "ru-RU"', '"inLanguage": "en-GB"'),
+    (
+        '"description": "Русскоязычные новости, обзоры и еженедельные дайджесты '
+        'о технологиях искусственного интеллекта."',
+        f'"description": "{EN_DESCRIPTION}"',
+    ),
+    (f'"url": "{DEFAULT_SITE_URL}/"', f'"url": "{DEFAULT_SITE_URL}/en/"'),
+)
+
+
+def build_english_document(html: str) -> str:
+    """Derive the English document from the Russian one.
+
+    Every replacement must apply: a silently skipped one would ship an English
+    page still advertising itself to crawlers as Russian.
+    """
+    for old, new in EN_HEAD_REPLACEMENTS:
+        if old not in html:
+            raise ValueError(f"English metadata anchor is missing in index.html: {old[:60]}")
+        html = html.replace(old, new, 1)
+    return html
+
 
 def _normalize_https_url(value: str, field_name: str) -> str:
     normalized_url = value.rstrip("/")
@@ -48,7 +127,29 @@ def build_frontend(
         if not source.exists():
             raise FileNotFoundError(f"missing frontend asset: {filename}")
         shutil.copy2(source, output_dir / filename)
-    for filename in ("index.html", "robots.txt", "sitemap.xml"):
+    # The English document is derived before the site URL is rewritten, so both
+    # copies go through exactly the same substitution afterwards.
+    en_dir = output_dir / EN_DIR
+    en_dir.mkdir(parents=True, exist_ok=True)
+    (en_dir / "index.html").write_text(
+        build_english_document((STATIC_DIR / "index.html").read_text(encoding="utf-8")),
+        encoding="utf-8",
+    )
+    en_manifest_source = STATIC_DIR / EN_MANIFEST_SOURCE
+    if not en_manifest_source.exists():
+        raise FileNotFoundError(f"missing frontend asset: {EN_MANIFEST_SOURCE}")
+    (en_dir / "site.webmanifest").write_text(
+        en_manifest_source.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+
+    for filename in (
+        "index.html",
+        "robots.txt",
+        "sitemap.xml",
+        f"{EN_DIR}/index.html",
+        f"{EN_DIR}/site.webmanifest",
+    ):
         output_path = output_dir / filename
         content = output_path.read_text(encoding="utf-8")
         output_path.write_text(

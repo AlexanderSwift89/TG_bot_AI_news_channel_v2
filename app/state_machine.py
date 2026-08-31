@@ -18,17 +18,29 @@ ALLOWED_TRANSITIONS: dict[DraftState, set[DraftState]] = {
 
 FINAL_STATES: set[DraftState] = set()
 
-# `regenerate_image` replaces only the cover and keeps `body_ru`; it is available
-# wherever a full `regenerate` is, because it never changes the moderated text.
+# `regenerate_image` and `regenerate_translation` are the narrow counterparts of
+# `regenerate`: the first replaces only the cover, the second only the English
+# edition, and neither changes the moderated Russian text. Both are therefore
+# available wherever a full `regenerate` is.
 ALLOWED_ACTIONS: dict[DraftState, tuple[str, ...]] = {
     "draft_created": (),
-    "awaiting_moderation": ("approve", "reject", "regenerate", "regenerate_image"),
-    "approved": ("publish", "reopen", "reject", "regenerate", "regenerate_image"),
-    "rejected": ("reopen", "regenerate", "regenerate_image"),
-    "expired_sla": ("approve", "reopen", "reject", "regenerate", "regenerate_image"),
-    "superseded": ("reopen", "regenerate", "regenerate_image"),
-    "published": ("unpublish", "hide", "regenerate", "regenerate_image"),
-    "skipped": ("reopen", "regenerate", "regenerate_image"),
+    "awaiting_moderation": (
+        "approve", "reject", "regenerate", "regenerate_image", "regenerate_translation",
+    ),
+    "approved": (
+        "publish", "reopen", "reject", "regenerate", "regenerate_image",
+        "regenerate_translation",
+    ),
+    "rejected": ("reopen", "regenerate", "regenerate_image", "regenerate_translation"),
+    "expired_sla": (
+        "approve", "reopen", "reject", "regenerate", "regenerate_image",
+        "regenerate_translation",
+    ),
+    "superseded": ("reopen", "regenerate", "regenerate_image", "regenerate_translation"),
+    "published": (
+        "unpublish", "hide", "regenerate", "regenerate_image", "regenerate_translation",
+    ),
+    "skipped": ("reopen", "regenerate", "regenerate_image", "regenerate_translation"),
 }
 
 
@@ -56,9 +68,11 @@ def allowed_publication_actions(
     """Apply the visibility rules shared by daily posts and weekly digests."""
     actions = set(allowed_actions(state))
     if visibility == "hidden":
-        actions = {"restore", "regenerate", "regenerate_image"}
+        actions = {"restore", "regenerate", "regenerate_image", "regenerate_translation"}
     elif visibility == "public":
-        actions.update({"hide", "regenerate", "regenerate_image", "unpublish"})
+        actions.update(
+            {"hide", "regenerate", "regenerate_image", "regenerate_translation", "unpublish"}
+        )
     elif visibility is not None:
         actions.add("hide")
     return tuple(sorted(actions))

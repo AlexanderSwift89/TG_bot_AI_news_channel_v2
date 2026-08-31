@@ -9,6 +9,9 @@
   <meta name="robots" content="index, follow, max-image-preview:large" />
   <title>AI News Desk — новости и аналитика об искусственном интеллекте</title>
   <link rel="canonical" href="https://ainewsdesk.ru/" />
+  <link rel="alternate" hreflang="ru" href="https://ainewsdesk.ru/" />
+  <link rel="alternate" hreflang="en" href="https://ainewsdesk.ru/en/" />
+  <link rel="alternate" hreflang="x-default" href="https://ainewsdesk.ru/" />
   <meta property="og:locale" content="ru_RU" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="AI News Desk" />
@@ -40,7 +43,7 @@
       "description": "Русскоязычные новости, обзоры и еженедельные дайджесты о технологиях искусственного интеллекта."
     }
   </script>
-  <script src="runtime-config.js"></script>
+  <script src="/runtime-config.js"></script>
   <!-- Yandex.Metrika counter -->
   <script type="text/javascript">
     (function(m,e,t,r,i,k,a){
@@ -111,6 +114,46 @@
     }
     .skip-link:focus { transform: none; }
 
+    .lang-switch {
+      display: inline-flex;
+      gap: 2px;
+      padding: 2px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      justify-self: end;
+    }
+    .lang-btn {
+      border: 0;
+      background: transparent;
+      color: var(--ink-soft);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      padding: 4px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .lang-btn:hover { color: var(--ink); }
+    .lang-btn[aria-pressed="true"] {
+      background: var(--accent-soft);
+      color: var(--accent-dark);
+    }
+    .lang-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+    .lang-note {
+      display: inline-block;
+      margin-left: 8px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--warn-soft);
+      color: var(--warn);
+      font-size: 12px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
     .container {
       width: min(1440px, calc(100% - 48px));
       margin: 0 auto;
@@ -119,7 +162,7 @@
 
     .topbar {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-columns: minmax(0, 1fr) auto auto;
       align-items: center;
       gap: 16px 24px;
       padding: 0 0 24px;
@@ -127,7 +170,7 @@
     }
 
     .topbar.is-moderator {
-      grid-template-columns: minmax(0, 1fr) auto auto;
+      grid-template-columns: minmax(0, 1fr) auto auto auto;
     }
 
     .brand {
@@ -927,6 +970,7 @@
     @media (max-width: 1100px) {
       .topbar, .topbar.is-moderator { grid-template-columns: minmax(0, 1fr) auto; }
       .topbar.is-moderator .session-bar { grid-column: 1 / -1; justify-self: end; }
+      .lang-switch { justify-self: end; }
       .grid-main, .moderation-layout, .public-layout.moderator-view { grid-template-columns: 1fr; }
       aside.card { position: static; }
     }
@@ -983,42 +1027,46 @@
       />
     </div>
   </noscript>
-  <a class="skip-link" href="#weekMeta">К материалам</a>
+  <a class="skip-link" href="#weekMeta" data-i18n="nav.skip">К материалам</a>
   <div class="container">
     <header class="topbar">
       <a class="brand" href="/">AI News Desk</a>
-      <p class="chip"><span class="dot" aria-hidden="true"></span>Новости ИИ</p>
+      <p class="chip"><span class="dot" aria-hidden="true"></span><span data-i18n="nav.chip">Новости ИИ</span></p>
+      <div class="lang-switch" role="group" aria-label="Language" id="langSwitch">
+        <button class="lang-btn" id="langRuBtn" type="button" data-lang="ru" lang="ru">RU</button>
+        <button class="lang-btn" id="langEnBtn" type="button" data-lang="en" lang="en">EN</button>
+      </div>
       <div class="session-bar hidden" id="sessionBar">
-        <span class="auth-state" id="authState">Модератор</span>
-        <button class="auth-btn" id="signOutBtn" type="button">Выйти</button>
+        <span class="auth-state" id="authState" data-i18n="auth.moderator">Модератор</span>
+        <button class="auth-btn" id="signOutBtn" type="button" data-i18n="auth.signOut">Выйти</button>
       </div>
     </header>
 
-    <nav class="tabs hidden" id="primaryTabs" aria-label="Навигация кабинета" role="tablist">
-      <button class="tab active" id="tab-public-feed" data-tab="public-feed" role="tab" aria-controls="public-feed" aria-selected="true" tabindex="0">Public feed</button>
-      <button class="tab restricted hidden" id="tab-moderation" data-tab="moderation" role="tab" aria-controls="moderation" aria-selected="false" tabindex="-1">Editorial desk</button>
-      <button class="tab restricted hidden" id="tab-digest" data-tab="digest" role="tab" aria-controls="digest" aria-selected="false" tabindex="-1">Weekly digest</button>
-      <button class="tab restricted hidden" id="tab-ops" data-tab="ops" role="tab" aria-controls="ops" aria-selected="false" tabindex="-1">Release control</button>
+    <nav class="tabs hidden" id="primaryTabs" data-i18n-aria="nav.tabsAria" aria-label="Навигация кабинета" role="tablist">
+      <button class="tab active" id="tab-public-feed" data-tab="public-feed" role="tab" aria-controls="public-feed" aria-selected="true" tabindex="0" data-i18n="nav.tabPublic">Public feed</button>
+      <button class="tab restricted hidden" id="tab-moderation" data-tab="moderation" role="tab" aria-controls="moderation" aria-selected="false" tabindex="-1" data-i18n="nav.tabDesk">Editorial desk</button>
+      <button class="tab restricted hidden" id="tab-digest" data-tab="digest" role="tab" aria-controls="digest" aria-selected="false" tabindex="-1" data-i18n="nav.tabDigest">Weekly digest</button>
+      <button class="tab restricted hidden" id="tab-ops" data-tab="ops" role="tab" aria-controls="ops" aria-selected="false" tabindex="-1" data-i18n="nav.tabOps">Release control</button>
     </nav>
 
     <section id="public-feed" class="panel active public-layout" role="tabpanel" aria-labelledby="tab-public-feed">
       <article class="card">
-        <div class="week-nav" aria-label="Навигация по неделям">
-          <button class="btn" id="previousWeekBtn" type="button" aria-label="Предыдущая неделя">
+        <div class="week-nav" data-i18n-aria="week.navAria" aria-label="Навигация по неделям">
+          <button class="btn" id="previousWeekBtn" type="button" data-i18n-aria="week.prevAria" aria-label="Предыдущая неделя">
             <span class="week-nav-icon" aria-hidden="true">
               <svg viewBox="0 0 16 16" fill="none">
                 <path d="M10.5 3.5 6 8l4.5 4.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
             </span>
-            <span class="week-nav-label">Предыдущая</span>
+            <span class="week-nav-label" data-i18n="week.prev">Предыдущая</span>
           </button>
           <div class="week-nav-copy">
-            <p class="week-heading" id="weekTitle">Архив недели</p>
-            <h1 class="week-range" id="weekMeta">Загрузка…</h1>
-            <p class="meta week-nav-summary">Новости, аналитические обзоры и еженедельные дайджесты о развитии искусственного интеллекта.</p>
+            <p class="week-heading" id="weekTitle" data-i18n="week.archive">Архив недели</p>
+            <h1 class="week-range" id="weekMeta" data-i18n="common.loading">Загрузка…</h1>
+            <p class="meta week-nav-summary" data-i18n="week.summary">Новости, аналитические обзоры и еженедельные дайджесты о развитии искусственного интеллекта.</p>
           </div>
-          <button class="btn" id="nextWeekBtn" type="button" aria-label="Следующая неделя">
-            <span class="week-nav-label">Следующая</span>
+          <button class="btn" id="nextWeekBtn" type="button" data-i18n-aria="week.nextAria" aria-label="Следующая неделя">
+            <span class="week-nav-label" data-i18n="week.next">Следующая</span>
             <span class="week-nav-icon" aria-hidden="true">
               <svg viewBox="0 0 16 16" fill="none">
                 <path d="m5.5 3.5 4.5 4.5-4.5 4.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
@@ -1027,28 +1075,28 @@
           </button>
         </div>
         <div class="archive-list" id="archiveList">
-          <div class="notice">Загружаем публикации недели…</div>
+          <div class="notice" data-i18n="week.loadingPosts">Загружаем публикации недели…</div>
         </div>
       </article>
 
       <aside class="card hidden" id="dailySummary">
-        <div class="label">Daily brief</div>
+        <div class="label" data-i18n="summary.title">Daily brief</div>
         <div class="status-list">
           <div class="status">
-            <div class="label">Topic</div>
+            <div class="label" data-i18n="summary.topic">Topic</div>
             <div class="value" id="summaryTopic">n/a</div>
           </div>
           <div class="status">
-            <div class="label">Sources</div>
-            <div class="value" id="summarySources">RSS/GNews metrics pending</div>
+            <div class="label" data-i18n="summary.sources">Sources</div>
+            <div class="value" id="summarySources" data-i18n="summary.sourcesPending">RSS/GNews metrics pending</div>
           </div>
           <div class="status">
-            <div class="label">Language quota</div>
+            <div class="label" data-i18n="summary.quota">Language quota</div>
             <div class="value" id="summaryQuota">RU 70% / EN 30%</div>
           </div>
           <div class="status">
-            <div class="label">Moderation</div>
-            <div class="value" id="summaryModeration">Awaiting decision</div>
+            <div class="label" data-i18n="summary.moderation">Moderation</div>
+            <div class="value" id="summaryModeration" data-i18n="state.awaiting_moderation">Awaiting decision</div>
           </div>
         </div>
       </aside>
@@ -1056,193 +1104,566 @@
 
     <section id="moderation" class="panel moderation-layout" role="tabpanel" aria-labelledby="tab-moderation" hidden>
       <article class="card">
-        <div class="label" id="draftLabel">Draft: none selected</div>
-        <h2 class="title" id="draftTitle">Pre-publication review</h2>
-        <div class="meta" id="draftMeta">deadline_at: n/a · now: n/a</div>
-        <img class="cover hidden" id="draftCover" alt="Draft cover preview" />
-        <div class="post-text" id="draftBody">
+        <div class="label" id="draftLabel" data-i18n="desk.draftNone">Draft: none selected</div>
+        <h2 class="title" id="draftTitle" data-i18n="desk.draftTitle">Pre-publication review</h2>
+        <div class="meta" id="draftMeta" data-i18n="desk.draftMetaEmpty">deadline_at: n/a · now: n/a</div>
+        <img class="cover hidden" id="draftCover" data-i18n-alt="desk.coverAlt" alt="Draft cover preview" />
+        <div class="post-text" id="draftBody" data-i18n="desk.selectDraft">
           Select a draft from the review queue to enable moderation actions.
         </div>
         <div class="notice image-warning hidden" id="draftImageWarning" role="status"></div>
-        <div class="label">Source articles</div>
+        <div class="notice image-warning hidden" id="draftTranslationWarning" role="status"></div>
+        <div class="label" data-i18n="common.sourceArticles">Source articles</div>
         <div class="sources-block" id="draftSources">
           <ol class="sources">
-            <li>Select a draft to review its sources.</li>
+            <li data-i18n="desk.selectDraftSources">Select a draft to review its sources.</li>
           </ol>
         </div>
 
-        <label for="comment" class="label">Moderator note (optional)</label>
-        <textarea id="comment" placeholder="For example: paragraph 2 sounds too promotional."></textarea>
+        <label for="comment" class="label" data-i18n="common.note">Moderator note (optional)</label>
+        <textarea id="comment" data-i18n-placeholder="desk.notePlaceholder" placeholder="For example: paragraph 2 sounds too promotional."></textarea>
 
         <div class="buttons">
-          <div class="button-group" role="group" aria-label="Decision">
-            <button class="btn approve" id="approveBtn">Approve</button>
-            <button class="btn approve" id="publishBtn">Publish</button>
-            <button class="btn reject" id="rejectBtn">Reject</button>
+          <div class="button-group" role="group" data-i18n-aria="desk.groupDecision" aria-label="Decision">
+            <button class="btn approve" id="approveBtn" data-i18n="action.approve">Approve</button>
+            <button class="btn approve" id="publishBtn" data-i18n="action.publish">Publish</button>
+            <button class="btn reject" id="rejectBtn" data-i18n="action.reject">Reject</button>
           </div>
-          <div class="button-group" role="group" aria-label="Visibility">
-            <button class="btn" id="unpublishBtn">Unpublish</button>
-            <button class="btn hide-action" id="hideBtn">Hide from site</button>
-            <button class="btn" id="restoreBtn">Restore</button>
-            <button class="btn" id="reopenBtn">Reopen</button>
+          <div class="button-group" role="group" data-i18n-aria="desk.groupVisibility" aria-label="Visibility">
+            <button class="btn" id="unpublishBtn" data-i18n="action.unpublish">Unpublish</button>
+            <button class="btn hide-action" id="hideBtn" data-i18n="action.hide">Hide from site</button>
+            <button class="btn" id="restoreBtn" data-i18n="action.restore">Restore</button>
+            <button class="btn" id="reopenBtn" data-i18n="action.reopen">Reopen</button>
           </div>
-          <div class="button-group" role="group" aria-label="Generation">
-            <button class="btn" id="requestBtn">Regenerate</button>
-            <button class="btn" id="regenerateImageBtn">Regenerate cover</button>
+          <div class="button-group" role="group" data-i18n-aria="desk.groupGeneration" aria-label="Generation">
+            <button class="btn" id="requestBtn" data-i18n="action.regenerate">Regenerate</button>
+            <button class="btn" id="regenerateImageBtn" data-i18n="action.regenerateImage">Regenerate cover</button>
+            <button class="btn" id="regenerateTranslationBtn" data-i18n="action.regenerateTranslation">Regenerate EN</button>
           </div>
         </div>
 
-        <div class="history" id="historyBox">
+        <div class="history" id="historyBox" data-i18n="common.historyEmpty">
           Decision history: awaiting moderator action.
         </div>
 
-        <div class="label" style="margin-top: 16px;">Generation prompts</div>
+        <div class="label" style="margin-top: 16px;" data-i18n="common.prompts">Generation prompts</div>
         <div class="prompt-logs" id="promptLogsBox">
-          <div class="notice">Select a draft to inspect the prompts used to generate it.</div>
+          <div class="notice" data-i18n="desk.promptsEmpty">Select a draft to inspect the prompts used to generate it.</div>
         </div>
       </article>
 
       <aside class="card">
-        <div class="label">Нейросети генерации</div>
+        <div class="label" data-i18n="providers.title">Нейросети генерации</div>
         <div class="provider-settings">
           <div class="provider-field">
-            <label class="label" for="contentProviderSelect">Текст поста (LLM)</label>
+            <label class="label" for="contentProviderSelect" data-i18n="providers.content">Текст поста (LLM)</label>
             <select class="auth-input" id="contentProviderSelect"></select>
           </div>
           <div class="provider-field">
-            <label class="label" for="imageProviderSelect">Изображение</label>
+            <label class="label" for="imageProviderSelect" data-i18n="providers.image">Изображение</label>
             <select class="auth-input" id="imageProviderSelect"></select>
           </div>
-          <button class="btn approve" id="saveProvidersBtn" type="button">Сохранить выбор</button>
-          <p class="provider-hint" id="providerHint">Загружаем настройки провайдеров…</p>
+          <button class="btn approve" id="saveProvidersBtn" type="button" data-i18n="providers.save">Сохранить выбор</button>
+          <p class="provider-hint" id="providerHint" data-i18n="providers.loading">Загружаем настройки провайдеров…</p>
         </div>
 
-        <div class="label">Review queue</div>
+        <div class="label" data-i18n="desk.queue">Review queue</div>
         <div class="queue-actions">
-          <button class="btn" id="generateDraftBtn" type="button">Generate today's draft</button>
-          <p class="queue-actions-hint">
+          <button class="btn" id="generateDraftBtn" type="button" data-i18n="desk.generate">Generate today's draft</button>
+          <p class="queue-actions-hint" data-i18n="desk.generateHint">
             Готовит черновик дня из актуальных источников. Каждый запуск создаёт новую версию; предыдущая остаётся в очереди как superseded. Генерация может занять несколько минут.
           </p>
         </div>
-        <div id="queueList" role="listbox" aria-label="Review queue">
-          <div class="notice">Loading queue…</div>
+        <div id="queueList" role="listbox" data-i18n-aria="desk.queueAria" aria-label="Review queue">
+          <div class="notice" data-i18n="desk.queueLoading">Loading queue…</div>
         </div>
       </aside>
     </section>
 
     <section id="digest" class="panel moderation-layout" role="tabpanel" aria-labelledby="tab-digest" hidden>
       <article class="card">
-        <div class="label" id="digestLabel">Digest: no week selected</div>
-        <h2 class="title" id="digestTitle">Sunday digest</h2>
-        <div class="meta" id="digestMeta">week: n/a</div>
-        <img class="cover hidden" id="digestCover" alt="Digest cover preview" />
-        <div class="post-text" id="digestBody">
+        <div class="label" id="digestLabel" data-i18n="digest.none">Digest: no week selected</div>
+        <h2 class="title" id="digestTitle" data-i18n="digest.title">Sunday digest</h2>
+        <div class="meta" id="digestMeta" data-i18n="digest.metaEmpty">week: n/a</div>
+        <img class="cover hidden" id="digestCover" data-i18n-alt="digest.coverAlt" alt="Digest cover preview" />
+        <div class="post-text" id="digestBody" data-i18n="digest.select">
           Select a week to review its Sunday digest.
         </div>
         <div class="notice image-warning hidden" id="digestImageWarning" role="status"></div>
-        <div class="label">Source articles</div>
+        <div class="label" data-i18n="common.sourceArticles">Source articles</div>
         <div class="sources-block" id="digestSources">
           <ol class="sources">
-            <li>Select a week to review its sources.</li>
+            <li data-i18n="digest.selectSources">Select a week to review its sources.</li>
           </ol>
         </div>
 
-        <label for="digestComment" class="label">Moderator note (optional)</label>
-        <textarea id="digestComment" placeholder="For example: clarify the weekly conclusion."></textarea>
+        <label for="digestComment" class="label" data-i18n="common.note">Moderator note (optional)</label>
+        <textarea id="digestComment" data-i18n-placeholder="digest.notePlaceholder" placeholder="For example: clarify the weekly conclusion."></textarea>
 
         <div class="buttons">
-          <div class="button-group" role="group" aria-label="Digest decision">
-            <button class="btn approve" id="digestApproveBtn">Approve</button>
-            <button class="btn approve" id="digestPublishBtn">Publish</button>
-            <button class="btn reject" id="digestRejectBtn">Reject</button>
+          <div class="button-group" role="group" data-i18n-aria="digest.groupDecision" aria-label="Digest decision">
+            <button class="btn approve" id="digestApproveBtn" data-i18n="action.approve">Approve</button>
+            <button class="btn approve" id="digestPublishBtn" data-i18n="action.publish">Publish</button>
+            <button class="btn reject" id="digestRejectBtn" data-i18n="action.reject">Reject</button>
           </div>
-          <div class="button-group" role="group" aria-label="Digest visibility">
-            <button class="btn" id="digestUnpublishBtn">Unpublish</button>
-            <button class="btn hide-action" id="digestHideBtn">Hide from site</button>
-            <button class="btn" id="digestRestoreBtn">Restore</button>
-            <button class="btn" id="digestReopenBtn">Reopen</button>
+          <div class="button-group" role="group" data-i18n-aria="digest.groupVisibility" aria-label="Digest visibility">
+            <button class="btn" id="digestUnpublishBtn" data-i18n="action.unpublish">Unpublish</button>
+            <button class="btn hide-action" id="digestHideBtn" data-i18n="action.hide">Hide from site</button>
+            <button class="btn" id="digestRestoreBtn" data-i18n="action.restore">Restore</button>
+            <button class="btn" id="digestReopenBtn" data-i18n="action.reopen">Reopen</button>
           </div>
-          <div class="button-group" role="group" aria-label="Digest generation">
-            <button class="btn" id="digestRegenerateBtn">Regenerate</button>
-            <button class="btn" id="digestRegenerateImageBtn">Regenerate cover</button>
+          <div class="button-group" role="group" data-i18n-aria="digest.groupGeneration" aria-label="Digest generation">
+            <button class="btn" id="digestRegenerateBtn" data-i18n="action.regenerate">Regenerate</button>
+            <button class="btn" id="digestRegenerateImageBtn" data-i18n="action.regenerateImage">Regenerate cover</button>
+            <button class="btn" id="digestRegenerateTranslationBtn" data-i18n="action.regenerateTranslation">Regenerate EN</button>
           </div>
         </div>
 
-        <div class="history" id="digestHistoryBox">
+        <div class="history" id="digestHistoryBox" data-i18n="common.historyEmpty">
           Decision history: awaiting moderator action.
         </div>
 
-        <div class="label" style="margin-top: 16px;">Generation prompts</div>
+        <div class="label" style="margin-top: 16px;" data-i18n="common.prompts">Generation prompts</div>
         <div class="prompt-logs" id="digestPromptLogs">
-          <div class="notice">Select a week to inspect the prompts used to generate its digest.</div>
+          <div class="notice" data-i18n="digest.promptsEmpty">Select a week to inspect the prompts used to generate its digest.</div>
         </div>
       </article>
 
       <aside class="card">
-        <div class="label">Weeks</div>
+        <div class="label" data-i18n="digest.weeks">Weeks</div>
         <div class="queue-actions">
-          <p class="queue-actions-hint">
+          <p class="queue-actions-hint" data-i18n="digest.hint">
             Дайджест собирается из публичных постов недели и проходит тот же цикл модерации, публикации и видимости, что и daily-пост.
           </p>
         </div>
-        <div id="digestList" role="listbox" aria-label="Digest weeks">
-          <div class="notice">Loading weeks…</div>
+        <div id="digestList" role="listbox" data-i18n-aria="digest.weeksAria" aria-label="Digest weeks">
+          <div class="notice" data-i18n="digest.weeksLoading">Loading weeks…</div>
         </div>
       </aside>
     </section>
 
     <section id="ops" class="panel grid-main" role="tabpanel" aria-labelledby="tab-ops" hidden>
       <article class="card">
-        <h2 class="title">Daily pipeline status</h2>
+        <h2 class="title" data-i18n="ops.title">Daily pipeline status</h2>
         <div class="status-list" id="pipelineList">
           <div class="status"><span class="label">Scheduler</span><div class="value">loading...</div></div>
         </div>
       </article>
       <aside class="card">
-        <div class="label">Reliability and audit</div>
+        <div class="label" data-i18n="ops.audit">Reliability and audit</div>
         <div class="post-text">
-          Every stage records events in SQLite: <code>post_drafts</code>, <code>moderation_events</code>, and <code>published_posts</code>.
-          Generation prompts are stored in draft metadata for moderator review.
+          <span data-i18n="ops.auditText">Every stage records events in SQLite:</span>
+          <code>post_drafts</code>, <code>moderation_events</code>, <code>published_posts</code>.
+          <span data-i18n="ops.auditPrompts">Generation prompts are stored in draft metadata for moderator review.</span>
         </div>
         <div class="status">
-          <div class="label">Idempotency</div>
-          <div class="value">Repeating a decision request does not change the final state.</div>
+          <div class="label" data-i18n="ops.idempotency">Idempotency</div>
+          <div class="value" data-i18n="ops.idempotencyText">Repeating a decision request does not change the final state.</div>
         </div>
-        <div class="label" style="margin-top: 14px;">Latest draft prompts</div>
+        <div class="label" style="margin-top: 14px;" data-i18n="ops.latestPrompts">Latest draft prompts</div>
         <div class="prompt-logs" id="pipelinePromptLogs">
-          <div class="notice">Loading prompt logs…</div>
+          <div class="notice" data-i18n="ops.promptsLoading">Loading prompt logs…</div>
         </div>
       </aside>
     </section>
   </div>
   <footer class="site-footer">
-    <p>AI News Desk — обзор новостей об искусственном интеллекте.</p>
-    <button class="footer-signin" id="openSignInBtn" type="button">Вход для редакции</button>
+    <p data-i18n="footer.tagline">AI News Desk — обзор новостей об искусственном интеллекте.</p>
+    <button class="footer-signin" id="openSignInBtn" type="button" data-i18n="footer.signIn">Вход для редакции</button>
   </footer>
   <dialog class="auth-dialog" id="authDialog" aria-labelledby="authDialogTitle">
     <form class="auth-box" id="authForm">
       <div class="auth-dialog-head">
-        <h2 class="auth-dialog-title" id="authDialogTitle">Вход для редакции</h2>
-        <button class="auth-close" id="closeAuthBtn" type="button" aria-label="Закрыть">×</button>
+        <h2 class="auth-dialog-title" id="authDialogTitle" data-i18n="auth.title">Вход для редакции</h2>
+        <button class="auth-close" id="closeAuthBtn" type="button" data-i18n-aria="auth.close" aria-label="Закрыть">×</button>
       </div>
       <div class="auth-field">
-        <label for="loginInput">Логин</label>
+        <label for="loginInput" data-i18n="auth.login">Логин</label>
         <input class="auth-input" id="loginInput" type="text" autocomplete="username" required />
       </div>
       <div class="auth-field">
-        <label for="passwordInput">Пароль</label>
+        <label for="passwordInput" data-i18n="auth.password">Пароль</label>
         <input class="auth-input" id="passwordInput" type="password" autocomplete="current-password" required />
       </div>
       <div class="auth-actions">
-        <button class="auth-btn approve" id="signInBtn" type="submit">Войти</button>
-        <button class="auth-btn hidden" id="demoAccessBtn" type="button">Демо-вход</button>
+        <button class="auth-btn approve" id="signInBtn" type="submit" data-i18n="auth.submit">Войти</button>
+        <button class="auth-btn hidden" id="demoAccessBtn" type="button" data-i18n="auth.demo">Демо-вход</button>
       </div>
-      <p class="auth-hint hidden" id="authHint">Локальный демо-вход подставляет учётную запись модератора.</p>
+      <p class="auth-hint hidden" id="authHint" data-i18n="auth.hint">Локальный демо-вход подставляет учётную запись модератора.</p>
     </form>
   </dialog>
   <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="true"></div>
 
   <script>
+    // Interface dictionary. Both maps must carry exactly the same keys; a static
+    // test fails the build when they drift apart.
+    const I18N = {
+      ru: {
+        "nav.skip": "К материалам",
+        "nav.chip": "Новости ИИ",
+        "nav.tabsAria": "Навигация кабинета",
+        "nav.tabPublic": "Публичная лента",
+        "nav.tabDesk": "Редакция",
+        "nav.tabDigest": "Недельный дайджест",
+        "nav.tabOps": "Контроль выпуска",
+        "auth.moderator": "Модератор",
+        "auth.signOut": "Выйти",
+        "auth.title": "Вход для редакции",
+        "auth.close": "Закрыть",
+        "auth.login": "Логин",
+        "auth.password": "Пароль",
+        "auth.submit": "Войти",
+        "auth.demo": "Демо-вход",
+        "auth.hint": "Локальный демо-вход подставляет учётную запись модератора.",
+        "auth.signedIn": "Вы вошли как модератор.",
+        "auth.signedOut": "Вы вышли из кабинета.",
+        "auth.badCredentials": "Неверный логин или пароль.",
+        "auth.failed": "Вход не удался: {detail}",
+        "auth.required": "Сначала войдите как модератор.",
+        "week.navAria": "Навигация по неделям",
+        "week.prevAria": "Предыдущая неделя",
+        "week.nextAria": "Следующая неделя",
+        "week.prev": "Предыдущая",
+        "week.next": "Следующая",
+        "week.archive": "Архив недели",
+        "week.current": "Текущая неделя",
+        "week.summary": "Новости, аналитические обзоры и еженедельные дайджесты о развитии искусственного интеллекта.",
+        "week.loadingPosts": "Загружаем публикации недели…",
+        "week.empty": "На этой неделе публичных публикаций нет.",
+        "week.unavailable": "Архив временно недоступен",
+        "week.loadFailed": "Не удалось загрузить публикации. Попробуйте обновить страницу.",
+        "common.loading": "Загрузка…",
+        "common.sourceArticles": "Источники",
+        "common.sourcesMissing": "Источники не указаны.",
+        "common.note": "Комментарий модератора (необязательно)",
+        "common.historyEmpty": "История решений: ожидается действие модератора.",
+        "common.prompts": "Промпты генерации",
+        "common.moreSources.one": "Ещё {count} источник",
+        "common.moreSources.few": "Ещё {count} источника",
+        "common.moreSources.many": "Ещё {count} источников",
+        "common.aiCredit": "ИИ",
+        "common.onlyRussian": "только на русском",
+        "common.onlyEnglish": "только на английском",
+        "summary.title": "Сводка дня",
+        "summary.topic": "Тема",
+        "summary.sources": "Источники",
+        "summary.sourcesPending": "Метрики RSS/GNews ещё не собраны",
+        "summary.quota": "Языковая квота",
+        "summary.moderation": "Модерация",
+        "state.awaiting_moderation": "Ожидает решения",
+        "state.approved": "Одобрено — можно публиковать",
+        "state.published": "Опубликовано — доступно снятие",
+        "state.rejected": "Отклонено — доступен возврат",
+        "state.expired_sla": "SLA истёк — доступен возврат",
+        "state.skipped": "Пропущено — доступен возврат",
+        "state.superseded": "Заменено новой версией",
+        "action.approve": "Одобрить",
+        "action.publish": "Опубликовать",
+        "action.reject": "Отклонить",
+        "action.unpublish": "Снять с публикации",
+        "action.hide": "Скрыть с сайта",
+        "action.restore": "Восстановить",
+        "action.reopen": "Вернуть в работу",
+        "action.regenerate": "Перегенерировать",
+        "action.regenerateImage": "Обновить обложку",
+        "action.regenerateTranslation": "Обновить EN",
+        "desk.draftNone": "Черновик: не выбран",
+        "desk.draftTitle": "Проверка перед публикацией",
+        "desk.draftMetaEmpty": "deadline_at: n/a · now: n/a",
+        "desk.coverAlt": "Превью обложки черновика",
+        "desk.selectDraft": "Выберите черновик в очереди, чтобы включить действия модерации.",
+        "desk.selectDraftSources": "Выберите черновик, чтобы увидеть его источники.",
+        "desk.notePlaceholder": "Например: второй абзац звучит слишком рекламно.",
+        "desk.groupDecision": "Решение",
+        "desk.groupVisibility": "Видимость",
+        "desk.groupGeneration": "Генерация",
+        "desk.promptsEmpty": "Выберите черновик, чтобы посмотреть промпты его генерации.",
+        "desk.queue": "Очередь проверки",
+        "desk.queueAria": "Очередь проверки",
+        "desk.queueLoading": "Загружаем очередь…",
+        "desk.queueEmpty": "Черновиков на модерации нет.",
+        "desk.generate": "Собрать черновик дня",
+        "desk.generating": "Генерируем…",
+        "desk.generateHint": "Готовит черновик дня из актуальных источников. Каждый запуск создаёт новую версию; предыдущая остаётся в очереди как superseded. Генерация может занять несколько минут.",
+        "desk.skippedDayConfirm": "Календарь пропускает этот день. Собрать черновик всё равно? Планировщик его не опубликует — публикуете вы сами.",
+        "desk.coverInherited": "Новая обложка не была создана, поэтому используется обложка предыдущей версии.{detail}",
+        "desk.coverInheritedReason": " Причина: {reason}.",
+        "desk.translationInherited": "Новый перевод не был создан, поэтому используется английская версия предыдущего варианта.",
+        "desk.translationMissing": "Английской версии нет. Нажмите «Обновить EN», чтобы собрать её из русского текста.",
+        "desk.defaultTitle": "Публикация дня",
+        "digest.none": "Дайджест: неделя не выбрана",
+        "digest.title": "Воскресный дайджест",
+        "digest.metaEmpty": "week: n/a",
+        "digest.coverAlt": "Превью обложки дайджеста",
+        "digest.select": "Выберите неделю, чтобы открыть её воскресный дайджест.",
+        "digest.selectSources": "Выберите неделю, чтобы увидеть её источники.",
+        "digest.notePlaceholder": "Например: уточнить вывод недели.",
+        "digest.groupDecision": "Решение по дайджесту",
+        "digest.groupVisibility": "Видимость дайджеста",
+        "digest.groupGeneration": "Генерация дайджеста",
+        "digest.promptsEmpty": "Выберите неделю, чтобы посмотреть промпты сборки дайджеста.",
+        "digest.weeks": "Недели",
+        "digest.weeksAria": "Недели дайджестов",
+        "digest.weeksLoading": "Загружаем недели…",
+        "digest.weeksEmpty": "Недель с публикациями пока нет.",
+        "digest.hint": "Дайджест собирается из публичных постов недели и проходит тот же цикл модерации, публикации и видимости, что и daily-пост.",
+        "digest.notBuilt": "Дайджест ещё не собран. Нажмите «Перегенерировать», чтобы собрать его из публикаций недели.",
+        "digest.noPosts": "На этой неделе нет публичных публикаций, из которых можно собрать дайджест.",
+        "digest.week": "Неделя {start} — {end}",
+        "digest.coverFailed": "Последняя попытка генерации обложки не удалась: {reason}.",
+        "digest.label": "Воскресный дайджест",
+        "digest.defaultTitle": "Недельный дайджест",
+        "providers.title": "Нейросети генерации",
+        "providers.content": "Текст поста (LLM)",
+        "providers.image": "Изображение",
+        "providers.save": "Сохранить выбор",
+        "providers.loading": "Загружаем настройки провайдеров…",
+        "providers.noKey": "{label} — ключ не настроен",
+        "providers.loadFailed": "Не удалось загрузить настройки провайдеров.",
+        "providers.authRequired": "Требуется вход модератора.",
+        "providers.hint": "Сейчас посты и дайджесты подписываются как «{credit}». Выбор применяется к следующей генерации текста, перевода и обложки; Auto использует конфигурацию из .env.",
+        "providers.saved": "Провайдеры сохранены: {credit}.",
+        "providers.saveFailed": "Не удалось сохранить провайдеров: {detail}",
+        "ops.title": "Статус ежедневного конвейера",
+        "ops.audit": "Надёжность и аудит",
+        "ops.auditText": "Каждый этап пишет события в SQLite:",
+        "ops.auditPrompts": "Промпты генерации хранятся в метаданных черновика и доступны модератору.",
+        "ops.idempotency": "Идемпотентность",
+        "ops.idempotencyText": "Повтор запроса решения не меняет итоговое состояние.",
+        "ops.latestPrompts": "Промпты последнего черновика",
+        "ops.promptsLoading": "Загружаем промпты…",
+        "footer.tagline": "AI News Desk — обзор новостей об искусственном интеллекте.",
+        "footer.signIn": "Вход для редакции",
+      },
+      en: {
+        "nav.skip": "Skip to content",
+        "nav.chip": "AI news",
+        "nav.tabsAria": "Console navigation",
+        "nav.tabPublic": "Public feed",
+        "nav.tabDesk": "Editorial desk",
+        "nav.tabDigest": "Weekly digest",
+        "nav.tabOps": "Release control",
+        "auth.moderator": "Moderator",
+        "auth.signOut": "Sign out",
+        "auth.title": "Editorial sign-in",
+        "auth.close": "Close",
+        "auth.login": "Login",
+        "auth.password": "Password",
+        "auth.submit": "Sign in",
+        "auth.demo": "Demo sign-in",
+        "auth.hint": "The local demo sign-in fills in the moderator account.",
+        "auth.signedIn": "Signed in as moderator.",
+        "auth.signedOut": "Signed out of the console.",
+        "auth.badCredentials": "Wrong login or password.",
+        "auth.failed": "Sign-in failed: {detail}",
+        "auth.required": "Sign in as a moderator first.",
+        "week.navAria": "Week navigation",
+        "week.prevAria": "Previous week",
+        "week.nextAria": "Next week",
+        "week.prev": "Previous",
+        "week.next": "Next",
+        "week.archive": "Weekly archive",
+        "week.current": "Current week",
+        "week.summary": "News, analysis and weekly digests on the development of artificial intelligence.",
+        "week.loadingPosts": "Loading the publications of this week…",
+        "week.empty": "No public publications this week.",
+        "week.unavailable": "The archive is temporarily unavailable",
+        "week.loadFailed": "Could not load the publications. Please refresh the page.",
+        "common.loading": "Loading…",
+        "common.sourceArticles": "Source articles",
+        "common.sourcesMissing": "No sources listed.",
+        "common.note": "Moderator note (optional)",
+        "common.historyEmpty": "Decision history: awaiting moderator action.",
+        "common.prompts": "Generation prompts",
+        "common.moreSources.one": "{count} more source",
+        "common.moreSources.few": "{count} more sources",
+        "common.moreSources.many": "{count} more sources",
+        "common.aiCredit": "AI",
+        "common.onlyRussian": "Russian only",
+        "common.onlyEnglish": "English only",
+        "summary.title": "Daily brief",
+        "summary.topic": "Topic",
+        "summary.sources": "Sources",
+        "summary.sourcesPending": "RSS/GNews metrics pending",
+        "summary.quota": "Language quota",
+        "summary.moderation": "Moderation",
+        "state.awaiting_moderation": "Awaiting decision",
+        "state.approved": "Approved — ready to publish",
+        "state.published": "Published — unpublish available",
+        "state.rejected": "Rejected — reopen available",
+        "state.expired_sla": "SLA expired — reopen available",
+        "state.skipped": "Skipped — reopen available",
+        "state.superseded": "Superseded by regeneration",
+        "action.approve": "Approve",
+        "action.publish": "Publish",
+        "action.reject": "Reject",
+        "action.unpublish": "Unpublish",
+        "action.hide": "Hide from site",
+        "action.restore": "Restore",
+        "action.reopen": "Reopen",
+        "action.regenerate": "Regenerate",
+        "action.regenerateImage": "Regenerate cover",
+        "action.regenerateTranslation": "Regenerate EN",
+        "desk.draftNone": "Draft: none selected",
+        "desk.draftTitle": "Pre-publication review",
+        "desk.draftMetaEmpty": "deadline_at: n/a · now: n/a",
+        "desk.coverAlt": "Draft cover preview",
+        "desk.selectDraft": "Select a draft from the review queue to enable moderation actions.",
+        "desk.selectDraftSources": "Select a draft to review its sources.",
+        "desk.notePlaceholder": "For example: paragraph 2 sounds too promotional.",
+        "desk.groupDecision": "Decision",
+        "desk.groupVisibility": "Visibility",
+        "desk.groupGeneration": "Generation",
+        "desk.promptsEmpty": "Select a draft to inspect the prompts used to generate it.",
+        "desk.queue": "Review queue",
+        "desk.queueAria": "Review queue",
+        "desk.queueLoading": "Loading queue…",
+        "desk.queueEmpty": "No drafts awaiting moderation.",
+        "desk.generate": "Generate today's draft",
+        "desk.generating": "Generating…",
+        "desk.generateHint": "Builds the draft of the day from the current sources. Every run stores a new version; the previous one stays in the queue as superseded. Generation can take several minutes.",
+        "desk.skippedDayConfirm": "The calendar skips this day. Generate the draft anyway? The scheduler will not publish it — you publish it yourself.",
+        "desk.coverInherited": "No new cover was produced, so the cover of the previous version is used.{detail}",
+        "desk.coverInheritedReason": " Reason: {reason}.",
+        "desk.translationInherited": "No new translation was produced, so the English edition of the previous version is used.",
+        "desk.translationMissing": "The English edition is missing. Use Regenerate EN to build it from the Russian text.",
+        "desk.defaultTitle": "Daily story",
+        "digest.none": "Digest: no week selected",
+        "digest.title": "Sunday digest",
+        "digest.metaEmpty": "week: n/a",
+        "digest.coverAlt": "Digest cover preview",
+        "digest.select": "Select a week to review its Sunday digest.",
+        "digest.selectSources": "Select a week to review its sources.",
+        "digest.notePlaceholder": "For example: clarify the weekly conclusion.",
+        "digest.groupDecision": "Digest decision",
+        "digest.groupVisibility": "Digest visibility",
+        "digest.groupGeneration": "Digest generation",
+        "digest.promptsEmpty": "Select a week to inspect the prompts used to generate its digest.",
+        "digest.weeks": "Weeks",
+        "digest.weeksAria": "Digest weeks",
+        "digest.weeksLoading": "Loading weeks…",
+        "digest.weeksEmpty": "No weeks with publications yet.",
+        "digest.hint": "The digest is assembled from the public posts of the week and goes through the same moderation, publication and visibility cycle as a daily post.",
+        "digest.notBuilt": "The digest has not been assembled yet. Use Regenerate to build it from the publications of the week.",
+        "digest.noPosts": "This week has no public publications to build a digest from.",
+        "digest.week": "Week of {start} — {end}",
+        "digest.coverFailed": "The last cover generation attempt failed: {reason}.",
+        "digest.label": "Sunday digest",
+        "digest.defaultTitle": "Weekly digest",
+        "providers.title": "Generation providers",
+        "providers.content": "Post text (LLM)",
+        "providers.image": "Image",
+        "providers.save": "Save selection",
+        "providers.loading": "Loading provider settings…",
+        "providers.noKey": "{label} — API key not configured",
+        "providers.loadFailed": "Could not load the provider settings.",
+        "providers.authRequired": "Moderator sign-in required.",
+        "providers.hint": "Posts and digests are currently credited as {credit}. The selection applies to the next generation of text, translation and cover; Auto uses the .env configuration.",
+        "providers.saved": "Providers saved: {credit}.",
+        "providers.saveFailed": "Could not save the providers: {detail}",
+        "ops.title": "Daily pipeline status",
+        "ops.audit": "Reliability and audit",
+        "ops.auditText": "Every stage records events in SQLite:",
+        "ops.auditPrompts": "Generation prompts are stored in draft metadata for moderator review.",
+        "ops.idempotency": "Idempotency",
+        "ops.idempotencyText": "Repeating a decision request does not change the final state.",
+        "ops.latestPrompts": "Latest draft prompts",
+        "ops.promptsLoading": "Loading prompt logs…",
+        "footer.tagline": "AI News Desk — a review of artificial intelligence news.",
+        "footer.signIn": "Editorial sign-in",
+      },
+    };
+
+    const LANGUAGE_STORAGE_KEY = "ainewsdesk.language";
+    const DATE_LOCALES = { ru: "ru-RU", en: "en-GB" };
+
+    function detectLanguage() {
+      // An explicit query wins, then the reader's stored choice, then the path
+      // the static build serves the English document from.
+      try {
+        const requested = new URLSearchParams(window.location.search).get("lang");
+        if (requested === "ru" || requested === "en") return requested;
+      } catch (error) { /* malformed query string: fall through */ }
+      try {
+        const stored = window.localStorage.getItem(LANGUAGE_STORAGE_KEY);
+        if (stored === "ru" || stored === "en") return stored;
+      } catch (error) { /* storage blocked: fall through */ }
+      return /^\/en(\/|$)/.test(window.location.pathname) ? "en" : "ru";
+    }
+
+    let currentLanguage = detectLanguage();
+
+    function t(key, vars) {
+      const table = I18N[currentLanguage] || I18N.ru;
+      let value = table[key];
+      if (value === undefined) value = I18N.ru[key];
+      if (value === undefined) return key;
+      if (!vars) return value;
+      return value.replace(/\{(\w+)\}/g, (match, name) => (
+        Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match
+      ));
+    }
+
+    function dateLocale() {
+      return DATE_LOCALES[currentLanguage] || DATE_LOCALES.ru;
+    }
+
+    function applyStaticTranslations(root) {
+      const scope = root || document;
+      scope.querySelectorAll("[data-i18n]").forEach((node) => {
+        node.textContent = t(node.dataset.i18n);
+      });
+      scope.querySelectorAll("[data-i18n-aria]").forEach((node) => {
+        node.setAttribute("aria-label", t(node.dataset.i18nAria));
+      });
+      scope.querySelectorAll("[data-i18n-alt]").forEach((node) => {
+        node.setAttribute("alt", t(node.dataset.i18nAlt));
+      });
+      scope.querySelectorAll("[data-i18n-placeholder]").forEach((node) => {
+        node.setAttribute("placeholder", t(node.dataset.i18nPlaceholder));
+      });
+    }
+
+    // Pick the reader's language edition of a post or digest, falling back to the
+    // other one when a legacy record carries only Russian.
+    function localizedBody(item) {
+      if (!item) return { text: "", fallback: null };
+      const ru = String(item.body_ru || "").trim();
+      const en = String(item.body_en || "").trim();
+      const preferred = currentLanguage === "en" ? en : ru;
+      if (preferred) return { text: preferred, fallback: null };
+      const other = currentLanguage === "en" ? ru : en;
+      if (!other) return { text: "", fallback: null };
+      return {
+        text: other,
+        fallback: currentLanguage === "en" ? "common.onlyRussian" : "common.onlyEnglish",
+      };
+    }
+
+    function localizedTitle(item, fallbackKey) {
+      if (!item) return t(fallbackKey);
+      const preferred = currentLanguage === "en" ? item.title_en : (item.title_ru || item.title);
+      const other = currentLanguage === "en" ? (item.title_ru || item.title) : item.title_en;
+      return String(preferred || other || "").trim() || t(fallbackKey);
+    }
+
+    function setLanguage(language, options) {
+      const next = language === "en" ? "en" : "ru";
+      const persist = !options || options.persist !== false;
+      currentLanguage = next;
+      document.documentElement.lang = next;
+      if (persist) {
+        try {
+          window.localStorage.setItem(LANGUAGE_STORAGE_KEY, next);
+        } catch (error) { /* storage blocked: the choice lives for this page only */ }
+      }
+      document.querySelectorAll(".lang-btn").forEach((button) => {
+        button.setAttribute("aria-pressed", String(button.dataset.lang === next));
+      });
+      applyStaticTranslations();
+      rerenderForLanguage();
+    }
+
     const runtimeConfig = window.SIGNAL_DESK_CONFIG || {};
     const apiBaseUrl = String(runtimeConfig.apiBaseUrl || "").replace(/\/+$/, "");
     const tabs = document.querySelectorAll(".tab");
@@ -1272,6 +1693,8 @@
     const pipelineList = document.getElementById("pipelineList");
     const toastRegion = document.getElementById("toastRegion");
     const draftImageWarning = document.getElementById("draftImageWarning");
+    const draftTranslationWarning = document.getElementById("draftTranslationWarning");
+    const regenerateTranslationBtn = document.getElementById("regenerateTranslationBtn");
     const archiveList = document.getElementById("archiveList");
     const previousWeekBtn = document.getElementById("previousWeekBtn");
     const nextWeekBtn = document.getElementById("nextWeekBtn");
@@ -1290,13 +1713,17 @@
     const digestReopenBtn = document.getElementById("digestReopenBtn");
     const digestRegenerateBtn = document.getElementById("digestRegenerateBtn");
     const digestRegenerateImageBtn = document.getElementById("digestRegenerateImageBtn");
+    const digestRegenerateTranslationBtn = document.getElementById("digestRegenerateTranslationBtn");
     const contentProviderSelect = document.getElementById("contentProviderSelect");
     const imageProviderSelect = document.getElementById("imageProviderSelect");
     const saveProvidersBtn = document.getElementById("saveProvidersBtn");
     const providerHint = document.getElementById("providerHint");
 
     // Backend action names map to hyphenated endpoint paths.
-    const actionPaths = { regenerate_image: "regenerate-image" };
+    const actionPaths = {
+      regenerate_image: "regenerate-image",
+      regenerate_translation: "regenerate-translation",
+    };
 
     let isModeratorAuthorized = false;
     let pendingDrafts = [];
@@ -1312,6 +1739,7 @@
     let digestActionInFlight = false;
     let providerSettings = null;
     let providerSaveInFlight = false;
+    let lastWeekData = null;
 
     function setPostFallback() {
       currentWeekKey = null;
@@ -1321,12 +1749,12 @@
       nextWeekBtn.disabled = true;
       previousWeekBtn.setAttribute("aria-disabled", "true");
       nextWeekBtn.setAttribute("aria-disabled", "true");
-      document.getElementById("weekTitle").textContent = "Архив недели";
-      document.getElementById("weekMeta").textContent = "Архив временно недоступен";
+      document.getElementById("weekTitle").textContent = t("week.archive");
+      document.getElementById("weekMeta").textContent = t("week.unavailable");
       archiveList.replaceChildren();
       const notice = document.createElement("div");
       notice.className = "notice";
-      notice.textContent = "Не удалось загрузить публикации. Попробуйте обновить страницу.";
+      notice.textContent = t("week.loadFailed");
       archiveList.appendChild(notice);
     }
 
@@ -1356,7 +1784,7 @@
       if (!value) return "n/a";
       const date = new Date(value);
       if (Number.isNaN(date.getTime())) return value;
-      return date.toLocaleString("en-GB");
+      return date.toLocaleString(dateLocale());
     }
 
     function formatWeekRange(startValue, endValue) {
@@ -1365,12 +1793,12 @@
       if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
         return `${startValue} — ${endValue}`;
       }
-      const dayMonth = new Intl.DateTimeFormat("ru-RU", {
+      const dayMonth = new Intl.DateTimeFormat(dateLocale(), {
         day: "numeric",
         month: "long",
         timeZone: "Europe/Moscow",
       });
-      const year = new Intl.DateTimeFormat("ru-RU", {
+      const year = new Intl.DateTimeFormat(dateLocale(), {
         year: "numeric",
         timeZone: "Europe/Moscow",
       }).format(end);
@@ -1384,7 +1812,7 @@
       const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
       const date = new Date(hasZone ? raw : `${raw.replace(/ /, "T")}Z`);
       if (Number.isNaN(date.getTime())) return String(value);
-      const parts = new Intl.DateTimeFormat("en-GB", {
+      const parts = new Intl.DateTimeFormat(dateLocale(), {
         timeZone: "Europe/Moscow",
         hour: "2-digit",
         minute: "2-digit",
@@ -1444,6 +1872,7 @@
         const isHeading = block.length <= 90 && (
           block.endsWith(":")
           || /^(что это значит|почему это важно|что изменилось|главное|контекст)/i.test(block)
+          || /^(what this means|why it matters|what changed|the main point|context)/i.test(block)
         );
         const node = document.createElement(isHeading ? "h3" : "p");
         if (isHeading) node.className = "text-heading";
@@ -1517,13 +1946,12 @@
     const VISIBLE_SOURCE_LIMIT = 3;
 
     function formatMoreSourcesLabel(count) {
-      const abs = Math.abs(count) % 100;
-      const last = abs % 10;
-      const teen = abs > 10 && abs < 20;
-      let word = "источников";
-      if (!teen && last === 1) word = "источник";
-      else if (!teen && last >= 2 && last <= 4) word = "источника";
-      return `Ещё ${count} ${word}`;
+      let category = "many";
+      try {
+        category = new Intl.PluralRules(dateLocale()).select(count);
+      } catch (error) { /* no Intl.PluralRules: keep the generic plural */ }
+      const key = `common.moreSources.${category === "one" ? "one" : category === "few" ? "few" : "many"}`;
+      return t(key, { count });
     }
 
     function appendSourceListItem(list, link, idx) {
@@ -1607,6 +2035,7 @@
         [rejectBtn, "reject"],
         [requestBtn, "regenerate"],
         [regenerateImageBtn, "regenerate_image"],
+        [regenerateTranslationBtn, "regenerate_translation"],
       ];
       actionButtons.forEach(([button, action]) => {
         const disabled = actionInFlight || !actions.has(action);
@@ -1618,8 +2047,8 @@
       generateDraftBtn.setAttribute("aria-disabled", String(actionInFlight));
       generateDraftBtn.setAttribute("aria-busy", String(generationInFlight));
       generateDraftBtn.textContent = generationInFlight
-        ? "Generating…"
-        : "Generate today's draft";
+        ? t("desk.generating")
+        : t("desk.generate");
     }
 
     function setActionBusy(busy) {
@@ -1640,7 +2069,7 @@
 
     function refreshAuthUi() {
       const demoLoginEnabled = runtimeConfig.demoLoginEnabled === true;
-      authState.textContent = "Модератор";
+      authState.textContent = t("auth.moderator");
       topbar.classList.toggle("is-moderator", isModeratorAuthorized);
       sessionBar.classList.toggle("hidden", !isModeratorAuthorized);
       openSignInBtn.classList.toggle("hidden", isModeratorAuthorized);
@@ -1669,33 +2098,43 @@
       article.className = `archive-item${isDigest ? " digest-item" : ""}`;
       const title = document.createElement("h2");
       title.className = "title";
-      title.textContent = item.title || (isDigest ? "Недельный дайджест" : "Публикация дня");
+      const heading = localizedTitle(item, isDigest ? "digest.defaultTitle" : "desk.defaultTitle");
+      title.textContent = heading;
       const meta = document.createElement("div");
       meta.className = "meta";
       // Credit the networks that produced the text and the cover, e.g. "DeepSeek/YandexART".
-      const credit = item.generated_by ? ` · ИИ: ${item.generated_by}` : "";
+      const credit = item.generated_by ? ` · ${t("common.aiCredit")}: ${item.generated_by}` : "";
+      const edition = localizedBody(item);
+      const shown = edition.fallback ? (currentLanguage === "en" ? "RU" : "EN") : currentLanguage.toUpperCase();
       meta.textContent = isDigest
-        ? `Воскресный дайджест · ${formatPublishStamp(item.published_at)}${credit}`
-        : `${item.post_date} · ${formatPublishStamp(item.published_at)} · RU${credit}`;
+        ? `${t("digest.label")} · ${formatPublishStamp(item.published_at)}${credit}`
+        : `${item.post_date} · ${formatPublishStamp(item.published_at)} · ${shown}${credit}`;
+      if (edition.fallback) {
+        // A record written before the bilingual feature carries one language only.
+        const note = document.createElement("span");
+        note.className = "lang-note";
+        note.textContent = t(edition.fallback);
+        meta.appendChild(note);
+      }
       article.append(title, meta);
       if (item.image_url) {
         const cover = document.createElement("img");
         cover.className = "cover";
         cover.src = item.image_url;
-        cover.alt = item.title || "Обложка публикации";
+        cover.alt = heading;
         bindCoverFallback(cover);
         article.appendChild(cover);
       }
       const body = document.createElement("div");
       body.className = "post-text";
-      renderEditorialText(body, item.body_ru, true);
+      renderEditorialText(body, edition.text, true);
       article.appendChild(body);
       const sourceLabel = document.createElement("div");
       sourceLabel.className = "label";
-      sourceLabel.textContent = "Источники";
+      sourceLabel.textContent = t("common.sourceArticles");
       const sources = document.createElement("div");
       sources.className = "sources-block";
-      renderSourceLinks(sources, item.source_links, "Источники не указаны.");
+      renderSourceLinks(sources, item.source_links, t("common.sourcesMissing"));
       article.append(sourceLabel, sources);
       return article;
     }
@@ -1718,6 +2157,18 @@
         const data = await apiFetch(weekKey
           ? `/api/public/weeks/${encodeURIComponent(weekKey)}`
           : "/api/public/weeks/current");
+        lastWeekData = data;
+        renderPublicWeek(data);
+      } catch (_) {
+        if (weekKey) {
+          await loadPublicWeek();
+          return;
+        }
+        setPostFallback();
+      }
+    }
+
+    function renderPublicWeek(data) {
         currentWeekKey = data.week_key;
         previousWeekKey = data.previous_week_key;
         nextWeekKey = data.next_week_key;
@@ -1726,8 +2177,8 @@
         previousWeekBtn.setAttribute("aria-disabled", String(!previousWeekKey));
         nextWeekBtn.setAttribute("aria-disabled", String(!nextWeekKey));
         document.getElementById("weekTitle").textContent = data.is_current
-          ? "Текущая неделя"
-          : "Архив недели";
+          ? t("week.current")
+          : t("week.archive");
         document.getElementById("weekMeta").textContent = formatWeekRange(
           data.window_start,
           data.window_end,
@@ -1740,42 +2191,78 @@
         if (!entries.length) {
           const notice = document.createElement("div");
           notice.className = "notice";
-          notice.textContent = "На этой неделе публичных публикаций нет.";
+          notice.textContent = t("week.empty");
           archiveList.appendChild(notice);
         }
-      } catch (_) {
-        if (weekKey) {
-          await loadPublicWeek();
-          return;
-        }
-        setPostFallback();
-      }
     }
 
     function applyDaySummary(summary) {
       lastDaySummary = summary || null;
       if (!summary) {
         document.getElementById("summaryTopic").textContent = "n/a";
-        document.getElementById("summarySources").textContent = "RSS/GNews metrics pending";
+        document.getElementById("summarySources").textContent = t("summary.sourcesPending");
         document.getElementById("summaryQuota").textContent = "RU 70% / EN 30%";
-        document.getElementById("summaryModeration").textContent = "Awaiting decision";
+        document.getElementById("summaryModeration").textContent = t("state.awaiting_moderation");
         return;
       }
-      document.getElementById("summaryTopic").textContent = summary.topic || "n/a";
-      document.getElementById("summarySources").textContent = summary.sources || "RSS/GNews metrics pending";
+      const topicLabel = currentLanguage === "en"
+        ? (summary.topic_label_en || summary.topic)
+        : summary.topic;
+      document.getElementById("summaryTopic").textContent = topicLabel || "n/a";
+      document.getElementById("summarySources").textContent = summary.sources || t("summary.sourcesPending");
       const quota = document.getElementById("summaryQuota");
       quota.textContent = summary.quota || "RU 70% / EN 30%";
       quota.className = "value";
       if (String(summary.quota || "").toLowerCase().includes("met")) quota.classList.add("ok");
       else if (String(summary.quota || "").includes("fallback")) quota.classList.add("warn");
       const moderation = document.getElementById("summaryModeration");
-      moderation.textContent = summary.moderation || "Awaiting decision";
+      // The API sends the raw state key; the console renders its own label.
+      const state = summary.moderation_state || "";
+      moderation.textContent = state
+        ? t(`state.${state}`)
+        : (summary.moderation || t("state.awaiting_moderation"));
       moderation.className = "value";
-      if (String(summary.moderation || "").toLowerCase().includes("approved")) moderation.classList.add("ok");
-      else if (String(summary.moderation || "").toLowerCase().includes("skipped") || String(summary.moderation || "").toLowerCase().includes("rejected")) {
+      if (state === "approved" || state === "published") moderation.classList.add("ok");
+      else if (state === "skipped" || state === "rejected" || state === "expired_sla") {
         moderation.classList.add("danger");
       } else {
         moderation.classList.add("warn");
+      }
+    }
+
+    function renderTranslationNotice(draft) {
+      if (!draftTranslationWarning) return;
+      let message = "";
+      if (!String(draft.body_en || "").trim()) {
+        message = t("desk.translationMissing");
+      } else if (draft.translation_fallback === "inherited_parent_translation") {
+        message = t("desk.translationInherited");
+      }
+      draftTranslationWarning.textContent = message;
+      draftTranslationWarning.classList.toggle("hidden", !message);
+    }
+
+    // Switching the language never refetches: the API already returned both
+    // editions, so every view is rebuilt from the data already in memory.
+    function rerenderForLanguage() {
+      if (typeof renderPublicWeek === "function" && lastWeekData) {
+        renderPublicWeek(lastWeekData);
+      }
+      if (typeof renderQueue === "function") {
+        renderQueue();
+      }
+      if (typeof applyDaySummary === "function") {
+        applyDaySummary(lastDaySummary);
+      }
+      if (typeof renderDigestList === "function" && digestWeeks.length) {
+        renderDigestList();
+        const selected = digestWeeks.find((item) => item.week_key === selectedDigestKey);
+        if (selected && typeof renderDigestDetails === "function") {
+          renderDigestDetails(selected);
+        }
+      }
+      if (selectedDraftId && typeof renderDraftDetails === "function") {
+        renderDraftDetails(pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null);
       }
     }
 
@@ -1788,12 +2275,12 @@
 
     function renderDraftDetails(draft) {
       if (!draft) {
-        document.getElementById("draftLabel").textContent = "Draft: none selected";
-        document.getElementById("draftTitle").textContent = "Pre-publication review";
-        document.getElementById("draftMeta").textContent = "deadline_at: n/a · now: n/a";
+        document.getElementById("draftLabel").textContent = t("desk.draftNone");
+        document.getElementById("draftTitle").textContent = t("desk.draftTitle");
+        document.getElementById("draftMeta").textContent = t("desk.draftMetaEmpty");
         renderEditorialText(
           document.getElementById("draftBody"),
-          "Select a draft from the review queue to enable moderation actions.",
+          t("desk.selectDraft"),
         );
         const cover = document.getElementById("draftCover");
         cover.removeAttribute("src");
@@ -1803,20 +2290,20 @@
         renderSourceLinks(
           document.getElementById("draftSources"),
           [],
-          "Select a draft to review its sources.",
+          t("desk.selectDraftSources"),
         );
-        historyBox.textContent = "Decision history: awaiting moderator action.";
+        historyBox.textContent = t("common.historyEmpty");
         renderPromptLogs(
           promptLogsBox,
           [],
-          "Select a draft to inspect the prompts used to generate it.",
+          t("desk.promptsEmpty"),
         );
         applyDaySummary(lastDaySummary);
         updateActionButtons(null);
         return;
       }
       document.getElementById("draftLabel").textContent = `Draft #${draft.draft_id}`;
-      document.getElementById("draftTitle").textContent = draft.title || "Pre-publication review";
+      document.getElementById("draftTitle").textContent = localizedTitle(draft, "desk.draftTitle");
       const provider = draft.generated_by || draft.image_provider || "n/a";
       const bodyLength = Number.isFinite(draft.body_length)
         ? draft.body_length
@@ -1826,17 +2313,19 @@
         : "";
       const manualMeta = draft.manual_day_post ? " · manual off-schedule post" : "";
       document.getElementById("draftMeta").textContent = `${draft.state}${publicationMeta}${manualMeta} · ${bodyLength} characters · ${provider} · due ${formatDate(draft.moderation_deadline_at)}`;
-      renderEditorialText(document.getElementById("draftBody"), draft.body_ru, true);
+      const draftEdition = localizedBody(draft);
+      renderEditorialText(document.getElementById("draftBody"), draftEdition.text, true);
+      renderTranslationNotice(draft);
       const cover = document.getElementById("draftCover");
       if (draft.image_url) {
         cover.src = draft.image_url;
-        cover.alt = draft.title || "Draft cover preview";
+        cover.alt = localizedTitle(draft, "desk.coverAlt");
         cover.classList.remove("hidden");
         if (draft.image_fallback === "inherited_parent_cover") {
           const detail = draft.image_generation_error
-            ? ` Причина: ${draft.image_generation_error}.`
+            ? t("desk.coverInheritedReason", { reason: draft.image_generation_error })
             : "";
-          draftImageWarning.textContent = `Новая обложка не была создана, поэтому используется обложка предыдущей версии.${detail}`;
+          draftImageWarning.textContent = t("desk.coverInherited", { detail });
           draftImageWarning.classList.remove("hidden");
         } else {
           draftImageWarning.classList.add("hidden");
@@ -1854,7 +2343,7 @@
       renderSourceLinks(
         document.getElementById("draftSources"),
         draft.source_links,
-        "No sources were provided.",
+        t("common.sourcesMissing"),
       );
       renderPromptLogs(
         promptLogsBox,
@@ -1896,7 +2385,11 @@
 
     function renderQueue() {
       if (!pendingDrafts.length) {
-        queueList.innerHTML = "<div class='notice'>The queue is empty. Create a draft through the scheduler or ingest endpoint.</div>";
+        queueList.replaceChildren();
+        const empty = document.createElement("div");
+        empty.className = "notice";
+        empty.textContent = t("desk.queueEmpty");
+        queueList.appendChild(empty);
         selectedDraftId = null;
         renderDraftDetails(null);
         return;
@@ -1913,7 +2406,7 @@
         item.setAttribute("aria-selected", String(draft.draft_id === selectedDraftId));
         item.tabIndex = draft.draft_id === selectedDraftId ? 0 : -1;
         const title = document.createElement("h4");
-        title.textContent = `#${draft.draft_id} · ${draft.title || "Daily story"}`;
+        title.textContent = `#${draft.draft_id} · ${localizedTitle(draft, "desk.defaultTitle")}`;
         const meta = document.createElement("div");
         meta.className = "meta";
         const visibility = draft.publication_visibility
@@ -2015,7 +2508,7 @@
         node.value = option.value;
         node.textContent = option.available
           ? option.label
-          : `${option.label} — ключ не настроен`;
+          : t("providers.noKey", { label: option.label });
         // A provider without credentials would fail the next generation run.
         node.disabled = option.available === false;
         node.selected = option.value === selected;
@@ -2034,8 +2527,8 @@
         contentProviderSelect.replaceChildren();
         imageProviderSelect.replaceChildren();
         providerHint.textContent = isModeratorAuthorized
-          ? "Не удалось загрузить настройки провайдеров."
-          : "Требуется вход модератора.";
+          ? t("providers.loadFailed")
+          : t("providers.authRequired");
         return;
       }
       fillProviderSelect(
@@ -2049,9 +2542,7 @@
         providerSettings.image_provider,
       );
       providerHint.textContent =
-        `Сейчас посты и дайджесты подписываются как «${providerSettings.generated_by || "n/a"}». `
-        + "Выбор применяется к следующей генерации текста и обложки; "
-        + "Auto использует конфигурацию из .env.";
+        t("providers.hint", { credit: providerSettings.generated_by || "n/a" });
     }
 
     async function loadProviderSettings() {
@@ -2082,12 +2573,12 @@
         });
         providerSaveInFlight = false;
         renderProviderSettings(data);
-        showToast(`Провайдеры сохранены: ${data.generated_by || "n/a"}.`, "success");
+        showToast(t("providers.saved", { credit: data.generated_by || "n/a" }), "success");
       } catch (error) {
         providerSaveInFlight = false;
         // Restore the stored selection so the console never shows an unsaved choice.
         await loadProviderSettings();
-        showToast(`Не удалось сохранить провайдеров: ${error.message}`, "error");
+        showToast(t("providers.saveFailed", { detail: error.message }), "error");
       }
     }
 
@@ -2157,8 +2648,7 @@
           generationInFlight = false;
           setActionBusy(false);
           const confirmed = window.confirm(
-            `${error.message}.\n\nCreate a manual off-schedule post for this day anyway? `
-            + "The scheduler will not publish it — you publish it yourself.",
+            `${error.message}.\n\n${t("desk.skippedDayConfirm")}`,
           );
           if (confirmed) {
             await generateDraftNow(true);
@@ -2213,6 +2703,7 @@
         [digestReopenBtn, "reopen"],
         [digestRegenerateBtn, "regenerate"],
         [digestRegenerateImageBtn, "regenerate_image"],
+        [digestRegenerateTranslationBtn, "regenerate_translation"],
       ].forEach(([button, action]) => {
         const disabled = digestActionInFlight || !actions.has(action);
         button.disabled = disabled;
@@ -2232,8 +2723,8 @@
       const title = document.getElementById("digestTitle");
       const meta = document.getElementById("digestMeta");
       if (!digest) {
-        label.textContent = "Digest: no week selected";
-        title.textContent = "Sunday digest";
+        label.textContent = t("digest.none");
+        title.textContent = t("digest.title");
         meta.textContent = "week: n/a";
         cover.removeAttribute("src");
         cover.classList.add("hidden");
@@ -2253,12 +2744,12 @@
           [],
           "Select a week to inspect the prompts used to generate its digest.",
         );
-        digestHistoryBox.textContent = "Decision history: awaiting moderator action.";
+        digestHistoryBox.textContent = t("common.historyEmpty");
         updateDigestButtons(null);
         return;
       }
       label.textContent = `Digest ${digest.week_key}`;
-      title.textContent = digest.title || "Sunday digest";
+      title.textContent = localizedTitle(digest, "digest.title");
       const state = digest.body_ru
         ? `${digest.state || "unknown"} · site: ${digest.visibility || "unknown"}`
         : "not built yet";
@@ -2267,31 +2758,30 @@
         + `${digest.generated_by || digest.image_provider || "n/a"}`;
       if (digest.image_url) {
         cover.src = digest.image_url;
-        cover.alt = digest.title || "Digest cover preview";
+        cover.alt = localizedTitle(digest, "digest.coverAlt");
         cover.classList.remove("hidden");
       } else {
         cover.removeAttribute("src");
         cover.classList.add("hidden");
       }
       if (digest.image_generation_error) {
-        digestImageWarning.textContent = `Последняя попытка генерации обложки не удалась: ${digest.image_generation_error}.`;
+        digestImageWarning.textContent = t("digest.coverFailed", { reason: digest.image_generation_error });
         digestImageWarning.classList.remove("hidden");
       } else {
         digestImageWarning.classList.add("hidden");
         digestImageWarning.textContent = "";
       }
+      const digestEdition = localizedBody(digest);
       renderEditorialText(
         document.getElementById("digestBody"),
-        digest.body_ru
-          || (digest.post_count
-            ? "Дайджест ещё не собран. Нажмите «Regenerate digest», чтобы собрать его из публикаций недели."
-            : "На этой неделе нет публичных публикаций, из которых можно собрать дайджест."),
-        Boolean(digest.body_ru),
+        digestEdition.text
+          || (digest.post_count ? t("digest.notBuilt") : t("digest.noPosts")),
+        Boolean(digestEdition.text),
       );
       renderSourceLinks(
         document.getElementById("digestSources"),
         digest.source_links,
-        "No sources were provided.",
+        t("common.sourcesMissing"),
       );
       renderPromptLogs(
         digestPromptLogs,
@@ -2306,7 +2796,7 @@
         digestList.replaceChildren();
         const notice = document.createElement("div");
         notice.className = "notice";
-        notice.textContent = "No weeks with public posts yet.";
+        notice.textContent = t("digest.weeksEmpty");
         digestList.appendChild(notice);
         selectedDigestKey = null;
         renderDigestDetails(null);
@@ -2324,7 +2814,7 @@
         item.setAttribute("aria-selected", String(digest.week_key === selectedDigestKey));
         item.tabIndex = digest.week_key === selectedDigestKey ? 0 : -1;
         const title = document.createElement("h4");
-        title.textContent = `Неделя ${digest.window_start} — ${digest.window_end}`;
+        title.textContent = t("digest.week", { start: digest.window_start, end: digest.window_end });
         const meta = document.createElement("div");
         meta.className = "meta";
         const digestState = digest.body_ru
@@ -2414,7 +2904,7 @@
 
     function activateTab(tab) {
       if (tab.classList.contains("restricted") && !isModeratorAuthorized) {
-        showToast("Сначала войдите как модератор.", "error");
+        showToast(t("auth.required"), "error");
         return;
       }
       tabs.forEach((item) => {
@@ -2470,13 +2960,13 @@
         await loadProviderSettings();
         await loadPipeline();
         passwordInput.value = "";
-        showToast("Вы вошли как модератор.", "success");
+        showToast(t("auth.signedIn"), "success");
       } catch (error) {
         passwordInput.value = "";
         const detail = error.message === "invalid credentials"
-          ? "Неверный логин или пароль."
+          ? t("auth.badCredentials")
           : error.message;
-        showToast(`Вход не удался: ${detail}`, "error");
+        showToast(t("auth.failed", { detail }), "error");
       } finally {
         signInBtn.disabled = false;
         signInBtn.setAttribute("aria-busy", "false");
@@ -2500,7 +2990,7 @@
       await loadDigests();
       await loadProviderSettings();
       await loadPipeline();
-      showToast("Вы вышли из кабинета.", "success");
+      showToast(t("auth.signedOut"), "success");
     });
 
     openSignInBtn.addEventListener("click", openAuthDialog);
@@ -2522,6 +3012,7 @@
     document.getElementById("rejectBtn").addEventListener("click", () => submitModeration("reject"));
     document.getElementById("requestBtn").addEventListener("click", () => submitModeration("regenerate"));
     document.getElementById("regenerateImageBtn").addEventListener("click", () => submitModeration("regenerate_image"));
+    regenerateTranslationBtn.addEventListener("click", () => submitModeration("regenerate_translation"));
     generateDraftBtn.addEventListener("click", () => generateDraftNow());
     saveProvidersBtn.addEventListener("click", () => saveProviderSettings());
     digestApproveBtn.addEventListener("click", () => submitDigestAction("approve"));
@@ -2533,6 +3024,11 @@
     digestReopenBtn.addEventListener("click", () => submitDigestAction("reopen"));
     digestRegenerateBtn.addEventListener("click", () => submitDigestAction("regenerate"));
     digestRegenerateImageBtn.addEventListener("click", () => submitDigestAction("regenerate_image"));
+    digestRegenerateTranslationBtn.addEventListener("click", () => submitDigestAction("regenerate_translation"));
+
+    document.querySelectorAll(".lang-btn").forEach((button) => {
+      button.addEventListener("click", () => setLanguage(button.dataset.lang));
+    });
 
     updateActionButtons(null);
     updateDigestButtons(null);
@@ -2549,6 +3045,9 @@
     });
 
     async function bootstrap() {
+      // Paint the chosen language before the first request so the page never
+      // flashes the Russian defaults baked into the markup.
+      setLanguage(currentLanguage, { persist: false });
       refreshAuthUi();
       await checkAuth();
       const hash = (location.hash || "").toLowerCase();

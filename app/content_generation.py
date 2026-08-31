@@ -24,11 +24,24 @@ TOPIC_LABELS_RU = {
     "weekly_digest": "недельный AI-дайджест",
 }
 
+TOPIC_LABELS_EN = {
+    "llm_and_agents": "LLM and agents",
+    "ai_in_business": "AI in business",
+    "ai_in_development": "AI in development",
+    "robotics_and_hardware": "robotics and hardware",
+    "ai_regulation_and_security": "AI regulation and security",
+    "weekly_digest": "weekly AI digest",
+}
+
 # Topic used for the Sunday digest cover; it is not part of `DAILY_TOPICS`.
 WEEKLY_DIGEST_TOPIC = "weekly_digest"
 
 # First line of every digest body; the UI and `build_title()` recognise it as a digest.
 WEEKLY_DIGEST_HEADER = "Недельный AI digest:"
+WEEKLY_DIGEST_HEADER_EN = "Weekly AI digest:"
+
+# Publication languages. `ru` is the source of truth, `en` is derived from it.
+LANGUAGES = ("ru", "en")
 
 # Provider selections a moderator can choose in the console. `auto` keeps the
 # `.env` behaviour: the first provider whose credentials are configured wins.
@@ -45,8 +58,9 @@ PROVIDER_LABELS = {
 }
 
 
-def topic_label(topic: str) -> str:
-    return TOPIC_LABELS_RU.get(topic, topic)
+def topic_label(topic: str, language: str = "ru") -> str:
+    labels = TOPIC_LABELS_EN if language == "en" else TOPIC_LABELS_RU
+    return labels.get(topic, topic)
 
 
 def provider_label(provider: str | None) -> str:
@@ -70,6 +84,7 @@ class DraftContent:
     body_ru: str
     source_links: list[SourceLink]
     image_url: str | None
+    body_en: str | None = None
 
 
 @dataclass(slots=True)
@@ -116,6 +131,19 @@ class ContentGenerator:
         "Объём текста: строго от 900 до 1400 символов включая пробелы и знаки препинания."
     )
 
+    TRANSLATION_SYSTEM_PROMPT = (
+        "You are the English-language editor of an AI publication. You receive a "
+        "finished Russian editorial piece and produce its English edition. This is "
+        "editorial localisation, not a word-for-word transcription: keep every fact, "
+        "figure, product name and conclusion of the original, but write natural "
+        "English prose. Preserve the structure exactly: the same headline line, the "
+        "same paragraph breaks, the same short subheadings, and the same closing "
+        "block. Do not add commentary, notes about the translation, or URLs. "
+        "Use plain text with paragraphs and short subheadings, without Markdown "
+        "markup: no **, __, #, backticks or other service markers. "
+        "Answer with the English text only."
+    )
+
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self._gigachat_token: str | None = None
@@ -130,6 +158,8 @@ class ContentGenerator:
         # metadata and shown in the public subtitle.
         self.last_content_provider: str | None = None
         self.last_image_provider: str | None = None
+        self.last_translation_provider: str | None = None
+        self.last_translation_error: str | None = None
 
     def set_provider_overrides(
         self,
@@ -309,6 +339,135 @@ class ContentGenerator:
             lines.append(f"{idx}. {body}")
         return "\n".join(lines)
 
+    def translate_to_en(
+        self,
+        body_ru: str,
+        *,
+        kind: str = "post_translation",
+        digest: bool = False,
+    ) -> str | None:
+        """English edition of an already generated Russian body.
+
+        Russian stays the source of truth: this never re-reads the source articles,
+        so the two languages cannot disagree on facts. A selected external provider
+        never falls back to the offline stub -- publishing a placeholder as if it
+        were a translation would be worse than reporting the failure. Returns
+        `None` on failure; `translation_required` decides whether that blocks the
+        publication.
+        """
+        self.last_translation_error = None
+        source = (body_ru or "").strip()
+        if not source:
+            self.last_translation_provider = None
+            self.last_translation_error = "source body is empty"
+            return None
+        header, source = self._split_digest_header(source) if digest else ("", source)
+        prompt = self._build_translation_prompt(source)
+        provider = self.resolve_content_provider()
+        if provider in {"deepseek", "gigachat"}:
+            for _ in range(2):
+                text = self._complete_text(
+                    provider=provider,
+                    kind=kind,
+                    system_prompt=self.TRANSLATION_SYSTEM_PROMPT,
+                    user_prompt=prompt,
+                )
+                if text:
+                    self.last_translation_provider = provider
+                    return self._compose_translation(
+                        header,
+                        self.enforce_body_length(text, language="en"),
+                    )
+            self.last_translation_provider = None
+            self.last_translation_error = (
+                self._last_request_error or f"{provider} returned no translation"
+            )
+            return None
+        self._log_prompt(
+            kind=kind,
+            provider="local",
+            system_prompt=self.TRANSLATION_SYSTEM_PROMPT,
+            user_prompt=prompt,
+        )
+        self.last_translation_provider = "local"
+        return self._compose_translation(header, self._translate_local(source))
+
+    @staticmethod
+    def _split_digest_header(body: str) -> tuple[str, str]:
+        """Detach the Russian digest marker so it is not translated ad hoc."""
+        if not body.startswith(WEEKLY_DIGEST_HEADER):
+            return "", body
+        remainder = body[len(WEEKLY_DIGEST_HEADER):].strip()
+        return WEEKLY_DIGEST_HEADER_EN, remainder
+
+    @staticmethod
+    def _compose_translation(header: str, body: str) -> str:
+        return f"{header}\n\n{body}" if header else body
+
+    def _build_translation_prompt(self, body_ru: str) -> str:
+        min_chars = self.settings.post_body_min_chars
+        max_chars = self.settings.post_body_max_chars
+        return "\n".join(
+            [
+                "Produce the English edition of the finished Russian piece below.",
+                "Requirements:",
+                "- keep every fact, figure, product name and conclusion of the original;",
+                "- keep the structure: headline line, paragraphs, short subheadings,",
+                "  and the closing block that states what this means for the industry;",
+                "- write natural editorial English, not a word-for-word transcription;",
+                "- plain text only: no **, __, # or backticks, and no URLs;",
+                f"- length of the finished text: {min_chars} to {max_chars} characters",
+                "  including spaces;",
+                "- answer with the English text only, without notes about the translation.",
+                "",
+                "Russian original:",
+                body_ru,
+            ]
+        )
+
+    def _translate_local(self, body_ru: str) -> str:
+        """Deterministic offline stand-in for the English edition.
+
+        The offline profile has no translation model, yet the English text is
+        required before a draft can be stored, so this keeps local development and
+        the test suite working without network access. It never pretends to be a
+        real translation and says plainly where it came from.
+        """
+        lines = [line.strip() for line in body_ru.splitlines() if line.strip()]
+        headline = lines[0] if lines else "AI News Desk"
+        body = "\n\n".join(
+            [
+                "AI News Desk: offline English edition",
+                (
+                    "This English version was produced by the local offline writer, not "
+                    "by a translation model. The Russian original remains the published "
+                    f"source of record: it carries the full story in {len(lines)} "
+                    f"paragraphs under the headline: {headline}"
+                ),
+                "What this text is:",
+                (
+                    "A structural stand-in that keeps the bilingual pipeline runnable "
+                    "without network access. It mirrors the shape of the original "
+                    "material -- headline, body, closing block -- so the editorial "
+                    "workflow, the moderation queue and the public archive can all be "
+                    "exercised end to end offline."
+                ),
+                "How to replace it:",
+                (
+                    "Configure DeepSeek or GigaChat as the content provider and run "
+                    "Regenerate EN on the draft or the digest. The translation is "
+                    "rebuilt from the unchanged Russian body, so the cover, the source "
+                    "list and the moderation state stay exactly as they are."
+                ),
+                "What this means for the industry:",
+                (
+                    "Nothing here should be read as reporting. Treat it as a build "
+                    "artifact of the offline profile rather than as editorial content."
+                ),
+            ]
+        )
+        return self.enforce_body_length(body, language="en")
+
     def generate_image(self, post_text: str, topic: str) -> str | None:
         self.last_image_error = None
         provider = self.resolve_image_provider()
@@ -400,18 +559,32 @@ class ContentGenerator:
             links.append({"title": title, "url": item.canonical_url})
         return unique_source_links(links)
 
-    def enforce_body_length(self, body: str) -> str:
+    # Padding used when a generated body is shorter than `post_body_min_chars`.
+    # It must be written in the language of the body: appending the Russian
+    # filler to an English translation would produce a mixed-language post.
+    _LENGTH_FILLER = {
+        "ru": (
+            "\n\nДополнительный акцент редакции: важно сопоставлять заявления вендоров "
+            "с проверяемыми кейсами внедрения, стоимостью сопровождения и рисками "
+            "для данных. Практический вывод — строить пилоты с измеримыми критериями "
+            "успеха и коротким циклом обратной связи, а не масштабировать обещания "
+            "без операционной проверки."
+        ),
+        "en": (
+            "\n\nAn additional editorial note: vendor claims are worth "
+            "checking against verifiable deployment cases, the cost of long-term "
+            "support and the risks to data. The practical conclusion is to build "
+            "pilots with measurable success criteria and a short feedback loop, "
+            "rather than scaling promises never tested in operation."
+        ),
+    }
+
+    def enforce_body_length(self, body: str, *, language: str = "ru") -> str:
         text = self.clean_editorial_text(body)
         min_chars = self.settings.post_body_min_chars
         max_chars = self.settings.post_body_max_chars
         if len(text) < min_chars:
-            filler = (
-                "\n\nДополнительный акцент редакции: важно сопоставлять заявления вендоров "
-                "с проверяемыми кейсами внедрения, стоимостью сопровождения и рисками "
-                "для данных. Практический вывод — строить пилоты с измеримыми критериями "
-                "успеха и коротким циклом обратной связи, а не масштабировать обещания "
-                "без операционной проверки."
-            )
+            filler = self._LENGTH_FILLER.get(language, self._LENGTH_FILLER["ru"])
             while len(text) < min_chars:
                 text = f"{text}{filler}"
                 if len(text) >= min_chars:
