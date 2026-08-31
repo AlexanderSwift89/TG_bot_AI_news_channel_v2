@@ -338,8 +338,9 @@ CI загружает:
 
 - `dist/frontend/index.html`;
 - `dist/frontend/runtime-config.js`;
-- favicon-набор: `favicon.svg`, `favicon.ico`, `apple-touch-icon.png`,
-  `icon-192.png`, `icon-512.png`, `site.webmanifest`;
+- favicon-набор: `favicon.svg`, `favicon.ico` (слои 32×32 и 48×48),
+  `apple-touch-icon.png`, `icon-192.png` (PNG `rel="icon"` для выдачи),
+  `icon-512.png`, `site.webmanifest`;
 - `dist/frontend/robots.txt`;
 - `dist/frontend/sitemap.xml`.
 
@@ -465,7 +466,9 @@ sh deploy/smoke-test.sh \
 10. На VM работает только одна реплика `api`.
 11. `https://ainewsdesk.ru/robots.txt` и
     `https://ainewsdesk.ru/sitemap.xml` возвращают `200 OK`.
-12. `https://api.ainewsdesk.ru/robots.txt` запрещает обход API, а ответы API
+12. `https://ainewsdesk.ru/icon-192.png` и `https://ainewsdesk.ru/favicon.ico`
+    возвращают `200 OK`; главная содержит `rel="icon"` на PNG 192×192.
+13. `https://api.ainewsdesk.ru/robots.txt` запрещает обход API, а ответы API
     содержат `X-Robots-Tag: noindex, nofollow`.
 
 Проверка VM:
@@ -484,6 +487,10 @@ findmnt /opt/signal-desk/data
 После первого успешного deployment добавьте `https://ainewsdesk.ru` в
 [Яндекс Вебмастер](https://webmaster.yandex.ru/), подтвердите права, добавьте
 `https://ainewsdesk.ru/sitemap.xml` и отправьте главную страницу на переобход.
+В диагностике сайта проверьте фавиконку: в выдаче она появится после того, как
+робот скачает `icon-192.png` / `favicon.ico` (обычно до двух недель; после
+переобхода Яндекс обещает около трёх дней). Google Search не берёт SVG —
+для сниппета нужен PNG ≥ 48×48, который главная отдаёт первым `rel="icon"`.
 Если доступен `www.ainewsdesk.ru`, настройте постоянный редирект на канонический
 домен без `www`.
 

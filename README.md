@@ -56,9 +56,12 @@ durable single scheduler/worker.
 ### Search indexing
 
 The REG.RU artifact includes `robots.txt`, `sitemap.xml`, canonical/Open Graph
-metadata, and Schema.org `WebSite` markup for `https://ainewsdesk.ru/`.
-The deployment smoke test verifies both SEO files. Caddy returns a restrictive
-`robots.txt` and `X-Robots-Tag: noindex, nofollow` for
+metadata, Schema.org `WebSite` markup, and a PNG favicon (`icon-192.png`,
+linked as `rel="icon"`) for `https://ainewsdesk.ru/`. Google Search does not
+accept SVG favicons in results; the 192×192 PNG and a 48×48 ICO layer are the
+assets crawlers can show instead of the generic globe. The deployment smoke
+test verifies the SEO files and the search favicon URLs. Caddy returns a
+restrictive `robots.txt` and `X-Robots-Tag: noindex, nofollow` for
 `https://api.ainewsdesk.ru`, so only the public frontend is indexable.
 
 Stage 1 exposes the archive as a single client-rendered HTML page. The sitemap

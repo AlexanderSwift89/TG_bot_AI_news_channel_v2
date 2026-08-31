@@ -263,16 +263,18 @@ Pipeline limitation: backend не хранит runs. И `/latest`, и `/{run_id}
 
 Обязательный набор в `app/static/` и в production-артефакте REG.RU:
 
-- `favicon.svg` — основной знак (точка сигнала и кольцо на плашке `#17201f`);
-- `favicon.ico` — 32×32 для старых вкладок;
+- `favicon.svg` — основной знак (точка сигнала и кольцо на плашке `#17201f`); для Яндекса и современных вкладок;
+- `favicon.ico` — слои 32×32 и 48×48; 48×48 нужен краулерам, которые берут только `/favicon.ico`;
+- `icon-192.png` — PNG ≥ 48×48, который главная отдаёт первым `rel="icon"`: Google Search не берёт SVG в сниппете;
 - `apple-touch-icon.png` — 180×180;
-- `icon-192.png`, `icon-512.png`;
+- `icon-512.png`;
 - `site.webmanifest`;
 - `robots.txt`, разрешающий обход frontend и указывающий sitemap;
 - `sitemap.xml` с канонической главной `https://ainewsdesk.ru/`;
 - `theme-color: #f4f1ea`.
 
 Знак без градиентов и без текста `SD`. Пересборка растров: `python scripts/generate_favicons.py`.
+После деплоя иконка в выдаче появляется только после обхода: Яндекс Вебмастер → Переобход страниц; Google Search Console → проверка URL главной. До обхода в сниппете может быть глобус.
 
 ### Брейкпоинты
 

@@ -245,12 +245,16 @@ Implementation status: отдельный DeepSeek/GigaChat-вызов по по
 ### Requirement: Индексация публичного сайта
 Production frontend SHALL публиковать канонические metadata и доступные
 `robots.txt`/`sitemap.xml`, а API SHALL быть закрыт от поисковой индексации.
+Главная SHALL отдавать PNG-favicon не меньше 48×48 через `rel="icon"`, потому
+что Google Search не показывает SVG в сниппете.
 
 #### Scenario: Production artifact развёрнут
 - **WHEN** workflow загружает frontend на REG.RU
 - **THEN** `robots.txt` разрешает обход публичного сайта и указывает
   `https://ainewsdesk.ru/sitemap.xml`
 - **AND** sitemap содержит каноническую главную страницу
+- **AND** главная содержит `rel="icon"` на `/icon-192.png` (192×192, `image/png`)
+- **AND** `/favicon.ico` содержит слой не меньше 48×48
 - **AND** API через Caddy возвращает `X-Robots-Tag: noindex, nofollow`
 
 ## Planned после MVP (не требования текущей версии)

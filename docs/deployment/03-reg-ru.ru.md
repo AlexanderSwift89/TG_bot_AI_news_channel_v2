@@ -165,9 +165,9 @@ GitHub Actions кладёт в каталог сайта frontend-артефак
 |---|---|
 | `index.html` | публичная лента AI News Desk и кабинет модератора |
 | `runtime-config.js` | `apiBaseUrl` = `https://api.ainewsdesk.ru`, `demoLoginEnabled: false` |
-| `favicon.svg`, `favicon.ico` | иконка вкладки (сигнал на плашке) |
+| `favicon.svg`, `favicon.ico` | вкладка браузера: SVG и ICO со слоями 32×32 и 48×48 |
 | `apple-touch-icon.png` | иконка домашнего экрана iOS, 180×180 |
-| `icon-192.png`, `icon-512.png` | иконки Android / манифеста |
+| `icon-192.png`, `icon-512.png` | Android / манифест; PNG 192×192 — favicon для Google/Яндекс |
 | `site.webmanifest` | имя **AI News Desk**, theme-color `#f4f1ea` |
 | `robots.txt` | разрешает обход публичного сайта и указывает sitemap |
 | `sitemap.xml` | содержит канонический URL главной страницы |
@@ -186,7 +186,7 @@ GitHub Actions кладёт в каталог сайта frontend-артефак
 После успешного запуска `deploy-production` (см. [02-github.ru.md](02-github.ru.md)):
 
 1. В ISPmanager → **Менеджер файлов**: у `index.html`, `runtime-config.js`,
-   `robots.txt`, `sitemap.xml` и `favicon.svg` свежие дата и время.
+   `robots.txt`, `sitemap.xml`, `favicon.svg` и `icon-192.png` свежие дата и время.
 2. Откройте `https://ainewsdesk.ru` в приватном окне браузера.
 3. DevTools (F12) → **Console**: не должно быть ошибок CORS и mixed content.
 4. Вкладка **Network**: запросы `/api/public/...` уходят на
@@ -194,6 +194,9 @@ GitHub Actions кладёт в каталог сайта frontend-артефак
 5. В шапке нет полей логина. Кнопки **Демо-вход** / **Use demo** не должно быть:
    production-артефакт собирается с `demoLoginEnabled: false`.
 6. На вкладке браузера отображается favicon сигнала, не иконка по умолчанию.
+   `https://ainewsdesk.ru/icon-192.png` и `https://ainewsdesk.ru/favicon.ico`
+   возвращают `200 OK` без редиректа. В исходнике главной первым `rel="icon"`
+   стоит PNG 192×192 — Google не показывает SVG в сниппете.
 7. `https://ainewsdesk.ru/robots.txt` возвращает `200 OK` и строку
    `Sitemap: https://ainewsdesk.ru/sitemap.xml`.
 8. `https://ainewsdesk.ru/sitemap.xml` возвращает `200 OK` и содержит
@@ -216,8 +219,14 @@ GitHub Actions кладёт в каталог сайта frontend-артефак
    `https://ainewsdesk.ru/sitemap.xml`.
 4. В разделе **Индексирование → Переобход страниц** отправьте
    `https://ainewsdesk.ru/`.
-5. Если используется `www.ainewsdesk.ru`, настройте постоянный редирект на
-   канонический `https://ainewsdesk.ru/`.
+5. В **Оптимизация сайта → Диагностика** проверьте статус фавиконки
+   («Всё в порядке»). Если в выдаче глобус, робот ещё не скачал PNG:
+   после успешного деплоя подождите до двух недель или повторите переобход.
+   Google Search игнорирует SVG; для сниппета нужен `icon-192.png`.
+6. Если используется `www.ainewsdesk.ru`, настройте постоянный редирект на
+   канонический `https://ainewsdesk.ru/`. Иконка на `http`/`www` должна
+   совпадать с каноническим доменом, иначе в сниппет может попасть
+   favicon хостинга.
 
 Stage 1 имеет одну клиентскую HTML-страницу, поэтому sitemap содержит только
 корень сайта. Отдельные публикации появятся в индексе как самостоятельные
@@ -235,6 +244,7 @@ Stage 1 имеет одну клиентскую HTML-страницу, поэт
 - [ ] Точный путь каталога сайта записан в `REG_RU_REMOTE_PATH`.
 - [ ] После деплоя frontend-файлы обновились, консоль браузера чистая.
 - [ ] `robots.txt` и `sitemap.xml` доступны с `200 OK`.
+- [ ] `icon-192.png` и `favicon.ico` отвечают `200 OK`; во вкладке виден сигнал.
 - [ ] Сайт подтверждён в Яндекс Вебмастере, sitemap добавлен, главная отправлена на переобход.
 
 ---
@@ -244,3 +254,5 @@ Stage 1 имеет одну клиентскую HTML-страницу, поэт
 - Протокол SFTP в REG.RU: <https://help.reg.ru/support/hosting/dostupy-i-podklyucheniye-panel-upravleniya-ftp-ssh/protokol-peredachi-dannykh-sftp>
 - Управление DNS-зоной домена: <https://help.reg.ru/support/dns/upravleniye-dns-zonoy>
 - Бесплатный SSL-сертификат для сайта: <https://help.reg.ru/support/ssl-sertifikaty>
+- Favicon в Google Search: <https://developers.google.com/search/docs/appearance/favicon-in-search>
+- Favicon в Яндекс Вебмастере: <https://yandex.ru/support/webmaster/ru/search-results/favicon>

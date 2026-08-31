@@ -40,6 +40,9 @@ def test_frontend_builder_creates_production_safe_artifact(tmp_path: Path) -> No
     assert "Вход для редакции" in html
     assert '<link rel="canonical" href="https://ainewsdesk.ru/"' in html
     assert '<meta name="robots" content="index, follow, max-image-preview:large"' in html
+    assert 'href="/icon-192.png"' in html
+    assert 'type="image/png"' in html
+    assert 'sizes="192x192"' in html
     runtime_config = (output / "runtime-config.js").read_text(encoding="utf-8")
     assert '"apiBaseUrl": "https://api.signal-desk.example"' in runtime_config
     assert '"demoLoginEnabled": false' in runtime_config
@@ -136,5 +139,8 @@ def test_deploy_parameterizes_and_verifies_frontend_site_url() -> None:
     assert '--site-url "$FRONTEND_URL"' in workflow
     assert "put dist/frontend/robots.txt robots.txt" in workflow
     assert "put dist/frontend/sitemap.xml sitemap.xml" in workflow
+    assert "put dist/frontend/icon-192.png icon-192.png" in workflow
     assert "Sitemap: $FRONTEND_URL/sitemap.xml" in smoke_test
     assert "<loc>$FRONTEND_URL/</loc>" in smoke_test
+    assert "$FRONTEND_URL/icon-192.png" in smoke_test
+    assert "$FRONTEND_URL/favicon.ico" in smoke_test

@@ -252,7 +252,7 @@ Compatibility/ops routes are `GET /feed`, `GET /moderation/drafts`, `GET /modera
 curl -i http://127.0.0.1:8000/
 ```
 
-Expected: `200 OK` and HTML for **AI News Desk**, including `authDialog` and no login fields in the header. Favicon is served at `/favicon.svg`.
+Expected: `200 OK` and HTML for **AI News Desk**, including `authDialog` and no login fields in the header. Favicon URLs: `/icon-192.png` (PNG for search results), `/favicon.svg`, `/favicon.ico`.
 
 ### 6.1 Basic availability
 

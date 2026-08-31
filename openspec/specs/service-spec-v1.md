@@ -251,7 +251,8 @@
   выполняет автоматический SSH deploy с backup/rollback и SFTP deploy frontend
   на REG.RU.
 - Публичный frontend `https://ainewsdesk.ru` публикует canonical SEO metadata,
-  `robots.txt` и `sitemap.xml`; API-домен закрыт от индексации.
+  `robots.txt`, `sitemap.xml` и PNG-favicon `icon-192.png` (`rel="icon"`, 192×192)
+  для сниппета в поиске; API-домен закрыт от индексации.
 - Таймзона: `Europe/Moscow`.
 
 ## 6. Параметры конфигурации v1 (default)
