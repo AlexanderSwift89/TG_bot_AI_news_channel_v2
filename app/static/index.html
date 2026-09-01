@@ -491,6 +491,7 @@
     .archive-item {
       padding-bottom: 28px;
       border-bottom: 1px solid var(--border-strong);
+      scroll-margin-top: 24px;
     }
 
     .archive-item:last-child { padding-bottom: 0; border-bottom: 0; }
@@ -500,11 +501,54 @@
       font-size: clamp(26px, 3.4vw, 44px);
     }
 
+    .share-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      width: auto;
+      margin: 4px 0 20px;
+      padding: 8px 14px;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border-color: #c8d7f5;
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+
+    .share-btn:hover:not(:disabled) {
+      background: #dce6fb;
+      border-color: var(--accent);
+    }
+
+    .share-btn-icon {
+      display: inline-flex;
+      width: 16px;
+      height: 16px;
+    }
+
+    .share-btn-icon svg {
+      display: block;
+      width: 16px;
+      height: 16px;
+    }
+
+    .archive-item.is-shared-target {
+      outline: 2px solid var(--accent);
+      outline-offset: 8px;
+      border-radius: var(--radius);
+    }
+
     .digest-item {
       padding: 24px;
       border: 1px solid #c8d7f5;
       border-radius: var(--radius);
       background: var(--accent-soft);
+    }
+
+    .digest-item.is-shared-target {
+      outline-offset: 4px;
     }
 
     .card {
@@ -1259,6 +1303,7 @@
       .card { padding: 22px 18px; border-radius: var(--radius); }
       .button-group { display: grid; grid-template-columns: 1fr 1fr; }
       .btn { width: 100%; }
+      .share-btn { width: auto; }
       .week-nav { grid-template-columns: 44px minmax(0, 1fr) 44px; gap: 8px; }
       .week-nav .btn {
         width: 44px;
@@ -1638,6 +1683,11 @@
         "week.empty": "На этой неделе публичных публикаций нет.",
         "week.unavailable": "Архив временно недоступен",
         "week.loadFailed": "Не удалось загрузить публикации. Попробуйте обновить страницу.",
+        "share.label": "Поделиться",
+        "share.aria": "Поделиться: {title}",
+        "share.copied": "Ссылка скопирована",
+        "share.failed": "Не удалось скопировать ссылку",
+        "share.missing": "Публикация недоступна",
         "common.loading": "Загрузка…",
         "common.sourceArticles": "Источники",
         "common.sourcesMissing": "Источники не указаны.",
@@ -1821,6 +1871,11 @@
         "week.empty": "No public publications this week.",
         "week.unavailable": "The archive is temporarily unavailable",
         "week.loadFailed": "Could not load the publications. Please refresh the page.",
+        "share.label": "Share",
+        "share.aria": "Share: {title}",
+        "share.copied": "Link copied",
+        "share.failed": "Could not copy the link",
+        "share.missing": "This publication is no longer available",
         "common.loading": "Loading…",
         "common.sourceArticles": "Source articles",
         "common.sourcesMissing": "No sources listed.",
@@ -2792,9 +2847,161 @@
       refreshAuthUi();
     }
 
+    const WEEK_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+    const SHARE_ICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg>';
+
+    function isWeekKey(value) {
+      return typeof value === "string" && WEEK_KEY_PATTERN.test(value);
+    }
+
+    function requestedWeekKey() {
+      try {
+        const week = new URLSearchParams(window.location.search).get("week");
+        return isWeekKey(week) ? week : null;
+      } catch (error) {
+        return null;
+      }
+    }
+
+    function publicationAnchor(item, isDigest) {
+      if (isDigest) return "digest";
+      if (item && item.id != null && item.id !== "") return `post-${item.id}`;
+      return "";
+    }
+
+    function isReservedHash(hash) {
+      const key = String(hash || "").replace(/^#/, "").toLowerCase();
+      return key === "desk" || key === "login";
+    }
+
+    // Shareable client URL for the static REG.RU document. Do not copy API
+    // `public_url` (`/news/{id}`): that path is not a registered HTML route.
+    function shareUrlFor(item, isDigest, weekKey) {
+      const origin = window.location.origin
+        || `${window.location.protocol}//${window.location.host}`;
+      const path = window.location.pathname || "/";
+      const url = new URL(path, origin);
+      const week = isWeekKey(weekKey)
+        ? weekKey
+        : (isDigest && item && isWeekKey(item.week_key) ? item.week_key : null);
+      if (week) url.searchParams.set("week", week);
+      url.hash = publicationAnchor(item, isDigest);
+      return url.toString();
+    }
+
+    function prefersNativeShare() {
+      try {
+        return Boolean(
+          navigator.share
+          && window.matchMedia
+          && window.matchMedia("(pointer: coarse)").matches
+        );
+      } catch (error) {
+        return false;
+      }
+    }
+
+    async function copyText(value) {
+      if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext !== false) {
+        await navigator.clipboard.writeText(value);
+        return;
+      }
+      const field = document.createElement("textarea");
+      field.value = value;
+      field.setAttribute("readonly", "");
+      field.style.position = "fixed";
+      field.style.left = "-9999px";
+      document.body.appendChild(field);
+      field.select();
+      const ok = document.execCommand("copy");
+      field.remove();
+      if (!ok) throw new Error("copy failed");
+    }
+
+    async function sharePublication(item, isDigest, weekKey) {
+      const url = shareUrlFor(item, isDigest, weekKey);
+      const title = localizedTitle(
+        item,
+        isDigest ? "digest.defaultTitle" : "desk.defaultTitle",
+      );
+      if (prefersNativeShare()) {
+        try {
+          await navigator.share({ title, text: title, url });
+          return;
+        } catch (error) {
+          if (error && error.name === "AbortError") return;
+        }
+      }
+      try {
+        await copyText(url);
+        showToast(t("share.copied"), "success");
+      } catch (error) {
+        showToast(t("share.failed"), "error");
+      }
+    }
+
+    function syncWeekUrl(weekKey) {
+      try {
+        const url = new URL(window.location.href);
+        if (isWeekKey(weekKey)) url.searchParams.set("week", weekKey);
+        else url.searchParams.delete("week");
+        const next = `${url.pathname}${url.search}${url.hash}`;
+        const now = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+        if (next === now || !window.history || !window.history.replaceState) return;
+        window.history.replaceState(null, "", next);
+      } catch (error) { /* ignore malformed location */ }
+    }
+
+    function clearPublicationHash() {
+      if (isReservedHash(window.location.hash) || !window.location.hash) return;
+      try {
+        if (!window.history || !window.history.replaceState) return;
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}${window.location.search}`,
+        );
+      } catch (error) { /* ignore */ }
+    }
+
+    function applyPublicDeepLink() {
+      const hash = String(window.location.hash || "").replace(/^#/, "");
+      if (!hash || isReservedHash(hash)) return;
+      const target = document.getElementById(hash);
+      if (!target) {
+        showToast(t("share.missing"), "error");
+        return;
+      }
+      target.classList.add("is-shared-target");
+      if (typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      window.setTimeout(() => target.classList.remove("is-shared-target"), 2400);
+    }
+
+    function createShareButton(item, isDigest, heading, weekKey) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn share-btn";
+      button.setAttribute("aria-label", t("share.aria", { title: heading }));
+      const icon = document.createElement("span");
+      icon.className = "share-btn-icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.innerHTML = SHARE_ICON_SVG;
+      const label = document.createElement("span");
+      label.textContent = t("share.label");
+      button.append(icon, label);
+      button.addEventListener("click", () => {
+        sharePublication(item, isDigest, weekKey);
+      });
+      return button;
+    }
+
     function createArchiveItem(item, isDigest = false) {
       const article = document.createElement("article");
       article.className = `archive-item${isDigest ? " digest-item" : ""}`;
+      const anchor = publicationAnchor(item, isDigest);
+      if (anchor) article.id = anchor;
       const title = document.createElement("h2");
       title.className = "title";
       const heading = localizedTitle(item, isDigest ? "digest.defaultTitle" : "desk.defaultTitle");
@@ -2815,7 +3022,10 @@
         note.textContent = t(edition.fallback);
         meta.appendChild(note);
       }
-      article.append(title, meta);
+      const weekKey = isWeekKey(currentWeekKey)
+        ? currentWeekKey
+        : (isDigest && item ? item.week_key : null);
+      article.append(title, meta, createShareButton(item, isDigest, heading, weekKey));
       if (item.image_url) {
         const cover = document.createElement("img");
         cover.className = "cover";
@@ -2851,16 +3061,20 @@
       return entries;
     }
 
-    async function loadPublicWeek(weekKey = null) {
+    async function loadPublicWeek(weekKey = null, options = {}) {
       try {
         const data = await apiFetch(weekKey
           ? `/api/public/weeks/${encodeURIComponent(weekKey)}`
           : "/api/public/weeks/current");
         lastWeekData = data;
         renderPublicWeek(data);
+        if (options.applyDeepLink) {
+          window.requestAnimationFrame(() => applyPublicDeepLink());
+        }
       } catch (_) {
         if (weekKey) {
-          await loadPublicWeek();
+          if (options.applyDeepLink) showToast(t("share.missing"), "error");
+          await loadPublicWeek(null, { applyDeepLink: false });
           return;
         }
         setPostFallback();
@@ -2882,6 +3096,7 @@
           data.window_start,
           data.window_end,
         );
+        syncWeekUrl(currentWeekKey);
         archiveList.replaceChildren();
         const entries = weekArchiveEntries(data);
         entries.forEach(({ item, isDigest }) => {
@@ -3929,7 +4144,11 @@
     });
     window.addEventListener("hashchange", () => {
       const hash = (location.hash || "").toLowerCase();
-      if (hash === "#desk" || hash === "#login") openAuthDialog();
+      if (hash === "#desk" || hash === "#login") {
+        openAuthDialog();
+        return;
+      }
+      applyPublicDeepLink();
     });
 
     document.getElementById("approveBtn").addEventListener("click", () => submitModeration("approve"));
@@ -3972,10 +4191,14 @@
     bindCoverFallback(document.getElementById("digestCover"));
 
     previousWeekBtn.addEventListener("click", () => {
-      if (previousWeekKey) loadPublicWeek(previousWeekKey);
+      if (!previousWeekKey) return;
+      clearPublicationHash();
+      loadPublicWeek(previousWeekKey);
     });
     nextWeekBtn.addEventListener("click", () => {
-      if (nextWeekKey) loadPublicWeek(nextWeekKey);
+      if (!nextWeekKey) return;
+      clearPublicationHash();
+      loadPublicWeek(nextWeekKey);
     });
 
     async function bootstrap() {
@@ -3986,7 +4209,7 @@
       await checkAuth();
       const hash = (location.hash || "").toLowerCase();
       if (hash === "#desk" || hash === "#login") openAuthDialog();
-      await loadPublicWeek();
+      await loadPublicWeek(requestedWeekKey(), { applyDeepLink: true });
       await loadDeskDates();
       await loadPendingDrafts();
       await loadDigests();

@@ -244,6 +244,15 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   10. Console refresh: approve, publish or generate, and verify both the queue and the day counters update while the selected day is kept — except generation, which moves the desk to today, where the new draft is filed.
   11. Language: switch `RU | EN` and verify every day label and counter is relabelled without a refetch, and that the date field's accessible name names the service timezone.
 
+- [ ] share button on each public daily post and weekly digest
+  1. Open the public feed as a guest. Every daily-post card and every Sunday digest card shows **Поделиться** / **Share** under the meta line. The editorial desk draft preview does not.
+  2. Desktop: click the control, confirm the success toast, paste the clipboard into a new tab. The URL keeps the locale path (`/` or `/en/`), has `?week=<Sunday ISO date>`, and a `#post-{id}` or `#digest` hash. The same week loads and the matching card is scrolled into view with a brief highlight. The path is not `/news/{id}` from `public_url`.
+  3. Open a previous week's post via **Предыдущая**, share it, and confirm the `week` query is that week's key — the recipient does not land on the current week.
+  4. Open `/en/` (or switch to EN), share a card, and confirm the copied URL starts with `/en/`.
+  5. Phone: the control opens the system share sheet; cancelling it does not show an error toast.
+  6. After Hide or Unpublish of the shared item, opening the old link does not reveal the hidden text and shows the «publication unavailable» toast when the card is gone.
+  7. `/#desk` still opens the editorial sign-in dialog.
+
 Evidence to capture per scenario:
 
 - API request/response payloads.

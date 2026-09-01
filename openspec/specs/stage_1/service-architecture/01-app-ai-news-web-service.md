@@ -78,7 +78,7 @@ Implementation status:
 4. При `approved` до дедлайна:
    - scheduler tick в/после `publish_time` публикует при `SCHEDULER_AUTO_PUBLISH_APPROVED=true`;
    - `/ops/publish-approved` может опубликовать approved draft немедленно;
-   - сохраняет строку `published_posts`; `public_url` вычисляется API как `/news/{integer id}`, но такой HTML-route не зарегистрирован.
+   - сохраняет строку `published_posts`; `public_url` вычисляется API как `/news/{integer id}`, но такой HTML-route не зарегистрирован. Кнопка «Поделиться» в публичной ленте копирует клиентский URL `/?week={week_key}#post-{id}`, а не это поле.
 5. При `rejected` фиксирует событие отказа и оставляет возможность reopen/regenerate.
 6. При timeout SLA фиксирует `expired_sla`, не публикует автоматически и оставляет ручной lifecycle доступным.
 
@@ -198,7 +198,7 @@ sequenceDiagram
 Сверка с фактическим Stage 1 (чтобы не путать при беглом чтении):
 - `week_key` сейчас — ISO-дата воскресенья (`2026-08-02`), не ISO week (`2026-W31`);
 - статус черновика в API/БД — поле `state`, не `status` / `final_status`;
-- `public_url` вычисляется как `/news/{integer id}` и не хранится; slug вида `/news/post-...` не используется;
+- `public_url` вычисляется как `/news/{integer id}` и не хранится; slug вида `/news/post-...` не используется; кнопка «Поделиться» копирует `/?week={week_key}#post-{id}` на SPA, а не `public_url`;
 - в текущем коде используются методы `AINewsService`, а не функции ниже.
 
 ### 6.1 `plan_daily_topic(run_date) -> TopicPlan`

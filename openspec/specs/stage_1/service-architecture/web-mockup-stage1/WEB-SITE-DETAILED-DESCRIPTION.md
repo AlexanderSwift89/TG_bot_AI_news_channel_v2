@@ -74,6 +74,7 @@
 
 - блок `Сводка дня` отображается только для модератора.
 - карточки недели выводятся по правилу актуальности: чем ближе календарная дата материала к текущей дате, тем выше он на странице. Daily-пост берёт `post_date`, воскресный дайджест — `week_key`. Public digest поэтому стоит выше всех daily-постов той же недели.
+- у каждой публичной карточки daily-поста и воскресного дайджеста есть кнопка «Поделиться»: на сенсорном устройстве открывается системный лист, иначе копируется клиентский URL `/?week={week_key}#post-{id}` или `#digest` (английский документ — `/en/`). Ссылка открывает ту же неделю и прокручивает к карточке. Поле API `public_url` в ссылку не копируется.
 
 ### 3.2 Кабинет модератора
 
@@ -217,7 +218,7 @@ Approve → Publish.
 
 При Reject сервис сохраняет `state:"rejected"` и предоставляет reopen/regenerate. Доступность всех кнопок определяется `allowed_actions` из backend.
 
-Публичные latest/detail ответы обернуты в `{"item": ...}`; модераторские списки — в `{"items":[...]}`. Недельная страница возвращает `posts[]`, nullable `digest`, prev/next week keys и `is_empty`. Prev/next указывают только на ближайшие недели с public-контентом; пустые недели недоступны, а граничная кнопка отключена. Empty state показывается только если весь архив пуст. Digest также использует `item` и поля `week_key`, `body_ru`, `source_links`, `published_at`, `title`, `public_url`. Публичный UI показывает digest выше `posts[]` той же недели: ключ актуальности дайджеста — `week_key` (воскресенье), ключ daily-поста — `post_date`.
+Публичные latest/detail ответы обернуты в `{"item": ...}`; модераторские списки — в `{"items":[...]}`. Недельная страница возвращает `posts[]`, nullable `digest`, prev/next week keys и `is_empty`. Prev/next указывают только на ближайшие недели с public-контентом; пустые недели недоступны, а граничная кнопка отключена. Empty state показывается только если весь архив пуст. Digest также использует `item` и поля `week_key`, `body_ru`, `source_links`, `published_at`, `title`, `public_url`. Публичный UI показывает digest выше `posts[]` той же недели: ключ актуальности дайджеста — `week_key` (воскресенье), ключ daily-поста — `post_date`. Кнопка «Поделиться» копирует `/?week={week_key}#post-{id}` или `#digest` на документе локали, а не `public_url`.
 
 Pipeline limitation: backend не хранит runs. И `/latest`, и `/{run_id}` строят статус по самому новому draft; произвольный `run_id` только повторяется в ответе и не влияет на выборку.
 
@@ -230,12 +231,13 @@ Pipeline limitation: backend не хранит runs. И `/latest`, и `/{run_id}
 - `/moderation` — кабинет модератора;
 - `/ops/pipeline` — состояние pipeline.
 
-Фактически зарегистрирован только UI route `/`. Значения `public_url` вида `/news/{id}` и `/news/digest/{week_key}` в JSON логические и сейчас не routable.
+Фактически зарегистрирован только UI route `/` (и собранный `/en/`). Значения `public_url` вида `/news/{id}` и `/news/digest/{week_key}` в JSON логические и сейчас не routable. Кнопка «Поделиться» использует query+hash на той же SPA-странице: `/?week={week_key}#post-{id}` и `#digest`.
 
 Рекомендуемые компоненты:
 
 - `AuthPanel`;
 - `PublicPostCard`;
+- `ShareButton` (системный share или копирование `?week=` + якорь; не `public_url`);
 - `SourceLinksList` (лимит видимых пунктов: 3, overflow в `<details>`);
 - `DailySummaryWidget` (moderator-only);
 - `ModerationDecisionPanel`;
@@ -316,7 +318,7 @@ Standalone `web-mockup-stage1/index.html` — UX-макет:
 - не содержит реальной серверной авторизации;
 - не заменяет финальные API-контракты.
 
-Integrated `app/static/index.html` уже реализует login/logout через диалог «Вход для редакции», недельный public-архив с previous/next navigation и empty state, pending/publication queue, events, publish/unpublish/hide/restore/regenerate и latest pipeline поверх FastAPI. Главная содержит canonical/Open Graph/Schema.org metadata. Detail `/news/...` routes остаются логическими URL из API и отдельно не зарегистрированы, поэтому Stage 1 sitemap перечисляет только корень сайта.
+Integrated `app/static/index.html` уже реализует login/logout через диалог «Вход для редакции», недельный public-архив с previous/next navigation и empty state, кнопку «Поделиться» на карточках daily-поста и дайджеста (`?week=` + якорь), pending/publication queue, events, publish/unpublish/hide/restore/regenerate и latest pipeline поверх FastAPI. Главная содержит canonical/Open Graph/Schema.org metadata. Detail `/news/...` routes остаются логическими URL из API и отдельно не зарегистрированы, поэтому Stage 1 sitemap перечисляет только корень сайта.
 
 Назначение макета:
 

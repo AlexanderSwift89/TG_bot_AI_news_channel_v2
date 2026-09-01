@@ -210,7 +210,7 @@ sequenceDiagram
 
 ## 7. Граница MVP и целевая архитектура
 
-Целевыми, но не реализованными остаются: реальная подготовка T-3h, надежная доставка/dedup напоминаний, недельный shuffle тем, составной ranking relevance/quality/freshness, персистентные pipeline runs/correlation IDs, отдельные routable страницы `/news/...`, безопасное production-хранение учетных данных и сессий.
+Целевыми, но не реализованными остаются: реальная подготовка T-3h, надежная доставка/dedup напоминаний, недельный shuffle тем, составной ranking relevance/quality/freshness, персистентные pipeline runs/correlation IDs, отдельные routable страницы `/news/...` (кнопка «Поделиться» открывает карточку через `?week=` и якорь на существующей SPA), безопасное production-хранение учетных данных и сессий.
 
 ## 8. Критерии готовности implemented MVP
 
