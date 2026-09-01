@@ -501,37 +501,60 @@
       font-size: clamp(26px, 3.4vw, 44px);
     }
 
+    .archive-item-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 20px;
+    }
+
+    .archive-item-head .meta {
+      flex: 1 1 auto;
+      min-width: 0;
+      margin-bottom: 0;
+      padding-top: 2px;
+    }
+
     .share-btn {
+      flex: 0 0 44px;
       display: inline-flex;
       align-items: center;
-      gap: 8px;
-      width: auto;
-      margin: 4px 0 20px;
-      padding: 8px 14px;
-      color: var(--accent);
-      background: var(--accent-soft);
-      border-color: #c8d7f5;
-      font-size: 12px;
-      font-weight: 800;
-      letter-spacing: 0.06em;
-      text-transform: uppercase;
+      justify-content: center;
+      align-self: flex-start;
+      width: 44px;
+      min-width: 44px;
+      min-height: 44px;
+      height: 44px;
+      margin: -11px 0;
+      padding: 0;
+      color: var(--ink-soft);
+      background: transparent;
+      border-color: transparent;
+      border-radius: 50%;
     }
 
     .share-btn:hover:not(:disabled) {
-      background: #dce6fb;
-      border-color: var(--accent);
+      color: var(--accent);
+      background: var(--accent-soft);
+      border-color: transparent;
+      transform: none;
+    }
+
+    .digest-item .share-btn:hover:not(:disabled) {
+      background: rgba(255, 253, 248, 0.72);
     }
 
     .share-btn-icon {
       display: inline-flex;
-      width: 16px;
-      height: 16px;
+      width: 20px;
+      height: 20px;
     }
 
     .share-btn-icon svg {
       display: block;
-      width: 16px;
-      height: 16px;
+      width: 20px;
+      height: 20px;
     }
 
     .archive-item.is-shared-target {
@@ -1303,7 +1326,7 @@
       .card { padding: 22px 18px; border-radius: var(--radius); }
       .button-group { display: grid; grid-template-columns: 1fr 1fr; }
       .btn { width: 100%; }
-      .share-btn { width: auto; }
+      .share-btn { width: 44px; min-width: 44px; }
       .week-nav { grid-template-columns: 44px minmax(0, 1fr) 44px; gap: 8px; }
       .week-nav .btn {
         width: 44px;
@@ -2984,13 +3007,12 @@
       button.type = "button";
       button.className = "btn share-btn";
       button.setAttribute("aria-label", t("share.aria", { title: heading }));
+      button.title = t("share.label");
       const icon = document.createElement("span");
       icon.className = "share-btn-icon";
       icon.setAttribute("aria-hidden", "true");
       icon.innerHTML = SHARE_ICON_SVG;
-      const label = document.createElement("span");
-      label.textContent = t("share.label");
-      button.append(icon, label);
+      button.append(icon);
       button.addEventListener("click", () => {
         sharePublication(item, isDigest, weekKey);
       });
@@ -3025,7 +3047,10 @@
       const weekKey = isWeekKey(currentWeekKey)
         ? currentWeekKey
         : (isDigest && item ? item.week_key : null);
-      article.append(title, meta, createShareButton(item, isDigest, heading, weekKey));
+      const head = document.createElement("div");
+      head.className = "archive-item-head";
+      head.append(meta, createShareButton(item, isDigest, heading, weekKey));
+      article.append(title, head);
       if (item.image_url) {
         const cover = document.createElement("img");
         cover.className = "cover";

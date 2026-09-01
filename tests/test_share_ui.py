@@ -76,8 +76,21 @@ def test_archive_cards_get_a_share_button_and_anchor() -> None:
     )
     assert "publicationAnchor(item, isDigest)" in card
     assert "if (anchor) article.id = anchor" in card
-    assert "createShareButton(item, isDigest, heading, weekKey)" in card
+    assert 'head.className = "archive-item-head"' in card
+    assert "head.append(meta, createShareButton(item, isDigest, heading, weekKey))" in card
     assert "item.public_url" not in card
+
+
+def test_share_button_is_icon_only() -> None:
+    helper = _function_body(
+        _index_html(),
+        "function createShareButton(",
+        "function createArchiveItem(",
+    )
+    assert "button.title = t(\"share.label\")" in helper
+    assert "button.append(icon)" in helper
+    assert "label.textContent" not in helper
+    assert 't("share.aria"' in helper
 
 
 def test_share_url_builder_ignores_logical_public_url() -> None:
@@ -207,6 +220,8 @@ def test_mobile_share_button_does_not_stretch_full_width() -> None:
     block = html[html.index("@media (max-width: 680px)"):html.index("@media (max-width: 390px)")]
 
     assert ".btn { width: 100%; }" in block
-    assert ".share-btn { width: auto; }" in block
+    assert ".share-btn { width: 44px; min-width: 44px; }" in block
     assert "scroll-margin-top: 24px" in html
     assert ".archive-item.is-shared-target" in html
+    assert ".archive-item-head" in html
+    assert "justify-content: space-between" in html

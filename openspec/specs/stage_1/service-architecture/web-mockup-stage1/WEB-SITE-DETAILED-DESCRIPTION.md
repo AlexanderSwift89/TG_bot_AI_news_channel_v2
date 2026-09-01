@@ -74,7 +74,7 @@
 
 - блок `Сводка дня` отображается только для модератора.
 - карточки недели выводятся по правилу актуальности: чем ближе календарная дата материала к текущей дате, тем выше он на странице. Daily-пост берёт `post_date`, воскресный дайджест — `week_key`. Public digest поэтому стоит выше всех daily-постов той же недели.
-- у каждой публичной карточки daily-поста и воскресного дайджеста есть кнопка «Поделиться»: на сенсорном устройстве открывается системный лист, иначе копируется клиентский URL `/?week={week_key}#post-{id}` или `#digest` (английский документ — `/en/`). Ссылка открывает ту же неделю и прокручивает к карточке. Поле API `public_url` в ссылку не копируется.
+- у каждой публичной карточки daily-поста и воскресного дайджеста справа в строке мета есть иконка «Поделиться» без текстовой подписи: на сенсорном устройстве открывается системный лист, иначе копируется клиентский URL `/?week={week_key}#post-{id}` или `#digest` (английский документ — `/en/`). Ссылка открывает ту же неделю и прокручивает к карточке. Поле API `public_url` в ссылку не копируется.
 
 ### 3.2 Кабинет модератора
 
@@ -237,7 +237,7 @@ Pipeline limitation: backend не хранит runs. И `/latest`, и `/{run_id}
 
 - `AuthPanel`;
 - `PublicPostCard`;
-- `ShareButton` (системный share или копирование `?week=` + якорь; не `public_url`);
+- `ShareButton` (иконка справа в строке мета; системный share или копирование `?week=` + якорь; не `public_url`);
 - `SourceLinksList` (лимит видимых пунктов: 3, overflow в `<details>`);
 - `DailySummaryWidget` (moderator-only);
 - `ModerationDecisionPanel`;
@@ -318,7 +318,7 @@ Standalone `web-mockup-stage1/index.html` — UX-макет:
 - не содержит реальной серверной авторизации;
 - не заменяет финальные API-контракты.
 
-Integrated `app/static/index.html` уже реализует login/logout через диалог «Вход для редакции», недельный public-архив с previous/next navigation и empty state, кнопку «Поделиться» на карточках daily-поста и дайджеста (`?week=` + якорь), pending/publication queue, events, publish/unpublish/hide/restore/regenerate и latest pipeline поверх FastAPI. Главная содержит canonical/Open Graph/Schema.org metadata. Detail `/news/...` routes остаются логическими URL из API и отдельно не зарегистрированы, поэтому Stage 1 sitemap перечисляет только корень сайта.
+Integrated `app/static/index.html` уже реализует login/logout через диалог «Вход для редакции», недельный public-архив с previous/next navigation и empty state, иконку «Поделиться» справа в строке мета карточек daily-поста и дайджеста (`?week=` + якорь), pending/publication queue, events, publish/unpublish/hide/restore/regenerate и latest pipeline поверх FastAPI. Главная содержит canonical/Open Graph/Schema.org metadata. Detail `/news/...` routes остаются логическими URL из API и отдельно не зарегистрированы, поэтому Stage 1 sitemap перечисляет только корень сайта.
 
 Назначение макета:
 

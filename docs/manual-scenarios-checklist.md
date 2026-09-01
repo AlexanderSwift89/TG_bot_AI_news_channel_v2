@@ -245,7 +245,7 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   11. Language: switch `RU | EN` and verify every day label and counter is relabelled without a refetch, and that the date field's accessible name names the service timezone.
 
 - [ ] share button on each public daily post and weekly digest
-  1. Open the public feed as a guest. Every daily-post card and every Sunday digest card shows **Поделиться** / **Share** under the meta line. The editorial desk draft preview does not.
+  1. Open the public feed as a guest. Every daily-post card and every Sunday digest card shows an icon-only share control on the **right of the meta line**, with no visible «Поделиться» / «Share» label and no extra row below the byline. The accessible name remains «Поделиться: {title}» / «Share: {title}». The editorial desk draft preview does not have the control.
   2. Desktop: click the control, confirm the success toast, paste the clipboard into a new tab. The URL keeps the locale path (`/` or `/en/`), has `?week=<Sunday ISO date>`, and a `#post-{id}` or `#digest` hash. The same week loads and the matching card is scrolled into view with a brief highlight. The path is not `/news/{id}` from `public_url`.
   3. Open a previous week's post via **Предыдущая**, share it, and confirm the `week` query is that week's key — the recipient does not land on the current week.
   4. Open `/en/` (or switch to EN), share a card, and confirm the copied URL starts with `/en/`.

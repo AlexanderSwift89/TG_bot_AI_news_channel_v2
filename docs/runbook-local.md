@@ -431,7 +431,7 @@ Minimum check:
 1. Refresh the web page after section 7.4.
 2. Confirm the published post text is present.
 3. Confirm source links and image are rendered.
-4. On the daily-post card (and the Sunday digest card, if present) click **Share**. On desktop the URL is copied and a toast confirms it. Paste the URL in a new tab: the same week and the same card open (`?week=` plus `#post-{id}` / `#digest`), not a `/news/...` path.
+4. On the daily-post card (and the Sunday digest card, if present) click the **Share** icon on the right of the meta line (there is no visible label). On desktop the URL is copied and a toast confirms it. Paste the URL in a new tab: the same week and the same card open (`?week=` plus `#post-{id}` / `#digest`), not a `/news/...` path.
 5. If UI and `/feed` diverge, capture both outputs and treat as publication regression.
 6. For this real-provider path, confirm the article is not the local meta template with `Тема дня:` and that `image_url` is a provider URL, not a local `data:image/svg+xml;base64,...` cover.
 
