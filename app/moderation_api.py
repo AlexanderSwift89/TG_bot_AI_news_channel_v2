@@ -19,8 +19,7 @@ from pydantic import BaseModel, Field
 from app.config import Settings
 from app.calendar_logic import digest_window_dates, draft_generation_time, week_key_for_date
 from app.content_generation import (
-    WEEKLY_DIGEST_HEADER,
-    WEEKLY_DIGEST_HEADER_EN,
+    digest_headline,
     generated_by_label,
     provider_label,
 )
@@ -104,6 +103,22 @@ def verify_password(password: str, encoded_hash: str) -> bool:
         iterations,
     ).hex()
     return secrets.compare_digest(derived, expected)
+
+
+def digest_window_bounds(week_key: str) -> tuple[str | None, str | None]:
+    """Monday-Saturday window a digest covers, as ISO dates.
+
+    A `week_key` written before the Sunday rule, or otherwise unparsable, yields
+    `(None, None)` instead of an exception: a card without a readable week still
+    has to render its headline.
+    """
+
+    try:
+        sunday = date.fromisoformat(str(week_key))
+        window = digest_window_dates(sunday)
+    except (TypeError, ValueError):
+        return None, None
+    return window[0].isoformat(), sunday.isoformat()
 
 
 def build_app(settings: Settings, service: AINewsService) -> FastAPI:
@@ -301,9 +316,6 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         fallback = "Общий пост дня" if language == "ru" else "Daily story"
         stripped = (text or "").strip()
         line = stripped.splitlines()[0] if stripped else fallback
-        # Both language editions of a digest open with their own marker line.
-        line = line.replace(WEEKLY_DIGEST_HEADER, "AI Digest")
-        line = line.replace(WEEKLY_DIGEST_HEADER_EN, "AI Digest")
         line = line.replace("**", "").replace("__", "").replace("`", "").lstrip("# ")
         return line[:110]
 
@@ -728,16 +740,21 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         content_provider = metadata.get("content_provider")
         image_provider = metadata.get("image_provider")
         body_en = row["body_en"] if "body_en" in row_keys else None
+        # The covered week travels with the digest so a card can render it as a
+        # subtitle without reloading the week it belongs to.
+        window_start, window_end = digest_window_bounds(row["week_key"])
         return {
             "week_key": row["week_key"],
+            "window_start": window_start,
+            "window_end": window_end,
             "body_ru": row["body_ru"],
             "body_en": body_en,
             "image_url": row["image_url"],
             "source_links": parse_source_links(row["source_links_json"]),
             "published_at": row["created_at"],
-            "title": f"AI Digest: неделя {row['week_key']}",
-            "title_ru": f"AI Digest: неделя {row['week_key']}",
-            "title_en": f"AI Digest: week of {row['week_key']}",
+            "title": digest_headline(row["body_ru"]),
+            "title_ru": digest_headline(row["body_ru"]),
+            "title_en": digest_headline(body_en, "en") if body_en else None,
             "public_url": f"/news/digest/{row['week_key']}",
             "content_provider": content_provider,
             "image_provider": image_provider,
@@ -1362,6 +1379,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             (week_key,),
         ).fetchone()
         metadata = parse_metadata(digest["metadata_json"]) if digest is not None else {}
+        digest_body_ru = digest["body_ru"] if digest is not None else None
+        digest_body_en = digest["body_en"] if digest is not None else None
         actions: list[str] = []
         if post_rows:
             actions.append("regenerate")
@@ -1376,11 +1395,11 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "week_key": week_key,
             "window_start": window[0],
             "window_end": week_key,
-            "title": f"AI Digest: неделя {week_key}",
-            "title_ru": f"AI Digest: неделя {week_key}",
-            "title_en": f"AI Digest: week of {week_key}",
-            "body_ru": digest["body_ru"] if digest is not None else None,
-            "body_en": digest["body_en"] if digest is not None else None,
+            "title": digest_headline(digest_body_ru),
+            "title_ru": digest_headline(digest_body_ru),
+            "title_en": digest_headline(digest_body_en, "en") if digest_body_en else None,
+            "body_ru": digest_body_ru,
+            "body_en": digest_body_en,
             "image_url": digest["image_url"] if digest is not None else None,
             "content_provider": metadata.get("content_provider"),
             "image_provider": metadata.get("image_provider"),

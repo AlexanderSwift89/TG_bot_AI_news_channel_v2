@@ -61,9 +61,15 @@ TOPIC_LABELS_EN = {
 # Topic used for the Sunday digest cover; it is not part of `DAILY_TOPICS`.
 WEEKLY_DIGEST_TOPIC = "weekly_digest"
 
-# First line of every digest body; the UI and `build_title()` recognise it as a digest.
+# First line of every digest body; the UI and `digest_headline()` recognise it as
+# a digest. It is a marker, not the title: the title is the headline that follows.
 WEEKLY_DIGEST_HEADER = "Недельный AI digest:"
 WEEKLY_DIGEST_HEADER_EN = "Weekly AI digest:"
+
+# Shown instead of a headline while a digest has no body yet, or when the body
+# carries nothing but the marker line.
+DIGEST_TITLE_FALLBACK = "Недельный дайджест"
+DIGEST_TITLE_FALLBACK_EN = "Weekly digest"
 
 # Publication languages. `ru` is the source of truth, `en` is derived from it.
 LANGUAGES = ("ru", "en")
@@ -86,6 +92,30 @@ PROVIDER_LABELS = {
 def topic_label(topic: str, language: str = "ru") -> str:
     labels = TOPIC_LABELS_EN if language == "en" else TOPIC_LABELS_RU
     return labels.get(topic, topic)
+
+
+def digest_headline(body: str | None, language: str = "ru") -> str:
+    """Title of a weekly digest: the headline its body opens with.
+
+    A digest body starts with `WEEKLY_DIGEST_HEADER` (or its English
+    counterpart) and carries the model-written headline of the week on the next
+    content line. That headline is the digest's title; the week the digest
+    covers belongs to the subtitle, so it is deliberately not spliced in here.
+    A body that is empty or holds nothing but the marker falls back to a
+    neutral label.
+    """
+
+    fallback = DIGEST_TITLE_FALLBACK_EN if language == "en" else DIGEST_TITLE_FALLBACK
+    for raw_line in str(body or "").splitlines():
+        line = raw_line.strip()
+        # A model sometimes writes the marker and the headline on one line.
+        for marker in (WEEKLY_DIGEST_HEADER, WEEKLY_DIGEST_HEADER_EN):
+            if line.startswith(marker):
+                line = line[len(marker):].strip()
+        line = line.replace("**", "").replace("__", "").replace("`", "").lstrip("# ").strip()
+        if line:
+            return line[:HEADLINE_MAX_CHARS]
+    return fallback
 
 
 def provider_label(provider: str | None) -> str:

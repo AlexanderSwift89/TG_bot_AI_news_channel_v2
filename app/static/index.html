@@ -1869,6 +1869,7 @@
         "digest.notBuilt": "Дайджест ещё не собран. Нажмите «Перегенерировать», чтобы собрать его из публикаций недели.",
         "digest.noPosts": "На этой неделе нет публичных публикаций, из которых можно собрать дайджест.",
         "digest.week": "Неделя {start} — {end}",
+        "digest.weekSubtitle": "за неделю {range}",
         "digest.coverFailed": "Последняя попытка генерации обложки не удалась: {reason}.",
         "digest.label": "Воскресный дайджест",
         "digest.defaultTitle": "Недельный дайджест",
@@ -2058,6 +2059,7 @@
         "digest.notBuilt": "The digest has not been assembled yet. Use Regenerate to build it from the publications of the week.",
         "digest.noPosts": "This week has no public publications to build a digest from.",
         "digest.week": "Week of {start} — {end}",
+        "digest.weekSubtitle": "for the week of {range}",
         "digest.coverFailed": "The last cover generation attempt failed: {reason}.",
         "digest.label": "Sunday digest",
         "digest.defaultTitle": "Weekly digest",
@@ -2358,6 +2360,16 @@
       return `${dayMonth.format(start)} — ${dayMonth.format(end)} ${year}`;
     }
 
+    // Subtitle fragment naming the week a digest covers. The API sends the
+    // window with the digest; a card from an older payload simply omits it
+    // rather than guessing the dates.
+    function digestWeekLabel(item) {
+      const start = item && item.window_start;
+      const end = item && item.window_end;
+      if (!start || !end) return "";
+      return ` · ${t("digest.weekSubtitle", { range: formatWeekRange(start, end) })}`;
+    }
+
     function formatPublishStamp(value) {
       if (!value) return "n/a";
       // published_at is UTC-naive ISO from the API; interpret as UTC and render in Europe/Moscow.
@@ -2467,7 +2479,13 @@
       return normalizeDisplayStructure(stripped);
     }
 
-    function renderEditorialText(container, value, omitFirstLine = false) {
+    // Leading lines the body renderer drops because the card already carries them
+    // above the text: a daily post hands over its headline, a digest hands over
+    // the marker line plus the headline that became the card title.
+    const POST_LEAD_LINES = 1;
+    const DIGEST_LEAD_LINES = 2;
+
+    function renderEditorialText(container, value, omitLeadingLines = 0) {
       container.replaceChildren();
       let text = cleanDisplayText(value);
       if (!text) {
@@ -2476,13 +2494,15 @@
         container.appendChild(paragraph);
         return;
       }
-      if (omitFirstLine) {
+      const leadLines = Number(omitLeadingLines) || 0;
+      for (let dropped = 0; dropped < leadLines; dropped += 1) {
         const lines = text.split("\n");
         const firstContentLine = lines.findIndex((line) => line.trim());
-        if (firstContentLine >= 0 && lines.length > firstContentLine + 1) {
-          lines.splice(firstContentLine, 1);
-          text = lines.join("\n").trim();
-        }
+        // Never strip the last remaining line: a card with a title and no body
+        // reads as broken content, not as a tidy card.
+        if (firstContentLine < 0 || lines.length <= firstContentLine + 1) break;
+        lines.splice(firstContentLine, 1);
+        text = lines.join("\n").trim();
       }
       const blocks = text.split(/\n{2,}/).map((block) => block.trim()).filter(Boolean);
       blocks.forEach((block) => {
@@ -3072,8 +3092,9 @@
       const credit = item.generated_by ? ` · ${t("common.aiCredit")}: ${item.generated_by}` : "";
       const edition = localizedBody(item);
       const shown = edition.fallback ? (currentLanguage === "en" ? "RU" : "EN") : currentLanguage.toUpperCase();
+      const digestWeek = isDigest ? digestWeekLabel(item) : "";
       meta.textContent = isDigest
-        ? `${t("digest.label")} · ${formatPublishStamp(item.published_at)}${credit}`
+        ? `${t("digest.label")}${digestWeek} · ${formatPublishStamp(item.published_at)}${credit}`
         : `${item.post_date} · ${formatPublishStamp(item.published_at)} · ${shown}${credit}`;
       if (edition.fallback) {
         // A record written before the bilingual feature carries one language only.
@@ -3099,7 +3120,11 @@
       }
       const body = document.createElement("div");
       body.className = "post-text";
-      renderEditorialText(body, edition.text, true);
+      renderEditorialText(
+        body,
+        edition.text,
+        isDigest ? DIGEST_LEAD_LINES : POST_LEAD_LINES,
+      );
       article.appendChild(body);
       const sourceLabel = document.createElement("div");
       sourceLabel.className = "label";
@@ -3295,7 +3320,11 @@
       const manualMeta = draft.manual_day_post ? " · manual off-schedule post" : "";
       document.getElementById("draftMeta").textContent = `${draft.state}${publicationMeta}${manualMeta} · ${bodyLength} characters · ${provider} · due ${formatDate(draft.moderation_deadline_at)}`;
       const draftEdition = localizedBody(draft);
-      renderEditorialText(document.getElementById("draftBody"), draftEdition.text, true);
+      renderEditorialText(
+        document.getElementById("draftBody"),
+        draftEdition.text,
+        POST_LEAD_LINES,
+      );
       renderTranslationNotice(draft);
       const cover = document.getElementById("draftCover");
       if (draft.image_url) {
@@ -3979,7 +4008,7 @@
         document.getElementById("digestBody"),
         digestEdition.text
           || (digest.post_count ? t("digest.notBuilt") : t("digest.noPosts")),
-        Boolean(digestEdition.text),
+        digestEdition.text ? DIGEST_LEAD_LINES : 0,
       );
       renderSourceLinks(
         document.getElementById("digestSources"),
