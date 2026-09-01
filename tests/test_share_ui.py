@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -30,13 +31,24 @@ def _require_node() -> str:
 
 
 def _run_node(script: str) -> str:
-    completed = subprocess.run(
-        [_require_node(), "-e", script],
-        check=True,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    )
+    """Run `script` from a file rather than through `node -e`.
+
+    The script carries whole slices of `index.html`, translation dictionaries
+    included, and a command line has a hard length ceiling -- 32 KiB on Windows.
+    Passing it inline made the suite fail with `WinError 206` the moment a
+    dictionary grew, which is a property of the harness, not of the code it tests.
+    """
+
+    with tempfile.TemporaryDirectory() as workdir:
+        entry = Path(workdir) / "case.mjs"
+        entry.write_text(script, encoding="utf-8")
+        completed = subprocess.run(
+            [_require_node(), str(entry)],
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
     return completed.stdout
 
 

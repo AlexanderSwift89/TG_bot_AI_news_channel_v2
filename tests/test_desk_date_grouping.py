@@ -425,7 +425,45 @@ def test_repicking_the_open_day_reloads_it_instead_of_doing_nothing() -> None:
     # previous load of that same day failed.
     assert "next === deskSelectedDate) return" not in body
     assert "const sameDay = next === deskSelectedDate;" in body
-    assert "await loadPendingDrafts();" in body
+    assert "loadPendingDrafts()" in body
+
+
+def test_switching_day_refreshes_the_counters_with_the_queue() -> None:
+    html = _index_html()
+    start = html.index("async function selectDeskDate")
+    body = html[start : html.index("async function loadDeskDates", start)]
+
+    # Reloading only the queue left the sidebar quoting a count from whenever the
+    # index was last fetched, so a change made anywhere else showed up in the list of
+    # posts while the chip still claimed the old number.
+    assert "loadDeskDates()" in body
+    assert "loadPendingDrafts()" in body
+
+
+def test_a_day_that_could_not_be_read_is_not_drawn_as_an_empty_one() -> None:
+    html = _index_html()
+    loader = html[html.index("async function loadPendingDrafts") : html.index("async function loadPipeline")]
+    queue = html[html.index("function renderQueue()") : html.index("async function loadPendingDrafts")]
+
+    # An empty day and an unreadable one report different counts against the same
+    # chip, so they must not share a message.
+    assert "deskDayError = error.message" in loader
+    assert 'deskDayError = "";' in loader
+    assert "desk.dayLoadFailed" in queue
+
+
+def test_the_day_header_quotes_no_count_when_the_day_failed_to_load() -> None:
+    html = _index_html()
+    body = html[html.index("function deskGroupHeader()") : html.index("function renderQueue()")]
+
+    assert "pendingDrafts.length && !deskDayError" in body
+
+
+def test_both_editions_carry_the_failed_day_message() -> None:
+    html = _index_html()
+
+    for language in ("ru", "en"):
+        assert '"desk.dayLoadFailed"' in _i18n_block(html, language)
 
 
 def test_the_date_list_scrolls_by_whole_rows() -> None:

@@ -1849,6 +1849,7 @@
         "desk.dateNone": "Материалов пока нет ни за один день.",
         "desk.dayCount": "{count} мат.",
         "desk.dayEmpty": "За {date} материалов нет. Выберите другую дату.",
+        "desk.dayLoadFailed": "Не удалось загрузить материалы за {date}: {detail}. Выберите дату ещё раз, чтобы повторить.",
         "digest.none": "Дайджест: неделя не выбрана",
         "digest.title": "Воскресный дайджест",
         "digest.metaEmpty": "week: n/a",
@@ -2037,6 +2038,7 @@
         "desk.dateNone": "No material on any day yet.",
         "desk.dayCount": "{count} item(s)",
         "desk.dayEmpty": "Nothing filed under {date}. Pick another date.",
+        "desk.dayLoadFailed": "Could not load the material filed under {date}: {detail}. Pick the date again to retry.",
         "digest.none": "Digest: no week selected",
         "digest.title": "Sunday digest",
         "digest.metaEmpty": "week: n/a",
@@ -2257,6 +2259,9 @@
     let deskSelectedDate = null;
     let deskToday = null;
     let deskTimezone = "";
+    // Set when the selected day could not be read, so an unreadable day is never
+    // drawn as an empty one.
+    let deskDayError = "";
     let lastDaySummary = null;
     let actionInFlight = false;
     let generationInFlight = false;
@@ -3426,7 +3431,13 @@
         scheduleInputDirty = false;
       }
       renderDeskDateNav();
-      await loadPendingDrafts();
+      // The day counters and the day itself are one view. Refreshing only the queue
+      // left the sidebar quoting a count from whenever the index was last fetched,
+      // so a change made anywhere else -- a second moderator, the scheduler, an API
+      // client -- showed up in the list of posts while the chip still claimed the
+      // old number. Both halves are reloaded, and `/api/moderation/dates` is built
+      // to be cheap enough for exactly that.
+      await Promise.all([loadDeskDates(), loadPendingDrafts()]);
     }
 
     async function loadDeskDates() {
@@ -3456,7 +3467,7 @@
       const label = document.createElement("span");
       label.textContent = formatDeskDay(deskSelectedDate);
       header.append(label);
-      if (pendingDrafts.length) {
+      if (pendingDrafts.length && !deskDayError) {
         const count = document.createElement("span");
         count.className = "queue-group-count";
         count.textContent = t("desk.dayCount", { count: pendingDrafts.length });
@@ -3470,11 +3481,18 @@
         queueList.replaceChildren();
         const empty = document.createElement("div");
         empty.className = "notice";
-        // An empty day and an empty desk are different states: the first one tells the
-        // moderator where to look next, the second has nothing to point at.
-        empty.textContent = deskSelectedDate
-          ? t("desk.dayEmpty", { date: formatDeskDay(deskSelectedDate) })
-          : t("desk.queueEmpty");
+        // Three different states, and they must not be confused: the day could not be
+        // read, the day is genuinely empty, or the desk has nothing at all.
+        if (deskDayError) {
+          empty.textContent = t("desk.dayLoadFailed", {
+            date: formatDeskDay(deskSelectedDate),
+            detail: deskDayError,
+          });
+        } else {
+          empty.textContent = deskSelectedDate
+            ? t("desk.dayEmpty", { date: formatDeskDay(deskSelectedDate) })
+            : t("desk.queueEmpty");
+        }
         if (deskSelectedDate) queueList.appendChild(deskGroupHeader());
         queueList.appendChild(empty);
         selectedDraftId = null;
@@ -3532,6 +3550,7 @@
     async function loadPendingDrafts() {
       if (!isModeratorAuthorized) {
         pendingDrafts = [];
+        deskDayError = "";
         renderQueue();
         return;
       }
@@ -3543,8 +3562,13 @@
           : "";
         const data = await apiFetch(`/api/moderation/pending${query}`);
         pendingDrafts = Array.isArray(data.items) ? data.items : [];
-      } catch (_) {
+        deskDayError = "";
+      } catch (error) {
+        // Drawing a failed load as an empty day is what makes the counters look
+        // wrong: the chip keeps the count the server really has while the list
+        // claims the day holds nothing. Say that the day could not be read.
         pendingDrafts = [];
+        deskDayError = error.message || "unknown error";
       }
       renderQueue();
     }
@@ -4169,6 +4193,7 @@
       deskDateIndex = [];
       deskSelectedDate = null;
       deskToday = null;
+      deskDayError = "";
       activateTab(document.querySelector('.tab[data-tab="public-feed"]'));
       await loadDeskDates();
       await loadPendingDrafts();
