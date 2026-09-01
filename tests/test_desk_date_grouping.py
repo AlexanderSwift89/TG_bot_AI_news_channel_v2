@@ -376,6 +376,69 @@ def test_the_weekly_digest_list_styling_is_left_alone() -> None:
         assert selector in html, f"{selector} has no styling"
 
 
+def test_picking_a_day_commits_on_the_press_not_on_the_click() -> None:
+    html = _index_html()
+
+    # A row clipped by an edge of the date list scrolls itself into view when the
+    # press focuses it, leaving the pointer over a different row; the browser then
+    # fires no click at all and the day silently refuses to open. Committing on
+    # `pointerdown` happens before that scroll and cannot be stolen.
+    assert 'deskDateList.addEventListener("pointerdown"' in html
+
+
+def test_picking_a_day_still_works_without_a_pointer_press() -> None:
+    html = _index_html()
+
+    # Keyboard Enter, assistive technology and scripted clicks arrive as a click
+    # with no press in front of them, so the click path has to stay wired.
+    assert 'deskDateList.addEventListener("click"' in html
+    assert "function pickDeskDate(chip, fromPointer)" in html
+
+
+def test_one_press_does_not_load_the_day_twice() -> None:
+    html = _index_html()
+    start = html.index("function pickDeskDate(chip, fromPointer)")
+    body = html[start : html.index("deskDatePrevBtn.addEventListener", start)]
+
+    # A mouse press delivers pointerdown *and* click; the second one must be dropped.
+    assert "deskDatePressedDate" in body
+    assert "deskDatePressedAt" in body
+    assert "!fromPointer" in body
+
+
+def test_the_date_rows_are_wired_through_the_list_not_one_by_one() -> None:
+    html = _index_html()
+    start = html.index("function renderDeskDateNav()")
+    body = html[start : html.index("async function selectDeskDate", start)]
+
+    # The rows are thrown away and rebuilt on every render, so the handler lives on
+    # the container that survives them.
+    assert "item.addEventListener" not in body
+
+
+def test_repicking_the_open_day_reloads_it_instead_of_doing_nothing() -> None:
+    html = _index_html()
+    start = html.index("async function selectDeskDate")
+    body = html[start : html.index("async function loadDeskDates", start)]
+
+    # A silent no-op reads as a broken control, and it strands the moderator when the
+    # previous load of that same day failed.
+    assert "next === deskSelectedDate) return" not in body
+    assert "const sameDay = next === deskSelectedDate;" in body
+    assert "await loadPendingDrafts();" in body
+
+
+def test_the_date_list_scrolls_by_whole_rows() -> None:
+    html = _index_html()
+    list_rule = html[html.index(".queue-date-list {") : html.index("}", html.index(".queue-date-list {"))]
+    item_rule = html[html.index(".queue-date-item {") : html.index("}", html.index(".queue-date-item {"))]
+
+    # Snapping keeps the list from resting with a day clipped to a few pixels, which
+    # is the state that made the press unreliable in the first place.
+    assert "scroll-snap-type: y mandatory" in list_rule
+    assert "scroll-snap-align: start" in item_rule
+
+
 def test_the_timezone_label_is_set_from_script_not_from_a_static_attribute() -> None:
     html = _index_html()
 

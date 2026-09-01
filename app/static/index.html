@@ -1101,11 +1101,19 @@
       /* Nested inside the sidebar's own scroll: stop at its own end rather than
          carrying the gesture into the column behind it. */
       overscroll-behavior: contain;
+      /* Rows snap, so the list never rests with a day clipped to a few pixels at
+         an edge. Pressing such a sliver used to focus the row, which scrolled it
+         into view -- by more than the sliver was tall -- and moved it out from
+         under the pointer before the button came back up. The browser then fired
+         no click at all, and the day silently refused to open. */
+      scroll-snap-type: y mandatory;
+      scroll-padding-block: 2px;
       display: grid;
       gap: 4px;
     }
 
     .queue-date-item {
+      scroll-snap-align: start;
       display: flex;
       align-items: baseline;
       justify-content: space-between;
@@ -3352,10 +3360,6 @@
       return loadDecisionEvents(subjectId, digestHistoryBox);
     }
 
-    function deskDateEntry(dateValue) {
-      return deskDateIndex.find((item) => item.date === dateValue) || null;
-    }
-
     // The step buttons walk the index, not the calendar: they land on the next day
     // that actually carries material, however far back that is.
     function deskNeighbourDate(direction) {
@@ -3402,17 +3406,25 @@
         count.className = "queue-date-count";
         count.textContent = t("desk.dayCount", { count: entry.total });
         item.append(label, count);
-        item.addEventListener("click", () => selectDeskDate(entry.date));
+        // The click is handled once, on the list itself: these rows are thrown away
+        // and rebuilt on every render, so a listener per row is both wasteful and
+        // one more thing to lose track of.
         deskDateList.appendChild(item);
       });
     }
 
     async function selectDeskDate(dateValue) {
       const next = String(dateValue || "");
-      if (!next || next === deskSelectedDate) return;
+      if (!next) return;
+      // Picking the day that is already open reloads it rather than doing nothing:
+      // a silent no-op looks exactly like a broken control, and it leaves no way
+      // back when the previous load of this very day failed.
+      const sameDay = next === deskSelectedDate;
       deskSelectedDate = next;
-      selectedDraftId = null;
-      scheduleInputDirty = false;
+      if (!sameDay) {
+        selectedDraftId = null;
+        scheduleInputDirty = false;
+      }
       renderDeskDateNav();
       await loadPendingDrafts();
     }
@@ -4171,6 +4183,36 @@
       // with an empty group for it instead of silently snapping elsewhere.
       if (deskDateInput.value) selectDeskDate(deskDateInput.value);
       else deskDateInput.value = deskSelectedDate || "";
+    });
+
+    // Pressing a row that is clipped by an edge of this scroller focuses it, the
+    // browser scrolls it into view, and the row leaves the pointer before the button
+    // comes back up -- so no `click` is ever fired and the day silently refuses to
+    // open. Committing on the press happens before any of that and cannot be stolen.
+    //
+    // `click` stays wired all the same, because not every activation is preceded by a
+    // pointer press: keyboard Enter, assistive technology and scripted clicks arrive
+    // as a click alone. Whichever comes first wins; `deskDatePressed` swallows the
+    // second so one press does not reload the day twice.
+    let deskDatePressedDate = "";
+    let deskDatePressedAt = 0;
+
+    function pickDeskDate(chip, fromPointer) {
+      if (!chip) return;
+      const date = chip.dataset.deskDate || "";
+      const now = Date.now();
+      if (!fromPointer && date === deskDatePressedDate && now - deskDatePressedAt < 700) return;
+      deskDatePressedDate = fromPointer ? date : "";
+      deskDatePressedAt = fromPointer ? now : 0;
+      selectDeskDate(date);
+    }
+
+    deskDateList.addEventListener("pointerdown", (event) => {
+      pickDeskDate(event.target.closest(".queue-date-item"), true);
+    });
+
+    deskDateList.addEventListener("click", (event) => {
+      pickDeskDate(event.target.closest(".queue-date-item"), false);
     });
 
     deskDatePrevBtn.addEventListener("click", () => {
