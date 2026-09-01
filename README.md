@@ -85,6 +85,7 @@ Canonical Stage 1 API:
 - `GET /api/moderation/pending`, `GET /api/moderation/publications` - complete moderator work/publication history with backend-provided `allowed_actions`.
 - `POST /api/moderation/generate` - create today's daily draft on demand instead of waiting for `PUBLISH_TIME`. Repeating the call is allowed: it writes a new version next to the previous one, returns its id in `previous_draft_id` and moves it to `superseded`. Body `{"allow_skipped_day": true}` also creates the draft on a day the calendar skips (Saturday). Returns `409` when the date carries no daily post and the flag was not sent, and `400` with the provider reason when generation fails.
 - `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/regenerate-image`, `/regenerate-translation`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore` - reversible manual lifecycle. `regenerate-translation` rebuilds only `body_en` from the unchanged Russian text.
+- `POST /api/moderation/{draft_id}/schedule`, `/unschedule` - moderator-chosen publication time for an approved post (see "Manual publication time" below). The body of `/schedule` is `{"publish_at": "2026-09-02T18:45", "request_id": "optional", "comment_text": "optional"}`, where `publish_at` is a local moment in the service `TIMEZONE`. Returns `409` when the post is not `approved`, `422` for an unparsable moment, one in the past, or one beyond 90 days. `/unschedule` returns `409` when nothing is scheduled.
 - `GET /api/moderation/digests`, `POST /api/moderation/digests/{week_key}/approve|publish|reject|unpublish|hide|restore|reopen|regenerate|regenerate-image|regenerate-translation` - Sunday digest workspace with the same reversible lifecycle as a daily post.
 - `GET /api/moderation/providers`, `POST /api/moderation/providers` - read and change the networks used for generation. The body accepts `content_provider` (`auto|deepseek|gigachat|local`) and/or `image_provider` (`auto|yandexart|local`); at least one is required. Returns `422` for an unknown value, `409` for a provider whose API key is not configured.
 - `GET /api/moderation/{draft_id}/events` - moderation history.
@@ -325,6 +326,44 @@ Stage 1 content behavior:
 
 `regenerate` creates a new content variant without an attempt limit. It reads `news_normalized` (or `news_raw` as fallback) for the original calendar date and never mixes in current live feeds. It requests a fresh cover; if the image provider temporarily fails and the parent already has a valid cover, the child safely inherits that cover and records `image_fallback`, `image_inherited_from`, and the provider error in metadata. Without either a generated or inherited cover, regeneration fails with the actual provider reason. An empty historical corpus is also a moderator-visible error. The parent becomes `superseded` only after the child is successfully created.
 
+## Manual publication time
+
+`PUBLISH_TIME` is one time for the whole service, and **Publish** goes out immediately.
+Between the two, a moderator can give a single approved post its own moment.
+
+The control sits in **Editorial desk -> Время публикации**, below the generation buttons:
+a date-and-time field, **Запланировать** / **Отменить план**, and a status line. It is
+enabled only for a post in `approved`, because only a material already cleared for
+publication can be handed to the scheduler.
+
+- The typed value is read in the service `TIMEZONE`, and the field label names that
+  timezone (`Дата и время (Europe/Moscow)`). The browser's own timezone never enters the
+  round trip: the API returns a ready local string in `scheduled_publish_at_local`
+  alongside the naive-UTC `scheduled_publish_at` and the `timezone` itself.
+- A scheduled moment **overrides `PUBLISH_TIME` for that post**. Until it arrives a tick
+  returns `waiting_manual_publish_time` and publishes nothing, even with
+  `SCHEDULER_AUTO_PUBLISH_APPROVED=true`.
+- The moment is honoured before the calendar rules and regardless of them, so it also
+  publishes on a Saturday the scheduler skips; such a tick returns `scheduled_published`.
+- The calendar date the post is filed under does not move: `post_date` still comes from
+  the draft's `scheduled_post_date`. A Friday post released on Monday stays a Friday post
+  in the weekly archive.
+- The moment must be in the future and at most 90 days ahead (`MAX_MANUAL_SCHEDULE_DAYS`).
+- Publication consumes the moment. So does leaving `approved`: `reject`, `reopen`,
+  `regenerate`, and being superseded all clear it, so a tick can never publish a version
+  the moderator has taken back.
+- **Отменить план** clears the moment and leaves the post `approved`, back on the
+  calendar rule. It stays available at any visibility, including a hidden publication.
+- If a provider fails during a scheduled publication, the moment is kept and the next
+  tick retries; other scheduled publications in the same tick still run.
+- `schedule` and `unschedule` are written to `moderation_events` with the moderator's
+  comment, like every other decision, and the planned moment is shown in the review queue
+  and in the `publish` stage of **Release control**.
+
+Execution needs a tick: either `SCHEDULER_ENABLED=true` or an external
+`POST /ops/scheduler/tick`. With the scheduler off the plan is stored and runs on the
+next tick, whenever it comes.
+
 ## Topic configuration
 
 - Daily topics are configured in `.env` via `DAILY_TOPICS` (JSON list, at least 5 items for weekdays).
@@ -340,12 +379,13 @@ Stage 1 content behavior:
 - **Generate today's draft** is repeatable. An existing draft never blocks it: each run collects sources again, stores a new draft version with `parent_draft_id` and an incremented `regenerate_attempts`, and marks the replaced version `superseded` — only after the new one is written, so a failed run leaves the current draft untouched. The replacement inherits the previous cover when the image provider fails, and the superseded version stays in the queue with `reopen` available.
 - A draft prepared before `PUBLISH_TIME` keeps `moderation_deadline_at` at the publish moment instead of `created_at + MODERATION_SLA_MINUTES`, so lead-time preparation cannot expire the draft hours before it is due. A draft created at/after `PUBLISH_TIME` keeps the full SLA window.
 - Generation is all-or-nothing: because the cover is mandatory, an image-provider failure discards the draft entirely, including the generated `body_ru`. The tick then returns `daily_generation_failed`, and `GET /api/pipeline/status/latest` reports the provider reason as `last_error` plus a failed `scheduler` stage. The reason is held in memory only and is lost on restart.
-- With `SCHEDULER_AUTO_PUBLISH_APPROVED=true`, an approved draft is published by a tick at/after `PUBLISH_TIME`.
+- With `SCHEDULER_AUTO_PUBLISH_APPROVED=true`, an approved draft is published by a tick at/after `PUBLISH_TIME` — unless the moderator gave that draft its own publication moment, which wins (see "Manual publication time").
+- A tick publishes due manual moments before it looks at the calendar at all, so a scheduled post also goes out on a Saturday (`scheduled_published`) or on the Sunday reserved for the digest.
 - `POST /ops/publish-approved` publishes immediately and does not enforce `PUBLISH_TIME`; it is a manual local/operations override, not the normal scheduled path.
 - Moderation reminders are printed only to process stdout; no Telegram/email notification transport is implemented.
 - Web sessions are signed, expiring, `HttpOnly` cookies and do not require server-side session storage. Production uses a PBKDF2-SHA256 moderator password hash, secure cookies, exact-origin CORS, origin checks for browser mutations, and login throttling.
 - `SOURCE_PROVIDER=auto` uses the demo corpus only when both `RSS_URLS` and `GNEWS_API_KEY` are empty. Non-empty feeds or a GNews key switch to live items under `auto` and `local`. `real` always uses the network.
-- Saturday remains `skip_day` for the scheduler even when a manual Saturday draft is already `approved`: such a post is published by the moderator through publish-now, never by a tick.
+- Saturday remains `skip_day` for the scheduler when a manual Saturday draft is `approved` and carries no manual publication moment: such a post is published by the moderator through publish-now. Giving it a moment is the way to have a tick publish it on that day.
 - Sunday stores the digest under `week_key=<Sunday ISO date>`, over the Monday-Saturday window of that week, initially as `awaiting_moderation/unpublished`. With DeepSeek/GigaChat configured, `body_ru` is a model-written review of the week's published posts; the offline local provider keeps the deterministic assembly of those post bodies. Both start with `Недельный AI digest:`. The digest reaches public APIs only after separate Approve and Publish actions.
 - The public weekly page orders cards by recency: closer calendar dates appear higher. A daily post uses `post_date`; the digest uses `week_key` (Sunday), so a public digest sits above that week's Monday-Saturday posts.
 - The digest has its own cover in `weekly_summaries.image_url`, generated from the digest text under the `weekly_digest` topic. It is created on the first build and replaced only by an explicit regeneration.
@@ -354,7 +394,8 @@ Stage 1 content behavior:
 ## Notes
 
 - Runtime UI in `app/static/index.html` is the public **AI News Desk** weekly archive plus a moderator workspace. Guests see the feed without a login form; the moderator opens **Вход для редакции** in the footer (or `/#desk`). Previous/next controls jump only to weeks containing public posts or a public digest and are disabled at archive boundaries; empty weeks are not navigable. A single empty state remains only when the entire archive has no public content. Within a week the Sunday digest appears above the daily posts, because its `week_key` is later than Monday-Saturday `post_date` values. The review queue carries a **Generate today's draft** control for on-demand generation; it is disabled while another moderation action is running and reports provider failures as a toast. On a skipped day it asks for confirmation first and then repeats the call with `allow_skipped_day`.
-- The moderator console has three sections: **Editorial desk** (draft review, the generation-provider selector, and the review queue), **Weekly digest** (week list, preview, and the full Approve/Publish/Reject/Unpublish/Hide/Restore/Reopen/Regenerate/Regenerate cover lifecycle), and **Release control** (pipeline status).
+- The **Editorial desk** decision block ends with **Время публикации**: the date-and-time field and the **Запланировать** / **Отменить план** pair that give an approved post its own publication moment instead of `PUBLISH_TIME`. The field is enabled only while `schedule` is among the backend-provided `allowed_actions`, a typed-but-unsent value survives a background refresh of the queue, and the planned moment is repeated in the queue item meta as `план: <moment>`.
+- The moderator console has three sections: **Editorial desk** (draft review, the generation-provider selector, the publication-time control, and the review queue), **Weekly digest** (week list, preview, and the full Approve/Publish/Reject/Unpublish/Hide/Restore/Reopen/Regenerate/Regenerate cover lifecycle), and **Release control** (pipeline status).
 - The provider selector sits at the top of the Editorial desk sidebar, directly above **Generate today's draft**, because it decides what the next generation run uses.
 - Public post and digest cards, the draft meta line, and the digest meta line show the networks behind the publication as `DeepSeek/YandexART`; drafts created before this feature have no recorded providers and simply omit the credit.
 - The `RU | EN` switch in the top bar changes both the interface labels and the

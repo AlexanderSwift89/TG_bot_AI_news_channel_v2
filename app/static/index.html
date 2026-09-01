@@ -915,6 +915,53 @@
       line-height: 1.6;
     }
 
+    .schedule-group {
+      display: grid;
+      gap: 8px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    .schedule-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: end;
+      gap: 8px;
+    }
+
+    .schedule-field {
+      display: grid;
+      gap: 6px;
+      flex: 1 1 220px;
+      min-width: 200px;
+    }
+
+    .schedule-field .label {
+      margin-bottom: 0;
+    }
+
+    input.auth-input:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .schedule-status {
+      margin: 0;
+      color: var(--ink-soft);
+      font-size: 12px;
+      line-height: 1.6;
+    }
+
+    .schedule-status.is-armed {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    @media (max-width: 640px) {
+      .schedule-controls { flex-direction: column; align-items: stretch; }
+      .schedule-controls .btn { width: 100%; }
+    }
+
     .queue-actions {
       margin-bottom: 14px;
       padding: 14px;
@@ -1241,6 +1288,21 @@
             <button class="btn" id="regenerateImageBtn" data-i18n="action.regenerateImage">Regenerate cover</button>
             <button class="btn" id="regenerateTranslationBtn" data-i18n="action.regenerateTranslation">Regenerate EN</button>
           </div>
+          <div class="schedule-group" role="group" data-i18n-aria="schedule.group" aria-label="Publication schedule">
+            <div class="label" data-i18n="schedule.title">Publication time</div>
+            <div class="schedule-controls">
+              <div class="schedule-field">
+                <label class="label" for="scheduleAtInput" id="scheduleAtLabel" data-i18n="schedule.fieldPlain">Date and time</label>
+                <input class="auth-input" id="scheduleAtInput" type="datetime-local" step="60"
+                       aria-describedby="scheduleStatus" />
+              </div>
+              <button class="btn approve" id="scheduleBtn" type="button" data-i18n="action.schedule">Schedule</button>
+              <button class="btn" id="unscheduleBtn" type="button" data-i18n="action.unschedule">Cancel schedule</button>
+            </div>
+            <p class="schedule-status" id="scheduleStatus" role="status" data-i18n="schedule.idle">
+              Publication follows the calendar rule. Approve the post to set your own time.
+            </p>
+          </div>
         </div>
 
         <div class="history" id="historyBox" data-i18n="common.historyEmpty">
@@ -1498,6 +1560,23 @@
         "action.regenerate": "Перегенерировать",
         "action.regenerateImage": "Обновить обложку",
         "action.regenerateTranslation": "Обновить EN",
+        "action.schedule": "Запланировать",
+        "action.unschedule": "Отменить план",
+        "schedule.group": "Время публикации",
+        "schedule.title": "Время публикации",
+        "schedule.field": "Дата и время ({timezone})",
+        "schedule.fieldPlain": "Дата и время",
+        "schedule.idle": "Публикация идёт по расписанию сервиса. Одобрите пост, чтобы назначить своё время.",
+        "schedule.unavailable": "Своё время публикации доступно для одобренного поста.",
+        "schedule.ready": "Пост одобрен. Укажите дату и время — планировщик опубликует его вместо PUBLISH_TIME.",
+        "schedule.armed": "Публикация назначена на {moment} ({timezone}). Планировщик опубликует пост в это время вместо PUBLISH_TIME.",
+        "schedule.armedPast": "Назначенное время ({moment}, {timezone}) уже прошло: пост будет опубликован ближайшим тиком планировщика.",
+        "schedule.saved": "Публикация назначена на {moment} ({timezone}).",
+        "schedule.cancelled": "План публикации отменён. Пост остаётся одобренным.",
+        "schedule.missingValue": "Укажите дату и время публикации.",
+        "schedule.failed": "Не удалось назначить время: {detail}",
+        "schedule.cancelFailed": "Не удалось отменить план: {detail}",
+        "schedule.queueBadge": "план: {moment}",
         "desk.draftNone": "Черновик: не выбран",
         "desk.draftTitle": "Проверка перед публикацией",
         "desk.draftMetaEmpty": "deadline_at: n/a · now: n/a",
@@ -1655,6 +1734,23 @@
         "action.regenerate": "Regenerate",
         "action.regenerateImage": "Regenerate cover",
         "action.regenerateTranslation": "Regenerate EN",
+        "action.schedule": "Schedule",
+        "action.unschedule": "Cancel schedule",
+        "schedule.group": "Publication schedule",
+        "schedule.title": "Publication time",
+        "schedule.field": "Date and time ({timezone})",
+        "schedule.fieldPlain": "Date and time",
+        "schedule.idle": "Publication follows the service schedule. Approve the post to set your own time.",
+        "schedule.unavailable": "A custom publication time is available for an approved post.",
+        "schedule.ready": "The post is approved. Pick a date and time — the scheduler publishes it then instead of at PUBLISH_TIME.",
+        "schedule.armed": "Publication is scheduled for {moment} ({timezone}). The scheduler publishes the post then instead of at PUBLISH_TIME.",
+        "schedule.armedPast": "The scheduled moment ({moment}, {timezone}) has already passed: the next scheduler tick publishes the post.",
+        "schedule.saved": "Publication scheduled for {moment} ({timezone}).",
+        "schedule.cancelled": "Scheduled publication cancelled. The post stays approved.",
+        "schedule.missingValue": "Pick the publication date and time first.",
+        "schedule.failed": "Could not schedule the publication: {detail}",
+        "schedule.cancelFailed": "Could not cancel the schedule: {detail}",
+        "schedule.queueBadge": "planned: {moment}",
         "desk.draftNone": "Draft: none selected",
         "desk.draftTitle": "Pre-publication review",
         "desk.draftMetaEmpty": "deadline_at: n/a · now: n/a",
@@ -1851,6 +1947,11 @@
     const previousWeekBtn = document.getElementById("previousWeekBtn");
     const nextWeekBtn = document.getElementById("nextWeekBtn");
     const generateDraftBtn = document.getElementById("generateDraftBtn");
+    const scheduleAtInput = document.getElementById("scheduleAtInput");
+    const scheduleAtLabel = document.getElementById("scheduleAtLabel");
+    const scheduleBtn = document.getElementById("scheduleBtn");
+    const unscheduleBtn = document.getElementById("unscheduleBtn");
+    const scheduleStatus = document.getElementById("scheduleStatus");
     const digestList = document.getElementById("digestList");
     const digestPromptLogs = document.getElementById("digestPromptLogs");
     const digestEditorialReview = document.getElementById("digestEditorialReview");
@@ -1892,6 +1993,9 @@
     let digestActionInFlight = false;
     let providerSettings = null;
     let providerSaveInFlight = false;
+    // Set while the moderator is typing a moment, so a background refresh of the queue
+    // does not overwrite a half-entered value in the datetime input.
+    let scheduleInputDirty = false;
     let lastWeekData = null;
 
     function setPostFallback() {
@@ -2398,6 +2502,8 @@
         [requestBtn, "regenerate"],
         [regenerateImageBtn, "regenerate_image"],
         [regenerateTranslationBtn, "regenerate_translation"],
+        [scheduleBtn, "schedule"],
+        [unscheduleBtn, "unschedule"],
       ];
       actionButtons.forEach(([button, action]) => {
         const disabled = actionInFlight || !actions.has(action);
@@ -2405,12 +2511,63 @@
         button.setAttribute("aria-disabled", String(disabled));
         button.setAttribute("aria-busy", String(actionInFlight));
       });
+      const scheduleDisabled = actionInFlight || !actions.has("schedule");
+      scheduleAtInput.disabled = scheduleDisabled;
+      scheduleAtInput.setAttribute("aria-disabled", String(scheduleDisabled));
       generateDraftBtn.disabled = actionInFlight;
       generateDraftBtn.setAttribute("aria-disabled", String(actionInFlight));
       generateDraftBtn.setAttribute("aria-busy", String(generationInFlight));
       generateDraftBtn.textContent = generationInFlight
         ? t("desk.generating")
         : t("desk.generate");
+      renderSchedule(draft);
+    }
+
+    // `scheduled_publish_at` is naive UTC, the schema's own representation. Mark it as
+    // UTC explicitly, otherwise the browser would read it as its own local time.
+    function scheduledMomentAsDate(value) {
+      if (!value) return null;
+      const text = String(value);
+      const utcText = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(text) ? text : `${text}Z`;
+      const parsed = new Date(utcText);
+      return Number.isNaN(parsed.getTime()) ? null : parsed;
+    }
+
+    function formatScheduledMoment(localValue) {
+      return String(localValue || "").replace("T", " ");
+    }
+
+    function renderSchedule(draft) {
+      const actions = new Set(
+        draft && Array.isArray(draft.allowed_actions) ? draft.allowed_actions : [],
+      );
+      const timezone = (draft && draft.timezone) || "";
+      scheduleAtLabel.textContent = timezone
+        ? t("schedule.field", { timezone })
+        : t("schedule.fieldPlain");
+      const armedLocal = (draft && draft.scheduled_publish_at_local) || "";
+      if (!scheduleInputDirty) {
+        scheduleAtInput.value = armedLocal;
+      }
+      const moment = formatScheduledMoment(armedLocal);
+      if (armedLocal) {
+        const due = scheduledMomentAsDate(draft.scheduled_publish_at);
+        const overdue = due !== null && due.getTime() <= Date.now();
+        scheduleStatus.textContent = t(overdue ? "schedule.armedPast" : "schedule.armed", {
+          moment,
+          timezone,
+        });
+        scheduleStatus.classList.add("is-armed");
+      } else {
+        scheduleStatus.classList.remove("is-armed");
+        if (!draft) {
+          scheduleStatus.textContent = t("schedule.idle");
+        } else {
+          scheduleStatus.textContent = actions.has("schedule")
+            ? t("schedule.ready")
+            : t("schedule.unavailable");
+        }
+      }
     }
 
     function setActionBusy(busy) {
@@ -2776,12 +2933,16 @@
         const visibility = draft.publication_visibility
           ? ` · site: ${draft.publication_visibility} · ${draft.publication_post_date || "n/a"}`
           : "";
-        meta.textContent = `status: ${draft.state}${visibility} · SLA: ${formatDate(draft.moderation_deadline_at)}`;
+        const planned = draft.scheduled_publish_at_local
+          ? ` · ${t("schedule.queueBadge", { moment: formatScheduledMoment(draft.scheduled_publish_at_local) })}`
+          : "";
+        meta.textContent = `status: ${draft.state}${visibility}${planned} · SLA: ${formatDate(draft.moderation_deadline_at)}`;
         item.append(title, meta);
         queueList.appendChild(item);
       });
       document.querySelectorAll(".queue-item").forEach((node) => {
         const selectQueueItem = async () => {
+          if (node.dataset.draftId !== selectedDraftId) scheduleInputDirty = false;
           selectedDraftId = node.dataset.draftId;
           renderQueue();
           const selected = pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null;
@@ -3048,6 +3209,78 @@
         showToast("Story published.", "success");
       } catch (error) {
         showToast(`Could not publish the story: ${error.message}`, "error");
+      } finally {
+        setActionBusy(false);
+      }
+    }
+
+    async function submitSchedule() {
+      if (actionInFlight) return;
+      if (!selectedDraftId) {
+        showToast("Select a draft from the queue first.", "error");
+        return;
+      }
+      const publishAt = scheduleAtInput.value.trim();
+      if (!publishAt) {
+        showToast(t("schedule.missingValue"), "error");
+        scheduleAtInput.focus();
+        return;
+      }
+      setActionBusy(true);
+      try {
+        // The value is service local time, exactly as the label states; the backend
+        // reads it in TIMEZONE, so the browser's own zone never enters the round trip.
+        const data = await apiFetch(`/api/moderation/${encodeURIComponent(selectedDraftId)}/schedule`, {
+          method: "POST",
+          body: JSON.stringify({
+            publish_at: publishAt,
+            request_id: `web-schedule-${Date.now()}`,
+            comment_text: commentInput.value.trim() || null,
+          }),
+        });
+        scheduleInputDirty = false;
+        commentInput.value = "";
+        await loadPendingDrafts();
+        await loadDraftEvents(selectedDraftId);
+        await loadPipeline();
+        showToast(
+          t("schedule.saved", {
+            moment: formatScheduledMoment(data.scheduled_publish_at_local),
+            timezone: data.timezone || "",
+          }),
+          "success",
+        );
+      } catch (error) {
+        showToast(t("schedule.failed", { detail: error.message }), "error");
+      } finally {
+        setActionBusy(false);
+      }
+    }
+
+    async function submitUnschedule() {
+      if (actionInFlight) return;
+      if (!selectedDraftId) {
+        showToast("Select a draft from the queue first.", "error");
+        return;
+      }
+      setActionBusy(true);
+      try {
+        await apiFetch(`/api/moderation/${encodeURIComponent(selectedDraftId)}/unschedule`, {
+          method: "POST",
+          body: JSON.stringify({
+            request_id: `web-unschedule-${Date.now()}`,
+            comment_text: commentInput.value.trim() || null,
+          }),
+        });
+        scheduleInputDirty = false;
+        scheduleAtInput.value = "";
+        commentInput.value = "";
+        await loadPendingDrafts();
+        await loadDraftEvents(selectedDraftId);
+        await loadPipeline();
+        showToast(t("schedule.cancelled"), "success");
+      } catch (error) {
+        showToast(t("schedule.cancelFailed", { detail: error.message }), "error");
       } finally {
         setActionBusy(false);
       }
@@ -3371,6 +3604,11 @@
 
     document.getElementById("approveBtn").addEventListener("click", () => submitModeration("approve"));
     document.getElementById("publishBtn").addEventListener("click", () => submitPublishNow());
+    scheduleBtn.addEventListener("click", () => submitSchedule());
+    unscheduleBtn.addEventListener("click", () => submitUnschedule());
+    scheduleAtInput.addEventListener("input", () => {
+      scheduleInputDirty = true;
+    });
     document.getElementById("unpublishBtn").addEventListener("click", () => submitModeration("unpublish"));
     document.getElementById("hideBtn").addEventListener("click", () => submitModeration("hide"));
     document.getElementById("restoreBtn").addEventListener("click", () => submitModeration("restore"));

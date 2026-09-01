@@ -26,6 +26,7 @@ from app.content_generation import (
 )
 from app.dedup import source_link_language
 from app.service import AINewsService
+from app.time_utils import format_local_datetime
 
 
 class LoginRequest(BaseModel):
@@ -59,6 +60,19 @@ class PublishNowRequest(BaseModel):
 
 
 class UnpublishRequest(BaseModel):
+    request_id: str | None = None
+    comment_text: str | None = None
+
+
+class SchedulePublicationRequest(BaseModel):
+    """Moderator-chosen publication moment for an approved post.
+
+    `publish_at` is a local wall-clock value in the service `TIMEZONE`, exactly as the
+    `datetime-local` control in the console produces it (`YYYY-MM-DDTHH:MM`). Sending an
+    explicit UTC offset is also accepted.
+    """
+
+    publish_at: str = Field(min_length=10, max_length=40)
     request_id: str | None = None
     comment_text: str | None = None
 
@@ -304,6 +318,10 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             return status.HTTP_409_CONFLICT
         if detail.startswith("week_key must"):
             return status.HTTP_422_UNPROCESSABLE_CONTENT
+        if detail.startswith("publish time must"):
+            return status.HTTP_422_UNPROCESSABLE_CONTENT
+        if detail == "publication has no scheduled publish time":
+            return status.HTTP_409_CONFLICT
         if detail.startswith("unsupported content provider") or detail.startswith(
             "unsupported image provider"
         ):
@@ -351,7 +369,12 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         metadata = parse_metadata(row["metadata_json"] if "metadata_json" in row_keys else None)
         visibility = row["publication_visibility"] if "publication_visibility" in row_keys else None
         draft_body_en = row["body_en"] if "body_en" in row_keys else None
-        actions = service.actions_for_publication(row["state"], visibility)
+        scheduled_publish_at = (
+            row["scheduled_publish_at"] if "scheduled_publish_at" in row_keys else None
+        )
+        actions = service.actions_for_publication(
+            row["state"], visibility, scheduled=bool(scheduled_publish_at)
+        )
         return {
             "draft_id": row["draft_id"],
             "state": row["state"],
@@ -386,6 +409,14 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "skip_reason": row["skip_reason"],
             "parent_draft_id": row["parent_draft_id"],
             "scheduled_post_date": row["scheduled_post_date"] if "scheduled_post_date" in row_keys else None,
+            # The console renders the moment in service local time and posts it back in
+            # the same form, so the browser timezone never enters the round trip.
+            "scheduled_publish_at": scheduled_publish_at,
+            "scheduled_publish_at_local": format_local_datetime(
+                datetime.fromisoformat(str(scheduled_publish_at)) if scheduled_publish_at else None,
+                settings.timezone,
+            ),
+            "timezone": settings.timezone,
             "prompt_logs": parse_prompt_logs(metadata),
             "editorial_review": parse_editorial_review(metadata),
             "publication_id": row["publication_id"] if "publication_id" in row_keys else None,
@@ -397,7 +428,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         row = service.db.conn.execute(
             """
             SELECT draft_id, state, image_url, created_at, moderation_deadline_at, scheduled_post_date,
-                   metadata_json, source_links_json
+                   scheduled_publish_at, metadata_json, source_links_json
             FROM post_drafts
             ORDER BY created_at DESC
             LIMIT 1
@@ -451,6 +482,13 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
 
         publish_status = "pending"
         publish_result = "planned for publish_time after approve"
+        if row["scheduled_publish_at"]:
+            # A manual moment replaces PUBLISH_TIME for this draft, so the release
+            # control must show the time the moderator actually chose.
+            local_moment = format_local_datetime(
+                datetime.fromisoformat(str(row["scheduled_publish_at"])), settings.timezone
+            )
+            publish_result = f"scheduled by moderator for {local_moment} ({settings.timezone})"
         if publish_row is not None:
             publish_status = "done"
             publish_result = f"published at {publish_row['created_at']}"
@@ -463,6 +501,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "run_id": run_id,
             "draft_id": row["draft_id"],
             "scheduled_post_date": row["scheduled_post_date"],
+            "scheduled_publish_at": row["scheduled_publish_at"],
             "summary": build_day_summary(row),
             "prompt_logs": parse_prompt_logs(metadata),
             "editorial_review": parse_editorial_review(metadata),
@@ -844,7 +883,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             SELECT d.draft_id, d.state, d.body_ru, d.body_en, d.image_url, d.source_links_json,
                    d.created_at,
                    d.moderation_deadline_at, d.regenerate_attempts, d.skip_reason, d.parent_draft_id,
-                   d.metadata_json, d.scheduled_post_date, p.id AS publication_id,
+                   d.metadata_json, d.scheduled_post_date, d.scheduled_publish_at, p.id AS publication_id,
                    p.visibility AS publication_visibility, p.post_date AS publication_post_date
             FROM post_drafts d
             LEFT JOIN published_posts p ON p.draft_id = d.draft_id
@@ -866,7 +905,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             SELECT d.draft_id, d.state, d.body_ru, d.body_en, d.image_url, d.source_links_json,
                    d.created_at,
                    d.moderation_deadline_at, d.regenerate_attempts, d.skip_reason, d.parent_draft_id,
-                   d.metadata_json, d.scheduled_post_date, p.id AS publication_id,
+                   d.metadata_json, d.scheduled_post_date, d.scheduled_publish_at, p.id AS publication_id,
                    p.visibility AS publication_visibility, p.post_date AS publication_post_date
             FROM published_posts p
             JOIN post_drafts d ON d.draft_id = p.draft_id
@@ -1065,6 +1104,64 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                 detail=f"cannot publish from state '{state}'; approve the draft first",
             )
         return {"draft_id": draft_id, "state": state, "post_date": post_date}
+
+    @app.post("/api/moderation/{draft_id}/schedule")
+    def moderation_schedule(
+        draft_id: str,
+        payload: SchedulePublicationRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        """Arm a manual publication moment instead of waiting for `PUBLISH_TIME`."""
+        request_id = payload.request_id or f"web-schedule-{time_ns()}"
+        try:
+            result = service.schedule_publication(
+                draft_id=draft_id,
+                publish_at=payload.publish_at,
+                request_id=request_id,
+                actor=auth.actor,
+                comment_text=payload.comment_text,
+            )
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        return {
+            "draft_id": draft_id,
+            "request_id": request_id,
+            "action": "schedule",
+            "effective_draft_id": draft_id,
+            **result,
+            "message": (
+                f"publication scheduled for {result['scheduled_publish_at_local']} "
+                f"({result['timezone']})"
+            ),
+        }
+
+    @app.post("/api/moderation/{draft_id}/unschedule")
+    def moderation_unschedule(
+        draft_id: str,
+        payload: ModerationActionRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        """Disarm the manual publication moment; the post stays approved."""
+        request_id = payload.request_id or f"web-unschedule-{time_ns()}"
+        try:
+            result = service.cancel_scheduled_publication(
+                draft_id=draft_id,
+                request_id=request_id,
+                actor=auth.actor,
+                comment_text=payload.comment_text,
+            )
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        return {
+            "draft_id": draft_id,
+            "request_id": request_id,
+            "action": "unschedule",
+            "effective_draft_id": draft_id,
+            **result,
+            "message": "scheduled publication cancelled; the post stays approved",
+        }
 
     @app.post("/api/moderation/{draft_id}/unpublish")
     def moderation_unpublish(

@@ -44,7 +44,8 @@
 
 - в БД фиксируется строка `moderation_events` с `action='approve'`, `actor`, `request_id`;
 - статус черновика меняется на `approved`;
-- scheduler публикует в/после `publish_time`; защищенный `/ops/publish-approved` может опубликовать сразу.
+- scheduler публикует в/после `publish_time`; защищенный `/ops/publish-approved` может опубликовать сразу;
+- модератору становится доступно действие A6 `Schedule publication` — собственный момент публикации вместо `publish_time`.
 
 ### A2. `Reject`
 
@@ -92,6 +93,41 @@
 
 Действие реализовано без лимита попыток; доступность кнопки приходит из backend `allowed_actions`.
 
+### A6. `Schedule publication` / `Cancel schedule`
+
+Назначение: задать одобренному посту собственный момент публикации вместо общего
+`publish_time`, либо снять ранее назначенный момент.
+
+Канал: блок `Время публикации` в кабинете (`Editorial desk`) —
+поле даты и времени, кнопки `Запланировать` и `Отменить план`, строка состояния.
+API: `POST /api/moderation/{draft_id}/schedule` с телом
+`{"publish_at":"2026-09-02T18:45","request_id":"optional","comment_text":"optional"}`
+и `POST /api/moderation/{draft_id}/unschedule`.
+
+Результат `schedule`:
+
+- фиксируется `action='schedule'` с комментарием модератора;
+- момент сохраняется в `post_drafts.scheduled_publish_at` как naive UTC;
+- `publish_at` трактуется в часовом поясе сервиса `TIMEZONE`, названном в подписи поля; пояс браузера в обмене не участвует;
+- статус остаётся `approved`;
+- scheduler публикует пост при первом tick в назначенный момент или позже, независимо от дня недели, включая пропускаемую календарём субботу;
+- до наступления момента автопубликация по `publish_time` для этого черновика не выполняется (`action = waiting_manual_publish_time`), даже при `SCHEDULER_AUTO_PUBLISH_APPROVED=true`;
+- календарная дата публикации не меняется: `post_date` берётся из `scheduled_post_date` черновика.
+
+Результат `unschedule`:
+
+- фиксируется `action='unschedule'`;
+- момент снимается, пост остаётся `approved` и снова публикуется по `publish_time`.
+
+Ограничения:
+
+- `schedule` доступно только в статусе `approved`; иначе `409`;
+- момент должен быть в будущем и не дальше 90 суток (`MAX_MANUAL_SCHEDULE_DAYS`); иначе `422`;
+- неразбираемое значение — `422`; `unschedule` без назначенного момента — `409`;
+- публикация расходует момент; `reject`, `reopen`, `regenerate` и переход в `superseded` его снимают, поэтому отозванная версия не может быть опубликована наступившим таймером;
+- `unschedule` остаётся доступным при любой видимости публикации, включая `hidden`;
+- сбой провайдера при ручной публикации сохраняет момент — следующий tick повторяет попытку.
+
 ## 4. Ограничения и правила MOD
 
 - Модератор не может публиковать пост напрямую, минуя сервис.
@@ -100,7 +136,8 @@
 - После publish модератор может выполнить unpublish, hide, regenerate и повторную публикацию; hidden-публикацию можно restore.
 - `unpublish` и `hide` не удаляют строку `published_posts`. Они исключают её из всех публичных API и делают прямой ID недоступным (`404`).
 - Вкладка **Weekly digest** предоставляет тот же набор действий: Approve, Publish, Reject, Unpublish, Hide from site, Restore, Reopen, Regenerate и Regenerate cover. Дайджест хранит state/visibility в `weekly_summaries` и доступен public API только при `visibility=public`.
-- Publish/restore автоматически переводит другой public-пост той же даты в `unpublished`.
+- Publish/restore автоматически переводит другой public-пост той же даты в `unpublished`. Это правило действует и для публикации по назначенному моменту.
+- Назначенный момент публикации задаётся только для daily-поста. Недельный дайджест публикуется решением `Publish` без собственного расписания.
 - Запрос без валидной cookie-сессии или корректного `X-Moderator-Token` возвращает `401`; отдельное audit-событие отказа не пишется.
 - Actor определяется сервером: `moderator_web_user` или `moderator_api_user`. Клиент не передает `moderator_user_id`.
 - Вкладка **Editorial desk** содержит блок `Нейросети генерации` вверху правой
@@ -115,6 +152,7 @@
 
 ## 5. SLA-политика модерации
 
+- Назначенный модератором момент публикации не влияет на SLA модерации: `moderation_deadline_at` относится к решению по черновику, а не к его выходу.
 - Scheduler создает черновик с момента `publish_time - DRAFT_LEAD_TIME_HOURS` (default 09:00 - 3ч = 06:00). Чтобы получить черновик раньше окна, модератор нажимает `Generate today's draft` в очереди (`POST /api/moderation/generate`). Кнопку можно нажимать повторно: каждая генерация дописывает новую версию дня, предыдущая уходит в `superseded` и остается доступной через `reopen`.
 - Дедлайн: UTC `created_at + MODERATION_SLA_MINUTES` (default 30 минут), но не раньше момента публикации дня, если черновик подготовлен заранее. Так ранняя подготовка не переводит черновик в `expired_sla` до наступления `publish_time`.
 - Tick печатает stdout-напоминание при точном совпадении целого количества оставшихся минут с `[60,30]`. Для черновика, созданного в/после `publish_time`, при default SLA `30` событие `60` недостижимо; для черновика, подготовленного заранее (дедлайн = момент публикации), достижимы оба. Доставка пользователю и защита от повторов отсутствуют.
@@ -124,6 +162,9 @@
 
 ```text
 awaiting_moderation --(Approve)--> approved --(publish job)--> published
+approved --(Schedule publication)--> approved + scheduled_publish_at
+approved + scheduled_publish_at --(Cancel schedule)--> approved
+approved + scheduled_publish_at --(tick в назначенный момент)--> published
 awaiting_moderation --(Reject)--> rejected --> skipped
 awaiting_moderation --(SLA timeout)--> expired_sla --> skipped
 awaiting_moderation --(Request regenerate)--> superseded --> awaiting_moderation(new draft_id)

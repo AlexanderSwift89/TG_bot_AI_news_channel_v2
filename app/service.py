@@ -34,13 +34,22 @@ from app.state_machine import (
     ensure_transition,
     is_final_state,
 )
-from app.time_utils import utc_now_naive
+from app.time_utils import (
+    format_local_datetime,
+    parse_local_datetime,
+    utc_now_naive,
+)
 
 ServiceMethod = TypeVar("ServiceMethod", bound=Callable[..., Any])
 
 # `runtime_settings` keys holding the moderator's provider selection.
 CONTENT_PROVIDER_SETTING_KEY = "content_provider"
 IMAGE_PROVIDER_SETTING_KEY = "image_provider"
+
+# Upper bound for a manually scheduled publication. A moderator plans a release, not
+# an archive entry a year out, and the ceiling keeps an obvious typo in the year field
+# from parking a draft in the queue forever.
+MAX_MANUAL_SCHEDULE_DAYS = 90
 
 
 def synchronized(method: ServiceMethod) -> ServiceMethod:
@@ -355,8 +364,12 @@ class AINewsService:
         self,
         state: str,
         visibility: str | None,
+        *,
+        scheduled: bool = False,
     ) -> tuple[str, ...]:
-        return allowed_publication_actions(self.normalize_state(state), visibility)
+        return allowed_publication_actions(
+            self.normalize_state(state), visibility, scheduled=scheduled
+        )
 
     def _ensure_draft_image(self, draft_id: str) -> str:
         """Generate and persist a missing cover before approval or publication."""
@@ -831,6 +844,21 @@ class AINewsService:
         self._apply_moderation_sla(now=utc_now_naive())
         self._run_moderation_reminders(now=utc_now_naive())
 
+        # A manually scheduled publication is honoured before the calendar rules and
+        # regardless of them: the moderator may aim at a Saturday, a Sunday, or an hour
+        # that has nothing to do with PUBLISH_TIME.
+        manual = self.publish_due_scheduled(now=now_local.astimezone(UTC).replace(tzinfo=None))
+        if manual:
+            result["scheduled_published"] = ",".join(
+                item["draft_id"] for item in manual if item["state"] == "published"
+            )
+            failures = [item for item in manual if item["state"] == "failed"]
+            if failures:
+                result["scheduled_publish_failed"] = ",".join(
+                    item["draft_id"] for item in failures
+                )
+                result["scheduled_publish_error"] = failures[0].get("error", "")
+
         publish_time = parse_publish_time(self.settings.publish_time)
         generation_time = draft_generation_time(
             self.settings.publish_time,
@@ -838,7 +866,11 @@ class AINewsService:
         )
         decision = day_decision(today)
         if decision.should_skip_day:
-            result["action"] = "skip_day"
+            # Saturday carries no scheduled work, but a manually timed publication is
+            # exactly how a moderator puts a story out on such a day.
+            result["action"] = (
+                "scheduled_published" if result.get("scheduled_published") else "skip_day"
+            )
             return result
 
         if decision.should_publish_daily:
@@ -859,13 +891,27 @@ class AINewsService:
                 result["state"] = draft_state
                 result["draft_id"] = draft_id
                 return result
-            if self.settings.scheduler_auto_publish_approved and draft_state == "approved":
+            manual_moment = self._scheduled_publish_at(draft_id)
+            if (
+                self.settings.scheduler_auto_publish_approved
+                and draft_state == "approved"
+                and manual_moment is None
+            ):
                 # Scheduler may auto-publish once; moderator can still unpublish/republish manually.
                 if self._is_post_published_for_date(today.isoformat()):
                     result["action"] = "already_published"
                 else:
                     state = self.publish_if_approved(draft_id, today.isoformat())
                     result["action"] = f"daily_{state}"
+            elif manual_moment is not None:
+                # The moderator replaced PUBLISH_TIME with an explicit moment for this
+                # draft; the tick above publishes it once that moment arrives.
+                result["action"] = "waiting_manual_publish_time"
+                result["state"] = draft_state
+                result["scheduled_publish_at"] = manual_moment.isoformat()
+                result["scheduled_publish_at_local"] = format_local_datetime(
+                    manual_moment, self.settings.timezone
+                )
             else:
                 result["action"] = f"daily_{draft_state}"
             result["draft_id"] = draft_id
@@ -1199,6 +1245,182 @@ class AINewsService:
             fallback_body_en=fallback_body_en,
         )
 
+    def _scheduled_publish_at(self, draft_id: str) -> datetime | None:
+        row = self.db.conn.execute(
+            "SELECT scheduled_publish_at FROM post_drafts WHERE draft_id = ?",
+            (draft_id,),
+        ).fetchone()
+        if row is None or not row["scheduled_publish_at"]:
+            return None
+        return datetime.fromisoformat(str(row["scheduled_publish_at"]))
+
+    def _publication_post_date(self, row: object, fallback: date) -> str:
+        """Calendar date a publication is filed under.
+
+        A manual publish moment moves *when* the material goes public, not the day it
+        reports on, so the draft's own `scheduled_post_date` still wins. `fallback` is
+        used only by legacy rows that carry neither a planned date nor a publication.
+        """
+        planned = row["scheduled_post_date"]
+        if planned:
+            return str(planned)
+        publication = self.db.conn.execute(
+            "SELECT post_date FROM published_posts WHERE draft_id = ?",
+            (row["draft_id"],),
+        ).fetchone()
+        if publication is not None and publication["post_date"]:
+            return str(publication["post_date"])
+        return fallback.isoformat()
+
+    def scheduled_publication_result(self, draft_id: str) -> dict[str, str]:
+        """Schedule fields shared by every schedule-related response."""
+        row = self.db.conn.execute(
+            """
+            SELECT draft_id, state, scheduled_post_date, scheduled_publish_at
+            FROM post_drafts
+            WHERE draft_id = ?
+            """,
+            (draft_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("draft not found")
+        scheduled_at = (
+            datetime.fromisoformat(str(row["scheduled_publish_at"]))
+            if row["scheduled_publish_at"]
+            else None
+        )
+        return {
+            "draft_id": draft_id,
+            "state": row["state"],
+            "scheduled_publish_at": scheduled_at.isoformat() if scheduled_at else "",
+            "scheduled_publish_at_local": format_local_datetime(
+                scheduled_at, self.settings.timezone
+            ),
+            "post_date": self._publication_post_date(
+                row, self._resolve_local_now(None).date()
+            ),
+            "timezone": self.settings.timezone,
+        }
+
+    @synchronized
+    def schedule_publication(
+        self,
+        draft_id: str,
+        publish_at: str,
+        request_id: str,
+        actor: str,
+        comment_text: str | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, str]:
+        """Arm a moderator-chosen publication moment for an approved draft.
+
+        `publish_at` is the local wall-clock value typed in the console; it is stored as
+        naive UTC so a tick can compare it without knowing the console's timezone. The
+        moment must be in the future: a past value would publish on the very next tick,
+        which is what the Publish button already does explicitly.
+
+        `now` is naive UTC and exists for the same reason as on `run_scheduler_tick()`:
+        a simulated clock. Callers from the API leave it unset.
+        """
+        row = self.db.conn.execute(
+            "SELECT draft_id, state, scheduled_post_date FROM post_drafts WHERE draft_id = ?",
+            (draft_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("draft not found")
+        current = self.normalize_state(row["state"])
+        if "schedule" not in self.actions_for_state(current):
+            raise ValueError(f"action 'schedule' is unavailable for status '{current}'")
+        moment = parse_local_datetime(publish_at, self.settings.timezone)
+        now = now or utc_now_naive()
+        if moment <= now:
+            raise ValueError("publish time must be in the future")
+        if moment > now + timedelta(days=MAX_MANUAL_SCHEDULE_DAYS):
+            raise ValueError(
+                f"publish time must be within {MAX_MANUAL_SCHEDULE_DAYS} days from now"
+            )
+        self.db.conn.execute(
+            "UPDATE post_drafts SET scheduled_publish_at = ? WHERE draft_id = ?",
+            (moment.isoformat(), draft_id),
+        )
+        self._record_publication_event(draft_id, request_id, "schedule", actor, comment_text)
+        self.db.conn.commit()
+        return self.scheduled_publication_result(draft_id)
+
+    @synchronized
+    def cancel_scheduled_publication(
+        self,
+        draft_id: str,
+        request_id: str,
+        actor: str,
+        comment_text: str | None = None,
+    ) -> dict[str, str]:
+        """Disarm the manual publication moment; the draft stays approved."""
+        row = self.db.conn.execute(
+            "SELECT draft_id, scheduled_publish_at FROM post_drafts WHERE draft_id = ?",
+            (draft_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("draft not found")
+        if not row["scheduled_publish_at"]:
+            raise ValueError("publication has no scheduled publish time")
+        self.db.conn.execute(
+            "UPDATE post_drafts SET scheduled_publish_at = NULL WHERE draft_id = ?",
+            (draft_id,),
+        )
+        self._record_publication_event(draft_id, request_id, "unschedule", actor, comment_text)
+        self.db.conn.commit()
+        return self.scheduled_publication_result(draft_id)
+
+    @synchronized
+    def due_scheduled_publications(self, now: datetime | None = None) -> list[str]:
+        """Approved drafts whose manual publication moment has arrived."""
+        moment = now or utc_now_naive()
+        rows = self.db.conn.execute(
+            """
+            SELECT draft_id FROM post_drafts
+            WHERE state = 'approved'
+              AND scheduled_publish_at IS NOT NULL
+              AND scheduled_publish_at <= ?
+            ORDER BY scheduled_publish_at ASC, created_at ASC
+            """,
+            (moment.isoformat(),),
+        ).fetchall()
+        return [str(row["draft_id"]) for row in rows]
+
+    @synchronized
+    def publish_due_scheduled(self, now: datetime | None = None) -> list[dict[str, str]]:
+        """Publish every draft whose manual moment has arrived, earliest plan first.
+
+        A failure of one publication must not stop the others, so the provider reason is
+        reported per draft and the schedule is kept armed: the next tick retries it.
+        """
+        moment = now or utc_now_naive()
+        published: list[dict[str, str]] = []
+        for draft_id in self.due_scheduled_publications(moment):
+            row = self.db.conn.execute(
+                "SELECT draft_id, scheduled_post_date FROM post_drafts WHERE draft_id = ?",
+                (draft_id,),
+            ).fetchone()
+            if row is None:
+                continue
+            local_moment = moment.replace(tzinfo=UTC).astimezone(ZoneInfo(self.settings.timezone))
+            post_date = self._publication_post_date(row, local_moment.date())
+            try:
+                state = self.publish_if_approved(draft_id, post_date)
+            except Exception as exc:  # a provider failure must not abort the whole tick
+                published.append(
+                    {
+                        "draft_id": draft_id,
+                        "post_date": post_date,
+                        "state": "failed",
+                        "error": str(exc),
+                    }
+                )
+                continue
+            published.append({"draft_id": draft_id, "post_date": post_date, "state": state})
+        return published
+
     @synchronized
     def publish_if_approved(self, draft_id: str, post_date: str) -> str:
         row = self.db.conn.execute("SELECT * FROM post_drafts WHERE draft_id = ?", (draft_id,)).fetchone()
@@ -1289,7 +1511,7 @@ class AINewsService:
                 ),
             )
         self.db.conn.execute(
-            "UPDATE post_drafts SET state = 'published' WHERE draft_id = ?",
+            "UPDATE post_drafts SET state = 'published', scheduled_publish_at = NULL WHERE draft_id = ?",
             (draft_id,),
         )
         self.db.conn.commit()
@@ -1442,13 +1664,14 @@ class AINewsService:
         request_id: str,
         action: str,
         actor: str,
+        comment_text: str | None = None,
     ) -> None:
         self.db.conn.execute(
             """
             INSERT INTO moderation_events(draft_id, request_id, action, actor, comment_text, created_at)
-            VALUES(?, ?, ?, ?, NULL, ?)
+            VALUES(?, ?, ?, ?, ?, ?)
             """,
-            (draft_id, request_id, action, actor, utc_now_naive().isoformat()),
+            (draft_id, request_id, action, actor, comment_text, utc_now_naive().isoformat()),
         )
 
     @synchronized
@@ -2027,9 +2250,10 @@ class AINewsService:
             """
             INSERT INTO post_drafts(
               draft_id, state, body_ru, body_en, image_url, source_links_json, created_at,
-              moderation_deadline_at, regenerate_attempts, skip_reason, metadata_json, scheduled_post_date, parent_draft_id
+              moderation_deadline_at, regenerate_attempts, skip_reason, metadata_json, scheduled_post_date,
+              scheduled_publish_at, parent_draft_id
             )
-            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 draft.draft_id,
@@ -2044,6 +2268,7 @@ class AINewsService:
                 draft.skip_reason,
                 json.dumps(draft.metadata, ensure_ascii=False),
                 draft.scheduled_post_date,
+                draft.scheduled_publish_at.isoformat() if draft.scheduled_publish_at else None,
                 draft.parent_draft_id,
             ),
         )
@@ -2060,6 +2285,11 @@ class AINewsService:
     ) -> None:
         fields = ["state = ?"]
         params: list[object] = [state]
+        if state != "approved":
+            # A manual publish moment belongs to the approved material it was armed for.
+            # Rejecting, reopening or superseding that material disarms it, so a later
+            # tick can never publish a version the moderator has taken back.
+            fields.append("scheduled_publish_at = NULL")
         if update_skip_reason or skip_reason is not None or is_final_state(state):
             fields.append("skip_reason = ?")
             params.append(skip_reason)

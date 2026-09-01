@@ -22,13 +22,18 @@ FINAL_STATES: set[DraftState] = set()
 # `regenerate`: the first replaces only the cover, the second only the English
 # edition, and neither changes the moderated Russian text. Both are therefore
 # available wherever a full `regenerate` is.
+#
+# `schedule` arms a moderator-chosen publication moment and therefore belongs to
+# `approved` alone: only a material that is already cleared for publication may be
+# handed to the scheduler. Its counterpart `unschedule` depends on an armed time
+# rather than on the state, so it is added by `allowed_publication_actions()`.
 ALLOWED_ACTIONS: dict[DraftState, tuple[str, ...]] = {
     "draft_created": (),
     "awaiting_moderation": (
         "approve", "reject", "regenerate", "regenerate_image", "regenerate_translation",
     ),
     "approved": (
-        "publish", "reopen", "reject", "regenerate", "regenerate_image",
+        "publish", "schedule", "reopen", "reject", "regenerate", "regenerate_image",
         "regenerate_translation",
     ),
     "rejected": ("reopen", "regenerate", "regenerate_image", "regenerate_translation"),
@@ -64,8 +69,15 @@ def allowed_actions(state: DraftState) -> tuple[str, ...]:
 def allowed_publication_actions(
     state: DraftState,
     visibility: str | None,
+    *,
+    scheduled: bool = False,
 ) -> tuple[str, ...]:
-    """Apply the visibility rules shared by daily posts and weekly digests."""
+    """Apply the visibility rules shared by daily posts and weekly digests.
+
+    `scheduled` tells whether the publication currently carries a manual publish
+    moment. Cancelling it must stay reachable in every visibility, otherwise a
+    hidden or republished material could keep an armed timer no one can disarm.
+    """
     actions = set(allowed_actions(state))
     if visibility == "hidden":
         actions = {"restore", "regenerate", "regenerate_image", "regenerate_translation"}
@@ -75,4 +87,6 @@ def allowed_publication_actions(
         )
     elif visibility is not None:
         actions.add("hide")
+    if scheduled:
+        actions.add("unschedule")
     return tuple(sorted(actions))

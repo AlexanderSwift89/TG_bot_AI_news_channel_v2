@@ -93,7 +93,7 @@ Implementation status:
 Поток модерации:
 
 1. `APP -> UI`: черновик доступен в `GET /api/moderation/pending`.
-2. `UI -> APP`: approve/reject/regenerate/regenerate-image/reopen/publish/unpublish/hide/restore по `allowed_actions`; та же матрица используется во вкладке недельного дайджеста.
+2. `UI -> APP`: approve/reject/regenerate/regenerate-image/reopen/publish/unpublish/hide/restore по `allowed_actions`; та же матрица используется во вкладке недельного дайджеста. Для daily-поста в статусе `approved` дополнительно доступны `schedule`/`unschedule` — назначение и снятие ручного момента публикации.
 3. `APP` проверяет авторизацию и допустимость действия для текущего состояния; SLA не блокирует ручные действия.
 4. Повтор действия текущего статуса возвращает conflict с явным сообщением, а соответствующая UI-кнопка отключена.
 
@@ -107,7 +107,7 @@ Lifecycle `Request regenerate`:
 
 Поток публикации:
 
-1. При `approved` публикацию выполняет scheduler tick либо ops endpoint.
+1. При `approved` публикацию выполняет scheduler tick либо ops endpoint. Если модератор назначил черновику ручной момент (`post_drafts.scheduled_publish_at`), tick публикует его в этот момент, а не в `publish_time`: до его наступления tick возвращает `waiting_manual_publish_time`, а сам момент исполняется до применения календарных правил и потому действует и в пропускаемую субботу (`scheduled_published`).
 2. В БД фиксируются integer `id`, UUID `draft_id`, `post_date`, контент и UTC-naive `created_at`; `public_url` не хранится.
 3. Публикация допускается только при наличии валидного `image_url` (или эквивалентного image-asset).
 

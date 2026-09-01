@@ -69,6 +69,7 @@ class Database:
               skip_reason TEXT,
               metadata_json TEXT NOT NULL DEFAULT '{}',
               scheduled_post_date TEXT,
+              scheduled_publish_at TEXT,
               parent_draft_id TEXT
             );
 
@@ -123,6 +124,7 @@ class Database:
         self._ensure_column("published_posts", "body_en", "TEXT")
         self._ensure_column("weekly_summaries", "body_en", "TEXT")
         self._ensure_column("post_drafts", "scheduled_post_date", "TEXT")
+        self._ensure_column("post_drafts", "scheduled_publish_at", "TEXT")
         self._ensure_column("post_drafts", "parent_draft_id", "TEXT")
         self._ensure_column("moderation_events", "comment_text", "TEXT")
         self._ensure_column("published_posts", "visibility", "TEXT NOT NULL DEFAULT 'public'")
@@ -134,6 +136,12 @@ class Database:
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_published_posts_date_visibility "
             "ON published_posts(post_date, visibility)"
+        )
+        # A tick scans for due manual publications on every pass, so the lookup by
+        # state plus scheduled moment must not degrade into a full table scan.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_post_drafts_scheduled_publish "
+            "ON post_drafts(state, scheduled_publish_at)"
         )
         self.conn.commit()
 

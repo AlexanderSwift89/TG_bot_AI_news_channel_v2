@@ -52,7 +52,19 @@
 - **WHEN** авторизованный оператор вызывает `POST /ops/publish-approved`,
   **THEN** это немедленный override: сервис вызывает публикацию approved-черновика без проверки `publish_time`.
 - **WHEN** наступает суббота,
-  **THEN** scheduler возвращает `skip_day` и публикация не выполняется, даже если субботний черновик уже `approved`.
+  **THEN** scheduler возвращает `skip_day` и публикация не выполняется, даже если субботний черновик уже `approved` — при условии, что модератор не назначил ему собственный момент публикации.
+- **WHEN** модератор вызывает `POST /api/moderation/{draft_id}/schedule` для черновика в статусе `approved`,
+  **THEN** переданный локальный момент сохраняется в `post_drafts.scheduled_publish_at` как naive UTC и трактуется в часовом поясе сервиса.
+- **AND** момент в прошлом, момент дальше 90 суток и неразбираемое значение возвращают `422`, а статус, отличный от `approved`, — `409`.
+- **WHEN** scheduler tick выполняется при наличии у черновика назначенного момента, который ещё не наступил,
+  **THEN** автопубликация по `publish_time` для этого черновика не выполняется, и tick возвращает `waiting_manual_publish_time`.
+- **WHEN** scheduler tick выполняется в назначенный момент или позже,
+  **THEN** черновик публикуется, `scheduled_publish_at` обнуляется, а tick возвращает его идентификатор в `scheduled_published`.
+- **AND** назначенный момент исполняется до применения календарных правил, поэтому публикация происходит и в пропускаемую субботу (`action = scheduled_published`).
+- **AND** `post_date` публикации берётся из `scheduled_post_date` черновика и не смещается вслед за назначенным моментом.
+- **WHEN** модератор вызывает `POST /api/moderation/{draft_id}/unschedule`,
+  **THEN** момент снимается, черновик остаётся `approved` и снова публикуется по `publish_time`; вызов без назначенного момента возвращает `409`.
+- **AND** момент также снимается публикацией и любым выходом черновика из `approved` (`reject`, `reopen`, `regenerate`, `superseded`).
 - **WHEN** модератор вызывает `POST /api/moderation/generate` с `allow_skipped_day=true` в субботу,
   **THEN** создаётся черновик на эту дату с `metadata_json.manual_day_post="true"`, который публикуется только вручную.
 - **AND** без этого флага вызов возвращает `409`, а в воскресенье флаг не действует.
@@ -181,6 +193,8 @@
 - `published -> awaiting_moderation` при unpublish; строка публикации сохраняется с `visibility=unpublished`
 - `published -> superseded` после успешного создания замены через regenerate
 - `rejected | expired_sla | skipped | superseded -> awaiting_moderation` при reopen
+- `approved` дополнительно допускает действия `schedule` и `unschedule`: они назначают и снимают ручной момент публикации, не меняя статус
+- `unschedule` присутствует в `allowed_actions` при любой видимости публикации, пока момент назначен, и отсутствует, когда он снят
 - повторное действие текущего статуса возвращает `409` с понятным сообщением; UI получает `allowed_actions` и отключает соответствующую кнопку
 - Матрица применяется и к `weekly_summaries.state`; для daily и digest одинаково доступны Approve, Publish, Reject, Unpublish, Hide from site, Restore, Reopen, Regenerate и Regenerate cover согласно текущим `state`/`visibility`.
 
@@ -190,8 +204,8 @@
 
 ### 4.8 Хранение и аудит
 
-- **WHEN** выполняется успешное действие `approve`, `reject`, `regenerate`, `regenerate_image`, `unpublish`, `hide` или `restore`,
-  **THEN** оно сохраняется в `moderation_events` с уникальным `request_id`.
+- **WHEN** выполняется успешное действие `approve`, `reject`, `regenerate`, `regenerate_image`, `unpublish`, `hide`, `restore`, `schedule` или `unschedule`,
+  **THEN** оно сохраняется в `moderation_events` с уникальным `request_id` и комментарием модератора, если он передан.
 - **AND** все действия над дайджестом (`approve`, `publish`, `reject`, `unpublish`, `hide`, `restore`, `reopen`, `regenerate_digest`, `regenerate_digest_image`) сохраняются там же с `draft_id` вида `digest:<week_key>`.
 - **WHEN** авторизация не пройдена или модерационное действие завершилось до вставки события,
   **THEN** отдельная audit-запись Stage 1 не создаётся.

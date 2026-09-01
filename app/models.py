@@ -69,4 +69,7 @@ class Draft:
     skip_reason: str | None = None
     metadata: dict[str, str] = field(default_factory=dict)
     scheduled_post_date: str | None = None
+    # Moderator-chosen publication moment, as naive UTC. `None` means the draft
+    # follows the calendar rule (PUBLISH_TIME) instead of a manual time.
+    scheduled_publish_at: datetime | None = None
     parent_draft_id: str | None = None

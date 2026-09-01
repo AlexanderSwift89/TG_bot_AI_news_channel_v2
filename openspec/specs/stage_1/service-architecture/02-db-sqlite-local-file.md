@@ -35,13 +35,14 @@
 ## 3. Implemented MVP: фактический DDL и время
 
 - `draft_id` и `parent_draft_id` — UUID-строки (`TEXT`), а не integer FK.
-- `moderation_events` хранит `action` (`approve|reject|regenerate|regenerate_image|reopen|publish|unpublish|hide|restore` и digest-аналоги) и `actor`; действия дайджеста используют `draft_id=digest:<week_key>`.
+- `moderation_events` хранит `action` (`approve|reject|regenerate|regenerate_image|reopen|publish|unpublish|hide|restore|schedule|unschedule` и digest-аналоги) и `actor`; действия дайджеста используют `draft_id=digest:<week_key>`.
 - Все timestamps записываются в legacy-совместимом формате naive ISO UTC.
   Offset-aware даты источников перед сохранением переводятся в UTC; naive
   входные даты трактуются как UTC. SQLite defaults для времени нет.
-- Foreign keys и CHECK constraints не создаются. Создаются индекс `(post_date, visibility)` и частичный unique index по `post_date WHERE visibility='public'`.
+- Foreign keys и CHECK constraints не создаются. Создаются индекс `(post_date, visibility)`, частичный unique index по `post_date WHERE visibility='public'` и индекс `idx_post_drafts_scheduled_publish` по `post_drafts(state, scheduled_publish_at)` — выборка одобренных черновиков с наступившим ручным моментом публикации выполняется на каждом scheduler tick.
 - Уникальности: `sources.source_name`, пара `news_normalized(canonical_url,dedup_signature)`, `moderation_events.request_id`, `published_posts.draft_id`, один public-пост на `published_posts.post_date`, `weekly_summaries.week_key`. Список `source_links_json` уникален на уровне приложения (canonical URL и нормализованный заголовок), отдельного DB-constraint нет.
-- `init_schema()` также миграционно добавляет `post_drafts.scheduled_post_date`, `post_drafts.parent_draft_id`, `moderation_events.comment_text`, `published_posts.visibility`, `weekly_summaries.visibility` и `weekly_summaries.state`, если их нет. Legacy public-дайджест получает `state=published`; startup reconcile сохраняет строки, переводит более старые public-дубликаты daily-даты в `unpublished` и схлопывает повторы в `source_links_json`.
+- `post_drafts.scheduled_publish_at` — момент публикации, назначенный модератором вручную, в том же naive ISO UTC. `NULL` означает публикацию по календарному правилу `publish_time`. Поле снимается публикацией и любым выходом черновика из статуса `approved`.
+- `init_schema()` также миграционно добавляет `post_drafts.scheduled_post_date`, `post_drafts.scheduled_publish_at`, `post_drafts.parent_draft_id`, `moderation_events.comment_text`, `published_posts.visibility`, `weekly_summaries.visibility` и `weekly_summaries.state`, если их нет. Legacy public-дайджест получает `state=published`; startup reconcile сохраняет строки, переводит более старые public-дубликаты daily-даты в `unpublished` и схлопывает повторы в `source_links_json`.
 - `runtime_settings` хранит настройки, которые модератор меняет из кабинета без
   правки `.env` и передеплоя: ключи `content_provider` и `image_provider`.
   Значение — выбранный provider (`auto|deepseek|gigachat|local` и
@@ -87,6 +88,7 @@ CREATE TABLE IF NOT EXISTS post_drafts (
   skip_reason TEXT,
   metadata_json TEXT NOT NULL DEFAULT '{}',
   scheduled_post_date TEXT,
+  scheduled_publish_at TEXT,
   parent_draft_id TEXT
 );
 CREATE TABLE IF NOT EXISTS moderation_events (

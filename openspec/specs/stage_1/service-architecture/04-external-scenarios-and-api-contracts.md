@@ -250,7 +250,7 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 
 ### 5.4 Очередь и решения модерации
 
-`GET /api/moderation/pending` -> `200 {"items":[...]}`. Элемент содержит `draft_id`, `state`, `allowed_actions[]`, `title`, nullable `topic`/`topic_label`, `body_ru`, `body_length`, `image_url`, `content_provider`, `image_provider`, `generated_by`, `source_links[{title,url}]`, timestamps, counters, `prompt_logs[]` и nullable `publication_id`/`publication_visibility`/`publication_post_date`.
+`GET /api/moderation/pending` -> `200 {"items":[...]}`. Элемент содержит `draft_id`, `state`, `allowed_actions[]`, `title`, nullable `topic`/`topic_label`, `body_ru`, `body_length`, `image_url`, `content_provider`, `image_provider`, `generated_by`, `source_links[{title,url}]`, timestamps, counters, `prompt_logs[]`, nullable `scheduled_publish_at`/`scheduled_publish_at_local`, `timezone` и nullable `publication_id`/`publication_visibility`/`publication_post_date`.
 
 `GET /api/moderation/publications` возвращает полный архив строк `published_posts` вместе с draft-данными и действиями, доступными для текущей visibility.
 
@@ -292,6 +292,49 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 daily-пост. Новый или пересобранный дайджест имеет
 `awaiting_moderation/unpublished`; public API начинает отдавать его только
 после `approve -> publish`.
+
+### 5.4b Ручное время публикации
+
+`POST /api/moderation/{draft_id}/schedule` (auth) принимает:
+
+```json
+{"publish_at":"2026-09-02T18:45","request_id":"req-1","comment_text":"optional"}
+```
+
+`publish_at` — локальный момент в часовом поясе сервиса `TIMEZONE`, формат
+`YYYY-MM-DDTHH:MM`; значение с явным offset также принимается, и тогда offset
+побеждает. Ответ:
+
+```json
+{
+  "draft_id": "550e8400-e29b-41d4-a716-446655440000",
+  "request_id": "req-1",
+  "action": "schedule",
+  "state": "approved",
+  "scheduled_publish_at": "2026-09-02T15:45:00",
+  "scheduled_publish_at_local": "2026-09-02T18:45",
+  "post_date": "2026-09-02",
+  "timezone": "Europe/Moscow",
+  "effective_draft_id": "550e8400-e29b-41d4-a716-446655440000",
+  "message": "publication scheduled for 2026-09-02T18:45 (Europe/Moscow)"
+}
+```
+
+`POST /api/moderation/{draft_id}/unschedule` принимает
+`{"request_id":"optional","comment_text":"optional"}` и возвращает тот же набор
+полей с пустым `scheduled_publish_at`.
+
+Ошибки: `409` при статусе, отличном от `approved` (`action 'schedule' is
+unavailable for status '<state>'`), и при `unschedule` без назначенного момента
+(`publication has no scheduled publish time`); `422` при неразбираемом значении,
+моменте в прошлом и моменте дальше 90 суток; `401` без авторизации.
+
+Назначенный момент исполняется `run_scheduler_tick()` до применения календарных
+правил и отменяет автопубликацию по `publish_time` для своего черновика
+(`action = waiting_manual_publish_time` до наступления момента,
+`scheduled_published` — в пропускаемый календарём день). Публикация расходует
+момент; `reject`, `reopen`, `regenerate` и переход в `superseded` его снимают.
+`post_date` при этом не меняется и берётся из `scheduled_post_date` черновика.
 
 ### 5.4a Выбор нейросетей генерации
 

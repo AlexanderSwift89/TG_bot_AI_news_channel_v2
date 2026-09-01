@@ -121,6 +121,15 @@ req-4d3f-1042
 - Где отдаётся/меняется: `GET|POST /api/moderation/providers`; доступ — только авторизованный модератор.
 - API-ключи провайдеров здесь не хранятся: они остаются в окружении и в браузер не передаются.
 
+### `scheduled_publish_at` / `scheduled_publish_at_local`
+
+- Что это: момент публикации, назначенный модератором вручную вместо общего `publish_time`.
+- Где хранится: колонка `post_drafts.scheduled_publish_at` в naive UTC, как и все прочие timestamp-поля схемы. `NULL` означает публикацию по календарному правилу.
+- Где отдаётся: `scheduled_publish_at` (UTC) и `scheduled_publish_at_local` (`YYYY-MM-DDTHH:MM` в поясе сервиса) вместе с полем `timezone` — в `GET /api/moderation/pending`, `GET /api/moderation/publications` и в ответах `POST /api/moderation/{draft_id}/schedule|unschedule`.
+- Не путать со `scheduled_post_date`: то — календарный **день**, за который сделан пост и под которым он стоит в архиве; это — **момент выхода**. Ручное время не переносит публикацию на другую дату архива.
+- Не путать с `moderation_deadline_at`: тот относится к сроку решения модератора, а не к моменту публикации.
+- Жизненный цикл: назначается только в статусе `approved`, расходуется публикацией и снимается при любом выходе из `approved`.
+
 ## Быстрые правила для команды
 
 - Для контроля доступа используем подписанную expiring HttpOnly cookie без
@@ -131,6 +140,7 @@ req-4d3f-1042
 - Для API опубликованного поста используем integer `published_posts.id`; `public_url` пока является логическим значением.
 - Для weekly digest используем `week_key` как ISO-дату воскресенья.
 - Для аудита генерации используем `prompt_logs_json` в metadata черновика.
+- Для ручного времени публикации используем `scheduled_publish_at` в naive UTC, а модератору показываем и принимаем от него `scheduled_publish_at_local` в поясе сервиса.
 - Для подписи публикации используем `generated_by`, собранный из metadata-полей `content_provider`/`image_provider`; выбор модератора храним отдельно в `runtime_settings`.
 
 ## Анти-паттерны (запрещено)
@@ -139,6 +149,8 @@ req-4d3f-1042
 - Игнорировать `request_id` в модераторских POST-запросах.
 - Считать логические `public_url` рабочими HTML-route.
 - Интерпретировать `week_key` как номер ISO-недели.
+- Трактовать `scheduled_publish_at_local` в часовом поясе браузера: значение относится к `TIMEZONE` сервиса.
+- Смещать `post_date` публикации вслед за назначенным моментом.
 
 ## Связанные спецификации
 

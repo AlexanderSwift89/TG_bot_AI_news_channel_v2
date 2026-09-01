@@ -10,7 +10,7 @@ Do not mark an item complete without saving the listed evidence. Commands assume
 export BASE_URL=http://127.0.0.1:8000
 export MODERATOR_TOKEN=change-me-token
 curl -i "$BASE_URL/api/public/posts/latest"
-pytest -q tests/test_calendar_logic.py tests/test_dedup.py tests/test_state_machine.py tests/test_integration_pipeline.py tests/test_scheduler_tick.py tests/test_manual_draft_generation.py tests/test_moderation_api_auth.py tests/test_moderation_idempotency.py tests/test_edge_cases.py tests/test_local_demo_content.py tests/test_publication_archive.py
+pytest -q tests/test_calendar_logic.py tests/test_dedup.py tests/test_state_machine.py tests/test_integration_pipeline.py tests/test_scheduler_tick.py tests/test_manual_draft_generation.py tests/test_scheduled_publication.py tests/test_moderation_api_auth.py tests/test_moderation_idempotency.py tests/test_edge_cases.py tests/test_local_demo_content.py tests/test_publication_archive.py
 ```
 
 The pytest command is a focused automated baseline (including offline demo / RSS parsing coverage), not evidence that the manual scenarios below passed.
@@ -88,6 +88,31 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   3. Verify in `post_drafts` that the second row has `parent_draft_id` of the first, `regenerate_attempts=1`, and that the first row is `superseded` while remaining in `/api/moderation/pending` with `reopen` available.
   4. Simulate an image-provider failure on the third call and verify the second draft stays current (`awaiting_moderation`) with the queue unchanged.
   5. On a Saturday-dated run verify `409 daily post is not scheduled`.
+
+- [ ] moderator-chosen publication time
+  1. Keep `SCHEDULER_ENABLED=false` so every tick is explicit. Create and approve a draft:
+     ```bash
+     GEN_JSON=$(curl -sS -X POST "$BASE_URL/api/moderation/generate" -H "X-Moderator-Token: $MODERATOR_TOKEN")
+     DRAFT_ID=$(python -c "import json,sys; print(json.load(sys.stdin)['draft_id'])" <<<"$GEN_JSON")
+     curl -sS -X POST "$BASE_URL/api/moderation/$DRAFT_ID/approve" -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json" -d '{"request_id":"manual-schedule-approve-1"}'
+     ```
+  2. Schedule the publication a few minutes ahead, in `TIMEZONE` local time:
+     ```bash
+     PUBLISH_AT=$(python -c "import datetime,zoneinfo; print((datetime.datetime.now(zoneinfo.ZoneInfo('Europe/Moscow'))+datetime.timedelta(minutes=3)).strftime('%Y-%m-%dT%H:%M'))")
+     curl -sS -X POST "$BASE_URL/api/moderation/$DRAFT_ID/schedule" -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json" -d "{\"publish_at\":\"$PUBLISH_AT\",\"request_id\":\"manual-schedule-1\"}"
+     ```
+  3. Verify `200`, `scheduled_publish_at_local` equal to `$PUBLISH_AT`, and `timezone` equal to the service `TIMEZONE`.
+  4. Trigger a tick **before** the moment and verify `waiting_manual_publish_time` and that `/api/public/posts/latest` still does not show the post — even with `SCHEDULER_AUTO_PUBLISH_APPROVED=true` and the current time past `PUBLISH_TIME`:
+     ```bash
+     curl -sS -X POST "$BASE_URL/ops/scheduler/tick" -H "X-Moderator-Token: $MODERATOR_TOKEN"
+     ```
+  5. Wait for the moment, trigger another tick, and verify the response carries `scheduled_published` with `$DRAFT_ID`, the post is public, and `scheduled_publish_at` is now empty.
+  6. Repeat steps 1-2 for a second draft, then cancel the plan and verify the post returns to the calendar rule:
+     ```bash
+     curl -sS -X POST "$BASE_URL/api/moderation/$DRAFT_ID/unschedule" -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json" -d '{"request_id":"manual-unschedule-1"}'
+     ```
+  7. Verify rejections: a moment in the past and an unparsable value give `422`; scheduling a draft that is not `approved` gives `409`; `/unschedule` without a plan gives `409`.
+  8. Verify in the console that **Editorial desk -> Время публикации** shows the timezone in the field label, that the queue item meta carries `план: <moment>`, that **Контроль выпуска** shows the moment in the `publish` stage, and that `GET /api/moderation/$DRAFT_ID/events` lists `schedule` and `unschedule`.
 
 - [ ] cover-only regeneration against the live image provider
   1. With YandexART configured, pick a draft and record its current fields:
