@@ -1093,8 +1093,14 @@
 
     .queue-date-list {
       margin-top: 10px;
-      max-height: 210px;
+      /* The index can hold hundreds of days. Capping it keeps the queue of the
+         selected day within reach inside the sidebar instead of pushing it below
+         a year of dates; `28vh` keeps the cap honest on a short screen. */
+      max-height: min(210px, 28vh);
       overflow-y: auto;
+      /* Nested inside the sidebar's own scroll: stop at its own end rather than
+         carrying the gesture into the column behind it. */
+      overscroll-behavior: contain;
       display: grid;
       gap: 4px;
     }
@@ -1261,6 +1267,23 @@
       position: sticky;
       top: 20px;
       padding: 24px;
+      /* The sidebar scrolls independently of the page. A sticky column taller than
+         the viewport stops moving once it sticks, so everything below the fold --
+         on the editorial desk that is the review queue itself -- becomes
+         unreachable no matter how far the page is scrolled. Bounding the column to
+         the viewport and giving it its own scrollbar is what keeps the whole
+         widget reachable on a short screen.
+         `dvh` follows the mobile browser's collapsing toolbar; the `vh` line above
+         it is the fallback for engines that do not know the unit. */
+      max-height: calc(100vh - 40px);
+      max-height: calc(100dvh - 40px);
+      overflow-y: auto;
+      /* Reaching either end of the sidebar must not start scrolling the page
+         underneath it -- the two scrolls stay independent, as intended. */
+      overscroll-behavior: contain;
+      /* Reserve the scrollbar track so switching to a day with fewer materials
+         does not shift the column sideways. */
+      scrollbar-gutter: stable;
     }
 
     code {
@@ -1309,7 +1332,9 @@
       .topbar.is-moderator .session-bar { grid-column: 1 / -1; justify-self: end; }
       .lang-switch { justify-self: end; }
       .grid-main, .moderation-layout, .public-layout.moderator-view { grid-template-columns: 1fr; }
-      aside.card { position: static; }
+      /* Single-column layout: the sidebar sits under the main card and must grow
+         with the page instead of trapping its content in a viewport-tall box. */
+      aside.card { position: static; max-height: none; overflow: visible; }
     }
 
     @media (max-width: 768px) {

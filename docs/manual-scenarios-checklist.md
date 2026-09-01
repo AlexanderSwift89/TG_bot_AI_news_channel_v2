@@ -253,6 +253,16 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   6. After Hide or Unpublish of the shared item, opening the old link does not reveal the hidden text and shows the «publication unavailable» toast when the card is gone.
   7. `/#desk` still opens the editorial sign-in dialog.
 
+- [ ] independent scrolling of the moderator sidebar
+  1. Open **Editorial desk** in a window about 720px high, wide enough to keep two columns (over 1100px).
+  2. Verify the right column has its own scrollbar and that its full height is bounded by the window, not by its content.
+  3. Verify the review queue at the bottom of the column is reachable by scrolling the column alone, with the article on the left staying where it is. Before this fix the sticky column stopped moving once it stuck, and the queue sat permanently below the fold.
+  4. Verify scrolling past either end of the column does not start scrolling the page underneath it.
+  5. Verify the date list scrolls inside the column within its own cap, and that reaching its end does not move the column or the page.
+  6. Narrow the window below 1100px and verify the column drops under the main card, loses the height cap and scrolls with the page as one document.
+  7. Make the window tall enough for the whole column to fit and verify no scrollbar appears and nothing shifts sideways.
+  8. Verify the same on the **Weekly digest** tab, whose sidebar shares the rule.
+
 Evidence to capture per scenario:
 
 - API request/response payloads.

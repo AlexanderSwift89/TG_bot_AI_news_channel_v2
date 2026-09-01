@@ -81,6 +81,36 @@
        Причина: этот класс переиспользует вкладка «Недельный дайджест».
        Проверка: `::test_the_weekly_digest_list_styling_is_left_alone`.
 
+## UI/UX: собственная прокрутка правой колонки
+
+- [x] T29. Ограничить `aside.card` высотой окна (`calc(100dvh - 40px)` с `vh`-фолбэком) и дать ей
+       `overflow-y: auto`.
+       Причина: sticky-колонка выше окна перестаёт двигаться, как только прилипнет, поэтому её
+       нижняя часть — а на редакционном столе это сама очередь проверки — недостижима при любой
+       прокрутке страницы. Замерено до правки: колонка 1368px в окне 720px, очередь на отметке
+       971px, то есть за пределами экрана на всём диапазоне прокрутки.
+       Проверка: `tests/test_sidebar_independent_scroll.py::test_the_sidebar_is_bounded_by_the_viewport`,
+       `::test_the_sidebar_carries_its_own_scrollbar`,
+       `::test_the_viewport_unit_fallback_comes_before_the_dynamic_one`.
+- [x] T30. Добавить `overscroll-behavior: contain` колонке и вложенному списку дат.
+       Причина: две прокрутки должны быть независимы — достижение края одной не должно
+       передавать жест другой.
+       Проверка: `::test_the_sidebar_does_not_hand_its_scroll_back_to_the_page`,
+       `::test_the_date_list_contains_its_own_overscroll`.
+- [x] T31. Добавить `scrollbar-gutter: stable`.
+       Причина: без резерва под полосу прокрутки колонка сдвигается вбок при переходе на день
+       с меньшим числом материалов.
+- [x] T32. Сделать потолок списка дат `min(210px, 28vh)`.
+       Причина: на невысоком экране фиксированные 210px съедали бы заметную долю колонки, а сам
+       потолок нужен, чтобы список из сотен дней не отодвигал очередь вниз.
+       Проверка: `::test_the_date_list_stays_capped_so_the_queue_is_never_pushed_away`.
+- [x] T33. Снимать ограничение в брейкпоинте `@media (max-width: 1100px)`: `position: static`,
+       `max-height: none`, `overflow: visible`.
+       Причина: в одноколоночной раскладке колонка стоит под основной карточкой и должна расти
+       вместе со страницей, а не запирать содержимое в коробке высотой с окно.
+       Проверка: `::test_the_single_column_layout_releases_the_sidebar`,
+       `::test_the_release_lives_in_the_same_breakpoint_that_unsticks_the_column`.
+
 ## Документация
 
 - [x] T20. `README.md`: `/api/moderation/dates` и `?date=` в списке эндпоинтов, правило группы и
@@ -102,3 +132,7 @@
        упоминание навигатора в шаге подготовки черновика.
        Заодно исправлено прежнее утверждение «черновик исчез из очереди» после публикации:
        `published` входит в состав ленты, поэтому материал остаётся в группе своего дня.
+- [x] T34. Описать собственную прокрутку правой колонки: `README.md` (раздел Notes),
+       `openspec/specs/service-spec-v1.md` §4.5, `WEB-SITE-DETAILED-DESCRIPTION.md`,
+       пункт приёмки в `docs/deployment/05-acceptance-ui.ru.md` и сценарий ручной проверки
+       в `docs/manual-scenarios-checklist.md`.
