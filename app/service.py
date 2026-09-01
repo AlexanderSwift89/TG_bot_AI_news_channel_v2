@@ -51,6 +51,29 @@ IMAGE_PROVIDER_SETTING_KEY = "image_provider"
 # from parking a draft in the queue forever.
 MAX_MANUAL_SCHEDULE_DAYS = 90
 
+# The calendar day a material is filed under, as seen by the editorial desk. It is the
+# same rule `_publication_post_date()` applies when a post is published: a manual
+# publish moment moves *when* a material goes out, never *which day it counts for*.
+# `local_date()` is registered on the connection by `Database.register_local_date()`
+# and only matters for legacy rows that predate `scheduled_post_date`.
+# The aliases `p` (published_posts) and `d` (post_drafts) are part of the contract:
+# every query embedding this expression must use them.
+DESK_DATE_SQL = "COALESCE(p.post_date, d.scheduled_post_date, local_date(d.created_at))"
+
+# States the editorial desk lists. `draft_created` is transient and never reaches the
+# queue, so it is absent here as it is from the desk query itself.
+DESK_STATES: tuple[str, ...] = (
+    "awaiting_moderation",
+    "approved",
+    "rejected",
+    "expired_sla",
+    "published",
+    "skipped",
+    "superseded",
+    # Not a member of `DraftState`; kept so a legacy row carrying it stays visible.
+    "suspended",
+)
+
 
 def synchronized(method: ServiceMethod) -> ServiceMethod:
     @wraps(method)
@@ -143,6 +166,7 @@ class AINewsService:
         # Stage 1 keeps the last generation failure in memory only; it is lost on restart.
         self.last_pipeline_error: str | None = None
         self.db.init_schema()
+        self.db.register_local_date(settings.timezone)
         self._reconcile_persisted_data()
         self._apply_stored_provider_settings()
 

@@ -981,6 +981,128 @@
       line-height: 1.6;
     }
 
+    /* Date navigation of the review queue. The desk loads one calendar day at a
+       time, so the sidebar needs a way to say which day is open and where the
+       other days are. `.queue-item` is deliberately untouched: the weekly digest
+       tab renders its own list with that same class. */
+    .queue-datebar {
+      margin-bottom: 14px;
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface-2);
+    }
+
+    .queue-datebar-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .queue-datebar-row input.auth-input {
+      flex: 1 1 130px;
+      min-width: 128px;
+      font-size: 14px;
+      padding: 8px 10px;
+      min-height: 40px;
+    }
+
+    .queue-date-step {
+      flex: 0 0 auto;
+      min-height: 40px;
+      min-width: 40px;
+      padding: 8px 10px;
+      font-size: 17px;
+      line-height: 1;
+    }
+
+    .queue-datebar-row .queue-date-today {
+      flex: 1 0 100%;
+      min-height: 36px;
+      padding: 7px 12px;
+      font-size: 12px;
+    }
+
+    .queue-date-list {
+      margin-top: 10px;
+      max-height: 210px;
+      overflow-y: auto;
+      display: grid;
+      gap: 4px;
+    }
+
+    .queue-date-item {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      width: 100%;
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--ink);
+      font: inherit;
+      font-size: 13px;
+      text-align: left;
+      padding: 7px 9px;
+      cursor: pointer;
+    }
+
+    .queue-date-item:hover {
+      border-color: var(--border-strong);
+    }
+
+    .queue-date-item.is-active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      font-weight: 700;
+    }
+
+    .queue-date-item .queue-date-label {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .queue-date-count {
+      flex: 0 0 auto;
+      color: var(--ink-soft);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+    }
+
+    .queue-date-item.is-active .queue-date-count {
+      color: var(--accent-dark);
+    }
+
+    .queue-date-empty {
+      margin: 10px 0 0;
+      color: var(--ink-soft);
+      font-size: 12px;
+      line-height: 1.6;
+    }
+
+    .queue-group-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 0 10px 10px 0;
+      border-bottom: 1px solid var(--border-strong);
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .queue-group-header .queue-group-count {
+      color: var(--ink-soft);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+    }
+
     .queue-item {
       position: relative;
       border: 0;
@@ -1342,6 +1464,17 @@
             Готовит черновик дня из актуальных источников. Каждый запуск создаёт новую версию; предыдущая остаётся в очереди как superseded. Генерация может занять несколько минут.
           </p>
         </div>
+        <div class="queue-datebar">
+          <div class="queue-datebar-row">
+            <button class="btn queue-date-step" id="deskDatePrevBtn" type="button" data-i18n-aria="desk.datePrev" aria-label="Previous day">&lsaquo;</button>
+            <input class="auth-input" id="deskDateInput" type="date" aria-label="Publication date" />
+            <button class="btn queue-date-step" id="deskDateNextBtn" type="button" data-i18n-aria="desk.dateNext" aria-label="Next day">&rsaquo;</button>
+            <button class="btn queue-date-today" id="deskDateTodayBtn" type="button" data-i18n="desk.dateToday">Today</button>
+          </div>
+          <div class="queue-date-list" id="deskDateList" role="listbox" data-i18n-aria="desk.dateListAria" aria-label="Days with material">
+            <p class="queue-date-empty" data-i18n="desk.dateLoading">Loading dates…</p>
+          </div>
+        </div>
         <div id="queueList" role="listbox" data-i18n-aria="desk.queueAria" aria-label="Review queue">
           <div class="notice" data-i18n="desk.queueLoading">Loading queue…</div>
         </div>
@@ -1601,6 +1734,15 @@
         "desk.translationInherited": "Новый перевод не был создан, поэтому используется английская версия предыдущего варианта.",
         "desk.translationMissing": "Английской версии нет. Нажмите «Обновить EN», чтобы собрать её из русского текста.",
         "desk.defaultTitle": "Публикация дня",
+        "desk.dateToday": "Сегодня",
+        "desk.datePrev": "Предыдущий день с материалами",
+        "desk.dateNext": "Следующий день с материалами",
+        "desk.datePick": "Дата публикации ({timezone})",
+        "desk.dateListAria": "Дни с материалами",
+        "desk.dateLoading": "Загружаем даты…",
+        "desk.dateNone": "Материалов пока нет ни за один день.",
+        "desk.dayCount": "{count} мат.",
+        "desk.dayEmpty": "За {date} материалов нет. Выберите другую дату.",
         "digest.none": "Дайджест: неделя не выбрана",
         "digest.title": "Воскресный дайджест",
         "digest.metaEmpty": "week: n/a",
@@ -1775,6 +1917,15 @@
         "desk.translationInherited": "No new translation was produced, so the English edition of the previous version is used.",
         "desk.translationMissing": "The English edition is missing. Use Regenerate EN to build it from the Russian text.",
         "desk.defaultTitle": "Daily story",
+        "desk.dateToday": "Today",
+        "desk.datePrev": "Previous day with material",
+        "desk.dateNext": "Next day with material",
+        "desk.datePick": "Publication date ({timezone})",
+        "desk.dateListAria": "Days with material",
+        "desk.dateLoading": "Loading dates…",
+        "desk.dateNone": "No material on any day yet.",
+        "desk.dayCount": "{count} item(s)",
+        "desk.dayEmpty": "Nothing filed under {date}. Pick another date.",
         "digest.none": "Digest: no week selected",
         "digest.title": "Sunday digest",
         "digest.metaEmpty": "week: n/a",
@@ -1933,6 +2084,11 @@
     const authHint = document.getElementById("authHint");
     const dailySummary = document.getElementById("dailySummary");
     const queueList = document.getElementById("queueList");
+    const deskDateInput = document.getElementById("deskDateInput");
+    const deskDateList = document.getElementById("deskDateList");
+    const deskDatePrevBtn = document.getElementById("deskDatePrevBtn");
+    const deskDateNextBtn = document.getElementById("deskDateNextBtn");
+    const deskDateTodayBtn = document.getElementById("deskDateTodayBtn");
     const historyBox = document.getElementById("historyBox");
     const promptLogsBox = document.getElementById("promptLogsBox");
     const editorialReviewBox = document.getElementById("editorialReviewBox");
@@ -1982,6 +2138,14 @@
     let isModeratorAuthorized = false;
     let pendingDrafts = [];
     let selectedDraftId = null;
+    // The desk pages by calendar day. `deskDateIndex` is the day list the sidebar
+    // draws, `deskSelectedDate` the single day currently loaded into the queue, and
+    // `deskToday` the service's own today -- never the browser's, which may sit in
+    // another timezone than the one the material is filed under.
+    let deskDateIndex = [];
+    let deskSelectedDate = null;
+    let deskToday = null;
+    let deskTimezone = "";
     let lastDaySummary = null;
     let actionInFlight = false;
     let generationInFlight = false;
@@ -2042,6 +2206,22 @@
       const date = new Date(value);
       if (Number.isNaN(date.getTime())) return value;
       return date.toLocaleString(dateLocale());
+    }
+
+    // A desk day label. The stored value is a bare `YYYY-MM-DD`, so it is read at
+    // noon UTC: any timezone the reader sits in still lands on the same calendar day.
+    function formatDeskDay(dateValue) {
+      const text = String(dateValue || "");
+      if (!text) return t("desk.draftNone");
+      const parsed = new Date(`${text}T12:00:00Z`);
+      if (Number.isNaN(parsed.getTime())) return text;
+      return new Intl.DateTimeFormat(dateLocale(), {
+        weekday: "short",
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+        timeZone: "UTC",
+      }).format(parsed);
     }
 
     function formatWeekRange(startValue, endValue) {
@@ -2767,6 +2947,9 @@
       if (typeof renderPublicWeek === "function" && lastWeekData) {
         renderPublicWeek(lastWeekData);
       }
+      if (typeof renderDeskDateNav === "function") {
+        renderDeskDateNav();
+      }
       if (typeof renderQueue === "function") {
         renderQueue();
       }
@@ -2904,12 +3087,118 @@
       return loadDecisionEvents(subjectId, digestHistoryBox);
     }
 
+    function deskDateEntry(dateValue) {
+      return deskDateIndex.find((item) => item.date === dateValue) || null;
+    }
+
+    // The step buttons walk the index, not the calendar: they land on the next day
+    // that actually carries material, however far back that is.
+    function deskNeighbourDate(direction) {
+      if (!deskDateIndex.length) return null;
+      const current = deskSelectedDate;
+      // The index is ordered newest first.
+      const candidates = direction < 0
+        ? deskDateIndex.filter((item) => !current || item.date < current)
+        : deskDateIndex.filter((item) => !current || item.date > current).slice().reverse();
+      return candidates.length ? candidates[0].date : null;
+    }
+
+    function renderDeskDateNav() {
+      if (!deskDateInput) return;
+      deskDateInput.value = deskSelectedDate || "";
+      deskDateInput.setAttribute(
+        "aria-label",
+        deskTimezone ? t("desk.datePick", { timezone: deskTimezone }) : t("desk.dateListAria"),
+      );
+      deskDatePrevBtn.disabled = deskNeighbourDate(-1) === null;
+      deskDateNextBtn.disabled = deskNeighbourDate(1) === null;
+      deskDateTodayBtn.disabled = !deskToday || deskSelectedDate === deskToday;
+
+      deskDateList.replaceChildren();
+      if (!deskDateIndex.length) {
+        const empty = document.createElement("p");
+        empty.className = "queue-date-empty";
+        empty.textContent = t("desk.dateNone");
+        deskDateList.appendChild(empty);
+        return;
+      }
+      deskDateIndex.forEach((entry) => {
+        const active = entry.date === deskSelectedDate;
+        const item = document.createElement("button");
+        item.type = "button";
+        item.className = `queue-date-item ${active ? "is-active" : ""}`;
+        item.dataset.deskDate = entry.date;
+        item.setAttribute("role", "option");
+        item.setAttribute("aria-selected", String(active));
+        const label = document.createElement("span");
+        label.className = "queue-date-label";
+        label.textContent = formatDeskDay(entry.date);
+        const count = document.createElement("span");
+        count.className = "queue-date-count";
+        count.textContent = t("desk.dayCount", { count: entry.total });
+        item.append(label, count);
+        item.addEventListener("click", () => selectDeskDate(entry.date));
+        deskDateList.appendChild(item);
+      });
+    }
+
+    async function selectDeskDate(dateValue) {
+      const next = String(dateValue || "");
+      if (!next || next === deskSelectedDate) return;
+      deskSelectedDate = next;
+      selectedDraftId = null;
+      scheduleInputDirty = false;
+      renderDeskDateNav();
+      await loadPendingDrafts();
+    }
+
+    async function loadDeskDates() {
+      if (!isModeratorAuthorized) {
+        deskDateIndex = [];
+        deskToday = null;
+        renderDeskDateNav();
+        return;
+      }
+      try {
+        const data = await apiFetch("/api/moderation/dates");
+        deskDateIndex = Array.isArray(data.items) ? data.items : [];
+        deskToday = data.today || deskToday;
+        deskTimezone = data.timezone || deskTimezone;
+      } catch (_) {
+        deskDateIndex = [];
+      }
+      // The desk opens on the service's today even when that day is still empty:
+      // an empty group is an honest answer, a silent jump to another day is not.
+      if (!deskSelectedDate) deskSelectedDate = deskToday;
+      renderDeskDateNav();
+    }
+
+    function deskGroupHeader() {
+      const header = document.createElement("div");
+      header.className = "queue-group-header";
+      const label = document.createElement("span");
+      label.textContent = formatDeskDay(deskSelectedDate);
+      header.append(label);
+      if (pendingDrafts.length) {
+        const count = document.createElement("span");
+        count.className = "queue-group-count";
+        count.textContent = t("desk.dayCount", { count: pendingDrafts.length });
+        header.append(count);
+      }
+      return header;
+    }
+
     function renderQueue() {
       if (!pendingDrafts.length) {
         queueList.replaceChildren();
         const empty = document.createElement("div");
         empty.className = "notice";
-        empty.textContent = t("desk.queueEmpty");
+        // An empty day and an empty desk are different states: the first one tells the
+        // moderator where to look next, the second has nothing to point at.
+        empty.textContent = deskSelectedDate
+          ? t("desk.dayEmpty", { date: formatDeskDay(deskSelectedDate) })
+          : t("desk.queueEmpty");
+        if (deskSelectedDate) queueList.appendChild(deskGroupHeader());
         queueList.appendChild(empty);
         selectedDraftId = null;
         renderDraftDetails(null);
@@ -2919,6 +3208,7 @@
         selectedDraftId = pendingDrafts[0].draft_id;
       }
       queueList.replaceChildren();
+      if (deskSelectedDate) queueList.appendChild(deskGroupHeader());
       pendingDrafts.forEach((draft) => {
         const item = document.createElement("div");
         item.className = `queue-item ${draft.draft_id === selectedDraftId ? "active" : ""}`;
@@ -2969,7 +3259,12 @@
         return;
       }
       try {
-        const data = await apiFetch("/api/moderation/pending");
+        // One calendar day is the unit of loading: the queue never pulls the whole
+        // archive, and material older than the endpoint's own cap stays reachable.
+        const query = deskSelectedDate
+          ? `?date=${encodeURIComponent(deskSelectedDate)}`
+          : "";
+        const data = await apiFetch(`/api/moderation/pending${query}`);
         pendingDrafts = Array.isArray(data.items) ? data.items : [];
       } catch (_) {
         pendingDrafts = [];
@@ -3127,6 +3422,9 @@
         if (data.effective_draft_id && data.effective_draft_id !== selectedDraftId) {
           selectedDraftId = data.effective_draft_id;
         }
+        // A decision changes the day's state counters, so the index is refreshed
+        // alongside the queue. The selected day itself is deliberately kept.
+        await loadDeskDates();
         await loadPendingDrafts();
         await loadPublicWeek(currentWeekKey);
         await loadPipeline();
@@ -3160,6 +3458,11 @@
           body: JSON.stringify({ allow_skipped_day: allowSkippedDay }),
         });
         selectedDraftId = data.draft_id || selectedDraftId;
+        // The new draft is filed under today, so the desk follows it there rather
+        // than leaving the moderator staring at the day they were browsing.
+        await loadDeskDates();
+        if (deskToday) deskSelectedDate = deskToday;
+        renderDeskDateNav();
         await loadPendingDrafts();
         showToast(
           data.previous_draft_id
@@ -3203,6 +3506,7 @@
           method: "POST",
           body: JSON.stringify({}),
         });
+        await loadDeskDates();
         await loadPendingDrafts();
         await loadPublicWeek(currentWeekKey);
         await loadPipeline();
@@ -3554,6 +3858,7 @@
         });
         isModeratorAuthorized = true;
         refreshAuthUi();
+        await loadDeskDates();
         await loadPendingDrafts();
         await loadDigests();
         await loadProviderSettings();
@@ -3584,12 +3889,37 @@
       } catch (_) {}
       isModeratorAuthorized = false;
       refreshAuthUi();
+      deskDateIndex = [];
+      deskSelectedDate = null;
+      deskToday = null;
       activateTab(document.querySelector('.tab[data-tab="public-feed"]'));
+      await loadDeskDates();
       await loadPendingDrafts();
       await loadDigests();
       await loadProviderSettings();
       await loadPipeline();
       showToast(t("auth.signedOut"), "success");
+    });
+
+    deskDateInput.addEventListener("change", () => {
+      // A hand-typed day that carries nothing is a valid choice: the queue answers
+      // with an empty group for it instead of silently snapping elsewhere.
+      if (deskDateInput.value) selectDeskDate(deskDateInput.value);
+      else deskDateInput.value = deskSelectedDate || "";
+    });
+
+    deskDatePrevBtn.addEventListener("click", () => {
+      const target = deskNeighbourDate(-1);
+      if (target) selectDeskDate(target);
+    });
+
+    deskDateNextBtn.addEventListener("click", () => {
+      const target = deskNeighbourDate(1);
+      if (target) selectDeskDate(target);
+    });
+
+    deskDateTodayBtn.addEventListener("click", () => {
+      if (deskToday) selectDeskDate(deskToday);
     });
 
     openSignInBtn.addEventListener("click", openAuthDialog);
@@ -3657,6 +3987,7 @@
       const hash = (location.hash || "").toLowerCase();
       if (hash === "#desk" || hash === "#login") openAuthDialog();
       await loadPublicWeek();
+      await loadDeskDates();
       await loadPendingDrafts();
       await loadDigests();
       await loadProviderSettings();

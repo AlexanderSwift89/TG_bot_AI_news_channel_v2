@@ -239,7 +239,7 @@ DB persistence check:
 Canonical API list:
 - public: `GET /api/public/weeks/current`, `GET /api/public/weeks/{week_key}`, `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}`, `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}`;
 - auth: `GET /api/auth/session`, `POST /api/auth/login`, `POST /api/auth/logout`;
-- moderation: `POST /api/moderation/generate`, `GET /api/moderation/pending`, `GET /api/moderation/publications`, `GET /api/moderation/{draft_id}/events`, `GET /api/moderation/{draft_id}/prompts`, `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/regenerate-image`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore`;
+- moderation: `POST /api/moderation/generate`, `GET /api/moderation/dates`, `GET /api/moderation/pending[?date=YYYY-MM-DD]`, `GET /api/moderation/publications[?date=YYYY-MM-DD]`, `GET /api/moderation/{draft_id}/events`, `GET /api/moderation/{draft_id}/prompts`, `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/regenerate-image`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore`;
 - digest moderation: `GET /api/moderation/digests`, `POST /api/moderation/digests/{week_key}/approve`, `/publish`, `/reject`, `/unpublish`, `/hide`, `/restore`, `/reopen`, `/regenerate`, `/regenerate-image`;
 - pipeline: `GET /api/pipeline/status/latest`, `GET /api/pipeline/status/{run_id}`.
 

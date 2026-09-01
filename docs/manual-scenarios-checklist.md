@@ -231,6 +231,19 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   10. Digest: rebuild a Sunday digest against live providers and verify it went through the same loop against the week's published posts, with its own panel and dialogue under the digest tab.
   11. Offline profile: with `CONTENT_PROVIDER=local`, verify no `editorial_*` prompt is logged and the panel reports that no review ran — there is no offline critic by design.
 
+- [ ] date grouping and one-day paging of the editorial desk feed
+  1. Seed at least three separate calendar days of material, including one day carrying two versions (generate the same day twice, so the older one becomes `superseded`) and one published day.
+  2. `GET /api/moderation/dates` — verify one entry per day that carries material, ordered newest first, with `total` matching the rows of that day and the per-state breakdown adding up (`superseded` lands under `other`). Verify `timezone` and `today` are the service values, not the caller's.
+  3. `GET /api/moderation/pending?date=<day>` — verify only that day's material comes back and `date` echoes the request. Verify a day holding nothing returns `200` with an empty `items`, and that `?date=2026-13-40` returns `422 date must be in YYYY-MM-DD format`.
+  4. `GET /api/moderation/pending` with no parameter — verify the original whole-list answer is unchanged (`date: null`), so existing integrations keep working.
+  5. Filing rule: approve and publish a Friday draft on the following Monday, then verify it appears under Friday in both `/dates` and `?date=`, and not under Monday. A manual publication moment must not move the day.
+  6. Legacy row: `UPDATE post_drafts SET scheduled_post_date = NULL` on a draft created at 22:30 UTC and verify it is grouped under the *next* local day for `TIMEZONE=Europe/Moscow`.
+  7. Console: open **Editorial desk** and verify it opens on today, the group header names the day and the count, and the sidebar lists only days that carry material.
+  8. Console navigation: verify `‹` / `›` step to the neighbouring day *that has material* (skipping weekends and gaps), that a day typed into the date field is honoured even when empty, and that **Сегодня** returns to the current day and is disabled while already there.
+  9. Console empty day: pick a day with nothing and verify the group header and the "pick another date" message appear instead of a blank panel.
+  10. Console refresh: approve, publish or generate, and verify both the queue and the day counters update while the selected day is kept — except generation, which moves the desk to today, where the new draft is filed.
+  11. Language: switch `RU | EN` and verify every day label and counter is relabelled without a refetch, and that the date field's accessible name names the service timezone.
+
 Evidence to capture per scenario:
 
 - API request/response payloads.

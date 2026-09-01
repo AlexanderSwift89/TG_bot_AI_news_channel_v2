@@ -250,9 +250,15 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 
 ### 5.4 Очередь и решения модерации
 
-`GET /api/moderation/pending` -> `200 {"items":[...]}`. Элемент содержит `draft_id`, `state`, `allowed_actions[]`, `title`, nullable `topic`/`topic_label`, `body_ru`, `body_length`, `image_url`, `content_provider`, `image_provider`, `generated_by`, `source_links[{title,url}]`, timestamps, counters, `prompt_logs[]`, nullable `scheduled_publish_at`/`scheduled_publish_at_local`, `timezone` и nullable `publication_id`/`publication_visibility`/`publication_post_date`.
+`GET /api/moderation/pending` -> `200 {"date":..., "timezone":..., "items":[...]}`. Элемент содержит `draft_id`, `state`, `allowed_actions[]`, `title`, nullable `topic`/`topic_label`, `body_ru`, `body_length`, `image_url`, `content_provider`, `image_provider`, `generated_by`, `source_links[{title,url}]`, timestamps, counters, `prompt_logs[]`, nullable `scheduled_publish_at`/`scheduled_publish_at_local`, `timezone` и nullable `publication_id`/`publication_visibility`/`publication_post_date`.
 
-`GET /api/moderation/publications` возвращает полный архив строк `published_posts` вместе с draft-данными и действиями, доступными для текущей visibility.
+Необязательный параметр `?date=YYYY-MM-DD` сужает ответ до одного календарного дня и возвращается в поле `date`. Без параметра поведение прежнее: 200 самых новых строк по всем дням, `date: null`. Неразбираемая дата -> `422 {"detail":"date must be in YYYY-MM-DD format"}`.
+
+`GET /api/moderation/publications` возвращает полный архив строк `published_posts` вместе с draft-данными и действиями, доступными для текущей visibility. Принимает тот же `?date=`.
+
+`GET /api/moderation/dates` -> `200 {"timezone":..., "today":..., "items":[{"date","total","awaiting_moderation","approved","published","rejected","other"}]}`. Индекс дат редакционного стола: по одной записи на календарный день, в котором есть материалы, от новых к старым, не более 730 записей. `today` вычисляется в поясе сервиса, а не в поясе браузера.
+
+День, за которым числится материал: `COALESCE(published_posts.post_date, post_drafts.scheduled_post_date, локальная дата post_drafts.created_at)`. Назначенный момент публикации (`scheduled_publish_at`) на группировку не влияет — это то же правило, что и в недельном архиве.
 
 `POST /api/moderation/generate` создаёт новую версию черновика текущего
 локального дня; `allow_skipped_day=true` разрешает ручную субботнюю публикацию,

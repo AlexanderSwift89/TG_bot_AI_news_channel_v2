@@ -127,6 +127,8 @@ req-4d3f-1042
 - Где хранится: колонка `post_drafts.scheduled_publish_at` в naive UTC, как и все прочие timestamp-поля схемы. `NULL` означает публикацию по календарному правилу.
 - Где отдаётся: `scheduled_publish_at` (UTC) и `scheduled_publish_at_local` (`YYYY-MM-DDTHH:MM` в поясе сервиса) вместе с полем `timezone` — в `GET /api/moderation/pending`, `GET /api/moderation/publications` и в ответах `POST /api/moderation/{draft_id}/schedule|unschedule`.
 - Не путать со `scheduled_post_date`: то — календарный **день**, за который сделан пост и под которым он стоит в архиве; это — **момент выхода**. Ручное время не переносит публикацию на другую дату архива.
+- По этому же календарному дню редакционный стол группирует и постранично загружает ленту: день материала — `COALESCE(published_posts.post_date, post_drafts.scheduled_post_date, локальная дата post_drafts.created_at)`. `scheduled_publish_at` в правило не входит, поэтому пятничный пост, выпущенный в понедельник, остаётся в группе пятницы.
+- Где отдаётся: перечень дней с материалами — `GET /api/moderation/dates` (поля `date`, `total`, счётчики статусов, а также `timezone` и `today` в поясе сервиса); материалы одного дня — `GET /api/moderation/pending?date=YYYY-MM-DD` и `GET /api/moderation/publications?date=`.
 - Не путать с `moderation_deadline_at`: тот относится к сроку решения модератора, а не к моменту публикации.
 - Жизненный цикл: назначается только в статусе `approved`, расходуется публикацией и снимается при любом выходе из `approved`.
 

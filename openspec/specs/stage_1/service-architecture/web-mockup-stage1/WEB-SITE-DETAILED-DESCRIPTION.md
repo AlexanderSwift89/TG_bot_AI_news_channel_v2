@@ -88,7 +88,8 @@
 - кнопки действий;
 - история решений;
 - логи промптов генерации контента;
-- очередь черновиков с текущими статусами.
+- очередь черновиков с текущими статусами, сгруппированная по календарному дню материала;
+- навигатор дат над очередью: шаги `‹` / `›` по дням с материалами, поле `type="date"`, кнопка «Сегодня» и список дней со счётчиками.
 
 Ключевые правила:
 
@@ -197,12 +198,13 @@ Approve → Publish.
 
 - `POST /api/auth/login` — вход модератора.
 - `POST /api/auth/logout` — выход.
-- `GET /api/moderation/pending` — список черновиков в ожидании.
+- `GET /api/moderation/dates` — перечень календарных дней, в которых есть материалы, со счётчиками статусов, `timezone` и `today`.
+- `GET /api/moderation/pending[?date=YYYY-MM-DD]` — лента редакционного стола; с параметром — материалы одного календарного дня, без параметра — прежние 200 самых новых по всем дням.
 - `POST /api/moderation/{draft_id}/approve` — одобрить.
 - `POST /api/moderation/{draft_id}/reject` — отклонить (с комментарием/без).
 - `POST /api/moderation/{draft_id}/regenerate` — создать новый полный вариант.
 - `POST /api/moderation/{draft_id}/reopen|publish|unpublish|hide|restore` — ручной обратимый lifecycle и видимость.
-- `GET /api/moderation/publications` — полный архив публикаций, включая unpublished/hidden.
+- `GET /api/moderation/publications[?date=YYYY-MM-DD]` — полный архив публикаций, включая unpublished/hidden; принимает тот же фильтр по дню.
 - `GET /api/pipeline/status/{run_id}` — прогресс этапов.
 - `GET /api/pipeline/status/latest` — тот же статус latest draft.
 

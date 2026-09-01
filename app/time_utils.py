@@ -60,3 +60,24 @@ def format_local_datetime(value: datetime | None, timezone: str) -> str:
         return ""
     aware = value.replace(tzinfo=UTC) if value.tzinfo is None else value
     return aware.astimezone(ZoneInfo(timezone)).strftime(LOCAL_DATETIME_FORMAT)
+
+
+def local_date_from_utc(value: str | None, timezone: str) -> str | None:
+    """Calendar day of a naive-UTC stamp in the service timezone, as `YYYY-MM-DD`.
+
+    The editorial desk groups material by the day it is filed under, and a draft
+    created late in the evening belongs to that local day, not to the UTC one.
+    `None` and unparsable values return `None` so a SQL `COALESCE` can fall through.
+    """
+
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    aware = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed
+    return aware.astimezone(ZoneInfo(timezone)).date().isoformat()

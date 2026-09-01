@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Iterable
 
 from app.models import NormalizedNewsItem
-from app.time_utils import as_utc_naive, utc_now_naive
+from app.time_utils import as_utc_naive, local_date_from_utc, utc_now_naive
 
 
 class Database:
@@ -143,7 +143,28 @@ class Database:
             "CREATE INDEX IF NOT EXISTS idx_post_drafts_scheduled_publish "
             "ON post_drafts(state, scheduled_publish_at)"
         )
+        # The editorial desk loads one calendar day at a time and orders it by
+        # creation, so the day lookup must not scan the whole draft table.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_post_drafts_scheduled_post_date "
+            "ON post_drafts(scheduled_post_date, created_at)"
+        )
         self.conn.commit()
+
+    def register_local_date(self, timezone: str) -> None:
+        """Expose `local_date(utc_stamp)` to SQL, in the service timezone.
+
+        The desk groups drafts by their local calendar day. A fixed offset would be
+        wrong for a timezone with daylight saving, so the conversion goes through the
+        same `zoneinfo` path as every other local/UTC conversion in the service.
+        """
+
+        self.conn.create_function(
+            "local_date",
+            1,
+            lambda value: local_date_from_utc(value, timezone),
+            deterministic=True,
+        )
 
     def read_runtime_setting(self, key: str) -> str | None:
         row = self.conn.execute(

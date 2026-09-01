@@ -25,8 +25,8 @@ from app.content_generation import (
     provider_label,
 )
 from app.dedup import source_link_language
-from app.service import AINewsService
-from app.time_utils import format_local_datetime
+from app.service import DESK_DATE_SQL, DESK_STATES, AINewsService
+from app.time_utils import format_local_datetime, local_date_from_utc, utc_now_naive
 
 
 class LoginRequest(BaseModel):
@@ -875,44 +875,148 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     def public_week_by_key(week_key: str) -> dict[str, object]:
         return load_public_week(week_key)
 
-    @app.get("/api/moderation/pending")
-    def moderation_pending(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
-        _ = auth
-        rows = service.db.conn.execute(
-            """
+    DESK_COLUMNS = """
             SELECT d.draft_id, d.state, d.body_ru, d.body_en, d.image_url, d.source_links_json,
                    d.created_at,
                    d.moderation_deadline_at, d.regenerate_attempts, d.skip_reason, d.parent_draft_id,
                    d.metadata_json, d.scheduled_post_date, d.scheduled_publish_at, p.id AS publication_id,
                    p.visibility AS publication_visibility, p.post_date AS publication_post_date
+    """
+    DESK_STATE_FILTER = "d.state IN ({})".format(", ".join("?" for _ in DESK_STATES))
+
+    def parse_desk_date(value: str | None) -> str | None:
+        """Validate the `date` query parameter of a desk listing.
+
+        `None` keeps the historical whole-list behaviour; anything else must be a
+        calendar day, because that is the unit the desk pages by.
+        """
+
+        if value is None:
+            return None
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return date.fromisoformat(text).isoformat()
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="date must be in YYYY-MM-DD format",
+            ) from exc
+
+    def desk_today() -> str:
+        """The current calendar day in the service timezone, never the browser's."""
+
+        return local_date_from_utc(utc_now_naive().isoformat(), settings.timezone) or ""
+
+    @app.get("/api/moderation/dates")
+    def moderation_dates(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
+        """The desk's date index: one row per calendar day that carries material.
+
+        It reads only state and date columns, so the sidebar can be refreshed after
+        every moderation action without pulling a single post body.
+        """
+
+        _ = auth
+        rows = service.db.conn.execute(
+            f"""
+            SELECT {DESK_DATE_SQL} AS desk_date,
+                   COUNT(*) AS total,
+                   SUM(CASE WHEN d.state = 'awaiting_moderation' THEN 1 ELSE 0 END) AS awaiting,
+                   SUM(CASE WHEN d.state = 'approved' THEN 1 ELSE 0 END) AS approved,
+                   SUM(CASE WHEN d.state = 'published' THEN 1 ELSE 0 END) AS published,
+                   SUM(CASE WHEN d.state = 'rejected' THEN 1 ELSE 0 END) AS rejected
             FROM post_drafts d
             LEFT JOIN published_posts p ON p.draft_id = d.draft_id
-            WHERE d.state IN (
-              'awaiting_moderation', 'approved', 'rejected', 'expired_sla',
-              'published', 'skipped', 'superseded', 'suspended'
-            )
-            ORDER BY d.created_at DESC
-            LIMIT 200
-            """
+            WHERE {DESK_STATE_FILTER} AND {DESK_DATE_SQL} IS NOT NULL
+            GROUP BY desk_date
+            ORDER BY desk_date DESC
+            LIMIT 730
+            """,
+            DESK_STATES,
         ).fetchall()
-        return {"items": [serialize_draft(row) for row in rows]}
+        items = []
+        for row in rows:
+            total = int(row["total"])
+            named = (
+                int(row["awaiting"]) + int(row["approved"]) + int(row["published"]) + int(row["rejected"])
+            )
+            items.append(
+                {
+                    "date": row["desk_date"],
+                    "total": total,
+                    "awaiting_moderation": int(row["awaiting"]),
+                    "approved": int(row["approved"]),
+                    "published": int(row["published"]),
+                    "rejected": int(row["rejected"]),
+                    "other": total - named,
+                }
+            )
+        return {"timezone": settings.timezone, "today": desk_today(), "items": items}
+
+    @app.get("/api/moderation/pending")
+    def moderation_pending(
+        date_filter: str | None = Query(default=None, alias="date"),
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        _ = auth
+        desk_date = parse_desk_date(date_filter)
+        # Without `date` the endpoint keeps its original contract: the newest 200 rows
+        # across every day. With it the desk loads exactly one day, which also puts
+        # material older than that cap back within reach.
+        if desk_date is None:
+            rows = service.db.conn.execute(
+                f"""
+                {DESK_COLUMNS}
+                FROM post_drafts d
+                LEFT JOIN published_posts p ON p.draft_id = d.draft_id
+                WHERE {DESK_STATE_FILTER}
+                ORDER BY d.created_at DESC
+                LIMIT 200
+                """,
+                DESK_STATES,
+            ).fetchall()
+        else:
+            rows = service.db.conn.execute(
+                f"""
+                {DESK_COLUMNS}
+                FROM post_drafts d
+                LEFT JOIN published_posts p ON p.draft_id = d.draft_id
+                WHERE {DESK_STATE_FILTER} AND {DESK_DATE_SQL} = ?
+                ORDER BY d.created_at DESC
+                """,
+                (*DESK_STATES, desk_date),
+            ).fetchall()
+        return {
+            "date": desk_date,
+            "timezone": settings.timezone,
+            "items": [serialize_draft(row) for row in rows],
+        }
 
     @app.get("/api/moderation/publications")
-    def moderation_publications(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
+    def moderation_publications(
+        date_filter: str | None = Query(default=None, alias="date"),
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
         _ = auth
+        desk_date = parse_desk_date(date_filter)
+        clause = "" if desk_date is None else f"WHERE {DESK_DATE_SQL} = ?"
+        params: tuple[str, ...] = () if desk_date is None else (desk_date,)
         rows = service.db.conn.execute(
-            """
-            SELECT d.draft_id, d.state, d.body_ru, d.body_en, d.image_url, d.source_links_json,
-                   d.created_at,
-                   d.moderation_deadline_at, d.regenerate_attempts, d.skip_reason, d.parent_draft_id,
-                   d.metadata_json, d.scheduled_post_date, d.scheduled_publish_at, p.id AS publication_id,
-                   p.visibility AS publication_visibility, p.post_date AS publication_post_date
+            f"""
+            {DESK_COLUMNS}
             FROM published_posts p
             JOIN post_drafts d ON d.draft_id = p.draft_id
+            {clause}
             ORDER BY p.post_date DESC, p.id DESC
-            """
+            """,
+            params,
         ).fetchall()
-        return {"items": [serialize_draft(row) for row in rows]}
+        return {
+            "date": desk_date,
+            "timezone": settings.timezone,
+            "items": [serialize_draft(row) for row in rows],
+        }
 
     @app.get("/api/moderation/{draft_id}/events")
     def moderation_events_api(draft_id: str, auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
