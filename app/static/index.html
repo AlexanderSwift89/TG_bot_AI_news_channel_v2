@@ -1644,7 +1644,7 @@
           </div>
           <div class="status">
             <div class="label" data-i18n="summary.quota">Language quota</div>
-            <div class="value" id="summaryQuota">RU 70% / EN 30%</div>
+            <div class="value" id="summaryQuota">n/a</div>
           </div>
           <div class="status">
             <div class="label" data-i18n="summary.moderation">Moderation</div>
@@ -1879,6 +1879,20 @@
             <button class="btn" id="resetPublishTimeBtn" type="button" data-i18n="publishTime.reset">Вернуть из конфигурации</button>
           </div>
           <p class="provider-hint" id="publishTimeHint" role="status" data-i18n="publishTime.loading">Загружаем время публикации…</p>
+        </div>
+
+        <div class="label" style="margin-top: 16px;" data-i18n="quota.title">Языковая квота</div>
+        <div class="publish-time-settings">
+          <div class="publish-time-field">
+            <label class="label" for="quotaInput" data-i18n="quota.field">Доля русских источников, %</label>
+            <input class="auth-input" id="quotaInput" type="number" min="1" max="99" step="1"
+                   inputmode="numeric" aria-describedby="quotaHint" />
+          </div>
+          <div class="publish-time-actions">
+            <button class="btn approve" id="saveQuotaBtn" type="button" data-i18n="quota.save">Сохранить квоту</button>
+            <button class="btn" id="resetQuotaBtn" type="button" data-i18n="quota.reset">Вернуть из конфигурации</button>
+          </div>
+          <p class="provider-hint" id="quotaHint" role="status" data-i18n="quota.loading">Загружаем языковую квоту…</p>
         </div>
 
         <div class="label" style="margin-top: 16px;" data-i18n="ops.audit">Reliability and audit</div>
@@ -2195,6 +2209,19 @@
         "publishTime.invalid": "Укажите время в формате ЧЧ:ММ.",
         "publishTime.authRequired": "Требуется вход модератора.",
         "publishTime.loadFailed": "Не удалось загрузить время публикации.",
+        "quota.title": "Языковая квота",
+        "quota.field": "Доля русских источников, %",
+        "quota.save": "Сохранить квоту",
+        "quota.reset": "Вернуть из конфигурации",
+        "quota.loading": "Загружаем языковую квоту\u2026",
+        "quota.hintEnv": "Действует квота из конфигурации сервиса: RU {ru}% / EN {en}%. В посте из {items} новостей это {ruItems} русских и {enItems} английских. Если материала одного языка не хватит, пост доберётся другим, а причина будет видна в сводке дня.",
+        "quota.hintCustom": "Квоту задал {actor}, {stamp}: RU {ru}% / EN {en}%. В посте из {items} новостей это {ruItems} русских и {enItems} английских. Если материала одного языка не хватит, пост доберётся другим, а причина будет видна в сводке дня.",
+        "quota.saved": "Языковая квота сохранена: RU {ru}% / EN {en}%.",
+        "quota.saveFailed": "Не удалось сохранить квоту: {detail}",
+        "quota.resetDone": "Вернули квоту из конфигурации сервиса: RU {ru}% / EN {en}%.",
+        "quota.invalid": "Укажите целое число от {min} до {max}.",
+        "quota.authRequired": "Требуется вход модератора.",
+        "quota.loadFailed": "Не удалось загрузить языковую квоту.",
         "ops.audit": "Надёжность и аудит",
         "ops.auditText": "Каждый этап пишет события в SQLite:",
         "ops.auditPrompts": "Промпты генерации хранятся в метаданных черновика и доступны модератору.",
@@ -2446,6 +2473,19 @@
         "publishTime.invalid": "Enter a time as HH:MM.",
         "publishTime.authRequired": "Moderator sign-in required.",
         "publishTime.loadFailed": "Could not load the publication time.",
+        "quota.title": "Language quota",
+        "quota.field": "Share of Russian sources, %",
+        "quota.save": "Save quota",
+        "quota.reset": "Restore from configuration",
+        "quota.loading": "Loading the language quota\u2026",
+        "quota.hintEnv": "The service configuration is in effect: RU {ru}% / EN {en}%. In a post of {items} items that is {ruItems} Russian and {enItems} English. When one language runs short the post is filled from the other, and the reason shows in the daily brief.",
+        "quota.hintCustom": "Set by {actor}, {stamp}: RU {ru}% / EN {en}%. In a post of {items} items that is {ruItems} Russian and {enItems} English. When one language runs short the post is filled from the other, and the reason shows in the daily brief.",
+        "quota.saved": "Language quota saved: RU {ru}% / EN {en}%.",
+        "quota.saveFailed": "Could not save the quota: {detail}",
+        "quota.resetDone": "Language quota restored from the configuration: RU {ru}% / EN {en}%.",
+        "quota.invalid": "Enter a whole number between {min} and {max}.",
+        "quota.authRequired": "Moderator sign-in required.",
+        "quota.loadFailed": "Could not load the language quota.",
         "ops.audit": "Reliability and audit",
         "ops.auditText": "Every stage records events in SQLite:",
         "ops.auditPrompts": "Generation prompts are stored in draft metadata for moderator review.",
@@ -2624,6 +2664,10 @@
     const savePublishTimeBtn = document.getElementById("savePublishTimeBtn");
     const resetPublishTimeBtn = document.getElementById("resetPublishTimeBtn");
     const publishTimeHint = document.getElementById("publishTimeHint");
+    const quotaInput = document.getElementById("quotaInput");
+    const saveQuotaBtn = document.getElementById("saveQuotaBtn");
+    const resetQuotaBtn = document.getElementById("resetQuotaBtn");
+    const quotaHint = document.getElementById("quotaHint");
     const topicsRows = document.getElementById("topicsRows");
     const topicsSchedule = document.getElementById("topicsSchedule");
     const addTopicBtn = document.getElementById("addTopicBtn");
@@ -2668,6 +2712,14 @@
     let providerSettings = null;
     let publishTimeSettings = null;
     let publishTimeSaveInFlight = false;
+    let languageQuota = null;
+    let quotaSaveInFlight = false;
+
+    // Mirrors MIN_RU_PERCENT / MAX_RU_PERCENT in app/dedup.py, which in turn mirror the
+    // `.env` bounds: a post here is bilingual by definition, so neither language can be
+    // switched off. The server stays the authority; this only spares a refused request.
+    const MIN_RU_PERCENT = 1;
+    const MAX_RU_PERCENT = 99;
     let providerSaveInFlight = false;
     // Working copy of the topic plan the moderator is editing, and the provenance
     // of the revision it was loaded from. The copy is mutated in place by the row
@@ -3607,7 +3659,7 @@
       if (!summary) {
         document.getElementById("summaryTopic").textContent = "n/a";
         document.getElementById("summarySources").textContent = t("summary.sourcesPending");
-        document.getElementById("summaryQuota").textContent = "RU 70% / EN 30%";
+        document.getElementById("summaryQuota").textContent = "n/a";
         document.getElementById("summaryModeration").textContent = t("state.awaiting_moderation");
         return;
       }
@@ -3617,7 +3669,7 @@
       document.getElementById("summaryTopic").textContent = topicLabel || "n/a";
       document.getElementById("summarySources").textContent = summary.sources || t("summary.sourcesPending");
       const quota = document.getElementById("summaryQuota");
-      quota.textContent = summary.quota || "RU 70% / EN 30%";
+      quota.textContent = summary.quota || "n/a";
       quota.className = "value";
       if (String(summary.quota || "").toLowerCase().includes("met")) quota.classList.add("ok");
       else if (String(summary.quota || "").includes("fallback")) quota.classList.add("warn");
@@ -3659,6 +3711,9 @@
       }
       if (typeof renderTopicPlan === "function" && topicPlanDraft) {
         renderTopicPlan();
+      }
+      if (typeof renderLanguageQuota === "function") {
+        renderLanguageQuota(languageQuota);
       }
       if (typeof renderPublishTime === "function") {
         // The hint is composed in JS, so `applyStaticTranslations()` would leave the
@@ -4196,6 +4251,109 @@
         publishTimeSaveInFlight = false;
         await loadPublishTime();
         showToast(t("publishTime.saveFailed", { detail: error.message }), "error");
+      }
+    }
+
+    function renderLanguageQuota(data) {
+      languageQuota = data || null;
+      const editable = isModeratorAuthorized && !quotaSaveInFlight;
+      [quotaInput, saveQuotaBtn, resetQuotaBtn].forEach((node) => {
+        node.disabled = !editable;
+        node.setAttribute("aria-disabled", String(!editable));
+      });
+      if (!languageQuota) {
+        quotaInput.value = "";
+        quotaHint.textContent = isModeratorAuthorized
+          ? t("quota.loadFailed")
+          : t("quota.authRequired");
+        return;
+      }
+      if (document.activeElement !== quotaInput) {
+        quotaInput.value = String(languageQuota.ru_percent);
+      }
+      resetQuotaBtn.disabled = !editable || !languageQuota.is_custom;
+      const common = {
+        ru: languageQuota.ru_percent,
+        en: languageQuota.en_percent,
+        items: languageQuota.items_per_post,
+        ruItems: languageQuota.target_ru_items,
+        enItems: languageQuota.target_en_items,
+      };
+      quotaHint.textContent = languageQuota.is_custom
+        ? t("quota.hintCustom", {
+            ...common,
+            actor: languageQuota.updated_by || "n/a",
+            stamp: formatPlanStamp(languageQuota.updated_at) || "n/a",
+          })
+        : t("quota.hintEnv", common);
+    }
+
+    async function loadLanguageQuota() {
+      if (!isModeratorAuthorized) {
+        renderLanguageQuota(null);
+        return;
+      }
+      try {
+        renderLanguageQuota(await apiFetch("/api/moderation/quota"));
+      } catch (_) {
+        renderLanguageQuota(null);
+      }
+    }
+
+    async function saveLanguageQuota() {
+      if (quotaSaveInFlight || !languageQuota) return;
+      const percent = Number.parseInt(quotaInput.value, 10);
+      if (
+        !Number.isInteger(percent)
+        || percent < MIN_RU_PERCENT
+        || percent > MAX_RU_PERCENT
+      ) {
+        quotaHint.textContent = t("quota.invalid", {
+          min: MIN_RU_PERCENT,
+          max: MAX_RU_PERCENT,
+        });
+        return;
+      }
+      quotaSaveInFlight = true;
+      renderLanguageQuota(languageQuota);
+      try {
+        const data = await apiFetch("/api/moderation/quota", {
+          method: "POST",
+          body: JSON.stringify({ ru_percent: percent }),
+        });
+        quotaSaveInFlight = false;
+        renderLanguageQuota(data);
+        showToast(
+          t("quota.saved", { ru: data.ru_percent, en: data.en_percent }),
+          "success",
+        );
+        // The daily brief states the quota in force, and it just changed.
+        await loadPipeline();
+      } catch (error) {
+        quotaSaveInFlight = false;
+        // Restore the stored quota so the console never shows an unsaved value.
+        await loadLanguageQuota();
+        showToast(t("quota.saveFailed", { detail: error.message }), "error");
+      }
+    }
+
+    async function resetLanguageQuota() {
+      if (quotaSaveInFlight) return;
+      quotaSaveInFlight = true;
+      renderLanguageQuota(languageQuota);
+      try {
+        const data = await apiFetch("/api/moderation/quota/reset", { method: "POST" });
+        quotaSaveInFlight = false;
+        renderLanguageQuota(data);
+        showToast(
+          t("quota.resetDone", { ru: data.ru_percent, en: data.en_percent }),
+          "success",
+        );
+        await loadPipeline();
+      } catch (error) {
+        quotaSaveInFlight = false;
+        await loadLanguageQuota();
+        showToast(t("quota.saveFailed", { detail: error.message }), "error");
       }
     }
 
@@ -5205,6 +5363,7 @@
         await loadProviderSettings();
         await loadTopicPlan();
         await loadPublishTime();
+        await loadLanguageQuota();
         await loadPipeline();
         passwordInput.value = "";
         showToast(t("auth.signedIn"), "success");
@@ -5243,6 +5402,7 @@
       await loadProviderSettings();
       await loadTopicPlan();
       await loadPublishTime();
+      await loadLanguageQuota();
       await loadPipeline();
       showToast(t("auth.signedOut"), "success");
     });
@@ -5333,6 +5493,8 @@
     saveProvidersBtn.addEventListener("click", () => saveProviderSettings());
     savePublishTimeBtn.addEventListener("click", () => savePublishTime());
     resetPublishTimeBtn.addEventListener("click", () => resetPublishTime());
+    saveQuotaBtn.addEventListener("click", () => saveLanguageQuota());
+    resetQuotaBtn.addEventListener("click", () => resetLanguageQuota());
     addTopicBtn.addEventListener("click", () => addTopicRow());
     saveTopicsBtn.addEventListener("click", () => saveTopicPlan());
     resetTopicsBtn.addEventListener("click", () => resetTopicPlan());
@@ -5389,6 +5551,7 @@
       await loadProviderSettings();
       await loadTopicPlan();
       await loadPublishTime();
+      await loadLanguageQuota();
       await loadPipeline();
     }
 

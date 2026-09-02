@@ -23,7 +23,7 @@ from app.content_generation import (
     generated_by_label,
     provider_label,
 )
-from app.dedup import source_link_language
+from app.dedup import MAX_RU_PERCENT, MIN_RU_PERCENT, source_link_language
 from app.service import (
     DESK_DATE_SQL,
     DESK_STATES,
@@ -95,6 +95,16 @@ class PublicationScheduleRequest(BaseModel):
     """The time of day every scheduled publication goes out, in the service timezone."""
 
     publish_time: str = Field(min_length=5, max_length=5)
+
+
+class LanguageQuotaRequest(BaseModel):
+    """Share of Russian material in a post, as a whole percent.
+
+    Only the Russian half travels: the English share is its complement, and two
+    numbers that must sum to 100 could be sent in a state where they do not.
+    """
+
+    ru_percent: int = Field(ge=MIN_RU_PERCENT, le=MAX_RU_PERCENT)
 
 
 class ProviderSettingsRequest(BaseModel):
@@ -337,8 +347,23 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         topic = metadata.get("topic_label") or metadata.get("topic") or "n/a"
         rss_count = metadata.get("rss_count", "n/a")
         gnews_count = metadata.get("gnews_count", "n/a")
+        # The share was hard-coded here, so a service running any other ratio -- and
+        # every service once the moderator can set one -- reported a quota it was not
+        # using. It is read from the setting in force instead, and a fallback names
+        # what was actually available rather than only that it happened.
         quota_reason = metadata.get("quota_fallback_reason", "")
-        quota = "RU 70% / EN 30% (met)" if not quota_reason else "RU 70% / EN 30% (fallback)"
+        # The quota this material was built under, not the one in force now: the two
+        # differ as soon as the moderator changes the setting, and the stored fallback
+        # reason belongs to the former. Material generated before the snapshot existed
+        # falls back to the current setting.
+        try:
+            quota_ru = int(str(metadata.get("quota_ru_percent") or service.ru_percent))
+        except ValueError:
+            quota_ru = service.ru_percent
+        quota_label = f"RU {quota_ru}% / EN {100 - quota_ru}%"
+        quota = f"{quota_label} (met)" if not quota_reason else f"{quota_label} (fallback)"
+        if quota_reason:
+            quota = f"{quota} · {quota_reason[:200]}"
         selected = metadata.get("selected_count") or str(len(links))
         sources = f"RSS: {rss_count} · GNews: {gnews_count} · Selected: {selected}"
         warnings = (metadata.get("source_warnings") or "").strip()
@@ -393,6 +418,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         if detail.startswith("review rounds must be"):
             return status.HTTP_422_UNPROCESSABLE_CONTENT
         if detail.startswith("publish time must") or detail.startswith("publish time has"):
+            return status.HTTP_422_UNPROCESSABLE_CONTENT
+        if detail.startswith("language quota must"):
             return status.HTTP_422_UNPROCESSABLE_CONTENT
         if detail.startswith("editorial review is disabled") or detail.startswith(
             "editorial review needs a"
@@ -1751,6 +1778,30 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     ) -> dict[str, object]:
         result = service.reset_publish_time(actor=auth.actor)
         return {"message": "publication time restored from the configuration", **result}
+
+    @app.get("/api/moderation/quota")
+    def moderation_quota(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
+        _ = auth
+        return service.language_quota()
+
+    @app.post("/api/moderation/quota")
+    def moderation_quota_update(
+        payload: LanguageQuotaRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        try:
+            result = service.update_language_quota(payload.ru_percent, actor=auth.actor)
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        return {"message": "language quota updated", **result}
+
+    @app.post("/api/moderation/quota/reset")
+    def moderation_quota_reset(
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        result = service.reset_language_quota(actor=auth.actor)
+        return {"message": "language quota restored from the configuration", **result}
 
     @app.get("/api/moderation/providers")
     def moderation_providers(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:

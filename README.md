@@ -91,6 +91,7 @@ Canonical Stage 1 API:
 - `POST /api/moderation/{draft_id}/review` - extra editorial cycles over the stored text (see "Extra editorial cycles" below). Body `{"rounds": 1-5}`, defaulting to `1`; `422` outside that range, `409` when the review is switched off or the current provider has no editor. The response carries `rounds` actually spent, `verdict`, `ready`, `fact_check_ran`, `revisions_applied`, `body_changed` and the new `body_ru`.
 - `POST /api/moderation/{draft_id}/schedule`, `/unschedule` - moderator-chosen publication time for an approved post (see "Manual publication time" below). The body of `/schedule` is `{"publish_at": "2026-09-02T18:45", "request_id": "optional", "comment_text": "optional"}`, where `publish_at` is a local moment in the service `TIMEZONE`. Returns `409` when the post is not `approved`, `422` for an unparsable moment, one in the past, or one beyond 90 days. `/unschedule` returns `409` when nothing is scheduled.
 - `GET /api/moderation/digests`, `POST /api/moderation/digests/{week_key}/approve|publish|reject|unpublish|hide|restore|reopen|regenerate|regenerate-image|regenerate-translation|review` - Sunday digest workspace with the same reversible lifecycle as a daily post, `review` included.
+- `GET /api/moderation/quota`, `POST /api/moderation/quota`, `POST /api/moderation/quota/reset` - read, change and drop the RU/EN language quota (see "Language quota" below). `POST` takes `{"ru_percent": 1-99}`; the English share is its complement and is never sent. Returns `422` outside that band. The payload also carries `en_percent`, `env_ru_percent`, `is_custom`, `updated_at`, `updated_by` and the resulting `target_ru_items`/`target_en_items` for the configured `ITEMS_PER_POST`.
 - `GET /api/moderation/schedule`, `POST /api/moderation/schedule`, `POST /api/moderation/schedule/reset` - read, change and drop the service-wide publication time (see "Publication time" below). `POST` takes `{"publish_time": "HH:MM"}` in the service `TIMEZONE` and returns `422` for anything that is not a valid time; `reset` deletes the stored value and returns to `PUBLISH_TIME` from `.env`. The payload also carries `env_publish_time`, `is_custom`, `updated_at`, `updated_by` and the derived `draft_window_opens_at`.
 - `GET /api/moderation/providers`, `POST /api/moderation/providers` - read and change the networks used for generation. The body accepts `content_provider` (`auto|deepseek|gigachat|local`) and/or `image_provider` (`auto|yandexart|local`); at least one is required. Returns `422` for an unknown value, `409` for a provider whose API key is not configured.
 - `GET /api/moderation/topics`, `POST /api/moderation/topics`, `POST /api/moderation/topics/reset` - read, replace and drop the moderator's topic plan (see "Topic configuration" below). `POST` replaces the plan as one document: `topics` (each with `slug`, `label_ru`, `label_en`, `keywords`) and `schedule` mapping weekday `0`-`4` to a slug present in `topics`. Returns `422` with a moderator-readable `detail` for a duplicate or reserved slug, an empty name, a weekday outside Monday-Friday, a missing weekday, or a weekday naming a topic the catalogue does not hold. `reset` deletes the stored plan and returns to the `.env` topics.
@@ -367,6 +368,35 @@ Stage 1 content behavior:
 `regenerate_image` is the narrow counterpart of `regenerate`: it keeps `draft_id`, `body_ru`, and `source_links` and only reruns the image flow (DeepSeek/GigaChat image prompt, then YandexART) over the unchanged text. It is available for every state that allows `regenerate`, does not change the draft state, and appends its prompts to `metadata_json.prompt_logs_json`. A provider failure keeps the previous cover, records `image_generation_error`, and is not written to `moderation_events`. When the draft already has a publication, its stored cover is updated too, so the public post and the draft never diverge.
 
 `regenerate` creates a new content variant without an attempt limit. It reads `news_normalized` (or `news_raw` as fallback) for the original calendar date and never mixes in current live feeds. It requests a fresh cover; if the image provider temporarily fails and the parent already has a valid cover, the child safely inherits that cover and records `image_fallback`, `image_inherited_from`, and the provider error in metadata. Without either a generated or inherited cover, regeneration fails with the actual provider reason. An empty historical corpus is also a moderator-visible error. The parent becomes `superseded` only after the child is successfully created.
+
+## Language quota
+
+Every daily post is built to a RU/EN split. A moderator owns it from **Release control ->
+Языковая квота**: the Russian share in percent, **Сохранить квоту** and **Вернуть из
+конфигурации**. `RU_RATIO`/`EN_RATIO` in `.env` only seed it.
+
+- **How the split is produced.** `select_items_with_ratio()` in `app/dedup.py` takes the
+  best `round(ITEMS_PER_POST * ru_ratio)` Russian items by quality score and fills the rest
+  with English ones. With enough material on both sides the split is exact: 70% of a
+  ten-item post is 7 RU and 3 EN.
+- **A short language is filled from the other one, and said so.** When one language cannot
+  supply its share the post is still completed from what is available, and the reason --
+  requested versus available per language -- lands in
+  `metadata_json.quota_fallback_reason` and in the daily brief.
+- **Only the Russian share is stored.** The English one is its complement, so the pair can
+  never be saved in a state where it does not sum to 100.
+- **Between 1% and 99%.** The band mirrors `RU_RATIO`/`EN_RATIO`, which are strictly
+  between 0 and 1: a post here is bilingual by definition, and neither language can be
+  switched off entirely.
+- **A saved quota governs every following generation** until it is changed again, and
+  survives a restart. It lives in `runtime_settings` under the `language_quota` key with
+  who saved it and when; **Вернуть из конфигурации** deletes the row and returns to `.env`.
+- **The quota is recorded on the material it produced.** `metadata_json.quota_ru_percent`
+  is a snapshot, like `topic_label`: changing the setting later does not relabel finished
+  posts, so a stored fallback reason is always read against the split that caused it.
+- **The daily brief reports the real quota.** It used to print a hard-coded
+  `RU 70% / EN 30%` regardless of configuration, which was already wrong for any service
+  running another ratio.
 
 ## Publication time
 

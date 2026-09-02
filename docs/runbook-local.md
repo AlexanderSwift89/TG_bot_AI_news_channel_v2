@@ -177,7 +177,8 @@ After `POST /ops/ingest` → approve → `POST /ops/publish-approved` (or a sche
 After moderator login, **Daily brief** is filled from the latest draft metadata via `GET /api/pipeline/status/latest`:
 - **Topic** — topic label, for example `LLM и агенты`, not `n/a` and not the first line of `body_ru`;
 - **Sources** — `RSS: N · GNews: M · Selected: K`;
-- **Language quota** — `RU 70% / EN 30%` plus `met` or `fallback`;
+- **Language quota** — the shares the material was built to plus `met` or `fallback`,
+  and for a fallback the requested and available counts per language;
 - **Moderation** — the actual draft state (`Awaiting decision`, `Published`, and so on).
 
 Moderator also sees generation prompt logs:
@@ -574,6 +575,40 @@ minus `DRAFT_LEAD_TIME_HOURS`, never before `00:00` of the same day. The change 
 the scheduler on its next tick and the moderation deadline of drafts created after it. A
 post that already carries its own publication moment (**Editorial desk -> Время
 публикации**) ignores this setting.
+
+---
+
+### 7.11 Language quota
+
+1. Sign in and open **Release control**: the `Языковая квота` card is in the right
+   sidebar under the publication time.
+2. Set the share of Russian sources in percent (1-99) and press `Сохранить квоту`. The
+   English share is its complement and is not entered separately.
+3. The hint names both shares and how many items of each language that is for the
+   current `ITEMS_PER_POST`; after a save it also names who set it and when.
+4. Check it through the API:
+
+```bash
+curl -sS "$BASE_URL/api/moderation/quota" -H "X-Moderator-Token: $MODERATOR_TOKEN"
+curl -sS -X POST "$BASE_URL/api/moderation/quota"   -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json"   -d '{"ru_percent":40}'
+```
+
+5. Build the day's draft and open the daily brief: the `Языковая квота` line shows the
+   quota the material was built to, plus `(met)` or `(fallback)` with the reason.
+
+The quota is stored in `runtime_settings` under the `language_quota` key and survives a
+restart. `Вернуть из конфигурации` (`POST /api/moderation/quota/reset`) deletes the
+stored value and returns to `RU_RATIO`/`EN_RATIO` from `.env`.
+
+The 1-99 band mirrors the `.env` bounds, where both ratios are strictly between 0 and 1:
+a post here is bilingual by definition and neither language can be switched off.
+
+Selection takes the best `round(ITEMS_PER_POST * share)` Russian items by `quality_score`
+and fills the rest with English ones. When one language runs short the post is still
+completed to `ITEMS_PER_POST` from the other, and the reason -- requested versus
+available per language -- lands in `metadata_json.quota_fallback_reason` and in the daily
+brief. The quota in force is snapshotted into `metadata_json.quota_ru_percent`, so a later
+change never relabels finished material.
 
 ---
 

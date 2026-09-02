@@ -196,6 +196,21 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   6. Restart the service and verify the selection survived (`GET /api/moderation/providers`).
   7. Negative check: select a provider whose key is present but invalid, generate a draft, and verify the recorded credit is `Local` — the credit must name the network that actually produced the text, not the requested one.
 
+- [ ] RU/EN language quota set from the console
+  1. Sign in, open **Release control**, and read the current quota:
+     ```bash
+     curl -sS "$BASE_URL/api/moderation/quota" -H "X-Moderator-Token: $MODERATOR_TOKEN"
+     ```
+     Verify `is_custom` is `false` on an untouched service and the shares match `RU_RATIO`/`EN_RATIO`.
+  2. Save a different share. Verify the hint reports both shares and the resulting item counts, and that `ru_percent + en_percent` is 100.
+  3. Generate a draft with plenty of material in both languages. Count the source links: the split must match `target_ru_items`/`target_en_items` exactly.
+  4. Generate a draft on a day with almost no English material. Verify the post is still complete, the daily brief says `(fallback)`, and the reason names requested versus available per language.
+  5. Change the quota again and re-open the draft from step 3. Verify its daily brief still shows the quota it was built to, not the new one.
+  6. Enter `0` and `100`. Verify the console refuses both without a request, and a direct `POST` with those values returns `422`.
+  7. Restart the service and verify the saved quota is still in effect.
+  8. Press **Вернуть из конфигурации** and verify the quota returns to `.env`.
+  9. Switch the interface to English and verify the card and its hint are translated.
+
 - [ ] service-wide publication time set from the console
   1. Sign in, open **Release control**, and read the current setting:
      ```bash

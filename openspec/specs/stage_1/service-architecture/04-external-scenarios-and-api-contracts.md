@@ -299,6 +299,47 @@ daily-пост. Новый или пересобранный дайджест и
 `awaiting_moderation/unpublished`; public API начинает отдавать его только
 после `approve -> publish`.
 
+### 5.4e Языковая квота
+
+`GET /api/moderation/quota` (auth) -> `200`:
+
+```json
+{
+  "ru_percent": 70,
+  "en_percent": 30,
+  "ru_ratio": 0.7,
+  "en_ratio": 0.3,
+  "env_ru_percent": 70,
+  "env_en_percent": 30,
+  "is_custom": false,
+  "updated_at": null,
+  "updated_by": null,
+  "items_per_post": 10,
+  "target_ru_items": 7,
+  "target_en_items": 3,
+  "min_ru_percent": 1,
+  "max_ru_percent": 99
+}
+```
+
+`POST /api/moderation/quota` (auth) принимает `{"ru_percent": 1..99}`; ответ совпадает
+с `GET` плюс `message`. `POST /api/moderation/quota/reset` (auth) удаляет сохранённое
+значение и отвечает тем же телом с `is_custom=false`.
+
+Правила:
+- передаётся только русская доля; английская — дополнение до 100 и отдельно не хранится,
+  иначе пару можно было бы сохранить рассогласованной;
+- значение вне `1..99` -> `422`, действующая квота при этом не меняется; границы
+  повторяют `ru_ratio`/`en_ratio` в `Settings`, строго лежащие между 0 и 1;
+- `target_ru_items`/`target_en_items` считаются той же арифметикой, что применяет
+  `select_items_with_ratio()`, поэтому кабинет обещает ровно тот split, который получится;
+- значение хранится в `runtime_settings` (`key`, `value`, `updated_at`, `updated_by`) и
+  восстанавливается при старте; нечитаемая строка откатывает сервис к `.env`;
+- при нехватке материала одного языка пост добирается другим, а причина попадает в
+  `metadata_json.quota_fallback_reason` и в строку `Языковая квота` сводки дня;
+- действовавшая квота пишется слепком в `metadata_json.quota_ru_percent`, поэтому
+  позднее изменение настройки не переписывает ярлык уже готового материала.
+
 ### 5.4d Общее время публикации
 
 `GET /api/moderation/schedule` (auth) -> `200`:

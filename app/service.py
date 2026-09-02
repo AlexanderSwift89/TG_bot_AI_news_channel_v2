@@ -25,7 +25,15 @@ from app.content_generation import (
     ContentGenerator,
 )
 from app.db import Database
-from app.dedup import select_items_with_ratio, unique_news_items, unique_source_links
+from app.dedup import (
+    MAX_RU_PERCENT,
+    MIN_RU_PERCENT,
+    normalize_ru_percent,
+    ru_percent_from_ratio,
+    select_items_with_ratio,
+    unique_news_items,
+    unique_source_links,
+)
 from app.models import Draft, DraftState, Language, RawNewsItem, SourceLink
 from app.sources import SourceClient
 from app.state_machine import (
@@ -63,6 +71,11 @@ TOPIC_PLAN_SETTING_KEY = "topic_plan"
 # absent the service publishes at `PUBLISH_TIME` from `.env`, so an installation that
 # has never been edited behaves exactly as it did before the key existed.
 PUBLISH_TIME_SETTING_KEY = "publish_time"
+
+# `runtime_settings` key holding the moderator's language quota, stored as the Russian
+# share in whole percent. While the row is absent the quota comes from `RU_RATIO`/`EN_RATIO`
+# in `.env`, so an installation that has never been edited behaves exactly as before.
+LANGUAGE_QUOTA_SETTING_KEY = "language_quota"
 
 # Upper bound for a manually scheduled publication. A moderator plans a release, not
 # an archive entry a year out, and the ceiling keeps an obvious typo in the year field
@@ -199,6 +212,7 @@ class AINewsService:
         self._apply_stored_provider_settings()
         self._apply_stored_topic_plan()
         self._apply_stored_publish_time()
+        self._apply_stored_language_quota()
 
     # --- Publication time chosen by the moderator -------------------------
 
@@ -267,6 +281,85 @@ class AINewsService:
         self.db.conn.commit()
         self._apply_stored_publish_time()
         return self.publication_schedule()
+
+    # --- Language quota chosen by the moderator ---------------------------
+
+    def _apply_stored_language_quota(self) -> None:
+        """Restore the moderator's language quota after a restart.
+
+        Only the Russian share is stored; the English one is its complement, so the
+        two can never be persisted into a state where they disagree. An unreadable
+        stored value falls back to `.env` rather than stopping the service.
+        """
+        stored = self.db.read_runtime_setting(LANGUAGE_QUOTA_SETTING_KEY)
+        if stored is None:
+            self._ru_percent = ru_percent_from_ratio(self.settings.ru_ratio)
+            return
+        try:
+            self._ru_percent = normalize_ru_percent(stored)
+        except ValueError:
+            self._ru_percent = ru_percent_from_ratio(self.settings.ru_ratio)
+
+    @property
+    def ru_percent(self) -> int:
+        """Russian share as a whole percent, the form the console and labels use."""
+        return self._ru_percent
+
+    @property
+    def ru_ratio(self) -> float:
+        """Share of Russian material in a post: the moderator's, else `.env`."""
+        return self._ru_percent / 100
+
+    @property
+    def en_ratio(self) -> float:
+        """Complement of `ru_ratio`; the pair always sums to exactly 1."""
+        return 1 - self._ru_percent / 100
+
+    def language_quota(self) -> dict[str, object]:
+        """Current quota, where it came from, and what it means for a post."""
+        row = self.db.conn.execute(
+            "SELECT value, updated_at, updated_by FROM runtime_settings WHERE key = ?",
+            (LANGUAGE_QUOTA_SETTING_KEY,),
+        ).fetchone()
+        items = self.settings.items_per_post
+        # The same arithmetic `select_items_with_ratio()` performs, so the console
+        # promises exactly the split the selector will produce.
+        target_ru = round(items * self.ru_ratio)
+        return {
+            "ru_percent": self._ru_percent,
+            "en_percent": 100 - self._ru_percent,
+            "ru_ratio": self.ru_ratio,
+            "en_ratio": self.en_ratio,
+            "env_ru_percent": ru_percent_from_ratio(self.settings.ru_ratio),
+            "env_en_percent": 100 - ru_percent_from_ratio(self.settings.ru_ratio),
+            "is_custom": row is not None,
+            "updated_at": str(row["updated_at"]) if row is not None else None,
+            "updated_by": str(row["updated_by"] or "") if row is not None else None,
+            "items_per_post": items,
+            "target_ru_items": target_ru,
+            "target_en_items": items - target_ru,
+            "min_ru_percent": MIN_RU_PERCENT,
+            "max_ru_percent": MAX_RU_PERCENT,
+        }
+
+    @synchronized
+    def update_language_quota(self, ru_percent: object, actor: str | None = None) -> dict[str, object]:
+        """Persist the language quota for every following generation."""
+        normalized = normalize_ru_percent(ru_percent)
+        self.db.write_runtime_setting(LANGUAGE_QUOTA_SETTING_KEY, str(normalized), actor)
+        self._apply_stored_language_quota()
+        return self.language_quota()
+
+    @synchronized
+    def reset_language_quota(self, actor: str | None = None) -> dict[str, object]:
+        """Drop the moderator's quota and fall back to `RU_RATIO`/`EN_RATIO` from `.env`."""
+        _ = actor
+        self.db.conn.execute(
+            "DELETE FROM runtime_settings WHERE key = ?", (LANGUAGE_QUOTA_SETTING_KEY,)
+        )
+        self.db.conn.commit()
+        self._apply_stored_language_quota()
+        return self.language_quota()
 
     # --- Generation providers selected by the moderator -------------------
 
@@ -1129,8 +1222,8 @@ class AINewsService:
         selected, fallback_reason = select_items_with_ratio(
             candidate_pool,
             items_per_post=self.settings.items_per_post,
-            ru_ratio=self.settings.ru_ratio,
-            en_ratio=self.settings.en_ratio,
+            ru_ratio=self.ru_ratio,
+            en_ratio=self.en_ratio,
         )
 
         rss_count = sum(1 for item in raw_items if item.source_name != "gnews")
@@ -1167,6 +1260,11 @@ class AINewsService:
             "topic_label_en": self.generator.topic_label(resolved_topic, "en"),
             "topic_selection_reason": thematic_reason or "",
             "quota_fallback_reason": fallback_reason or "",
+            # Snapshot, like `topic_label`: the moderator can change the quota later,
+            # and the daily brief of this material must keep describing the split it
+            # was actually built to -- otherwise a stored fallback reason would be
+            # read against a quota that never produced it.
+            "quota_ru_percent": str(self.ru_percent),
             "rss_count": str(rss_count),
             "gnews_count": str(gnews_count),
             "selected_count": str(len(source_links)),

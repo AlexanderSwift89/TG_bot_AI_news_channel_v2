@@ -93,6 +93,37 @@ def unique_source_links(links: list[SourceLink]) -> list[SourceLink]:
     return unique
 
 
+# The share of Russian material in a post, as a whole percent. The pair of ratios
+# always sums to 1, so only the Russian half is ever stored or sent: two numbers
+# that must agree could be saved into a state where they do not.
+MIN_RU_PERCENT = 1
+MAX_RU_PERCENT = 99
+
+
+def normalize_ru_percent(value: object) -> int:
+    """Validated Russian share as a percent, or `ValueError` naming what is wrong.
+
+    The bounds mirror `ru_ratio`/`en_ratio` in `Settings`, which are strictly
+    between 0 and 1: a post is bilingual by definition here, so neither language
+    can be switched off entirely.
+    """
+    try:
+        percent = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise ValueError("language quota must be a whole percent") from exc
+    if not MIN_RU_PERCENT <= percent <= MAX_RU_PERCENT:
+        raise ValueError(
+            f"language quota must be between {MIN_RU_PERCENT} and {MAX_RU_PERCENT} percent"
+        )
+    return percent
+
+
+def ru_percent_from_ratio(ratio: float) -> int:
+    """The percent a stored ratio corresponds to, clamped into the allowed band."""
+    percent = round(float(ratio) * 100)
+    return min(max(percent, MIN_RU_PERCENT), MAX_RU_PERCENT)
+
+
 def select_items_with_ratio(
     items: list[NormalizedNewsItem],
     items_per_post: int,

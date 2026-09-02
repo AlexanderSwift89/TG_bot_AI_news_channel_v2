@@ -69,6 +69,11 @@ Implementation status:
 - локальный шаблон prompt используется только offline image provider;
 - prompt logs доступны в кабинете модератора, pipeline UI и `GET /api/moderation/{draft_id}/prompts`;
 - выбор провайдеров доступен модератору в `Editorial desk -> Нейросети генерации` (вверху правой колонки, над `Generate today's draft`) и через `GET|POST /api/moderation/providers`; подпись `generated_by` (`DeepSeek/YandexART`) отдаётся public API поста и дайджеста и выводится в подзаголовке публикации;
+- языковую квоту RU/EN задаёт модератор во вкладке `Контроль выпуска` и через
+  `GET|POST /api/moderation/quota` (+ `POST /api/moderation/quota/reset`): доля русских
+  источников в процентах, от 1 до 99; английская доля — дополнение. Квота действует
+  до следующего изменения, переживает рестарт и записывается слепком в метаданные
+  сгенерированного материала; `RU_RATIO`/`EN_RATIO` из `.env` остаются посевными;
 - общее время публикации задаёт модератор во вкладке `Контроль выпуска` и через
   `GET|POST /api/moderation/schedule` (+ `POST /api/moderation/schedule/reset`):
   оно действует для всех плановых публикаций до следующего изменения, переживает
