@@ -19,6 +19,7 @@ from app.config import Settings
 from app.content_generation import (
     CONTENT_PROVIDER_CHOICES,
     IMAGE_PROVIDER_CHOICES,
+    WEEKLY_DIGEST_HEADER,
     WEEKLY_DIGEST_TOPIC,
     ContentGenerator,
 )
@@ -61,6 +62,13 @@ TOPIC_PLAN_SETTING_KEY = "topic_plan"
 # an archive entry a year out, and the ceiling keeps an obvious typo in the year field
 # from parking a draft in the queue forever.
 MAX_MANUAL_SCHEDULE_DAYS = 90
+
+# Ceiling for one manual request for extra editorial cycles. `editorial_review_max_rounds`
+# bounds unattended generation, where nobody is watching the bill; a moderator asking for
+# another pass is watching, so the ceiling here is looser -- but it is still a ceiling,
+# because every round is two provider calls and a mistyped `50` would stall the console
+# for minutes.
+MAX_MANUAL_REVIEW_ROUNDS = 5
 
 # The calendar day a material is filed under, as seen by the editorial desk. It is the
 # same rule `_publication_post_date()` applies when a post is published: a manual
@@ -705,6 +713,197 @@ class AINewsService:
         )
         self.db.conn.commit()
         return body_en
+
+    def _apply_draft_review(self, draft_id: str, *, rounds: int) -> dict[str, object]:
+        """Send the stored `body_ru` through `rounds` more author/editor cycles.
+
+        The sources are the ones the post was written from: this is another pass over
+        the same evidence, not a new selection. The cover is left alone -- the review
+        revises text -- and the English edition is rebuilt afterwards, because Russian
+        is the source of truth and a translation of the superseded text would
+        contradict the post it sits under.
+        """
+        row = self.db.conn.execute(
+            """
+            SELECT body_ru, body_en, source_links_json, metadata_json
+            FROM post_drafts
+            WHERE draft_id = ?
+            """,
+            (draft_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("draft not found")
+
+        try:
+            metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
+        except json.JSONDecodeError:
+            metadata = {}
+        if not isinstance(metadata, dict):
+            metadata = {}
+
+        if not self.settings.editorial_review_enabled:
+            raise ValueError(
+                "editorial review is disabled: set EDITORIAL_REVIEW_ENABLED=true to run extra cycles"
+            )
+        provider = self.generator.resolve_review_provider()
+        if provider not in {"deepseek", "gigachat"}:
+            # The offline provider has no critic, so the loop would return the text
+            # untouched and the moderator would read that as a review that passed.
+            raise ValueError(
+                f"editorial review needs a DeepSeek or GigaChat provider; current is '{provider}'"
+            )
+
+        body = str(row["body_ru"] or "")
+        if not body.strip():
+            raise ValueError("draft has no Russian text to review")
+
+        topic = str(metadata.get("topic") or self.resolve_topic_for_date())
+        source_links = self.resolve_source_links_json(row["source_links_json"])
+
+        self.generator.drain_prompt_logs()
+        reviewed = self.generator.run_editorial_review(
+            body,
+            topic=topic,
+            sources=self.generator.source_digest_from_links(source_links),
+            max_rounds=rounds,
+        )
+        review = self.generator.last_editorial_review
+        new_logs = self.generator.drain_prompt_logs()
+
+        try:
+            previous_logs = json.loads(str(metadata.get("prompt_logs_json") or "[]"))
+        except json.JSONDecodeError:
+            previous_logs = []
+        if not isinstance(previous_logs, list):
+            previous_logs = []
+        metadata["prompt_logs_json"] = json.dumps(
+            [*previous_logs, *new_logs], ensure_ascii=False
+        )
+
+        if not review.get("enabled"):
+            detail = str(review.get("error") or "the editor returned no readable verdict")
+            metadata["editorial_review_error"] = detail
+            self.db.conn.execute(
+                "UPDATE post_drafts SET metadata_json = ? WHERE draft_id = ?",
+                (json.dumps(metadata, ensure_ascii=False), draft_id),
+            )
+            self.db.conn.commit()
+            raise ValueError(f"editorial review failed: {detail}")
+
+        new_body = self.generator.enforce_body_length(reviewed)
+        body_changed = new_body.strip() != body.strip()
+        metadata.update(editorial_review_metadata(review))
+        # How much work this material has had in total, across every manual request.
+        # `editorial_review_rounds` is the last run alone and would keep resetting.
+        previous_cycles = 0
+        try:
+            previous_cycles = int(str(metadata.get("editorial_review_manual_cycles") or 0))
+        except ValueError:
+            previous_cycles = 0
+        metadata["editorial_review_manual_cycles"] = str(previous_cycles + int(review.get("rounds") or 0))
+
+        self.db.conn.execute(
+            "UPDATE post_drafts SET body_ru = ?, metadata_json = ? WHERE draft_id = ?",
+            (new_body, json.dumps(metadata, ensure_ascii=False), draft_id),
+        )
+        self.db.conn.execute(
+            "UPDATE published_posts SET body_ru = ? WHERE draft_id = ?",
+            (new_body, draft_id),
+        )
+        self.db.conn.commit()
+
+        translation_error = ""
+        if body_changed:
+            try:
+                self._apply_draft_translation(draft_id, force=True)
+            except ValueError as exc:
+                # The Russian edition is already reviewed and stored; losing the
+                # translation must not undo that. The previous English text stays in
+                # place and the moderator is told it is now behind.
+                translation_error = str(exc)
+
+        return {
+            "draft_id": draft_id,
+            "body_ru": new_body,
+            "body_changed": body_changed,
+            "rounds": int(review.get("rounds") or 0),
+            "verdict": str(review.get("verdict") or ""),
+            "ready": bool(review.get("ready")),
+            "fact_check_ran": bool(review.get("fact_check_ran")),
+            "revisions_applied": int(review.get("revisions_applied") or 0),
+            "translation_error": translation_error,
+        }
+
+    @synchronized
+    def review_draft_again(
+        self,
+        draft_id: str,
+        request_id: str,
+        actor: str,
+        rounds: int,
+        comment_text: str | None = None,
+    ) -> dict[str, object]:
+        """Extra editorial cycles asked for by a moderator on a finished post."""
+        if rounds < 1 or rounds > MAX_MANUAL_REVIEW_ROUNDS:
+            raise ValueError(
+                f"review rounds must be between 1 and {MAX_MANUAL_REVIEW_ROUNDS}"
+            )
+
+        existing = self.db.conn.execute(
+            "SELECT draft_id FROM moderation_events WHERE request_id = ?",
+            (request_id,),
+        ).fetchone()
+        if existing is not None:
+            row = self.db.conn.execute(
+                "SELECT state, body_ru, metadata_json FROM post_drafts WHERE draft_id = ?",
+                (existing["draft_id"],),
+            ).fetchone()
+            if row is None:
+                raise ValueError("draft not found")
+            try:
+                stored = json.loads(row["metadata_json"] or "{}")
+            except json.JSONDecodeError:
+                stored = {}
+            return {
+                "draft_id": existing["draft_id"],
+                "state": row["state"],
+                "body_ru": row["body_ru"] or "",
+                "body_changed": False,
+                "rounds": int(str(stored.get("editorial_review_rounds") or 0) or 0),
+                "verdict": str(stored.get("editorial_review_verdict") or ""),
+                "ready": str(stored.get("editorial_review_ready") or "") == "true",
+                "fact_check_ran": False,
+                "revisions_applied": 0,
+                "translation_error": "",
+            }
+
+        row = self.db.conn.execute(
+            "SELECT state FROM post_drafts WHERE draft_id = ?",
+            (draft_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("draft not found")
+        current = self.normalize_state(row["state"])
+        if "review" not in self.actions_for_state(current):
+            raise ValueError(f"action 'review' is unavailable for status '{current}'")
+
+        result = self._apply_draft_review(draft_id, rounds=rounds)
+        self.db.conn.execute(
+            """
+            INSERT INTO moderation_events(draft_id, request_id, action, actor, comment_text, created_at)
+            VALUES(?, ?, ?, ?, ?, ?)
+            """,
+            (
+                draft_id,
+                request_id,
+                "review",
+                actor,
+                comment_text,
+                utc_now_naive().isoformat(),
+            ),
+        )
+        self.db.conn.commit()
+        return {**result, "state": current}
 
     @synchronized
     def regenerate_draft_translation(
@@ -2209,6 +2408,22 @@ class AINewsService:
             return self._digest_result(week_key)
         self._validate_digest_week_key(week_key)
         self._ensure_digest_action(week_key, "regenerate_translation")
+        self._apply_digest_translation(week_key)
+        self._record_digest_event(
+            week_key, request_id, "regenerate_digest_translation", actor, comment_text
+        )
+        self.db.conn.commit()
+        return self._digest_result(week_key)
+
+    def _apply_digest_translation(self, week_key: str) -> str:
+        """Rebuild the English digest edition from the stored Russian one.
+
+        Extracted so an extra review cycle can bring the translation along without
+        writing a second decision into the history: a moderator asked for a review,
+        not for a translation rebuild. `regenerate_weekly_digest_translation()` is
+        the same work with an event attached, exactly as `_apply_draft_translation()`
+        relates to `regenerate_draft_translation()`.
+        """
         row = self.db.conn.execute(
             """
             SELECT body_ru, body_en, source_links_json, metadata_json
@@ -2267,9 +2482,128 @@ class AINewsService:
                 week_key,
             ),
         )
-        self._record_digest_event(
-            week_key, request_id, "regenerate_digest_translation", actor, comment_text
+        self.db.conn.commit()
+        return body_en
+
+    @synchronized
+    def review_weekly_digest_again(
+        self,
+        week_key: str,
+        request_id: str,
+        actor: str,
+        rounds: int,
+        comment_text: str | None = None,
+    ) -> dict[str, str]:
+        """Extra editorial cycles on the stored digest, the counterpart of `review`.
+
+        The digest is checked against the week's published posts, exactly as it was
+        when it was written: those posts are its sources.
+        """
+        if rounds < 1 or rounds > MAX_MANUAL_REVIEW_ROUNDS:
+            raise ValueError(
+                f"review rounds must be between 1 and {MAX_MANUAL_REVIEW_ROUNDS}"
+            )
+        existing_event = self._digest_event(request_id)
+        if existing_event is not None:
+            return self._digest_result(week_key)
+        sunday = self._validate_digest_week_key(week_key)
+        self._ensure_digest_action(week_key, "review")
+
+        row = self.db.conn.execute(
+            "SELECT body_ru, metadata_json FROM weekly_summaries WHERE week_key = ?",
+            (week_key,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("digest not found")
+
+        if not self.settings.editorial_review_enabled:
+            raise ValueError(
+                "editorial review is disabled: set EDITORIAL_REVIEW_ENABLED=true to run extra cycles"
+            )
+        provider = self.generator.resolve_review_provider()
+        if provider not in {"deepseek", "gigachat"}:
+            raise ValueError(
+                f"editorial review needs a DeepSeek or GigaChat provider; current is '{provider}'"
+            )
+
+        stored_body = str(row["body_ru"] or "")
+        if not stored_body.strip():
+            raise ValueError("digest has no Russian text to review")
+        # The header is the digest's fixed opening, not prose for the editor to weigh.
+        body = stored_body
+        if body.startswith(WEEKLY_DIGEST_HEADER):
+            body = body[len(WEEKLY_DIGEST_HEADER):].lstrip("\n")
+
+        window = [item.isoformat() for item in digest_window_dates(sunday)]
+        placeholders = ",".join(["?"] * len(window))
+        source_rows = self.db.conn.execute(
+            f"""
+            SELECT body_ru FROM published_posts
+            WHERE post_date IN ({placeholders}) AND visibility = 'public'
+            ORDER BY post_date
+            """,
+            tuple(window),
+        ).fetchall()
+
+        metadata = self._digest_metadata(row["metadata_json"])
+        self.generator.drain_prompt_logs()
+        reviewed = self.generator.run_editorial_review(
+            body,
+            topic=WEEKLY_DIGEST_TOPIC,
+            sources=[str(item["body_ru"])[:600] for item in source_rows],
+            digest=True,
+            max_rounds=rounds,
         )
+        review = self.generator.last_editorial_review
+        new_logs = self.generator.drain_prompt_logs()
+
+        try:
+            previous_logs = json.loads(str(metadata.get("prompt_logs_json") or "[]"))
+        except json.JSONDecodeError:
+            previous_logs = []
+        if not isinstance(previous_logs, list):
+            previous_logs = []
+        metadata["prompt_logs_json"] = json.dumps(
+            [*previous_logs, *new_logs], ensure_ascii=False
+        )
+
+        if not review.get("enabled"):
+            detail = str(review.get("error") or "the editor returned no readable verdict")
+            metadata["editorial_review_error"] = detail
+            self.db.conn.execute(
+                "UPDATE weekly_summaries SET metadata_json = ? WHERE week_key = ?",
+                (json.dumps(metadata, ensure_ascii=False), week_key),
+            )
+            self.db.conn.commit()
+            raise ValueError(f"editorial review failed: {detail}")
+
+        new_body = f"{WEEKLY_DIGEST_HEADER}\n\n{self.generator.enforce_body_length(reviewed)}"
+        body_changed = new_body.strip() != stored_body.strip()
+        metadata.update(editorial_review_metadata(review))
+        previous_cycles = 0
+        try:
+            previous_cycles = int(str(metadata.get("editorial_review_manual_cycles") or 0))
+        except ValueError:
+            previous_cycles = 0
+        metadata["editorial_review_manual_cycles"] = str(
+            previous_cycles + int(review.get("rounds") or 0)
+        )
+
+        self.db.conn.execute(
+            "UPDATE weekly_summaries SET body_ru = ?, metadata_json = ? WHERE week_key = ?",
+            (new_body, json.dumps(metadata, ensure_ascii=False), week_key),
+        )
+        self.db.conn.commit()
+
+        if body_changed:
+            try:
+                self._apply_digest_translation(week_key)
+            except ValueError:
+                # The reviewed Russian edition stands; the English one is behind and
+                # the moderator can rebuild it from the digest workspace.
+                pass
+
+        self._record_digest_event(week_key, request_id, "review_digest", actor, comment_text)
         self.db.conn.commit()
         return self._digest_result(week_key)
 

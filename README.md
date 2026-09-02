@@ -87,9 +87,10 @@ Canonical Stage 1 API:
 - `GET /api/moderation/pending`, `GET /api/moderation/publications` - moderator work/publication history with backend-provided `allowed_actions`. Both accept an optional `?date=YYYY-MM-DD` that narrows the answer to one calendar day and adds `date`/`timezone` to the payload; without it `pending` keeps its original contract of the newest 200 rows across every day. `422` for an unparsable date.
 - `GET /api/moderation/dates` - the editorial desk's date index: one entry per calendar day that carries material, newest first, with `total` and a per-state breakdown (`awaiting_moderation`, `approved`, `published`, `rejected`, `other`). The payload also carries `timezone` and `today`, both in the service `TIMEZONE`, so the console never decides from the browser clock which day is today.
 - `POST /api/moderation/generate` - create today's daily draft on demand instead of waiting for `PUBLISH_TIME`. Repeating the call is allowed: it writes a new version next to the previous one, returns its id in `previous_draft_id` and moves it to `superseded`. Body `{"allow_skipped_day": true}` also creates the draft on a day the calendar skips (Saturday). Returns `409` when the date carries no daily post and the flag was not sent, and `400` with the provider reason when generation fails.
-- `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/regenerate-image`, `/regenerate-translation`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore` - reversible manual lifecycle. `regenerate-translation` rebuilds only `body_en` from the unchanged Russian text.
+- `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/regenerate-image`, `/regenerate-translation`, `/review`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore` - reversible manual lifecycle. `regenerate-translation` rebuilds only `body_en` from the unchanged Russian text.
+- `POST /api/moderation/{draft_id}/review` - extra editorial cycles over the stored text (see "Extra editorial cycles" below). Body `{"rounds": 1-5}`, defaulting to `1`; `422` outside that range, `409` when the review is switched off or the current provider has no editor. The response carries `rounds` actually spent, `verdict`, `ready`, `fact_check_ran`, `revisions_applied`, `body_changed` and the new `body_ru`.
 - `POST /api/moderation/{draft_id}/schedule`, `/unschedule` - moderator-chosen publication time for an approved post (see "Manual publication time" below). The body of `/schedule` is `{"publish_at": "2026-09-02T18:45", "request_id": "optional", "comment_text": "optional"}`, where `publish_at` is a local moment in the service `TIMEZONE`. Returns `409` when the post is not `approved`, `422` for an unparsable moment, one in the past, or one beyond 90 days. `/unschedule` returns `409` when nothing is scheduled.
-- `GET /api/moderation/digests`, `POST /api/moderation/digests/{week_key}/approve|publish|reject|unpublish|hide|restore|reopen|regenerate|regenerate-image|regenerate-translation` - Sunday digest workspace with the same reversible lifecycle as a daily post.
+- `GET /api/moderation/digests`, `POST /api/moderation/digests/{week_key}/approve|publish|reject|unpublish|hide|restore|reopen|regenerate|regenerate-image|regenerate-translation|review` - Sunday digest workspace with the same reversible lifecycle as a daily post, `review` included.
 - `GET /api/moderation/providers`, `POST /api/moderation/providers` - read and change the networks used for generation. The body accepts `content_provider` (`auto|deepseek|gigachat|local`) and/or `image_provider` (`auto|yandexart|local`); at least one is required. Returns `422` for an unknown value, `409` for a provider whose API key is not configured.
 - `GET /api/moderation/topics`, `POST /api/moderation/topics`, `POST /api/moderation/topics/reset` - read, replace and drop the moderator's topic plan (see "Topic configuration" below). `POST` replaces the plan as one document: `topics` (each with `slug`, `label_ru`, `label_en`, `keywords`) and `schedule` mapping weekday `0`-`4` to a slug present in `topics`. Returns `422` with a moderator-readable `detail` for a duplicate or reserved slug, an empty name, a weekday outside Monday-Friday, a missing weekday, or a weekday naming a topic the catalogue does not hold. `reset` deletes the stored plan and returns to the `.env` topics.
 - `GET /api/moderation/{draft_id}/events` - moderation history.
@@ -192,7 +193,8 @@ editor agent in that gap.
   no score below `EDITORIAL_REVIEW_MIN_SCORE`.
 - **Round budget.** At most `EDITORIAL_REVIEW_MAX_ROUNDS` (default 2, ceiling 3)
   author/editor exchanges. `0` disables the loop and restores the single-shot
-  behaviour exactly.
+  behaviour exactly. That budget governs unattended generation; a moderator can
+  spend more by hand (see "Extra editorial cycles").
 - **Order matters.** The review runs *before* `enforce_body_length()`, so the
   editor sees the real length and a short body is expanded with content the
   author writes rather than with `_LENGTH_FILLER`.
@@ -222,6 +224,38 @@ editor agent in that gap.
 - **Scope.** Daily posts and the Sunday digest. The English edition is not
   reviewed: it is derived from an already reviewed Russian body and never
   re-reads the sources.
+
+## Extra editorial cycles
+
+The round budget above is what unattended generation spends. A moderator reading a
+finished post may judge it worth more work, so **Editorial desk -> Дополнительные
+циклы** sends the stored text back through the same author/editor/fact-check loop and
+lets them say how many cycles to spend.
+
+- **The count is a ceiling, not a quota.** The loop stops as soon as the editor
+  approves, so asking for three cycles on a text the editor passes on the second
+  costs two. The response and the console both report what was actually spent.
+- **Between 1 and 5 per request** (`MAX_MANUAL_REVIEW_ROUNDS`). The looser ceiling is
+  deliberate: `EDITORIAL_REVIEW_MAX_ROUNDS` bounds a run nobody is watching, while this
+  one is asked for by a person who is. Repeating the request is how you go further; the
+  running total is kept in `metadata_json.editorial_review_manual_cycles`.
+- **The evidence does not change.** The post is re-read against the sources it was
+  written from -- this is another pass over the same material, not a new selection. The
+  cover is left alone for the same reason: the review revises text.
+- **The fact-checker rejoins the cycle.** A manual run starts at round one, so the
+  grounding pass is eligible again on the same rule as during generation: it runs when
+  the editor doubts the sourcing.
+- **Russian is the source of truth.** When the text changes, the English edition is
+  rebuilt after it. If that rebuild fails, the reviewed Russian text still stands and
+  the response says the English edition is behind, rather than discarding the work.
+- **It needs a real editor.** With a local provider, or with
+  `EDITORIAL_REVIEW_ENABLED=false`, the request is refused with `409` instead of
+  returning the text untouched, which would read as a review that passed.
+- **Availability.** Wherever `regenerate` is offered, including a published or hidden
+  post; a published post's stored publication is updated in step. Every run is written
+  to the decision history as `review`, and its prompts join the draft's prompt log.
+- **Weekly digests too.** The digest workspace carries the same control, checking the
+  digest against the week's published posts it was built from.
 
 ## Bilingual RU/EN
 

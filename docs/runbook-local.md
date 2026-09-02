@@ -513,6 +513,39 @@ weekly digest.
 
 ---
 
+### 7.9 Extra editorial cycles
+
+1. Open **Editorial desk** and select a material.
+2. In the `Дополнительные циклы` card set how many cycles to spend (1-5) and press
+   `Прогнать ещё раз`. The number is a ceiling: the loop stops early once the editor
+   approves.
+3. Read the outcome in the line under the button: cycles spent, the editor verdict, and
+   whether the text was revised or left as it was.
+4. Check it through the API:
+
+```bash
+curl -sS -X POST "$BASE_URL/api/moderation/$DRAFT_ID/review"   -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json"   -d '{"rounds":3}'
+```
+
+5. Open the draft's prompt log: `editorial_review` entries appear with their round
+   numbers, plus `editorial_fact_check` when the editor doubts the sourcing.
+
+The cycles run over the stored text and check it against the sources it was written
+from: the source list and the cover stay as they are. A changed Russian text pulls the
+English edition after it; if that translation fails the review still stands and the
+response carries `translation_error`.
+
+The run needs a provider with an editor. On `local`, or with
+`EDITORIAL_REVIEW_ENABLED=false`, the request is refused with `409` -- silently
+returning the original text would read as a review that passed. Every run is written to
+the decision history as `review`, and the running total of manual cycles is kept in
+`metadata_json.editorial_review_manual_cycles`.
+
+The **Weekly digest** tab carries the same card; a digest is checked against the week's
+posts it was built from.
+
+---
+
 ## 7a) Bilingual RU/EN checks
 
 Russian is the source of truth; the English edition is a translation of the

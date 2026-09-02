@@ -196,6 +196,17 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   6. Restart the service and verify the selection survived (`GET /api/moderation/providers`).
   7. Negative check: select a provider whose key is present but invalid, generate a draft, and verify the recorded credit is `Local` — the credit must name the network that actually produced the text, not the requested one.
 
+- [ ] extra editorial cycles ordered by the moderator
+  1. With `CONTENT_PROVIDER=deepseek|gigachat`, open a draft in **Editorial desk**, set the cycle count to 2, and press `Прогнать ещё раз`.
+  2. Verify the status line reports the cycles actually spent and the editor verdict, and that the prompt log gained `editorial_review` entries numbered by round.
+  3. Verify the source list and the cover are unchanged, and that the English edition was rebuilt when the Russian text changed.
+  4. Ask for a count the editor will not need (e.g. 5 on a text it approves at once). Verify the reported number is what was spent, not what was asked.
+  5. Enter `0` and `9` in the field. Verify the console refuses both without a request, and that a direct `POST` with those values returns `422`.
+  6. Switch to `CONTENT_PROVIDER=local` and repeat. Verify the request is refused with `409` rather than returning the text untouched.
+  7. Repeat a request with the same `request_id` and verify no further provider calls are made and the material is unchanged.
+  8. Verify the run appears in the decision history as `review`, and that `metadata_json.editorial_review_manual_cycles` accumulates across runs.
+  9. Repeat the flow on a week in **Weekly digest** and verify the digest is checked against the week's published posts.
+
 - [ ] weekly topic plan owned by the moderator
   1. Sign in, open the **Тематики** tab, and read the current plan:
      ```bash

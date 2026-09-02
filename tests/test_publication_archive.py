@@ -239,6 +239,7 @@ def test_allowed_actions_follow_publication_visibility(
         "regenerate",
         "regenerate_image",
         "regenerate_translation",
+        "review",
         "unpublish",
     }
 
@@ -249,6 +250,7 @@ def test_allowed_actions_follow_publication_visibility(
         "regenerate",
         "regenerate_image",
         "regenerate_translation",
+        "review",
         "restore",
     }
 
@@ -263,6 +265,7 @@ def test_allowed_actions_follow_publication_visibility(
         "regenerate",
         "regenerate_image",
         "regenerate_translation",
+        "review",
         "reject",
     }
 

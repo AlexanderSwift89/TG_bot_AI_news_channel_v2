@@ -1099,6 +1099,47 @@
       font-size: 13px;
     }
 
+    .review-group {
+      display: grid;
+      gap: 8px;
+      padding: 12px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface-2);
+    }
+
+    .review-controls {
+      display: flex;
+      align-items: flex-end;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .review-field {
+      display: grid;
+      gap: 6px;
+    }
+
+    .review-field .auth-input {
+      /* Two digits at most; a wide box would suggest a free-form value. */
+      width: 88px;
+    }
+
+    .review-field .label {
+      margin-bottom: 0;
+    }
+
+    .review-status {
+      margin: 0;
+      font-size: 12px;
+      line-height: 1.4;
+      color: var(--ink-soft);
+    }
+
+    .review-status.is-error {
+      color: var(--danger);
+    }
+
     .schedule-group {
       display: grid;
       gap: 8px;
@@ -1630,6 +1671,21 @@
             <button class="btn" id="regenerateImageBtn" data-i18n="action.regenerateImage">Regenerate cover</button>
             <button class="btn" id="regenerateTranslationBtn" data-i18n="action.regenerateTranslation">Regenerate EN</button>
           </div>
+          <div class="review-group" role="group" data-i18n-aria="review.group" aria-label="Extra editorial cycles">
+            <div class="label" data-i18n="reviewAgain.title">Дополнительные циклы</div>
+            <div class="review-controls">
+              <div class="review-field">
+                <label class="label" for="reviewRoundsInput" data-i18n="reviewAgain.rounds">Циклов, не больше</label>
+                <input class="auth-input" id="reviewRoundsInput" type="number" min="1" max="5" step="1"
+                       value="1" inputmode="numeric" aria-describedby="reviewAgainStatus" />
+              </div>
+              <button class="btn" id="reviewAgainBtn" type="button" data-i18n="action.reviewAgain">Прогнать ещё раз</button>
+            </div>
+            <p class="review-status" id="reviewAgainStatus" role="status" data-i18n="reviewAgain.hint">
+              Автор, редактор и фактчекер пройдут по тексту заново. Цикл останавливается
+              раньше, если редактор одобрил текст.
+            </p>
+          </div>
           <div class="schedule-group" role="group" data-i18n-aria="schedule.group" aria-label="Publication schedule">
             <div class="label" data-i18n="schedule.title">Publication time</div>
             <div class="schedule-controls">
@@ -1737,6 +1793,20 @@
             <button class="btn" id="digestRegenerateBtn" data-i18n="action.regenerate">Regenerate</button>
             <button class="btn" id="digestRegenerateImageBtn" data-i18n="action.regenerateImage">Regenerate cover</button>
             <button class="btn" id="digestRegenerateTranslationBtn" data-i18n="action.regenerateTranslation">Regenerate EN</button>
+          </div>
+          <div class="review-group" role="group" data-i18n-aria="review.group" aria-label="Extra editorial cycles">
+            <div class="label" data-i18n="reviewAgain.title">Дополнительные циклы</div>
+            <div class="review-controls">
+              <div class="review-field">
+                <label class="label" for="digestReviewRoundsInput" data-i18n="reviewAgain.rounds">Циклов, не больше</label>
+                <input class="auth-input" id="digestReviewRoundsInput" type="number" min="1" max="5" step="1"
+                       value="1" inputmode="numeric" aria-describedby="digestReviewAgainStatus" />
+              </div>
+              <button class="btn" id="digestReviewAgainBtn" type="button" data-i18n="action.reviewAgain">Прогнать ещё раз</button>
+            </div>
+            <p class="review-status" id="digestReviewAgainStatus" role="status" data-i18n="reviewAgain.digestHint">
+              Дайджест сверяется с постами недели, из которых он собран.
+            </p>
           </div>
         </div>
 
@@ -1943,6 +2013,20 @@
         "action.regenerate": "Перегенерировать",
         "action.regenerateImage": "Обновить обложку",
         "action.regenerateTranslation": "Обновить EN",
+        "action.reviewAgain": "Прогнать ещё раз",
+        "review.group": "Дополнительные циклы редактуры",
+        "reviewAgain.title": "Дополнительные циклы",
+        "reviewAgain.rounds": "Циклов, не больше",
+        "reviewAgain.hint": "Автор, редактор и фактчекер пройдут по тексту заново. Цикл останавливается раньше, если редактор одобрил текст. Источники и обложка не меняются, английская версия пересобирается за русской.",
+        "reviewAgain.range": "Укажите от 1 до {max} циклов.",
+        "reviewAgain.running": "Идут циклы редактуры: {rounds}. Это может занять несколько минут.",
+        "reviewAgain.revised": "Циклов пройдено: {rounds}. Текст переписан, вердикт редактора: {verdict}.",
+        "reviewAgain.unchanged": "Циклов пройдено: {rounds}. Редактор оставил текст как есть, вердикт: {verdict}.",
+        "reviewAgain.factCheck": "Фактчекер сверил текст с источниками.",
+        "reviewAgain.translationBehind": "Английская версия осталась прежней: {detail}",
+        "reviewAgain.failed": "Не удалось прогнать цикл: {detail}",
+        "reviewAgain.digestHint": "Автор, редактор и фактчекер пройдут по дайджесту заново. Он сверяется с постами недели, из которых собран; цикл останавливается раньше при одобрении.",
+        "reviewAgain.digestDone": "Дайджест прогнан: циклов не больше {rounds}.",
         "action.schedule": "Запланировать",
         "action.unschedule": "Отменить план",
         "schedule.group": "Время публикации",
@@ -2167,6 +2251,20 @@
         "action.regenerate": "Regenerate",
         "action.regenerateImage": "Regenerate cover",
         "action.regenerateTranslation": "Regenerate EN",
+        "action.reviewAgain": "Run another pass",
+        "review.group": "Extra editorial cycles",
+        "reviewAgain.title": "Extra editorial cycles",
+        "reviewAgain.rounds": "Cycles, at most",
+        "reviewAgain.hint": "The author, the editor and the fact-checker go over the text again. The loop stops early once the editor approves. Sources and cover stay as they are; the English edition follows the Russian one.",
+        "reviewAgain.range": "Choose between 1 and {max} cycles.",
+        "reviewAgain.running": "Running {rounds} editorial cycle(s). This can take a few minutes.",
+        "reviewAgain.revised": "{rounds} cycle(s) done. The text was revised; the editor verdict is {verdict}.",
+        "reviewAgain.unchanged": "{rounds} cycle(s) done. The editor left the text as it was; verdict {verdict}.",
+        "reviewAgain.factCheck": "The fact-checker verified the text against the sources.",
+        "reviewAgain.translationBehind": "The English edition is unchanged: {detail}",
+        "reviewAgain.failed": "Could not run the cycle: {detail}",
+        "reviewAgain.digestHint": "The author, the editor and the fact-checker go over the digest again. It is checked against the week\u2019s posts it was built from; the loop stops early once the editor approves.",
+        "reviewAgain.digestDone": "Digest sent through at most {rounds} cycle(s).",
         "action.schedule": "Schedule",
         "action.unschedule": "Cancel schedule",
         "schedule.group": "Publication schedule",
@@ -2426,6 +2524,9 @@
     const draftImageWarning = document.getElementById("draftImageWarning");
     const draftTranslationWarning = document.getElementById("draftTranslationWarning");
     const regenerateTranslationBtn = document.getElementById("regenerateTranslationBtn");
+    const reviewAgainBtn = document.getElementById("reviewAgainBtn");
+    const reviewRoundsInput = document.getElementById("reviewRoundsInput");
+    const reviewAgainStatus = document.getElementById("reviewAgainStatus");
     const archiveList = document.getElementById("archiveList");
     const previousWeekBtn = document.getElementById("previousWeekBtn");
     const nextWeekBtn = document.getElementById("nextWeekBtn");
@@ -2451,6 +2552,9 @@
     const digestRegenerateBtn = document.getElementById("digestRegenerateBtn");
     const digestRegenerateImageBtn = document.getElementById("digestRegenerateImageBtn");
     const digestRegenerateTranslationBtn = document.getElementById("digestRegenerateTranslationBtn");
+    const digestReviewAgainBtn = document.getElementById("digestReviewAgainBtn");
+    const digestReviewRoundsInput = document.getElementById("digestReviewRoundsInput");
+    const digestReviewAgainStatus = document.getElementById("digestReviewAgainStatus");
     const contentProviderSelect = document.getElementById("contentProviderSelect");
     const imageProviderSelect = document.getElementById("imageProviderSelect");
     const saveProvidersBtn = document.getElementById("saveProvidersBtn");
@@ -2467,6 +2571,11 @@
       regenerate_image: "regenerate-image",
       regenerate_translation: "regenerate-translation",
     };
+
+    // Mirrors MAX_MANUAL_REVIEW_ROUNDS in app/service.py. The server stays the
+    // authority; this only keeps the moderator from spending a request on a value
+    // it will refuse.
+    const MAX_REVIEW_ROUNDS = 5;
 
     let isModeratorAuthorized = false;
     let pendingDrafts = [];
@@ -3042,6 +3151,7 @@
         [requestBtn, "regenerate"],
         [regenerateImageBtn, "regenerate_image"],
         [regenerateTranslationBtn, "regenerate_translation"],
+        [reviewAgainBtn, "review"],
         [scheduleBtn, "schedule"],
         [unscheduleBtn, "unschedule"],
       ];
@@ -3051,6 +3161,9 @@
         button.setAttribute("aria-disabled", String(disabled));
         button.setAttribute("aria-busy", String(actionInFlight));
       });
+      const reviewDisabled = actionInFlight || !actions.has("review");
+      reviewRoundsInput.disabled = reviewDisabled;
+      reviewRoundsInput.setAttribute("aria-disabled", String(reviewDisabled));
       const scheduleDisabled = actionInFlight || !actions.has("schedule");
       scheduleAtInput.disabled = scheduleDisabled;
       scheduleAtInput.setAttribute("aria-disabled", String(scheduleDisabled));
@@ -4409,7 +4522,42 @@
       }
     }
 
-    async function submitModeration(action) {
+    function setReviewStatus(text, isError = false) {
+      reviewAgainStatus.textContent = text;
+      reviewAgainStatus.classList.toggle("is-error", Boolean(isError));
+    }
+
+    function reportReviewOutcome(data) {
+      const rounds = data.rounds || 0;
+      const verdict = data.verdict || "n/a";
+      const parts = [
+        t(data.body_changed ? "reviewAgain.revised" : "reviewAgain.unchanged", { rounds, verdict }),
+      ];
+      if (data.fact_check_ran) parts.push(t("reviewAgain.factCheck"));
+      if (data.translation_error) {
+        parts.push(t("reviewAgain.translationBehind", { detail: data.translation_error }));
+      }
+      const summary = parts.join(" ");
+      setReviewStatus(summary, Boolean(data.translation_error));
+      showToast(summary, data.translation_error ? "error" : "success");
+    }
+
+    async function runExtraReviewCycles() {
+      const rounds = Number.parseInt(reviewRoundsInput.value, 10);
+      if (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_REVIEW_ROUNDS) {
+        setReviewStatus(t("reviewAgain.range", { max: MAX_REVIEW_ROUNDS }), true);
+        return;
+      }
+      // Each round is two provider calls, so the wait is long enough to need saying.
+      setReviewStatus(t("reviewAgain.running", { rounds }));
+      try {
+        await submitModeration("review", { rounds });
+      } catch (error) {
+        setReviewStatus(t("reviewAgain.failed", { detail: error.message }), true);
+      }
+    }
+
+    async function submitModeration(action, extras = null) {
       if (actionInFlight) return;
       if (!selectedDraftId) {
         showToast("Select a draft from the queue first.", "error");
@@ -4418,6 +4566,7 @@
       const payload = {
         request_id: `web-${action}-${Date.now()}`,
         comment_text: commentInput.value.trim() || null,
+        ...(extras || {}),
       };
       setActionBusy(true);
       try {
@@ -4446,7 +4595,11 @@
           hide: "Story hidden from the public site.",
           restore: "Story restored on the public site.",
         };
-        showToast(messages[action] || "Action completed.", "success");
+        if (action === "review") {
+          reportReviewOutcome(data);
+        } else {
+          showToast(messages[action] || "Action completed.", "success");
+        }
       } catch (error) {
         showToast(`Action failed: ${error.message}`, "error");
       } finally {
@@ -4612,6 +4765,7 @@
         [digestRegenerateBtn, "regenerate"],
         [digestRegenerateImageBtn, "regenerate_image"],
         [digestRegenerateTranslationBtn, "regenerate_translation"],
+        [digestReviewAgainBtn, "review"],
       ].forEach(([button, action]) => {
         const disabled = digestActionInFlight || !actions.has(action);
         button.disabled = disabled;
@@ -4768,7 +4922,22 @@
       renderDigestList();
     }
 
-    async function submitDigestAction(action) {
+    async function runExtraDigestReviewCycles() {
+      const rounds = Number.parseInt(digestReviewRoundsInput.value, 10);
+      if (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_REVIEW_ROUNDS) {
+        digestReviewAgainStatus.textContent = t("reviewAgain.range", { max: MAX_REVIEW_ROUNDS });
+        digestReviewAgainStatus.classList.add("is-error");
+        return;
+      }
+      digestReviewAgainStatus.classList.remove("is-error");
+      digestReviewAgainStatus.textContent = t("reviewAgain.running", { rounds });
+      await submitDigestAction("review", { rounds });
+      // The digest list is reloaded by the submitter; the verdict itself is read from
+      // the refreshed card, so the status line only reports what was spent.
+      digestReviewAgainStatus.textContent = t("reviewAgain.digestDone", { rounds });
+    }
+
+    async function submitDigestAction(action, extras = null) {
       if (digestActionInFlight) return;
       if (!selectedDigestKey) {
         showToast("Select a week first.", "error");
@@ -4787,6 +4956,7 @@
             body: JSON.stringify({
               request_id: `web-digest-${action}-${Date.now()}`,
               comment_text: digestComment.value || null,
+              ...(extras || {}),
             }),
           },
         );
@@ -4991,6 +5161,8 @@
     document.getElementById("requestBtn").addEventListener("click", () => submitModeration("regenerate"));
     document.getElementById("regenerateImageBtn").addEventListener("click", () => submitModeration("regenerate_image"));
     regenerateTranslationBtn.addEventListener("click", () => submitModeration("regenerate_translation"));
+    reviewAgainBtn.addEventListener("click", () => runExtraReviewCycles());
+    reviewRoundsInput.addEventListener("input", () => setReviewStatus(t("reviewAgain.hint")));
     generateDraftBtn.addEventListener("click", () => generateDraftNow());
     saveProvidersBtn.addEventListener("click", () => saveProviderSettings());
     addTopicBtn.addEventListener("click", () => addTopicRow());
@@ -5006,6 +5178,11 @@
     digestRegenerateBtn.addEventListener("click", () => submitDigestAction("regenerate"));
     digestRegenerateImageBtn.addEventListener("click", () => submitDigestAction("regenerate_image"));
     digestRegenerateTranslationBtn.addEventListener("click", () => submitDigestAction("regenerate_translation"));
+    digestReviewAgainBtn.addEventListener("click", () => runExtraDigestReviewCycles());
+    digestReviewRoundsInput.addEventListener("input", () => {
+      digestReviewAgainStatus.textContent = t("reviewAgain.digestHint");
+      digestReviewAgainStatus.classList.remove("is-error");
+    });
 
     document.querySelectorAll(".lang-btn").forEach((button) => {
       button.addEventListener("click", () => setLanguage(button.dataset.lang));

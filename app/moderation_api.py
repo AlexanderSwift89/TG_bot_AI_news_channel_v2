@@ -24,7 +24,12 @@ from app.content_generation import (
     provider_label,
 )
 from app.dedup import source_link_language
-from app.service import DESK_DATE_SQL, DESK_STATES, AINewsService
+from app.service import (
+    DESK_DATE_SQL,
+    DESK_STATES,
+    MAX_MANUAL_REVIEW_ROUNDS,
+    AINewsService,
+)
 from app.time_utils import format_local_datetime, local_date_from_utc, utc_now_naive
 
 
@@ -74,6 +79,16 @@ class SchedulePublicationRequest(BaseModel):
     publish_at: str = Field(min_length=10, max_length=40)
     request_id: str | None = None
     comment_text: str | None = None
+
+
+class ReviewAgainRequest(ModerationActionRequest):
+    """Extra editorial cycles a moderator orders for a finished post.
+
+    One `rounds` is one author/editor pass, with the fact-checker joining when the
+    editor doubts the sourcing -- the same loop that runs during generation.
+    """
+
+    rounds: int = Field(default=1, ge=1, le=MAX_MANUAL_REVIEW_ROUNDS)
 
 
 class ProviderSettingsRequest(BaseModel):
@@ -368,6 +383,17 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         ):
             return status.HTTP_422_UNPROCESSABLE_CONTENT
         if detail.endswith("has no API key configured"):
+            return status.HTTP_409_CONFLICT
+        if detail.startswith("review rounds must be"):
+            return status.HTTP_422_UNPROCESSABLE_CONTENT
+        if detail.startswith("editorial review is disabled") or detail.startswith(
+            "editorial review needs a"
+        ):
+            return status.HTTP_409_CONFLICT
+        if detail in {
+            "draft has no Russian text to review",
+            "digest has no Russian text to review",
+        }:
             return status.HTTP_409_CONFLICT
         if detail.endswith("no public posts to build a digest from"):
             return status.HTTP_409_CONFLICT
@@ -1216,6 +1242,51 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "message": "English edition regenerated; the Russian text is unchanged",
         }
 
+    @app.post("/api/moderation/{draft_id}/review")
+    def moderation_review_again(
+        draft_id: str,
+        payload: ReviewAgainRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        request_id = payload.request_id or f"web-review-{time_ns()}"
+        try:
+            result = service.review_draft_again(
+                draft_id=draft_id,
+                request_id=request_id,
+                actor=auth.actor,
+                rounds=payload.rounds,
+                comment_text=payload.comment_text,
+            )
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        if result["body_changed"]:
+            message = (
+                f"editorial review ran {result['rounds']} round(s); the Russian text was revised"
+            )
+        else:
+            message = (
+                f"editorial review ran {result['rounds']} round(s); the editor left the text as it was"
+            )
+        if result["translation_error"]:
+            message = f"{message}. The English edition is now behind: {result['translation_error']}"
+        return {
+            "draft_id": draft_id,
+            "request_id": request_id,
+            "action": "review",
+            "state": result["state"],
+            "rounds": result["rounds"],
+            "verdict": result["verdict"],
+            "ready": result["ready"],
+            "fact_check_ran": result["fact_check_ran"],
+            "revisions_applied": result["revisions_applied"],
+            "body_changed": result["body_changed"],
+            "translation_error": result["translation_error"],
+            "body_ru": result["body_ru"],
+            "effective_draft_id": draft_id,
+            "message": message,
+        }
+
     @app.post("/api/moderation/{draft_id}/reopen")
     def moderation_reopen(
         draft_id: str,
@@ -1710,6 +1781,33 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         return {
             "message": "topic plan reset to configuration defaults",
             **service.reset_topic_plan(),
+        }
+
+    @app.post("/api/moderation/digests/{week_key}/review")
+    def moderation_digest_review_again(
+        week_key: str,
+        payload: ReviewAgainRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        request_id = payload.request_id or f"web-digest-review-{time_ns()}"
+        try:
+            service.review_weekly_digest_again(
+                week_key=week_key,
+                request_id=request_id,
+                actor=auth.actor,
+                rounds=payload.rounds,
+                comment_text=payload.comment_text,
+            )
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        return {
+            "week_key": week_key,
+            "request_id": request_id,
+            "action": "review_digest",
+            "rounds": payload.rounds,
+            "message": f"editorial review ran {payload.rounds} round(s) over the digest",
+            "item": serialize_moderation_digest(week_key),
         }
 
     @app.get("/api/pipeline/status/latest")

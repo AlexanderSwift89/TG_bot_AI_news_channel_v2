@@ -473,8 +473,15 @@ class ContentGenerator:
         topic: str,
         sources: list[str],
         digest: bool = False,
+        max_rounds: int | None = None,
     ) -> str:
         """Author/editor round trips over a freshly generated body.
+
+        `max_rounds` overrides the configured budget for one call. A moderator who
+        sends a finished post back for more work is spending rounds deliberately,
+        so their number is not bound by the budget that governs unattended
+        generation -- but `editorial_review_enabled` still gates the loop, because
+        a service with the review switched off has no editor to call.
 
         Deliberately runs *before* `enforce_body_length()`: the editor has to see
         the real length, so a short piece is expanded with content the author
@@ -489,7 +496,9 @@ class ContentGenerator:
         The protocol, including the reason it stopped, lands in
         `last_editorial_review`.
         """
-        max_rounds = self.settings.editorial_review_max_rounds
+        max_rounds = (
+            self.settings.editorial_review_max_rounds if max_rounds is None else max_rounds
+        )
         record: dict[str, object] = {
             "enabled": False,
             "provider": "",
@@ -657,6 +666,26 @@ class ContentGenerator:
                 snippet = f"{snippet[:397]}..."
             extra = f" Кратко: {snippet}" if snippet else ""
             lines.append(f"[{item.language}] {item.title}.{extra}")
+        return lines
+
+    @staticmethod
+    def source_digest_from_links(links: list[SourceLink]) -> list[str]:
+        """Source lines for a review of material that is already stored.
+
+        A stored draft keeps its sources as title and URL; the summaries that fed
+        the first review were never persisted. The editor and the fact-checker
+        therefore see the headlines alone on a re-review -- less than during
+        generation, which is exactly why a claim they cannot confirm against a
+        headline comes back as a grounding issue rather than a silent pass.
+        """
+        lines: list[str] = []
+        for link in links:
+            title = " ".join(str(link.get("title") or "").split())
+            if not title:
+                continue
+            language = str(link.get("language") or "").strip()
+            prefix = f"[{language}] " if language else ""
+            lines.append(f"{prefix}{title}.")
         return lines
 
     def generate_weekly_digest(self, post_bodies: list[str], week_key: str) -> str:

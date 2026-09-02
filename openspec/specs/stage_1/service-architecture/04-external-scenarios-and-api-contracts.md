@@ -264,7 +264,7 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 локального дня; `allow_skipped_day=true` разрешает ручную субботнюю публикацию,
 но не воскресенье.
 
-`POST /api/moderation/{draft_id}/approve|reject|regenerate|regenerate-image|reopen|publish|unpublish|hide|restore` принимает:
+`POST /api/moderation/{draft_id}/approve|reject|regenerate|regenerate-image|regenerate-translation|reopen|publish|unpublish|hide|restore` принимает:
 
 ```json
 {"request_id":"req-1","comment_text":"optional"}
@@ -293,7 +293,7 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 
 `GET /api/moderation/digests` возвращает `state`, `visibility` и
 `allowed_actions`. Маршруты
-`POST /api/moderation/digests/{week_key}/approve|publish|reject|unpublish|hide|restore|reopen|regenerate|regenerate-image`
+`POST /api/moderation/digests/{week_key}/approve|publish|reject|unpublish|hide|restore|reopen|regenerate|regenerate-image|regenerate-translation|review`
 обслуживают полный lifecycle недельного дайджеста по тем же правилам, что
 daily-пост. Новый или пересобранный дайджест имеет
 `awaiting_moderation/unpublished`; public API начинает отдавать его только
@@ -341,6 +341,46 @@ unavailable for status '<state>'`), и при `unschedule` без назначе
 `scheduled_published` — в пропускаемый календарём день). Публикация расходует
 момент; `reject`, `reopen`, `regenerate` и переход в `superseded` его снимают.
 `post_date` при этом не меняется и берётся из `scheduled_post_date` черновика.
+
+### 5.4c Дополнительные циклы редактуры
+
+`POST /api/moderation/{draft_id}/review` (auth) принимает
+`{"rounds": 1..5, "request_id": "...", "comment_text": "..."}`; `rounds` по умолчанию `1`.
+
+```json
+{
+  "draft_id": "...",
+  "action": "review",
+  "state": "awaiting_moderation",
+  "rounds": 2,
+  "verdict": "approve",
+  "ready": true,
+  "fact_check_ran": false,
+  "revisions_applied": 1,
+  "body_changed": true,
+  "translation_error": "",
+  "body_ru": "...",
+  "message": "editorial review ran 2 round(s); the Russian text was revised"
+}
+```
+
+Правила:
+- `rounds` — верхняя граница, а не квота: цикл останавливается, как только редактор
+  одобрил текст, и `rounds` в ответе показывает фактически потраченное число;
+- значение вне `1..5` -> `422`; ни одного обращения к провайдеру при этом не происходит;
+- `editorial_review_enabled=false` или провайдер без редактора (`local`) -> `409`;
+- материал сверяется с сохранёнными источниками; список источников и обложка не меняются;
+- при изменении русского текста английская версия пересобирается следом; сбой перевода
+  не откатывает редактуру, а возвращается в `translation_error`;
+- повтор того же `request_id` не тратит новых циклов и возвращает сохранённое состояние;
+- запуск пишется в `moderation_events` как `review`, промпты — в `metadata_json.prompt_logs_json`,
+  суммарное число ручных циклов — в `metadata_json.editorial_review_manual_cycles`;
+- действие доступно в тех же состояниях, что `regenerate`, включая опубликованный и скрытый
+  материал; опубликованная запись обновляется вместе с черновиком.
+
+`POST /api/moderation/digests/{week_key}/review` (auth) — тот же контракт для недельного
+дайджеста: он сверяется с опубликованными постами недели, из которых собран, ответ
+содержит `item` карточки дайджеста, а событие пишется как `review_digest`.
 
 ### 5.4a Выбор нейросетей генерации
 

@@ -23,6 +23,12 @@ FINAL_STATES: set[DraftState] = set()
 # edition, and neither changes the moderated Russian text. Both are therefore
 # available wherever a full `regenerate` is.
 #
+# `review` is the third of that family and the only one that does change the
+# Russian text: it sends the stored body back through the author/editor/fact-check
+# loop without touching the sources it was written from. It keeps the same
+# availability, because a moderator judges a text worth another pass in exactly
+# the states where they may ask for a new one.
+#
 # `schedule` arms a moderator-chosen publication moment and therefore belongs to
 # `approved` alone: only a material that is already cleared for publication may be
 # handed to the scheduler. Its counterpart `unschedule` depends on an armed time
@@ -30,22 +36,24 @@ FINAL_STATES: set[DraftState] = set()
 ALLOWED_ACTIONS: dict[DraftState, tuple[str, ...]] = {
     "draft_created": (),
     "awaiting_moderation": (
-        "approve", "reject", "regenerate", "regenerate_image", "regenerate_translation",
+        "approve", "reject", "regenerate", "regenerate_image", "regenerate_translation", "review",
     ),
     "approved": (
         "publish", "schedule", "reopen", "reject", "regenerate", "regenerate_image",
-        "regenerate_translation",
+        "regenerate_translation", "review",
     ),
-    "rejected": ("reopen", "regenerate", "regenerate_image", "regenerate_translation"),
+    "rejected": ("reopen", "regenerate", "regenerate_image", "regenerate_translation", "review"),
     "expired_sla": (
         "approve", "reopen", "reject", "regenerate", "regenerate_image",
-        "regenerate_translation",
+        "regenerate_translation", "review",
     ),
-    "superseded": ("reopen", "regenerate", "regenerate_image", "regenerate_translation"),
+    "superseded": (
+        "reopen", "regenerate", "regenerate_image", "regenerate_translation", "review",
+    ),
     "published": (
-        "unpublish", "hide", "regenerate", "regenerate_image", "regenerate_translation",
+        "unpublish", "hide", "regenerate", "regenerate_image", "regenerate_translation", "review",
     ),
-    "skipped": ("reopen", "regenerate", "regenerate_image", "regenerate_translation"),
+    "skipped": ("reopen", "regenerate", "regenerate_image", "regenerate_translation", "review"),
 }
 
 
@@ -80,10 +88,12 @@ def allowed_publication_actions(
     """
     actions = set(allowed_actions(state))
     if visibility == "hidden":
-        actions = {"restore", "regenerate", "regenerate_image", "regenerate_translation"}
+        actions = {
+            "restore", "regenerate", "regenerate_image", "regenerate_translation", "review",
+        }
     elif visibility == "public":
         actions.update(
-            {"hide", "regenerate", "regenerate_image", "regenerate_translation", "unpublish"}
+            {"hide", "regenerate", "regenerate_image", "regenerate_translation", "review", "unpublish"}
         )
     elif visibility is not None:
         actions.add("hide")
