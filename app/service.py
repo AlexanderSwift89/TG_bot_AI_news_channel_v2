@@ -11,6 +11,7 @@ from app.calendar_logic import (
     day_decision,
     digest_window_dates,
     draft_generation_time,
+    normalize_publish_time,
     parse_publish_time,
     publish_moment_for_date,
     week_key_for_date,
@@ -57,6 +58,11 @@ IMAGE_PROVIDER_SETTING_KEY = "image_provider"
 # schedule. While the row is absent the plan is derived from `DAILY_TOPICS`, so a
 # service that has never been edited behaves exactly as it did before the key existed.
 TOPIC_PLAN_SETTING_KEY = "topic_plan"
+
+# `runtime_settings` key holding the moderator's publication time. While the row is
+# absent the service publishes at `PUBLISH_TIME` from `.env`, so an installation that
+# has never been edited behaves exactly as it did before the key existed.
+PUBLISH_TIME_SETTING_KEY = "publish_time"
 
 # Upper bound for a manually scheduled publication. A moderator plans a release, not
 # an archive entry a year out, and the ceiling keeps an obvious typo in the year field
@@ -192,6 +198,75 @@ class AINewsService:
         self._reconcile_persisted_data()
         self._apply_stored_provider_settings()
         self._apply_stored_topic_plan()
+        self._apply_stored_publish_time()
+
+    # --- Publication time chosen by the moderator -------------------------
+
+    def _apply_stored_publish_time(self) -> None:
+        """Restore the moderator's publication time after a restart.
+
+        A stored time governs every following day until it is changed again, so this
+        runs once at startup and after every save. An unreadable stored value falls
+        back to `.env` rather than stopping the service: the scheduler has to keep
+        running even if the row was edited by hand into nonsense.
+        """
+        stored = self.db.read_runtime_setting(PUBLISH_TIME_SETTING_KEY)
+        if stored is None:
+            self._publish_time = self.settings.publish_time
+            return
+        try:
+            self._publish_time = normalize_publish_time(stored)
+        except ValueError:
+            self._publish_time = self.settings.publish_time
+
+    @property
+    def publish_time(self) -> str:
+        """The time the service publishes at: the moderator's, else `.env`.
+
+        Every scheduler and deadline calculation reads this rather than
+        `settings.publish_time`, which is now only the seed.
+        """
+        return self._publish_time
+
+    def publication_schedule(self) -> dict[str, object]:
+        """Current publication time, where it came from, and what it implies."""
+        row = self.db.conn.execute(
+            "SELECT value, updated_at, updated_by FROM runtime_settings WHERE key = ?",
+            (PUBLISH_TIME_SETTING_KEY,),
+        ).fetchone()
+        return {
+            "publish_time": self._publish_time,
+            "env_publish_time": self.settings.publish_time,
+            "is_custom": row is not None,
+            "updated_at": str(row["updated_at"]) if row is not None else None,
+            "updated_by": str(row["updated_by"] or "") if row is not None else None,
+            "timezone": self.settings.timezone,
+            # The draft window follows the publication time, so the console can say
+            # when the day's material will start being prepared.
+            "draft_window_opens_at": draft_generation_time(
+                self._publish_time, self.settings.draft_lead_time_hours
+            ).strftime("%H:%M"),
+            "draft_lead_time_hours": self.settings.draft_lead_time_hours,
+        }
+
+    @synchronized
+    def update_publish_time(self, value: str, actor: str | None = None) -> dict[str, object]:
+        """Persist the publication time for every following day."""
+        normalized = normalize_publish_time(value)
+        self.db.write_runtime_setting(PUBLISH_TIME_SETTING_KEY, normalized, actor)
+        self._apply_stored_publish_time()
+        return self.publication_schedule()
+
+    @synchronized
+    def reset_publish_time(self, actor: str | None = None) -> dict[str, object]:
+        """Drop the moderator's time and fall back to `PUBLISH_TIME` from `.env`."""
+        _ = actor
+        self.db.conn.execute(
+            "DELETE FROM runtime_settings WHERE key = ?", (PUBLISH_TIME_SETTING_KEY,)
+        )
+        self.db.conn.commit()
+        self._apply_stored_publish_time()
+        return self.publication_schedule()
 
     # --- Generation providers selected by the moderator -------------------
 
@@ -1168,9 +1243,9 @@ class AINewsService:
                 )
                 result["scheduled_publish_error"] = failures[0].get("error", "")
 
-        publish_time = parse_publish_time(self.settings.publish_time)
+        publish_time = parse_publish_time(self.publish_time)
         generation_time = draft_generation_time(
-            self.settings.publish_time,
+            self.publish_time,
             self.settings.draft_lead_time_hours,
         )
         decision = day_decision(today)
@@ -2789,7 +2864,7 @@ class AINewsService:
         """Publish moment of the day, as naive UTC, used as the SLA floor for early drafts."""
         publish_moment = publish_moment_for_date(
             date.fromisoformat(post_date),
-            self.settings.publish_time,
+            self.publish_time,
             self.settings.timezone,
         )
         return publish_moment.astimezone(UTC).replace(tzinfo=None)

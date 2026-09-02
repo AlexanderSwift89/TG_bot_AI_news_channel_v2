@@ -91,6 +91,12 @@ class ReviewAgainRequest(ModerationActionRequest):
     rounds: int = Field(default=1, ge=1, le=MAX_MANUAL_REVIEW_ROUNDS)
 
 
+class PublicationScheduleRequest(BaseModel):
+    """The time of day every scheduled publication goes out, in the service timezone."""
+
+    publish_time: str = Field(min_length=5, max_length=5)
+
+
 class ProviderSettingsRequest(BaseModel):
     """Moderator's choice of the networks used for the next generation run."""
 
@@ -386,6 +392,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             return status.HTTP_409_CONFLICT
         if detail.startswith("review rounds must be"):
             return status.HTTP_422_UNPROCESSABLE_CONTENT
+        if detail.startswith("publish time must") or detail.startswith("publish time has"):
+            return status.HTTP_422_UNPROCESSABLE_CONTENT
         if detail.startswith("editorial review is disabled") or detail.startswith(
             "editorial review needs a"
         ):
@@ -504,11 +512,11 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         last_error = service.last_pipeline_error
         if row is None:
             window_opens_at = draft_generation_time(
-                settings.publish_time, settings.draft_lead_time_hours
+                service.publish_time, settings.draft_lead_time_hours
             ).strftime("%H:%M")
             waiting_result = (
                 f"waiting for the draft window that opens at {window_opens_at} "
-                f"({settings.timezone}); publication at {settings.publish_time}"
+                f"({settings.timezone}); publication at {service.publish_time}"
             )
             return {
                 "run_id": run_id,
@@ -1719,6 +1727,30 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "image_options": with_labels(payload.get("image_options")),
             "generated_by": generated_by_label(content_provider, image_provider),
         }
+
+    @app.get("/api/moderation/schedule")
+    def moderation_schedule(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
+        _ = auth
+        return service.publication_schedule()
+
+    @app.post("/api/moderation/schedule")
+    def moderation_schedule_update(
+        payload: PublicationScheduleRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        try:
+            result = service.update_publish_time(payload.publish_time, actor=auth.actor)
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        return {"message": "publication time updated", **result}
+
+    @app.post("/api/moderation/schedule/reset")
+    def moderation_schedule_reset(
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        result = service.reset_publish_time(actor=auth.actor)
+        return {"message": "publication time restored from the configuration", **result}
 
     @app.get("/api/moderation/providers")
     def moderation_providers(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:

@@ -299,6 +299,39 @@ daily-пост. Новый или пересобранный дайджест и
 `awaiting_moderation/unpublished`; public API начинает отдавать его только
 после `approve -> publish`.
 
+### 5.4d Общее время публикации
+
+`GET /api/moderation/schedule` (auth) -> `200`:
+
+```json
+{
+  "publish_time": "18:00",
+  "env_publish_time": "09:00",
+  "is_custom": true,
+  "updated_at": "2026-09-02T20:24:11.994387",
+  "updated_by": "moderator_web_user",
+  "timezone": "Europe/Moscow",
+  "draft_window_opens_at": "15:00",
+  "draft_lead_time_hours": 3
+}
+```
+
+`POST /api/moderation/schedule` (auth) принимает `{"publish_time":"HH:MM"}`; ответ
+совпадает с `GET` плюс `message`. `POST /api/moderation/schedule/reset` (auth) удаляет
+сохранённое значение и отвечает тем же телом с `is_custom=false`.
+
+Правила:
+- время задаётся в поясе сервиса `TIMEZONE` и действует для **всех** плановых публикаций;
+- правило корректности одно с `.env` (`normalize_publish_time()`); недопустимое значение
+  -> `422 {"detail":"publish time ..."}`, действующее время при этом не меняется;
+- значение хранится в `runtime_settings` (`key`, `value`, `updated_at`, `updated_by`) и
+  восстанавливается при старте процесса; нечитаемая строка откатывает сервис к `.env`,
+  а не останавливает планировщик;
+- `draft_window_opens_at` — производное `publish_time - draft_lead_time_hours` с
+  ограничением снизу на `00:00` того же дня;
+- изменение действует на планировщик со следующего tick и на дедлайн модерации
+  черновиков, созданных после него; уже назначенный `scheduled_publish_at` не сдвигается.
+
 ### 5.4b Ручное время публикации
 
 `POST /api/moderation/{draft_id}/schedule` (auth) принимает:

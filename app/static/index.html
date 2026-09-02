@@ -1099,6 +1099,27 @@
       font-size: 13px;
     }
 
+    .publish-time-settings {
+      display: grid;
+      gap: 10px;
+      margin-bottom: 6px;
+    }
+
+    .publish-time-field {
+      display: grid;
+      gap: 6px;
+    }
+
+    .publish-time-field .label {
+      margin-bottom: 0;
+    }
+
+    .publish-time-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
     .review-group {
       display: grid;
       gap: 8px;
@@ -1846,7 +1867,21 @@
         </div>
       </article>
       <aside class="card">
-        <div class="label" data-i18n="ops.audit">Reliability and audit</div>
+        <div class="label" data-i18n="publishTime.title">Время публикации</div>
+        <div class="publish-time-settings">
+          <div class="publish-time-field">
+            <label class="label" for="publishTimeInput" data-i18n="publishTime.field">Время выхода постов</label>
+            <input class="auth-input" id="publishTimeInput" type="time" step="60"
+                   aria-describedby="publishTimeHint" />
+          </div>
+          <div class="publish-time-actions">
+            <button class="btn approve" id="savePublishTimeBtn" type="button" data-i18n="publishTime.save">Сохранить время</button>
+            <button class="btn" id="resetPublishTimeBtn" type="button" data-i18n="publishTime.reset">Вернуть из конфигурации</button>
+          </div>
+          <p class="provider-hint" id="publishTimeHint" role="status" data-i18n="publishTime.loading">Загружаем время публикации…</p>
+        </div>
+
+        <div class="label" style="margin-top: 16px;" data-i18n="ops.audit">Reliability and audit</div>
         <div class="post-text">
           <span data-i18n="ops.auditText">Every stage records events in SQLite:</span>
           <code>post_drafts</code>, <code>moderation_events</code>, <code>published_posts</code>.
@@ -2147,6 +2182,19 @@
         "topics.slugDuplicate": "Идентификатор «{slug}» уже занят другой темой.",
         "topics.slugFixFirst": "Исправьте идентификатор темы, прежде чем сохранять план.",
         "ops.title": "Статус ежедневного конвейера",
+        "publishTime.title": "Время публикации",
+        "publishTime.field": "Время выхода постов",
+        "publishTime.save": "Сохранить время",
+        "publishTime.reset": "Вернуть из конфигурации",
+        "publishTime.loading": "Загружаем время публикации\u2026",
+        "publishTime.hintEnv": "Действует время из конфигурации сервиса: {time} ({tz}). Черновик дня готовится с {window}. Настройка общая для всех постов; уже назначенное вручную время публикации она не меняет.",
+        "publishTime.hintCustom": "Время задал {actor}, {stamp}: {time} ({tz}). Черновик дня готовится с {window}. Настройка общая для всех постов; уже назначенное вручную время публикации она не меняет.",
+        "publishTime.saved": "Время публикации сохранено: {time}.",
+        "publishTime.saveFailed": "Не удалось сохранить время: {detail}",
+        "publishTime.resetDone": "Вернули время из конфигурации сервиса: {time}.",
+        "publishTime.invalid": "Укажите время в формате ЧЧ:ММ.",
+        "publishTime.authRequired": "Требуется вход модератора.",
+        "publishTime.loadFailed": "Не удалось загрузить время публикации.",
         "ops.audit": "Надёжность и аудит",
         "ops.auditText": "Каждый этап пишет события в SQLite:",
         "ops.auditPrompts": "Промпты генерации хранятся в метаданных черновика и доступны модератору.",
@@ -2385,6 +2433,19 @@
         "topics.slugDuplicate": "“{slug}” already belongs to another topic.",
         "topics.slugFixFirst": "Fix the topic identifier before saving the plan.",
         "ops.title": "Daily pipeline status",
+        "publishTime.title": "Publication time",
+        "publishTime.field": "When posts go out",
+        "publishTime.save": "Save time",
+        "publishTime.reset": "Restore from configuration",
+        "publishTime.loading": "Loading the publication time\u2026",
+        "publishTime.hintEnv": "The service configuration is in effect: {time} ({tz}). The day\u2019s draft is prepared from {window}. The setting applies to every post; it does not move a publication time already set by hand.",
+        "publishTime.hintCustom": "Set by {actor}, {stamp}: {time} ({tz}). The day\u2019s draft is prepared from {window}. The setting applies to every post; it does not move a publication time already set by hand.",
+        "publishTime.saved": "Publication time saved: {time}.",
+        "publishTime.saveFailed": "Could not save the time: {detail}",
+        "publishTime.resetDone": "Publication time restored from the configuration: {time}.",
+        "publishTime.invalid": "Enter a time as HH:MM.",
+        "publishTime.authRequired": "Moderator sign-in required.",
+        "publishTime.loadFailed": "Could not load the publication time.",
         "ops.audit": "Reliability and audit",
         "ops.auditText": "Every stage records events in SQLite:",
         "ops.auditPrompts": "Generation prompts are stored in draft metadata for moderator review.",
@@ -2559,6 +2620,10 @@
     const imageProviderSelect = document.getElementById("imageProviderSelect");
     const saveProvidersBtn = document.getElementById("saveProvidersBtn");
     const providerHint = document.getElementById("providerHint");
+    const publishTimeInput = document.getElementById("publishTimeInput");
+    const savePublishTimeBtn = document.getElementById("savePublishTimeBtn");
+    const resetPublishTimeBtn = document.getElementById("resetPublishTimeBtn");
+    const publishTimeHint = document.getElementById("publishTimeHint");
     const topicsRows = document.getElementById("topicsRows");
     const topicsSchedule = document.getElementById("topicsSchedule");
     const addTopicBtn = document.getElementById("addTopicBtn");
@@ -2601,6 +2666,8 @@
     let selectedDigestKey = null;
     let digestActionInFlight = false;
     let providerSettings = null;
+    let publishTimeSettings = null;
+    let publishTimeSaveInFlight = false;
     let providerSaveInFlight = false;
     // Working copy of the topic plan the moderator is editing, and the provenance
     // of the revision it was loaded from. The copy is mutated in place by the row
@@ -3593,6 +3660,11 @@
       if (typeof renderTopicPlan === "function" && topicPlanDraft) {
         renderTopicPlan();
       }
+      if (typeof renderPublishTime === "function") {
+        // The hint is composed in JS, so `applyStaticTranslations()` would leave the
+        // element showing its markup default until the next reload.
+        renderPublishTime(publishTimeSettings);
+      }
       if (typeof renderQueue === "function") {
         renderQueue();
       }
@@ -4033,6 +4105,98 @@
       );
       providerHint.textContent =
         t("providers.hint", { credit: providerSettings.generated_by || "n/a" });
+    }
+
+    function renderPublishTime(data) {
+      publishTimeSettings = data || null;
+      const editable = isModeratorAuthorized && !publishTimeSaveInFlight;
+      [publishTimeInput, savePublishTimeBtn, resetPublishTimeBtn].forEach((node) => {
+        node.disabled = !editable;
+        node.setAttribute("aria-disabled", String(!editable));
+      });
+      if (!publishTimeSettings) {
+        publishTimeInput.value = "";
+        publishTimeHint.textContent = isModeratorAuthorized
+          ? t("publishTime.loadFailed")
+          : t("publishTime.authRequired");
+        return;
+      }
+      // Only overwrite the box when it is not being edited, so a save that
+      // re-renders mid-typing does not fight the moderator for the field.
+      if (document.activeElement !== publishTimeInput) {
+        publishTimeInput.value = publishTimeSettings.publish_time || "";
+      }
+      // `reset` is only meaningful once there is something to reset.
+      resetPublishTimeBtn.disabled = !editable || !publishTimeSettings.is_custom;
+      const common = {
+        time: publishTimeSettings.publish_time || "n/a",
+        tz: publishTimeSettings.timezone || "n/a",
+        window: publishTimeSettings.draft_window_opens_at || "n/a",
+      };
+      publishTimeHint.textContent = publishTimeSettings.is_custom
+        ? t("publishTime.hintCustom", {
+            ...common,
+            actor: publishTimeSettings.updated_by || "n/a",
+            stamp: formatPlanStamp(publishTimeSettings.updated_at) || "n/a",
+          })
+        : t("publishTime.hintEnv", common);
+    }
+
+    async function loadPublishTime() {
+      if (!isModeratorAuthorized) {
+        renderPublishTime(null);
+        return;
+      }
+      try {
+        renderPublishTime(await apiFetch("/api/moderation/schedule"));
+      } catch (_) {
+        renderPublishTime(null);
+      }
+    }
+
+    async function savePublishTime() {
+      if (publishTimeSaveInFlight || !publishTimeSettings) return;
+      const value = publishTimeInput.value.trim();
+      // `type="time"` yields an empty string when the box holds an incomplete time.
+      if (!/^\d{2}:\d{2}$/.test(value)) {
+        publishTimeHint.textContent = t("publishTime.invalid");
+        return;
+      }
+      publishTimeSaveInFlight = true;
+      renderPublishTime(publishTimeSettings);
+      try {
+        const data = await apiFetch("/api/moderation/schedule", {
+          method: "POST",
+          body: JSON.stringify({ publish_time: value }),
+        });
+        publishTimeSaveInFlight = false;
+        renderPublishTime(data);
+        showToast(t("publishTime.saved", { time: data.publish_time }), "success");
+        // The pipeline card states when the day's window opens, and that moved.
+        await loadPipeline();
+      } catch (error) {
+        publishTimeSaveInFlight = false;
+        // Restore the stored value so the console never shows an unsaved time.
+        await loadPublishTime();
+        showToast(t("publishTime.saveFailed", { detail: error.message }), "error");
+      }
+    }
+
+    async function resetPublishTime() {
+      if (publishTimeSaveInFlight) return;
+      publishTimeSaveInFlight = true;
+      renderPublishTime(publishTimeSettings);
+      try {
+        const data = await apiFetch("/api/moderation/schedule/reset", { method: "POST" });
+        publishTimeSaveInFlight = false;
+        renderPublishTime(data);
+        showToast(t("publishTime.resetDone", { time: data.publish_time }), "success");
+        await loadPipeline();
+      } catch (error) {
+        publishTimeSaveInFlight = false;
+        await loadPublishTime();
+        showToast(t("publishTime.saveFailed", { detail: error.message }), "error");
+      }
     }
 
     async function loadProviderSettings() {
@@ -5040,6 +5204,7 @@
         await loadDigests();
         await loadProviderSettings();
         await loadTopicPlan();
+        await loadPublishTime();
         await loadPipeline();
         passwordInput.value = "";
         showToast(t("auth.signedIn"), "success");
@@ -5077,6 +5242,7 @@
       await loadDigests();
       await loadProviderSettings();
       await loadTopicPlan();
+      await loadPublishTime();
       await loadPipeline();
       showToast(t("auth.signedOut"), "success");
     });
@@ -5165,6 +5331,8 @@
     reviewRoundsInput.addEventListener("input", () => setReviewStatus(t("reviewAgain.hint")));
     generateDraftBtn.addEventListener("click", () => generateDraftNow());
     saveProvidersBtn.addEventListener("click", () => saveProviderSettings());
+    savePublishTimeBtn.addEventListener("click", () => savePublishTime());
+    resetPublishTimeBtn.addEventListener("click", () => resetPublishTime());
     addTopicBtn.addEventListener("click", () => addTopicRow());
     saveTopicsBtn.addEventListener("click", () => saveTopicPlan());
     resetTopicsBtn.addEventListener("click", () => resetTopicPlan());
@@ -5220,6 +5388,7 @@
       await loadDigests();
       await loadProviderSettings();
       await loadTopicPlan();
+      await loadPublishTime();
       await loadPipeline();
     }
 

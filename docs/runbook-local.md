@@ -546,6 +546,37 @@ posts it was built from.
 
 ---
 
+### 7.10 Service-wide publication time
+
+1. Sign in and open **Release control**: the `Время публикации` card is at the top of the
+   right sidebar.
+2. Set when posts go out and press `Сохранить время`. The value applies to every
+   scheduled publication.
+3. The hint under the field names the effective time, the timezone and when the draft
+   preparation window opens; after a save it also names who set it and when.
+4. Check it through the API:
+
+```bash
+curl -sS "$BASE_URL/api/moderation/schedule" -H "X-Moderator-Token: $MODERATOR_TOKEN"
+curl -sS -X POST "$BASE_URL/api/moderation/schedule"   -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json"   -d '{"publish_time":"18:00"}'
+```
+
+5. `Вернуть из конфигурации` (`POST /api/moderation/schedule/reset`) deletes the stored
+   value and returns to `PUBLISH_TIME` from `.env`.
+
+The value is stored in `runtime_settings` under the `publish_time` key and survives a
+restart. One rule validates it for both paths -- `normalize_publish_time()` in
+`app/calendar_logic.py` -- so `25:00` and `9:00` are refused with `422` from the console
+exactly as they are from the configuration, and the working value is left untouched.
+
+The draft preparation window moves with the publication time: it opens at `publish_time`
+minus `DRAFT_LEAD_TIME_HOURS`, never before `00:00` of the same day. The change reaches
+the scheduler on its next tick and the moderation deadline of drafts created after it. A
+post that already carries its own publication moment (**Editorial desk -> Время
+публикации**) ignores this setting.
+
+---
+
 ## 7a) Bilingual RU/EN checks
 
 Russian is the source of truth; the English edition is a translation of the

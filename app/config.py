@@ -7,6 +7,8 @@ from zoneinfo import ZoneInfo
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.calendar_logic import normalize_publish_time
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
@@ -118,14 +120,9 @@ class Settings(BaseSettings):
     @field_validator("publish_time")
     @classmethod
     def validate_publish_time(cls, value: str) -> str:
-        if len(value) != 5 or value[2] != ":":
-            raise ValueError("publish_time must be in HH:MM format")
-        hours, minutes = value.split(":")
-        if not (hours.isdigit() and minutes.isdigit()):
-            raise ValueError("publish_time must contain digits")
-        if not (0 <= int(hours) <= 23 and 0 <= int(minutes) <= 59):
-            raise ValueError("publish_time has invalid range")
-        return value
+        # `PUBLISH_TIME` seeds a value the moderator can later change in the console,
+        # so both paths validate through the same rule.
+        return normalize_publish_time(value)
 
     @field_validator("timezone")
     @classmethod

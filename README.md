@@ -91,6 +91,7 @@ Canonical Stage 1 API:
 - `POST /api/moderation/{draft_id}/review` - extra editorial cycles over the stored text (see "Extra editorial cycles" below). Body `{"rounds": 1-5}`, defaulting to `1`; `422` outside that range, `409` when the review is switched off or the current provider has no editor. The response carries `rounds` actually spent, `verdict`, `ready`, `fact_check_ran`, `revisions_applied`, `body_changed` and the new `body_ru`.
 - `POST /api/moderation/{draft_id}/schedule`, `/unschedule` - moderator-chosen publication time for an approved post (see "Manual publication time" below). The body of `/schedule` is `{"publish_at": "2026-09-02T18:45", "request_id": "optional", "comment_text": "optional"}`, where `publish_at` is a local moment in the service `TIMEZONE`. Returns `409` when the post is not `approved`, `422` for an unparsable moment, one in the past, or one beyond 90 days. `/unschedule` returns `409` when nothing is scheduled.
 - `GET /api/moderation/digests`, `POST /api/moderation/digests/{week_key}/approve|publish|reject|unpublish|hide|restore|reopen|regenerate|regenerate-image|regenerate-translation|review` - Sunday digest workspace with the same reversible lifecycle as a daily post, `review` included.
+- `GET /api/moderation/schedule`, `POST /api/moderation/schedule`, `POST /api/moderation/schedule/reset` - read, change and drop the service-wide publication time (see "Publication time" below). `POST` takes `{"publish_time": "HH:MM"}` in the service `TIMEZONE` and returns `422` for anything that is not a valid time; `reset` deletes the stored value and returns to `PUBLISH_TIME` from `.env`. The payload also carries `env_publish_time`, `is_custom`, `updated_at`, `updated_by` and the derived `draft_window_opens_at`.
 - `GET /api/moderation/providers`, `POST /api/moderation/providers` - read and change the networks used for generation. The body accepts `content_provider` (`auto|deepseek|gigachat|local`) and/or `image_provider` (`auto|yandexart|local`); at least one is required. Returns `422` for an unknown value, `409` for a provider whose API key is not configured.
 - `GET /api/moderation/topics`, `POST /api/moderation/topics`, `POST /api/moderation/topics/reset` - read, replace and drop the moderator's topic plan (see "Topic configuration" below). `POST` replaces the plan as one document: `topics` (each with `slug`, `label_ru`, `label_en`, `keywords`) and `schedule` mapping weekday `0`-`4` to a slug present in `topics`. Returns `422` with a moderator-readable `detail` for a duplicate or reserved slug, an empty name, a weekday outside Monday-Friday, a missing weekday, or a weekday naming a topic the catalogue does not hold. `reset` deletes the stored plan and returns to the `.env` topics.
 - `GET /api/moderation/{draft_id}/events` - moderation history.
@@ -367,10 +368,32 @@ Stage 1 content behavior:
 
 `regenerate` creates a new content variant without an attempt limit. It reads `news_normalized` (or `news_raw` as fallback) for the original calendar date and never mixes in current live feeds. It requests a fresh cover; if the image provider temporarily fails and the parent already has a valid cover, the child safely inherits that cover and records `image_fallback`, `image_inherited_from`, and the provider error in metadata. Without either a generated or inherited cover, regeneration fails with the actual provider reason. An empty historical corpus is also a moderator-visible error. The parent becomes `superseded` only after the child is successfully created.
 
+## Publication time
+
+One time of day governs every scheduled publication. A moderator owns it from
+**Release control -> Время публикации**: a time field, **Сохранить время** and
+**Вернуть из конфигурации**. `PUBLISH_TIME` in `.env` only seeds it.
+
+- **One setting, every post.** This is the service-wide time, not a per-post decision;
+  for a single post there is the manual moment below.
+- **A saved time governs every following day** until it is changed again, and survives a
+  restart. It lives in `runtime_settings` under the `publish_time` key together with who
+  saved it and when; **Вернуть из конфигурации** deletes the row and returns to `.env`.
+- **Validated by the same rule as `.env`.** `normalize_publish_time()` in
+  `app/calendar_logic.py` is the single definition of a valid `HH:MM`, called both by the
+  `Settings` validator at startup and by the console. A stored value that is somehow
+  unreadable falls back to `.env` rather than stopping the scheduler.
+- **The draft window moves with it.** Preparation opens at the publication time minus
+  `DRAFT_LEAD_TIME_HOURS` (clamped to `00:00` of the same day), so the console reports the
+  new `draft_window_opens_at` next to the time it is derived from.
+- **What it does not touch.** A post that already carries a manually scheduled moment
+  keeps it, and material already published stays where it is. The change applies to the
+  scheduler from the next tick and to the moderation deadline of drafts created after it.
+
 ## Manual publication time
 
-`PUBLISH_TIME` is one time for the whole service, and **Publish** goes out immediately.
-Between the two, a moderator can give a single approved post its own moment.
+The publication time above is one time for the whole service, and **Publish** goes out
+immediately. Between the two, a moderator can give a single approved post its own moment.
 
 The control sits in **Editorial desk -> Время публикации**, below the generation buttons:
 a date-and-time field, **Запланировать** / **Отменить план**, and a status line. It is
@@ -381,7 +404,7 @@ publication can be handed to the scheduler.
   timezone (`Дата и время (Europe/Moscow)`). The browser's own timezone never enters the
   round trip: the API returns a ready local string in `scheduled_publish_at_local`
   alongside the naive-UTC `scheduled_publish_at` and the `timezone` itself.
-- A scheduled moment **overrides `PUBLISH_TIME` for that post**. Until it arrives a tick
+- A scheduled moment **overrides the service-wide publication time for that post**. Until it arrives a tick
   returns `waiting_manual_publish_time` and publishes nothing, even with
   `SCHEDULER_AUTO_PUBLISH_APPROVED=true`.
 - The moment is honoured before the calendar rules and regardless of them, so it also

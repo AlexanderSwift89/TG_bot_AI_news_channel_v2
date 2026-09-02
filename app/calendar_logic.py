@@ -23,6 +23,24 @@ def day_decision(target_date: date) -> CalendarDecision:
     return CalendarDecision(False, True, False, False)
 
 
+def normalize_publish_time(value: str) -> str:
+    """Validated `HH:MM`, or `ValueError` naming what is wrong with it.
+
+    The rule lives here rather than in `Settings` because it now has two callers:
+    the `.env` validator at startup and the moderator changing the time in the
+    console. Two copies of it would eventually disagree about what a valid time is.
+    """
+    candidate = (value or "").strip()
+    if len(candidate) != 5 or candidate[2] != ":":
+        raise ValueError("publish time must be in HH:MM format")
+    hours, minutes = candidate.split(":")
+    if not (hours.isdigit() and minutes.isdigit()):
+        raise ValueError("publish time must contain digits")
+    if not (0 <= int(hours) <= 23 and 0 <= int(minutes) <= 59):
+        raise ValueError("publish time has invalid range")
+    return candidate
+
+
 def parse_publish_time(value: str) -> time:
     hours, minutes = value.split(":")
     return time(hour=int(hours), minute=int(minutes))

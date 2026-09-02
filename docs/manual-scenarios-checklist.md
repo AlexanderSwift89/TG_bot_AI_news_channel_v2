@@ -196,6 +196,20 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   6. Restart the service and verify the selection survived (`GET /api/moderation/providers`).
   7. Negative check: select a provider whose key is present but invalid, generate a draft, and verify the recorded credit is `Local` — the credit must name the network that actually produced the text, not the requested one.
 
+- [ ] service-wide publication time set from the console
+  1. Sign in, open **Release control**, and read the current setting:
+     ```bash
+     curl -sS "$BASE_URL/api/moderation/schedule" -H "X-Moderator-Token: $MODERATOR_TOKEN"
+     ```
+     Verify `is_custom` is `false` on an untouched service and `publish_time` equals `PUBLISH_TIME` from `.env`.
+  2. Save a new time. Verify the hint names who set it and when, and that `draft_window_opens_at` moved with it.
+  3. Restart the service and verify the saved time is still in effect.
+  4. Enter an invalid time (`25:00`, `9:00`) through the API. Verify `422` and that the working value is unchanged.
+  5. Give one approved post its own moment (**Editorial desk -> Время публикации**), then change the service-wide time. Verify the post keeps its own moment.
+  6. With the scheduler running, verify a tick before the saved time reports waiting and publishes at or after it.
+  7. Press **Вернуть из конфигурации** and verify the time returns to `.env` and the button becomes unavailable.
+  8. Switch the interface to English and verify the card and its hint are translated.
+
 - [ ] extra editorial cycles ordered by the moderator
   1. With `CONTENT_PROVIDER=deepseek|gigachat`, open a draft in **Editorial desk**, set the cycle count to 2, and press `Прогнать ещё раз`.
   2. Verify the status line reports the cycles actually spent and the editor verdict, and that the prompt log gained `editorial_review` entries numbered by round.

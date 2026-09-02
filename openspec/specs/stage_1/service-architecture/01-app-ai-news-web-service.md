@@ -69,6 +69,11 @@ Implementation status:
 - локальный шаблон prompt используется только offline image provider;
 - prompt logs доступны в кабинете модератора, pipeline UI и `GET /api/moderation/{draft_id}/prompts`;
 - выбор провайдеров доступен модератору в `Editorial desk -> Нейросети генерации` (вверху правой колонки, над `Generate today's draft`) и через `GET|POST /api/moderation/providers`; подпись `generated_by` (`DeepSeek/YandexART`) отдаётся public API поста и дайджеста и выводится в подзаголовке публикации;
+- общее время публикации задаёт модератор во вкладке `Контроль выпуска` и через
+  `GET|POST /api/moderation/schedule` (+ `POST /api/moderation/schedule/reset`):
+  оно действует для всех плановых публикаций до следующего изменения, переживает
+  рестарт и сдвигает вместе с собой окно подготовки черновика; `PUBLISH_TIME` из
+  `.env` остаётся посевным значением;
 - модератор может отправить готовый материал на дополнительные циклы редактуры
   (`Editorial desk -> Дополнительные циклы`, `POST /api/moderation/{draft_id}/review`,
   тот же аналог у дайджеста), сам задавая их число от 1 до 5; источники и обложка при
