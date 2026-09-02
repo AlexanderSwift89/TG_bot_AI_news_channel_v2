@@ -64,6 +64,7 @@
 8. Причина несохранения запоминается: tick возвращает `daily_generation_failed` с текстом ошибки, `GET /api/pipeline/status/latest` отдает её в `last_error` и в упавшей стадии `scheduler`. Хранение — только in-memory, до рестарта процесса.
 
 Implementation status:
+- пайплайн формирования поста одинаков для DeepSeek и GigaChat (`LLM_TEXT_PROVIDERS`): отбор темы, добор пула, квота, текст, редактура, перевод, заголовки источников, image prompt; различаются только URL, модель и токен;
 - local fallback `_generate_post_local()` возвращает детерминированный аналитический RU-текст без URL, без независимых bullet-карточек и без мета-фраз вроде `Тема дня:`;
 - для YandexART шаг 5 реализован отдельным вызовом выбранного DeepSeek/GigaChat по полному `body_ru`; результат передаётся image provider;
 - локальный шаблон prompt используется только offline image provider;

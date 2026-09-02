@@ -166,6 +166,8 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 
 `body_ru` проходит проверку длины 900–1400 символов. `source_links` не входят в основной текст, не содержат повторов (canonical URL и нормализованный заголовок) и отображаются после `body_ru` нумерованным списком заголовков-гиперссылок: сразу видны первые три, остальные — в свёрнутом `details`. Ответ API содержит полный список. Фактическая реализация использует provider-specific parsing; local fallback также соблюдает длину и не включает URL в основной материал.
 
+Пайплайн APP одинаков для DeepSeek и GigaChat: `topic_selection` → `expand_topic_pool` → языковая квота → `post_summary` → редактура → перевод → заголовки источников → `image_prompt`. Различаются только URL, имя модели и способ получения access token; состав шагов и тексты промптов общие (`LLM_TEXT_PROVIDERS` в `app/content_generation.py`).
+
 ### 3.4 Обязательный контракт подготовки image prompt
 
 После получения финального `body_ru` APP должен выполнить отдельный запрос к выбранному text LLM:

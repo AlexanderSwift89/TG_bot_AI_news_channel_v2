@@ -613,6 +613,14 @@ available per language -- lands in `metadata_json.quota_fallback_reason` and in 
 brief. The quota in force is snapshotted into `metadata_json.quota_ru_percent`, so a later
 change never relabels finished material.
 
+DeepSeek/GigaChat topic selection only ranks the day's feed. A short or one-language
+model answer is topped up from remaining on-topic items before the quota runs, so
+`(fallback)` means the feed was short of a language, not that the model skipped it.
+On a mixed feed the daily brief should show `Selected: 10` and `RU …% / EN …% (met)`
+for both DeepSeek and GigaChat: they share one post pipeline and differ only in URL,
+model id and access token.
+
+
 ---
 
 ## 7a) Bilingual RU/EN checks

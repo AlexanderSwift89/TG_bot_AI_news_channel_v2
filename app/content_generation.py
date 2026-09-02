@@ -83,6 +83,10 @@ LANGUAGES = ("ru", "en")
 # `.env` behaviour: the first provider whose credentials are configured wins.
 CONTENT_PROVIDER_CHOICES = ("auto", "deepseek", "gigachat", "local")
 IMAGE_PROVIDER_CHOICES = ("auto", "yandexart", "local")
+# Text LLMs that run the same editorial pipeline. Only the HTTP endpoint, model
+# name and access token differ; selection, prompts, quota, review, translation
+# and the image-prompt call are identical.
+LLM_TEXT_PROVIDERS = ("deepseek", "gigachat")
 
 # Display names of the networks; they are shown in the public post subtitle.
 PROVIDER_LABELS = {
@@ -119,6 +123,94 @@ AI_DOMAIN_TERMS: tuple[str, ...] = (
     "ии", "искусственн", "интеллект", "нейросет", "нейронн", "машинное обучени",
     "алгоритм", "чат-бот", "чатбот", "генеративн", "датасет", "языков модел",
 )
+
+
+def coerce_selection_index(value: object) -> int | None:
+    """A 1-based index token from a model's JSON, or `None` if it is not a whole number.
+
+    GigaChat often returns `"1"` or `1.0` instead of `1`. `bool` is rejected because
+    it is a subclass of `int` in Python and would otherwise steal index 1.
+    """
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not value.is_integer():
+            return None
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            as_int = int(text)
+        except ValueError:
+            try:
+                as_float = float(text)
+            except ValueError:
+                return None
+            if not as_float.is_integer():
+                return None
+            return int(as_float)
+        return as_int
+    return None
+
+
+def parse_selected_indices(
+    answer: str | None,
+    *,
+    item_count: int,
+    limit: int,
+) -> list[int]:
+    """Zero-based unique indices from a topic-selection JSON answer."""
+    if not answer or item_count <= 0 or limit <= 0:
+        return []
+    try:
+        payload: object = json.loads(answer)
+    except json.JSONDecodeError:
+        match = re.search(r"\{[\s\S]*\}", answer)
+        if not match:
+            return []
+        try:
+            payload = json.loads(match.group(0))
+        except json.JSONDecodeError:
+            return []
+    if not isinstance(payload, dict):
+        return []
+    selected_indices = payload.get("selected_indices", [])
+    if not isinstance(selected_indices, list):
+        return []
+    unique_zero_based: list[int] = []
+    seen: set[int] = set()
+    for value in selected_indices:
+        number = coerce_selection_index(value)
+        if number is None:
+            continue
+        idx = number - 1
+        if 0 <= idx < item_count and idx not in seen:
+            unique_zero_based.append(idx)
+            seen.add(idx)
+        if len(unique_zero_based) >= limit:
+            break
+    return unique_zero_based
+
+
+def _source_identity(item: NormalizedNewsItem) -> tuple[str, str]:
+    url = item.canonical_url.strip().casefold()
+    title = " ".join((item.title or "").split()).casefold()
+    return url, title
+
+
+def _item_in_pool(pool: list[NormalizedNewsItem], item: NormalizedNewsItem) -> bool:
+    url, title = _source_identity(item)
+    for existing in pool:
+        existing_url, existing_title = _source_identity(existing)
+        if url and existing_url and url == existing_url:
+            return True
+        if title and existing_title and title == existing_title:
+            return True
+    return False
 
 
 def topic_label(topic: str, language: str = "ru") -> str:
@@ -402,7 +494,7 @@ class ContentGenerator:
         if not items:
             return [], "no source items for thematic selection"
         provider = self.resolve_content_provider()
-        if provider in {"deepseek", "gigachat"}:
+        if provider in LLM_TEXT_PROVIDERS:
             indices = self._select_indices_via_llm(
                 items=items,
                 topic=topic,
@@ -431,6 +523,89 @@ class ContentGenerator:
             "llm topic selection unavailable; used keyword fallback",
         )
 
+    def expand_topic_pool(
+        self,
+        selected: list[NormalizedNewsItem],
+        items: list[NormalizedNewsItem],
+        topic: str,
+        *,
+        target_size: int,
+        ru_ratio: float,
+        minimum: int,
+    ) -> tuple[list[NormalizedNewsItem], str | None]:
+        """Widen an LLM (or keyword) cut so quota still has a bilingual pool.
+
+        Semantic selection ranks; it does not close the pool. Remaining
+        on-topic items fill the missing language first, then the length, up to
+        `target_size`. A quiet day still stops at `minimum` and only borrows
+        other AI material -- never the raw feed.
+        """
+        pool = unique_news_items(selected, by_title=True)
+        llm_count = len(pool)
+        keywords = [word for word in self.topic_keywords(topic) if word.strip()]
+        if keywords:
+            remainder_source = self.filter_items_by_topic(items, topic)
+        else:
+            # An empty vocabulary cannot judge the rubric. Treating the raw feed
+            # as remainder would put off-subject items back under `Источники`.
+            remainder_source = [
+                item
+                for item in unique_news_items(items, by_title=True)
+                if self.is_ai_related(item)
+            ]
+        remainder = [
+            item for item in remainder_source if not _item_in_pool(pool, item)
+        ]
+
+        target_ru = round(target_size * ru_ratio)
+        target_en = max(target_size - target_ru, 0)
+        ru_have = sum(1 for item in pool if item.language == "ru")
+        en_have = sum(1 for item in pool if item.language == "en")
+        need_ru = max(target_ru - ru_have, 0)
+        need_en = max(target_en - en_have, 0)
+
+        ru_remainder = [item for item in remainder if item.language == "ru"]
+        en_remainder = [item for item in remainder if item.language == "en"]
+        added = en_remainder[:need_en] + ru_remainder[:need_ru]
+        leftover = [item for item in remainder if not _item_in_pool(pool + added, item)]
+        slots = max(target_size - len(pool) - len(added), 0)
+        added.extend(leftover[:slots])
+        keyword_added = len(added)
+        pool = unique_news_items(pool + added, by_title=True)
+
+        domain_reason: str | None = None
+        if len(pool) < minimum:
+            unique_feed = unique_news_items(items, by_title=True)
+            spare = [
+                item
+                for item in unique_feed
+                if not _item_in_pool(pool, item) and self.is_ai_related(item)
+            ]
+            spare.sort(key=lambda item: item.quality_score, reverse=True)
+            top_up = spare[: max(minimum - len(pool), 0)]
+            on_topic_count = len(pool)
+            pool = unique_news_items(pool + top_up, by_title=True)
+            domain_reason = (
+                f"topic '{topic}': {on_topic_count} on-topic of {len(unique_feed)} fetched, "
+                f"below the minimum of {minimum}"
+            )
+            if top_up:
+                domain_reason = (
+                    f"{domain_reason}; topped up with {len(top_up)} related AI items"
+                )
+            elif not pool:
+                domain_reason = f"{domain_reason}; no related AI material to top up with"
+
+        parts: list[str] = []
+        if keyword_added:
+            parts.append(
+                f"llm selected {llm_count} items; "
+                f"topped up with {keyword_added} keyword-relevant items"
+            )
+        if domain_reason:
+            parts.append(domain_reason)
+        return pool, "; ".join(parts) if parts else None
+
     def generate_post(self, items: list[NormalizedNewsItem], topic: str) -> tuple[str, list[SourceLink]]:
         items = unique_news_items(items, by_title=True)
         self.last_content_provider = "local"
@@ -451,16 +626,10 @@ class ContentGenerator:
             return self.enforce_body_length(body), []
         provider = self.resolve_content_provider()
         sources = self._source_digest(items)
-        if provider == "deepseek":
-            text = self._generate_via_deepseek(items=items, topic=topic)
+        if provider in LLM_TEXT_PROVIDERS:
+            text = self._generate_via_llm(items=items, topic=topic, provider=provider)
             if text:
-                self.last_content_provider = "deepseek"
-                reviewed = self.run_editorial_review(text, topic=topic, sources=sources)
-                return self.enforce_body_length(reviewed), self._source_links_from_items(items)
-        if provider == "gigachat":
-            text = self._generate_via_gigachat(items=items, topic=topic)
-            if text:
-                self.last_content_provider = "gigachat"
+                self.last_content_provider = provider
                 reviewed = self.run_editorial_review(text, topic=topic, sources=sources)
                 return self.enforce_body_length(reviewed), self._source_links_from_items(items)
         body, links = self._generate_post_local(items=items, topic=topic)
@@ -523,7 +692,7 @@ class ContentGenerator:
 
         provider = self.resolve_review_provider()
         author_provider = self.resolve_content_provider()
-        if provider not in {"deepseek", "gigachat"}:
+        if provider not in LLM_TEXT_PROVIDERS:
             # There is no offline critic, and returning before the first
             # `_log_prompt` keeps the local pipeline's audit trail unchanged.
             return current
@@ -701,7 +870,7 @@ class ContentGenerator:
         if not bodies:
             return ""
         provider = self.resolve_content_provider()
-        if provider in {"deepseek", "gigachat"}:
+        if provider in LLM_TEXT_PROVIDERS:
             text = self._complete_text(
                 provider=provider,
                 kind="weekly_digest",
@@ -774,7 +943,7 @@ class ContentGenerator:
         header, source = self._split_digest_header(source) if digest else ("", source)
         prompt = self._build_translation_prompt(source)
         provider = self.resolve_content_provider()
-        if provider in {"deepseek", "gigachat"}:
+        if provider in LLM_TEXT_PROVIDERS:
             for _ in range(2):
                 text = self._complete_text(
                     provider=provider,
@@ -907,7 +1076,7 @@ class ContentGenerator:
 
         provider = self.resolve_content_provider()
         translations: dict[int, str] = {}
-        if provider in {"deepseek", "gigachat"}:
+        if provider in LLM_TEXT_PROVIDERS:
             translations = self._translate_titles_via_llm(
                 titles=[links[index]["title"] for index in pending],
                 provider=provider,
@@ -1219,7 +1388,7 @@ class ContentGenerator:
         """
         author = self.resolve_content_provider()
         selection = self.settings.editorial_review_provider
-        if selection in {"deepseek", "gigachat"} and self.content_provider_available(selection):
+        if selection in LLM_TEXT_PROVIDERS and self.content_provider_available(selection):
             return selection
         return author
 
@@ -1230,19 +1399,15 @@ class ContentGenerator:
             return selection
         return "yandexart" if self.settings.yandex_art_api_key else "local"
 
-    def _generate_via_deepseek(self, items: list[NormalizedNewsItem], topic: str) -> str | None:
+    def _generate_via_llm(
+        self,
+        items: list[NormalizedNewsItem],
+        topic: str,
+        provider: str,
+    ) -> str | None:
         prompt = self._build_summary_prompt(items=items, topic=topic)
         return self._complete_text(
-            provider="deepseek",
-            kind="post_summary",
-            system_prompt=self.POST_SYSTEM_PROMPT,
-            user_prompt=prompt,
-        )
-
-    def _generate_via_gigachat(self, items: list[NormalizedNewsItem], topic: str) -> str | None:
-        prompt = self._build_summary_prompt(items=items, topic=topic)
-        return self._complete_text(
-            provider="gigachat",
+            provider=provider,
             kind="post_summary",
             system_prompt=self.POST_SYSTEM_PROMPT,
             user_prompt=prompt,
@@ -1250,7 +1415,7 @@ class ContentGenerator:
 
     def _generate_image_prompt_via_llm(self, post_text: str, topic: str) -> str | None:
         provider = self.resolve_content_provider()
-        if provider not in {"deepseek", "gigachat"}:
+        if provider not in LLM_TEXT_PROVIDERS:
             return None
         return self._complete_text(
             provider=provider,
@@ -1452,48 +1617,28 @@ class ContentGenerator:
         if keywords:
             prompt_lines.append(f"Ключевые слова темы: {', '.join(keywords)}")
         prompt_lines += [
-            f"Выбери до {limit} самых релевантных новостей только по теме.",
+            f"Выбери как можно ближе к {limit} самых релевантных новостей по теме — "
+            f"не меньше, чем есть среди кандидатов, и не больше {limit}.",
+            "Не отбрасывай англоязычные карточки: если среди кандидатов есть оба "
+            "языка, выборка должна содержать оба.",
             "Верни строго JSON: {\"selected_indices\":[...]}",
-            "Используй индексы в диапазоне 1..N.",
+            "Используй целые индексы в диапазоне 1..N, без кавычек вокруг чисел.",
             "",
             "Кандидаты:",
         ]
         for idx, item in enumerate(items, start=1):
-            prompt_lines.append(f"{idx}. {item.title}")
+            prompt_lines.append(f"{idx}. [{item.language}] {item.title}")
         answer = self._complete_text(
             provider=provider,
             kind="topic_selection",
             system_prompt=(
                 "Ты отбираешь релевантные новости по теме. "
+                "Набирай широкий двуязычный пул, а не три-четыре лучших. "
                 "Ответ только JSON без пояснений."
             ),
             user_prompt="\n".join(prompt_lines),
         )
-        if not answer:
-            return []
-        try:
-            payload = json.loads(answer)
-        except json.JSONDecodeError:
-            match = re.search(r"\{[\s\S]*\}", answer)
-            if not match:
-                return []
-            try:
-                payload = json.loads(match.group(0))
-            except json.JSONDecodeError:
-                return []
-        selected_indices = payload.get("selected_indices", [])
-        if not isinstance(selected_indices, list):
-            return []
-        unique_zero_based: list[int] = []
-        seen: set[int] = set()
-        for value in selected_indices:
-            if not isinstance(value, int):
-                continue
-            idx = value - 1
-            if 0 <= idx < len(items) and idx not in seen:
-                unique_zero_based.append(idx)
-                seen.add(idx)
-        return unique_zero_based[:limit]
+        return parse_selected_indices(answer, item_count=len(items), limit=limit)
 
     def topic_relevance(self, item: NormalizedNewsItem, topic: str) -> int:
         """How many of `topic`'s keywords the item mentions.
@@ -1609,7 +1754,8 @@ class ContentGenerator:
             "- каждый блок сообщает то, чего читатель не знал: компании, продукты, цифры, практики;",
             "- конкретно и по делу, без воды;",
             f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
-            "- опирайся только на заголовки и краткие описания источников, не выдумывай факты.",
+            f"- опирайся на все {len(items)} перечисленных ниже источников: только их "
+            "заголовки и краткие описания, не выдумывай факты.",
             "",
             "Новости:",
         ]
@@ -1631,6 +1777,9 @@ class ContentGenerator:
     ) -> str | None:
         # Logged before the request so a call that dies on the wire still leaves
         # a trace; the answer is attached to the same entry afterwards.
+        # The chat payload is identical for every text LLM. Only the URL, model
+        # id and how the bearer token is obtained differ — that is transport,
+        # not a second editorial pipeline.
         entry = self._log_prompt(
             kind=kind,
             provider=provider,

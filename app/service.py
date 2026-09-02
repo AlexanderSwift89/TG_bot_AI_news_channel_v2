@@ -20,6 +20,7 @@ from app.config import Settings
 from app.content_generation import (
     CONTENT_PROVIDER_CHOICES,
     IMAGE_PROVIDER_CHOICES,
+    LLM_TEXT_PROVIDERS,
     WEEKLY_DIGEST_HEADER,
     WEEKLY_DIGEST_TOPIC,
     ContentGenerator,
@@ -914,7 +915,7 @@ class AINewsService:
                 "editorial review is disabled: set EDITORIAL_REVIEW_ENABLED=true to run extra cycles"
             )
         provider = self.generator.resolve_review_provider()
-        if provider not in {"deepseek", "gigachat"}:
+        if provider not in LLM_TEXT_PROVIDERS:
             # The offline provider has no critic, so the loop would return the text
             # untouched and the moderator would read that as a review that passed.
             raise ValueError(
@@ -1195,29 +1196,29 @@ class AINewsService:
         if persist_raw_items:
             self.db.insert_normalized_news(normalized)
         self.generator.drain_prompt_logs()
+        # Semantic selection ranks; it does not close the pool. A short LLM cut
+        # (typical of GigaChat) used to become the only input to the language
+        # quota, so a bilingual day still produced four Russian links.
+        pool_limit = max(
+            self.settings.items_per_post * 3,
+            self.settings.topic_selection_min_items,
+        )
         thematic_candidates, thematic_reason = self.generator.select_items_for_topic(
             normalized,
             topic=resolved_topic,
-            limit=max(
-                self.settings.items_per_post * 3,
-                self.settings.topic_selection_min_items,
-            ),
+            limit=pool_limit,
         )
-        candidate_pool = thematic_candidates
-        if len(thematic_candidates) < self.settings.topic_selection_min_items:
-            # Widening the pool must not abandon the topic. The previous fallback
-            # handed the whole normalized feed to the generator, so a thin day
-            # attached whatever else had been fetched -- an article about spiders
-            # ended up under `Источники` of a post about AI in industry. The pool
-            # is widened by keyword relevance instead, and a day with nothing
-            # relevant stays short: fewer honest sources beat ten unrelated ones.
-            candidate_pool = self.generator.filter_items_by_topic(normalized, resolved_topic)
+        candidate_pool, expand_reason = self.generator.expand_topic_pool(
+            thematic_candidates,
+            normalized,
+            resolved_topic,
+            target_size=pool_limit,
+            ru_ratio=self.ru_ratio,
+            minimum=self.settings.topic_selection_min_items,
+        )
+        if expand_reason:
             thematic_reason = (
-                f"topic fallback for '{resolved_topic}': "
-                f"selected {len(thematic_candidates)} items, "
-                f"minimum required {self.settings.topic_selection_min_items}; "
-                f"widened to {len(candidate_pool)} keyword-relevant items "
-                f"out of {len(normalized)} fetched"
+                f"{thematic_reason}; {expand_reason}" if thematic_reason else expand_reason
             )
         selected, fallback_reason = select_items_with_ratio(
             candidate_pool,
@@ -2694,7 +2695,7 @@ class AINewsService:
                 "editorial review is disabled: set EDITORIAL_REVIEW_ENABLED=true to run extra cycles"
             )
         provider = self.generator.resolve_review_provider()
-        if provider not in {"deepseek", "gigachat"}:
+        if provider not in LLM_TEXT_PROVIDERS:
             raise ValueError(
                 f"editorial review needs a DeepSeek or GigaChat provider; current is '{provider}'"
             )

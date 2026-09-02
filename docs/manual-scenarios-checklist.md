@@ -204,6 +204,7 @@ The pytest command is a focused automated baseline (including offline demo / RSS
      Verify `is_custom` is `false` on an untouched service and the shares match `RU_RATIO`/`EN_RATIO`.
   2. Save a different share. Verify the hint reports both shares and the resulting item counts, and that `ru_percent + en_percent` is 100.
   3. Generate a draft with plenty of material in both languages. Count the source links: the split must match `target_ru_items`/`target_en_items` exactly.
+  3a. Repeat step 3 with **Текст поста (LLM)** set to `GigaChat`, then again with `DeepSeek`. Verify both cards show three sources plus «Ещё 7», the daily brief reads `Selected: 10` and `RU …% / EN …% (met)`, and `prompt_logs` contain the same kind sequence starting with `topic_selection` then `post_summary`. A short model cut must not shrink the post or collapse the quota; the two providers must not diverge in source count or language split.
   4. Generate a draft on a day with almost no English material. Verify the post is still complete, the daily brief says `(fallback)`, and the reason names requested versus available per language.
   5. Change the quota again and re-open the draft from step 3. Verify its daily brief still shows the quota it was built to, not the new one.
   6. Enter `0` and `100`. Verify the console refuses both without a request, and a direct `POST` with those values returns `422`.

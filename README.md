@@ -378,7 +378,13 @@ Every daily post is built to a RU/EN split. A moderator owns it from **Release c
 - **How the split is produced.** `select_items_with_ratio()` in `app/dedup.py` takes the
   best `round(ITEMS_PER_POST * ru_ratio)` Russian items by quality score and fills the rest
   with English ones. With enough material on both sides the split is exact: 70% of a
-  ten-item post is 7 RU and 3 EN.
+  ten-item post is 7 RU and 3 EN. LLM topic selection (DeepSeek or GigaChat) only ranks
+  the day's material: a short or one-language model answer is topped up from remaining
+  on-topic items before the quota runs, so the split follows the feed, not the model's
+  taste. The rest of the post pipeline is the same for both networks — topic selection,
+  pool expansion, quota, body, editorial review, translation, source titles, image
+  prompt. Only the HTTP endpoint, model id and access token differ.
+
 - **A short language is filled from the other one, and said so.** When one language cannot
   supply its share the post is still completed from what is available, and the reason --
   requested versus available per language -- lands in
