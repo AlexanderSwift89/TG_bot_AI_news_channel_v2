@@ -21,7 +21,6 @@ from app.content_generation import (
     IMAGE_PROVIDER_CHOICES,
     WEEKLY_DIGEST_TOPIC,
     ContentGenerator,
-    topic_label,
 )
 from app.db import Database
 from app.dedup import select_items_with_ratio, unique_news_items, unique_source_links
@@ -39,12 +38,24 @@ from app.time_utils import (
     parse_local_datetime,
     utc_now_naive,
 )
+from app.topic_plan import (
+    TopicPlan,
+    parse_plan,
+    serialize_plan,
+    validate_plan_payload,
+    weekday_options,
+)
 
 ServiceMethod = TypeVar("ServiceMethod", bound=Callable[..., Any])
 
 # `runtime_settings` keys holding the moderator's provider selection.
 CONTENT_PROVIDER_SETTING_KEY = "content_provider"
 IMAGE_PROVIDER_SETTING_KEY = "image_provider"
+
+# `runtime_settings` key holding the moderator's topic catalogue and weekday
+# schedule. While the row is absent the plan is derived from `DAILY_TOPICS`, so a
+# service that has never been edited behaves exactly as it did before the key existed.
+TOPIC_PLAN_SETTING_KEY = "topic_plan"
 
 # Upper bound for a manually scheduled publication. A moderator plans a release, not
 # an archive entry a year out, and the ceiling keeps an obvious typo in the year field
@@ -165,10 +176,14 @@ class AINewsService:
         self.sources = SourceClient(settings)
         # Stage 1 keeps the last generation failure in memory only; it is lost on restart.
         self.last_pipeline_error: str | None = None
+        # Moderator's topic catalogue and weekday schedule; loaded from
+        # `runtime_settings` below and refreshed after every save.
+        self._topic_plan: TopicPlan
         self.db.init_schema()
         self.db.register_local_date(settings.timezone)
         self._reconcile_persisted_data()
         self._apply_stored_provider_settings()
+        self._apply_stored_topic_plan()
 
     # --- Generation providers selected by the moderator -------------------
 
@@ -245,6 +260,69 @@ class AINewsService:
             )
         self._apply_stored_provider_settings()
         return self.provider_settings()
+
+    # --- Weekly topics defined by the moderator ---------------------------
+
+    def _apply_stored_topic_plan(self) -> None:
+        """Restore the moderator's topic plan after a restart.
+
+        A saved plan governs every future week until it is edited again -- there is
+        no weekly re-approval -- so this runs once at startup and after every save.
+        """
+        self._topic_plan = parse_plan(
+            self.db.read_runtime_setting(TOPIC_PLAN_SETTING_KEY),
+            self.settings,
+        )
+        self.generator.set_topic_catalogue(self._topic_plan)
+
+    def topic_plan(self) -> dict[str, object]:
+        """Current plan, the weekday rows to render it against, and its provenance."""
+        row = self.db.conn.execute(
+            "SELECT updated_at, updated_by FROM runtime_settings WHERE key = ?",
+            (TOPIC_PLAN_SETTING_KEY,),
+        ).fetchone()
+        return {
+            **self._topic_plan.as_dict(),
+            "is_custom": row is not None,
+            "updated_at": str(row["updated_at"]) if row is not None else None,
+            "updated_by": (str(row["updated_by"]) if row is not None and row["updated_by"] else None),
+            "weekdays": weekday_options(),
+            "weekdays_en": weekday_options("en"),
+        }
+
+    @synchronized
+    def update_topic_plan(
+        self,
+        payload: dict[str, object],
+        *,
+        actor: str | None = None,
+    ) -> dict[str, object]:
+        """Validate and persist a topic plan; an invalid plan is rejected, not trimmed.
+
+        The new plan applies to the next generation run. Material already generated
+        keeps the topic and the labels frozen into its `metadata_json`, so a rename
+        never rewrites what has already been published.
+        """
+        plan = validate_plan_payload(payload)
+        self.db.write_runtime_setting(
+            TOPIC_PLAN_SETTING_KEY, serialize_plan(plan), actor
+        )
+        self._apply_stored_topic_plan()
+        return self.topic_plan()
+
+    @synchronized
+    def reset_topic_plan(self) -> dict[str, object]:
+        """Drop the moderator's plan and fall back to the `.env` topics.
+
+        The stored revision is removed rather than overwritten, so `is_custom`
+        goes back to reporting that the configuration is in effect.
+        """
+        self.db.conn.execute(
+            "DELETE FROM runtime_settings WHERE key = ?", (TOPIC_PLAN_SETTING_KEY,)
+        )
+        self.db.conn.commit()
+        self._apply_stored_topic_plan()
+        return self.topic_plan()
 
     def _reconcile_persisted_data(self) -> None:
         """Upgrade records created by older service versions without losing content."""
@@ -803,8 +881,8 @@ class AINewsService:
 
         metadata = {
             "topic": resolved_topic,
-            "topic_label": topic_label(resolved_topic),
-            "topic_label_en": topic_label(resolved_topic, "en"),
+            "topic_label": self.generator.topic_label(resolved_topic),
+            "topic_label_en": self.generator.topic_label(resolved_topic, "en"),
             "topic_selection_reason": thematic_reason or "",
             "quota_fallback_reason": fallback_reason or "",
             "rss_count": str(rss_count),
@@ -2463,18 +2541,21 @@ class AINewsService:
         print(f"[scheduler] moderation reminders due: {reminders}")
 
     def resolve_topic_for_date(self, scheduled_post_date: str | None = None) -> str:
-        topics = self.settings.daily_topics
-        if not topics:
-            return "ai_news"
+        """Topic the plan assigns to a date, in the service timezone.
+
+        Saturday is clamped onto Friday's topic by `TopicPlan.topic_for_weekday()`,
+        which is the same positional rule the `.env` mapping applied; Sunday never
+        reaches here because it builds a digest.
+        """
         if scheduled_post_date:
             target_date = date.fromisoformat(scheduled_post_date)
         else:
             target_date = datetime.now(tz=ZoneInfo(self.settings.timezone)).date()
-        weekday_index = min(target_date.weekday(), len(topics) - 1)
-        return topics[weekday_index]
+        topic = self._topic_plan.topic_for_weekday(target_date.weekday())
+        return topic or "ai_news"
 
     def _build_gnews_query_for_topic(self, topic: str) -> str:
-        topic_keywords = self.settings.topic_keywords.get(topic, [])
+        topic_keywords = self.generator.topic_keywords(topic)
         if topic_keywords:
             return " OR ".join(topic_keywords)
         return self.settings.gnews_query

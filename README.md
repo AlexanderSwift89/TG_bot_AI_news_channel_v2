@@ -91,6 +91,7 @@ Canonical Stage 1 API:
 - `POST /api/moderation/{draft_id}/schedule`, `/unschedule` - moderator-chosen publication time for an approved post (see "Manual publication time" below). The body of `/schedule` is `{"publish_at": "2026-09-02T18:45", "request_id": "optional", "comment_text": "optional"}`, where `publish_at` is a local moment in the service `TIMEZONE`. Returns `409` when the post is not `approved`, `422` for an unparsable moment, one in the past, or one beyond 90 days. `/unschedule` returns `409` when nothing is scheduled.
 - `GET /api/moderation/digests`, `POST /api/moderation/digests/{week_key}/approve|publish|reject|unpublish|hide|restore|reopen|regenerate|regenerate-image|regenerate-translation` - Sunday digest workspace with the same reversible lifecycle as a daily post.
 - `GET /api/moderation/providers`, `POST /api/moderation/providers` - read and change the networks used for generation. The body accepts `content_provider` (`auto|deepseek|gigachat|local`) and/or `image_provider` (`auto|yandexart|local`); at least one is required. Returns `422` for an unknown value, `409` for a provider whose API key is not configured.
+- `GET /api/moderation/topics`, `POST /api/moderation/topics`, `POST /api/moderation/topics/reset` - read, replace and drop the moderator's topic plan (see "Topic configuration" below). `POST` replaces the plan as one document: `topics` (each with `slug`, `label_ru`, `label_en`, `keywords`) and `schedule` mapping weekday `0`-`4` to a slug present in `topics`. Returns `422` with a moderator-readable `detail` for a duplicate or reserved slug, an empty name, a weekday outside Monday-Friday, a missing weekday, or a weekday naming a topic the catalogue does not hold. `reset` deletes the stored plan and returns to the `.env` topics.
 - `GET /api/moderation/{draft_id}/events` - moderation history.
 - `GET /api/moderation/{draft_id}/prompts` - content/image prompt audit log for a draft.
 - `GET /api/pipeline/status/latest`, `GET /api/pipeline/status/{run_id}` - stage status. Stage 1 limitation: `run_id` is echoed, but status is reconstructed from the newest draft; runs are not persisted or looked up by ID.
@@ -372,11 +373,36 @@ next tick, whenever it comes.
 
 ## Topic configuration
 
-- Daily topics are configured in `.env` via `DAILY_TOPICS` (JSON list, at least 5 items for weekdays).
-- Topic vocabulary is configured via `TOPIC_KEYWORDS` (JSON object `{topic: [keywords...]}`).
-- GNews query for the day is built from topic keywords; RSS+GNews candidates are then filtered by thematic relevance.
-- The mapping is positional and fixed: Monday through Friday use `DAILY_TOPICS[0]` through `[4]`. Saturday is skipped by the scheduler; Sunday builds a digest.
-- A manual Saturday post reuses the last configured topic (`DAILY_TOPICS[-1]`), because the positional mapping is clamped to the number of topics.
+The topic plan is a catalogue of rubrics plus the weekday assignment that selects from
+it. A moderator owns it from the **Topics** tab of the console; `.env` supplies only the
+seed used until they save a plan of their own.
+
+- The plan is one persistent revision, not a per-week document. A saved plan governs every
+  following week until it is edited again — there is no weekly re-approval.
+- A change applies to the **next generation run**. Material already generated keeps the
+  topic and the labels frozen into its `metadata_json`, so renaming a topic never rewrites
+  what has already been published.
+- Until a moderator saves anything, the plan is derived from `DAILY_TOPICS` (JSON list, at
+  least 5 items) and `TOPIC_KEYWORDS` (JSON object `{topic: [keywords...]}`), with the
+  display names from `TOPIC_LABELS_RU` / `TOPIC_LABELS_EN`. A service that has never been
+  edited behaves exactly as it did before the plan existed.
+- Stored under the `topic_plan` key of `runtime_settings`, which also records who saved the
+  revision and when. **Restore from configuration** deletes the row and returns to `.env`.
+- A rubric carries a slug, a Russian and an English name, and its keywords. The slug is
+  generated from the Russian name when the rubric is created and is immutable afterwards:
+  it is what published material is filed under. `weekly_digest` is reserved for the Sunday
+  digest and cannot be claimed.
+- The GNews query for the day is built from that topic's keywords; RSS+GNews candidates are
+  then filtered by thematic relevance, and the topic's *name* — not its slug — is what the
+  selection model is asked to judge against.
+- The schedule covers Monday through Friday. Saturday is skipped by the scheduler, and a
+  manual Saturday post reuses Friday's topic, because the weekday lookup is clamped to the
+  scheduled range. Sunday builds a digest and takes no topic from the plan.
+- One rubric may serve several weekdays, so the catalogue can hold fewer than five entries.
+  The five-topic minimum applies only to the `DAILY_TOPICS` seed.
+- `GET /api/moderation/topics` returns the plan; `POST /api/moderation/topics` replaces it
+  wholesale (a partial update could leave a weekday pointing at a topic the same request
+  deleted); `POST /api/moderation/topics/reset` drops it. All three require a moderator.
 
 ## Scheduler and Stage 1 limitations
 
@@ -404,7 +430,7 @@ next tick, whenever it comes.
 - The **Editorial desk** review queue is grouped and paged by the calendar day a material is filed under, one day per load. Above the queue sit `‹` / `›` steps, a date field and a **Сегодня** button, and below them the list of days that carry material with a count each. The desk opens on the service's today even when that day is still empty; the empty group then says so and invites another date. The step buttons walk that list, not the calendar, so they skip straight over weekends and gaps. A day typed into the date field is honoured even when it holds nothing. A day in the list opens on the press rather than on the release, and the list scrolls by whole rows: a row left clipped at an edge used to scroll itself into view under the pointer, which swallowed the click and made the list look dead while the date field still worked. Picking the day that is already open reloads it instead of doing nothing. Switching day reloads the counters together with the queue, so the count on a day chip always matches the number of posts listed under it -- refreshing only the queue left the chip quoting whatever the index held when it was last fetched, and a change made by another moderator, the scheduler or an API client showed up in one place but not the other. A day whose material could not be loaded says so instead of being drawn as an empty day under a chip that still counts material.
 - The moderator sidebar scrolls independently of the page: it is bounded to the viewport height and carries its own scrollbar, so the review queue at its bottom stays reachable on a short screen. Without that bound a sticky column taller than the viewport stops moving once it sticks, and everything below the fold becomes unreachable however far the page is scrolled. Reaching either end of the sidebar does not start scrolling the page, and the date list keeps its own capped scroll inside it. Below 1100px the layout drops to one column and the sidebar flows with the page again.
 - The day a material is grouped under is `published_posts.post_date`, then the draft's `scheduled_post_date`, then its local creation day. A manual publication moment does not move it: a Friday post released on Monday stays under Friday, in the desk exactly as in the weekly archive.
-- The moderator console has three sections: **Editorial desk** (draft review, the generation-provider selector, the publication-time control, and the review queue), **Weekly digest** (week list, preview titled with the headline of the week over a subtitle carrying the covered window and the state, and the full Approve/Publish/Reject/Unpublish/Hide/Restore/Reopen/Regenerate/Regenerate cover lifecycle), and **Release control** (pipeline status).
+- The moderator console has four sections: **Editorial desk** (draft review, the generation-provider selector, the publication-time control, and the review queue), **Weekly digest** (week list, preview titled with the headline of the week over a subtitle carrying the covered window and the state, and the full Approve/Publish/Reject/Unpublish/Hide/Restore/Reopen/Regenerate/Regenerate cover lifecycle), **Release control** (pipeline status), and **Topics** (the topic catalogue and the Monday-Friday schedule; see "Topic configuration").
 - The provider selector sits at the top of the Editorial desk sidebar, directly above **Generate today's draft**, because it decides what the next generation run uses.
 - Public post and digest cards, the draft meta line, and the digest meta line show the networks behind the publication as `DeepSeek/YandexART`; drafts created before this feature have no recorded providers and simply omit the credit.
 - The `RU | EN` switch in the top bar changes both the interface labels and the

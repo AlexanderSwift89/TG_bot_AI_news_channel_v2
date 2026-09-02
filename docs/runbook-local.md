@@ -160,7 +160,7 @@ Behavior:
 - Sun: builds a digest over the Monday-Saturday window of that week as `awaiting_moderation/unpublished`. It stores `week_key` as the Sunday ISO date. With DeepSeek/GigaChat configured, `body_ru` is a model-written review of the week's published posts; the offline local provider keeps the deterministic assembly of the post bodies. Both begin with `Недельный AI digest:`. The digest also gets its own cover in `weekly_summaries.image_url`; a failure there returns `digest_generation_failed` with the provider reason. It becomes public only after **Approve** and **Publish**; then its Sunday `week_key` places it above the week's daily posts.
 - When generation fails (most often a provider error while the mandatory cover is produced), no draft row is written. The tick returns `daily_generation_failed` with the provider reason, and the same reason is reported as `last_error` and a failed `scheduler` stage by `GET /api/pipeline/status/latest`. The reason is kept in memory only and is lost on restart.
 - Moderation reminders are emitted only to process stdout.
-- Weekday-to-topic mapping is positional and fixed: Monday-Friday use `DAILY_TOPICS[0]` through `[4]`. A manual Saturday post reuses the last configured topic, because the index is clamped to the number of topics.
+- The weekday-to-topic mapping comes from the moderator's topic plan (see 7.8). Until a plan is saved it is derived from `.env`: Monday-Friday use `DAILY_TOPICS[0]` through `[4]`. A manual Saturday post reuses Friday's topic, because the weekday index is clamped to the number of scheduled days.
 - **Generate today's draft** on a Saturday first returns `409 daily post is not scheduled`. The UI then asks for confirmation and repeats the call with `{"allow_skipped_day": true}`, which creates a manual off-schedule draft marked `metadata_json.manual_day_post="true"`. Sunday stays reserved for the digest and rejects the flag.
 
 ### 3.4 Expected local demo result in the web UI
@@ -470,6 +470,38 @@ generation, `regenerate`, `regenerate_image`, digest rebuild, scheduler tick)
 and never relabels existing publications. Metadata records the provider that
 actually produced the content: if the selected LLM is unavailable and the local
 fallback ran, the credit is `Local`.
+
+---
+
+### 7.8 Weekly topic plan
+
+1. Sign in and open the **Тематики** tab: the topic catalogue on the left, the
+   Monday-Friday schedule on the right.
+2. Rename a topic, edit its keywords, or press `Добавить тему`: the identifier of
+   a new topic is transliterated from its Russian name and becomes immutable once
+   saved.
+3. Assign topics to weekdays and press `Сохранить план`.
+4. Check it through the API:
+
+```bash
+curl -sS "$BASE_URL/api/moderation/topics" -H "X-Moderator-Token: $MODERATOR_TOKEN"
+curl -sS -X POST "$BASE_URL/api/moderation/topics"   -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json"   -d '{"topics":[{"slug":"ai_ethics","label_ru":"Этика ИИ","label_en":"AI ethics","keywords":["ethics","bias"]}],"schedule":{"0":"ai_ethics","1":"ai_ethics","2":"ai_ethics","3":"ai_ethics","4":"ai_ethics"}}'
+```
+
+5. Generate a draft for an assigned weekday: the material card shows the new
+   topic, and the prompt log (`topic_selection`) carries its name and keywords.
+
+The plan is stored in `runtime_settings` under the `topic_plan` key and survives a
+restart. A saved revision governs every following week until the moderator edits
+it — topics never need weekly re-approval. A change applies to the next generation
+run: material already created keeps the topic and labels frozen into its
+`metadata_json`, so renaming a topic never rewrites the archive.
+
+Until anything is saved the plan is derived from `DAILY_TOPICS` and
+`TOPIC_KEYWORDS`, and the service behaves exactly as before. `Вернуть из
+конфигурации` (`POST /api/moderation/topics/reset`) deletes the stored plan and
+returns to those values. Saturday repeats Friday's topic; Sunday belongs to the
+weekly digest.
 
 ---
 

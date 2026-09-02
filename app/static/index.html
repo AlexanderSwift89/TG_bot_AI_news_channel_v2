@@ -982,6 +982,96 @@
       line-height: 1.6;
     }
 
+    .topics-lede {
+      margin: 0 0 14px;
+      color: var(--ink-soft);
+      font-size: 13px;
+      line-height: 1.6;
+    }
+
+    .topics-rows {
+      display: grid;
+      gap: 12px;
+    }
+
+    .topic-row {
+      display: grid;
+      gap: 10px;
+      padding: 14px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface-2);
+    }
+
+    .topic-row-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .topic-slug {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      color: var(--ink-soft);
+      overflow-wrap: anywhere;
+    }
+
+    .topic-fields {
+      display: grid;
+      gap: 10px;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .topic-field {
+      display: grid;
+      gap: 6px;
+    }
+
+    .topic-field.wide {
+      grid-column: 1 / -1;
+    }
+
+    .topic-field .label {
+      margin-bottom: 0;
+    }
+
+    .topics-toolbar {
+      display: flex;
+      gap: 10px;
+      margin-top: 14px;
+    }
+
+    .topics-schedule {
+      display: grid;
+      gap: 10px;
+      margin: 12px 0;
+    }
+
+    .topics-schedule-row {
+      display: grid;
+      gap: 6px;
+    }
+
+    .topics-schedule-row .label {
+      margin-bottom: 0;
+    }
+
+    .topics-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin: 14px 0 10px;
+    }
+
+    .topics-empty {
+      padding: 14px;
+      border: 1px dashed var(--border);
+      border-radius: var(--radius);
+      color: var(--ink-soft);
+      font-size: 13px;
+    }
+
     .schedule-group {
       display: grid;
       gap: 8px;
@@ -1340,6 +1430,7 @@
       .topbar.is-moderator .session-bar { grid-column: 1 / -1; justify-self: end; }
       .lang-switch { justify-self: end; }
       .grid-main, .moderation-layout, .public-layout.moderator-view { grid-template-columns: 1fr; }
+      .topic-fields { grid-template-columns: 1fr; }
       /* Single-column layout: the sidebar sits under the main card and must grow
          with the page instead of trapping its content in a viewport-tall box. */
       aside.card { position: static; max-height: none; overflow: visible; }
@@ -1418,6 +1509,7 @@
       <button class="tab restricted hidden" id="tab-moderation" data-tab="moderation" role="tab" aria-controls="moderation" aria-selected="false" tabindex="-1" data-i18n="nav.tabDesk">Editorial desk</button>
       <button class="tab restricted hidden" id="tab-digest" data-tab="digest" role="tab" aria-controls="digest" aria-selected="false" tabindex="-1" data-i18n="nav.tabDigest">Weekly digest</button>
       <button class="tab restricted hidden" id="tab-ops" data-tab="ops" role="tab" aria-controls="ops" aria-selected="false" tabindex="-1" data-i18n="nav.tabOps">Release control</button>
+      <button class="tab restricted hidden" id="tab-topics" data-tab="topics" role="tab" aria-controls="topics" aria-selected="false" tabindex="-1" data-i18n="nav.tabTopics">Topics</button>
     </nav>
 
     <section id="public-feed" class="panel active public-layout" role="tabpanel" aria-labelledby="tab-public-feed">
@@ -1673,6 +1765,31 @@
         </div>
       </aside>
     </section>
+
+    <section id="topics" class="panel grid-main" role="tabpanel" aria-labelledby="tab-topics" hidden>
+      <article class="card">
+        <h2 class="title" data-i18n="topics.catalogueTitle">Справочник тем</h2>
+        <p class="topics-lede" data-i18n="topics.catalogueLede">
+          Названия попадают в карточку материала и в промпты генерации, ключевые слова — в запрос к источникам и в отбор новостей.
+        </p>
+        <div class="topics-rows" id="topicsRows"></div>
+        <div class="topics-toolbar">
+          <button class="btn" id="addTopicBtn" type="button" data-i18n="topics.add">Добавить тему</button>
+        </div>
+      </article>
+      <aside class="card">
+        <div class="label" data-i18n="topics.scheduleTitle">Расписание недели</div>
+        <div class="topics-schedule" id="topicsSchedule"></div>
+        <p class="provider-hint" data-i18n="topics.weekendNote">
+          Суббота повторяет тему пятницы, воскресенье занято недельным дайджестом.
+        </p>
+        <div class="topics-actions">
+          <button class="btn approve" id="saveTopicsBtn" type="button" data-i18n="topics.save">Сохранить план</button>
+          <button class="btn" id="resetTopicsBtn" type="button" data-i18n="topics.reset">Вернуть из конфигурации</button>
+        </div>
+        <p class="provider-hint" id="topicsHint" data-i18n="topics.loading">Загружаем план тематик…</p>
+      </aside>
+    </section>
   </div>
   <footer class="site-footer">
     <p data-i18n="footer.tagline">AI News Desk — обзор новостей об искусственном интеллекте.</p>
@@ -1884,6 +2001,34 @@
         "providers.hint": "Сейчас посты и дайджесты подписываются как «{credit}». Выбор применяется к следующей генерации текста, перевода и обложки; Auto использует конфигурацию из .env.",
         "providers.saved": "Провайдеры сохранены: {credit}.",
         "providers.saveFailed": "Не удалось сохранить провайдеров: {detail}",
+        "nav.tabTopics": "Тематики",
+        "topics.catalogueTitle": "Справочник тем",
+        "topics.catalogueLede": "Названия попадают в карточку материала и в промпты генерации, ключевые слова \u2014 в запрос к источникам и в отбор новостей.",
+        "topics.scheduleTitle": "Расписание недели",
+        "topics.weekendNote": "Суббота повторяет тему пятницы, воскресенье занято недельным дайджестом.",
+        "topics.nameRu": "Название (RU)",
+        "topics.nameEn": "Название (EN)",
+        "topics.nameEnPlaceholder": "Если пусто \u2014 используется русское название",
+        "topics.keywords": "Ключевые слова, через запятую",
+        "topics.slug": "Идентификатор",
+        "topics.add": "Добавить тему",
+        "topics.remove": "Удалить",
+        "topics.save": "Сохранить план",
+        "topics.reset": "Вернуть из конфигурации",
+        "topics.loading": "Загружаем план тематик\u2026",
+        "topics.loadFailed": "Не удалось загрузить план тематик.",
+        "topics.authRequired": "Требуется вход модератора.",
+        "topics.hintDefault": "Действует план из конфигурации сервиса. Изменения применяются к следующей генерации; уже созданные материалы сохраняют свою тему.",
+        "topics.hintCustom": "План сохранил {actor}, {stamp}. Действует до следующего изменения и применяется к следующей генерации.",
+        "topics.saved": "План тематик сохранён.",
+        "topics.saveFailed": "Не удалось сохранить план: {detail}",
+        "topics.resetDone": "Вернули темы из конфигурации сервиса.",
+        "topics.resetFailed": "Не удалось вернуть темы: {detail}",
+        "topics.removeBlocked": "Тема «{label}» занята в расписании ({days}). Сначала назначьте на эти дни другую тему.",
+        "topics.removeLast": "В плане должна остаться хотя бы одна тема.",
+        "topics.empty": "В справочнике нет ни одной темы. Добавьте тему, чтобы задать расписание недели.",
+        "topics.unnamed": "Без названия",
+        "topics.nothingToSave": "План пуст: добавьте хотя бы одну тему.",
         "ops.title": "Статус ежедневного конвейера",
         "ops.audit": "Надёжность и аудит",
         "ops.auditText": "Каждый этап пишет события в SQLite:",
@@ -2074,6 +2219,34 @@
         "providers.hint": "Posts and digests are currently credited as {credit}. The selection applies to the next generation of text, translation and cover; Auto uses the .env configuration.",
         "providers.saved": "Providers saved: {credit}.",
         "providers.saveFailed": "Could not save the providers: {detail}",
+        "nav.tabTopics": "Topics",
+        "topics.catalogueTitle": "Topic catalogue",
+        "topics.catalogueLede": "Names appear on the material card and in the generation prompts; keywords drive the source query and the news selection.",
+        "topics.scheduleTitle": "Week schedule",
+        "topics.weekendNote": "Saturday repeats Friday\u2019s topic; Sunday belongs to the weekly digest.",
+        "topics.nameRu": "Name (RU)",
+        "topics.nameEn": "Name (EN)",
+        "topics.nameEnPlaceholder": "Left empty \u2014 the Russian name is used",
+        "topics.keywords": "Keywords, comma separated",
+        "topics.slug": "Identifier",
+        "topics.add": "Add topic",
+        "topics.remove": "Remove",
+        "topics.save": "Save plan",
+        "topics.reset": "Restore from configuration",
+        "topics.loading": "Loading the topic plan\u2026",
+        "topics.loadFailed": "Could not load the topic plan.",
+        "topics.authRequired": "Moderator sign-in required.",
+        "topics.hintDefault": "The service configuration plan is in effect. Changes apply to the next generation run; material already created keeps its topic.",
+        "topics.hintCustom": "Saved by {actor}, {stamp}. It stays in effect until changed and applies to the next generation run.",
+        "topics.saved": "Topic plan saved.",
+        "topics.saveFailed": "Could not save the plan: {detail}",
+        "topics.resetDone": "Topics restored from the service configuration.",
+        "topics.resetFailed": "Could not restore the topics: {detail}",
+        "topics.removeBlocked": "\u201c{label}\u201d is assigned to {days}. Pick another topic for those days first.",
+        "topics.removeLast": "The plan must keep at least one topic.",
+        "topics.empty": "The catalogue is empty. Add a topic to build the week schedule.",
+        "topics.unnamed": "Untitled",
+        "topics.nothingToSave": "The plan is empty: add at least one topic.",
         "ops.title": "Daily pipeline status",
         "ops.audit": "Reliability and audit",
         "ops.auditText": "Every stage records events in SQLite:",
@@ -2243,6 +2416,12 @@
     const imageProviderSelect = document.getElementById("imageProviderSelect");
     const saveProvidersBtn = document.getElementById("saveProvidersBtn");
     const providerHint = document.getElementById("providerHint");
+    const topicsRows = document.getElementById("topicsRows");
+    const topicsSchedule = document.getElementById("topicsSchedule");
+    const addTopicBtn = document.getElementById("addTopicBtn");
+    const saveTopicsBtn = document.getElementById("saveTopicsBtn");
+    const resetTopicsBtn = document.getElementById("resetTopicsBtn");
+    const topicsHint = document.getElementById("topicsHint");
 
     // Backend action names map to hyphenated endpoint paths.
     const actionPaths = {
@@ -2275,6 +2454,12 @@
     let digestActionInFlight = false;
     let providerSettings = null;
     let providerSaveInFlight = false;
+    // Working copy of the topic plan the moderator is editing, and the provenance
+    // of the revision it was loaded from. The copy is mutated in place by the row
+    // inputs, so a keystroke never costs a re-render of the field being typed in.
+    let topicPlanDraft = null;
+    let topicPlanMeta = null;
+    let topicsSaveInFlight = false;
     // Set while the moderator is typing a moment, so a background refresh of the queue
     // does not overwrite a half-entered value in the datetime input.
     let scheduleInputDirty = false;
@@ -3253,6 +3438,9 @@
       if (typeof renderDeskDateNav === "function") {
         renderDeskDateNav();
       }
+      if (typeof renderTopicPlan === "function" && topicPlanDraft) {
+        renderTopicPlan();
+      }
       if (typeof renderQueue === "function") {
         renderQueue();
       }
@@ -3732,6 +3920,367 @@
       }
     }
 
+    // Cyrillic names have to become `^[a-z0-9_]+$` slugs, because the slug is what
+    // freezes into a published draft's metadata and addresses the topic forever after.
+    const SLUG_TRANSLIT = {
+      "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+      "ж": "zh", "з": "z", "и": "i", "й": "i", "к": "k", "л": "l", "м": "m",
+      "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+      "ф": "f", "х": "h", "ц": "c", "ч": "ch", "ш": "sh", "щ": "sch", "ъ": "",
+      "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+    };
+
+    function slugifyTopic(name) {
+      const source = String(name || "").toLowerCase();
+      let out = "";
+      for (const char of source) {
+        if (Object.prototype.hasOwnProperty.call(SLUG_TRANSLIT, char)) {
+          out += SLUG_TRANSLIT[char];
+        } else if (/[a-z0-9]/.test(char)) {
+          out += char;
+        } else {
+          out += "_";
+        }
+      }
+      return out.replace(/_+/g, "_").replace(/^_|_$/g, "").slice(0, 40);
+    }
+
+    function uniqueTopicSlug(base, ignoreRow) {
+      const taken = new Set(
+        (topicPlanDraft ? topicPlanDraft.topics : [])
+          .filter((row) => row !== ignoreRow)
+          .map((row) => row.slug),
+      );
+      // `topic` keeps a nameless row addressable: the slug pattern needs 2+ characters,
+      // and the server would otherwise reject the row before reaching the empty-name check.
+      let candidate = base && base.length >= 2 ? base : "topic";
+      let suffix = 2;
+      while (taken.has(candidate)) {
+        candidate = `${base && base.length >= 2 ? base : "topic"}_${suffix}`.slice(0, 40);
+        suffix += 1;
+      }
+      return candidate;
+    }
+
+    function topicRowLabel(row) {
+      if (!row) return "";
+      if (currentLanguage === "en") return row.label_en || row.label_ru || t("topics.unnamed");
+      return row.label_ru || t("topics.unnamed");
+    }
+
+    function weekdayName(weekday) {
+      const table = currentLanguage === "en"
+        ? (topicPlanMeta && topicPlanMeta.weekdays_en)
+        : (topicPlanMeta && topicPlanMeta.weekdays);
+      const found = (table || []).find((item) => Number(item.weekday) === Number(weekday));
+      return found ? found.label : String(weekday);
+    }
+
+    function scheduledWeekdays() {
+      const table = (topicPlanMeta && topicPlanMeta.weekdays) || [];
+      return table.map((item) => Number(item.weekday));
+    }
+
+    function topicsEditable() {
+      return isModeratorAuthorized && !topicsSaveInFlight;
+    }
+
+    function buildTopicField(labelKey, value, placeholderKey, onInput) {
+      const field = document.createElement("div");
+      field.className = "topic-field";
+      const label = document.createElement("label");
+      label.className = "label";
+      label.textContent = t(labelKey);
+      const input = document.createElement("input");
+      input.className = "auth-input";
+      input.type = "text";
+      input.value = value || "";
+      if (placeholderKey) input.placeholder = t(placeholderKey);
+      input.disabled = !topicsEditable();
+      const id = `topicField-${Math.random().toString(36).slice(2, 10)}`;
+      input.id = id;
+      label.setAttribute("for", id);
+      input.addEventListener("input", () => onInput(input.value));
+      field.append(label, input);
+      return field;
+    }
+
+    function renderTopicRows() {
+      topicsRows.replaceChildren();
+      if (!topicPlanDraft) return;
+      if (!topicPlanDraft.topics.length) {
+        const empty = document.createElement("div");
+        empty.className = "topics-empty";
+        empty.textContent = t("topics.empty");
+        topicsRows.appendChild(empty);
+        return;
+      }
+      topicPlanDraft.topics.forEach((row) => {
+        const card = document.createElement("div");
+        card.className = "topic-row";
+
+        const head = document.createElement("div");
+        head.className = "topic-row-head";
+        const slug = document.createElement("span");
+        slug.className = "topic-slug";
+        slug.textContent = `${t("topics.slug")}: ${row.slug}`;
+        const remove = document.createElement("button");
+        remove.className = "btn reject";
+        remove.type = "button";
+        remove.textContent = t("topics.remove");
+        remove.disabled = !topicsEditable();
+        remove.addEventListener("click", () => removeTopicRow(row));
+        head.append(slug, remove);
+
+        const fields = document.createElement("div");
+        fields.className = "topic-fields";
+        fields.appendChild(buildTopicField("topics.nameRu", row.label_ru, null, (value) => {
+          row.label_ru = value;
+          // A row that has never been saved still owns its slug, so the identifier
+          // keeps tracking the name. A saved row's slug is immutable: material already
+          // published under it must keep resolving.
+          if (row.is_new) {
+            row.slug = uniqueTopicSlug(slugifyTopic(value), row);
+            slug.textContent = `${t("topics.slug")}: ${row.slug}`;
+            retargetScheduleForRow(row);
+          }
+          renderTopicSchedule();
+        }));
+        fields.appendChild(buildTopicField("topics.nameEn", row.label_en, "topics.nameEnPlaceholder", (value) => {
+          row.label_en = value;
+          renderTopicSchedule();
+        }));
+        const keywords = buildTopicField("topics.keywords", row.keywords.join(", "), null, (value) => {
+          row.keywords = value.split(",").map((word) => word.trim()).filter(Boolean);
+        });
+        keywords.classList.add("wide");
+        fields.appendChild(keywords);
+
+        card.append(head, fields);
+        topicsRows.appendChild(card);
+      });
+    }
+
+    function retargetScheduleForRow(row) {
+      // The row's slug just changed under an assignment that still names the old one.
+      const known = new Set(topicPlanDraft.topics.map((item) => item.slug));
+      scheduledWeekdays().forEach((day) => {
+        if (!known.has(topicPlanDraft.schedule[day])) {
+          topicPlanDraft.schedule[day] = row.slug;
+        }
+      });
+    }
+
+    function renderTopicSchedule() {
+      topicsSchedule.replaceChildren();
+      if (!topicPlanDraft) return;
+      scheduledWeekdays().forEach((day) => {
+        const wrapper = document.createElement("div");
+        wrapper.className = "topics-schedule-row";
+        const label = document.createElement("label");
+        label.className = "label";
+        label.textContent = weekdayName(day);
+        const select = document.createElement("select");
+        select.className = "auth-input";
+        select.id = `topicsScheduleDay${day}`;
+        label.setAttribute("for", select.id);
+        select.disabled = !topicsEditable() || !topicPlanDraft.topics.length;
+        topicPlanDraft.topics.forEach((row) => {
+          const option = document.createElement("option");
+          option.value = row.slug;
+          option.textContent = topicRowLabel(row);
+          option.selected = row.slug === topicPlanDraft.schedule[day];
+          select.appendChild(option);
+        });
+        select.addEventListener("change", () => {
+          topicPlanDraft.schedule[day] = select.value;
+        });
+        wrapper.append(label, select);
+        topicsSchedule.appendChild(wrapper);
+      });
+    }
+
+    function formatPlanStamp(value) {
+      if (!value) return "";
+      // `updated_at` is a naive UTC stamp, as every other timestamp the service stores.
+      const parsed = new Date(`${value}Z`);
+      if (Number.isNaN(parsed.getTime())) return String(value);
+      return parsed.toLocaleString(dateLocale(), { dateStyle: "medium", timeStyle: "short" });
+    }
+
+    function renderTopicsHint() {
+      if (!isModeratorAuthorized) {
+        topicsHint.textContent = t("topics.authRequired");
+        return;
+      }
+      if (!topicPlanMeta) {
+        topicsHint.textContent = t("topics.loadFailed");
+        return;
+      }
+      if (!topicPlanMeta.is_custom) {
+        topicsHint.textContent = t("topics.hintDefault");
+        return;
+      }
+      topicsHint.textContent = t("topics.hintCustom", {
+        actor: topicPlanMeta.updated_by || "n/a",
+        stamp: formatPlanStamp(topicPlanMeta.updated_at) || "n/a",
+      });
+    }
+
+    function renderTopicPlan() {
+      const editable = topicsEditable();
+      [addTopicBtn, saveTopicsBtn, resetTopicsBtn].forEach((node) => {
+        node.disabled = !editable;
+        node.setAttribute("aria-disabled", String(!editable));
+      });
+      renderTopicRows();
+      renderTopicSchedule();
+      renderTopicsHint();
+    }
+
+    function adoptTopicPlan(data) {
+      topicPlanMeta = data || null;
+      if (!data) {
+        topicPlanDraft = null;
+        topicsRows.replaceChildren();
+        topicsSchedule.replaceChildren();
+        renderTopicPlan();
+        return;
+      }
+      topicPlanDraft = {
+        topics: (data.topics || []).map((row) => ({
+          slug: row.slug,
+          label_ru: row.label_ru || "",
+          label_en: row.label_en || "",
+          keywords: Array.isArray(row.keywords) ? row.keywords.slice() : [],
+          is_new: false,
+        })),
+        schedule: {},
+      };
+      const known = new Set(topicPlanDraft.topics.map((row) => row.slug));
+      const fallback = topicPlanDraft.topics.length ? topicPlanDraft.topics[0].slug : "";
+      ((data.weekdays) || []).forEach((item) => {
+        const day = Number(item.weekday);
+        const slug = (data.schedule || {})[String(day)];
+        topicPlanDraft.schedule[day] = known.has(slug) ? slug : fallback;
+      });
+      renderTopicPlan();
+    }
+
+    function addTopicRow() {
+      if (!topicPlanDraft || !topicsEditable()) return;
+      const row = {
+        slug: uniqueTopicSlug("topic", null),
+        label_ru: "",
+        label_en: "",
+        keywords: [],
+        is_new: true,
+      };
+      const wasEmpty = topicPlanDraft.topics.length === 0;
+      topicPlanDraft.topics.push(row);
+      if (wasEmpty) {
+        scheduledWeekdays().forEach((day) => {
+          topicPlanDraft.schedule[day] = row.slug;
+        });
+      }
+      renderTopicRows();
+      renderTopicSchedule();
+    }
+
+    function removeTopicRow(row) {
+      if (!topicPlanDraft || !topicsEditable()) return;
+      if (topicPlanDraft.topics.length <= 1) {
+        showToast(t("topics.removeLast"), "error");
+        return;
+      }
+      // Removing a topic a weekday still points at would leave the plan inconsistent,
+      // so the day has to be reassigned first -- and the message says which day.
+      const days = scheduledWeekdays().filter((day) => topicPlanDraft.schedule[day] === row.slug);
+      if (days.length) {
+        showToast(
+          t("topics.removeBlocked", {
+            label: topicRowLabel(row),
+            days: days.map((day) => weekdayName(day)).join(", "),
+          }),
+          "error",
+        );
+        return;
+      }
+      topicPlanDraft.topics = topicPlanDraft.topics.filter((item) => item !== row);
+      renderTopicRows();
+      renderTopicSchedule();
+    }
+
+    async function loadTopicPlan() {
+      if (!isModeratorAuthorized) {
+        adoptTopicPlan(null);
+        return;
+      }
+      try {
+        adoptTopicPlan(await apiFetch("/api/moderation/topics"));
+      } catch (_) {
+        adoptTopicPlan(null);
+      }
+    }
+
+    function topicPlanPayload() {
+      return {
+        topics: topicPlanDraft.topics.map((row) => ({
+          slug: row.slug,
+          label_ru: row.label_ru.trim(),
+          label_en: row.label_en.trim(),
+          keywords: row.keywords,
+        })),
+        schedule: Object.fromEntries(
+          scheduledWeekdays().map((day) => [String(day), topicPlanDraft.schedule[day]]),
+        ),
+      };
+    }
+
+    async function saveTopicPlan() {
+      if (topicsSaveInFlight || !topicPlanDraft) return;
+      if (!topicPlanDraft.topics.length) {
+        showToast(t("topics.nothingToSave"), "error");
+        return;
+      }
+      const payload = topicPlanPayload();
+      topicsSaveInFlight = true;
+      renderTopicPlan();
+      try {
+        const data = await apiFetch("/api/moderation/topics", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        topicsSaveInFlight = false;
+        adoptTopicPlan(data);
+        showToast(t("topics.saved"), "success");
+      } catch (error) {
+        topicsSaveInFlight = false;
+        // The edits stay on screen so the moderator can fix what the server named.
+        renderTopicPlan();
+        showToast(t("topics.saveFailed", { detail: error.message }), "error");
+      }
+    }
+
+    async function resetTopicPlan() {
+      if (topicsSaveInFlight) return;
+      topicsSaveInFlight = true;
+      renderTopicPlan();
+      try {
+        const data = await apiFetch("/api/moderation/topics/reset", {
+          method: "POST",
+          body: "{}",
+        });
+        topicsSaveInFlight = false;
+        adoptTopicPlan(data);
+        showToast(t("topics.resetDone"), "success");
+      } catch (error) {
+        topicsSaveInFlight = false;
+        renderTopicPlan();
+        showToast(t("topics.resetFailed", { detail: error.message }), "error");
+      }
+    }
+
     async function submitModeration(action) {
       if (actionInFlight) return;
       if (!selectedDraftId) {
@@ -4192,6 +4741,7 @@
         await loadPendingDrafts();
         await loadDigests();
         await loadProviderSettings();
+        await loadTopicPlan();
         await loadPipeline();
         passwordInput.value = "";
         showToast(t("auth.signedIn"), "success");
@@ -4228,6 +4778,7 @@
       await loadPendingDrafts();
       await loadDigests();
       await loadProviderSettings();
+      await loadTopicPlan();
       await loadPipeline();
       showToast(t("auth.signedOut"), "success");
     });
@@ -4314,6 +4865,9 @@
     regenerateTranslationBtn.addEventListener("click", () => submitModeration("regenerate_translation"));
     generateDraftBtn.addEventListener("click", () => generateDraftNow());
     saveProvidersBtn.addEventListener("click", () => saveProviderSettings());
+    addTopicBtn.addEventListener("click", () => addTopicRow());
+    saveTopicsBtn.addEventListener("click", () => saveTopicPlan());
+    resetTopicsBtn.addEventListener("click", () => resetTopicPlan());
     digestApproveBtn.addEventListener("click", () => submitDigestAction("approve"));
     digestPublishBtn.addEventListener("click", () => submitDigestAction("publish"));
     digestRejectBtn.addEventListener("click", () => submitDigestAction("reject"));
@@ -4360,6 +4914,7 @@
       await loadPendingDrafts();
       await loadDigests();
       await loadProviderSettings();
+      await loadTopicPlan();
       await loadPipeline();
     }
 

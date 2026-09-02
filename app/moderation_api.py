@@ -83,6 +83,28 @@ class ProviderSettingsRequest(BaseModel):
     image_provider: str | None = Field(default=None, min_length=1)
 
 
+class TopicDefinitionRequest(BaseModel):
+    """One rubric in the moderator's catalogue."""
+
+    slug: str = Field(min_length=1, max_length=40)
+    label_ru: str = Field(min_length=1, max_length=80)
+    label_en: str = Field(default="", max_length=80)
+    keywords: list[str] = Field(default_factory=list)
+
+
+class TopicPlanRequest(BaseModel):
+    """The whole plan, submitted as one document.
+
+    The plan is replaced wholesale rather than patched field by field: the weekday
+    schedule and the catalogue have to stay consistent, and a partial update could
+    leave a day pointing at a topic the same request deleted. `schedule` maps a
+    `date.weekday()` index (0-4, Monday-Friday) to a slug present in `topics`.
+    """
+
+    topics: list[TopicDefinitionRequest] = Field(min_length=1)
+    schedule: dict[str, str]
+
+
 @dataclass(slots=True)
 class AuthContext:
     actor: str
@@ -1647,6 +1669,40 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         return {
             "message": "generation providers updated",
             **serialize_provider_settings(result),
+        }
+
+    @app.get("/api/moderation/topics")
+    def moderation_topics(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
+        _ = auth
+        return service.topic_plan()
+
+    @app.post("/api/moderation/topics")
+    def moderation_topics_update(
+        payload: TopicPlanRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        try:
+            result = service.update_topic_plan(
+                payload.model_dump(),
+                actor=auth.actor,
+            )
+        except ValueError as exc:
+            # Every rejection from `validate_plan_payload()` is a fault in the
+            # submitted plan, and its message is written to be shown as-is.
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
+        return {"message": "topic plan updated", **result}
+
+    @app.post("/api/moderation/topics/reset")
+    def moderation_topics_reset(
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        _ = auth
+        return {
+            "message": "topic plan reset to configuration defaults",
+            **service.reset_topic_plan(),
         }
 
     @app.get("/api/pipeline/status/latest")

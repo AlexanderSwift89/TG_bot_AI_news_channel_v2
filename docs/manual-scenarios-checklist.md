@@ -196,6 +196,21 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   6. Restart the service and verify the selection survived (`GET /api/moderation/providers`).
   7. Negative check: select a provider whose key is present but invalid, generate a draft, and verify the recorded credit is `Local` — the credit must name the network that actually produced the text, not the requested one.
 
+- [ ] weekly topic plan owned by the moderator
+  1. Sign in, open the **Тематики** tab, and read the current plan:
+     ```bash
+     curl -sS "$BASE_URL/api/moderation/topics" -H "X-Moderator-Token: $MODERATOR_TOKEN"
+     ```
+     Verify `is_custom` is `false` on an untouched service and that the schedule matches `DAILY_TOPICS` — the default must reproduce the previous behaviour exactly.
+  2. Rename a topic, edit its keywords, add a new one, assign it to a weekday, and save. Verify the identifier of the new topic was transliterated from its Russian name and is shown read-only after saving.
+  3. Generate a draft for that weekday. Verify the material card names the new topic and that the prompt log (`topic_selection`) carries the topic *name* and its keywords — not the slug.
+  4. Rename that topic again and re-open the already generated draft. Verify its card still shows the old name: a plan change applies to the next generation, never to the archive.
+  5. Restart the service and verify the plan survived (`GET /api/moderation/topics`, `is_custom` is `true` with `updated_by`/`updated_at` set).
+  6. Wait for (or simulate) the following week and verify the same plan is still in effect with no confirmation asked of the moderator.
+  7. Try to delete a topic that a weekday still points at. Verify the console refuses and names the weekday, and that a direct `POST` with such a plan returns `422`.
+  8. Press `Вернуть из конфигурации` and verify the plan returns to `DAILY_TOPICS` with `is_custom` back to `false`.
+  9. Switch the interface to English and verify the tab, the weekday rows, and the topic names are translated; a topic saved without an English name falls back to its Russian one.
+
 - [ ] bilingual RU/EN publication and interface
   1. With `CONTENT_PROVIDER=deepseek|gigachat` and `TRANSLATION_REQUIRED=true`, generate a draft and capture the provider request proving a third text call: the finished `body_ru` plus the localisation system prompt → `body_en`. The offline local provider does not prove this step.
   2. Verify `body_en` is a faithful English edition of `body_ru` — same facts, figures and closing block — and that it is 900–1400 characters with no Markdown markers.

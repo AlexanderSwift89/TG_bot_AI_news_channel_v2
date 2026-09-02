@@ -6,6 +6,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 
 from app.config import Settings
@@ -38,6 +39,9 @@ from app.editorial_review import (
 from app.http_client import get_json, post_bytes, post_json, short_error
 from app.models import NormalizedNewsItem, SourceLink
 from app.time_utils import utc_now_naive
+
+if TYPE_CHECKING:  # pragma: no cover - typing only; `topic_plan` imports this module
+    from app.topic_plan import TopicPlan
 
 
 TOPIC_LABELS_RU = {
@@ -259,6 +263,9 @@ class ContentGenerator:
         # Moderator-selected providers; `None` keeps the `.env` configuration.
         self.content_provider_override: str | None = None
         self.image_provider_override: str | None = None
+        # Moderator-edited topic catalogue; `None` keeps the `.env` topics and the
+        # built-in label tables. Injected by `AINewsService`, never read from disk here.
+        self.topic_catalogue: "TopicPlan | None" = None
         # Provider that actually produced the last text/cover, recorded in draft
         # metadata and shown in the public subtitle.
         self.last_content_provider: str | None = None
@@ -291,6 +298,35 @@ class ContentGenerator:
             if image_provider in IMAGE_PROVIDER_CHOICES and image_provider != "auto"
             else None
         )
+
+    def set_topic_catalogue(self, plan: "TopicPlan | None") -> None:
+        """Apply the moderator's topic catalogue to labels and keyword selection."""
+        self.topic_catalogue = plan
+
+    def topic_label(self, topic: str, language: str = "ru") -> str:
+        """Display name of `topic`: the moderator's, then the built-in, then the slug.
+
+        A draft keeps the slug it was generated under, so a topic the moderator has
+        since deleted still has to render -- it falls through to the module-level
+        table, which is also what serves `weekly_digest`.
+        """
+        if self.topic_catalogue is not None:
+            label = self.topic_catalogue.label(topic, language)
+            if label:
+                return label
+        return topic_label(topic, language)
+
+    def topic_keywords(self, topic: str) -> list[str]:
+        """Vocabulary of `topic`: the moderator's, falling back to `.env`."""
+        if self.topic_catalogue is not None:
+            keywords = self.topic_catalogue.keywords(topic)
+            if keywords:
+                return keywords
+            # A topic the moderator defined without keywords is a deliberate empty
+            # vocabulary, not a reason to reach back into `.env` for another topic.
+            if self.topic_catalogue.definition(topic) is not None:
+                return []
+        return list(self.settings.topic_keywords.get(topic, []))
 
     def content_provider_available(self, provider: str) -> bool:
         if provider == "deepseek":
@@ -359,7 +395,7 @@ class ContentGenerator:
             system_prompt="Локальный отбор по ключевым словам темы.",
             user_prompt=(
                 f"topic={topic}; limit={limit}; keywords="
-                f"{', '.join(self.settings.topic_keywords.get(topic, []))}"
+                f"{', '.join(self.topic_keywords(topic))}"
             ),
         )
         return (
@@ -373,7 +409,7 @@ class ContentGenerator:
         self.last_editorial_review = {}
         if not items:
             body = (
-                f"Что происходит в теме «{topic_label(topic)}»?\n\n"
+                f"Что происходит в теме «{self.topic_label(topic)}»?\n\n"
                 "Свежих материалов для разбора сейчас недостаточно. "
                 "Как только источники вернут релевантные публикации, "
                 "здесь появится конкретный анализ тренда."
@@ -382,7 +418,7 @@ class ContentGenerator:
                 kind="post_summary",
                 provider="local_empty",
                 system_prompt=self.POST_SYSTEM_PROMPT,
-                user_prompt=f"Нет источников для темы: {topic_label(topic)}",
+                user_prompt=f"Нет источников для темы: {self.topic_label(topic)}",
             )
             return self.enforce_body_length(body), []
         provider = self.resolve_content_provider()
@@ -462,7 +498,7 @@ class ContentGenerator:
         min_chars = self.settings.post_body_min_chars
         max_chars = self.settings.post_body_max_chars
         min_score = self.settings.editorial_review_min_score
-        label = topic_label(topic)
+        label = self.topic_label(topic)
         candidates: list[ReviewCandidate] = []
         pending_revision = False
 
@@ -944,7 +980,7 @@ class ContentGenerator:
     def _generate_post_local(self, items: list[NormalizedNewsItem], topic: str) -> tuple[str, list[SourceLink]]:
         facts = [self._as_sentence(self._article_fact(item)) for item in items]
         source_links = self._source_links_from_items(items)
-        label = topic_label(topic)
+        label = self.topic_label(topic)
         headline = self._local_headline(facts[0], label)
         opening = (
             f"{facts[0]} Это один из сигналов, которые сейчас задают повестку в теме «{label}»."
@@ -1347,8 +1383,18 @@ class ContentGenerator:
         provider: str,
         limit: int,
     ) -> list[int]:
+        # The model is given the topic's name, not its slug: a moderator-defined
+        # rubric can be called anything, and `custom_topic_2` says nothing to a
+        # model being asked to judge relevance. The vocabulary goes with it for
+        # the same reason -- it is the only place the moderator states what the
+        # rubric actually covers.
+        keywords = self.topic_keywords(topic)
         prompt_lines = [
-            f"Тема: {topic}",
+            f"Тема: {self.topic_label(topic)}",
+        ]
+        if keywords:
+            prompt_lines.append(f"Ключевые слова темы: {', '.join(keywords)}")
+        prompt_lines += [
             f"Выбери до {limit} самых релевантных новостей только по теме.",
             "Верни строго JSON: {\"selected_indices\":[...]}",
             "Используй индексы в диапазоне 1..N.",
@@ -1398,7 +1444,7 @@ class ContentGenerator:
         topic: str,
         limit: int,
     ) -> list[NormalizedNewsItem]:
-        keywords = [word.lower() for word in self.settings.topic_keywords.get(topic, [])]
+        keywords = [word.lower() for word in self.topic_keywords(topic)]
         unique_items = unique_news_items(items, by_title=True)
         if not keywords:
             return unique_items[:limit]
@@ -1416,7 +1462,7 @@ class ContentGenerator:
         min_chars = self.settings.post_body_min_chars
         max_chars = self.settings.post_body_max_chars
         lines = [
-            f"Подготовь русскоязычный аналитический пост по теме: {topic_label(topic)}.",
+            f"Подготовь русскоязычный аналитический пост по теме: {self.topic_label(topic)}.",
             "",
             *render_structure_template(),
             "",
