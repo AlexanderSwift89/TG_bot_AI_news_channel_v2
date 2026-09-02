@@ -202,7 +202,9 @@ The pytest command is a focused automated baseline (including offline demo / RSS
      curl -sS "$BASE_URL/api/moderation/topics" -H "X-Moderator-Token: $MODERATOR_TOKEN"
      ```
      Verify `is_custom` is `false` on an untouched service and that the schedule matches `DAILY_TOPICS` — the default must reproduce the previous behaviour exactly.
-  2. Rename a topic, edit its keywords, add a new one, assign it to a weekday, and save. Verify the identifier of the new topic was transliterated from its Russian name and is shown read-only after saving.
+  2. Rename a topic, edit its keywords, add a new one, assign it to a weekday, and save. Verify the identifier is proposed from the Russian name, stops following it once typed by hand, and is shown read-only after saving.
+  2a. Type an invalid identifier (Cyrillic, one character, `weekly_digest`, one already in the catalogue). Verify the hint under the field names the specific problem, the field is marked invalid, and **Сохранить план** refuses with a toast instead of a `422`.
+  2b. Put the caret in the middle of an identifier and type. Verify the caret stays where it was and the value is normalised to lowercase when the field loses focus.
   3. Generate a draft for that weekday. Verify the material card names the new topic and that the prompt log (`topic_selection`) carries the topic *name* and its keywords — not the slug.
   4. Rename that topic again and re-open the already generated draft. Verify its card still shows the old name: a plan change applies to the next generation, never to the archive.
   5. Restart the service and verify the plan survived (`GET /api/moderation/topics`, `is_custom` is `true` with `updated_by`/`updated_at` set).

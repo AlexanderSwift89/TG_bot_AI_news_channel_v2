@@ -6,6 +6,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
 
@@ -91,6 +92,33 @@ PROVIDER_LABELS = {
     "local": "Local",
     "auto": "Auto",
 }
+
+
+# Vocabulary of this publication's subject, used to keep material that is not
+# about AI at all out of a post's `Источники`. Deliberately broad and stemmed
+# (`нейросет` covers `нейросети`/`нейросетей`, `agent` covers `agents`): it is a
+# domain gate, not a relevance ranking -- that job belongs to topic keywords.
+@lru_cache(maxsize=None)
+def _domain_term_pattern(term: str) -> re.Pattern[str]:
+    """Matcher for one domain term, tuned to how its language inflects.
+
+    A Cyrillic term is given as a stem and matches the whole word family
+    (`нейросет` -> `нейросети`, `нейросетей`). A Latin term takes only a plural,
+    so `ai` does not fire inside `Airlines` and `agent` still matches `agents`.
+    """
+    body = re.escape(term)
+    if any("Ѐ" <= char <= "ӿ" for char in term):
+        return re.compile(rf"(?<!\w){body}\w*")
+    return re.compile(rf"(?<!\w){body}(?:e?s)?(?!\w)")
+
+
+AI_DOMAIN_TERMS: tuple[str, ...] = (
+    "ai", "artificial intelligence", "machine learning", "deep learning",
+    "neural", "llm", "gpt", "chatgpt", "claude", "gemini", "openai", "anthropic",
+    "copilot", "transformer", "agent", "prompt", "inference", "dataset",
+    "ии", "искусственн", "интеллект", "нейросет", "нейронн", "машинное обучени",
+    "алгоритм", "чат-бот", "чатбот", "генеративн", "датасет", "языков модел",
+)
 
 
 def topic_label(topic: str, language: str = "ru") -> str:
@@ -1438,25 +1466,105 @@ class ContentGenerator:
                 seen.add(idx)
         return unique_zero_based[:limit]
 
+    def topic_relevance(self, item: NormalizedNewsItem, topic: str) -> int:
+        """How many of `topic`'s keywords the item mentions.
+
+        Matching is word-bounded rather than a bare substring test: the score now
+        *excludes* material from a post, so `api` must not be found inside
+        `capital`. Multi-word keywords (`open source`, `edge ai`) keep working --
+        the boundary is applied to the phrase, not to each word of it.
+        """
+        keywords = [word.lower() for word in self.topic_keywords(topic) if word.strip()]
+        if not keywords:
+            return 0
+        haystack = f"{item.title or ''} {item.summary or ''}".lower()
+        return sum(
+            1
+            for word in keywords
+            if re.search(rf"(?<!\w){re.escape(word)}(?!\w)", haystack)
+        )
+
+    def is_ai_related(self, item: NormalizedNewsItem) -> bool:
+        """Whether the item belongs to this publication's subject at all.
+
+        A feed like `nplus1.ru/rss` carries general science, so a post about AI in
+        industry once listed an article about a new species of spider under
+        `Источники`. Topic keywords alone cannot be the gate -- they are narrow, and
+        a real headline such as `Нейросети меняют отрасль` matches none of them --
+        so domain membership is judged by its own broad vocabulary.
+        """
+        haystack = f"{item.title or ''} {item.summary or ''}".lower()
+        return any(_domain_term_pattern(term).search(haystack) for term in AI_DOMAIN_TERMS)
+
+    def filter_items_by_topic(
+        self,
+        items: list[NormalizedNewsItem],
+        topic: str,
+    ) -> list[NormalizedNewsItem]:
+        """Items carrying at least one keyword of `topic`, best match first.
+
+        A topic without a vocabulary cannot judge relevance, so it keeps the pool
+        untouched instead of emptying it.
+        """
+        unique_items = unique_news_items(items, by_title=True)
+        if not [word for word in self.topic_keywords(topic) if word.strip()]:
+            return unique_items
+        scored = [
+            (self.topic_relevance(item, topic), item.quality_score, index, item)
+            for index, item in enumerate(unique_items)
+        ]
+        relevant = [entry for entry in scored if entry[0] > 0]
+        relevant.sort(key=lambda entry: (-entry[0], -entry[1], entry[2]))
+        return [entry[3] for entry in relevant]
+
+    def select_topic_pool(
+        self,
+        items: list[NormalizedNewsItem],
+        topic: str,
+        minimum: int,
+    ) -> tuple[list[NormalizedNewsItem], str | None]:
+        """Evidence a post about `topic` may cite, and why it looks the way it does.
+
+        On-topic material comes first. Only when there is less of it than `minimum`
+        is the pool topped up -- and then just to that floor, from other items of
+        this publication's subject, never from the raw feed. That bound is the whole
+        point: a quiet day used to hand the generator ten arbitrary articles, so the
+        post cited material it had never read.
+        """
+        unique_items = unique_news_items(items, by_title=True)
+        on_topic = self.filter_items_by_topic(unique_items, topic)
+        if len(on_topic) >= minimum:
+            return on_topic, None
+
+        chosen = {id(item) for item in on_topic}
+        spare = [
+            item
+            for item in unique_items
+            if id(item) not in chosen and self.is_ai_related(item)
+        ]
+        spare.sort(key=lambda item: item.quality_score, reverse=True)
+        top_up = spare[: max(minimum - len(on_topic), 0)]
+        pool = on_topic + top_up
+        reason = (
+            f"topic '{topic}': {len(on_topic)} on-topic of {len(unique_items)} fetched, "
+            f"below the minimum of {minimum}"
+        )
+        if top_up:
+            reason = f"{reason}; topped up with {len(top_up)} related AI items"
+        elif not pool:
+            reason = f"{reason}; no related AI material to top up with"
+        return pool, reason
+
     def _select_items_for_topic_local(
         self,
         items: list[NormalizedNewsItem],
         topic: str,
         limit: int,
     ) -> list[NormalizedNewsItem]:
-        keywords = [word.lower() for word in self.topic_keywords(topic)]
-        unique_items = unique_news_items(items, by_title=True)
-        if not keywords:
-            return unique_items[:limit]
-        ranked = sorted(
-            unique_items,
-            key=lambda item: (
-                sum(1 for word in keywords if word in f"{item.title} {item.summary}".lower()),
-                item.quality_score,
-            ),
-            reverse=True,
+        pool, _ = self.select_topic_pool(
+            items, topic, self.settings.topic_selection_min_items
         )
-        return ranked[:limit]
+        return pool[:limit]
 
     def _build_summary_prompt(self, items: list[NormalizedNewsItem], topic: str) -> str:
         min_chars = self.settings.post_body_min_chars

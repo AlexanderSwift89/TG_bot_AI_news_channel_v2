@@ -389,12 +389,21 @@ seed used until they save a plan of their own.
 - Stored under the `topic_plan` key of `runtime_settings`, which also records who saved the
   revision and when. **Restore from configuration** deletes the row and returns to `.env`.
 - A rubric carries a slug, a Russian and an English name, and its keywords. The slug is
-  generated from the Russian name when the rubric is created and is immutable afterwards:
-  it is what published material is filed under. `weekly_digest` is reserved for the Sunday
-  digest and cannot be claimed.
+  the moderator's to set: it is proposed by transliterating the Russian name and stays
+  editable until the rubric is saved, after which it is immutable — it is what published
+  material is filed under. Lowercase Latin letters, digits and underscore, 2 to 40
+  characters, unique in the catalogue; `weekly_digest` is reserved for the Sunday digest.
+  The console states these rules under the field and refuses to save a plan that breaks
+  them, so a rejected identifier never has to be discovered from a `422`.
 - The GNews query for the day is built from that topic's keywords; RSS+GNews candidates are
   then filtered by thematic relevance, and the topic's *name* — not its slug — is what the
   selection model is asked to judge against.
+- **Keywords decide what a post may cite.** A source has to mention the topic to be used;
+  when a day holds fewer on-topic items than `TOPIC_SELECTION_MIN_ITEMS`, the pool is topped
+  up *to that floor only*, and only from other AI material — never from the raw feed. An
+  article outside the subject (a general-science feed item, say) is never attached to a
+  post, and the reason a day came out short is shown next to the source counts in the
+  moderator's daily brief. Widening the vocabulary is how a moderator widens a thin day.
 - The schedule covers Monday through Friday. Saturday is skipped by the scheduler, and a
   manual Saturday post reuses Friday's topic, because the weekday lookup is clamped to the
   scheduled range. Sunday builds a digest and takes no topic from the plan.

@@ -1005,16 +1005,43 @@
 
     .topic-row-head {
       display: flex;
-      align-items: center;
+      /* The identifier now carries a label and a hint under the input, so the row
+         head aligns on the first line instead of centring on a tall block. */
+      align-items: flex-start;
       justify-content: space-between;
       gap: 12px;
     }
 
-    .topic-slug {
+    .topic-slug-field {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .topic-slug-field .auth-input {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+    }
+
+    .topic-row-head .btn {
+      flex: 0 0 auto;
+      /* Keeps the button on the baseline of the input, not of the label above it. */
+      margin-top: 22px;
+    }
+
+    .topic-slug-hint {
+      margin: 0;
       font-size: 12px;
+      line-height: 1.4;
       color: var(--ink-soft);
       overflow-wrap: anywhere;
+    }
+
+    .topic-slug-hint.is-error {
+      color: var(--danger, #b3261e);
+    }
+
+    .topic-slug-field .auth-input[aria-invalid="true"] {
+      border-color: var(--danger, #b3261e);
     }
 
     .topic-fields {
@@ -2029,6 +2056,12 @@
         "topics.empty": "В справочнике нет ни одной темы. Добавьте тему, чтобы задать расписание недели.",
         "topics.unnamed": "Без названия",
         "topics.nothingToSave": "План пуст: добавьте хотя бы одну тему.",
+        "topics.slugHint": "Латиница в нижнем регистре, цифры и подчёркивание, от 2 до 40 символов. Должен быть уникален в справочнике. Оставьте как есть, чтобы получить его из названия.",
+        "topics.slugLocked": "Идентификатор сохранённой темы менять нельзя: под ним материалы уже числятся в архиве.",
+        "topics.slugInvalid": "Только латиница в нижнем регистре, цифры и подчёркивание, от 2 до 40 символов.",
+        "topics.slugReserved": "Идентификатор «{slug}» зарезервирован за недельным дайджестом.",
+        "topics.slugDuplicate": "Идентификатор «{slug}» уже занят другой темой.",
+        "topics.slugFixFirst": "Исправьте идентификатор темы, прежде чем сохранять план.",
         "ops.title": "Статус ежедневного конвейера",
         "ops.audit": "Надёжность и аудит",
         "ops.auditText": "Каждый этап пишет события в SQLite:",
@@ -2247,6 +2280,12 @@
         "topics.empty": "The catalogue is empty. Add a topic to build the week schedule.",
         "topics.unnamed": "Untitled",
         "topics.nothingToSave": "The plan is empty: add at least one topic.",
+        "topics.slugHint": "Lowercase Latin letters, digits and underscore, 2 to 40 characters. Must be unique in the catalogue. Leave it alone to derive it from the name.",
+        "topics.slugLocked": "A saved topic keeps its identifier: material is already filed under it.",
+        "topics.slugInvalid": "Lowercase Latin letters, digits and underscore only, 2 to 40 characters.",
+        "topics.slugReserved": "“{slug}” is reserved for the weekly digest.",
+        "topics.slugDuplicate": "“{slug}” already belongs to another topic.",
+        "topics.slugFixFirst": "Fix the topic identifier before saving the plan.",
         "ops.title": "Daily pipeline status",
         "ops.audit": "Reliability and audit",
         "ops.auditText": "Every stage records events in SQLite:",
@@ -3945,6 +3984,28 @@
       return out.replace(/_+/g, "_").replace(/^_|_$/g, "").slice(0, 40);
     }
 
+    // Mirrors SLUG_PATTERN and RESERVED_SLUGS in app/topic_plan.py. The server stays
+    // the authority -- this only lets the moderator see the problem while typing
+    // instead of after a rejected save.
+    const TOPIC_SLUG_PATTERN = /^[a-z0-9_]{2,40}$/;
+    const RESERVED_TOPIC_SLUGS = new Set(["weekly_digest"]);
+
+    function topicSlugProblem(slug, row) {
+      const value = String(slug || "");
+      if (!TOPIC_SLUG_PATTERN.test(value)) return t("topics.slugInvalid");
+      if (RESERVED_TOPIC_SLUGS.has(value)) {
+        return t("topics.slugReserved", { slug: value });
+      }
+      const clash = (topicPlanDraft ? topicPlanDraft.topics : [])
+        .some((other) => other !== row && other.slug === value);
+      return clash ? t("topics.slugDuplicate", { slug: value }) : "";
+    }
+
+    function topicPlanHasSlugProblem() {
+      return (topicPlanDraft ? topicPlanDraft.topics : [])
+        .some((row) => topicSlugProblem(row.slug, row));
+    }
+
     function uniqueTopicSlug(base, ignoreRow) {
       const taken = new Set(
         (topicPlanDraft ? topicPlanDraft.topics : [])
@@ -4021,27 +4082,26 @@
 
         const head = document.createElement("div");
         head.className = "topic-row-head";
-        const slug = document.createElement("span");
-        slug.className = "topic-slug";
-        slug.textContent = `${t("topics.slug")}: ${row.slug}`;
+        const slugField = buildTopicSlugField(row);
         const remove = document.createElement("button");
         remove.className = "btn reject";
         remove.type = "button";
         remove.textContent = t("topics.remove");
         remove.disabled = !topicsEditable();
         remove.addEventListener("click", () => removeTopicRow(row));
-        head.append(slug, remove);
+        head.append(slugField.field, remove);
 
         const fields = document.createElement("div");
         fields.className = "topic-fields";
         fields.appendChild(buildTopicField("topics.nameRu", row.label_ru, null, (value) => {
           row.label_ru = value;
           // A row that has never been saved still owns its slug, so the identifier
-          // keeps tracking the name. A saved row's slug is immutable: material already
-          // published under it must keep resolving.
-          if (row.is_new) {
+          // keeps tracking the name -- until the moderator types one themselves, which
+          // sets `slug_touched` and makes their value authoritative. A saved row's slug
+          // is immutable: material already published under it must keep resolving.
+          if (row.is_new && !row.slug_touched) {
             row.slug = uniqueTopicSlug(slugifyTopic(value), row);
-            slug.textContent = `${t("topics.slug")}: ${row.slug}`;
+            slugField.sync();
             retargetScheduleForRow(row);
           }
           renderTopicSchedule();
@@ -4059,6 +4119,70 @@
         card.append(head, fields);
         topicsRows.appendChild(card);
       });
+    }
+
+    function buildTopicSlugField(row) {
+      const locked = !row.is_new;
+      const field = document.createElement("div");
+      field.className = "topic-field topic-slug-field";
+      const label = document.createElement("label");
+      label.className = "label";
+      label.textContent = t("topics.slug");
+      const input = document.createElement("input");
+      input.className = "auth-input";
+      input.type = "text";
+      input.value = row.slug || "";
+      input.spellcheck = false;
+      input.autocapitalize = "none";
+      input.disabled = locked || !topicsEditable();
+      const id = `topicSlug-${Math.random().toString(36).slice(2, 10)}`;
+      input.id = id;
+      label.setAttribute("for", id);
+
+      const hint = document.createElement("p");
+      hint.className = "topic-slug-hint";
+      hint.id = `${id}-hint`;
+      input.setAttribute("aria-describedby", hint.id);
+
+      function refreshHint() {
+        const problem = locked ? "" : topicSlugProblem(row.slug, row);
+        // A locked row explains why it cannot change; an editable one shows the
+        // constraint until it is broken, then the specific breach.
+        hint.textContent = locked ? t("topics.slugLocked") : (problem || t("topics.slugHint"));
+        hint.classList.toggle("is-error", Boolean(problem));
+        input.setAttribute("aria-invalid", String(Boolean(problem)));
+      }
+
+      function sync() {
+        input.value = row.slug || "";
+        refreshHint();
+      }
+
+      input.addEventListener("input", () => {
+        row.slug_touched = true;
+        const previous = row.slug;
+        row.slug = input.value.trim().toLowerCase();
+        // Keep the week schedule pointing at this row while its identifier changes,
+        // so a rename cannot silently drop the topic off a weekday.
+        scheduledWeekdays().forEach((day) => {
+          if (topicPlanDraft.schedule[day] === previous) {
+            topicPlanDraft.schedule[day] = row.slug;
+          }
+        });
+        // Only the hint is repainted while typing. Writing the normalised value back
+        // into the box on every keystroke would drag the caret to the end, so an
+        // edit in the middle of an identifier became impossible.
+        refreshHint();
+        renderTopicSchedule();
+      });
+
+      // Leaving the field is where the value is normalised on screen, so what the
+      // moderator sees is exactly what will be sent.
+      input.addEventListener("change", sync);
+
+      sync();
+      field.append(label, input, hint);
+      return { field, sync };
     }
 
     function retargetScheduleForRow(row) {
@@ -4241,6 +4365,10 @@
       if (topicsSaveInFlight || !topicPlanDraft) return;
       if (!topicPlanDraft.topics.length) {
         showToast(t("topics.nothingToSave"), "error");
+        return;
+      }
+      if (topicPlanHasSlugProblem()) {
+        showToast(t("topics.slugFixFirst"), "error");
         return;
       }
       const payload = topicPlanPayload();

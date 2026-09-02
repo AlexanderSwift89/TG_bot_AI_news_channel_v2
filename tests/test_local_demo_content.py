@@ -275,7 +275,17 @@ def test_offline_ingest_builds_review_cover_and_source_metrics() -> None:
     assert draft.metadata["topic_label"] == "LLM и агенты"
     assert int(draft.metadata["rss_count"]) == 10
     assert int(draft.metadata["gnews_count"]) == 5
-    assert int(draft.metadata["selected_count"]) == service.settings.items_per_post
+    # The corpus holds 15 items, five per topic. A post cites the five that belong
+    # to its topic instead of being padded to `items_per_post` with the other ten:
+    # a source list is the evidence the post rests on, not a fixed-length block.
+    assert int(draft.metadata["selected_count"]) == 5
+    assert len(draft.source_links) == 5
+    # Every listed source has to be about the topic the post was written on.
+    vocabulary = service.generator.topic_keywords("llm_and_agents")
+    assert all(
+        any(word.lower() in link["title"].lower() for word in vocabulary)
+        for link in draft.source_links
+    )
     prompt_logs = json.loads(draft.metadata["prompt_logs_json"])
     assert isinstance(prompt_logs, list)
     assert prompt_logs
@@ -305,7 +315,7 @@ def test_pipeline_summary_uses_draft_metadata_not_body_title() -> None:
     assert pipeline.status_code == 200
     summary = pipeline.json()["summary"]
     assert summary["topic"] == "LLM и агенты"
-    assert "Selected: 10" in summary["sources"]
+    assert "Selected: 5" in summary["sources"]
     assert "RSS: 10" in summary["sources"]
     assert summary["moderation"] == "Awaiting decision"
     assert isinstance(pipeline.json().get("prompt_logs"), list)

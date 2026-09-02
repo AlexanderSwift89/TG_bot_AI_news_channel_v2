@@ -838,11 +838,19 @@ class AINewsService:
         )
         candidate_pool = thematic_candidates
         if len(thematic_candidates) < self.settings.topic_selection_min_items:
-            candidate_pool = normalized
+            # Widening the pool must not abandon the topic. The previous fallback
+            # handed the whole normalized feed to the generator, so a thin day
+            # attached whatever else had been fetched -- an article about spiders
+            # ended up under `Источники` of a post about AI in industry. The pool
+            # is widened by keyword relevance instead, and a day with nothing
+            # relevant stays short: fewer honest sources beat ten unrelated ones.
+            candidate_pool = self.generator.filter_items_by_topic(normalized, resolved_topic)
             thematic_reason = (
                 f"topic fallback for '{resolved_topic}': "
                 f"selected {len(thematic_candidates)} items, "
-                f"minimum required {self.settings.topic_selection_min_items}"
+                f"minimum required {self.settings.topic_selection_min_items}; "
+                f"widened to {len(candidate_pool)} keyword-relevant items "
+                f"out of {len(normalized)} fetched"
             )
         selected, fallback_reason = select_items_with_ratio(
             candidate_pool,

@@ -323,6 +323,13 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         warnings = (metadata.get("source_warnings") or "").strip()
         if warnings:
             sources = f"{sources} · {warnings[:240]}"
+        # A post now carries only sources relevant to its topic, so a thin day
+        # shows fewer than `items_per_post`. Without the reason next to the count
+        # that looks like a silent failure, and the moderator cannot tell a quiet
+        # day apart from a topic vocabulary that needs widening.
+        selection_reason = (metadata.get("topic_selection_reason") or "").strip()
+        if selection_reason:
+            sources = f"{sources} · {selection_reason[:240]}"
         return {
             "topic": topic,
             "topic_label_en": metadata.get("topic_label_en") or topic,

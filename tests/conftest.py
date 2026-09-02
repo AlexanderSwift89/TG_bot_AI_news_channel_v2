@@ -41,6 +41,14 @@ def settings() -> Settings:
         max_regenerate_attempts=0,
         post_body_min_chars=900,
         post_body_max_chars=1400,
+        # A source now has to mention the topic to be used by a post, so the shared
+        # synthetic feed ("AI update RU 1") needs a vocabulary that admits it. Tests
+        # about dedup, translation or review must not depend on thematic selection;
+        # the selection contract itself is covered by `test_source_relevance.py`.
+        topic_keywords={
+            topic: ["ai", "ии", *keywords]
+            for topic, keywords in Settings().topic_keywords.items()
+        },
     )
 
 

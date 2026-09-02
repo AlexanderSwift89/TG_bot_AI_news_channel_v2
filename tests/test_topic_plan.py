@@ -13,7 +13,13 @@ from app.db import Database
 from app.moderation_api import build_app
 from app.models import RawNewsItem
 from app.service import TOPIC_PLAN_SETTING_KEY, AINewsService
-from app.topic_plan import default_plan, parse_plan, validate_plan_payload
+from app.topic_plan import (
+    RESERVED_SLUGS,
+    SLUG_PATTERN,
+    default_plan,
+    parse_plan,
+    validate_plan_payload,
+)
 
 INDEX_HTML = Path(__file__).resolve().parents[1] / "app" / "static" / "index.html"
 AUTH_HEADERS = {"X-Moderator-Token": "test-token"}
@@ -406,6 +412,12 @@ TOPIC_I18N_KEYS = (
     "topics.saveFailed",
     "topics.removeBlocked",
     "topics.empty",
+    "topics.slugHint",
+    "topics.slugLocked",
+    "topics.slugInvalid",
+    "topics.slugReserved",
+    "topics.slugDuplicate",
+    "topics.slugFixFirst",
 )
 
 
@@ -446,3 +458,62 @@ def test_the_console_talks_to_the_topics_endpoints() -> None:
     assert '"/api/moderation/topics/reset"' in html
     # The plan is reloaded on every authentication transition, as the providers are.
     assert html.count("await loadTopicPlan();") == 3
+
+
+def test_the_identifier_is_an_editable_field_with_its_own_hint() -> None:
+    """The moderator types the identifier; the rules are stated under the field."""
+    html = _index_html()
+
+    assert "function buildTopicSlugField(row)" in html
+    # An input, not the read-only caption it replaced.
+    assert 'field.className = "topic-field topic-slug-field"' in html
+    assert 'hint.className = "topic-slug-hint"' in html
+    # The hint is wired to the field for a screen reader, not merely placed near it.
+    assert 'input.setAttribute("aria-describedby", hint.id)' in html
+
+
+def test_the_console_validates_an_identifier_the_way_the_server_does() -> None:
+    html = _index_html()
+
+    assert f"const TOPIC_SLUG_PATTERN = /{SLUG_PATTERN.pattern}/;" in html
+    for slug in RESERVED_SLUGS:
+        assert f'RESERVED_TOPIC_SLUGS = new Set(["{slug}"]);' in html
+    # A broken identifier stops the save instead of travelling to a 422.
+    assert "if (topicPlanHasSlugProblem()) {" in html
+
+
+def test_a_typed_identifier_is_not_overwritten_by_the_name() -> None:
+    html = _index_html()
+
+    # Deriving the slug from the name stops once the moderator has typed one.
+    assert "if (row.is_new && !row.slug_touched) {" in html
+    assert "row.slug_touched = true;" in html
+
+
+def _slug_field_source(html: str) -> str:
+    start = html.index("function buildTopicSlugField(row)")
+    return html[start : html.index("function retargetScheduleForRow", start)]
+
+
+def test_typing_an_identifier_does_not_rewrite_the_field_under_the_caret() -> None:
+    """Repainting the value on every keystroke would send the caret to the end."""
+    field = _slug_field_source(_index_html())
+    handler_start = field.index('input.addEventListener("input"')
+    # Up to the next listener: the handler body holds a nested forEach, so slicing
+    # at the first "});" would cut it short and pass on a fragment.
+    typing_handler = field[
+        handler_start : field.index('input.addEventListener("change"', handler_start)
+    ]
+
+    assert "refreshHint();" in typing_handler
+    assert "input.value =" not in typing_handler
+    # Normalisation happens when the field is left, so what is shown is what is sent.
+    assert 'input.addEventListener("change", sync);' in field
+
+
+def test_a_saved_topic_keeps_its_identifier() -> None:
+    """Material is filed under the slug, so only an unsaved row may change it."""
+    field = _slug_field_source(_index_html())
+
+    assert "const locked = !row.is_new;" in field
+    assert "input.disabled = locked || !topicsEditable();" in field

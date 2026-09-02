@@ -477,19 +477,27 @@ fallback ran, the credit is `Local`.
 
 1. Sign in and open the **Тематики** tab: the topic catalogue on the left, the
    Monday-Friday schedule on the right.
-2. Rename a topic, edit its keywords, or press `Добавить тему`: the identifier of
-   a new topic is transliterated from its Russian name and becomes immutable once
-   saved.
-3. Assign topics to weekdays and press `Сохранить план`.
-4. Check it through the API:
+2. Rename a topic, edit its keywords, or press `Добавить тему`. The identifier is
+   proposed by transliterating the Russian name but is the moderator's to set: the
+   field stays editable until the topic is saved, with its constraints spelled out
+   underneath. Editing it by hand stops it from following the name. Once saved it is
+   immutable -- material is filed under it.
+3. Keywords decide which sources a post may cite: material that never mentions the
+   topic is not used. When a day holds fewer such items than
+   `TOPIC_SELECTION_MIN_ITEMS`, the pool is topped up to that floor only, and only
+   from other AI material. The reason a day came out short is shown in the daily
+   brief next to the source counts.
+4. Assign topics to weekdays and press `Сохранить план`.
+5. Check it through the API:
 
 ```bash
 curl -sS "$BASE_URL/api/moderation/topics" -H "X-Moderator-Token: $MODERATOR_TOKEN"
 curl -sS -X POST "$BASE_URL/api/moderation/topics"   -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json"   -d '{"topics":[{"slug":"ai_ethics","label_ru":"Этика ИИ","label_en":"AI ethics","keywords":["ethics","bias"]}],"schedule":{"0":"ai_ethics","1":"ai_ethics","2":"ai_ethics","3":"ai_ethics","4":"ai_ethics"}}'
 ```
 
-5. Generate a draft for an assigned weekday: the material card shows the new
+6. Generate a draft for an assigned weekday: the material card shows the new
    topic, and the prompt log (`topic_selection`) carries its name and keywords.
+   Check that every source of the finished post belongs to that topic.
 
 The plan is stored in `runtime_settings` under the `topic_plan` key and survives a
 restart. A saved revision governs every following week until the moderator edits

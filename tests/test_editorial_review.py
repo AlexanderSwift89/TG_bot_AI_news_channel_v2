@@ -535,7 +535,7 @@ def _normalized_items() -> list:
         [
             RawNewsItem(
                 source_name="rss",
-                title=f"Модель ускоряет разработку {idx}",
+                title=f"Нейросетевая модель ускоряет разработку {idx}",
                 url=f"https://example.ru/news/{idx}",
                 language="ru",
                 published_at=now,
@@ -606,7 +606,7 @@ def test_the_draft_carries_the_review_protocol_and_the_dialogue_into_the_console
     raw = [
         RawNewsItem(
             source_name="rss",
-            title=f"Модель ускоряет разработку {idx}",
+            title=f"Нейросетевая модель ускоряет разработку {idx}",
             url=f"https://example.ru/news/{idx}",
             language="ru",
             published_at=datetime.now(UTC).replace(tzinfo=None),
