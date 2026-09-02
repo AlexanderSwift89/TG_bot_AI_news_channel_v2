@@ -76,7 +76,7 @@ Notes:
 - `SOURCE_PROVIDER=local` or `auto` with empty `RSS_URLS` and empty `GNEWS_API_KEY` uses the built-in demo corpus. If `RSS_URLS` or a GNews key is set, the collector fetches **current articles** from those feeds even under `local`/`auto`: title, description, and the article permalink, not the feed URL itself.
 - Daily thematic selection is LLM-first; if provider selection fails, keyword fallback is used and logged in draft metadata.
 - `SOURCE_PROVIDER=auto` uses the demo corpus only when both `RSS_URLS` and `GNEWS_API_KEY` are empty. If feeds or a GNews key are configured, live items are used; `real` always uses the network.
-- `PUBLISH_TIME` must be `HH:MM`.
+- `PUBLISH_TIME` must be `HH:MM` in 24-hour form (`00:00`–`23:59`).
 - `RU_RATIO + EN_RATIO` must equal `1.0`.
 - Keep `IMAGE_REQUIRED=true` and `POST_WITHOUT_IMAGE_ALLOWED=false` unless intentionally testing edge cases.
 
@@ -551,8 +551,9 @@ posts it was built from.
 
 1. Sign in and open **Release control**: the `Время публикации` card is at the top of the
    right sidebar.
-2. Set when posts go out and press `Сохранить время`. The value applies to every
-   scheduled publication.
+2. Set when posts go out with the hour (`00`–`23`) and minute (`00`–`59`) pickers —
+   any time from `00:00` to `23:59` — and press `Сохранить время`. The value applies
+   to every scheduled publication.
 3. The hint under the field names the effective time, the timezone and when the draft
    preparation window opens; after a save it also names who set it and when.
 4. Check it through the API:
@@ -569,6 +570,8 @@ The value is stored in `runtime_settings` under the `publish_time` key and survi
 restart. One rule validates it for both paths -- `normalize_publish_time()` in
 `app/calendar_logic.py` -- so `25:00` and `9:00` are refused with `422` from the console
 exactly as they are from the configuration, and the working value is left untouched.
+The console picker is two selects, hours `00`–`23` and minutes `00`–`59`, covering the
+full day from `00:00` to `23:59` without following the OS 12-hour clock.
 
 The draft preparation window moves with the publication time: it opens at `publish_time`
 minus `DRAFT_LEAD_TIME_HOURS`, never before `00:00` of the same day. The change reaches
@@ -790,7 +793,7 @@ Symptoms:
 - App exits immediately with `ValueError` from settings.
 
 Checks:
-- `PUBLISH_TIME` must be `HH:MM` in 24h format.
+- `PUBLISH_TIME` must be `HH:MM` in 24h format (`00:00`–`23:59`).
 - `TIMEZONE` must be valid IANA zone (example: `Europe/Moscow`).
 - `RU_RATIO + EN_RATIO == 1.0`.
 - `MODERATOR_TOKEN` length is at least 8 chars.

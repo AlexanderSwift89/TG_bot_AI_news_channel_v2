@@ -24,7 +24,7 @@ def day_decision(target_date: date) -> CalendarDecision:
 
 
 def normalize_publish_time(value: str) -> str:
-    """Validated `HH:MM`, or `ValueError` naming what is wrong with it.
+    """Validated `HH:MM` from `00:00` to `23:59`, or `ValueError` naming what is wrong.
 
     The rule lives here rather than in `Settings` because it now has two callers:
     the `.env` validator at startup and the moderator changing the time in the

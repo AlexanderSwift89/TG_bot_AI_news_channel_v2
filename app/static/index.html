@@ -1120,6 +1120,44 @@
       gap: 8px;
     }
 
+    /* Native `type="time"` follows the OS locale and often becomes a 12-hour
+       AM/PM clock. These two selects are the 24-hour day: 00:00 through 23:59. */
+    .publish-time-picker {
+      display: flex;
+      align-items: flex-end;
+      gap: 8px;
+      width: max-content;
+      max-width: 100%;
+    }
+
+    .publish-time-unit {
+      display: grid;
+      gap: 6px;
+    }
+
+    .publish-time-unit .label {
+      margin-bottom: 0;
+      font-size: 11px;
+    }
+
+    .publish-time-picker select.auth-input {
+      width: 5.75rem;
+      min-width: 5.75rem;
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+      text-align: center;
+      text-align-last: center;
+    }
+
+    .publish-time-separator {
+      height: 44px;
+      font-size: 22px;
+      font-weight: 700;
+      line-height: 44px;
+      color: var(--ink);
+      user-select: none;
+    }
+
     .review-group {
       display: grid;
       gap: 8px;
@@ -1870,9 +1908,19 @@
         <div class="label" data-i18n="publishTime.title">Время публикации</div>
         <div class="publish-time-settings">
           <div class="publish-time-field">
-            <label class="label" for="publishTimeInput" data-i18n="publishTime.field">Время выхода постов</label>
-            <input class="auth-input" id="publishTimeInput" type="time" step="60"
-                   aria-describedby="publishTimeHint" />
+            <div class="label" id="publishTimeFieldLabel" data-i18n="publishTime.field">Время выхода постов</div>
+            <div class="publish-time-picker" role="group"
+                 aria-labelledby="publishTimeFieldLabel" aria-describedby="publishTimeHint">
+              <div class="publish-time-unit">
+                <label class="label" for="publishTimeHourSelect" data-i18n="publishTime.hour">Часы</label>
+                <select class="auth-input" id="publishTimeHourSelect"></select>
+              </div>
+              <span class="publish-time-separator" aria-hidden="true">:</span>
+              <div class="publish-time-unit">
+                <label class="label" for="publishTimeMinuteSelect" data-i18n="publishTime.minute">Минуты</label>
+                <select class="auth-input" id="publishTimeMinuteSelect"></select>
+              </div>
+            </div>
           </div>
           <div class="publish-time-actions">
             <button class="btn approve" id="savePublishTimeBtn" type="button" data-i18n="publishTime.save">Сохранить время</button>
@@ -2198,6 +2246,8 @@
         "ops.title": "Статус ежедневного конвейера",
         "publishTime.title": "Время публикации",
         "publishTime.field": "Время выхода постов",
+        "publishTime.hour": "Часы",
+        "publishTime.minute": "Минуты",
         "publishTime.save": "Сохранить время",
         "publishTime.reset": "Вернуть из конфигурации",
         "publishTime.loading": "Загружаем время публикации\u2026",
@@ -2462,6 +2512,8 @@
         "ops.title": "Daily pipeline status",
         "publishTime.title": "Publication time",
         "publishTime.field": "When posts go out",
+        "publishTime.hour": "Hours",
+        "publishTime.minute": "Minutes",
         "publishTime.save": "Save time",
         "publishTime.reset": "Restore from configuration",
         "publishTime.loading": "Loading the publication time\u2026",
@@ -2660,10 +2712,59 @@
     const imageProviderSelect = document.getElementById("imageProviderSelect");
     const saveProvidersBtn = document.getElementById("saveProvidersBtn");
     const providerHint = document.getElementById("providerHint");
-    const publishTimeInput = document.getElementById("publishTimeInput");
+    const publishTimeHourSelect = document.getElementById("publishTimeHourSelect");
+    const publishTimeMinuteSelect = document.getElementById("publishTimeMinuteSelect");
     const savePublishTimeBtn = document.getElementById("savePublishTimeBtn");
     const resetPublishTimeBtn = document.getElementById("resetPublishTimeBtn");
     const publishTimeHint = document.getElementById("publishTimeHint");
+    // Hours 00-23 and minutes 00-59: a full civil day, independent of the OS
+    // 12-hour clock that a native `type="time"` input would follow.
+    const PUBLISH_TIME_HOUR_COUNT = 24;
+    const PUBLISH_TIME_MINUTE_COUNT = 60;
+
+    function padTimePart(value) {
+      return String(value).padStart(2, "0");
+    }
+
+    function fillPublishTimeSelect(select, count) {
+      const fragment = document.createDocumentFragment();
+      for (let value = 0; value < count; value += 1) {
+        const option = document.createElement("option");
+        const label = padTimePart(value);
+        option.value = label;
+        option.textContent = label;
+        fragment.appendChild(option);
+      }
+      select.replaceChildren(fragment);
+      select.selectedIndex = -1;
+    }
+
+    fillPublishTimeSelect(publishTimeHourSelect, PUBLISH_TIME_HOUR_COUNT);
+    fillPublishTimeSelect(publishTimeMinuteSelect, PUBLISH_TIME_MINUTE_COUNT);
+
+    function publishTimePickerBusy() {
+      return document.activeElement === publishTimeHourSelect
+        || document.activeElement === publishTimeMinuteSelect;
+    }
+
+    function readPublishTime() {
+      const hour = publishTimeHourSelect.value;
+      const minute = publishTimeMinuteSelect.value;
+      if (!hour || !minute) return "";
+      return `${hour}:${minute}`;
+    }
+
+    function writePublishTime(value) {
+      const match = /^(\d{2}):(\d{2})$/.exec((value || "").trim());
+      if (!match) {
+        publishTimeHourSelect.selectedIndex = -1;
+        publishTimeMinuteSelect.selectedIndex = -1;
+        return;
+      }
+      publishTimeHourSelect.value = match[1];
+      publishTimeMinuteSelect.value = match[2];
+    }
+
     const quotaInput = document.getElementById("quotaInput");
     const saveQuotaBtn = document.getElementById("saveQuotaBtn");
     const resetQuotaBtn = document.getElementById("resetQuotaBtn");
@@ -4165,21 +4266,21 @@
     function renderPublishTime(data) {
       publishTimeSettings = data || null;
       const editable = isModeratorAuthorized && !publishTimeSaveInFlight;
-      [publishTimeInput, savePublishTimeBtn, resetPublishTimeBtn].forEach((node) => {
+      [publishTimeHourSelect, publishTimeMinuteSelect, savePublishTimeBtn, resetPublishTimeBtn].forEach((node) => {
         node.disabled = !editable;
         node.setAttribute("aria-disabled", String(!editable));
       });
       if (!publishTimeSettings) {
-        publishTimeInput.value = "";
+        writePublishTime("");
         publishTimeHint.textContent = isModeratorAuthorized
           ? t("publishTime.loadFailed")
           : t("publishTime.authRequired");
         return;
       }
-      // Only overwrite the box when it is not being edited, so a save that
-      // re-renders mid-typing does not fight the moderator for the field.
-      if (document.activeElement !== publishTimeInput) {
-        publishTimeInput.value = publishTimeSettings.publish_time || "";
+      // Only overwrite the picker when it is not being edited, so a save that
+      // re-renders mid-choice does not fight the moderator for the field.
+      if (!publishTimePickerBusy()) {
+        writePublishTime(publishTimeSettings.publish_time || "");
       }
       // `reset` is only meaningful once there is something to reset.
       resetPublishTimeBtn.disabled = !editable || !publishTimeSettings.is_custom;
@@ -4211,8 +4312,8 @@
 
     async function savePublishTime() {
       if (publishTimeSaveInFlight || !publishTimeSettings) return;
-      const value = publishTimeInput.value.trim();
-      // `type="time"` yields an empty string when the box holds an incomplete time.
+      const value = readPublishTime();
+      // Both selects are filled 00-23 / 00-59; an empty value means nothing is chosen.
       if (!/^\d{2}:\d{2}$/.test(value)) {
         publishTimeHint.textContent = t("publishTime.invalid");
         return;

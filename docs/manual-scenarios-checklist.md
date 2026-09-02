@@ -217,7 +217,10 @@ The pytest command is a focused automated baseline (including offline demo / RSS
      curl -sS "$BASE_URL/api/moderation/schedule" -H "X-Moderator-Token: $MODERATOR_TOKEN"
      ```
      Verify `is_custom` is `false` on an untouched service and `publish_time` equals `PUBLISH_TIME` from `.env`.
-  2. Save a new time. Verify the hint names who set it and when, and that `draft_window_opens_at` moved with it.
+  2. Open the hour (`00`–`23`) and minute (`00`–`59`) pickers and confirm they cover
+     a full day from `00:00` to `23:59`. Save `00:00`, then `23:59`, then a midday
+     time. Verify the hint names who set it and when, and that `draft_window_opens_at`
+     moved with it.
   3. Restart the service and verify the saved time is still in effect.
   4. Enter an invalid time (`25:00`, `9:00`) through the API. Verify `422` and that the working value is unchanged.
   5. Give one approved post its own moment (**Editorial desk -> Время публикации**), then change the service-wide time. Verify the post keeps its own moment.

@@ -220,6 +220,19 @@ def test_the_endpoints_require_a_moderator(settings: Settings) -> None:
     assert client.post("/api/moderation/schedule/reset").status_code == 401
 
 
+@pytest.mark.parametrize("value", ["00:00", "23:59"])
+def test_the_edges_of_the_day_are_accepted_over_http(settings: Settings, value: str) -> None:
+    """The picker offers 00:00-23:59; the API must accept both ends of that range."""
+    client = _client(_service(settings))
+
+    response = client.post(
+        "/api/moderation/schedule", json={"publish_time": value}, headers=AUTH
+    )
+
+    assert response.status_code == 200
+    assert response.json()["publish_time"] == value
+
+
 def test_saving_over_http_returns_the_stored_setting(settings: Settings) -> None:
     client = _client(_service(settings))
 
@@ -262,6 +275,8 @@ def test_resetting_over_http_restores_the_configuration(settings: Settings) -> N
 SCHEDULE_I18N_KEYS = (
     "publishTime.title",
     "publishTime.field",
+    "publishTime.hour",
+    "publishTime.minute",
     "publishTime.save",
     "publishTime.reset",
     "publishTime.loading",
@@ -294,13 +309,29 @@ def test_the_console_offers_a_time_field_in_release_control() -> None:
     """The setting belongs where the tab already reports when material goes out."""
     html = _index_html()
 
-    assert 'id="publishTimeInput"' in html
-    assert 'type="time"' in html
+    assert 'id="publishTimeHourSelect"' in html
+    assert 'id="publishTimeMinuteSelect"' in html
     assert 'id="savePublishTimeBtn"' in html
     assert 'id="resetPublishTimeBtn"' in html
+    assert 'id="publishTimeInput"' not in html
     # It sits in the Release control panel, not in the per-post schedule group.
     ops = html[html.index('<section id="ops"') : html.index("</section>", html.index('<section id="ops"'))]
-    assert 'id="publishTimeInput"' in ops
+    assert 'id="publishTimeHourSelect"' in ops
+    assert 'id="publishTimeMinuteSelect"' in ops
+    # The markup itself must not be a native time input (comments elsewhere may
+    # mention `type="time"` as the thing we replaced).
+    assert 'type="time"' not in ops
+
+
+def test_the_console_picker_covers_a_full_day() -> None:
+    """Hours 00-23 and minutes 00-59 are the civil day; 24:00 is not a valid HH:MM."""
+    html = _index_html()
+
+    assert "const PUBLISH_TIME_HOUR_COUNT = 24;" in html
+    assert "const PUBLISH_TIME_MINUTE_COUNT = 60;" in html
+    assert "fillPublishTimeSelect(publishTimeHourSelect, PUBLISH_TIME_HOUR_COUNT);" in html
+    assert "fillPublishTimeSelect(publishTimeMinuteSelect, PUBLISH_TIME_MINUTE_COUNT);" in html
+    assert "function padTimePart(value)" in html
 
 
 def test_the_console_talks_to_the_schedule_endpoints() -> None:
