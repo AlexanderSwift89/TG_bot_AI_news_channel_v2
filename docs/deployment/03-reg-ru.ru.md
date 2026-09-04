@@ -164,7 +164,7 @@ GitHub Actions кладёт в каталог сайта frontend-артефак
 | Файл | Содержимое |
 |---|---|
 | `index.html` | публичная лента AI News Desk и кабинет модератора |
-| `runtime-config.js` | `apiBaseUrl` = `https://api.ainewsdesk.ru`, `yandexLoginEnabled` = значение `YANDEX_OAUTH_ENABLED` на API |
+| `runtime-config.js` | `apiBaseUrl` = `https://api.ainewsdesk.ru`, без `demoLoginEnabled`; `yandexLoginEnabled` = значение `PRODUCTION_YANDEX_LOGIN_ENABLED` (должно совпадать с `YANDEX_OAUTH_ENABLED` на API) |
 | `favicon.ico` | ICO со слоями 32×32 и 256×256 |
 | `apple-touch-icon.png` | 256×256, домашний экран iOS |
 | `icon-192.png`, `icon-512.png` | 256×256 PNG; `icon-192.png` — favicon для Google/Яндекс |

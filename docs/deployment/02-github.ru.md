@@ -59,6 +59,10 @@ Yandex Cloud ВМ и выкладывает frontend на REG.RU.
 пути: workflow валидирует это на шаге *Validate deployment configuration* и падает
 при несоответствии.
 
+Кнопка Yandex ID на статическом сайте включается отдельной переменной
+`PRODUCTION_YANDEX_LOGIN_ENABLED` — см. [06-access-manual-setup.ru.md](06-access-manual-setup.ru.md).
+Публичный smoke сравнивает её с `yandexLoginEnabled` в `runtime-config.js`.
+
 **Проверка.** В таблице Variables ровно четыре строки с ожидаемыми значениями.
 
 ## 4. Добавьте environment secrets
@@ -129,7 +133,9 @@ SSH-сессия. Сам по себе `ssh-keyscan` подлинность се
      health-check, авто-откат при неудаче;
    - *Build REG.RU frontend artifact* — генерация `index.html`, `runtime-config.js`, favicon, `robots.txt` и `sitemap.xml`;
    - *Deploy frontend to REG.RU over SFTP* — загрузка статики сайта;
-   - *Verify public deployment* — публичный smoke-тест API и сайта.
+   - *Verify public deployment* — публичный smoke-тест API и сайта, включая
+     `runtime-config.js` (`apiBaseUrl`, нет `demoLoginEnabled`,
+     `yandexLoginEnabled` совпадает с `PRODUCTION_YANDEX_LOGIN_ENABLED`).
 
 **Проверка.** Job `deploy` зеленый; на странице **Settings → Environments →
 production** появилась запись деплоя со ссылкой на `PRODUCTION_FRONTEND_URL`.

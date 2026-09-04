@@ -225,6 +225,7 @@ def test_runtime_config_exposes_environment_safe_ui_settings(settings, service) 
     assert response.status_code == 200
     assert '"apiBaseUrl": "https://api.signal-desk.example"' in response.text
     assert "demoLoginEnabled" not in response.text
+    assert "yandexLoginEnabled" in response.text
     assert response.headers["cache-control"] == "no-store"
 
 

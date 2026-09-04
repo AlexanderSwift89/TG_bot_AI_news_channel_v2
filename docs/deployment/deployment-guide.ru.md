@@ -348,6 +348,9 @@ CI загружает:
 `runtime-config.js` генерируется из `PRODUCTION_API_BASE_URL`, а canonical,
 Open Graph, `robots.txt` и `sitemap.xml` — из `PRODUCTION_FRONTEND_URL`;
 демо-вход удалён из кабинета целиком, поэтому флага `demoLoginEnabled` больше нет.
+Публичный smoke (`deploy/smoke-test.sh`) проверяет именно это: `apiBaseUrl`
+совпадает с `PRODUCTION_API_BASE_URL`, `demoLoginEnabled` отсутствует,
+`yandexLoginEnabled` совпадает с `PRODUCTION_YANDEX_LOGIN_ENABLED`.
 
 В REG.RU включите HTTPS. Для `index.html` и `runtime-config.js` используйте `Cache-Control: no-cache` или короткий TTL, если панель хостинга позволяет управлять заголовками.
 
@@ -368,6 +371,7 @@ Open Graph, `robots.txt` и `sitemap.xml` — из `PRODUCTION_FRONTEND_URL`;
 |---|---|
 | `PRODUCTION_API_BASE_URL` | `https://api.ainewsdesk.ru` |
 | `PRODUCTION_FRONTEND_URL` | `https://ainewsdesk.ru` |
+| `PRODUCTION_YANDEX_LOGIN_ENABLED` | `true` или не задана (`false`) |
 | `REG_RU_REMOTE_PATH` | `/var/www/<пользователь>/data/www/ainewsdesk.ru` |
 | `REG_RU_SFTP_PORT` | `22` |
 
@@ -452,6 +456,19 @@ sh deploy/smoke-test.sh \
   https://api.ainewsdesk.ru \
   https://ainewsdesk.ru
 ```
+
+Если Yandex ID включён на проде, задайте ту же переменную, что и CI:
+
+```bash
+YANDEX_LOGIN_ENABLED=true sh deploy/smoke-test.sh \
+  https://api.ainewsdesk.ru \
+  https://ainewsdesk.ru
+```
+
+Smoke, среди прочего, читает `https://ainewsdesk.ru/runtime-config.js` и
+проверяет `apiBaseUrl`, отсутствие `demoLoginEnabled` и значение
+`yandexLoginEnabled`. Без `YANDEX_LOGIN_ENABLED=true` проверка ожидает
+`"yandexLoginEnabled": false`.
 
 Проверьте вручную:
 
@@ -549,8 +566,11 @@ docker compose --env-file .release.env -f compose.production.yml start api
 ssh yc-user@<yc-host>
 cd /opt/signal-desk
 APP_DIR=/opt/signal-desk sh deploy/rollback-backend.sh
-sh deploy/smoke-test.sh https://api.ainewsdesk.ru https://ainewsdesk.ru
+YANDEX_LOGIN_ENABLED=true sh deploy/smoke-test.sh \
+  https://api.ainewsdesk.ru https://ainewsdesk.ru
 ```
+
+`YANDEX_LOGIN_ENABLED` должен совпадать с `PRODUCTION_YANDEX_LOGIN_ENABLED`.
 
 ### 12.3 Rollback на конкретный commit
 
@@ -604,6 +624,19 @@ docker compose --env-file .release.env -f compose.production.yml up -d --force-r
 - frontend и API должны быть sibling subdomains;
 - `SESSION_COOKIE_SECURE=true`, `SESSION_COOKIE_SAMESITE=lax`;
 - запросы frontend должны уходить на URL из `runtime-config.js`.
+
+### Публичный smoke падает на AssertionError в `runtime-config.js`
+
+Шаг *Verify public deployment* читает `https://ainewsdesk.ru/runtime-config.js`.
+Он требует:
+
+- `apiBaseUrl` равен `PRODUCTION_API_BASE_URL`;
+- флага `demoLoginEnabled` нет (демо-вход удалён, а не выключен значением `false`);
+- `yandexLoginEnabled` совпадает с GitHub variable `PRODUCTION_YANDEX_LOGIN_ENABLED`.
+
+Проверьте файл вручную: `curl -sS https://ainewsdesk.ru/runtime-config.js`.
+Если видна старая версия, в ISPmanager для `runtime-config.js` задайте
+`Cache-Control: no-cache` и повторите деплой.
 
 ### SFTP deployment завершается ошибкой
 

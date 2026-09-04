@@ -209,6 +209,8 @@ curl -s -X POST https://api.ainewsdesk.ru/api/auth/login \
 # 3. Флаг Yandex ID доехал до статики (если включали)
 curl -s https://ainewsdesk.ru/runtime-config.js
 # Ожидается: "yandexLoginEnabled": true
+# Не должно быть: demoLoginEnabled
+# apiBaseUrl должен быть https://api.ainewsdesk.ru
 ```
 
 В кабинете: вкладка **Доступ** → журнал входов содержит запись об этом входе с адресом и

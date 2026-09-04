@@ -180,8 +180,8 @@ Approve → Publish.
 
 - доступ к модераторским разделам только после входа;
 - разлогин очищает доступ и возвращает в публичный режим;
-- кнопка демо-входа и подсказка о локальных учётных данных видны только при `demoLoginEnabled: true`;
-- на production `demoLoginEnabled` всегда `false`.
+- демо-вход в кабинете отсутствует; production `runtime-config.js` не содержит `demoLoginEnabled`;
+- кнопка «Войти через Yandex ID» видна только при `yandexLoginEnabled: true`.
 
 Бренд публичного сайта: **AI News Desk**. Инфраструктурные имена (`signal-desk`, `/opt/signal-desk`) к UI не относятся.
 

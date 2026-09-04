@@ -43,10 +43,15 @@ python scripts/build_frontend.py \
 Public production smoke:
 
 ```bash
-sh deploy/smoke-test.sh \
+YANDEX_LOGIN_ENABLED=true sh deploy/smoke-test.sh \
   https://api.ainewsdesk.ru \
   https://ainewsdesk.ru
 ```
+
+`YANDEX_LOGIN_ENABLED` must match `PRODUCTION_YANDEX_LOGIN_ENABLED`. Omit it
+(or set `false`) when the Yandex ID button is not enabled. The smoke check
+requires `apiBaseUrl` in `runtime-config.js`, no `demoLoginEnabled` field, and
+a matching `yandexLoginEnabled` flag.
 
 Use the Russian guide for Yandex Cloud disk mounting, VM configuration,
 production environment variables, DNS, REG.RU SFTP, GitHub Environment secrets,

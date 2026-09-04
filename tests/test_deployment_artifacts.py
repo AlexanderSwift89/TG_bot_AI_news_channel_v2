@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
+import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -45,6 +49,7 @@ def test_frontend_builder_creates_production_safe_artifact(tmp_path: Path) -> No
     assert 'sizes="256x256"' in html
     runtime_config = (output / "runtime-config.js").read_text(encoding="utf-8")
     assert '"apiBaseUrl": "https://api.signal-desk.example"' in runtime_config
+    assert '"yandexLoginEnabled": false' in runtime_config
     assert "demoLoginEnabled" not in runtime_config
     for filename in (
         "favicon.ico",
@@ -87,6 +92,30 @@ def test_frontend_builder_rewrites_canonical_site_url(tmp_path: Path) -> None:
     english = (output / "en" / "index.html").read_text(encoding="utf-8")
     assert '<link rel="canonical" href="https://news.example.test/en/"' in english
     assert "https://ainewsdesk.ru" not in html + robots + sitemap + english
+
+
+def test_frontend_builder_embeds_yandex_login_flag(tmp_path: Path) -> None:
+    output = tmp_path / "frontend"
+
+    build_frontend(
+        "https://api.example.test",
+        output,
+        yandex_login_enabled=True,
+    )
+
+    runtime_config = (output / "runtime-config.js").read_text(encoding="utf-8")
+    assert '"apiBaseUrl": "https://api.example.test"' in runtime_config
+    assert '"yandexLoginEnabled": true' in runtime_config
+    assert "demoLoginEnabled" not in runtime_config
+
+
+def test_local_runtime_config_template_has_no_demo_login() -> None:
+    runtime_config = (ROOT / "app" / "static" / "runtime-config.js").read_text(
+        encoding="utf-8"
+    )
+
+    assert "demoLoginEnabled" not in runtime_config
+    assert "yandexLoginEnabled" in runtime_config
 
 
 @pytest.mark.parametrize(
@@ -152,3 +181,61 @@ def test_deploy_parameterizes_and_verifies_frontend_site_url() -> None:
     assert "$FRONTEND_URL/favicon.ico" in smoke_test
     assert "<loc>$FRONTEND_URL/en/</loc>" in smoke_test
     assert "$FRONTEND_URL/en/" in smoke_test
+    assert 'assert "demoLoginEnabled" not in payload' in smoke_test
+    assert "demoLoginEnabled\\\": false" not in smoke_test
+    assert "yandexLoginEnabled" in smoke_test
+    assert "YANDEX_LOGIN_ENABLED" in smoke_test
+    # --quiet closes the pipe on the first match; curl then prints (23).
+    assert "grep --fixed-strings --quiet" not in smoke_test
+
+
+def _smoke_runtime_config_python() -> str:
+    smoke_test = (ROOT / "deploy" / "smoke-test.sh").read_text(encoding="utf-8")
+    match = re.search(r"python -c '(.*?)'\s*fi", smoke_test, re.S)
+    assert match is not None
+    return match.group(1)
+
+
+def _run_smoke_runtime_config(payload: str, api_base_url: str, yandex: str) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env["API_BASE_URL"] = api_base_url
+    env["YANDEX_LOGIN_ENABLED"] = yandex
+    return subprocess.run(
+        [sys.executable, "-c", _smoke_runtime_config_python()],
+        input=payload,
+        text=True,
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+
+
+def test_smoke_runtime_config_accepts_production_artifact_without_demo_login() -> None:
+    payload = (
+        'window.SIGNAL_DESK_CONFIG = Object.freeze('
+        '{"apiBaseUrl": "https://api.ainewsdesk.ru", "yandexLoginEnabled": true}'
+        ');\n'
+    )
+    result = _run_smoke_runtime_config(payload, "https://api.ainewsdesk.ru", "true")
+    assert result.returncode == 0, result.stderr
+
+
+def test_smoke_runtime_config_rejects_removed_demo_login_flag() -> None:
+    payload = (
+        'window.SIGNAL_DESK_CONFIG = Object.freeze('
+        '{"apiBaseUrl": "https://api.ainewsdesk.ru", '
+        '"demoLoginEnabled": false, "yandexLoginEnabled": true}'
+        ');\n'
+    )
+    result = _run_smoke_runtime_config(payload, "https://api.ainewsdesk.ru", "true")
+    assert result.returncode != 0
+
+
+def test_smoke_runtime_config_rejects_yandex_flag_mismatch() -> None:
+    payload = (
+        'window.SIGNAL_DESK_CONFIG = Object.freeze('
+        '{"apiBaseUrl": "https://api.ainewsdesk.ru", "yandexLoginEnabled": false}'
+        ');\n'
+    )
+    result = _run_smoke_runtime_config(payload, "https://api.ainewsdesk.ru", "true")
+    assert result.returncode != 0
