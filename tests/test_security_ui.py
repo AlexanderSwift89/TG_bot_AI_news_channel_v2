@@ -36,6 +36,29 @@ SECURITY_KEYS = (
     "event.logout",
     "event.session_revoked",
     "event.access_denied",
+    "security.sessionsScopeSelf",
+    "security.sessionsScopeAll",
+    "adminSessions.title",
+    "adminSessions.empty",
+    "adminSessions.count",
+    "adminSessions.filterStatus",
+    "adminSessions.filterAccount",
+    "adminSessions.filterFrom",
+    "adminSessions.filterTo",
+    "adminSessions.filterHint",
+    "adminSessions.reset",
+    "adminSessions.allAccounts",
+    "adminSessions.expires",
+    "adminSessions.revokedAt",
+    "adminSessions.revokedBy",
+    "adminSessions.revoked",
+    "sessionStatus.any",
+    "sessionStatus.active",
+    "sessionStatus.revoked",
+    "sessionStatus.expired",
+    "revokeReason.admin_revoked",
+    "admin.makeGuest",
+    "admin.accountsCount",
 )
 
 
@@ -110,6 +133,7 @@ def test_a_language_switch_redraws_the_access_tab(settings, service) -> None:
     assert "fillSecurityFilters();" in rerender
     assert "renderSecuritySessions();" in rerender
     assert "renderSecurityEvents();" in rerender
+    assert "renderAdminSessions();" in rerender
 
 
 def test_every_new_label_exists_in_both_dictionaries(settings, service) -> None:
@@ -196,13 +220,91 @@ def test_the_user_list_is_admin_only(settings, service) -> None:
     assert 'id="adminInviteRole"' in page
 
 
-def test_the_user_list_spans_both_columns(settings, service) -> None:
+def test_the_user_list_shares_the_sessions_column(settings, service) -> None:
     page = _page(settings, service)
 
-    # The access tab's sidebar is tall, so a third card in the two-column grid
-    # would otherwise sit far below the fold in an empty row.
-    assert "#securityAccountsCard {" in page
-    assert "grid-column: 1 / -1;" in page
+    # The user list used to span both columns, which put it under a sidebar tall
+    # enough to push it off the fold and made it wider than the card above it. It
+    # is now a card in the same stack, so the two match in width and in behaviour.
+    assert '<div class="security-column">' in page
+    assert ".security-column {" in page
+    assert "#securityAccountsCard {" not in page
+
+    # The sidebar has to stay a direct child of the grid, or it loses its column.
+    order = [
+        page.index('<div class="security-column">'),
+        page.index('data-i18n="security.sessionsTitle"'),
+        page.index('id="securityAccountsCard"'),
+        page.index('id="securitySessionsAdminCard"'),
+        page.index('data-i18n="security.accountTitle"'),
+    ]
+    assert order == sorted(order)
+
+
+def test_one_column_keeps_the_reader_own_card_next_to_their_sessions(settings, service) -> None:
+    page = _page(settings, service)
+
+    # Flattened to one column the stack would otherwise push the account card --
+    # email, second factor, password, journal -- below two administrative panels.
+    assert ".security-column { display: contents; }" in page
+    assert "#security aside.card { order: 1; }" in page
+
+
+def test_the_session_history_is_admin_only(settings, service) -> None:
+    page = _page(settings, service)
+
+    assert 'class="card admin-only hidden" id="securitySessionsAdminCard"' in page
+    assert 'class="security-filters admin-only hidden" id="securitySessionsScopeField"' in page
+    for element_id in (
+        "adminSessionStatusSelect",
+        "adminSessionAccountSelect",
+        "adminSessionFrom",
+        "adminSessionTo",
+        "adminSessionsMoreBtn",
+        "adminSessionResetBtn",
+        "adminSessions",
+        "adminSessionsHint",
+    ):
+        assert f'id="{element_id}"' in page, element_id
+
+
+def test_the_period_filter_is_sent_as_the_naive_utc_the_schema_stores(settings, service) -> None:
+    page = _page(settings, service)
+
+    # Every stamp in this tab is printed in the reader's own zone, so the bounds
+    # they type are read in that zone and converted here -- unlike the publication
+    # time, which is service local by contract and converted on the server.
+    assert "function localInputToUtcIso(" in page
+    assert 'toISOString().slice(0, 19)' in page
+    assert 'type="datetime-local"' in page
+
+
+def test_the_wider_listing_is_asked_of_the_administrative_route(settings, service) -> None:
+    page = _page(settings, service)
+
+    # Not a `scope` flag on the self-service route: the service refuses to widen
+    # that one, so the console has to ask a different endpoint entirely.
+    assert '"/api/admin/security/sessions?status=active&limit=200"' in page
+    assert 'isAdmin && securitySessionsScopeSelect.value === "all"' in page
+
+
+def test_the_console_no_longer_offers_the_administrator_role(settings, service) -> None:
+    page = _page(settings, service)
+
+    # `admin` follows ADMIN_EMAIL: the service answers 422 to granting it and 409
+    # to taking it away, so both halves of the old toggle could only ever fail.
+    assert '"admin.makeAdmin"' not in page
+    assert "admin.makeGuest" in page
+    assert 'item.role !== "admin"' in page
+
+
+def test_the_invitable_roles_come_from_the_service(settings, service) -> None:
+    page = _page(settings, service)
+
+    # The hard-coded list is how the console kept offering a role the service had
+    # already stopped accepting.
+    assert "adminAccountRoles" in page
+    assert 'const roles = ["admin", "moderator"];' not in page
 
 
 def test_the_invitation_step_ships(settings, service) -> None:

@@ -238,6 +238,7 @@ CREATE TABLE IF NOT EXISTS oauth_states (
 CREATE INDEX IF NOT EXISTS idx_moderator_sessions_account
 ON moderator_sessions(account_id, revoked_at, expires_at);
 CREATE INDEX IF NOT EXISTS idx_moderator_sessions_expiry ON moderator_sessions(expires_at);
+CREATE INDEX IF NOT EXISTS idx_moderator_sessions_created ON moderator_sessions(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_moderator_identities_account
 ON moderator_identities(account_id, provider);
 CREATE INDEX IF NOT EXISTS idx_security_events_created ON security_events(created_at DESC);
@@ -270,9 +271,22 @@ CREATE INDEX IF NOT EXISTS idx_oauth_states_expiry ON oauth_states(expires_at);
 - **Отзыв и погашение выполняются одним `UPDATE`** с условием `... IS NULL` и проверкой
   `rowcount`, а не парой SELECT-затем-UPDATE: две одновременные попытки не должны обе
   отчитаться об успехе.
+- **`moderator_sessions` и есть история сессий.** Строка переживает и отзыв, и истечение:
+  `revoked_at`, `revoked_by` и `revoke_reason` остаются заполненными, и удаляет её только очистка
+  по сроку хранения. Отдельной таблицы истории нет и не нужно — писать в неё было бы нечего.
+  Отсюда `idx_moderator_sessions_created`: история читается от новых к старым и фильтруется по
+  периоду, а существующие индексы обслуживают только проверку живой сессии. Сортировка добавляет
+  `session_id` вторым ключом — автоинкрементного `id`, как у `security_events`, здесь нет, и без
+  тай-брейка постраничный обход повторял бы и терял строки.
+- **Статус сессии выводится, а не хранится.** `active` / `revoked` / `expired` целиком следуют
+  из `revoked_at` и `expires_at`; писателя на момент истечения не существует, поэтому хранимая
+  копия неизбежно расходилась бы с истиной.
 - **Срок хранения.** `security_events` старше `SECURITY_AUDIT_RETENTION_DAYS` (по умолчанию
-  180 дней), просроченные `auth_challenges` и `oauth_states` и мёртвые сессии удаляются на тике
-  планировщика не чаще раза в час. Адрес и user-agent — персональные данные.
+  180 дней), просроченные `auth_challenges` и `oauth_states` удаляются на тике планировщика не
+  чаще раза в час. У мёртвых сессий своё окно — `SESSION_HISTORY_RETENTION_DAYS` (тоже 180 дней
+  по умолчанию), потому что они отвечают на другой вопрос: кто был в системе, откуда и чем
+  сессия закончилась. Адрес и user-agent — персональные данные в обеих таблицах, поэтому
+  разводить эти сроки следует осознанно.
 - **Счётчики корректны при одной реплике:** один процесс, один `db.lock`.
 - **Роли учётной записи.** `admin` — надмножество `moderator`; `guest` — зарегистрированная
   учётная запись без единого разрешения. Роль `admin` не назначается через управление доступом:

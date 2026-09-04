@@ -954,8 +954,11 @@ The password is read from the terminal or stdin, never from command-line argumen
 visible in `ps` and land in shell history.
 
 The **Доступ / Access** tab carries active sessions, the sign-in journal, email verification, the
-second-factor switch, credential change, Yandex ID linking, and -- for an administrator -- the
-user list and invitations.
+second-factor switch, credential change, Yandex ID linking, and -- for an administrator -- a
+Мои/Все switch over the live sessions of the whole service, the user list with invitations, and
+the session history filtered by account, status and period. A moderator and a guest reach only
+their own sessions: the self-service listing is filtered by account, and ending a session that is
+not theirs answers "not available".
 
 **If nobody can sign in:** `X-Moderator-Token` still reaches the operations endpoints;
 `MODERATOR_BOOTSTRAP_RESET=true` re-seeds the account from `.env` at startup (refused in

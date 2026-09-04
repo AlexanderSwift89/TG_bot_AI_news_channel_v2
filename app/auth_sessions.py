@@ -159,3 +159,47 @@ def serialize_session(row, current_session_id: str | None = None) -> dict[str, o
         "user_agent": row["user_agent"],
         "current": row["session_id"] == current_session_id,
     }
+
+
+def session_status(row, now: datetime) -> str:
+    """`active`, `revoked` or `expired` for one history row.
+
+    Derived rather than stored: `revoked_at` and `expires_at` already say it, and
+    a stored copy would need a writer on the expiry path, which does not exist --
+    nothing runs at the moment a session lapses.
+    """
+
+    if row["revoked_at"]:
+        return "revoked"
+    try:
+        expires_at = datetime.fromisoformat(str(row["expires_at"]))
+    except (TypeError, ValueError):
+        # An unreadable expiry is not a live session.
+        return "expired"
+    return "active" if expires_at > now else "expired"
+
+
+def serialize_session_admin(
+    row, current_session_id: str | None, now: datetime
+) -> dict[str, object]:
+    """The administrator's shape: the same session, plus whose it is and how it ended.
+
+    A separate function rather than an argument to `serialize_session`, because
+    that one is fed by `list_account_sessions`, whose projection has no
+    `revoked_at`. A status computed there would raise on every own-sessions
+    request -- the hot path of everyone who is signed in, guests included.
+    """
+
+    payload = serialize_session(row, current_session_id)
+    payload.update(
+        {
+            "account_id": row["account_id"],
+            "login": row["login"],
+            "role": row["role"],
+            "status": session_status(row, now),
+            "revoked_at": row["revoked_at"],
+            "revoked_by": row["revoked_by"],
+            "revoke_reason": row["revoke_reason"],
+        }
+    )
+    return payload

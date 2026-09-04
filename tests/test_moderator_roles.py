@@ -48,9 +48,12 @@ def test_a_moderator_signs_in_with_their_own_role(moderator_client) -> None:
 def test_a_moderator_cannot_reach_administration(moderator_client) -> None:
     accounts = moderator_client.get("/api/admin/accounts")
     sessions = moderator_client.get("/api/admin/security/sessions")
+    # Ending someone else's session is administrative too, whichever session it is.
+    revoke = moderator_client.post("/api/admin/security/sessions/any-session/revoke")
 
     assert accounts.status_code == 403
     assert sessions.status_code == 403
+    assert revoke.status_code == 403
     assert accounts.json()["detail"] == "administrator role is required"
 
 

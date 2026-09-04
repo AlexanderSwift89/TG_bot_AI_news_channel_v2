@@ -332,7 +332,13 @@ def purge_if_due(db: Database, settings: Settings) -> dict[str, int] | None:
 
     cutoff = (now - timedelta(days=settings.security_audit_retention_days)).isoformat()
     removed_events = db.delete_security_events_before(cutoff)
-    removed_sessions = db.delete_expired_sessions(cutoff)
+    # Sessions keep their own window: the row is the administrator's history of
+    # who was signed in and how it ended, which is a different question from the
+    # journal's and may deserve a different horizon.
+    session_cutoff = (
+        now - timedelta(days=settings.session_history_retention_days)
+    ).isoformat()
+    removed_sessions = db.delete_expired_sessions(session_cutoff)
     # Spent and expired codes are dead weight the moment they lapse; they do not
     # need the journal's retention window.
     removed_challenges = db.delete_expired_challenges(now.isoformat())

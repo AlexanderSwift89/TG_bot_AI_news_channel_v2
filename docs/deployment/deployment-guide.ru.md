@@ -745,3 +745,6 @@ python -m scripts.manage_moderator hash-password
 - Ротация `SESSION_SECRET` остаётся аварийным рубильником «завершить все сессии сразу».
 - Журнал безопасности содержит адреса и user-agent — персональные данные; срок хранения задаёт
   `SECURITY_AUDIT_RETENTION_DAYS`.
+- История сессий живёт в тех же строках `moderator_sessions` и хранится по своему сроку —
+  `SESSION_HISTORY_RETENTION_DAYS`. Персональные данные в ней те же, поэтому разводить два срока
+  стоит осознанно.

@@ -286,3 +286,5 @@ docker compose exec api python -m scripts.manage_moderator hash-password
 | `PRODUCTION_YANDEX_LOGIN_ENABLED` | GitHub → Variables → Actions | только для Yandex ID |
 | Привязка аккаунта Яндекса | кабинет → «Доступ» | только для Yandex ID |
 | `LOGIN_2FA_REQUIRED` | по решению редакции | нет |
+| `SECURITY_AUDIT_RETENTION_DAYS` | срок хранения журнала входов, по умолчанию 180 дней | нет |
+| `SESSION_HISTORY_RETENTION_DAYS` | срок хранения истории сессий, по умолчанию 180 дней | нет |

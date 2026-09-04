@@ -100,6 +100,9 @@ Canonical Stage 1 API:
   here with `403`.
 - `GET|POST /api/admin/*` - administrator-only access management: account list, invitations,
   role changes, disabling an account, ending someone's sessions, and the service-wide journal.
+  `GET /api/admin/security/sessions` is the session history of every account -- filtered by
+  `status` (`all|active|revoked|expired`), `account_id` and a `date_from`/`date_to` period, paged
+  with `limit`/`offset` -- and `POST /api/admin/security/sessions/{id}/revoke` ends one of them.
 - `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}` - latest post or post by numeric ID. Every public payload carries both language editions (`body_ru`/`body_en`, `title_ru`/`title_en`).
 - `GET /api/public/weeks/current`, `GET /api/public/weeks/{week_key}` - weekly archive page; `week_key` is the Sunday ISO date.
 - `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}` - latest digest or digest by key.
@@ -142,6 +145,9 @@ grants them rights.
   emailed code, and land as a `guest`. From the **Доступ** tab they request moderator rights;
   the administrator grants or declines. A granted role takes effect in the session already open,
   with no second sign-in.
+- **The user list offers only the roles the service will accept** — `moderator` and `guest`.
+  There is no "make administrator" button, because there is no request that could succeed: the
+  role follows `ADMIN_EMAIL` and the service refuses both granting and removing it.
 
 - **Accounts live in SQLite.** `MODERATOR_LOGIN` and `MODERATOR_PASSWORD_HASH` seed the first one
   and are then ignored. Generate a hash with
@@ -150,6 +156,14 @@ grants them rights.
   signing out, changing a password or disabling an account closes access immediately instead of
   waiting out the TTL. Cookies issued by the previous format are not accepted, so everyone signs
   in once more after deploying this.
+- **A session row is the history.** It survives its own revocation and expiry, so the **Доступ**
+  tab shows an administrator every account's sessions — live, ended and expired — filtered by
+  account and by a period they type in their own timezone, and lets them end any single one
+  rather than closing every door of an account at once. A moderator and a guest see their own
+  live sessions and nothing else: the self-service listing is filtered by account, and ending a
+  session that is not theirs answers "not available". Rows carry the same personal data as the
+  journal and are pruned after `SESSION_HISTORY_RETENTION_DAYS` (180 by default) — a separate
+  window from the journal's, so set them apart only on purpose.
 - **Every sign-in, failure, lockout and access refusal is journalled** in `security_events` with
   the account, address, device and reason. A moderator sees their own history; an administrator
   sees the whole service. Addresses and user agents are personal data, so the journal is pruned
@@ -596,7 +610,7 @@ seed used until they save a plan of their own.
 - A tick publishes due manual moments before it looks at the calendar at all, so a scheduled post also goes out on a Saturday (`scheduled_published`) or on the Sunday reserved for the digest.
 - `POST /ops/publish-approved` publishes immediately and does not enforce `PUBLISH_TIME`; it is a manual local/operations override, not the normal scheduled path.
 - Moderation reminders are printed only to process stdout; no Telegram/email notification transport is implemented.
-- Web sessions are signed, expiring, `HttpOnly` cookies and do not require server-side session storage. Production uses a PBKDF2-SHA256 moderator password hash, secure cookies, exact-origin CORS, origin checks for browser mutations, and login throttling.
+- Web sessions are signed, expiring, `HttpOnly` cookies that reference a revocable row in `moderator_sessions`, so a sign-out or an administrator closes access at once instead of waiting out the TTL. Production uses a PBKDF2-SHA256 moderator password hash, secure cookies, exact-origin CORS, origin checks for browser mutations, and login throttling.
 - `SOURCE_PROVIDER=auto` uses the demo corpus only when both `RSS_URLS` and `GNEWS_API_KEY` are empty. Non-empty feeds or a GNews key switch to live items under `auto` and `local`. `real` always uses the network.
 - Saturday remains `skip_day` for the scheduler when a manual Saturday draft is `approved` and carries no manual publication moment: such a post is published by the moderator through publish-now. Giving it a moment is the way to have a tick publish it on that day.
 - Sunday stores the digest under `week_key=<Sunday ISO date>`, over the Monday-Saturday window of that week, initially as `awaiting_moderation/unpublished`. With DeepSeek/GigaChat configured, `body_ru` is a model-written review of the week's published posts; the offline local provider keeps the deterministic assembly of those post bodies. Both start with `Недельный AI digest:`, and the line after that marker is the headline of the week, which becomes the digest title. The marker itself is never shown as a title. The digest reaches public APIs only after separate Approve and Publish actions.
@@ -614,7 +628,14 @@ seed used until they save a plan of their own.
 - The moderator console has five sections: **Editorial desk** (draft review, the generation-provider selector, the publication-time control, and the review queue), **Weekly digest** (week list, preview titled with the headline of the week over a subtitle carrying the covered window and the state, and the full Approve/Publish/Reject/Unpublish/Hide/Restore/Reopen/Regenerate/Regenerate cover lifecycle), **Release control** (pipeline status), and **Topics** (the topic catalogue and the Monday-Friday schedule; see "Topic configuration"),
   and **Доступ / Access** (active sessions, the account card, the sign-in journal, email
   verification, the second-factor switch, credential change, Yandex ID linking, and — for an
-  administrator — the user list).
+  administrator — a Мои/Все switch over the live sessions of the whole service, the user list,
+  and the session history).
+- The Access tab is a column of cards beside one tall sticky sidebar: active sessions, then --
+  for an administrator -- the user list and the session history, each the same width and each
+  behaving the same way. The user list used to span both columns, which put it below a sidebar
+  tall enough to push it off the fold and made it wider than the card above it. Below 1100px the
+  layout drops to one column and the account card returns to its place directly under the
+  reader's own sessions, ahead of the two administrative panels.
 - The provider selector sits at the top of the Editorial desk sidebar, directly above **Generate today's draft**, because it decides what the next generation run uses.
 - Public post and digest cards, the draft meta line, and the digest meta line show the networks behind the publication as `DeepSeek/YandexART`; drafts created before this feature have no recorded providers and simply omit the credit.
 - The `RU | EN` switch in the top bar changes both the interface labels and the

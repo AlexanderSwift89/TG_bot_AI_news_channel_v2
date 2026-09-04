@@ -135,6 +135,12 @@ class Settings(BaseSettings):
     # unauthenticated endpoint writes a row per failed attempt, so the journal
     # cannot grow forever.
     security_audit_retention_days: int = Field(default=180, ge=7, le=3650)
+    # How long the session history stays browsable. A separate window from the
+    # journal's because it answers a different question -- who was signed in,
+    # from where, and how the session ended -- but the same default, because the
+    # rows carry the same personal data and the two horizons should not drift
+    # apart unless an operator means them to.
+    session_history_retention_days: int = Field(default=180, ge=7, le=3650)
     # Reverse proxies whose `X-Forwarded-For` may be believed. Empty means the
     # socket peer is the client, which is correct for a direct local run and
     # wrong behind Caddy -- hence the production rule below.

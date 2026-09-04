@@ -256,6 +256,14 @@ class Database:
             "CREATE INDEX IF NOT EXISTS idx_moderator_sessions_expiry "
             "ON moderator_sessions(expires_at)"
         )
+        # The administrator's history reads every account newest-first. The
+        # session id joins the sort only as a tie-break: `moderator_sessions` has
+        # no autoincrement key of its own, and OFFSET paging over a non-unique
+        # order repeats and skips rows.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_moderator_sessions_created "
+            "ON moderator_sessions(created_at DESC)"
+        )
         # The security journal is read newest-first, filtered by account, and --
         # on the login path -- counted by type within a time window. The last of
         # those runs on every failed sign-in, so it must not scan the table.
@@ -493,6 +501,20 @@ class Database:
         )
         self.conn.commit()
 
+    def find_session(self, session_id: str):
+        """Any session row by id, live or not.
+
+        `load_active_session` cannot serve the administrator's revoke: it filters
+        dead rows out, so an already-revoked session would be reported as unknown
+        rather than as already revoked, and the owner needed for the audit trail
+        would not come back at all.
+        """
+
+        return self.conn.execute(
+            "SELECT * FROM moderator_sessions WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+
     def load_active_session(self, session_id: str, now: str):
         """A live session joined to its account, or `None`.
 
@@ -580,18 +602,75 @@ class Database:
             (account_id, now),
         ).fetchall()
 
-    def list_active_sessions(self, now: str) -> list:
-        return self.conn.execute(
-            """
-            SELECT s.session_id, s.account_id, s.created_at, s.expires_at, s.last_seen_at,
-                   s.auth_method, s.ip, s.user_agent, a.login, a.role
-            FROM moderator_sessions s
-            JOIN moderator_accounts a ON a.account_id = s.account_id
-            WHERE s.revoked_at IS NULL AND s.expires_at > ?
-            ORDER BY s.last_seen_at DESC
-            """,
-            (now,),
+    def list_sessions(
+        self,
+        now: str,
+        limit: int,
+        offset: int = 0,
+        account_id: str | None = None,
+        status: str | None = None,
+        created_from: str | None = None,
+        created_to: str | None = None,
+    ) -> tuple[list, int]:
+        """A page of the service's session history, newest first, with its total.
+
+        No second table records the history: a session row already outlives its
+        own revocation and expiry, and `delete_expired_sessions` on the scheduler
+        tick is the only thing that removes one. So this listing *is* the history,
+        and nothing new has to be written to keep it.
+
+        `LEFT JOIN`, unlike the live listing it replaces: the table carries no
+        foreign key, and an audit view that silently drops a row it cannot name
+        is the one failure a session log must not have.
+        """
+
+        conditions: list[str] = []
+        params: list[object] = []
+        if account_id is not None:
+            conditions.append("s.account_id = ?")
+            params.append(account_id)
+        # The status is derived, never stored -- `revoked_at` and `expires_at`
+        # already carry it, and nothing runs at the moment a session lapses that
+        # could write a stored copy. It arrives here only from the route's
+        # whitelist and is never interpolated.
+        if status == "active":
+            conditions.append("s.revoked_at IS NULL AND s.expires_at > ?")
+            params.append(now)
+        elif status == "revoked":
+            conditions.append("s.revoked_at IS NOT NULL")
+        elif status == "expired":
+            conditions.append("s.revoked_at IS NULL AND s.expires_at <= ?")
+            params.append(now)
+        if created_from is not None:
+            conditions.append("s.created_at >= ?")
+            params.append(created_from)
+        if created_to is not None:
+            # Half-open on purpose. `created_at` is written with microseconds and
+            # the console's picker has minute precision; an inclusive `<=` on a
+            # string comparison would drop every session opened inside the chosen
+            # minute. The route rounds the bound up to compensate.
+            conditions.append("s.created_at < ?")
+            params.append(created_to)
+        where = ""
+        if conditions:
+            where = " WHERE " + " AND ".join(conditions)
+        joined = (
+            " FROM moderator_sessions s"
+            " LEFT JOIN moderator_accounts a ON a.account_id = s.account_id"
+        )
+        total_row = self.conn.execute(
+            f"SELECT COUNT(*) AS total{joined}{where}",
+            tuple(params),
+        ).fetchone()
+        rows = self.conn.execute(
+            "SELECT s.session_id, s.account_id, s.created_at, s.expires_at, s.last_seen_at,"
+            " s.revoked_at, s.revoked_by, s.revoke_reason, s.auth_method, s.ip, s.user_agent,"
+            " a.login, a.role"
+            f"{joined}{where}"
+            " ORDER BY s.created_at DESC, s.session_id DESC LIMIT ? OFFSET ?",
+            (*params, limit, offset),
         ).fetchall()
+        return rows, int(total_row["total"])
 
     def delete_expired_sessions(self, before: str) -> int:
         cursor = self.conn.execute(

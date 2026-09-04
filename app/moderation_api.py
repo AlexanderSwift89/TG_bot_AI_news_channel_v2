@@ -47,7 +47,12 @@ from app.auth_challenges import (
     verify_challenge,
 )
 from app.auth_passwords import burn_password_comparison, hash_password, verify_password
-from app.auth_sessions import issue_session, resolve_session, serialize_session
+from app.auth_sessions import (
+    issue_session,
+    resolve_session,
+    serialize_session,
+    serialize_session_admin,
+)
 from app.email_sender import EmailDeliveryError, resolve_email_sender
 from app.yandex_oauth import (
     MODE_LINK,
@@ -117,7 +122,12 @@ from app.security_audit import (
     record_event,
     resolve_client_ip,
 )
-from app.time_utils import format_local_datetime, local_date_from_utc, utc_now_naive
+from app.time_utils import (
+    as_utc_naive,
+    format_local_datetime,
+    local_date_from_utc,
+    utc_now_naive,
+)
 
 
 class LoginRequest(BaseModel):
@@ -2376,16 +2386,114 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         refreshed = service.db.find_account(verified.account_id)
         return {"ok": True, "role": str(refreshed["role"]), "account": serialize_account(refreshed)}
 
+    def _session_created_bound(value: str | None, end: bool = False) -> str | None:
+        """A period bound from the console, as the naive UTC the schema stores.
+
+        The console sends a moment it has already converted out of the reader's
+        own timezone, because that is the zone it renders every stamp in. This is
+        deliberately unlike `publish_at`, which is service local time by contract
+        and is converted here rather than in the browser.
+        """
+
+        if not value:
+            return None
+        try:
+            parsed = as_utc_naive(datetime.fromisoformat(value))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=422, detail="date filter must be an ISO moment"
+            ) from exc
+        if end:
+            # `created_at` is written with microseconds while the picker offers
+            # minutes, and SQLite compares the two as strings. An inclusive bound
+            # would therefore drop every session opened inside the chosen minute,
+            # so the bound is rounded up and the comparison is strict.
+            parsed = parsed.replace(second=0, microsecond=0) + timedelta(minutes=1)
+        return parsed.isoformat()
+
     @app.get("/api/admin/security/sessions")
-    def admin_sessions(auth: AuthContext = Depends(admin_auth)) -> dict[str, object]:
-        rows = service.db.list_active_sessions(utc_now_naive().isoformat())
-        items = []
-        for row in rows:
-            item = serialize_session(row, auth.session_id)
-            item["login"] = row["login"]
-            item["role"] = row["role"]
-            items.append(item)
-        return {"items": items}
+    def admin_sessions(
+        auth: AuthContext = Depends(admin_auth),
+        limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+        session_status: str = Query(
+            default="active", alias="status", pattern="^(all|active|revoked|expired)$"
+        ),
+        account_id: str | None = Query(default=None),
+        date_from: str | None = Query(default=None),
+        date_to: str | None = Query(default=None),
+    ) -> dict[str, object]:
+        """Every account's sessions, live and ended.
+
+        Administrative by the route rather than by a `scope` flag: a person's own
+        sessions live at `/api/security/sessions`, where they are filtered by
+        account, so no query string can widen a moderator's view into this one.
+
+        The parameter is `session_status` with a `status` alias because the name
+        `status` would shadow `fastapi.status`, which this module raises through
+        everywhere. The wire contract is still `?status=`.
+        """
+
+        now = utc_now_naive()
+        rows, total = service.db.list_sessions(
+            now=now.isoformat(),
+            limit=limit,
+            offset=offset,
+            account_id=account_id or None,
+            status=None if session_status == "all" else session_status,
+            created_from=_session_created_bound(date_from),
+            created_to=_session_created_bound(date_to, end=True),
+        )
+        return {
+            "items": [serialize_session_admin(row, auth.session_id, now) for row in rows],
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "status": session_status,
+        }
+
+    @app.post("/api/admin/security/sessions/{session_id}/revoke")
+    def admin_revoke_one_session(
+        session_id: str,
+        request: Request,
+        response: Response,
+        auth: AuthContext = Depends(admin_auth),
+    ) -> dict[str, object]:
+        """End one session of any account.
+
+        The per-account bulk revoke closes every door at once, which is the wrong
+        tool when only one of them is suspect and the person is still working.
+        """
+
+        row = service.db.find_session(session_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="session is not available")
+        if not service.db.revoke_session(session_id, auth.audit_actor, "admin_revoked"):
+            raise HTTPException(status_code=409, detail="session is already revoked")
+        record_event(
+            service.db,
+            EVENT_SESSION_REVOKED,
+            OUTCOME_SUCCESS,
+            account_id=auth.account_id,
+            target_account_id=str(row["account_id"]),
+            session_id=auth.session_id,
+            ip=_client_ip(request),
+            user_agent=_user_agent(request),
+            reason="admin_revoked",
+            payload={"revoked_session_id": session_id, "self": session_id == auth.session_id},
+        )
+        # An administrator may well end their own session from this list; the
+        # cookie has to go with it, exactly as on the self-service route.
+        if session_id == auth.session_id:
+            response.delete_cookie(
+                key=settings.session_cookie_name,
+                path="/",
+                domain=settings.session_cookie_domain,
+                secure=settings.session_cookie_secure,
+                httponly=True,
+                samesite=settings.session_cookie_samesite,
+            )
+        return {"ok": True, "self": session_id == auth.session_id}
 
     @app.get("/api/public/posts/latest")
     def public_post_latest() -> dict[str, object]:

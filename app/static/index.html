@@ -1100,11 +1100,23 @@
       color: var(--warn);
     }
 
-    /* The access tab's sidebar is tall, so a third card in the two-column grid
-       would sit far below the fold in an otherwise empty row. The user list
-       reads as a full-width section beneath both columns instead. */
-    #securityAccountsCard {
-      grid-column: 1 / -1;
+    /* The access tab is a stack of cards beside one tall sticky sidebar. The
+       wrapper is what makes the user list exactly as wide as the sessions card
+       above it, instead of running the full width underneath the sidebar; it
+       also lengthens the sidebar's grid area, so the sticky column now stays
+       pinned for the whole tab rather than only for the first card's height. */
+    .security-column {
+      display: grid;
+      gap: 24px;
+      align-content: start;
+      /* A grid item defaults to `min-width: auto`, and a long user agent in the
+         history would otherwise push the column past its track. */
+      min-width: 0;
+    }
+
+    .security-filters .publish-time-unit {
+      flex: 1 1 180px;
+      min-width: 0;
     }
 
     .security-toggle {
@@ -1730,6 +1742,12 @@
       /* Single-column layout: the sidebar sits under the main card and must grow
          with the page instead of trapping its content in a viewport-tall box. */
       aside.card { position: static; max-height: none; overflow: visible; }
+      /* One column: the wrapper dissolves so the reader's own account card keeps
+         its place directly under their sessions, rather than being pushed below
+         the two administrative cards that now sit in the same stack. */
+      .security-column { display: contents; }
+      #security aside.card { order: 1; }
+      #securityAccountsCard, #securitySessionsAdminCard { order: 2; }
     }
 
     @media (max-width: 768px) {
@@ -2156,20 +2174,92 @@
     </section>
 
     <section id="security" class="panel grid-main" role="tabpanel" aria-labelledby="tab-security" hidden>
-      <article class="card">
-        <h2 class="title" data-i18n="security.sessionsTitle">Активные сессии</h2>
-        <p class="topics-lede" data-i18n="security.sessionsLede">
-          Каждый вход в кабинет создаёт сессию. Завершите ту, которую не узнаёте, — она перестанет
-          действовать немедленно, даже если браузер сохранил cookie.
-        </p>
-        <div class="security-rows" id="securitySessions">
-          <div class="notice" data-i18n="security.loading">Загружаем…</div>
-        </div>
-        <div class="security-actions">
-          <button class="btn" id="revokeOtherSessionsBtn" type="button" data-i18n="security.revokeOthers">Завершить остальные</button>
-        </div>
-        <p class="provider-hint" id="securitySessionsHint" role="status" data-i18n="security.loading">Загружаем…</p>
-      </article>
+      <div class="security-column">
+        <article class="card">
+          <h2 class="title" data-i18n="security.sessionsTitle">Активные сессии</h2>
+          <p class="topics-lede" data-i18n="security.sessionsLede">
+            Каждый вход в кабинет создаёт сессию. Завершите ту, которую не узнаёте, — она перестанет
+            действовать немедленно, даже если браузер сохранил cookie.
+          </p>
+          <div class="security-filters admin-only hidden" id="securitySessionsScopeField">
+            <div class="publish-time-unit">
+              <label class="label" for="securitySessionsScopeSelect" data-i18n="security.filterScope">Область</label>
+              <select class="auth-input" id="securitySessionsScopeSelect"></select>
+            </div>
+          </div>
+          <div class="security-rows" id="securitySessions">
+            <div class="notice" data-i18n="security.loading">Загружаем…</div>
+          </div>
+          <div class="security-actions">
+            <button class="btn" id="revokeOtherSessionsBtn" type="button" data-i18n="security.revokeOthers">Завершить остальные</button>
+          </div>
+          <p class="provider-hint" id="securitySessionsHint" role="status" data-i18n="security.loading">Загружаем…</p>
+        </article>
+        <article class="card admin-only hidden" id="securityAccountsCard">
+          <h2 class="title" data-i18n="admin.title">Пользователи</h2>
+          <p class="topics-lede" data-i18n="admin.lede">
+            Приглашение открывает доступ, но не задаёт пароль: человек придумывает его сам по коду
+            из письма. Учётные записи не удаляются — их отключают.
+          </p>
+          <div class="security-rows" id="adminAccounts">
+            <div class="notice" data-i18n="security.loading">Загружаем…</div>
+          </div>
+          <p class="provider-hint" id="adminAccountsHint" role="status" data-i18n="security.loading">Загружаем…</p>
+
+          <div class="label" style="margin-top: 16px;" data-i18n="admin.inviteTitle">Пригласить</div>
+          <div class="publish-time-settings">
+            <div class="publish-time-field">
+              <label class="label" for="adminInviteLogin" data-i18n="admin.inviteLogin">Логин</label>
+              <input class="auth-input" id="adminInviteLogin" type="text" autocomplete="off" />
+            </div>
+            <div class="publish-time-field">
+              <label class="label" for="adminInviteEmail" data-i18n="admin.inviteEmail">Почта</label>
+              <input class="auth-input" id="adminInviteEmail" type="email" autocomplete="off" />
+            </div>
+            <div class="publish-time-field">
+              <label class="label" for="adminInviteRole" data-i18n="admin.inviteRole">Роль</label>
+              <select class="auth-input" id="adminInviteRole"></select>
+            </div>
+            <div class="publish-time-actions">
+              <button class="btn approve" id="adminInviteBtn" type="button" data-i18n="admin.invite">Пригласить</button>
+            </div>
+            <p class="provider-hint" id="adminInviteHint" role="status" data-i18n="admin.inviteReady">Укажите логин, почту и роль.</p>
+          </div>
+        </article>
+        <article class="card admin-only hidden" id="securitySessionsAdminCard">
+          <h2 class="title" data-i18n="adminSessions.title">История сессий</h2>
+          <p class="topics-lede" data-i18n="adminSessions.lede">
+            Каждый вход сервиса остаётся здесь и после того, как сессия завершена или истекла, —
+            чтобы происшествие можно было разобрать позже, а не только застать вживую.
+          </p>
+          <div class="security-filters">
+            <div class="publish-time-unit">
+              <label class="label" for="adminSessionStatusSelect" data-i18n="adminSessions.filterStatus">Статус</label>
+              <select class="auth-input" id="adminSessionStatusSelect"></select>
+            </div>
+            <div class="publish-time-unit">
+              <label class="label" for="adminSessionAccountSelect" data-i18n="adminSessions.filterAccount">Пользователь</label>
+              <select class="auth-input" id="adminSessionAccountSelect"></select>
+            </div>
+            <div class="publish-time-unit">
+              <label class="label" for="adminSessionFrom" data-i18n="adminSessions.filterFrom">Период с</label>
+              <input class="auth-input" id="adminSessionFrom" type="datetime-local" step="60" />
+            </div>
+            <div class="publish-time-unit">
+              <label class="label" for="adminSessionTo" data-i18n="adminSessions.filterTo">Период по</label>
+              <input class="auth-input" id="adminSessionTo" type="datetime-local" step="60" />
+            </div>
+          </div>
+          <div class="security-rows" id="adminSessions">
+            <div class="notice" data-i18n="security.loading">Загружаем…</div>
+          </div>
+          <div class="security-actions">
+            <button class="btn" id="adminSessionsMoreBtn" type="button" data-i18n="security.more">Показать ещё</button>
+            <button class="btn" id="adminSessionResetBtn" type="button" data-i18n="adminSessions.reset">Сбросить фильтры</button>
+          </div>
+          <p class="provider-hint" id="adminSessionsHint" role="status" data-i18n="security.loading">Загружаем…</p>
+        </article>
+      </div>
       <aside class="card">
         <div class="label" data-i18n="security.accountTitle">Учётная запись</div>
         <div class="status-list" id="securityAccount">
@@ -2288,36 +2378,6 @@
         </div>
         <p class="provider-hint" id="securityEventsHint" role="status" data-i18n="security.loading">Загружаем…</p>
       </aside>
-      <article class="card admin-only hidden" id="securityAccountsCard">
-        <h2 class="title" data-i18n="admin.title">Пользователи</h2>
-        <p class="topics-lede" data-i18n="admin.lede">
-          Приглашение открывает доступ, но не задаёт пароль: человек придумывает его сам по коду
-          из письма. Учётные записи не удаляются — их отключают.
-        </p>
-        <div class="security-rows" id="adminAccounts">
-          <div class="notice" data-i18n="security.loading">Загружаем…</div>
-        </div>
-
-        <div class="label" style="margin-top: 16px;" data-i18n="admin.inviteTitle">Пригласить</div>
-        <div class="publish-time-settings">
-          <div class="publish-time-field">
-            <label class="label" for="adminInviteLogin" data-i18n="admin.inviteLogin">Логин</label>
-            <input class="auth-input" id="adminInviteLogin" type="text" autocomplete="off" />
-          </div>
-          <div class="publish-time-field">
-            <label class="label" for="adminInviteEmail" data-i18n="admin.inviteEmail">Почта</label>
-            <input class="auth-input" id="adminInviteEmail" type="email" autocomplete="off" />
-          </div>
-          <div class="publish-time-field">
-            <label class="label" for="adminInviteRole" data-i18n="admin.inviteRole">Роль</label>
-            <select class="auth-input" id="adminInviteRole"></select>
-          </div>
-          <div class="publish-time-actions">
-            <button class="btn approve" id="adminInviteBtn" type="button" data-i18n="admin.invite">Пригласить</button>
-          </div>
-          <p class="provider-hint" id="adminInviteHint" role="status" data-i18n="admin.inviteReady">Укажите логин, почту и роль.</p>
-        </div>
-      </article>
     </section>
   </div>
   <footer class="site-footer">
@@ -2441,7 +2501,6 @@
         "admin.inviteIncomplete": "Заполните логин и почту.",
         "admin.resend": "Отправить приглашение заново",
         "admin.resent": "Приглашение отправлено заново.",
-        "admin.makeAdmin": "Сделать администратором",
         "admin.makeModerator": "Сделать модератором",
         "admin.disable": "Отключить",
         "admin.enable": "Включить",
@@ -2451,6 +2510,38 @@
         "admin.sessionsRevoked": "Завершено сессий: {count}.",
         "admin.actionFailed": "Не удалось выполнить: {detail}",
         "admin.accountsEmpty": "Учётных записей нет.",
+        "admin.makeGuest": "Сделать гостем",
+        "admin.accountsCount": "Учётных записей: {count}.",
+        "security.sessionsScopeSelf": "Мои сессии",
+        "security.sessionsScopeAll": "Все пользователи",
+        "adminSessions.title": "История сессий",
+        "adminSessions.lede": "Все входы сервиса — действующие, завершённые и истёкшие.",
+        "adminSessions.empty": "По этим условиям сессий нет.",
+        "adminSessions.count": "Показано {shown} из {total}.",
+        "adminSessions.filterStatus": "Статус",
+        "adminSessions.filterAccount": "Пользователь",
+        "adminSessions.filterFrom": "Период с",
+        "adminSessions.filterTo": "Период по",
+        "adminSessions.filterHint": "Время — по часовому поясу {timezone}.",
+        "adminSessions.allAccounts": "Все пользователи",
+        "adminSessions.reset": "Сбросить фильтры",
+        "adminSessions.expires": "Истекает",
+        "adminSessions.revokedAt": "Завершена",
+        "adminSessions.revokedBy": "Кем завершена",
+        "adminSessions.revoked": "Сессия завершена.",
+        "sessionStatus.any": "Любой",
+        "sessionStatus.active": "Действует",
+        "sessionStatus.revoked": "Завершена",
+        "sessionStatus.expired": "Истекла",
+        "revokeReason.manual": "по решению владельца",
+        "revokeReason.logout": "выход из кабинета",
+        "revokeReason.revoke_others": "завершены остальные сессии",
+        "revokeReason.admin_revoked": "по решению администратора",
+        "revokeReason.account_disabled": "учётная запись отключена",
+        "revokeReason.credentials_changed": "смена учётных данных",
+        "revokeReason.credentials_reset": "сброс учётных данных",
+        "revokeReason.identity_unlinked": "отвязан внешний вход",
+        "revokeReason.admin_email_changed": "смена адреса администратора",
         "admin.you": "это вы",
         "role.admin": "администратор",
         "role.moderator": "модератор",
@@ -2902,7 +2993,6 @@
         "admin.inviteIncomplete": "Fill in the login and the address.",
         "admin.resend": "Send the invitation again",
         "admin.resent": "The invitation was sent again.",
-        "admin.makeAdmin": "Make administrator",
         "admin.makeModerator": "Make moderator",
         "admin.disable": "Disable",
         "admin.enable": "Enable",
@@ -2912,6 +3002,38 @@
         "admin.sessionsRevoked": "Sessions ended: {count}.",
         "admin.actionFailed": "The action failed: {detail}",
         "admin.accountsEmpty": "No accounts.",
+        "admin.makeGuest": "Make guest",
+        "admin.accountsCount": "Accounts: {count}.",
+        "security.sessionsScopeSelf": "My sessions",
+        "security.sessionsScopeAll": "Everyone",
+        "adminSessions.title": "Session history",
+        "adminSessions.lede": "Every sign-in the service has seen — live, ended and expired.",
+        "adminSessions.empty": "No sessions match these filters.",
+        "adminSessions.count": "Showing {shown} of {total}.",
+        "adminSessions.filterStatus": "Status",
+        "adminSessions.filterAccount": "Account",
+        "adminSessions.filterFrom": "From",
+        "adminSessions.filterTo": "To",
+        "adminSessions.filterHint": "Times are shown in {timezone}.",
+        "adminSessions.allAccounts": "All accounts",
+        "adminSessions.reset": "Clear filters",
+        "adminSessions.expires": "Expires",
+        "adminSessions.revokedAt": "Ended",
+        "adminSessions.revokedBy": "Ended by",
+        "adminSessions.revoked": "The session has been ended.",
+        "sessionStatus.any": "Any",
+        "sessionStatus.active": "Live",
+        "sessionStatus.revoked": "Ended",
+        "sessionStatus.expired": "Expired",
+        "revokeReason.manual": "ended by its owner",
+        "revokeReason.logout": "signed out",
+        "revokeReason.revoke_others": "other sessions ended",
+        "revokeReason.admin_revoked": "ended by an administrator",
+        "revokeReason.account_disabled": "account disabled",
+        "revokeReason.credentials_changed": "credentials changed",
+        "revokeReason.credentials_reset": "credentials reset",
+        "revokeReason.identity_unlinked": "external sign-in unlinked",
+        "revokeReason.admin_email_changed": "administrator address changed",
         "admin.you": "this is you",
         "role.admin": "administrator",
         "role.moderator": "moderator",
@@ -3593,13 +3715,22 @@
     const securityYandexPassword = document.getElementById("securityYandexPassword");
     const securityYandexConfirmActions = document.getElementById("securityYandexConfirmActions");
     const securityYandexConfirmBtn = document.getElementById("securityYandexConfirmBtn");
-    const securityAccountsCard = document.getElementById("securityAccountsCard");
     const adminAccounts = document.getElementById("adminAccounts");
+    const adminAccountsHint = document.getElementById("adminAccountsHint");
     const adminInviteLogin = document.getElementById("adminInviteLogin");
     const adminInviteEmail = document.getElementById("adminInviteEmail");
     const adminInviteRole = document.getElementById("adminInviteRole");
     const adminInviteBtn = document.getElementById("adminInviteBtn");
     const adminInviteHint = document.getElementById("adminInviteHint");
+    const securitySessionsScopeSelect = document.getElementById("securitySessionsScopeSelect");
+    const adminSessions = document.getElementById("adminSessions");
+    const adminSessionsHint = document.getElementById("adminSessionsHint");
+    const adminSessionStatusSelect = document.getElementById("adminSessionStatusSelect");
+    const adminSessionAccountSelect = document.getElementById("adminSessionAccountSelect");
+    const adminSessionFrom = document.getElementById("adminSessionFrom");
+    const adminSessionTo = document.getElementById("adminSessionTo");
+    const adminSessionsMoreBtn = document.getElementById("adminSessionsMoreBtn");
+    const adminSessionResetBtn = document.getElementById("adminSessionResetBtn");
     const authInviteField = document.getElementById("authInviteField");
     const authInvitePassword = document.getElementById("authInvitePassword");
     const invitePasswordToggleBtn = document.getElementById("invitePasswordToggleBtn");
@@ -3640,6 +3771,13 @@
     let pendingLoginChallenge = null;
     let yandexUnlinkArmed = false;
     let adminAccountList = [];
+    // Filled from `GET /api/admin/accounts`. The server is the authority on which
+    // roles it will accept, and hard-coding the list here is what let the console
+    // keep offering `admin` long after the service stopped granting it.
+    let adminAccountRoles = [];
+    let adminSessionList = [];
+    let adminSessionTotal = 0;
+    let adminSessionsLimit = 25;
     // Set from `?invite=` in the address bar; it turns the sign-in dialog into
     // the invitation step.
     let pendingInvite = null;
@@ -3659,6 +3797,25 @@
       const parsed = new Date(normalized);
       if (Number.isNaN(parsed.getTime())) return text;
       return parsed.toLocaleString(dateLocale());
+    }
+
+    // The mirror of `formatUtcStamp`. Sessions and the journal are printed in the
+    // reader's own zone, so a period filter has to be read in that zone too, and
+    // converted here rather than on the server. This is deliberately unlike
+    // `submitSchedule`, where the value is service local time by contract.
+    function localInputToUtcIso(value) {
+      if (!value) return "";
+      const parsed = new Date(value);
+      if (Number.isNaN(parsed.getTime())) return "";
+      return parsed.toISOString().slice(0, 19);
+    }
+
+    function readerTimezone() {
+      try {
+        return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      } catch (_) {
+        return "UTC";
+      }
     }
     let pendingDrafts = [];
     let selectedDraftId = null;
@@ -4726,6 +4883,8 @@
         // panels as its last step, so they follow the language too.
         renderSecurityAccount();
         renderSecuritySessions();
+        fillAdminSessionFilters();
+        renderAdminSessions();
         renderSecurityEvents();
       }
       if (typeof renderAccessRequest === "function") renderAccessRequest();
@@ -5256,18 +5415,24 @@
         revokeOtherSessionsBtn.disabled = true;
         return;
       }
+      const everyone = sessionScopeIsAll();
       securitySessions.replaceChildren();
       securitySessionList.forEach((item) => {
-        const badges = [{ text: methodLabel(item.auth_method) }];
+        const badges = [];
+        if (everyone) badges.push({ text: t(`role.${item.role}`) });
+        badges.push({ text: methodLabel(item.auth_method) });
         if (item.current) badges.push({ text: t("security.sessionCurrent"), tone: "current" });
         const button = document.createElement("button");
         button.type = "button";
         button.className = "btn";
         button.textContent = item.current ? t("security.sessionRevokeSelf") : t("security.sessionRevoke");
-        button.addEventListener("click", () => revokeSession(item.session_id));
+        button.addEventListener("click", () =>
+          everyone ? revokeUserSession(item.session_id) : revokeSession(item.session_id),
+        );
+        const address = `${t("security.address")}: ${item.ip || t("security.unknown")}`;
         securitySessions.appendChild(
           securityRow(
-            `${t("security.address")}: ${item.ip || t("security.unknown")}`,
+            everyone ? `${item.login || "—"} · ${item.ip || t("security.unknown")}` : address,
             badges,
             [
               `${t("security.since")}: ${formatUtcStamp(item.created_at)}`,
@@ -5279,7 +5444,10 @@
         );
       });
       securitySessionsHint.textContent = t("security.sessionsCount", { count: securitySessionList.length });
-      revokeOtherSessionsBtn.disabled = securitySessionList.length < 2;
+      // Ending "the others" is an act on one's own sessions, and the service
+      // scopes it that way. Offering it over everybody else's list would promise
+      // something the button cannot do.
+      revokeOtherSessionsBtn.disabled = everyone || securitySessionList.length < 2;
     }
 
     function renderSecurityEvents() {
@@ -5389,6 +5557,161 @@
       securityEventTypeSelect.value = selectedType || "";
       securityOutcomeSelect.value = selectedOutcome || "";
       securityScopeSelect.value = selectedScope || "self";
+      fillSessionScopeSelect();
+    }
+
+    function fillSessionScopeSelect() {
+      const selected = securitySessionsScopeSelect.value;
+      securitySessionsScopeSelect.replaceChildren();
+      [
+        ["self", t("security.sessionsScopeSelf")],
+        ["all", t("security.sessionsScopeAll")],
+      ].forEach(([value, label]) => {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = label;
+        securitySessionsScopeSelect.appendChild(option);
+      });
+      securitySessionsScopeSelect.value = selected || "self";
+    }
+
+    function sessionScopeIsAll() {
+      // The control only exists for an administrator, and the service refuses the
+      // wider listing to anyone else -- so a stale selection can never widen a
+      // demoted account's view.
+      return isAdmin && securitySessionsScopeSelect.value === "all";
+    }
+
+    function sessionStatusLabel(value) {
+      const key = `sessionStatus.${value || "any"}`;
+      const label = t(key);
+      return label === key ? String(value || "") : label;
+    }
+
+    function revokeReasonLabel(value) {
+      if (!value) return "";
+      const key = `revokeReason.${value}`;
+      const label = t(key);
+      // An unlisted reason renders as itself rather than vanishing: the journal is
+      // the last place to hide a value because nobody wrote a translation for it.
+      return label === key ? String(value) : label;
+    }
+
+    function fillAdminSessionFilters() {
+      const selectedStatus = adminSessionStatusSelect.value;
+      const selectedAccount = adminSessionAccountSelect.value;
+      const addOption = (select, value, label) => {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = label;
+        select.appendChild(option);
+      };
+      adminSessionStatusSelect.replaceChildren();
+      ["", "active", "revoked", "expired"].forEach((status) => {
+        addOption(adminSessionStatusSelect, status, sessionStatusLabel(status || "any"));
+      });
+      adminSessionAccountSelect.replaceChildren();
+      addOption(adminSessionAccountSelect, "", t("adminSessions.allAccounts"));
+      adminAccountList.forEach((item) => {
+        addOption(adminSessionAccountSelect, item.account_id, item.login);
+      });
+      adminSessionStatusSelect.value = selectedStatus || "";
+      // The account may have gone from the list between two loads; falling back to
+      // "everyone" is better than filtering by an id no option carries any more.
+      adminSessionAccountSelect.value = selectedAccount || "";
+      if (!adminSessionAccountSelect.value) adminSessionAccountSelect.value = "";
+    }
+
+    function renderAdminSessions() {
+      if (!isAdmin) {
+        adminSessions.replaceChildren();
+        return;
+      }
+      if (!adminSessionList.length) {
+        securityNotice(adminSessions, t("adminSessions.empty"));
+        adminSessionsHint.textContent = t("adminSessions.empty");
+        adminSessionsMoreBtn.disabled = true;
+        return;
+      }
+      adminSessions.replaceChildren();
+      adminSessionList.forEach((item) => {
+        const tone =
+          item.status === "revoked" ? "failure" : item.status === "expired" ? "denied" : "";
+        const badges = [
+          { text: t(`role.${item.role}`) === `role.${item.role}` ? item.role || "—" : t(`role.${item.role}`) },
+          { text: sessionStatusLabel(item.status), tone },
+          { text: methodLabel(item.auth_method) },
+        ];
+        if (item.current) badges.push({ text: t("security.sessionCurrent"), tone: "current" });
+
+        let action = null;
+        if (item.status === "active") {
+          action = document.createElement("button");
+          action.type = "button";
+          action.className = "btn";
+          action.textContent = item.current
+            ? t("security.sessionRevokeSelf")
+            : t("security.sessionRevoke");
+          action.addEventListener("click", () => revokeUserSession(item.session_id));
+        }
+
+        const reason = revokeReasonLabel(item.revoke_reason);
+        adminSessions.appendChild(
+          securityRow(
+            // A row whose account has gone still belongs in a security log, so it
+            // renders without a login rather than being dropped from the listing.
+            `${item.login || "—"} · ${item.ip || t("security.unknown")}`,
+            badges,
+            [
+              `${t("security.since")}: ${formatUtcStamp(item.created_at)}`,
+              `${t("security.lastSeen")}: ${formatUtcStamp(item.last_seen_at)}`,
+              `${t("adminSessions.expires")}: ${formatUtcStamp(item.expires_at)}`,
+              item.revoked_at
+                ? `${t("adminSessions.revokedAt")}: ${formatUtcStamp(item.revoked_at)}`
+                : "",
+              item.revoked_by ? `${t("adminSessions.revokedBy")}: ${item.revoked_by}` : "",
+              reason ? `${t("security.reason")}: ${reason}` : "",
+              item.user_agent ? `${t("security.device")}: ${item.user_agent}` : "",
+            ],
+            action,
+          ),
+        );
+      });
+      adminSessionsHint.textContent = `${t("adminSessions.count", {
+        shown: adminSessionList.length,
+        total: adminSessionTotal,
+      })} ${t("adminSessions.filterHint", { timezone: readerTimezone() })}`;
+      adminSessionsMoreBtn.disabled = adminSessionList.length >= adminSessionTotal;
+    }
+
+    async function loadAdminSessions(options = {}) {
+      if (!isAdmin) {
+        adminSessionList = [];
+        adminSessionTotal = 0;
+        renderAdminSessions();
+        return;
+      }
+      if (!options.append) adminSessionsLimit = 25;
+      const params = new URLSearchParams({
+        limit: String(adminSessionsLimit),
+        status: adminSessionStatusSelect.value || "all",
+      });
+      if (adminSessionAccountSelect.value) params.set("account_id", adminSessionAccountSelect.value);
+      const from = localInputToUtcIso(adminSessionFrom.value);
+      const to = localInputToUtcIso(adminSessionTo.value);
+      if (from) params.set("date_from", from);
+      if (to) params.set("date_to", to);
+      try {
+        const data = await apiFetch(`/api/admin/security/sessions?${params.toString()}`);
+        adminSessionList = Array.isArray(data.items) ? data.items : [];
+        adminSessionTotal = Number(data.total) || adminSessionList.length;
+        renderAdminSessions();
+      } catch (error) {
+        adminSessionList = [];
+        adminSessionTotal = 0;
+        renderAdminSessions();
+        adminSessionsHint.textContent = t("security.loadFailed", { detail: error.message });
+      }
     }
 
     async function loadSecurityAccount() {
@@ -5412,7 +5735,13 @@
         return;
       }
       try {
-        const data = await apiFetch("/api/security/sessions");
+        // The service-wide listing is a separate, administrative route rather than
+        // a flag on this one, so a moderator's console cannot ask for it at all.
+        const data = await apiFetch(
+          sessionScopeIsAll()
+            ? "/api/admin/security/sessions?status=active&limit=200"
+            : "/api/security/sessions",
+        );
         securitySessionList = Array.isArray(data.items) ? data.items : [];
         renderSecuritySessions();
       } catch (error) {
@@ -5457,7 +5786,33 @@
       await loadSecurityAccount();
       await loadSecuritySessions();
       await loadSecurityEvents();
+      // The accounts come first: the history's user filter is built from them.
       await loadAdminAccounts();
+      fillAdminSessionFilters();
+      await loadAdminSessions();
+    }
+
+    async function revokeUserSession(sessionId) {
+      try {
+        const result = await apiFetch(
+          `/api/admin/security/sessions/${encodeURIComponent(sessionId)}/revoke`,
+          { method: "POST", body: "{}" },
+        );
+        showToast(t("adminSessions.revoked"), "success");
+        if (result.self) {
+          // An administrator can end their own session from this list too, and the
+          // service clears the cookie when they do -- the console has to follow, or
+          // it keeps drawing a signed-in view that no longer authenticates.
+          isModeratorAuthorized = false;
+          isAdmin = false;
+          refreshAuthUi();
+          activateTab(document.querySelector('.tab[data-tab="public-feed"]'));
+          return;
+        }
+        await loadSecurity();
+      } catch (error) {
+        showToast(t("security.revokeFailed", { detail: error.message }), "error");
+      }
     }
 
     async function revokeSession(sessionId) {
@@ -5611,7 +5966,10 @@
         adminAccounts.replaceChildren();
         return;
       }
-      const roles = ["admin", "moderator"];
+      // `ASSIGNABLE_ROLES` as the service reports them. The list used to be
+      // hard-coded and still offered `admin`, a role the service pins to one
+      // configured address and refuses to grant here.
+      const roles = adminAccountRoles.length ? adminAccountRoles : ["moderator", "guest"];
       const selectedRole = adminInviteRole.value;
       adminInviteRole.replaceChildren();
       roles.forEach((role) => {
@@ -5624,6 +5982,7 @@
 
       if (!adminAccountList.length) {
         securityNotice(adminAccounts, t("admin.accountsEmpty"));
+        adminAccountsHint.textContent = t("admin.accountsEmpty");
         return;
       }
       adminAccounts.replaceChildren();
@@ -5646,10 +6005,16 @@
           button.addEventListener("click", handler);
           actions.appendChild(button);
         };
-        addAction(
-          item.role === "admin" ? "admin.makeModerator" : "admin.makeAdmin",
-          () => setAccountRole(item.account_id, item.role === "admin" ? "moderator" : "admin"),
-        );
+        // The administrator's role follows ADMIN_EMAIL rather than any decision
+        // made here: the service answers 422 to granting it and 409 to taking it
+        // away, so the old toggle could only ever fail -- in both directions.
+        if (item.role !== "admin") {
+          addAction(
+            item.role === "moderator" ? "admin.makeGuest" : "admin.makeModerator",
+            () =>
+              setAccountRole(item.account_id, item.role === "moderator" ? "guest" : "moderator"),
+          );
+        }
         addAction(
           item.status === "disabled" ? "admin.enable" : "admin.disable",
           () => setAccountStatus(item.account_id, item.status === "disabled"),
@@ -5676,6 +6041,9 @@
             actions,
           ),
         );
+      });
+      adminAccountsHint.textContent = t("admin.accountsCount", {
+        count: adminAccountList.length,
       });
     }
 
@@ -5714,10 +6082,15 @@
       try {
         const data = await apiFetch("/api/admin/accounts");
         adminAccountList = Array.isArray(data.items) ? data.items : [];
+        adminAccountRoles = Array.isArray(data.roles) ? data.roles : [];
+        renderAdminAccounts();
       } catch (error) {
         adminAccountList = [];
+        renderAdminAccounts();
+        // The failure used to be swallowed, so an unreachable service and an empty
+        // service looked exactly alike in the one panel that grants access.
+        adminAccountsHint.textContent = t("security.loadFailed", { detail: error.message });
       }
-      renderAdminAccounts();
     }
 
     async function adminAction(request, successKey, extra) {
@@ -7466,6 +7839,28 @@
     securityEventsMoreBtn.addEventListener("click", () => {
       securityEventsLimit += 25;
       loadSecurityEvents({ append: true });
+    });
+
+    securitySessionsScopeSelect.addEventListener("change", () => loadSecuritySessions());
+
+    [
+      adminSessionStatusSelect,
+      adminSessionAccountSelect,
+      adminSessionFrom,
+      adminSessionTo,
+    ].forEach((control) => control.addEventListener("change", () => loadAdminSessions()));
+
+    adminSessionsMoreBtn.addEventListener("click", () => {
+      adminSessionsLimit += 25;
+      loadAdminSessions({ append: true });
+    });
+
+    adminSessionResetBtn.addEventListener("click", () => {
+      adminSessionStatusSelect.value = "";
+      adminSessionAccountSelect.value = "";
+      adminSessionFrom.value = "";
+      adminSessionTo.value = "";
+      loadAdminSessions();
     });
 
     revokeOtherSessionsBtn.addEventListener("click", async () => {
