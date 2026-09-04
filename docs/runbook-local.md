@@ -207,6 +207,7 @@ Expected startup outcome:
   link **Вход для редакции** or `/#desk`
   with the login and password from `.env` (`moderator` / `stage1-demo` by default;
   they seed the first account, and the password is changed in the console afterwards).
+  The password field has a show/hide control on the right.
 
 Stop process with `Ctrl+C`.
 

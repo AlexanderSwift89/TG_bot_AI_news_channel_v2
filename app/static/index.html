@@ -292,6 +292,62 @@
       outline: none;
     }
 
+    /* Reveal control sits inside the field so the dialog does not grow a
+       second row, and so the tap target stays on the secret the person is
+       checking. Edge's built-in reveal is hidden only here: a second eye on
+       the same control would be two answers to one question. */
+    .auth-password-wrap {
+      position: relative;
+      min-width: 0;
+    }
+
+    .auth-password-wrap .auth-input {
+      padding-right: 48px;
+    }
+
+    .auth-password-wrap .auth-input::-ms-reveal,
+    .auth-password-wrap .auth-input::-ms-clear {
+      display: none;
+    }
+
+    .auth-password-toggle {
+      position: absolute;
+      top: 0;
+      right: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 44px;
+      min-width: 44px;
+      height: 44px;
+      min-height: 44px;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--ink-soft);
+      font: inherit;
+      cursor: pointer;
+      appearance: none;
+      -webkit-appearance: none;
+    }
+
+    .auth-password-toggle:hover {
+      color: var(--ink);
+      background: var(--accent-soft);
+    }
+
+    .auth-password-toggle svg {
+      width: 20px;
+      height: 20px;
+    }
+
+    .auth-password-toggle .icon-show { display: block; }
+    .auth-password-toggle .icon-hide { display: none; }
+    .auth-password-toggle[aria-pressed="true"] .icon-show { display: none; }
+    .auth-password-toggle[aria-pressed="true"] .icon-hide { display: block; }
+
     .auth-actions {
       display: flex;
       flex-wrap: wrap;
@@ -2280,7 +2336,26 @@
       </div>
       <div class="auth-field">
         <label for="passwordInput" data-i18n="auth.password">Пароль</label>
-        <input class="auth-input" id="passwordInput" type="password" autocomplete="current-password" required />
+        <div class="auth-password-wrap">
+          <input class="auth-input" id="passwordInput" type="password" autocomplete="current-password"
+                 spellcheck="false" autocapitalize="off" autocorrect="off" required />
+          <button class="auth-password-toggle" id="passwordToggleBtn" type="button"
+                  data-i18n-aria="auth.showPassword" aria-label="Показать пароль"
+                  aria-pressed="false" aria-controls="passwordInput">
+            <svg class="icon-show" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+            <svg class="icon-hide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 3l18 18" />
+              <path d="M10.7 10.7a3 3 0 0 0 4.6 4.6" />
+              <path d="M9.9 5.2A10.4 10.4 0 0 1 12 5c6.4 0 10 7 10 7a18.3 18.3 0 0 1-3.3 4.1" />
+              <path d="M6.6 6.6C4 8.6 2 12 2 12s3.6 7 10 7a10.4 10.4 0 0 0 4.1-.8" />
+            </svg>
+          </button>
+        </div>
       </div>
       <div class="auth-field hidden" id="authRegisterEmailField">
         <label for="authRegisterEmail" data-i18n="auth.registerEmail">Электронная почта</label>
@@ -2288,7 +2363,26 @@
       </div>
       <div class="auth-field hidden" id="authInviteField">
         <label for="authInvitePassword" data-i18n="auth.invitePassword">Придумайте пароль</label>
-        <input class="auth-input" id="authInvitePassword" type="password" autocomplete="new-password" />
+        <div class="auth-password-wrap">
+          <input class="auth-input" id="authInvitePassword" type="password" autocomplete="new-password"
+                 spellcheck="false" autocapitalize="off" autocorrect="off" />
+          <button class="auth-password-toggle" id="invitePasswordToggleBtn" type="button"
+                  data-i18n-aria="auth.showPassword" aria-label="Показать пароль"
+                  aria-pressed="false" aria-controls="authInvitePassword">
+            <svg class="icon-show" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+            <svg class="icon-hide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 3l18 18" />
+              <path d="M10.7 10.7a3 3 0 0 0 4.6 4.6" />
+              <path d="M9.9 5.2A10.4 10.4 0 0 1 12 5c6.4 0 10 7 10 7a18.3 18.3 0 0 1-3.3 4.1" />
+              <path d="M6.6 6.6C4 8.6 2 12 2 12s3.6 7 10 7a10.4 10.4 0 0 0 4.1-.8" />
+            </svg>
+          </button>
+        </div>
       </div>
       <div class="auth-field hidden" id="authCodeField">
         <label for="authCodeInput" data-i18n="auth.code">Код из письма</label>
@@ -2518,6 +2612,8 @@
         "auth.close": "Закрыть",
         "auth.login": "Логин",
         "auth.password": "Пароль",
+        "auth.showPassword": "Показать пароль",
+        "auth.hidePassword": "Скрыть пароль",
         "auth.submit": "Войти",
         "auth.signedIn": "Вы вошли как модератор.",
         "auth.signedOut": "Вы вышли из кабинета.",
@@ -2977,6 +3073,8 @@
         "auth.close": "Close",
         "auth.login": "Login",
         "auth.password": "Password",
+        "auth.showPassword": "Show password",
+        "auth.hidePassword": "Hide password",
         "auth.submit": "Sign in",
         "auth.signedIn": "Signed in as moderator.",
         "auth.signedOut": "Signed out of the console.",
@@ -3337,6 +3435,7 @@
     const topbar = document.querySelector(".topbar");
     const loginInput = document.getElementById("loginInput");
     const passwordInput = document.getElementById("passwordInput");
+    const passwordToggleBtn = document.getElementById("passwordToggleBtn");
     const dailySummary = document.getElementById("dailySummary");
     const queueList = document.getElementById("queueList");
     const deskDateInput = document.getElementById("deskDateInput");
@@ -3503,6 +3602,7 @@
     const adminInviteHint = document.getElementById("adminInviteHint");
     const authInviteField = document.getElementById("authInviteField");
     const authInvitePassword = document.getElementById("authInvitePassword");
+    const invitePasswordToggleBtn = document.getElementById("invitePasswordToggleBtn");
     const authDialogTitle = document.getElementById("authDialogTitle");
     const accountTabs = document.querySelectorAll(".tab.account-tab");
     const guestOnlyNodes = document.querySelectorAll(".guest-only");
@@ -4231,6 +4331,7 @@
       if (authDialog.open) authDialog.close();
       if (typeof resetLoginCodeStep === "function") resetLoginCodeStep();
       if (typeof setRegisterMode === "function" && registerMode) setRegisterMode(false);
+      if (typeof resetAuthPasswordVisibility === "function") resetAuthPasswordVisibility();
     }
 
     function refreshYandexSignInButton() {
@@ -7053,6 +7154,37 @@
       });
     });
 
+    // Revealing a password is a glance, not a preference. The field returns
+    // to `type=password` when the dialog closes or a submit clears the value,
+    // so a shared screen does not keep showing the secret.
+    function bindPasswordVisibilityToggle(input, button) {
+      if (!input || !button) {
+        return function hidePassword() {};
+      }
+      function sync(visible) {
+        input.type = visible ? "text" : "password";
+        button.setAttribute("aria-pressed", String(visible));
+        const key = visible ? "auth.hidePassword" : "auth.showPassword";
+        button.setAttribute("data-i18n-aria", key);
+        button.setAttribute("aria-label", t(key));
+      }
+      button.addEventListener("click", () => {
+        sync(input.type === "password");
+      });
+      sync(false);
+      return function hidePassword() {
+        sync(false);
+      };
+    }
+
+    const hidePasswordInput = bindPasswordVisibilityToggle(passwordInput, passwordToggleBtn);
+    const hideInvitePassword = bindPasswordVisibilityToggle(authInvitePassword, invitePasswordToggleBtn);
+
+    function resetAuthPasswordVisibility() {
+      hidePasswordInput();
+      hideInvitePassword();
+    }
+
     // The dialog is one form in two steps. The password field carries `required`,
     // so leaving it in the form while the code step is showing would make the
     // browser refuse to submit an otherwise complete second step.
@@ -7298,6 +7430,7 @@
       } finally {
         signInBtn.disabled = false;
         signInBtn.setAttribute("aria-busy", "false");
+        resetAuthPasswordVisibility();
       }
     });
 
@@ -7427,6 +7560,9 @@
 
     openSignInBtn.addEventListener("click", openAuthDialog);
     closeAuthBtn.addEventListener("click", closeAuthDialog);
+    authDialog.addEventListener("close", () => {
+      resetAuthPasswordVisibility();
+    });
     authDialog.addEventListener("click", (event) => {
       if (event.target === authDialog) closeAuthDialog();
     });

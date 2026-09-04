@@ -174,6 +174,7 @@ Approve → Publish.
 - тихая ссылка **Вход для редакции** в подвале публичной ленты;
 - или прямой якорь `/#desk` (также `/#login`);
 - диалог с видимыми подписями «Логин» / «Пароль» и кнопкой «Войти»;
+- справа в поле пароля — кнопка показа введённых символов (иконка без текста, подпись для скринридера «Показать пароль» / «Скрыть пароль», область нажатия не менее 44 × 44 px); то же поле на шаге принятия приглашения. Состояние показа не запоминается: после закрытия диалога и после отправки формы поле снова `type=password`;
 - после успеха в шапке появляется компактная строка **Модератор · Выйти** и вкладки кабинета.
 
 Требования:
@@ -319,7 +320,7 @@ Standalone `web-mockup-stage1/index.html` — UX-макет:
 - не содержит реальной серверной авторизации;
 - не заменяет финальные API-контракты.
 
-Integrated `app/static/index.html` уже реализует login/logout через диалог «Вход для редакции», недельный public-архив с previous/next navigation и empty state, иконку «Поделиться» справа в строке мета карточек daily-поста и дайджеста (`?week=` + якорь), pending/publication queue, events, publish/unpublish/hide/restore/regenerate и latest pipeline поверх FastAPI. Главная содержит canonical/Open Graph/Schema.org metadata. Detail `/news/...` routes остаются логическими URL из API и отдельно не зарегистрированы, поэтому Stage 1 sitemap перечисляет только корень сайта.
+Integrated `app/static/index.html` уже реализует login/logout через диалог «Вход для редакции» (поле пароля с кнопкой показа символов), недельный public-архив с previous/next navigation и empty state, иконку «Поделиться» справа в строке мета карточек daily-поста и дайджеста (`?week=` + якорь), pending/publication queue, events, publish/unpublish/hide/restore/regenerate и latest pipeline поверх FastAPI. Главная содержит canonical/Open Graph/Schema.org metadata. Detail `/news/...` routes остаются логическими URL из API и отдельно не зарегистрированы, поэтому Stage 1 sitemap перечисляет только корень сайта.
 
 Назначение макета:
 
