@@ -130,6 +130,10 @@ curl -sS https://api.deepseek.com/v1/chat/completions \
 
 GigaChat (chat completion):
 
+`curl` проверяет цепочку и может упасть там, где сервис проходит: OAuth и chat
+GigaChat при отсутствии НУЦ Минцифры повторяются без проверки. Для проверки,
+совпадающей с приложением, используйте `python -m scripts.check_sources`.
+
 ```bash
 curl -sS https://gigachat.devices.sberbank.ru/api/v1/chat/completions \
   -H "Authorization: Bearer <GIGACHAT_ACCESS_TOKEN>" \
@@ -842,7 +846,18 @@ print(*rows, sep='\n'); c.close()"
 2. Генерация запускалась и упала. Поскольку `IMAGE_REQUIRED=true` делает обложку обязательной,
    отказ image-провайдера отбрасывает весь драфт вместе с уже сгенерированным `body_ru`.
    Посмотрите `GET /api/pipeline/status/latest`: причина провайдера будет в `last_error` и в
-   стадии `scheduler`.
+   стадии `scheduler`. То же происходит, если обязательный перевод не получен
+   (`TRANSLATION_REQUIRED=true`): выбранный внешний LLM не подменяется offline-заглушкой.
+
+### GigaChat: `translation failed: gigachat returned no translation`
+
+OAuth на `GIGACHAT_OAUTH_URL` не вернул access token. Раньше исключение (часто TLS без
+сертификатов НУЦ Минцифры) глоталось: автор уходил в local, а перевод GigaChat не фолбэчится,
+и тост врал про пустой перевод.
+
+Сервис повторяет GigaChat OAuth и chat без проверки цепочки, как `scripts/check_sources.py`.
+Если токен всё равно не выдан, в `last_error` будет транспортная причина (`HTTP 401`,
+`URLError`, `gigachat oauth returned no access_token`), а не общая фраза про translation.
 
 ### YandexART падает с `URLError: _ssl.c:1063: The handshake operation timed out`
 

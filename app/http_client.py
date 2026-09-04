@@ -90,8 +90,10 @@ def _urlopen(req: Request, timeout: int, allow_insecure_retry: bool = False):
     code exchange or a client secret would have succeeded silently -- warning
     through a logger that had no handler configured anywhere.
 
-    So it is opt-in now, and only ingestion opts in. Everything carrying a
-    credential fails closed.
+    So it is opt-in now. Ingestion opts in (a broken feed is cheaper than
+    losing the run). GigaChat OAuth and chat opt in because Sber's chain is
+    signed by Минцифры НУЦ, which Python's default CA store often lacks.
+    Everything else carrying a credential fails closed.
     """
 
     try:

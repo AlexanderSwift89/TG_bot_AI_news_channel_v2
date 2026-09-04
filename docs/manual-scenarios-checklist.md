@@ -194,7 +194,7 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   4. Generate a draft, approve, and publish it. Verify the public card subtitle reads `ИИ: DeepSeek/YandexART` and `generated_by` matches in `GET /api/public/posts/latest`.
   5. Rebuild the Sunday digest and verify the same credit appears in its subtitle and in `GET /api/public/digest/latest`.
   6. Restart the service and verify the selection survived (`GET /api/moderation/providers`).
-  7. Negative check: select a provider whose key is present but invalid, generate a draft, and verify the recorded credit is `Local` — the credit must name the network that actually produced the text, not the requested one.
+  7. Negative check: select DeepSeek whose key is present but invalid, generate a draft, and verify the recorded credit is `Local` — the credit must name the network that actually produced the text, not the requested one. Repeat with GigaChat: the author may still fall back to local, but with `TRANSLATION_REQUIRED=true` the run must fail; `last_error` must name the OAuth/transport failure (`URLError`, `HTTP 401`, `gigachat oauth returned no access_token`), not `gigachat returned no translation`. A Python CA store without Минцифры НУЦ must still complete a valid GigaChat run (OAuth + chat retry without verifying the chain, as `scripts/check_sources.py`).
 
 - [ ] RU/EN language quota set from the console
   1. Sign in, open **Release control**, and read the current quota:

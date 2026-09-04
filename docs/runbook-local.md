@@ -126,6 +126,10 @@ curl -sS https://api.deepseek.com/v1/chat/completions \
 
 GigaChat (chat completion):
 
+`curl` verifies the chain and may fail where the service does not: GigaChat OAuth
+and chat retry without verification when Python lacks Минцифры НУЦ. Prefer
+`python -m scripts.check_sources` for a check that matches the app.
+
 ```bash
 curl -sS https://gigachat.devices.sberbank.ru/api/v1/chat/completions \
   -H "Authorization: Bearer <GIGACHAT_ACCESS_TOKEN>" \
@@ -838,7 +842,19 @@ Two independent causes produce the same symptom.
 2. Generation ran and failed. Because `IMAGE_REQUIRED=true` makes the cover mandatory, a failing
    image provider discards the whole draft, including the already generated `body_ru`. Check
    `GET /api/pipeline/status/latest`: `last_error` and the `scheduler` stage carry the provider
-   reason.
+   reason. The same happens when the mandatory translation is missing
+   (`TRANSLATION_REQUIRED=true`): a selected external LLM never falls back to the offline stub.
+
+### GigaChat: `translation failed: gigachat returned no translation`
+
+OAuth at `GIGACHAT_OAUTH_URL` returned no access token. The exception (often TLS without the
+MinTsifry CA) used to be swallowed: the author fell back to local, GigaChat translation does
+not, and the toast blamed an empty translation.
+
+The service retries GigaChat OAuth and chat without verifying the chain, as
+`scripts/check_sources.py` already does. If a token is still missing, `last_error` carries the
+transport reason (`HTTP 401`, `URLError`, `gigachat oauth returned no access_token`) instead of
+the generic translation phrase.
 
 ### YandexART fails with `URLError: _ssl.c:1063: The handshake operation timed out`
 

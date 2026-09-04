@@ -147,9 +147,13 @@ python scripts/check_sources.py
 
 5. Сервис сам обменивает эту строку на access token через
    `GIGACHAT_OAUTH_URL` и обновляет его по истечении срока.
-6. Если в вашей сети не установлены сертификаты НУЦ Минцифры, обращение к
-   GigaChat может завершиться ошибкой TLS. Диагностика — в
-   [../runbook-local.ru.md](../runbook-local.ru.md), раздел про ошибки провайдеров.
+6. Сертификаты НУЦ Минцифры часто отсутствуют в CA-хранилище Python, и TLS к
+   `ngw.devices.sberbank.ru` / `gigachat.devices.sberbank.ru` не проходит с
+   проверкой цепочки. Сервис повторяет эти два вызова без проверки сертификата
+   — так же, как `scripts/check_sources.py`. Если токен всё равно не получен,
+   ошибка OAuth попадает в `last_error` (и в тост), а не маскируется под
+   «gigachat returned no translation». DeepSeek и YandexART по-прежнему
+   fail-closed.
 
 **Проверка.** Задайте `CONTENT_PROVIDER=gigachat` (или выберите `GigaChat` в
 кабинете, **Editorial desk -> Нейросети генерации**), пересоздайте контейнер API

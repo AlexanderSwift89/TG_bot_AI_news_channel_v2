@@ -449,6 +449,7 @@ Behavior:
 - The selection is stored in the `runtime_settings` table and survives a restart; the API keys themselves stay in `.env` and are never sent to the browser.
 - The choice applies to the next generation of text and cover: **Generate today's draft**, `regenerate`, `regenerate_image`, the digest rebuild, and every scheduler tick.
 - `content_provider`/`image_provider` in metadata record the provider that *actually* produced the content. If DeepSeek is selected but its call fails, generation falls back to the local writer and the post is credited `Local`, not `DeepSeek`.
+- GigaChat OAuth (`GIGACHAT_OAUTH_URL`) and chat (`GIGACHAT_BASE_URL`) retry a TLS handshake without verifying the chain when Python's CA store lacks Минцифры НУЦ — the same opt-in as `scripts/check_sources.py`. DeepSeek and YandexART stay fail-closed. A swallowed OAuth exception used to look like `gigachat returned no translation`; the transport error is now `last_error`. With `TRANSLATION_REQUIRED=true` that still blocks the draft: the author may fall back to local, the English edition does not.
 - A digest whose cover was kept (not regenerated) keeps the provider that originally produced that cover.
 
 The credit line is exposed as `generated_by` by the public post/digest APIs, the moderation queue, and the digest workspace, and is rendered in the subtitle of both the daily post and the weekly digest.

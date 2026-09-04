@@ -1619,12 +1619,18 @@ class ContentGenerator:
                     "Accept": "application/json",
                 },
                 timeout=20,
+                # Sber's chain is signed by Минцифры НУЦ; Python's default CA
+                # store often lacks it. check_sources.py already uses the same
+                # insecure retry for this host.
+                allow_insecure_retry=True,
             )
             data = json.loads(raw.decode("utf-8"))
-        except Exception:
+        except Exception as exc:
+            self._last_request_error = short_error(exc)
             return None
-        token = data.get("access_token")
+        token = data.get("access_token") if isinstance(data, dict) else None
         if not token:
+            self._last_request_error = "gigachat oauth returned no access_token"
             return None
         self._gigachat_token = token
         self._gigachat_token_exp_ms = int(data.get("expires_at") or (now_ms + 30 * 60 * 1000))
@@ -1978,6 +1984,7 @@ class ContentGenerator:
                 payload,
                 headers={"Authorization": f"Bearer {access_token}"},
                 timeout=40,
+                allow_insecure_retry=True,
             )
         else:
             entry.response = f"(not called: unknown provider {provider!r})"
@@ -2038,10 +2045,17 @@ class ContentGenerator:
         payload: dict[str, object],
         headers: dict[str, str] | None = None,
         timeout: int = 30,
+        allow_insecure_retry: bool = False,
     ) -> dict[str, object] | None:
         self._last_request_error = None
         try:
-            return post_json(url, payload, headers=headers, timeout=timeout)
+            return post_json(
+                url,
+                payload,
+                headers=headers,
+                timeout=timeout,
+                allow_insecure_retry=allow_insecure_retry,
+            )
         except Exception as exc:
             self._last_request_error = short_error(exc)
             return None
