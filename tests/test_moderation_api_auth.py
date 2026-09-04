@@ -8,18 +8,27 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app.config import Settings
+from app.content_generation import ContentGenerator
+from app.db import Database
 from app.moderation_api import build_app, verify_password
+from app.service import AINewsService
 
 
 def _production_settings() -> Settings:
     return Settings(
         app_env="production",
-        demo_login_enabled=False,
         cors_allow_origins=["https://signal-desk.example"],
         moderator_password_hash=f"pbkdf2_sha256$390000$salt${'0' * 64}",
         moderator_token="production-operations-token",
+        moderator_password="a-real-production-password",
         session_secret="a-production-session-secret-over-32-characters",
         session_cookie_secure=True,
+        trusted_proxy_ips=["10.0.0.0/8"],
+        # Without a transport there is no way to change a password and no second
+        # factor, so production requires one.
+        smtp_host="postbox.cloud.yandex.net",
+        smtp_from="desk@ainewsdesk.example",
+        frontend_base_url="https://ainewsdesk.example",
     )
 
 
@@ -40,7 +49,11 @@ def test_web_ui_has_accessible_editorial_controls(settings, service) -> None:
     assert 'aria-live="polite"' in response.text
     assert 'role="listbox"' in response.text
     assert "renderEditorialText" in response.text
-    assert 'id="demoAccessBtn"' in response.text
+    # The demo sign-in shipped `moderator`/`stage1-demo` as literals in the
+    # bundle that is published to the static host, hidden only by a client-side
+    # flag. It is gone rather than gated.
+    assert 'id="demoAccessBtn"' not in response.text
+    assert "stage1-demo" not in response.text
     assert 'id="dailySummaryGuest"' not in response.text
     assert 'id="tab-moderation" data-tab="moderation"' in response.text
     assert 'class="tab restricted hidden" id="tab-moderation"' in response.text
@@ -89,15 +102,12 @@ def test_moderation_requires_auth(settings, service, sample_raw_items) -> None:
     assert with_auth.status_code == 200
 
 
-def test_login_session_allows_moderation_without_token(settings, service, sample_raw_items) -> None:
+def test_login_session_allows_moderation_without_token(settings, service, sample_raw_items, sign_in) -> None:
     draft = service.ingest_and_prepare(sample_raw_items)
     app = build_app(settings=settings, service=service)
     client = TestClient(app)
 
-    login = client.post(
-        "/api/auth/login",
-        json={"login": settings.moderator_login, "password": settings.moderator_password},
-    )
+    login = sign_in(client, settings.moderator_login, settings.moderator_password)
     assert login.status_code == 200
 
     with_session = client.post(
@@ -108,22 +118,28 @@ def test_login_session_allows_moderation_without_token(settings, service, sample
     assert with_session.json()["state"] == "approved"
 
 
-def test_session_endpoint_reports_guest_then_moderator(settings, service) -> None:
+def test_session_endpoint_reports_guest_then_moderator(settings, service, sign_in) -> None:
     client = TestClient(build_app(settings=settings, service=service))
 
+    # The guest shape is unchanged: the public page reads it on every load.
     assert client.get("/api/auth/session").json() == {
         "authenticated": False,
         "role": "guest",
     }
-    login = client.post(
-        "/api/auth/login",
-        json={"login": settings.moderator_login, "password": settings.moderator_password},
-    )
+    login = sign_in(client, settings.moderator_login, settings.moderator_password)
     assert login.status_code == 200
-    assert client.get("/api/auth/session").json() == {
-        "authenticated": True,
-        "role": "moderator",
-    }
+
+    session = client.get("/api/auth/session").json()
+    assert session["authenticated"] is True
+    # The bootstrap account is an administrator: somebody has to be able to grant
+    # access to the second account.
+    assert session["role"] == "admin"
+    # Администратор обязан предъявить код с почты, поэтому метод входа
+    # именно составной.
+    assert session["auth_method"] == "password_2fa"
+    assert session["account"]["login"] == settings.moderator_login
+    assert "password_hash" not in session["account"]
+
     assert client.post("/api/auth/logout", json={}).status_code == 200
     assert client.get("/api/auth/session").json() == {
         "authenticated": False,
@@ -131,12 +147,9 @@ def test_session_endpoint_reports_guest_then_moderator(settings, service) -> Non
     }
 
 
-def test_tampered_session_cookie_is_rejected(settings, service) -> None:
+def test_tampered_session_cookie_is_rejected(settings, service, sign_in) -> None:
     client = TestClient(build_app(settings=settings, service=service))
-    assert client.post(
-        "/api/auth/login",
-        json={"login": settings.moderator_login, "password": settings.moderator_password},
-    ).status_code == 200
+    sign_in(client, settings.moderator_login, settings.moderator_password)
     cookie = client.cookies.get(settings.session_cookie_name)
     assert cookie
     client.cookies.set(settings.session_cookie_name, f"{cookie}tampered")
@@ -144,13 +157,10 @@ def test_tampered_session_cookie_is_rejected(settings, service) -> None:
     assert client.get("/api/moderation/pending").status_code == 401
 
 
-def test_session_mutation_rejects_untrusted_browser_origin(settings, service, sample_raw_items) -> None:
+def test_session_mutation_rejects_untrusted_browser_origin(settings, service, sample_raw_items, sign_in) -> None:
     draft = service.ingest_and_prepare(sample_raw_items)
     client = TestClient(build_app(settings=settings, service=service))
-    assert client.post(
-        "/api/auth/login",
-        json={"login": settings.moderator_login, "password": settings.moderator_password},
-    ).status_code == 200
+    sign_in(client, settings.moderator_login, settings.moderator_password)
 
     response = client.post(
         f"/api/moderation/{draft.draft_id}/approve",
@@ -162,7 +172,7 @@ def test_session_mutation_rejects_untrusted_browser_origin(settings, service, sa
     assert response.json()["detail"] == "origin is not allowed"
 
 
-def test_hashed_moderator_password_is_supported(service) -> None:
+def test_hashed_moderator_password_is_supported() -> None:
     salt = "test-salt"
     iterations = 120_000
     digest = hashlib.pbkdf2_hmac(
@@ -175,28 +185,46 @@ def test_hashed_moderator_password_is_supported(service) -> None:
     settings = Settings(
         sqlite_path=":memory:",
         moderator_token="test-token",
+        content_provider="local",
+        image_provider="local",
+        source_provider="local",
         moderator_password_hash=encoded,
+    )
+    # The service has to be built from these settings rather than reusing the
+    # shared fixture: the configured hash reaches login by seeding the account
+    # row at startup, and the fixture's database was already seeded from its own.
+    service = AINewsService(
+        settings=settings,
+        db=Database(settings.sqlite_path),
+        generator=ContentGenerator(settings=settings),
     )
     client = TestClient(build_app(settings=settings, service=service))
 
     assert verify_password("production-password", encoded) is True
     assert verify_password("wrong-password", encoded) is False
-    assert client.post(
+    # Пароль верный, но администратору его недостаточно: ответ — вызов кода,
+    # а не сессия. Именно это и подтверждает, что настроенный хеш дошёл до входа.
+    challenge = client.post(
         "/api/auth/login",
         json={"login": settings.moderator_login, "password": "production-password"},
-    ).status_code == 200
+    )
+    assert challenge.status_code == 202
+    assert challenge.json()["status"] == "2fa_required"
+    assert client.post(
+        "/api/auth/login",
+        json={"login": settings.moderator_login, "password": "wrong-password"},
+    ).status_code == 401
 
 
 def test_runtime_config_exposes_environment_safe_ui_settings(settings, service) -> None:
     settings.public_api_base_url = "https://api.signal-desk.example/"
-    settings.demo_login_enabled = False
     client = TestClient(build_app(settings=settings, service=service))
 
     response = client.get("/runtime-config.js")
 
     assert response.status_code == 200
     assert '"apiBaseUrl": "https://api.signal-desk.example"' in response.text
-    assert '"demoLoginEnabled": false' in response.text
+    assert "demoLoginEnabled" not in response.text
     assert response.headers["cache-control"] == "no-store"
 
 
@@ -209,8 +237,9 @@ def test_healthcheck_verifies_database_connection(settings, service) -> None:
     assert response.json() == {"status": "ok"}
 
 
-def test_production_rejects_demo_auth_defaults() -> None:
-    with pytest.raises(ValidationError, match="demo_login_enabled must be false"):
+def test_production_rejects_auth_defaults() -> None:
+    # The published defaults must never survive into a production deployment.
+    with pytest.raises(ValidationError, match="moderator_password_hash must be configured"):
         Settings(app_env="production")
 
 
@@ -236,7 +265,12 @@ def test_login_is_throttled_after_repeated_failures(settings, service) -> None:
 
     blocked = client.post("/api/auth/login", json=payload)
     assert blocked.status_code == 429
-    assert blocked.headers["retry-after"] == "900"
+    # `Retry-After` — это время до устаревания самой старой неудачи в окне, а не
+    # само окно: оно уменьшается по мере того, как попытки стареют. Проверять
+    # точное значение значило бы проверять, насколько быстро выполнился тест.
+    retry_after = int(blocked.headers["retry-after"])
+    window_seconds = settings.login_attempt_window_minutes * 60
+    assert 0 < retry_after <= window_seconds
 
 
 def test_ops_endpoints_require_auth(settings, service) -> None:
@@ -378,3 +412,38 @@ def test_publish_endpoint_disables_repeated_publication(
     )
     assert repeated.status_code == 409
     assert repeated.json()["detail"] == "publication is already in status 'published'"
+
+
+def test_production_rejects_a_mutation_with_no_origin(service) -> None:
+    """The pre-existing CSRF hole: a missing `Origin` skipped the check entirely.
+
+    A cross-site form post can be crafted without one and would still carry the
+    session cookie. Browsers always send `Origin` on a cross-origin POST and
+    `Sec-Fetch-Site` on every fetch, so requiring one of them costs nothing real.
+    """
+
+    client = TestClient(build_app(settings=_production_settings(), service=service))
+    client.cookies.set("ai_news_session", "irrelevant-the-check-runs-first")
+
+    refused = client.post("/api/auth/login", json={"login": "x", "password": "y"})
+    assert refused.status_code == 403
+    assert refused.json()["detail"] == "origin is not allowed"
+
+    # A real browser's fetch carries `Sec-Fetch-Site` and gets through to the
+    # credential check, which is what should reject it.
+    allowed = client.post(
+        "/api/auth/login",
+        json={"login": "x", "password": "y"},
+        headers={"Sec-Fetch-Site": "same-site"},
+    )
+    assert allowed.status_code == 401
+
+
+def test_development_still_accepts_a_bare_request(settings, service) -> None:
+    # Enforcing this outside production would break `curl` against a local run
+    # and every existing test, for no gain: the exposure is the deployed site.
+    client = TestClient(build_app(settings=settings, service=service))
+
+    response = client.post("/api/auth/login", json={"login": "x", "password": "y"})
+
+    assert response.status_code == 401

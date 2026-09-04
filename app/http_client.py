@@ -81,11 +81,29 @@ def _is_tls_verify_error(exc: BaseException) -> bool:
     return "CERTIFICATE_VERIFY_FAILED" in text or "SSLCertVerificationError" in text
 
 
-def _urlopen(req: Request, timeout: int):
+def _urlopen(req: Request, timeout: int, allow_insecure_retry: bool = False):
+    """Open `req`, optionally retrying an untrusted certificate without verification.
+
+    The retry exists because some news feeds serve broken chains, and losing a
+    feed is cheaper than losing the run. It used to be the default for every
+    call, which meant an active man-in-the-middle against an API key, an OAuth
+    code exchange or a client secret would have succeeded silently -- warning
+    through a logger that had no handler configured anywhere.
+
+    So it is opt-in now, and only ingestion opts in. Everything carrying a
+    credential fails closed.
+    """
+
     try:
         return urlopen(req, timeout=timeout, context=ssl.create_default_context())
     except (URLError, ssl.SSLError) as exc:
         if not _is_tls_verify_error(exc):
+            raise
+        if not allow_insecure_retry:
+            logger.warning(
+                "TLS certificate verify failed for %s; refusing the insecure retry",
+                redact_url(req.full_url),
+            )
             raise
         logger.warning(
             "TLS certificate verify failed for %s; retrying without verification",
@@ -105,9 +123,14 @@ def _merge_headers(headers: dict[str, str] | None) -> dict[str, str]:
     return merged
 
 
-def get_bytes(url: str, headers: dict[str, str] | None = None, timeout: int = 20) -> bytes:
+def get_bytes(
+    url: str,
+    headers: dict[str, str] | None = None,
+    timeout: int = 20,
+    allow_insecure_retry: bool = False,
+) -> bytes:
     req = Request(url, headers=_merge_headers(headers))
-    with _urlopen(req, timeout) as resp:
+    with _urlopen(req, timeout, allow_insecure_retry) as resp:
         return decode_payload(resp.read(), getattr(resp, "headers", None))
 
 
@@ -116,14 +139,22 @@ def post_bytes(
     data: bytes,
     headers: dict[str, str] | None = None,
     timeout: int = 30,
+    allow_insecure_retry: bool = False,
 ) -> bytes:
     req = Request(url, data=data, method="POST", headers=_merge_headers(headers))
-    with _urlopen(req, timeout) as resp:
+    with _urlopen(req, timeout, allow_insecure_retry) as resp:
         return decode_payload(resp.read(), getattr(resp, "headers", None))
 
 
-def get_json(url: str, headers: dict[str, str] | None = None, timeout: int = 20) -> dict[str, object]:
-    payload = get_bytes(url, headers=headers, timeout=timeout)
+def get_json(
+    url: str,
+    headers: dict[str, str] | None = None,
+    timeout: int = 20,
+    allow_insecure_retry: bool = False,
+) -> dict[str, object]:
+    payload = get_bytes(
+        url, headers=headers, timeout=timeout, allow_insecure_retry=allow_insecure_retry
+    )
     parsed = json.loads(payload.decode("utf-8"))
     if not isinstance(parsed, dict):
         raise ValueError("JSON object expected")
@@ -135,12 +166,19 @@ def post_json(
     payload: dict[str, object],
     headers: dict[str, str] | None = None,
     timeout: int = 30,
+    allow_insecure_retry: bool = False,
 ) -> dict[str, object]:
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req_headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if headers:
         req_headers.update(headers)
-    raw = post_bytes(url, data, headers=req_headers, timeout=timeout)
+    raw = post_bytes(
+        url,
+        data,
+        headers=req_headers,
+        timeout=timeout,
+        allow_insecure_retry=allow_insecure_retry,
+    )
     parsed = json.loads(raw.decode("utf-8"))
     if not isinstance(parsed, dict):
         raise ValueError("JSON object expected")

@@ -31,6 +31,12 @@
 - `published_posts`
 - `weekly_summaries`
 - `runtime_settings`
+- `moderator_accounts`
+- `moderator_sessions`
+- `moderator_identities`
+- `security_events`
+- `auth_challenges`
+- `oauth_states`
 
 ## 3. Implemented MVP: фактический DDL и время
 
@@ -133,7 +139,152 @@ ON published_posts(post_date, visibility);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_published_posts_public_date
 ON published_posts(post_date)
 WHERE visibility = 'public';
+
+CREATE TABLE IF NOT EXISTS moderator_accounts (
+  account_id TEXT PRIMARY KEY,
+  login TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  -- 'admin' | 'moderator' | 'guest'
+  role TEXT NOT NULL DEFAULT 'moderator',
+  password_hash TEXT,
+  email TEXT,
+  email_verified_at TEXT,
+  display_name TEXT,
+  -- 'active' | 'disabled' | 'invited' | 'pending'
+  status TEXT NOT NULL DEFAULT 'active',
+  login_2fa_enabled INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  created_by TEXT,
+  updated_at TEXT NOT NULL,
+  password_changed_at TEXT,
+  last_login_at TEXT,
+  access_requested_at TEXT,
+  access_request_note TEXT
+);
+
+CREATE TABLE IF NOT EXISTS moderator_sessions (
+  session_id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  revoked_at TEXT,
+  revoked_by TEXT,
+  revoke_reason TEXT,
+  auth_method TEXT NOT NULL,
+  ip TEXT,
+  user_agent TEXT
+);
+
+CREATE TABLE IF NOT EXISTS moderator_identities (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  login_hint TEXT,
+  email_hint TEXT,
+  linked_at TEXT NOT NULL,
+  linked_by TEXT,
+  last_login_at TEXT,
+  UNIQUE(provider, subject)
+);
+
+CREATE TABLE IF NOT EXISTS security_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_id TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  outcome TEXT NOT NULL,
+  account_id TEXT,
+  target_account_id TEXT,
+  login_attempted TEXT,
+  auth_method TEXT,
+  session_id TEXT,
+  ip TEXT,
+  user_agent TEXT,
+  reason TEXT,
+  payload_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS auth_challenges (
+  challenge_id TEXT PRIMARY KEY,
+  purpose TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  destination TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  last_sent_at TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  max_attempts INTEGER NOT NULL DEFAULT 5,
+  resend_count INTEGER NOT NULL DEFAULT 0,
+  consumed_at TEXT,
+  consumed_reason TEXT,
+  ip TEXT,
+  payload_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS oauth_states (
+  state TEXT PRIMARY KEY,
+  provider TEXT NOT NULL DEFAULT 'yandex',
+  mode TEXT NOT NULL,
+  code_verifier TEXT NOT NULL,
+  account_id TEXT,
+  redirect_to TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  ip TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_moderator_sessions_account
+ON moderator_sessions(account_id, revoked_at, expires_at);
+CREATE INDEX IF NOT EXISTS idx_moderator_sessions_expiry ON moderator_sessions(expires_at);
+CREATE INDEX IF NOT EXISTS idx_moderator_identities_account
+ON moderator_identities(account_id, provider);
+CREATE INDEX IF NOT EXISTS idx_security_events_created ON security_events(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_security_events_account
+ON security_events(account_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_security_events_type
+ON security_events(event_type, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_auth_challenges_lookup
+ON auth_challenges(account_id, purpose, consumed_at, expires_at);
+CREATE INDEX IF NOT EXISTS idx_auth_challenges_expiry ON auth_challenges(expires_at);
+CREATE INDEX IF NOT EXISTS idx_oauth_states_expiry ON oauth_states(expires_at);
 ```
+
+### Правила подсистемы доступа
+
+- **Уникальности.** `moderator_accounts.login` (регистронезависимо; логин пишется в нижнем
+  регистре), `security_events.event_id`, пара `moderator_identities(provider, subject)` —
+  последняя и есть правило «один внешний аккаунт нельзя привязать к двум модераторам».
+- **`moderator_sessions` не содержит секрета.** Cookie несёт HMAC-подписанную ссылку на строку;
+  подделка требует `SESSION_SECRET`, которого в базе нет. Утечка файла БД сама по себе не даёт
+  войти.
+- **`security_events.payload_json` никогда не содержит** паролей, кодов подтверждения, токенов,
+  хешей и полных адресов почты. Правило соблюдают вызывающие стороны; в писателе журнала есть
+  дополнительный фильтр по именам ключей как страховка.
+- **`auth_challenges.payload_json` хранит ожидающее изменение хешем.** Для смены учётных данных
+  там `new_password_hash`, поэтому строка создаётся до подтверждения кода, а пригодного секрета
+  база не держит.
+- **`oauth_states.code_verifier` — живой секрет** на время рукопожатия. Строка удаляется при
+  обмене, а не помечается: одноразовость — то, что защищает от переигранного callback.
+- **Отзыв и погашение выполняются одним `UPDATE`** с условием `... IS NULL` и проверкой
+  `rowcount`, а не парой SELECT-затем-UPDATE: две одновременные попытки не должны обе
+  отчитаться об успехе.
+- **Срок хранения.** `security_events` старше `SECURITY_AUDIT_RETENTION_DAYS` (по умолчанию
+  180 дней), просроченные `auth_challenges` и `oauth_states` и мёртвые сессии удаляются на тике
+  планировщика не чаще раза в час. Адрес и user-agent — персональные данные.
+- **Счётчики корректны при одной реплике:** один процесс, один `db.lock`.
+- **Роли учётной записи.** `admin` — надмножество `moderator`; `guest` — зарегистрированная
+  учётная запись без единого разрешения. Роль `admin` не назначается через управление доступом:
+  она следует за адресом из `ADMIN_EMAIL`, и сервис сверяет его при каждом старте. Расхождение
+  переписывает `email`, помечает его подтверждённым, отзывает сессии администратора и гасит его
+  невостребованные коды.
+- **Состояния учётной записи.** `active` — работает; `disabled` — отключена (строка сохраняется,
+  удаления нет); `invited` — приглашена, пароль ещё не задан; `pending` — зарегистрировалась
+  сама, адрес ещё не подтверждён. Войти можно только из `active`.
+- **`access_requested_at` / `access_request_note`** — заявка на права модератора. Колонки, а не
+  отдельная таблица: заявка всегда одна на человека, без истории состояний, и рассматривается в
+  том же списке, где меняется роль. Выдача прав очищает обе.
 
 ## 4. Целевая архитектура: расширенная ER-диаграмма
 
@@ -549,3 +700,51 @@ INSERT INTO moderation_events (
 - Публикация по одному `draft_id` может быть только одна (уникальность в `published_posts`).
 - Любая ошибка после внешнего publish должна приводить к retry записи в БД, чтобы не терять аудит.
 - Операция `Request regenerate` должна атомарно: закрывать старый `draft_id` как `superseded`, создавать новый `draft_id` и писать `regenerate_requested`.
+
+### Q17. Поиск учётной записи по логину
+
+Регистронезависимо, по `moderator_accounts.login`. Питает вход; при промахе всё равно
+выполняется фиктивная проверка пароля, чтобы время ответа не перечисляло существующие логины.
+
+### Q18. Загрузка действующей сессии
+
+`moderator_sessions` join `moderator_accounts` по `session_id` с условиями «не отозвана», «не
+истекла», «учётная запись активна» — одним запросом, потому что статус учётной записи является
+частью того, что делает сессию действительной. Горячий путь всех защищённых маршрутов.
+
+### Q19. Отзыв сессий учётной записи
+
+`UPDATE ... SET revoked_at WHERE account_id = ? AND revoked_at IS NULL`, опционально исключая
+текущую. Применяется при смене учётных данных, отключении учётной записи и решении
+администратора.
+
+### Q20. Запись события безопасности
+
+Единственный писатель `security_events`; `payload_json` проходит фильтр по именам ключей.
+
+### Q21. Постраничное чтение журнала
+
+Фильтры по учётной записи, типу и результату, порядок `created_at DESC, id DESC`, плюс общее
+число строк для отображения «показано N из M».
+
+### Q22. Счётчик блокировки подбора
+
+`COUNT(*)` по `security_events` с типом `login_failed` в окне — отдельно по адресу и отдельно по
+попытанному логину. Второй таблицы нет: журнал уже содержит нужные факты, и один источник истины
+означает, что показанная история и фактическая блокировка не разойдутся.
+
+### Q23. Погашение кода подтверждения
+
+`UPDATE ... SET consumed_at WHERE challenge_id = ? AND consumed_at IS NULL`. Счётчик попыток
+инкрементируется и коммитится **до** сравнения кода, чтобы обрыв соединения не возвращал свежий
+бюджет.
+
+### Q24. Вытеснение предыдущих кодов
+
+Погашение всех непогашенных строк той же пары (учётная запись, назначение) при выдаче нового
+кода: несколько действующих кодов умножают поверхность подбора.
+
+### Q25. Поиск и погашение состояния OAuth
+
+Чтение строки `oauth_states` по `state` с последующим удалением в том же вызове. Возвращает
+строку только если удаление затронуло ровно одну — это и делает `state` одноразовым.

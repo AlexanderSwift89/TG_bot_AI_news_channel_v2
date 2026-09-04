@@ -1,0 +1,346 @@
+"""The security journal: who signed in, from where, and what was refused.
+
+Until now a failed sign-in left no trace at all, and a successful one recorded
+the constant string `moderator_web_user`. `moderation_events` could not absorb
+this: its `UNIQUE(request_id)` is the idempotency key for content mutations, and
+a rejected login has neither a draft nor a client-supplied request id to put
+there. So authentication events get their own table, and `moderation_events` is
+left exactly as it was.
+
+The journal is also the throttle's counter. It already records every failed
+attempt with its source address and the login that was tried, which is precisely
+what a rate limiter needs -- and keeping one source of truth means the lockout
+and the log shown to the moderator can never disagree. The previous counter was
+a dictionary in process memory, so a restart cleared it.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import math
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from app.config import Settings
+from app.db import Database
+from app.time_utils import utc_now_naive
+
+# Outcomes. `denied` is distinct from `failure`: the caller proved who they are
+# and was still refused, which is what an unlinked Yandex account or a
+# moderator reaching an admin route looks like.
+OUTCOME_SUCCESS = "success"
+OUTCOME_FAILURE = "failure"
+OUTCOME_DENIED = "denied"
+
+# The event vocabulary. Fixed here rather than spelled at call sites so the
+# console's filter list and the strings actually written cannot drift apart.
+EVENT_LOGIN_SUCCEEDED = "login_succeeded"
+EVENT_LOGIN_FAILED = "login_failed"
+EVENT_LOGIN_THROTTLED = "login_throttled"
+EVENT_LOGOUT = "logout"
+EVENT_SESSION_REVOKED = "session_revoked"
+EVENT_ACCESS_DENIED = "access_denied"
+EVENT_ACCOUNT_BOOTSTRAPPED = "account_bootstrapped"
+EVENT_ACCOUNT_RESET_FROM_ENV = "account_reset_from_env"
+EVENT_ADMIN_EMAIL_CHANGED = "admin_email_changed"
+EVENT_LOGIN_2FA_CHALLENGED = "login_2fa_challenged"
+EVENT_CHALLENGE_FAILED = "challenge_failed"
+EVENT_EMAIL_VERIFICATION_REQUESTED = "email_verification_requested"
+EVENT_EMAIL_VERIFIED = "email_verified"
+EVENT_CREDENTIALS_CHANGE_REQUESTED = "credentials_change_requested"
+EVENT_CREDENTIALS_CHANGED = "credentials_changed"
+EVENT_TWO_FACTOR_ENABLED = "two_factor_enabled"
+EVENT_TWO_FACTOR_DISABLED = "two_factor_disabled"
+EVENT_EMAIL_SEND_FAILED = "email_send_failed"
+EVENT_OAUTH_STARTED = "oauth_started"
+EVENT_OAUTH_DENIED = "oauth_denied"
+EVENT_OAUTH_FAILED = "oauth_failed"
+EVENT_IDENTITY_LINKED = "identity_linked"
+EVENT_IDENTITY_UNLINKED = "identity_unlinked"
+EVENT_ACCOUNT_CREATED = "account_created"
+EVENT_ACCOUNT_ROLE_CHANGED = "account_role_changed"
+EVENT_ACCOUNT_DISABLED = "account_disabled"
+EVENT_ACCOUNT_ENABLED = "account_enabled"
+EVENT_INVITE_SENT = "invite_sent"
+EVENT_INVITE_ACCEPTED = "invite_accepted"
+EVENT_ACCOUNT_REGISTERED = "account_registered"
+EVENT_REGISTRATION_CONFIRMED = "registration_confirmed"
+EVENT_ACCESS_REQUESTED = "access_requested"
+EVENT_ACCESS_GRANTED = "access_granted"
+EVENT_ACCESS_DECLINED = "access_declined"
+
+EVENT_TYPES: tuple[str, ...] = (
+    EVENT_LOGIN_SUCCEEDED,
+    EVENT_LOGIN_FAILED,
+    EVENT_LOGIN_THROTTLED,
+    EVENT_LOGOUT,
+    EVENT_SESSION_REVOKED,
+    EVENT_ACCESS_DENIED,
+    EVENT_ACCOUNT_BOOTSTRAPPED,
+    EVENT_ACCOUNT_RESET_FROM_ENV,
+    EVENT_ADMIN_EMAIL_CHANGED,
+    EVENT_LOGIN_2FA_CHALLENGED,
+    EVENT_CHALLENGE_FAILED,
+    EVENT_EMAIL_VERIFICATION_REQUESTED,
+    EVENT_EMAIL_VERIFIED,
+    EVENT_CREDENTIALS_CHANGE_REQUESTED,
+    EVENT_CREDENTIALS_CHANGED,
+    EVENT_TWO_FACTOR_ENABLED,
+    EVENT_TWO_FACTOR_DISABLED,
+    EVENT_EMAIL_SEND_FAILED,
+    EVENT_OAUTH_STARTED,
+    EVENT_OAUTH_DENIED,
+    EVENT_OAUTH_FAILED,
+    EVENT_IDENTITY_LINKED,
+    EVENT_IDENTITY_UNLINKED,
+    EVENT_ACCOUNT_CREATED,
+    EVENT_ACCOUNT_ROLE_CHANGED,
+    EVENT_ACCOUNT_DISABLED,
+    EVENT_ACCOUNT_ENABLED,
+    EVENT_INVITE_SENT,
+    EVENT_INVITE_ACCEPTED,
+    EVENT_ACCOUNT_REGISTERED,
+    EVENT_REGISTRATION_CONFIRMED,
+    EVENT_ACCESS_REQUESTED,
+    EVENT_ACCESS_GRANTED,
+    EVENT_ACCESS_DECLINED,
+)
+
+# `runtime_settings` key holding the last purge moment, so retention runs at most
+# hourly instead of on every scheduler tick.
+SECURITY_PURGE_SETTING_KEY = "security_purge_last_run"
+_PURGE_INTERVAL_SECONDS = 3600
+
+# A backstop, not the primary control. The rule is that callers never put a
+# secret in a payload; this drops anything whose key suggests one anyway, so a
+# future call site cannot quietly turn the audit log into a credential store.
+_FORBIDDEN_PAYLOAD_FRAGMENTS = ("password", "secret", "token", "code", "cookie", "hash")
+
+
+@dataclass(slots=True)
+class ThrottleState:
+    blocked: bool
+    retry_after_seconds: int
+
+
+def _sanitize_payload(payload: dict[str, object] | None) -> str:
+    if not payload:
+        return "{}"
+    safe = {
+        key: value
+        for key, value in payload.items()
+        if not any(fragment in key.lower() for fragment in _FORBIDDEN_PAYLOAD_FRAGMENTS)
+    }
+    return json.dumps(safe, ensure_ascii=False, sort_keys=True)
+
+
+def record_event(
+    db: Database,
+    event_type: str,
+    outcome: str,
+    account_id: str | None = None,
+    target_account_id: str | None = None,
+    login_attempted: str | None = None,
+    auth_method: str | None = None,
+    session_id: str | None = None,
+    ip: str | None = None,
+    user_agent: str | None = None,
+    reason: str | None = None,
+    payload: dict[str, object] | None = None,
+) -> None:
+    """The only writer of `security_events`."""
+
+    db.insert_security_event(
+        event_id=uuid.uuid4().hex,
+        event_type=event_type,
+        outcome=outcome,
+        account_id=account_id,
+        target_account_id=target_account_id,
+        login_attempted=login_attempted,
+        auth_method=auth_method,
+        session_id=session_id,
+        ip=ip,
+        user_agent=user_agent,
+        reason=reason,
+        payload_json=_sanitize_payload(payload),
+    )
+
+
+def serialize_event(row) -> dict[str, object]:
+    try:
+        payload = json.loads(row["payload_json"])
+    except (TypeError, ValueError):
+        payload = {}
+    return {
+        "event_id": row["event_id"],
+        "created_at": row["created_at"],
+        "event_type": row["event_type"],
+        "outcome": row["outcome"],
+        "account_id": row["account_id"],
+        "target_account_id": row["target_account_id"],
+        "login_attempted": row["login_attempted"],
+        "auth_method": row["auth_method"],
+        "session_id": row["session_id"],
+        "ip": row["ip"],
+        "user_agent": row["user_agent"],
+        "reason": row["reason"],
+        "payload": payload,
+    }
+
+
+def list_events(
+    db: Database,
+    limit: int,
+    offset: int = 0,
+    account_id: str | None = None,
+    event_type: str | None = None,
+    outcome: str | None = None,
+    since: str | None = None,
+) -> dict[str, object]:
+    rows, total = db.list_security_events(
+        limit=limit,
+        offset=offset,
+        account_id=account_id,
+        event_type=event_type,
+        outcome=outcome,
+        since=since,
+    )
+    return {
+        "items": [serialize_event(row) for row in rows],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+def resolve_client_ip(
+    peer_ip: str | None,
+    forwarded_for: str | None,
+    trusted_proxy_ips: list[str],
+) -> str | None:
+    """The caller's address, trusting `X-Forwarded-For` only from a known proxy.
+
+    In production the service sits behind Caddy, so the socket peer is always the
+    proxy: without this the whole internet shares one throttle bucket and every
+    audit row names the reverse proxy. Trusting the header unconditionally would
+    be worse -- anyone could mint unlimited buckets by varying it, which makes the
+    throttle decorative. So the header counts only when the immediate peer is one
+    we put there, and we take its last hop, the address that proxy actually saw.
+    """
+
+    if not peer_ip:
+        return None
+    if not forwarded_for or not _is_trusted_proxy(peer_ip, trusted_proxy_ips):
+        return peer_ip
+    hops = [hop.strip() for hop in forwarded_for.split(",") if hop.strip()]
+    return hops[-1] if hops else peer_ip
+
+
+def _is_trusted_proxy(peer_ip: str, trusted_proxy_ips: list[str]) -> bool:
+    if not trusted_proxy_ips:
+        return False
+    try:
+        peer = ipaddress.ip_address(peer_ip)
+    except ValueError:
+        return False
+    for entry in trusted_proxy_ips:
+        candidate = entry.strip()
+        if not candidate:
+            continue
+        try:
+            # An entry may be a single address or a CIDR block; `ip_network`
+            # accepts both once a bare address is treated as a /32 or /128.
+            if peer in ipaddress.ip_network(candidate, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def login_throttle_state(
+    db: Database,
+    settings: Settings,
+    ip: str | None,
+    login_attempted: str | None,
+) -> ThrottleState:
+    """Whether this sign-in attempt is currently locked out, and for how long.
+
+    Two independent buckets -- source address and attempted login -- because
+    either one alone is trivially sidestepped: rotating addresses would multiply
+    the budget against one account, and one address trying many logins would
+    otherwise be capped only per login.
+    """
+
+    now = utc_now_naive()
+    window_start = (now - timedelta(minutes=settings.login_attempt_window_minutes)).isoformat()
+    limit = settings.login_attempt_limit
+
+    for bucket_ip, bucket_login in ((ip, None), (None, login_attempted)):
+        if bucket_ip is None and bucket_login is None:
+            continue
+        failures = db.count_security_events(
+            EVENT_LOGIN_FAILED,
+            window_start,
+            ip=bucket_ip,
+            login_attempted=bucket_login,
+        )
+        if failures < limit:
+            continue
+        oldest = db.oldest_security_event_at(
+            EVENT_LOGIN_FAILED,
+            window_start,
+            ip=bucket_ip,
+            login_attempted=bucket_login,
+        )
+        return ThrottleState(True, _retry_after_seconds(oldest, now, settings))
+    return ThrottleState(False, 0)
+
+
+def _retry_after_seconds(oldest: str | None, now: datetime, settings: Settings) -> int:
+    """Seconds until the window's oldest failure ages out of it."""
+
+    window_seconds = settings.login_attempt_window_minutes * 60
+    if not oldest:
+        return window_seconds
+    try:
+        elapsed = (now - datetime.fromisoformat(str(oldest))).total_seconds()
+    except (TypeError, ValueError):
+        return window_seconds
+    # Rounded up: telling a client to retry a fraction of a second early would
+    # just earn it another 429.
+    return max(1, math.ceil(window_seconds - elapsed))
+
+
+def purge_if_due(db: Database, settings: Settings) -> dict[str, int] | None:
+    """Drop journal rows and dead sessions past their retention, at most hourly.
+
+    Addresses and user agents are personal data, so the journal cannot grow
+    forever -- and an unauthenticated endpoint writes a row per failed attempt,
+    so an unattended scanner would otherwise grow the database without bound.
+    """
+
+    now = utc_now_naive()
+    last_run = db.read_runtime_setting(SECURITY_PURGE_SETTING_KEY)
+    if last_run:
+        try:
+            if (now - datetime.fromisoformat(last_run)).total_seconds() < _PURGE_INTERVAL_SECONDS:
+                return None
+        except (TypeError, ValueError):
+            pass
+
+    cutoff = (now - timedelta(days=settings.security_audit_retention_days)).isoformat()
+    removed_events = db.delete_security_events_before(cutoff)
+    removed_sessions = db.delete_expired_sessions(cutoff)
+    # Spent and expired codes are dead weight the moment they lapse; they do not
+    # need the journal's retention window.
+    removed_challenges = db.delete_expired_challenges(now.isoformat())
+    removed_states = db.delete_expired_oauth_states(now.isoformat())
+    db.write_runtime_setting(SECURITY_PURGE_SETTING_KEY, now.isoformat(), updated_by="scheduler")
+    return {
+        "events": removed_events,
+        "sessions": removed_sessions,
+        "challenges": removed_challenges,
+        "oauth_states": removed_states,
+    }

@@ -115,6 +115,97 @@ class Database:
               visibility TEXT NOT NULL DEFAULT 'public',
               metadata_json TEXT NOT NULL DEFAULT '{}'
             );
+
+            CREATE TABLE IF NOT EXISTS moderator_accounts (
+              account_id TEXT PRIMARY KEY,
+              login TEXT NOT NULL UNIQUE COLLATE NOCASE,
+              role TEXT NOT NULL DEFAULT 'moderator',
+              password_hash TEXT,
+              email TEXT,
+              email_verified_at TEXT,
+              display_name TEXT,
+              status TEXT NOT NULL DEFAULT 'active',
+              login_2fa_enabled INTEGER NOT NULL DEFAULT 0,
+              created_at TEXT NOT NULL,
+              created_by TEXT,
+              updated_at TEXT NOT NULL,
+              password_changed_at TEXT,
+              last_login_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS moderator_sessions (
+              session_id TEXT PRIMARY KEY,
+              account_id TEXT NOT NULL,
+              created_at TEXT NOT NULL,
+              expires_at TEXT NOT NULL,
+              last_seen_at TEXT NOT NULL,
+              revoked_at TEXT,
+              revoked_by TEXT,
+              revoke_reason TEXT,
+              auth_method TEXT NOT NULL,
+              ip TEXT,
+              user_agent TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS moderator_identities (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              account_id TEXT NOT NULL,
+              provider TEXT NOT NULL,
+              subject TEXT NOT NULL,
+              login_hint TEXT,
+              email_hint TEXT,
+              linked_at TEXT NOT NULL,
+              linked_by TEXT,
+              last_login_at TEXT,
+              UNIQUE(provider, subject)
+            );
+
+            CREATE TABLE IF NOT EXISTS oauth_states (
+              state TEXT PRIMARY KEY,
+              provider TEXT NOT NULL DEFAULT 'yandex',
+              mode TEXT NOT NULL,
+              code_verifier TEXT NOT NULL,
+              account_id TEXT,
+              redirect_to TEXT NOT NULL,
+              created_at TEXT NOT NULL,
+              expires_at TEXT NOT NULL,
+              ip TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS auth_challenges (
+              challenge_id TEXT PRIMARY KEY,
+              purpose TEXT NOT NULL,
+              account_id TEXT NOT NULL,
+              destination TEXT NOT NULL,
+              code_hash TEXT NOT NULL,
+              created_at TEXT NOT NULL,
+              expires_at TEXT NOT NULL,
+              last_sent_at TEXT NOT NULL,
+              attempts INTEGER NOT NULL DEFAULT 0,
+              max_attempts INTEGER NOT NULL DEFAULT 5,
+              resend_count INTEGER NOT NULL DEFAULT 0,
+              consumed_at TEXT,
+              consumed_reason TEXT,
+              ip TEXT,
+              payload_json TEXT NOT NULL DEFAULT '{}'
+            );
+
+            CREATE TABLE IF NOT EXISTS security_events (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              event_id TEXT NOT NULL UNIQUE,
+              created_at TEXT NOT NULL,
+              event_type TEXT NOT NULL,
+              outcome TEXT NOT NULL,
+              account_id TEXT,
+              target_account_id TEXT,
+              login_attempted TEXT,
+              auth_method TEXT,
+              session_id TEXT,
+              ip TEXT,
+              user_agent TEXT,
+              reason TEXT,
+              payload_json TEXT NOT NULL DEFAULT '{}'
+            );
             """
         )
         # `body_en` is nullable on purpose: legacy rows created before the
@@ -133,6 +224,11 @@ class Database:
         self._ensure_column("weekly_summaries", "image_url", "TEXT")
         self._ensure_column("weekly_summaries", "metadata_json", "TEXT NOT NULL DEFAULT '{}'")
         self._ensure_column("runtime_settings", "updated_by", "TEXT")
+        # Заявка на права живёт колонками учётной записи, а не отдельной таблицей:
+        # заявка всегда одна на человека, у неё нет истории состояний, и админ
+        # смотрит её в том же списке, где меняет роль.
+        self._ensure_column("moderator_accounts", "access_requested_at", "TEXT")
+        self._ensure_column("moderator_accounts", "access_request_note", "TEXT")
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_published_posts_date_visibility "
             "ON published_posts(post_date, visibility)"
@@ -148,6 +244,55 @@ class Database:
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_post_drafts_scheduled_post_date "
             "ON post_drafts(scheduled_post_date, created_at)"
+        )
+        # Every authenticated request resolves its session by primary key, but the
+        # console also lists an account's live sessions and a credential change
+        # revokes them in bulk; both filter on the same three columns.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_moderator_sessions_account "
+            "ON moderator_sessions(account_id, revoked_at, expires_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_moderator_sessions_expiry "
+            "ON moderator_sessions(expires_at)"
+        )
+        # The security journal is read newest-first, filtered by account, and --
+        # on the login path -- counted by type within a time window. The last of
+        # those runs on every failed sign-in, so it must not scan the table.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_security_events_created "
+            "ON security_events(created_at DESC)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_security_events_account "
+            "ON security_events(account_id, created_at DESC)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_security_events_type "
+            "ON security_events(event_type, created_at DESC)"
+        )
+        # A challenge is looked up by id on the hot path, but issuing one also has
+        # to find the account's live challenge of the same purpose in order to
+        # supersede it and to apply the resend cooldown.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_auth_challenges_lookup "
+            "ON auth_challenges(account_id, purpose, consumed_at, expires_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_auth_challenges_expiry "
+            "ON auth_challenges(expires_at)"
+        )
+        # The console shows an account's linked identities, and the callback looks
+        # one up by provider and subject -- the latter is served by the UNIQUE
+        # constraint, which is also the rule that one Yandex account cannot be
+        # linked to two moderators.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_moderator_identities_account "
+            "ON moderator_identities(account_id, provider)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_oauth_states_expiry "
+            "ON oauth_states(expires_at)"
         )
         self.conn.commit()
 
@@ -186,6 +331,692 @@ class Database:
             (key, value, utc_now_naive().isoformat(), updated_by),
         )
         self.conn.commit()
+
+    # --- Moderator accounts ------------------------------------------------
+    #
+    # Credentials live here rather than in `runtime_settings` on purpose. A
+    # runtime setting is a value the console may reset back to `.env`; a password
+    # must not have a "restore from configuration" button, and an account needs
+    # columns of its own so the audit trail can name a person.
+
+    # Columns a caller may update. Anything outside this set -- `account_id`,
+    # `created_at`, `created_by` -- is immutable once the row exists.
+    _ACCOUNT_UPDATABLE_COLUMNS = frozenset(
+        {
+            "login",
+            "role",
+            "password_hash",
+            "email",
+            "email_verified_at",
+            "display_name",
+            "status",
+            "login_2fa_enabled",
+            "password_changed_at",
+            "last_login_at",
+            "access_requested_at",
+            "access_request_note",
+        }
+    )
+
+    def count_accounts(self) -> int:
+        row = self.conn.execute("SELECT COUNT(*) AS total FROM moderator_accounts").fetchone()
+        return int(row["total"])
+
+    def insert_account(
+        self,
+        account_id: str,
+        login: str,
+        role: str,
+        password_hash: str | None,
+        email: str | None = None,
+        email_verified_at: str | None = None,
+        display_name: str | None = None,
+        status: str = "active",
+        created_by: str | None = None,
+    ) -> None:
+        now = utc_now_naive().isoformat()
+        self.conn.execute(
+            """
+            INSERT INTO moderator_accounts(
+              account_id, login, role, password_hash, email, email_verified_at,
+              display_name, status, login_2fa_enabled, created_at, created_by, updated_at
+            )
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+            """,
+            (
+                account_id,
+                login,
+                role,
+                password_hash,
+                email,
+                email_verified_at,
+                display_name,
+                status,
+                now,
+                created_by,
+                now,
+            ),
+        )
+        self.conn.commit()
+
+    def find_account_by_login(self, login: str) -> sqlite3.Row | None:
+        # `login` is declared COLLATE NOCASE, so this comparison is already
+        # case-insensitive; callers normalize to lower case on write anyway.
+        return self.conn.execute(
+            "SELECT * FROM moderator_accounts WHERE login = ?",
+            (login,),
+        ).fetchone()
+
+    def find_account_by_email(self, email: str) -> sqlite3.Row | None:
+        """Учётная запись с этим адресом, если она есть.
+
+        Нужна для обнаружения столкновения при смене `ADMIN_EMAIL`: адрес
+        зарезервирован, поэтому в норме занять его никто не может, но
+        отредактированная руками база такое состояние создать способна.
+        """
+
+        return self.conn.execute(
+            "SELECT * FROM moderator_accounts WHERE lower(email) = lower(?)",
+            (email,),
+        ).fetchone()
+
+    def find_account(self, account_id: str) -> sqlite3.Row | None:
+        return self.conn.execute(
+            "SELECT * FROM moderator_accounts WHERE account_id = ?",
+            (account_id,),
+        ).fetchone()
+
+    def list_accounts(self) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM moderator_accounts ORDER BY created_at ASC, login ASC"
+        ).fetchall()
+
+    def count_active_admins(self, excluding_account_id: str | None = None) -> int:
+        """Active admins, optionally ignoring one account.
+
+        The caller uses this to refuse a change that would leave the service with
+        nobody able to grant access.
+        """
+
+        sql = (
+            "SELECT COUNT(*) AS total FROM moderator_accounts "
+            "WHERE role = 'admin' AND status = 'active'"
+        )
+        params: list[object] = []
+        if excluding_account_id is not None:
+            sql += " AND account_id != ?"
+            params.append(excluding_account_id)
+        row = self.conn.execute(sql, tuple(params)).fetchone()
+        return int(row["total"])
+
+    def update_account(self, account_id: str, **fields: object) -> None:
+        unknown = set(fields) - self._ACCOUNT_UPDATABLE_COLUMNS
+        if unknown:
+            raise ValueError(f"unknown account columns: {sorted(unknown)}")
+        if not fields:
+            return
+        assignments = ", ".join(f"{column} = ?" for column in fields)
+        params = list(fields.values())
+        params.append(utc_now_naive().isoformat())
+        params.append(account_id)
+        self.conn.execute(
+            f"UPDATE moderator_accounts SET {assignments}, updated_at = ? WHERE account_id = ?",
+            tuple(params),
+        )
+        self.conn.commit()
+
+    # --- Sessions ----------------------------------------------------------
+    #
+    # The row holds no secret. The cookie keeps its HMAC envelope and carries only
+    # `session_id`, so a leaked database file still cannot be turned into a forged
+    # cookie without `SESSION_SECRET`.
+
+    def insert_session(
+        self,
+        session_id: str,
+        account_id: str,
+        expires_at: str,
+        auth_method: str,
+        ip: str | None = None,
+        user_agent: str | None = None,
+    ) -> None:
+        now = utc_now_naive().isoformat()
+        self.conn.execute(
+            """
+            INSERT INTO moderator_sessions(
+              session_id, account_id, created_at, expires_at, last_seen_at,
+              auth_method, ip, user_agent
+            )
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (session_id, account_id, now, expires_at, now, auth_method, ip, user_agent),
+        )
+        self.conn.commit()
+
+    def load_active_session(self, session_id: str, now: str):
+        """A live session joined to its account, or `None`.
+
+        One statement rather than two lookups: this is the hot path of every
+        authenticated request, and the account status is part of what makes the
+        session valid, so disabling an account logs it out immediately.
+        """
+
+        return self.conn.execute(
+            """
+            SELECT s.session_id, s.account_id, s.created_at, s.expires_at, s.last_seen_at,
+                   s.auth_method, s.ip, s.user_agent,
+                   a.login, a.role, a.status, a.email, a.email_verified_at,
+                   a.login_2fa_enabled, a.display_name
+            FROM moderator_sessions s
+            JOIN moderator_accounts a ON a.account_id = s.account_id
+            WHERE s.session_id = ?
+              AND s.revoked_at IS NULL
+              AND s.expires_at > ?
+              AND a.status = 'active'
+            """,
+            (session_id, now),
+        ).fetchone()
+
+    def touch_session(self, session_id: str, seen_at: str) -> None:
+        self.conn.execute(
+            "UPDATE moderator_sessions SET last_seen_at = ? WHERE session_id = ?",
+            (seen_at, session_id),
+        )
+        self.conn.commit()
+
+    def revoke_session(self, session_id: str, revoked_by: str | None, reason: str) -> bool:
+        """Revoke one live session; False when it was already revoked or gone.
+
+        The `revoked_at IS NULL` guard lives in the UPDATE rather than in a
+        preceding SELECT, so two concurrent revocations cannot both report
+        success.
+        """
+
+        cursor = self.conn.execute(
+            """
+            UPDATE moderator_sessions
+            SET revoked_at = ?, revoked_by = ?, revoke_reason = ?
+            WHERE session_id = ? AND revoked_at IS NULL
+            """,
+            (utc_now_naive().isoformat(), revoked_by, reason, session_id),
+        )
+        self.conn.commit()
+        return cursor.rowcount == 1
+
+    def revoke_account_sessions(
+        self,
+        account_id: str,
+        revoked_by: str | None,
+        reason: str,
+        except_session_id: str | None = None,
+    ) -> int:
+        sql = """
+            UPDATE moderator_sessions
+            SET revoked_at = ?, revoked_by = ?, revoke_reason = ?
+            WHERE account_id = ? AND revoked_at IS NULL
+        """
+        params: list[object] = [
+            utc_now_naive().isoformat(),
+            revoked_by,
+            reason,
+            account_id,
+        ]
+        if except_session_id is not None:
+            sql += " AND session_id != ?"
+            params.append(except_session_id)
+        cursor = self.conn.execute(sql, tuple(params))
+        self.conn.commit()
+        return int(cursor.rowcount)
+
+    def list_account_sessions(self, account_id: str, now: str) -> list:
+        return self.conn.execute(
+            """
+            SELECT session_id, account_id, created_at, expires_at, last_seen_at,
+                   auth_method, ip, user_agent
+            FROM moderator_sessions
+            WHERE account_id = ? AND revoked_at IS NULL AND expires_at > ?
+            ORDER BY last_seen_at DESC
+            """,
+            (account_id, now),
+        ).fetchall()
+
+    def list_active_sessions(self, now: str) -> list:
+        return self.conn.execute(
+            """
+            SELECT s.session_id, s.account_id, s.created_at, s.expires_at, s.last_seen_at,
+                   s.auth_method, s.ip, s.user_agent, a.login, a.role
+            FROM moderator_sessions s
+            JOIN moderator_accounts a ON a.account_id = s.account_id
+            WHERE s.revoked_at IS NULL AND s.expires_at > ?
+            ORDER BY s.last_seen_at DESC
+            """,
+            (now,),
+        ).fetchall()
+
+    def delete_expired_sessions(self, before: str) -> int:
+        cursor = self.conn.execute(
+            "DELETE FROM moderator_sessions WHERE expires_at <= ?",
+            (before,),
+        )
+        self.conn.commit()
+        return int(cursor.rowcount)
+
+    # --- External identities ------------------------------------------------
+    #
+    # A table rather than a column on the account, because the rule "only an
+    # already-linked account may sign in" is literally a lookup by (provider,
+    # subject), and `UNIQUE(provider, subject)` is the invariant that one Yandex
+    # account cannot be attached to two moderators.
+
+    def insert_identity(
+        self,
+        account_id: str,
+        provider: str,
+        subject: str,
+        login_hint: str | None = None,
+        email_hint: str | None = None,
+        linked_by: str | None = None,
+    ) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO moderator_identities(
+              account_id, provider, subject, login_hint, email_hint, linked_at, linked_by
+            )
+            VALUES(?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                account_id,
+                provider,
+                subject,
+                login_hint,
+                email_hint,
+                utc_now_naive().isoformat(),
+                linked_by,
+            ),
+        )
+        self.conn.commit()
+
+    def find_identity(self, provider: str, subject: str):
+        return self.conn.execute(
+            "SELECT * FROM moderator_identities WHERE provider = ? AND subject = ?",
+            (provider, subject),
+        ).fetchone()
+
+    def list_identities(self, account_id: str) -> list:
+        return self.conn.execute(
+            "SELECT * FROM moderator_identities WHERE account_id = ? ORDER BY linked_at ASC",
+            (account_id,),
+        ).fetchall()
+
+    def touch_identity_login(self, identity_id: int) -> None:
+        self.conn.execute(
+            "UPDATE moderator_identities SET last_login_at = ? WHERE id = ?",
+            (utc_now_naive().isoformat(), identity_id),
+        )
+        self.conn.commit()
+
+    def delete_identity(self, account_id: str, provider: str) -> int:
+        cursor = self.conn.execute(
+            "DELETE FROM moderator_identities WHERE account_id = ? AND provider = ?",
+            (account_id, provider),
+        )
+        self.conn.commit()
+        return int(cursor.rowcount)
+
+    # --- OAuth handshake state ----------------------------------------------
+
+    def insert_oauth_state(
+        self,
+        state: str,
+        provider: str,
+        mode: str,
+        code_verifier: str,
+        redirect_to: str,
+        expires_at: str,
+        account_id: str | None = None,
+        ip: str | None = None,
+    ) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO oauth_states(
+              state, provider, mode, code_verifier, account_id, redirect_to,
+              created_at, expires_at, ip
+            )
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                state,
+                provider,
+                mode,
+                code_verifier,
+                account_id,
+                redirect_to,
+                utc_now_naive().isoformat(),
+                expires_at,
+                ip,
+            ),
+        )
+        self.conn.commit()
+
+    def take_oauth_state(self, state: str, now: str):
+        """Read a handshake state and delete it in the same breath.
+
+        Deleted rather than flagged: `code_verifier` is a live secret for the
+        length of the handshake, and a consumed row has no further use. The
+        delete is also what makes the state single-use, so a replayed callback
+        finds nothing.
+        """
+
+        row = self.conn.execute(
+            "SELECT * FROM oauth_states WHERE state = ? AND expires_at > ?",
+            (state, now),
+        ).fetchone()
+        cursor = self.conn.execute("DELETE FROM oauth_states WHERE state = ?", (state,))
+        self.conn.commit()
+        return row if cursor.rowcount == 1 else None
+
+    def delete_expired_oauth_states(self, before: str) -> int:
+        cursor = self.conn.execute(
+            "DELETE FROM oauth_states WHERE expires_at <= ?",
+            (before,),
+        )
+        self.conn.commit()
+        return int(cursor.rowcount)
+
+    # --- Verification codes -------------------------------------------------
+    #
+    # One table serves signing in with a code, verifying an address, and changing
+    # credentials: the machinery is identical -- mint, hash, send, expire, count
+    # attempts, consume -- and three copies of a rate limiter would drift.
+
+    def insert_challenge(
+        self,
+        challenge_id: str,
+        purpose: str,
+        account_id: str,
+        destination: str,
+        code_hash: str,
+        expires_at: str,
+        max_attempts: int,
+        ip: str | None = None,
+        payload_json: str = "{}",
+    ) -> None:
+        now = utc_now_naive().isoformat()
+        self.conn.execute(
+            """
+            INSERT INTO auth_challenges(
+              challenge_id, purpose, account_id, destination, code_hash,
+              created_at, expires_at, last_sent_at, max_attempts, ip, payload_json
+            )
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                challenge_id,
+                purpose,
+                account_id,
+                destination,
+                code_hash,
+                now,
+                expires_at,
+                now,
+                max_attempts,
+                ip,
+                payload_json,
+            ),
+        )
+        self.conn.commit()
+
+    def find_challenge(self, challenge_id: str):
+        return self.conn.execute(
+            "SELECT * FROM auth_challenges WHERE challenge_id = ?",
+            (challenge_id,),
+        ).fetchone()
+
+    def latest_live_challenge(self, account_id: str, purpose: str, now: str):
+        return self.conn.execute(
+            """
+            SELECT * FROM auth_challenges
+            WHERE account_id = ? AND purpose = ? AND consumed_at IS NULL AND expires_at > ?
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+            (account_id, purpose, now),
+        ).fetchone()
+
+    def consume_challenge(self, challenge_id: str, reason: str) -> bool:
+        """Spend a challenge exactly once.
+
+        The `consumed_at IS NULL` guard is inside the UPDATE, so two requests
+        racing on the same code cannot both be told they won.
+        """
+
+        cursor = self.conn.execute(
+            """
+            UPDATE auth_challenges
+            SET consumed_at = ?, consumed_reason = ?
+            WHERE challenge_id = ? AND consumed_at IS NULL
+            """,
+            (utc_now_naive().isoformat(), reason, challenge_id),
+        )
+        self.conn.commit()
+        return cursor.rowcount == 1
+
+    def supersede_challenges(self, account_id: str, purpose: str) -> int:
+        """Retire an account's other live codes for the same purpose.
+
+        Several valid codes at once would multiply the guessing surface, so
+        issuing a new one invalidates the previous.
+        """
+
+        cursor = self.conn.execute(
+            """
+            UPDATE auth_challenges
+            SET consumed_at = ?, consumed_reason = 'superseded'
+            WHERE account_id = ? AND purpose = ? AND consumed_at IS NULL
+            """,
+            (utc_now_naive().isoformat(), account_id, purpose),
+        )
+        self.conn.commit()
+        return int(cursor.rowcount)
+
+    def supersede_account_challenges(self, account_id: str, reason: str) -> int:
+        """Погасить все живые коды учётной записи, независимо от назначения.
+
+        Нужна, когда меняется сам адрес: код, уже отправленный на прежний ящик,
+        иначе оставался бы действительным до конца своего срока, и владелец
+        старого ящика мог бы им воспользоваться.
+        """
+
+        cursor = self.conn.execute(
+            """
+            UPDATE auth_challenges
+            SET consumed_at = ?, consumed_reason = ?
+            WHERE account_id = ? AND consumed_at IS NULL
+            """,
+            (utc_now_naive().isoformat(), reason, account_id),
+        )
+        self.conn.commit()
+        return int(cursor.rowcount)
+
+    def register_challenge_attempt(self, challenge_id: str) -> int:
+        """Count a verification attempt and return the new total.
+
+        Committed before the code is compared, so a dropped connection or a
+        crash mid-request cannot hand the caller a fresh budget.
+        """
+
+        self.conn.execute(
+            "UPDATE auth_challenges SET attempts = attempts + 1 WHERE challenge_id = ?",
+            (challenge_id,),
+        )
+        self.conn.commit()
+        row = self.conn.execute(
+            "SELECT attempts FROM auth_challenges WHERE challenge_id = ?",
+            (challenge_id,),
+        ).fetchone()
+        return int(row["attempts"]) if row is not None else 0
+
+    def count_challenges_since(self, account_id: str, purpose: str, since: str) -> int:
+        row = self.conn.execute(
+            """
+            SELECT COUNT(*) AS total FROM auth_challenges
+            WHERE account_id = ? AND purpose = ? AND created_at >= ?
+            """,
+            (account_id, purpose, since),
+        ).fetchone()
+        return int(row["total"])
+
+    def delete_expired_challenges(self, before: str) -> int:
+        cursor = self.conn.execute(
+            "DELETE FROM auth_challenges WHERE expires_at <= ?",
+            (before,),
+        )
+        self.conn.commit()
+        return int(cursor.rowcount)
+
+    # --- Security journal --------------------------------------------------
+
+    def insert_security_event(
+        self,
+        event_id: str,
+        event_type: str,
+        outcome: str,
+        account_id: str | None = None,
+        target_account_id: str | None = None,
+        login_attempted: str | None = None,
+        auth_method: str | None = None,
+        session_id: str | None = None,
+        ip: str | None = None,
+        user_agent: str | None = None,
+        reason: str | None = None,
+        payload_json: str = "{}",
+    ) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO security_events(
+              event_id, created_at, event_type, outcome, account_id, target_account_id,
+              login_attempted, auth_method, session_id, ip, user_agent, reason, payload_json
+            )
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                event_id,
+                utc_now_naive().isoformat(),
+                event_type,
+                outcome,
+                account_id,
+                target_account_id,
+                login_attempted,
+                auth_method,
+                session_id,
+                ip,
+                user_agent,
+                reason,
+                payload_json,
+            ),
+        )
+        self.conn.commit()
+
+    def list_security_events(
+        self,
+        limit: int,
+        offset: int = 0,
+        account_id: str | None = None,
+        event_type: str | None = None,
+        outcome: str | None = None,
+        since: str | None = None,
+    ) -> tuple[list, int]:
+        conditions: list[str] = []
+        params: list[object] = []
+        if account_id is not None:
+            conditions.append("account_id = ?")
+            params.append(account_id)
+        if event_type is not None:
+            conditions.append("event_type = ?")
+            params.append(event_type)
+        if outcome is not None:
+            conditions.append("outcome = ?")
+            params.append(outcome)
+        if since is not None:
+            conditions.append("created_at >= ?")
+            params.append(since)
+        where = ""
+        if conditions:
+            where = " WHERE " + " AND ".join(conditions)
+        total_row = self.conn.execute(
+            f"SELECT COUNT(*) AS total FROM security_events{where}",
+            tuple(params),
+        ).fetchone()
+        rows = self.conn.execute(
+            f"SELECT * FROM security_events{where} "
+            "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+            (*params, limit, offset),
+        ).fetchall()
+        return rows, int(total_row["total"])
+
+    def _throttle_conditions(
+        self,
+        event_type: str,
+        since: str,
+        ip: str | None,
+        login_attempted: str | None,
+    ) -> tuple[str, tuple]:
+        conditions = ["event_type = ?", "created_at >= ?"]
+        params: list[object] = [event_type, since]
+        if ip is not None:
+            conditions.append("ip = ?")
+            params.append(ip)
+        if login_attempted is not None:
+            conditions.append("login_attempted = ?")
+            params.append(login_attempted)
+        return " AND ".join(conditions), tuple(params)
+
+    def count_security_events(
+        self,
+        event_type: str,
+        since: str,
+        ip: str | None = None,
+        login_attempted: str | None = None,
+    ) -> int:
+        """Count matching events in a window -- the login throttle's counter.
+
+        One of `ip`/`login_attempted` is expected: the throttle keeps a bucket per
+        source address and a bucket per attempted login, so rotating addresses
+        does not multiply the budget available against one account.
+        """
+
+        where, params = self._throttle_conditions(event_type, since, ip, login_attempted)
+        row = self.conn.execute(
+            f"SELECT COUNT(*) AS total FROM security_events WHERE {where}",
+            params,
+        ).fetchone()
+        return int(row["total"])
+
+    def oldest_security_event_at(
+        self,
+        event_type: str,
+        since: str,
+        ip: str | None = None,
+        login_attempted: str | None = None,
+    ) -> str | None:
+        """When the window's oldest matching event happened, for `Retry-After`."""
+
+        where, params = self._throttle_conditions(event_type, since, ip, login_attempted)
+        row = self.conn.execute(
+            f"SELECT MIN(created_at) AS oldest FROM security_events WHERE {where}",
+            params,
+        ).fetchone()
+        if row is None or row["oldest"] is None:
+            return None
+        return str(row["oldest"])
+
+    def delete_security_events_before(self, before: str) -> int:
+        cursor = self.conn.execute(
+            "DELETE FROM security_events WHERE created_at < ?",
+            (before,),
+        )
+        self.conn.commit()
+        return int(cursor.rowcount)
 
     def insert_raw_news(self, source_name: str, title: str, url: str, language: str, published_at: datetime) -> None:
         self.conn.execute(

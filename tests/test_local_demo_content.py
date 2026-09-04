@@ -73,7 +73,7 @@ def test_rss_parser_reads_namespaced_items(monkeypatch) -> None:
     client = SourceClient(settings)
     monkeypatch.setattr(
         "app.sources.get_bytes",
-        lambda url, headers=None, timeout=20: xml.encode("utf-8"),
+        lambda url, headers=None, timeout=20, allow_insecure_retry=False: xml.encode("utf-8"),
     )
     items = client.fetch_rss(settings.rss_urls)
     assert len(items) == 1
@@ -84,7 +84,7 @@ def test_rss_parser_reads_namespaced_items(monkeypatch) -> None:
 def test_gnews_fetch_uses_json_accept_and_reports_api_errors(monkeypatch) -> None:
     captured: dict[str, object] = {}
 
-    def fake_get_bytes(url: str, headers=None, timeout=20):
+    def fake_get_bytes(url: str, headers=None, timeout=20, allow_insecure_retry: bool = False):
         captured["headers"] = headers
         captured["url"] = url
         return b'{"errors": {"message": "Invalid API key"}}'
@@ -117,7 +117,7 @@ def test_rss_fetch_records_transport_errors(monkeypatch) -> None:
         gnews_api_key="",
     )
     client = SourceClient(settings)
-    def boom(url: str, headers=None, timeout: int = 20):
+    def boom(url: str, headers=None, timeout: int = 20, allow_insecure_retry: bool = False):
         raise URLError("timed out")
 
     monkeypatch.setattr("app.sources.get_bytes", boom)

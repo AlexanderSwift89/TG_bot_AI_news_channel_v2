@@ -79,8 +79,27 @@ implemented in this stage.
 ## Main API endpoints
 
 Canonical Stage 1 API:
-- `POST /api/auth/login`, `POST /api/auth/logout` - moderator cookie session.
-- `GET /api/auth/session` - current guest/moderator session state.
+- `POST /api/auth/login`, `POST /api/auth/logout` - moderator cookie session backed by a
+  revocable row. Login answers `202 {"status":"2fa_required", ...}` and no cookie when the
+  account has the second factor switched on; `POST /api/auth/login/verify` then completes it.
+- `GET /api/auth/session` - current guest/moderator session state. The guest shape is unchanged;
+  an authenticated answer carries `role`, `auth_method` and the account card.
+- `POST /api/auth/invite/accept` - redeem an invitation by choosing a first password.
+- `POST /api/auth/register`, `POST /api/auth/register/verify` - open registration. The account is
+  created in a pending state and becomes an active `guest` once the emailed code confirms the
+  address; it carries no rights.
+- `POST /api/security/access-request` - a guest asks an administrator for moderator rights.
+- `POST /api/admin/accounts/{id}/access-request/decline` - decline such a request; the role is
+  unchanged and the person may ask again.
+- `GET /api/auth/yandex/start`, `GET /api/auth/yandex/callback` - Yandex ID sign-in and linking.
+  `start` returns `{"authorize_url": ...}` rather than redirecting, because the console calls it
+  with `fetch`. Only an account already linked by a moderator may sign in.
+- `GET|POST /api/security/*` - the signed-in account's own security surface: account card,
+  active sessions and their revocation, sign-in journal, email verification, the second-factor
+  switch, credential change, and unlinking Yandex ID. The shared `X-Moderator-Token` is refused
+  here with `403`.
+- `GET|POST /api/admin/*` - administrator-only access management: account list, invitations,
+  role changes, disabling an account, ending someone's sessions, and the service-wide journal.
 - `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}` - latest post or post by numeric ID. Every public payload carries both language editions (`body_ru`/`body_en`, `title_ru`/`title_en`).
 - `GET /api/public/weeks/current`, `GET /api/public/weeks/{week_key}` - weekly archive page; `week_key` is the Sunday ISO date.
 - `GET /api/public/digest/latest`, `GET /api/public/digest/{week_key}` - latest digest or digest by key.
@@ -100,6 +119,63 @@ Canonical Stage 1 API:
 - `GET /api/pipeline/status/latest`, `GET /api/pipeline/status/{run_id}` - stage status. Stage 1 limitation: `run_id` is echoed, but status is reconstructed from the newest draft; runs are not persisted or looked up by ID.
 
 Compatibility/operations endpoints: `GET /feed`, `GET /moderation/drafts`, `GET /moderation/events/{draft_id}`, `POST /moderation/decision`, `POST /ops/ingest`, `POST /ops/publish-approved`, and `POST /ops/scheduler/tick`. All moderation and ops calls accept the same `MODERATOR_TOKEN` via `X-Moderator-Token`; the example/default value is `change-me-token`.
+
+## Access and audit
+
+Roles are `admin`, `moderator` and `guest`. `admin` is a superset of `moderator` and additionally
+hands out access. `guest` is the role of a *registered* account that holds no permissions at all:
+the person is signed in but sees exactly what an anonymous visitor sees, until an administrator
+grants them rights.
+
+- **The `admin` role belongs to one address** — `ADMIN_EMAIL` — and follows it rather than any
+  decision in the console. It cannot be handed out by invitation or by a role change, the
+  administrator cannot be demoted or disabled, no other account may claim that address, and the
+  administrator cannot move it to another mailbox.
+- **The administrator always signs in with a code sent to that address.** The second factor is
+  mandatory for that role and cannot be switched off, so a leaked password alone opens nothing.
+- **Editing `ADMIN_EMAIL` on the server is the only way to move that address.** The console
+  refuses it. The service reconciles the address on every start: when it differs, the account is
+  re-pointed, the new address is marked verified, and **every administrator session is revoked**,
+  so the next sign-in must collect its code from the new mailbox. A malformed value leaves the
+  working address alone and records a failure in the journal.
+- **Anyone can register** (login, address, their own password), confirm the address with an
+  emailed code, and land as a `guest`. From the **Доступ** tab they request moderator rights;
+  the administrator grants or declines. A granted role takes effect in the session already open,
+  with no second sign-in.
+
+- **Accounts live in SQLite.** `MODERATOR_LOGIN` and `MODERATOR_PASSWORD_HASH` seed the first one
+  and are then ignored. Generate a hash with
+  `python -m scripts.manage_moderator hash-password`.
+- **Sessions are revocable.** The cookie keeps its HMAC envelope but now references a row, so
+  signing out, changing a password or disabling an account closes access immediately instead of
+  waiting out the TTL. Cookies issued by the previous format are not accepted, so everyone signs
+  in once more after deploying this.
+- **Every sign-in, failure, lockout and access refusal is journalled** in `security_events` with
+  the account, address, device and reason. A moderator sees their own history; an administrator
+  sees the whole service. Addresses and user agents are personal data, so the journal is pruned
+  after `SECURITY_AUDIT_RETENTION_DAYS` (180 by default).
+- **The lockout counter reads that journal**, so it survives a restart, and it keeps separate
+  buckets per address and per attempted login. Behind Caddy set `TRUSTED_PROXY_IPS`, otherwise
+  every caller shares one bucket and a single attacker can lock out the whole team.
+- **Credentials are changed from the console** under a code emailed to a verified address. The
+  change ends every other session and notifies the previous address.
+- **A second factor at sign-in is optional**, per account, off by default: a broken mail provider
+  must not be able to close the console.
+- **Yandex ID is an additional way in**, never the only one. Only an account a moderator has
+  already linked may sign in; an unknown Yandex account never provisions anything.
+- **Invitations, not provisioned passwords.** An administrator invites by email; the invited
+  person chooses their own password from a code, so nobody else ever knows it. The link alone is
+  not enough — the code arrives in the same message.
+- **Registration grants nothing.** A registered account is a `guest` until an administrator acts
+  on its request, and every editorial route requires the `moderator` permission rather than just
+  a session.
+- Locked out? `X-Moderator-Token` still reaches the operations endpoints, and
+  `python -m scripts.manage_moderator` works directly against the database on the server.
+
+Everything that has to be set by hand — the administrator's password hash, the Postbox
+credentials and DNS records, the Yandex ID application, and the one GitHub variable that decides
+whether the deployed console shows the Yandex button — is collected in
+[docs/deployment/06-access-manual-setup.ru.md](docs/deployment/06-access-manual-setup.ru.md).
 
 ## Core flow
 
@@ -535,10 +611,18 @@ seed used until they save a plan of their own.
 - The **Editorial desk** review queue is grouped and paged by the calendar day a material is filed under, one day per load. Above the queue sit `‹` / `›` steps, a date field and a **Сегодня** button, and below them the list of days that carry material with a count each. The desk opens on the service's today even when that day is still empty; the empty group then says so and invites another date. The step buttons walk that list, not the calendar, so they skip straight over weekends and gaps. A day typed into the date field is honoured even when it holds nothing. A day in the list opens on the press rather than on the release, and the list scrolls by whole rows: a row left clipped at an edge used to scroll itself into view under the pointer, which swallowed the click and made the list look dead while the date field still worked. Picking the day that is already open reloads it instead of doing nothing. Switching day reloads the counters together with the queue, so the count on a day chip always matches the number of posts listed under it -- refreshing only the queue left the chip quoting whatever the index held when it was last fetched, and a change made by another moderator, the scheduler or an API client showed up in one place but not the other. A day whose material could not be loaded says so instead of being drawn as an empty day under a chip that still counts material.
 - The moderator sidebar scrolls independently of the page: it is bounded to the viewport height and carries its own scrollbar, so the review queue at its bottom stays reachable on a short screen. Without that bound a sticky column taller than the viewport stops moving once it sticks, and everything below the fold becomes unreachable however far the page is scrolled. Reaching either end of the sidebar does not start scrolling the page, and the date list keeps its own capped scroll inside it. Below 1100px the layout drops to one column and the sidebar flows with the page again.
 - The day a material is grouped under is `published_posts.post_date`, then the draft's `scheduled_post_date`, then its local creation day. A manual publication moment does not move it: a Friday post released on Monday stays under Friday, in the desk exactly as in the weekly archive.
-- The moderator console has four sections: **Editorial desk** (draft review, the generation-provider selector, the publication-time control, and the review queue), **Weekly digest** (week list, preview titled with the headline of the week over a subtitle carrying the covered window and the state, and the full Approve/Publish/Reject/Unpublish/Hide/Restore/Reopen/Regenerate/Regenerate cover lifecycle), **Release control** (pipeline status), and **Topics** (the topic catalogue and the Monday-Friday schedule; see "Topic configuration").
+- The moderator console has five sections: **Editorial desk** (draft review, the generation-provider selector, the publication-time control, and the review queue), **Weekly digest** (week list, preview titled with the headline of the week over a subtitle carrying the covered window and the state, and the full Approve/Publish/Reject/Unpublish/Hide/Restore/Reopen/Regenerate/Regenerate cover lifecycle), **Release control** (pipeline status), and **Topics** (the topic catalogue and the Monday-Friday schedule; see "Topic configuration"),
+  and **Доступ / Access** (active sessions, the account card, the sign-in journal, email
+  verification, the second-factor switch, credential change, Yandex ID linking, and — for an
+  administrator — the user list).
 - The provider selector sits at the top of the Editorial desk sidebar, directly above **Generate today's draft**, because it decides what the next generation run uses.
 - Public post and digest cards, the draft meta line, and the digest meta line show the networks behind the publication as `DeepSeek/YandexART`; drafts created before this feature have no recorded providers and simply omit the credit.
 - The `RU | EN` switch in the top bar changes both the interface labels and the
   language edition of every publication, for guests and moderators alike. The
   local server also serves `/en/`, mirroring the deployed static artifact.
-- Demo moderator credentials for local UX checks: `moderator / stage1-demo` (can be changed in `.env`). Locally the login dialog also shows **Демо-вход**.
+- Local moderator credentials come from `MODERATOR_LOGIN`/`MODERATOR_PASSWORD` in `.env`, and
+  only for the **first** start: they seed one account (role `admin`) into SQLite, after which the
+  database is authoritative and editing `.env` no longer changes the password. Use the **Доступ**
+  tab to change credentials, or `python -m scripts.manage_moderator` if you are locked out.
+- There is no demo sign-in button. It used to ship working credentials as literals in the bundle
+  published to the static host, hidden only by a client-side flag.

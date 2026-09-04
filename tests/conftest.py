@@ -7,6 +7,7 @@ import pytest
 from app.config import Settings
 from app.content_generation import ContentGenerator
 from app.db import Database
+from app.email_sender import LocalEmailSender
 from app.models import RawNewsItem
 from app.service import AINewsService
 
@@ -50,6 +51,50 @@ def settings() -> Settings:
             for topic, keywords in Settings().topic_keywords.items()
         },
     )
+
+
+@pytest.fixture()
+def email_outbox(monkeypatch) -> LocalEmailSender:
+    """Capture what the app would have mailed, without opening a socket.
+
+    `build_app` resolves its sender once at construction, so replacing the
+    resolver is the seam that lets a test read the code it just triggered.
+    """
+
+    sender = LocalEmailSender()
+    monkeypatch.setattr("app.moderation_api.resolve_email_sender", lambda _settings: sender)
+    return sender
+
+
+@pytest.fixture()
+def sign_in(email_outbox: LocalEmailSender):
+    """Sign a client in, completing the emailed code step when it is demanded.
+
+    The administrator always has to present a code, so almost every test that
+    reaches the console needs both halves. Spelling that out at each call site
+    would bury what the test is actually about.
+    """
+
+    import re
+
+    def _sign_in(client, login: str, password: str, expect_success: bool = True):
+        response = client.post(
+            "/api/auth/login", json={"login": login, "password": password}
+        )
+        if response.status_code != 202:
+            if expect_success:
+                assert response.status_code == 200, response.text
+            return response
+        code = re.search(r"\b(\d{6})\b", email_outbox.sent[-1].body).group(1)
+        completed = client.post(
+            "/api/auth/login/verify",
+            json={"challenge_id": response.json()["challenge_id"], "code": code},
+        )
+        if expect_success:
+            assert completed.status_code == 200, completed.text
+        return completed
+
+    return _sign_in
 
 
 @pytest.fixture()

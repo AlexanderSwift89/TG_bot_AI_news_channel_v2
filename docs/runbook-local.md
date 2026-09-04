@@ -204,8 +204,9 @@ Expected startup outcome:
 - Schema tables are auto-created at startup.
 - Web UI becomes available at `http://127.0.0.1:8000/` (brand **AI News Desk**).
   Guests see the public feed with no login fields. The desk opens from the footer
-  link **Вход для редакции**, `/#desk`, or the local **Демо-вход** button
-  (`moderator` / `stage1-demo`).
+  link **Вход для редакции** or `/#desk`
+  with the login and password from `.env` (`moderator` / `stage1-demo` by default;
+  they seed the first account, and the password is changed in the console afterwards).
 
 Stop process with `Ctrl+C`.
 
@@ -438,7 +439,8 @@ Minimum check:
 
 ### 7.6 Moderation checks through integrated UI
 
-1. In UI, open **Вход для редакции** (or `/#desk`) and sign in as `moderator / stage1-demo`.
+1. In UI, open **Вход для редакции** (or `/#desk`) and sign in with the login and
+   password from `.env`.
 2. Open **Editorial desk** and load `awaiting_moderation` drafts.
 3. Select a draft and execute `Approve`/`Reject`/`Regenerate`.
 4. Confirm state and moderation events update in UI and API responses.
@@ -933,3 +935,30 @@ Before pushing changes:
 4. DB persistence verified for your run mode.
 5. `pytest -q` passes locally.
 6. Real-provider checks done for DeepSeek, GigaChat, and YandexART (section 3.2), with saved request/operation IDs.
+
+## Access, audit and recovery
+
+Moderator accounts live in SQLite. `MODERATOR_LOGIN` and `MODERATOR_PASSWORD_HASH` in `.env`
+**seed** the first one (role `admin`) at first start; after that the database is authoritative
+and editing `.env` no longer changes the password.
+
+Generate a password hash with:
+
+```bash
+python -m scripts.manage_moderator hash-password
+```
+
+In the container: `docker compose exec api python -m scripts.manage_moderator hash-password`.
+The password is read from the terminal or stdin, never from command-line arguments -- those are
+visible in `ps` and land in shell history.
+
+The **Доступ / Access** tab carries active sessions, the sign-in journal, email verification, the
+second-factor switch, credential change, Yandex ID linking, and -- for an administrator -- the
+user list and invitations.
+
+**If nobody can sign in:** `X-Moderator-Token` still reaches the operations endpoints;
+`MODERATOR_BOOTSTRAP_RESET=true` re-seeds the account from `.env` at startup (refused in
+production); `python -m scripts.manage_moderator` works directly against the database file.
+
+Cookies issued by the previous format are not accepted, so everyone signs in once more after
+deploying this. Behind a reverse proxy `TRUSTED_PROXY_IPS` is required.

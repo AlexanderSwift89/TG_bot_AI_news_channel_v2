@@ -975,6 +975,119 @@
       cursor: not-allowed;
     }
 
+    .security-rows {
+      margin-top: 10px;
+      display: grid;
+      gap: 8px;
+    }
+
+    .security-row {
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface-2);
+      padding: 12px 14px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .security-row-main {
+      min-width: 0;
+      flex: 1 1 240px;
+    }
+
+    .security-row-title {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: baseline;
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    .security-meta {
+      color: var(--ink-soft);
+      font-size: 12px;
+      line-height: 1.5;
+      margin-top: 4px;
+      word-break: break-word;
+    }
+
+    .security-badge {
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      color: var(--ink-soft);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      padding: 2px 8px;
+      text-transform: uppercase;
+    }
+
+    .security-badge.is-current {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent-dark);
+    }
+
+    .security-badge.is-failure {
+      background: var(--danger-soft);
+      border-color: var(--danger);
+      color: var(--danger);
+    }
+
+    .security-badge.is-denied {
+      background: var(--warn-soft);
+      border-color: var(--warn);
+      color: var(--warn);
+    }
+
+    /* The access tab's sidebar is tall, so a third card in the two-column grid
+       would sit far below the fold in an otherwise empty row. The user list
+       reads as a full-width section beneath both columns instead. */
+    #securityAccountsCard {
+      grid-column: 1 / -1;
+    }
+
+    .security-toggle {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 14px;
+      line-height: 1.4;
+    }
+
+    .security-toggle input {
+      width: 18px;
+      height: 18px;
+      accent-color: var(--accent);
+      flex: none;
+    }
+
+    .security-toggle.is-disabled {
+      color: var(--ink-soft);
+    }
+
+    .security-filters {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .security-filters select {
+      flex: 1 1 150px;
+    }
+
+    .security-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+
     .provider-hint {
       margin: 0;
       color: var(--ink-soft);
@@ -1637,6 +1750,7 @@
       <button class="tab restricted hidden" id="tab-digest" data-tab="digest" role="tab" aria-controls="digest" aria-selected="false" tabindex="-1" data-i18n="nav.tabDigest">Weekly digest</button>
       <button class="tab restricted hidden" id="tab-ops" data-tab="ops" role="tab" aria-controls="ops" aria-selected="false" tabindex="-1" data-i18n="nav.tabOps">Release control</button>
       <button class="tab restricted hidden" id="tab-topics" data-tab="topics" role="tab" aria-controls="topics" aria-selected="false" tabindex="-1" data-i18n="nav.tabTopics">Topics</button>
+      <button class="tab account-tab hidden" id="tab-security" data-tab="security" role="tab" aria-controls="security" aria-selected="false" tabindex="-1" data-i18n="nav.tabSecurity">Access</button>
     </nav>
 
     <section id="public-feed" class="panel active public-layout" role="tabpanel" aria-labelledby="tab-public-feed">
@@ -1984,6 +2098,171 @@
         <p class="provider-hint" id="topicsHint" data-i18n="topics.loading">Загружаем план тематик…</p>
       </aside>
     </section>
+
+    <section id="security" class="panel grid-main" role="tabpanel" aria-labelledby="tab-security" hidden>
+      <article class="card">
+        <h2 class="title" data-i18n="security.sessionsTitle">Активные сессии</h2>
+        <p class="topics-lede" data-i18n="security.sessionsLede">
+          Каждый вход в кабинет создаёт сессию. Завершите ту, которую не узнаёте, — она перестанет
+          действовать немедленно, даже если браузер сохранил cookie.
+        </p>
+        <div class="security-rows" id="securitySessions">
+          <div class="notice" data-i18n="security.loading">Загружаем…</div>
+        </div>
+        <div class="security-actions">
+          <button class="btn" id="revokeOtherSessionsBtn" type="button" data-i18n="security.revokeOthers">Завершить остальные</button>
+        </div>
+        <p class="provider-hint" id="securitySessionsHint" role="status" data-i18n="security.loading">Загружаем…</p>
+      </article>
+      <aside class="card">
+        <div class="label" data-i18n="security.accountTitle">Учётная запись</div>
+        <div class="status-list" id="securityAccount">
+          <div class="status"><span class="label" data-i18n="security.login">Логин</span><div class="value">—</div></div>
+        </div>
+
+        <div class="label guest-only hidden" id="accessRequestLabel" data-i18n="security.accessTitle">Права модератора</div>
+        <div class="publish-time-settings guest-only hidden" id="accessRequestBlock">
+          <div class="publish-time-field">
+            <label class="label" for="accessRequestNote" data-i18n="security.accessNote">Зачем нужен доступ (необязательно)</label>
+            <input class="auth-input" id="accessRequestNote" type="text" maxlength="500" />
+          </div>
+          <div class="publish-time-actions">
+            <button class="btn approve" id="accessRequestBtn" type="button" data-i18n="security.accessRequest">Запросить права</button>
+          </div>
+          <p class="provider-hint" id="accessRequestHint" role="status" data-i18n="security.accessReady">Доступ к редакционным разделам выдаёт администратор.</p>
+        </div>
+
+        <div class="label" style="margin-top: 16px;" data-i18n="security.emailTitle">Электронная почта</div>
+        <div class="publish-time-settings">
+          <div class="publish-time-field">
+            <label class="label" for="securityEmailInput" data-i18n="security.emailField">Адрес для кодов подтверждения</label>
+            <input class="auth-input" id="securityEmailInput" type="email" autocomplete="email" />
+          </div>
+          <div class="publish-time-actions">
+            <button class="btn approve" id="securityEmailSendBtn" type="button" data-i18n="security.sendCode">Отправить код</button>
+          </div>
+          <div class="publish-time-field hidden" id="securityEmailCodeField">
+            <label class="label" for="securityEmailCodeInput" data-i18n="security.code">Код из письма</label>
+            <input class="auth-input" id="securityEmailCodeInput" type="text" inputmode="numeric"
+                   autocomplete="one-time-code" maxlength="6" />
+          </div>
+          <div class="publish-time-actions hidden" id="securityEmailConfirmActions">
+            <button class="btn approve" id="securityEmailConfirmBtn" type="button" data-i18n="security.confirm">Подтвердить</button>
+          </div>
+          <p class="provider-hint" id="securityEmailHint" role="status" data-i18n="security.emailHintUnverified">Адрес не подтверждён.</p>
+        </div>
+
+        <div class="label" style="margin-top: 16px;" data-i18n="security.twoFactorTitle">Двухфакторный вход</div>
+        <div class="publish-time-settings">
+          <label class="security-toggle" id="securityTwoFactorLabel">
+            <input type="checkbox" id="securityTwoFactorToggle" />
+            <span data-i18n="security.twoFactorLabel">Запрашивать код на почту при входе</span>
+          </label>
+          <p class="provider-hint" id="securityTwoFactorHint" role="status" data-i18n="security.twoFactorNeedsEmail">Сначала подтвердите адрес почты.</p>
+        </div>
+
+        <div class="label" style="margin-top: 16px;" data-i18n="security.yandexTitle">Yandex ID</div>
+        <div class="publish-time-settings">
+          <p class="provider-hint" id="securityYandexHint" role="status" data-i18n="security.yandexNotLinked">Аккаунт Яндекса не привязан.</p>
+          <div class="publish-time-actions">
+            <button class="btn approve" id="securityYandexLinkBtn" type="button" data-i18n="security.yandexLink">Привязать Yandex ID</button>
+            <button class="btn hidden" id="securityYandexUnlinkBtn" type="button" data-i18n="security.yandexUnlink">Отвязать</button>
+          </div>
+          <div class="publish-time-field hidden" id="securityYandexUnlinkField">
+            <label class="label" for="securityYandexPassword" data-i18n="security.currentPassword">Текущий пароль</label>
+            <input class="auth-input" id="securityYandexPassword" type="password" autocomplete="current-password" />
+          </div>
+          <div class="publish-time-actions hidden" id="securityYandexConfirmActions">
+            <button class="btn approve" id="securityYandexConfirmBtn" type="button" data-i18n="security.yandexUnlinkConfirm">Подтвердить отвязку</button>
+          </div>
+        </div>
+
+        <div class="label" style="margin-top: 16px;" data-i18n="security.credentialsTitle">Логин и пароль</div>
+        <div class="publish-time-settings">
+          <div class="publish-time-field">
+            <label class="label" for="securityCurrentPassword" data-i18n="security.currentPassword">Текущий пароль</label>
+            <input class="auth-input" id="securityCurrentPassword" type="password" autocomplete="current-password" />
+          </div>
+          <div class="publish-time-field">
+            <label class="label" for="securityNewLogin" data-i18n="security.newLogin">Новый логин (можно оставить пустым)</label>
+            <input class="auth-input" id="securityNewLogin" type="text" autocomplete="username" />
+          </div>
+          <div class="publish-time-field">
+            <label class="label" for="securityNewPassword" data-i18n="security.newPassword">Новый пароль (можно оставить пустым)</label>
+            <input class="auth-input" id="securityNewPassword" type="password" autocomplete="new-password" />
+          </div>
+          <div class="publish-time-field">
+            <label class="label" for="securityNewPasswordRepeat" data-i18n="security.newPasswordRepeat">Повторите новый пароль</label>
+            <input class="auth-input" id="securityNewPasswordRepeat" type="password" autocomplete="new-password" />
+          </div>
+          <div class="publish-time-actions">
+            <button class="btn approve" id="securityCredentialsSendBtn" type="button" data-i18n="security.sendCode">Отправить код</button>
+          </div>
+          <div class="publish-time-field hidden" id="securityCredentialsCodeField">
+            <label class="label" for="securityCredentialsCodeInput" data-i18n="security.code">Код из письма</label>
+            <input class="auth-input" id="securityCredentialsCodeInput" type="text" inputmode="numeric"
+                   autocomplete="one-time-code" maxlength="6" />
+          </div>
+          <div class="publish-time-actions hidden" id="securityCredentialsConfirmActions">
+            <button class="btn approve" id="securityCredentialsConfirmBtn" type="button" data-i18n="security.confirmChange">Подтвердить смену</button>
+          </div>
+          <p class="provider-hint" id="securityCredentialsHint" role="status" data-i18n="security.credentialsNeedsEmail">Смена учётных данных подтверждается кодом с почты — сначала подтвердите адрес.</p>
+        </div>
+
+        <div class="label" style="margin-top: 16px;" data-i18n="security.eventsTitle">Журнал входов</div>
+        <div class="security-filters">
+          <div class="publish-time-unit">
+            <label class="label" for="securityEventTypeSelect" data-i18n="security.filterType">Тип события</label>
+            <select class="auth-input" id="securityEventTypeSelect"></select>
+          </div>
+          <div class="publish-time-unit">
+            <label class="label" for="securityOutcomeSelect" data-i18n="security.filterOutcome">Результат</label>
+            <select class="auth-input" id="securityOutcomeSelect"></select>
+          </div>
+          <div class="publish-time-unit admin-only hidden" id="securityScopeField">
+            <label class="label" for="securityScopeSelect" data-i18n="security.filterScope">Область</label>
+            <select class="auth-input" id="securityScopeSelect"></select>
+          </div>
+        </div>
+        <div class="security-rows" id="securityEvents">
+          <div class="notice" data-i18n="security.loading">Загружаем…</div>
+        </div>
+        <div class="security-actions">
+          <button class="btn" id="securityEventsMoreBtn" type="button" data-i18n="security.more">Показать ещё</button>
+        </div>
+        <p class="provider-hint" id="securityEventsHint" role="status" data-i18n="security.loading">Загружаем…</p>
+      </aside>
+      <article class="card admin-only hidden" id="securityAccountsCard">
+        <h2 class="title" data-i18n="admin.title">Пользователи</h2>
+        <p class="topics-lede" data-i18n="admin.lede">
+          Приглашение открывает доступ, но не задаёт пароль: человек придумывает его сам по коду
+          из письма. Учётные записи не удаляются — их отключают.
+        </p>
+        <div class="security-rows" id="adminAccounts">
+          <div class="notice" data-i18n="security.loading">Загружаем…</div>
+        </div>
+
+        <div class="label" style="margin-top: 16px;" data-i18n="admin.inviteTitle">Пригласить</div>
+        <div class="publish-time-settings">
+          <div class="publish-time-field">
+            <label class="label" for="adminInviteLogin" data-i18n="admin.inviteLogin">Логин</label>
+            <input class="auth-input" id="adminInviteLogin" type="text" autocomplete="off" />
+          </div>
+          <div class="publish-time-field">
+            <label class="label" for="adminInviteEmail" data-i18n="admin.inviteEmail">Почта</label>
+            <input class="auth-input" id="adminInviteEmail" type="email" autocomplete="off" />
+          </div>
+          <div class="publish-time-field">
+            <label class="label" for="adminInviteRole" data-i18n="admin.inviteRole">Роль</label>
+            <select class="auth-input" id="adminInviteRole"></select>
+          </div>
+          <div class="publish-time-actions">
+            <button class="btn approve" id="adminInviteBtn" type="button" data-i18n="admin.invite">Пригласить</button>
+          </div>
+          <p class="provider-hint" id="adminInviteHint" role="status" data-i18n="admin.inviteReady">Укажите логин, почту и роль.</p>
+        </div>
+      </article>
+    </section>
   </div>
   <footer class="site-footer">
     <p data-i18n="footer.tagline">AI News Desk — обзор новостей об искусственном интеллекте.</p>
@@ -2003,11 +2282,25 @@
         <label for="passwordInput" data-i18n="auth.password">Пароль</label>
         <input class="auth-input" id="passwordInput" type="password" autocomplete="current-password" required />
       </div>
+      <div class="auth-field hidden" id="authRegisterEmailField">
+        <label for="authRegisterEmail" data-i18n="auth.registerEmail">Электронная почта</label>
+        <input class="auth-input" id="authRegisterEmail" type="email" autocomplete="email" />
+      </div>
+      <div class="auth-field hidden" id="authInviteField">
+        <label for="authInvitePassword" data-i18n="auth.invitePassword">Придумайте пароль</label>
+        <input class="auth-input" id="authInvitePassword" type="password" autocomplete="new-password" />
+      </div>
+      <div class="auth-field hidden" id="authCodeField">
+        <label for="authCodeInput" data-i18n="auth.code">Код из письма</label>
+        <input class="auth-input" id="authCodeInput" type="text" inputmode="numeric"
+               autocomplete="one-time-code" maxlength="6" />
+      </div>
+      <p class="auth-hint hidden" id="authCodeHint" role="status"></p>
       <div class="auth-actions">
         <button class="auth-btn approve" id="signInBtn" type="submit" data-i18n="auth.submit">Войти</button>
-        <button class="auth-btn hidden" id="demoAccessBtn" type="button" data-i18n="auth.demo">Демо-вход</button>
+        <button class="auth-btn" id="toggleRegisterBtn" type="button" data-i18n="auth.toRegister">Зарегистрироваться</button>
+        <button class="auth-btn hidden" id="yandexSignInBtn" type="button" data-i18n="auth.yandex">Войти через Yandex ID</button>
       </div>
-      <p class="auth-hint hidden" id="authHint" data-i18n="auth.hint">Локальный демо-вход подставляет учётную запись модератора.</p>
     </form>
   </dialog>
   <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="true"></div>
@@ -2018,6 +2311,201 @@
     const I18N = {
       ru: {
         "nav.skip": "К материалам",
+        "auth.toRegister": "Зарегистрироваться",
+        "auth.toSignIn": "У меня уже есть доступ",
+        "auth.registerTitle": "Регистрация",
+        "auth.registerEmail": "Электронная почта",
+        "auth.registerSubmit": "Зарегистрироваться",
+        "auth.registerHint": "После подтверждения адреса вы войдёте как гость: редакционные разделы откроет администратор по вашей заявке.",
+        "auth.registerCodeHint": "Код отправлен на {email}. Введите его, чтобы завершить регистрацию.",
+        "auth.registered": "Регистрация завершена. Запросите права во вкладке «Доступ».",
+        "auth.registerFailed": "Не удалось зарегистрироваться: {detail}",
+        "security.accessTitle": "Права модератора",
+        "security.accessNote": "Зачем нужен доступ (необязательно)",
+        "security.accessRequest": "Запросить права",
+        "security.accessReady": "Доступ к редакционным разделам выдаёт администратор.",
+        "security.accessPending": "Заявка отправлена {stamp}. Ожидает решения администратора.",
+        "security.accessSent": "Заявка отправлена.",
+        "security.accessFailed": "Не удалось отправить заявку: {detail}",
+        "admin.pending": "заявка на права",
+        "admin.grant": "Выдать права модератора",
+        "admin.decline": "Отклонить заявку",
+        "admin.granted": "Права выданы.",
+        "admin.declined": "Заявка отклонена.",
+        "role.guest": "гость",
+        "status.pending": "ожидает подтверждения почты",
+        "admin.title": "Пользователи",
+        "admin.lede": "Приглашение открывает доступ, но не задаёт пароль: человек придумывает его сам по коду из письма. Учётные записи не удаляются — их отключают.",
+        "admin.inviteTitle": "Пригласить",
+        "admin.inviteLogin": "Логин",
+        "admin.inviteEmail": "Почта",
+        "admin.inviteRole": "Роль",
+        "admin.invite": "Пригласить",
+        "admin.inviteReady": "Укажите логин, почту и роль.",
+        "admin.inviteSent": "Приглашение отправлено на {email}.",
+        "admin.inviteFailed": "Не удалось пригласить: {detail}",
+        "admin.inviteIncomplete": "Заполните логин и почту.",
+        "admin.resend": "Отправить приглашение заново",
+        "admin.resent": "Приглашение отправлено заново.",
+        "admin.makeAdmin": "Сделать администратором",
+        "admin.makeModerator": "Сделать модератором",
+        "admin.disable": "Отключить",
+        "admin.enable": "Включить",
+        "admin.revokeSessions": "Завершить сессии",
+        "admin.roleChanged": "Роль изменена.",
+        "admin.statusChanged": "Статус учётной записи изменён.",
+        "admin.sessionsRevoked": "Завершено сессий: {count}.",
+        "admin.actionFailed": "Не удалось выполнить: {detail}",
+        "admin.accountsEmpty": "Учётных записей нет.",
+        "admin.you": "это вы",
+        "role.admin": "администратор",
+        "role.moderator": "модератор",
+        "status.active": "активна",
+        "status.disabled": "отключена",
+        "status.invited": "приглашение отправлено",
+        "auth.invitePassword": "Придумайте пароль",
+        "auth.inviteTitle": "Принятие приглашения",
+        "auth.inviteHint": "Введите код из письма и придумайте пароль для входа.",
+        "auth.inviteAccepted": "Доступ открыт. Добро пожаловать!",
+        "auth.inviteFailed": "Не удалось принять приглашение: {detail}",
+        "security.yandexTitle": "Yandex ID",
+        "security.yandexLinked": "Привязан аккаунт {login}. Через него можно входить в кабинет.",
+        "security.yandexLinkedPlain": "Аккаунт Яндекса привязан. Через него можно входить в кабинет.",
+        "security.yandexNotLinked": "Аккаунт Яндекса не привязан.",
+        "security.yandexLink": "Привязать Yandex ID",
+        "security.yandexUnlink": "Отвязать",
+        "security.yandexUnlinkConfirm": "Подтвердить отвязку",
+        "security.yandexUnlinked": "Yandex ID отвязан.",
+        "security.yandexLinkedToast": "Yandex ID привязан.",
+        "security.yandexTakenToast": "Этот аккаунт Яндекса уже привязан к другой учётной записи.",
+        "security.yandexFailed": "Не удалось выполнить операцию: {detail}",
+        "auth.yandex": "Войти через Yandex ID",
+        "auth.yandexDenied": "Вход через Yandex ID отменён.",
+        "auth.yandexNotLinked": "Этот аккаунт Яндекса не привязан ни к одной учётной записи.",
+        "auth.yandexError": "Не удалось войти через Yandex ID.",
+        "security.emailTitle": "Электронная почта",
+        "security.emailField": "Адрес для кодов подтверждения",
+        "security.emailHintVerified": "Адрес {email} подтверждён — на него приходят коды.",
+        "security.emailHintUnverified": "Адрес не подтверждён.",
+        "security.emailHintPending": "Код отправлен на {email}. Он действует несколько минут.",
+        "security.emailConfirmed": "Адрес подтверждён.",
+        "security.sendCode": "Отправить код",
+        "security.code": "Код из письма",
+        "security.confirm": "Подтвердить",
+        "security.confirmChange": "Подтвердить смену",
+        "security.codeRequired": "Введите код из письма.",
+        "security.sendFailed": "Не удалось отправить код: {detail}",
+        "security.confirmFailed": "Не удалось подтвердить: {detail}",
+        "security.twoFactorTitle": "Двухфакторный вход",
+        "security.twoFactorLabel": "Запрашивать код на почту при входе",
+        "security.twoFactorNeedsEmail": "Сначала подтвердите адрес почты.",
+        "security.twoFactorOn": "При входе будет запрошен код с почты.",
+        "security.twoFactorOff": "Вход выполняется только по паролю.",
+        "security.twoFactorFailed": "Не удалось изменить настройку: {detail}",
+        "security.credentialsTitle": "Логин и пароль",
+        "security.currentPassword": "Текущий пароль",
+        "security.newLogin": "Новый логин (можно оставить пустым)",
+        "security.newPassword": "Новый пароль (можно оставить пустым)",
+        "security.newPasswordRepeat": "Повторите новый пароль",
+        "security.credentialsNeedsEmail": "Смена учётных данных подтверждается кодом с почты — сначала подтвердите адрес.",
+        "security.credentialsReady": "Укажите текущий пароль и новые значения — на почту придёт код подтверждения.",
+        "security.credentialsSent": "Код отправлен на {email}. Введите его, чтобы применить изменения.",
+        "security.credentialsChanged": "Учётные данные изменены, остальные сессии завершены ({count}).",
+        "security.passwordMismatch": "Новые пароли не совпадают.",
+        "security.nothingToChange": "Укажите новый логин или новый пароль.",
+        "security.currentPasswordRequired": "Введите текущий пароль.",
+        "auth.code": "Код из письма",
+        "auth.codeHint": "Код отправлен на {email}. Введите его, чтобы завершить вход.",
+        "auth.codeRequired": "Введите код из письма.",
+        "auth.codeFailed": "Не удалось подтвердить код: {detail}",
+        "nav.tabSecurity": "Доступ",
+        "security.sessionsTitle": "Активные сессии",
+        "security.sessionsLede": "Каждый вход в кабинет создаёт сессию. Завершите ту, которую не узнаёте, — она перестанет действовать немедленно, даже если браузер сохранил cookie.",
+        "security.accountTitle": "Учётная запись",
+        "security.eventsTitle": "Журнал входов",
+        "security.login": "Логин",
+        "security.role": "Роль",
+        "security.email": "Почта",
+        "security.emailMissing": "не указана",
+        "security.emailVerified": "подтверждена",
+        "security.emailUnverified": "не подтверждена",
+        "security.twoFactor": "Код при входе",
+        "security.on": "включён",
+        "security.off": "выключен",
+        "security.lastLogin": "Последний вход",
+        "security.loading": "Загружаем…",
+        "security.authRequired": "Требуется вход модератора.",
+        "security.loadFailed": "Не удалось загрузить: {detail}",
+        "security.sessionsEmpty": "Активных сессий нет.",
+        "security.sessionsCount": "Активных сессий: {count}.",
+        "security.sessionCurrent": "текущая",
+        "security.sessionRevoke": "Завершить",
+        "security.sessionRevokeSelf": "Завершить и выйти",
+        "security.sessionRevoked": "Сессия завершена.",
+        "security.revokeOthers": "Завершить остальные",
+        "security.revokedOthers": "Завершено сессий: {count}.",
+        "security.revokeFailed": "Не удалось завершить сессию: {detail}",
+        "security.since": "Вход",
+        "security.lastSeen": "Активность",
+        "security.address": "Адрес",
+        "security.device": "Устройство",
+        "security.unknown": "неизвестно",
+        "security.filterType": "Тип события",
+        "security.filterOutcome": "Результат",
+        "security.filterScope": "Область",
+        "security.any": "Все",
+        "security.scopeSelf": "Только мои",
+        "security.scopeAll": "Все учётные записи",
+        "security.eventsEmpty": "Событий нет.",
+        "security.eventsCount": "Показано {shown} из {total}.",
+        "security.more": "Показать ещё",
+        "security.method": "Способ",
+        "security.reason": "Причина",
+        "security.attemptedLogin": "Логин в попытке",
+        "method.password": "пароль",
+        "method.password_2fa": "пароль и код",
+        "method.yandex": "Yandex ID",
+        "method.api_token": "операционный токен",
+        "method.bootstrap": "первичная настройка",
+        "method.cli": "консоль сервера",
+        "method.session": "сессия",
+        "outcome.success": "успех",
+        "outcome.failure": "неудача",
+        "outcome.denied": "отказано",
+        "event.login_succeeded": "Вход выполнен",
+        "event.admin_email_changed": "Адрес администратора изменён в конфигурации",
+        "event.account_registered": "Регистрация начата",
+        "event.registration_confirmed": "Регистрация подтверждена",
+        "event.access_requested": "Запрошены права модератора",
+        "event.access_granted": "Права модератора выданы",
+        "event.access_declined": "Запрос прав отклонён",
+        "event.account_created": "Учётная запись создана",
+        "event.account_role_changed": "Роль изменена",
+        "event.account_disabled": "Учётная запись отключена",
+        "event.account_enabled": "Учётная запись включена",
+        "event.invite_sent": "Приглашение отправлено",
+        "event.invite_accepted": "Приглашение принято",
+        "event.oauth_started": "Начат вход через Yandex ID",
+        "event.oauth_denied": "Вход через Yandex ID отклонён",
+        "event.oauth_failed": "Ошибка входа через Yandex ID",
+        "event.identity_linked": "Yandex ID привязан",
+        "event.identity_unlinked": "Yandex ID отвязан",
+        "event.login_2fa_challenged": "Запрошен код при входе",
+        "event.challenge_failed": "Неверный или просроченный код",
+        "event.email_verification_requested": "Запрошено подтверждение почты",
+        "event.email_verified": "Почта подтверждена",
+        "event.credentials_change_requested": "Запрошена смена учётных данных",
+        "event.credentials_changed": "Учётные данные изменены",
+        "event.two_factor_enabled": "Код при входе включён",
+        "event.two_factor_disabled": "Код при входе выключен",
+        "event.email_send_failed": "Письмо не отправлено",
+        "event.login_failed": "Неудачная попытка входа",
+        "event.login_throttled": "Вход временно заблокирован",
+        "event.logout": "Выход",
+        "event.session_revoked": "Сессия завершена",
+        "event.access_denied": "Отказано в доступе",
+        "event.account_bootstrapped": "Учётная запись создана при первом запуске",
+        "event.account_reset_from_env": "Учётные данные восстановлены из конфигурации",
         "nav.chip": "Новости ИИ",
         "nav.tabsAria": "Навигация кабинета",
         "nav.tabPublic": "Публичная лента",
@@ -2031,8 +2519,6 @@
         "auth.login": "Логин",
         "auth.password": "Пароль",
         "auth.submit": "Войти",
-        "auth.demo": "Демо-вход",
-        "auth.hint": "Локальный демо-вход подставляет учётную запись модератора.",
         "auth.signedIn": "Вы вошли как модератор.",
         "auth.signedOut": "Вы вышли из кабинета.",
         "auth.badCredentials": "Неверный логин или пароль.",
@@ -2284,6 +2770,201 @@
       },
       en: {
         "nav.skip": "Skip to content",
+        "auth.toRegister": "Create an account",
+        "auth.toSignIn": "I already have access",
+        "auth.registerTitle": "Registration",
+        "auth.registerEmail": "Email",
+        "auth.registerSubmit": "Create an account",
+        "auth.registerHint": "Once the address is confirmed you sign in as a guest; an administrator opens the editorial sections on your request.",
+        "auth.registerCodeHint": "A code was sent to {email}. Enter it to finish registering.",
+        "auth.registered": "Registration complete. Request rights on the Access tab.",
+        "auth.registerFailed": "Could not register: {detail}",
+        "security.accessTitle": "Moderator rights",
+        "security.accessNote": "Why you need access (optional)",
+        "security.accessRequest": "Request rights",
+        "security.accessReady": "An administrator grants access to the editorial sections.",
+        "security.accessPending": "Requested {stamp}. Waiting for the administrator.",
+        "security.accessSent": "Request sent.",
+        "security.accessFailed": "Could not send the request: {detail}",
+        "admin.pending": "rights requested",
+        "admin.grant": "Grant moderator rights",
+        "admin.decline": "Decline the request",
+        "admin.granted": "Rights granted.",
+        "admin.declined": "Request declined.",
+        "role.guest": "guest",
+        "status.pending": "awaiting email confirmation",
+        "admin.title": "Users",
+        "admin.lede": "An invitation grants access without setting a password: the invited person chooses their own from the emailed code. Accounts are disabled, never deleted.",
+        "admin.inviteTitle": "Invite",
+        "admin.inviteLogin": "Login",
+        "admin.inviteEmail": "Email",
+        "admin.inviteRole": "Role",
+        "admin.invite": "Invite",
+        "admin.inviteReady": "Enter a login, an address and a role.",
+        "admin.inviteSent": "The invitation was sent to {email}.",
+        "admin.inviteFailed": "Could not invite: {detail}",
+        "admin.inviteIncomplete": "Fill in the login and the address.",
+        "admin.resend": "Send the invitation again",
+        "admin.resent": "The invitation was sent again.",
+        "admin.makeAdmin": "Make administrator",
+        "admin.makeModerator": "Make moderator",
+        "admin.disable": "Disable",
+        "admin.enable": "Enable",
+        "admin.revokeSessions": "End sessions",
+        "admin.roleChanged": "Role changed.",
+        "admin.statusChanged": "Account status changed.",
+        "admin.sessionsRevoked": "Sessions ended: {count}.",
+        "admin.actionFailed": "The action failed: {detail}",
+        "admin.accountsEmpty": "No accounts.",
+        "admin.you": "this is you",
+        "role.admin": "administrator",
+        "role.moderator": "moderator",
+        "status.active": "active",
+        "status.disabled": "disabled",
+        "status.invited": "invitation sent",
+        "auth.invitePassword": "Choose a password",
+        "auth.inviteTitle": "Accept the invitation",
+        "auth.inviteHint": "Enter the code from the email and choose a password.",
+        "auth.inviteAccepted": "Access granted. Welcome!",
+        "auth.inviteFailed": "Could not accept the invitation: {detail}",
+        "security.yandexTitle": "Yandex ID",
+        "security.yandexLinked": "{login} is linked. It can be used to sign in.",
+        "security.yandexLinkedPlain": "A Yandex account is linked. It can be used to sign in.",
+        "security.yandexNotLinked": "No Yandex account is linked.",
+        "security.yandexLink": "Link Yandex ID",
+        "security.yandexUnlink": "Unlink",
+        "security.yandexUnlinkConfirm": "Confirm unlinking",
+        "security.yandexUnlinked": "Yandex ID unlinked.",
+        "security.yandexLinkedToast": "Yandex ID linked.",
+        "security.yandexTakenToast": "That Yandex account is already linked to another moderator.",
+        "security.yandexFailed": "The operation failed: {detail}",
+        "auth.yandex": "Sign in with Yandex ID",
+        "auth.yandexDenied": "Yandex ID sign-in was cancelled.",
+        "auth.yandexNotLinked": "That Yandex account is not linked to any moderator.",
+        "auth.yandexError": "Yandex ID sign-in failed.",
+        "security.emailTitle": "Email",
+        "security.emailField": "Address for verification codes",
+        "security.emailHintVerified": "{email} is verified — codes are sent there.",
+        "security.emailHintUnverified": "The address is not verified.",
+        "security.emailHintPending": "A code was sent to {email}. It is valid for a few minutes.",
+        "security.emailConfirmed": "Address verified.",
+        "security.sendCode": "Send a code",
+        "security.code": "Code from the email",
+        "security.confirm": "Confirm",
+        "security.confirmChange": "Confirm the change",
+        "security.codeRequired": "Enter the code from the email.",
+        "security.sendFailed": "Could not send the code: {detail}",
+        "security.confirmFailed": "Could not confirm: {detail}",
+        "security.twoFactorTitle": "Two-factor sign-in",
+        "security.twoFactorLabel": "Ask for an emailed code at sign-in",
+        "security.twoFactorNeedsEmail": "Verify an email address first.",
+        "security.twoFactorOn": "Signing in will ask for a code from your email.",
+        "security.twoFactorOff": "Signing in uses the password only.",
+        "security.twoFactorFailed": "Could not change the setting: {detail}",
+        "security.credentialsTitle": "Login and password",
+        "security.currentPassword": "Current password",
+        "security.newLogin": "New login (may be left empty)",
+        "security.newPassword": "New password (may be left empty)",
+        "security.newPasswordRepeat": "Repeat the new password",
+        "security.credentialsNeedsEmail": "Changing credentials is confirmed by an emailed code — verify an address first.",
+        "security.credentialsReady": "Enter the current password and the new values — a confirmation code will be emailed.",
+        "security.credentialsSent": "A code was sent to {email}. Enter it to apply the change.",
+        "security.credentialsChanged": "Credentials changed; the other sessions were ended ({count}).",
+        "security.passwordMismatch": "The new passwords do not match.",
+        "security.nothingToChange": "Enter a new login or a new password.",
+        "security.currentPasswordRequired": "Enter the current password.",
+        "auth.code": "Code from the email",
+        "auth.codeHint": "A code was sent to {email}. Enter it to finish signing in.",
+        "auth.codeRequired": "Enter the code from the email.",
+        "auth.codeFailed": "Could not confirm the code: {detail}",
+        "nav.tabSecurity": "Access",
+        "security.sessionsTitle": "Active sessions",
+        "security.sessionsLede": "Every sign-in creates a session. End one you do not recognise and it stops working immediately, even if the browser kept the cookie.",
+        "security.accountTitle": "Account",
+        "security.eventsTitle": "Sign-in journal",
+        "security.login": "Login",
+        "security.role": "Role",
+        "security.email": "Email",
+        "security.emailMissing": "not set",
+        "security.emailVerified": "verified",
+        "security.emailUnverified": "not verified",
+        "security.twoFactor": "Code at sign-in",
+        "security.on": "on",
+        "security.off": "off",
+        "security.lastLogin": "Last sign-in",
+        "security.loading": "Loading…",
+        "security.authRequired": "Moderator sign-in is required.",
+        "security.loadFailed": "Could not load: {detail}",
+        "security.sessionsEmpty": "No active sessions.",
+        "security.sessionsCount": "Active sessions: {count}.",
+        "security.sessionCurrent": "current",
+        "security.sessionRevoke": "End",
+        "security.sessionRevokeSelf": "End and sign out",
+        "security.sessionRevoked": "Session ended.",
+        "security.revokeOthers": "End the other sessions",
+        "security.revokedOthers": "Sessions ended: {count}.",
+        "security.revokeFailed": "Could not end the session: {detail}",
+        "security.since": "Signed in",
+        "security.lastSeen": "Last seen",
+        "security.address": "Address",
+        "security.device": "Device",
+        "security.unknown": "unknown",
+        "security.filterType": "Event type",
+        "security.filterOutcome": "Outcome",
+        "security.filterScope": "Scope",
+        "security.any": "All",
+        "security.scopeSelf": "Mine only",
+        "security.scopeAll": "All accounts",
+        "security.eventsEmpty": "No events.",
+        "security.eventsCount": "Showing {shown} of {total}.",
+        "security.more": "Show more",
+        "security.method": "Method",
+        "security.reason": "Reason",
+        "security.attemptedLogin": "Attempted login",
+        "method.password": "password",
+        "method.password_2fa": "password and code",
+        "method.yandex": "Yandex ID",
+        "method.api_token": "operations token",
+        "method.bootstrap": "initial setup",
+        "method.cli": "server console",
+        "method.session": "session",
+        "outcome.success": "success",
+        "outcome.failure": "failure",
+        "outcome.denied": "denied",
+        "event.login_succeeded": "Signed in",
+        "event.admin_email_changed": "Administrator address changed in configuration",
+        "event.account_registered": "Registration started",
+        "event.registration_confirmed": "Registration confirmed",
+        "event.access_requested": "Moderator rights requested",
+        "event.access_granted": "Moderator rights granted",
+        "event.access_declined": "Rights request declined",
+        "event.account_created": "Account created",
+        "event.account_role_changed": "Role changed",
+        "event.account_disabled": "Account disabled",
+        "event.account_enabled": "Account enabled",
+        "event.invite_sent": "Invitation sent",
+        "event.invite_accepted": "Invitation accepted",
+        "event.oauth_started": "Yandex ID sign-in started",
+        "event.oauth_denied": "Yandex ID sign-in refused",
+        "event.oauth_failed": "Yandex ID sign-in failed",
+        "event.identity_linked": "Yandex ID linked",
+        "event.identity_unlinked": "Yandex ID unlinked",
+        "event.login_2fa_challenged": "Sign-in code requested",
+        "event.challenge_failed": "Wrong or expired code",
+        "event.email_verification_requested": "Email verification requested",
+        "event.email_verified": "Email verified",
+        "event.credentials_change_requested": "Credentials change requested",
+        "event.credentials_changed": "Credentials changed",
+        "event.two_factor_enabled": "Sign-in code turned on",
+        "event.two_factor_disabled": "Sign-in code turned off",
+        "event.email_send_failed": "Email could not be sent",
+        "event.login_failed": "Failed sign-in attempt",
+        "event.login_throttled": "Sign-in temporarily blocked",
+        "event.logout": "Signed out",
+        "event.session_revoked": "Session ended",
+        "event.access_denied": "Access denied",
+        "event.account_bootstrapped": "Account created at first start",
+        "event.account_reset_from_env": "Credentials restored from configuration",
         "nav.chip": "AI news",
         "nav.tabsAria": "Console navigation",
         "nav.tabPublic": "Public feed",
@@ -2297,8 +2978,6 @@
         "auth.login": "Login",
         "auth.password": "Password",
         "auth.submit": "Sign in",
-        "auth.demo": "Demo sign-in",
-        "auth.hint": "The local demo sign-in fills in the moderator account.",
         "auth.signedIn": "Signed in as moderator.",
         "auth.signedOut": "Signed out of the console.",
         "auth.badCredentials": "Wrong login or password.",
@@ -2651,7 +3330,6 @@
     const authDialog = document.getElementById("authDialog");
     const authState = document.getElementById("authState");
     const signInBtn = document.getElementById("signInBtn");
-    const demoAccessBtn = document.getElementById("demoAccessBtn");
     const signOutBtn = document.getElementById("signOutBtn");
     const openSignInBtn = document.getElementById("openSignInBtn");
     const closeAuthBtn = document.getElementById("closeAuthBtn");
@@ -2659,7 +3337,6 @@
     const topbar = document.querySelector(".topbar");
     const loginInput = document.getElementById("loginInput");
     const passwordInput = document.getElementById("passwordInput");
-    const authHint = document.getElementById("authHint");
     const dailySummary = document.getElementById("dailySummary");
     const queueList = document.getElementById("queueList");
     const deskDateInput = document.getElementById("deskDateInput");
@@ -2775,6 +3452,66 @@
     const saveTopicsBtn = document.getElementById("saveTopicsBtn");
     const resetTopicsBtn = document.getElementById("resetTopicsBtn");
     const topicsHint = document.getElementById("topicsHint");
+    const adminOnlyNodes = document.querySelectorAll(".admin-only");
+    const securitySessions = document.getElementById("securitySessions");
+    const securitySessionsHint = document.getElementById("securitySessionsHint");
+    const securityAccount = document.getElementById("securityAccount");
+    const securityEvents = document.getElementById("securityEvents");
+    const securityEventsHint = document.getElementById("securityEventsHint");
+    const securityEventTypeSelect = document.getElementById("securityEventTypeSelect");
+    const securityOutcomeSelect = document.getElementById("securityOutcomeSelect");
+    const securityScopeSelect = document.getElementById("securityScopeSelect");
+    const securityEventsMoreBtn = document.getElementById("securityEventsMoreBtn");
+    const revokeOtherSessionsBtn = document.getElementById("revokeOtherSessionsBtn");
+    const securityEmailInput = document.getElementById("securityEmailInput");
+    const securityEmailSendBtn = document.getElementById("securityEmailSendBtn");
+    const securityEmailCodeField = document.getElementById("securityEmailCodeField");
+    const securityEmailCodeInput = document.getElementById("securityEmailCodeInput");
+    const securityEmailConfirmActions = document.getElementById("securityEmailConfirmActions");
+    const securityEmailConfirmBtn = document.getElementById("securityEmailConfirmBtn");
+    const securityEmailHint = document.getElementById("securityEmailHint");
+    const securityTwoFactorLabel = document.getElementById("securityTwoFactorLabel");
+    const securityTwoFactorToggle = document.getElementById("securityTwoFactorToggle");
+    const securityTwoFactorHint = document.getElementById("securityTwoFactorHint");
+    const securityCurrentPassword = document.getElementById("securityCurrentPassword");
+    const securityNewLogin = document.getElementById("securityNewLogin");
+    const securityNewPassword = document.getElementById("securityNewPassword");
+    const securityNewPasswordRepeat = document.getElementById("securityNewPasswordRepeat");
+    const securityCredentialsSendBtn = document.getElementById("securityCredentialsSendBtn");
+    const securityCredentialsCodeField = document.getElementById("securityCredentialsCodeField");
+    const securityCredentialsCodeInput = document.getElementById("securityCredentialsCodeInput");
+    const securityCredentialsConfirmActions = document.getElementById("securityCredentialsConfirmActions");
+    const securityCredentialsConfirmBtn = document.getElementById("securityCredentialsConfirmBtn");
+    const securityCredentialsHint = document.getElementById("securityCredentialsHint");
+    const authCodeField = document.getElementById("authCodeField");
+    const authCodeInput = document.getElementById("authCodeInput");
+    const authCodeHint = document.getElementById("authCodeHint");
+    const yandexSignInBtn = document.getElementById("yandexSignInBtn");
+    const securityYandexHint = document.getElementById("securityYandexHint");
+    const securityYandexLinkBtn = document.getElementById("securityYandexLinkBtn");
+    const securityYandexUnlinkBtn = document.getElementById("securityYandexUnlinkBtn");
+    const securityYandexUnlinkField = document.getElementById("securityYandexUnlinkField");
+    const securityYandexPassword = document.getElementById("securityYandexPassword");
+    const securityYandexConfirmActions = document.getElementById("securityYandexConfirmActions");
+    const securityYandexConfirmBtn = document.getElementById("securityYandexConfirmBtn");
+    const securityAccountsCard = document.getElementById("securityAccountsCard");
+    const adminAccounts = document.getElementById("adminAccounts");
+    const adminInviteLogin = document.getElementById("adminInviteLogin");
+    const adminInviteEmail = document.getElementById("adminInviteEmail");
+    const adminInviteRole = document.getElementById("adminInviteRole");
+    const adminInviteBtn = document.getElementById("adminInviteBtn");
+    const adminInviteHint = document.getElementById("adminInviteHint");
+    const authInviteField = document.getElementById("authInviteField");
+    const authInvitePassword = document.getElementById("authInvitePassword");
+    const authDialogTitle = document.getElementById("authDialogTitle");
+    const accountTabs = document.querySelectorAll(".tab.account-tab");
+    const guestOnlyNodes = document.querySelectorAll(".guest-only");
+    const authRegisterEmailField = document.getElementById("authRegisterEmailField");
+    const authRegisterEmail = document.getElementById("authRegisterEmail");
+    const toggleRegisterBtn = document.getElementById("toggleRegisterBtn");
+    const accessRequestNote = document.getElementById("accessRequestNote");
+    const accessRequestBtn = document.getElementById("accessRequestBtn");
+    const accessRequestHint = document.getElementById("accessRequestHint");
 
     // Backend action names map to hyphenated endpoint paths.
     const actionPaths = {
@@ -2788,6 +3525,41 @@
     const MAX_REVIEW_ROUNDS = 5;
 
     let isModeratorAuthorized = false;
+    // Administrators additionally manage access, so a few controls are theirs
+    // alone. The server enforces this; the flag only decides what to draw.
+    let isAdmin = false;
+    let securityAccountData = null;
+    let securitySessionList = [];
+    let securityEventList = [];
+    let securityEventTotal = 0;
+    let securityEventsLimit = 25;
+    // Outstanding verification codes. Only the challenge id is kept -- the code
+    // itself is typed by the reader and never stored.
+    let emailChallenge = null;
+    let credentialsChallenge = null;
+    let pendingLoginChallenge = null;
+    let yandexUnlinkArmed = false;
+    let adminAccountList = [];
+    // Set from `?invite=` in the address bar; it turns the sign-in dialog into
+    // the invitation step.
+    let pendingInvite = null;
+    // Вошёл ли кто-нибудь вообще. Отличается от `isModeratorAuthorized`: гость
+    // с учётной записью вошёл, но редакционных прав у него нет.
+    let hasAccount = false;
+    let registerMode = false;
+    let pendingRegistration = null;
+
+    // The service stores timestamps as naive UTC, so a bare `new Date(value)`
+    // would read them as local time and mis-date the journal by the reader's
+    // offset -- which matters more here than anywhere else in the console.
+    function formatUtcStamp(value) {
+      if (!value) return t("security.unknown");
+      const text = String(value);
+      const normalized = /(Z|[+-]\d{2}:?\d{2})$/.test(text) ? text : `${text}Z`;
+      const parsed = new Date(normalized);
+      if (Number.isNaN(parsed.getTime())) return text;
+      return parsed.toLocaleString(dateLocale());
+    }
     let pendingDrafts = [];
     let selectedDraftId = null;
     // The desk pages by calendar day. `deskDateIndex` is the day list the sidebar
@@ -3457,30 +4229,51 @@
 
     function closeAuthDialog() {
       if (authDialog.open) authDialog.close();
+      if (typeof resetLoginCodeStep === "function") resetLoginCodeStep();
+      if (typeof setRegisterMode === "function" && registerMode) setRegisterMode(false);
+    }
+
+    function refreshYandexSignInButton() {
+      const available = runtimeConfig.yandexLoginEnabled === true;
+      yandexSignInBtn.classList.toggle(
+        "hidden",
+        !available || isModeratorAuthorized || pendingLoginChallenge !== null,
+      );
     }
 
     function refreshAuthUi() {
-      const demoLoginEnabled = runtimeConfig.demoLoginEnabled === true;
-      authState.textContent = t("auth.moderator");
+      authState.textContent = t(isAdmin ? "role.admin" : isModeratorAuthorized ? "auth.moderator" : "role.guest");
       topbar.classList.toggle("is-moderator", isModeratorAuthorized);
-      sessionBar.classList.toggle("hidden", !isModeratorAuthorized);
-      openSignInBtn.classList.toggle("hidden", isModeratorAuthorized);
-      demoAccessBtn.classList.toggle("hidden", isModeratorAuthorized || !demoLoginEnabled);
-      authHint.classList.toggle("hidden", isModeratorAuthorized || !demoLoginEnabled);
+      sessionBar.classList.toggle("hidden", !hasAccount);
+      openSignInBtn.classList.toggle("hidden", hasAccount);
       dailySummary.classList.toggle("hidden", !isModeratorAuthorized);
       publicFeed.classList.toggle("moderator-view", isModeratorAuthorized);
-      primaryTabs.classList.toggle("hidden", !isModeratorAuthorized);
+      // Панель вкладок появляется у любой учётной записи: гостю нужна вкладка
+      // «Доступ», чтобы запросить права и управлять своей учёткой.
+      primaryTabs.classList.toggle("hidden", !hasAccount);
       restrictedTabs.forEach((tab) => tab.classList.toggle("hidden", !isModeratorAuthorized));
       restrictedTabs.forEach((tab) => tab.setAttribute("aria-disabled", String(!isModeratorAuthorized)));
+      accountTabs.forEach((tab) => tab.classList.toggle("hidden", !hasAccount));
+      accountTabs.forEach((tab) => tab.setAttribute("aria-disabled", String(!hasAccount)));
+      adminOnlyNodes.forEach((node) => node.classList.toggle("hidden", !isAdmin));
+      guestOnlyNodes.forEach((node) => node.classList.toggle("hidden", isModeratorAuthorized));
+      refreshYandexSignInButton();
       if (isModeratorAuthorized) closeAuthDialog();
     }
 
     async function checkAuth() {
       try {
         const session = await apiFetch("/api/auth/session");
-        isModeratorAuthorized = session.authenticated === true && session.role === "moderator";
+        // An administrator holds every moderator permission, so both roles open
+        // the console; only the access-management controls are narrower.
+        hasAccount = session.authenticated === true;
+        isModeratorAuthorized =
+          hasAccount && (session.role === "moderator" || session.role === "admin");
+        isAdmin = hasAccount && session.role === "admin";
       } catch (_) {
+        hasAccount = false;
         isModeratorAuthorized = false;
+        isAdmin = false;
       }
       refreshAuthUi();
     }
@@ -3824,6 +4617,19 @@
       if (typeof renderQueue === "function") {
         renderQueue();
       }
+      if (typeof fillSecurityFilters === "function") {
+        // Every label in this tab is composed in JS, so a language switch would
+        // otherwise leave the journal and the sessions list in the old language.
+        fillSecurityFilters();
+        // `renderSecurityAccount` redraws the email, two-factor and credentials
+        // panels as its last step, so they follow the language too.
+        renderSecurityAccount();
+        renderSecuritySessions();
+        renderSecurityEvents();
+      }
+      if (typeof renderAccessRequest === "function") renderAccessRequest();
+      if (typeof renderAdminAccounts === "function") renderAdminAccounts();
+      if (typeof refreshYandexSignInButton === "function") refreshYandexSignInButton();
       if (typeof applyDaySummary === "function") {
         applyDaySummary(lastDaySummary);
       }
@@ -4168,6 +4974,802 @@
         deskDayError = error.message || "unknown error";
       }
       renderQueue();
+    }
+
+    // --- Access tab --------------------------------------------------------
+
+    function securityRow(title, badges, metaLines, action) {
+      const row = document.createElement("div");
+      row.className = "security-row";
+      const main = document.createElement("div");
+      main.className = "security-row-main";
+      const heading = document.createElement("div");
+      heading.className = "security-row-title";
+      const label = document.createElement("span");
+      label.textContent = title;
+      heading.appendChild(label);
+      badges.forEach((badge) => {
+        const chip = document.createElement("span");
+        chip.className = `security-badge${badge.tone ? ` is-${badge.tone}` : ""}`;
+        chip.textContent = badge.text;
+        heading.appendChild(chip);
+      });
+      main.appendChild(heading);
+      metaLines.filter(Boolean).forEach((line) => {
+        const meta = document.createElement("div");
+        meta.className = "security-meta";
+        meta.textContent = line;
+        main.appendChild(meta);
+      });
+      row.appendChild(main);
+      if (action) row.appendChild(action);
+      return row;
+    }
+
+    function securityNotice(container, message) {
+      const notice = document.createElement("div");
+      notice.className = "notice";
+      notice.textContent = message;
+      container.replaceChildren(notice);
+    }
+
+    function methodLabel(value) {
+      const key = `method.${value || "session"}`;
+      const label = t(key);
+      return label === key ? String(value || "") : label;
+    }
+
+    function renderSecurityAccount() {
+      if (!securityAccountData) {
+        securityAccount.replaceChildren();
+        return;
+      }
+      const account = securityAccountData;
+      const emailState = account.email_masked
+        ? `${account.email_masked} (${account.email_verified ? t("security.emailVerified") : t("security.emailUnverified")})`
+        : t("security.emailMissing");
+      if (!securityEmailInput.value && account.email_masked) {
+        // A masked value is a placeholder, not something to submit; it is shown
+        // only until the reader types a real address.
+        securityEmailInput.placeholder = account.email_masked;
+      }
+      const entries = [
+        [t("security.login"), account.login],
+        [t("security.role"), account.role],
+        [t("security.email"), emailState],
+        [t("security.twoFactor"), account.two_factor_enabled ? t("security.on") : t("security.off")],
+        [t("security.lastLogin"), formatUtcStamp(account.last_login_at)],
+      ];
+      securityAccount.replaceChildren();
+      entries.forEach(([label, value]) => {
+        const status = document.createElement("div");
+        status.className = "status";
+        const key = document.createElement("span");
+        key.className = "label";
+        key.textContent = label;
+        const cell = document.createElement("div");
+        cell.className = "value";
+        cell.textContent = value || "\u2014";
+        status.append(key, cell);
+        securityAccount.appendChild(status);
+      });
+      renderSecurityEmail();
+      renderSecurityTwoFactor();
+      renderSecurityYandex();
+      renderSecurityCredentials();
+      renderAccessRequest();
+    }
+
+    function renderSecurityEmail() {
+      const account = securityAccountData;
+      const verified = Boolean(account && account.email_verified);
+      securityEmailCodeField.classList.toggle("hidden", emailChallenge === null);
+      securityEmailConfirmActions.classList.toggle("hidden", emailChallenge === null);
+      if (emailChallenge) {
+        securityEmailHint.textContent = t("security.emailHintPending", { email: emailChallenge.destination_masked });
+      } else if (verified) {
+        securityEmailHint.textContent = t("security.emailHintVerified", { email: account.email_masked });
+      } else {
+        securityEmailHint.textContent = t("security.emailHintUnverified");
+      }
+    }
+
+    function renderSecurityYandex() {
+      const identities = (securityAccountData && securityAccountData.identities) || [];
+      const linked = identities.find((item) => item.provider === "yandex") || null;
+      const available = runtimeConfig.yandexLoginEnabled === true;
+
+      // With the provider switched off the controls would only ever produce a
+      // 503, so the card says nothing rather than offering a dead button.
+      securityYandexLinkBtn.classList.toggle("hidden", !available || Boolean(linked));
+      securityYandexUnlinkBtn.classList.toggle("hidden", !linked);
+      securityYandexUnlinkField.classList.toggle("hidden", !yandexUnlinkArmed);
+      securityYandexConfirmActions.classList.toggle("hidden", !yandexUnlinkArmed);
+
+      if (!available && !linked) {
+        securityYandexHint.textContent = t("security.yandexNotLinked");
+        return;
+      }
+      if (!linked) {
+        securityYandexHint.textContent = t("security.yandexNotLinked");
+        return;
+      }
+      securityYandexHint.textContent = linked.login_hint
+        ? t("security.yandexLinked", { login: linked.login_hint })
+        : t("security.yandexLinkedPlain");
+    }
+
+    function renderSecurityTwoFactor() {
+      const account = securityAccountData;
+      const verified = Boolean(account && account.email_verified);
+      // The server refuses to enable the factor without a verified address, so
+      // the control says why instead of offering an action that would 409.
+      securityTwoFactorToggle.disabled = !verified;
+      securityTwoFactorToggle.checked = Boolean(account && account.two_factor_enabled);
+      securityTwoFactorLabel.classList.toggle("is-disabled", !verified);
+      if (!verified) {
+        securityTwoFactorHint.textContent = t("security.twoFactorNeedsEmail");
+        return;
+      }
+      securityTwoFactorHint.textContent = securityTwoFactorToggle.checked
+        ? t("security.twoFactorOn")
+        : t("security.twoFactorOff");
+    }
+
+    function renderSecurityCredentials() {
+      const account = securityAccountData;
+      const verified = Boolean(account && account.email_verified);
+      securityCredentialsSendBtn.disabled = !verified;
+      securityCredentialsCodeField.classList.toggle("hidden", credentialsChallenge === null);
+      securityCredentialsConfirmActions.classList.toggle("hidden", credentialsChallenge === null);
+      if (credentialsChallenge) {
+        securityCredentialsHint.textContent = t("security.credentialsSent", {
+          email: credentialsChallenge.destination_masked,
+        });
+        return;
+      }
+      securityCredentialsHint.textContent = verified
+        ? t("security.credentialsReady")
+        : t("security.credentialsNeedsEmail");
+    }
+
+    function clearCredentialsForm() {
+      securityCurrentPassword.value = "";
+      securityNewLogin.value = "";
+      securityNewPassword.value = "";
+      securityNewPasswordRepeat.value = "";
+      securityCredentialsCodeInput.value = "";
+      credentialsChallenge = null;
+    }
+
+    function renderSecuritySessions() {
+      if (!hasAccount) {
+        securityNotice(securitySessions, t("security.authRequired"));
+        securitySessionsHint.textContent = t("security.authRequired");
+        revokeOtherSessionsBtn.disabled = true;
+        return;
+      }
+      if (!securitySessionList.length) {
+        securityNotice(securitySessions, t("security.sessionsEmpty"));
+        securitySessionsHint.textContent = t("security.sessionsEmpty");
+        revokeOtherSessionsBtn.disabled = true;
+        return;
+      }
+      securitySessions.replaceChildren();
+      securitySessionList.forEach((item) => {
+        const badges = [{ text: methodLabel(item.auth_method) }];
+        if (item.current) badges.push({ text: t("security.sessionCurrent"), tone: "current" });
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn";
+        button.textContent = item.current ? t("security.sessionRevokeSelf") : t("security.sessionRevoke");
+        button.addEventListener("click", () => revokeSession(item.session_id));
+        securitySessions.appendChild(
+          securityRow(
+            `${t("security.address")}: ${item.ip || t("security.unknown")}`,
+            badges,
+            [
+              `${t("security.since")}: ${formatUtcStamp(item.created_at)}`,
+              `${t("security.lastSeen")}: ${formatUtcStamp(item.last_seen_at)}`,
+              item.user_agent ? `${t("security.device")}: ${item.user_agent}` : "",
+            ],
+            button,
+          ),
+        );
+      });
+      securitySessionsHint.textContent = t("security.sessionsCount", { count: securitySessionList.length });
+      revokeOtherSessionsBtn.disabled = securitySessionList.length < 2;
+    }
+
+    function renderSecurityEvents() {
+      if (!hasAccount) {
+        securityNotice(securityEvents, t("security.authRequired"));
+        securityEventsHint.textContent = t("security.authRequired");
+        securityEventsMoreBtn.disabled = true;
+        return;
+      }
+      if (!securityEventList.length) {
+        securityNotice(securityEvents, t("security.eventsEmpty"));
+        securityEventsHint.textContent = t("security.eventsEmpty");
+        securityEventsMoreBtn.disabled = true;
+        return;
+      }
+      securityEvents.replaceChildren();
+      securityEventList.forEach((item) => {
+        const typeKey = `event.${item.event_type}`;
+        const typeLabel = t(typeKey) === typeKey ? item.event_type : t(typeKey);
+        const outcomeKey = `outcome.${item.outcome}`;
+        const outcomeLabel = t(outcomeKey) === outcomeKey ? item.outcome : t(outcomeKey);
+        const tone = item.outcome === "failure" ? "failure" : item.outcome === "denied" ? "denied" : "";
+        securityEvents.appendChild(
+          securityRow(
+            typeLabel,
+            [{ text: outcomeLabel, tone }],
+            [
+              formatUtcStamp(item.created_at),
+              `${t("security.address")}: ${item.ip || t("security.unknown")}`,
+              item.auth_method ? `${t("security.method")}: ${methodLabel(item.auth_method)}` : "",
+              item.login_attempted ? `${t("security.attemptedLogin")}: ${item.login_attempted}` : "",
+              item.reason ? `${t("security.reason")}: ${item.reason}` : "",
+            ],
+            null,
+          ),
+        );
+      });
+      securityEventsHint.textContent = t("security.eventsCount", {
+        shown: securityEventList.length,
+        total: securityEventTotal,
+      });
+      securityEventsMoreBtn.disabled = securityEventList.length >= securityEventTotal;
+    }
+
+    function fillSecurityFilters() {
+      // Mirrors `EVENT_TYPES` in `app/security_audit.py`; `test_security_ui.py`
+      // fails the build if the two lists drift apart.
+      const eventTypes = [
+        "login_succeeded",
+        "login_failed",
+        "login_throttled",
+        "logout",
+        "session_revoked",
+        "access_denied",
+        "account_bootstrapped",
+        "account_reset_from_env",
+        "admin_email_changed",
+        "login_2fa_challenged",
+        "challenge_failed",
+        "email_verification_requested",
+        "email_verified",
+        "credentials_change_requested",
+        "credentials_changed",
+        "two_factor_enabled",
+        "two_factor_disabled",
+        "email_send_failed",
+        "oauth_started",
+        "oauth_denied",
+        "oauth_failed",
+        "identity_linked",
+        "identity_unlinked",
+        "account_created",
+        "account_role_changed",
+        "account_disabled",
+        "account_enabled",
+        "invite_sent",
+        "invite_accepted",
+        "account_registered",
+        "registration_confirmed",
+        "access_requested",
+        "access_granted",
+        "access_declined",
+      ];
+      const selectedType = securityEventTypeSelect.value;
+      const selectedOutcome = securityOutcomeSelect.value;
+      const selectedScope = securityScopeSelect.value;
+      securityEventTypeSelect.replaceChildren();
+      securityOutcomeSelect.replaceChildren();
+      securityScopeSelect.replaceChildren();
+      const addOption = (select, value, label) => {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = label;
+        select.appendChild(option);
+      };
+      addOption(securityEventTypeSelect, "", t("security.any"));
+      eventTypes.forEach((type) => {
+        const key = `event.${type}`;
+        addOption(securityEventTypeSelect, type, t(key) === key ? type : t(key));
+      });
+      addOption(securityOutcomeSelect, "", t("security.any"));
+      ["success", "failure", "denied"].forEach((outcome) => {
+        addOption(securityOutcomeSelect, outcome, t(`outcome.${outcome}`));
+      });
+      addOption(securityScopeSelect, "self", t("security.scopeSelf"));
+      addOption(securityScopeSelect, "all", t("security.scopeAll"));
+      securityEventTypeSelect.value = selectedType || "";
+      securityOutcomeSelect.value = selectedOutcome || "";
+      securityScopeSelect.value = selectedScope || "self";
+    }
+
+    async function loadSecurityAccount() {
+      if (!hasAccount) {
+        securityAccountData = null;
+        renderSecurityAccount();
+        return;
+      }
+      try {
+        securityAccountData = await apiFetch("/api/security/account");
+      } catch (error) {
+        securityAccountData = null;
+      }
+      renderSecurityAccount();
+    }
+
+    async function loadSecuritySessions() {
+      if (!hasAccount) {
+        securitySessionList = [];
+        renderSecuritySessions();
+        return;
+      }
+      try {
+        const data = await apiFetch("/api/security/sessions");
+        securitySessionList = Array.isArray(data.items) ? data.items : [];
+        renderSecuritySessions();
+      } catch (error) {
+        securitySessionList = [];
+        renderSecuritySessions();
+        securitySessionsHint.textContent = t("security.loadFailed", { detail: error.message });
+      }
+    }
+
+    async function loadSecurityEvents(options = {}) {
+      if (!hasAccount) {
+        securityEventList = [];
+        securityEventTotal = 0;
+        renderSecurityEvents();
+        return;
+      }
+      if (!options.append) securityEventsLimit = 25;
+      const params = new URLSearchParams({ limit: String(securityEventsLimit) });
+      if (securityEventTypeSelect.value) params.set("event_type", securityEventTypeSelect.value);
+      if (securityOutcomeSelect.value) params.set("outcome", securityOutcomeSelect.value);
+      // The server refuses `scope=all` to anyone but an administrator; asking for
+      // it from a moderator's console would only turn the panel into an error.
+      if (isAdmin && securityScopeSelect.value === "all") params.set("scope", "all");
+      try {
+        const data = await apiFetch(`/api/security/events?${params.toString()}`);
+        securityEventList = Array.isArray(data.items) ? data.items : [];
+        securityEventTotal = Number(data.total) || securityEventList.length;
+        renderSecurityEvents();
+      } catch (error) {
+        securityEventList = [];
+        securityEventTotal = 0;
+        renderSecurityEvents();
+        securityEventsHint.textContent = t("security.loadFailed", { detail: error.message });
+      }
+    }
+
+    async function loadSecurity() {
+      fillSecurityFilters();
+      emailChallenge = null;
+      credentialsChallenge = null;
+      yandexUnlinkArmed = false;
+      await loadSecurityAccount();
+      await loadSecuritySessions();
+      await loadSecurityEvents();
+      await loadAdminAccounts();
+    }
+
+    async function revokeSession(sessionId) {
+      try {
+        const result = await apiFetch(`/api/security/sessions/${encodeURIComponent(sessionId)}/revoke`, {
+          method: "POST",
+          body: "{}",
+        });
+        showToast(t("security.sessionRevoked"), "success");
+        if (result.self) {
+          // Ending the current session signs this browser out, so the whole
+          // console has to fall back to the guest view.
+          isModeratorAuthorized = false;
+          isAdmin = false;
+          refreshAuthUi();
+          activateTab(document.querySelector('.tab[data-tab="public-feed"]'));
+        }
+        await loadSecurity();
+      } catch (error) {
+        showToast(t("security.revokeFailed", { detail: error.message }), "error");
+      }
+    }
+
+    async function sendEmailCode() {
+      const email = securityEmailInput.value.trim();
+      securityEmailSendBtn.disabled = true;
+      try {
+        emailChallenge = await apiFetch("/api/security/email/start", {
+          method: "POST",
+          body: JSON.stringify({ email }),
+        });
+        renderSecurityEmail();
+        securityEmailCodeInput.focus();
+      } catch (error) {
+        emailChallenge = null;
+        renderSecurityEmail();
+        securityEmailHint.textContent = t("security.sendFailed", { detail: error.message });
+      } finally {
+        securityEmailSendBtn.disabled = false;
+      }
+    }
+
+    async function confirmEmailCode() {
+      if (!emailChallenge) return;
+      const code = securityEmailCodeInput.value.trim();
+      if (!code) {
+        securityEmailHint.textContent = t("security.codeRequired");
+        return;
+      }
+      securityEmailConfirmBtn.disabled = true;
+      try {
+        await apiFetch("/api/security/email/verify", {
+          method: "POST",
+          body: JSON.stringify({ challenge_id: emailChallenge.challenge_id, code }),
+        });
+        emailChallenge = null;
+        securityEmailCodeInput.value = "";
+        securityEmailInput.value = "";
+        showToast(t("security.emailConfirmed"), "success");
+        await loadSecurityAccount();
+      } catch (error) {
+        securityEmailHint.textContent = t("security.confirmFailed", { detail: error.message });
+      } finally {
+        securityEmailConfirmBtn.disabled = false;
+      }
+    }
+
+    async function toggleTwoFactor() {
+      const enabled = securityTwoFactorToggle.checked;
+      securityTwoFactorToggle.disabled = true;
+      try {
+        await apiFetch("/api/security/2fa", {
+          method: "POST",
+          body: JSON.stringify({ enabled }),
+        });
+        await loadSecurityAccount();
+      } catch (error) {
+        securityTwoFactorHint.textContent = t("security.twoFactorFailed", { detail: error.message });
+        // Put the switch back where the server still has it.
+        await loadSecurityAccount();
+      }
+    }
+
+    async function sendCredentialsCode() {
+      const currentPassword = securityCurrentPassword.value;
+      const newLogin = securityNewLogin.value.trim();
+      const newPassword = securityNewPassword.value;
+      if (!currentPassword) {
+        securityCredentialsHint.textContent = t("security.currentPasswordRequired");
+        return;
+      }
+      if (!newLogin && !newPassword) {
+        securityCredentialsHint.textContent = t("security.nothingToChange");
+        return;
+      }
+      // Checked here as well as by length on the server: a typo repeated into
+      // both fields is the one mistake the server cannot catch.
+      if (newPassword && newPassword !== securityNewPasswordRepeat.value) {
+        securityCredentialsHint.textContent = t("security.passwordMismatch");
+        return;
+      }
+      securityCredentialsSendBtn.disabled = true;
+      try {
+        credentialsChallenge = await apiFetch("/api/security/credentials/start", {
+          method: "POST",
+          body: JSON.stringify({
+            current_password: currentPassword,
+            new_login: newLogin || null,
+            new_password: newPassword || null,
+          }),
+        });
+        renderSecurityCredentials();
+        securityCredentialsCodeInput.focus();
+      } catch (error) {
+        credentialsChallenge = null;
+        renderSecurityCredentials();
+        securityCredentialsHint.textContent = t("security.sendFailed", { detail: error.message });
+      } finally {
+        securityCredentialsSendBtn.disabled = false;
+      }
+    }
+
+    async function confirmCredentialsCode() {
+      if (!credentialsChallenge) return;
+      const code = securityCredentialsCodeInput.value.trim();
+      if (!code) {
+        securityCredentialsHint.textContent = t("security.codeRequired");
+        return;
+      }
+      securityCredentialsConfirmBtn.disabled = true;
+      try {
+        const result = await apiFetch("/api/security/credentials/verify", {
+          method: "POST",
+          body: JSON.stringify({ challenge_id: credentialsChallenge.challenge_id, code }),
+        });
+        clearCredentialsForm();
+        showToast(
+          t("security.credentialsChanged", { count: result.revoked_sessions }),
+          "success",
+        );
+        await loadSecurity();
+      } catch (error) {
+        securityCredentialsHint.textContent = t("security.confirmFailed", { detail: error.message });
+      } finally {
+        securityCredentialsConfirmBtn.disabled = false;
+      }
+    }
+
+    function renderAdminAccounts() {
+      if (!isAdmin) {
+        adminAccounts.replaceChildren();
+        return;
+      }
+      const roles = ["admin", "moderator"];
+      const selectedRole = adminInviteRole.value;
+      adminInviteRole.replaceChildren();
+      roles.forEach((role) => {
+        const option = document.createElement("option");
+        option.value = role;
+        option.textContent = t(`role.${role}`);
+        adminInviteRole.appendChild(option);
+      });
+      adminInviteRole.value = selectedRole || "moderator";
+
+      if (!adminAccountList.length) {
+        securityNotice(adminAccounts, t("admin.accountsEmpty"));
+        return;
+      }
+      adminAccounts.replaceChildren();
+      adminAccountList.forEach((item) => {
+        const self = securityAccountData && item.account_id === securityAccountData.account_id;
+        const badges = [{ text: t(`role.${item.role}`) }];
+        badges.push({
+          text: t(`status.${item.status}`),
+          tone: item.status === "disabled" ? "failure" : item.status === "invited" ? "denied" : "",
+        });
+        if (self) badges.push({ text: t("admin.you"), tone: "current" });
+
+        const actions = document.createElement("div");
+        actions.className = "security-actions";
+        const addAction = (labelKey, handler) => {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "btn";
+          button.textContent = t(labelKey);
+          button.addEventListener("click", handler);
+          actions.appendChild(button);
+        };
+        addAction(
+          item.role === "admin" ? "admin.makeModerator" : "admin.makeAdmin",
+          () => setAccountRole(item.account_id, item.role === "admin" ? "moderator" : "admin"),
+        );
+        addAction(
+          item.status === "disabled" ? "admin.enable" : "admin.disable",
+          () => setAccountStatus(item.account_id, item.status === "disabled"),
+        );
+        addAction("admin.revokeSessions", () => revokeAccountSessions(item.account_id));
+        if (item.status === "invited") {
+          addAction("admin.resend", () => resendInvite(item.account_id));
+        }
+        if (item.access_requested_at) {
+          badges.push({ text: t("admin.pending"), tone: "denied" });
+          addAction("admin.grant", () => grantAccess(item.account_id));
+          addAction("admin.decline", () => declineAccess(item.account_id));
+        }
+
+        adminAccounts.appendChild(
+          securityRow(
+            item.login,
+            badges,
+            [
+              item.email_masked ? `${t("security.email")}: ${item.email_masked}` : "",
+              item.access_request_note ? `${t("security.accessNote")}: ${item.access_request_note}` : "",
+              `${t("security.lastLogin")}: ${formatUtcStamp(item.last_login_at)}`,
+            ],
+            actions,
+          ),
+        );
+      });
+    }
+
+    function renderAccessRequest() {
+      const account = securityAccountData;
+      if (!account) return;
+      const requested = Boolean(account.access_requested_at);
+      accessRequestBtn.disabled = requested;
+      accessRequestNote.disabled = requested;
+      accessRequestHint.textContent = requested
+        ? t("security.accessPending", { stamp: formatUtcStamp(account.access_requested_at) })
+        : t("security.accessReady");
+    }
+
+    async function requestAccess() {
+      accessRequestBtn.disabled = true;
+      try {
+        await apiFetch("/api/security/access-request", {
+          method: "POST",
+          body: JSON.stringify({ note: accessRequestNote.value.trim() }),
+        });
+        showToast(t("security.accessSent"), "success");
+        await loadSecurityAccount();
+      } catch (error) {
+        accessRequestHint.textContent = t("security.accessFailed", { detail: error.message });
+        accessRequestBtn.disabled = false;
+      }
+    }
+
+    async function loadAdminAccounts() {
+      if (!isAdmin) {
+        adminAccountList = [];
+        renderAdminAccounts();
+        return;
+      }
+      try {
+        const data = await apiFetch("/api/admin/accounts");
+        adminAccountList = Array.isArray(data.items) ? data.items : [];
+      } catch (error) {
+        adminAccountList = [];
+      }
+      renderAdminAccounts();
+    }
+
+    async function adminAction(request, successKey, extra) {
+      try {
+        const result = await request();
+        showToast(t(successKey, extra ? extra(result) : undefined), "success");
+        await loadAdminAccounts();
+        await loadSecuritySessions();
+      } catch (error) {
+        showToast(t("admin.actionFailed", { detail: error.message }), "error");
+      }
+    }
+
+    function setAccountRole(accountId, role) {
+      return adminAction(
+        () => apiFetch(`/api/admin/accounts/${encodeURIComponent(accountId)}/role`, {
+          method: "POST",
+          body: JSON.stringify({ role }),
+        }),
+        "admin.roleChanged",
+      );
+    }
+
+    function setAccountStatus(accountId, active) {
+      return adminAction(
+        () => apiFetch(`/api/admin/accounts/${encodeURIComponent(accountId)}/status`, {
+          method: "POST",
+          body: JSON.stringify({ active }),
+        }),
+        "admin.statusChanged",
+      );
+    }
+
+    function revokeAccountSessions(accountId) {
+      return adminAction(
+        () => apiFetch(`/api/admin/accounts/${encodeURIComponent(accountId)}/revoke-sessions`, {
+          method: "POST",
+          body: "{}",
+        }),
+        "admin.sessionsRevoked",
+        (result) => ({ count: result.revoked }),
+      );
+    }
+
+    function grantAccess(accountId) {
+      return adminAction(
+        () => apiFetch(`/api/admin/accounts/${encodeURIComponent(accountId)}/role`, {
+          method: "POST",
+          body: JSON.stringify({ role: "moderator" }),
+        }),
+        "admin.granted",
+      );
+    }
+
+    function declineAccess(accountId) {
+      return adminAction(
+        () => apiFetch(
+          `/api/admin/accounts/${encodeURIComponent(accountId)}/access-request/decline`,
+          { method: "POST", body: "{}" },
+        ),
+        "admin.declined",
+      );
+    }
+
+    function resendInvite(accountId) {
+      return adminAction(
+        () => apiFetch(`/api/admin/accounts/${encodeURIComponent(accountId)}/invite`, {
+          method: "POST",
+          body: "{}",
+        }),
+        "admin.resent",
+      );
+    }
+
+    async function inviteAccount() {
+      const login = adminInviteLogin.value.trim();
+      const email = adminInviteEmail.value.trim();
+      if (!login || !email) {
+        adminInviteHint.textContent = t("admin.inviteIncomplete");
+        return;
+      }
+      adminInviteBtn.disabled = true;
+      try {
+        const result = await apiFetch("/api/admin/accounts", {
+          method: "POST",
+          body: JSON.stringify({ login, email, role: adminInviteRole.value }),
+        });
+        adminInviteLogin.value = "";
+        adminInviteEmail.value = "";
+        adminInviteHint.textContent = t("admin.inviteSent", { email: result.destination_masked });
+        showToast(t("admin.inviteSent", { email: result.destination_masked }), "success");
+        await loadAdminAccounts();
+      } catch (error) {
+        adminInviteHint.textContent = t("admin.inviteFailed", { detail: error.message });
+      } finally {
+        adminInviteBtn.disabled = false;
+      }
+    }
+
+    async function startYandexHandshake(mode) {
+      const target = `${window.location.origin}${window.location.pathname}`;
+      const query = new URLSearchParams({ mode, redirect_to: target.replace(/\/$/, "") });
+      try {
+        const data = await apiFetch(`/api/auth/yandex/start?${query.toString()}`);
+        // The endpoint returns a URL rather than redirecting, because `fetch`
+        // would swallow a redirect into an opaque response.
+        window.location.assign(data.authorize_url);
+      } catch (error) {
+        showToast(t("security.yandexFailed", { detail: error.message }), "error");
+      }
+    }
+
+    async function confirmYandexUnlink() {
+      const password = securityYandexPassword.value;
+      if (!password) {
+        securityYandexHint.textContent = t("security.currentPasswordRequired");
+        return;
+      }
+      securityYandexConfirmBtn.disabled = true;
+      try {
+        await apiFetch("/api/security/yandex/unlink", {
+          method: "POST",
+          body: JSON.stringify({ current_password: password }),
+        });
+        yandexUnlinkArmed = false;
+        securityYandexPassword.value = "";
+        showToast(t("security.yandexUnlinked"), "success");
+        await loadSecurity();
+      } catch (error) {
+        securityYandexHint.textContent = t("security.yandexFailed", { detail: error.message });
+      } finally {
+        securityYandexConfirmBtn.disabled = false;
+      }
+    }
+
+    // The handshake comes back as a fragment so the outcome never reaches a
+    // server log. It is read once and then cleared from the address bar.
+    function consumeAuthFragment() {
+      const outcome = (window.location.hash || "").replace(/^#auth=/, "");
+      if (!outcome || outcome === window.location.hash) return;
+      const messages = {
+        ok: ["auth.signedIn", "success"],
+        linked: ["security.yandexLinkedToast", "success"],
+        yandex_taken: ["security.yandexTakenToast", "error"],
+        yandex_not_linked: ["auth.yandexNotLinked", "error"],
+        denied: ["auth.yandexDenied", "error"],
+        error: ["auth.yandexError", "error"],
+      };
+      const entry = messages[outcome];
+      try {
+        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      } catch (_) { /* a blocked history API must not swallow the message */ }
+      if (entry) showToast(t(entry[0]), entry[1]);
     }
 
     async function loadPipeline() {
@@ -5410,6 +7012,11 @@
         showToast(t("auth.required"), "error");
         return;
       }
+      // Вкладка «Доступ» открыта любой учётной записи, но не посетителю без неё.
+      if (tab.classList.contains("account-tab") && !hasAccount) {
+        showToast(t("auth.required"), "error");
+        return;
+      }
       tabs.forEach((item) => {
         const active = item === tab;
         item.classList.toggle("active", active);
@@ -5430,9 +7037,11 @@
       tab.addEventListener("keydown", (event) => {
         if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
         event.preventDefault();
-        const availableTabs = Array.from(tabs).filter(
-          (item) => !item.classList.contains("restricted") || isModeratorAuthorized,
-        );
+        const availableTabs = Array.from(tabs).filter((item) => {
+          if (item.classList.contains("restricted")) return isModeratorAuthorized;
+          if (item.classList.contains("account-tab")) return hasAccount;
+          return true;
+        });
         const currentIndex = availableTabs.indexOf(tab);
         let nextIndex = currentIndex;
         if (event.key === "ArrowRight") nextIndex = (currentIndex + 1) % availableTabs.length;
@@ -5444,20 +7053,213 @@
       });
     });
 
+    // The dialog is one form in two steps. The password field carries `required`,
+    // so leaving it in the form while the code step is showing would make the
+    // browser refuse to submit an otherwise complete second step.
+    function setLoginCodeStep(active) {
+      const passwordField = passwordInput.closest(".auth-field");
+      authCodeField.classList.toggle("hidden", !active);
+      authCodeHint.classList.toggle("hidden", !active);
+      if (passwordField) passwordField.classList.toggle("hidden", active);
+      passwordInput.required = !active;
+      authCodeInput.required = active;
+      loginInput.readOnly = active;
+      refreshYandexSignInButton();
+    }
+
+    // An invitation is redeemed in the same dialog, but it asks for a code and a
+    // new password instead of a login and an existing one.
+    function setInviteStep(active) {
+      const loginField = loginInput.closest(".auth-field");
+      const passwordField = passwordInput.closest(".auth-field");
+      if (loginField) loginField.classList.toggle("hidden", active);
+      if (passwordField) passwordField.classList.toggle("hidden", active);
+      authInviteField.classList.toggle("hidden", !active);
+      authCodeField.classList.toggle("hidden", !active);
+      authCodeHint.classList.toggle("hidden", !active);
+      loginInput.required = !active;
+      passwordInput.required = !active;
+      authInvitePassword.required = active;
+      authCodeInput.required = active;
+      if (active) {
+        authDialogTitle.textContent = t("auth.inviteTitle");
+        authCodeHint.textContent = t("auth.inviteHint");
+      }
+      // Регистрироваться посреди принятия приглашения незачем.
+      toggleRegisterBtn.classList.toggle("hidden", active);
+      refreshYandexSignInButton();
+    }
+
+    async function submitInvite() {
+      const code = authCodeInput.value.trim();
+      const password = authInvitePassword.value;
+      if (!code) {
+        showToast(t("auth.codeRequired"), "error");
+        return false;
+      }
+      await apiFetch("/api/auth/invite/accept", {
+        method: "POST",
+        body: JSON.stringify({ challenge_id: pendingInvite, code, password }),
+      });
+      return true;
+    }
+
+    // `?invite=<challenge_id>` is half the invitation; the code from the same
+    // message is the other half, so a forwarded link on its own is inert.
+    function consumeInviteParam() {
+      let challengeId = "";
+      try {
+        challengeId = new URLSearchParams(window.location.search).get("invite") || "";
+      } catch (_) {
+        return;
+      }
+      if (!challengeId) return;
+      pendingInvite = challengeId;
+      try {
+        window.history.replaceState(null, "", window.location.pathname);
+      } catch (_) { /* a blocked history API must not stop the flow */ }
+      setInviteStep(true);
+      if (typeof authDialog.showModal === "function" && !authDialog.open) authDialog.showModal();
+      authCodeInput.focus();
+    }
+
+    function resetLoginCodeStep() {
+      pendingLoginChallenge = null;
+      authCodeInput.value = "";
+      setLoginCodeStep(false);
+    }
+
+    // Регистрация живёт в том же диалоге: те же логин и пароль плюс адрес, на
+    // который придёт код. Отдельная страница ради трёх полей не нужна.
+    function setRegisterMode(active) {
+      registerMode = active;
+      pendingRegistration = null;
+      authRegisterEmailField.classList.toggle("hidden", !active);
+      authRegisterEmail.required = active;
+      authCodeField.classList.add("hidden");
+      authCodeHint.classList.toggle("hidden", !active);
+      authCodeInput.required = false;
+      authCodeInput.value = "";
+      authDialogTitle.textContent = t(active ? "auth.registerTitle" : "auth.title");
+      signInBtn.textContent = t(active ? "auth.registerSubmit" : "auth.submit");
+      toggleRegisterBtn.textContent = t(active ? "auth.toSignIn" : "auth.toRegister");
+      if (active) authCodeHint.textContent = t("auth.registerHint");
+      passwordInput.autocomplete = active ? "new-password" : "current-password";
+      refreshYandexSignInButton();
+    }
+
+    async function submitRegistration() {
+      const payload = await apiFetch("/api/auth/register", {
+        method: "POST",
+        body: JSON.stringify({
+          login: loginInput.value.trim(),
+          email: authRegisterEmail.value.trim(),
+          password: passwordInput.value,
+        }),
+      });
+      pendingRegistration = payload;
+      // Второй шаг: адрес и пароль уже приняты, остаётся код.
+      authRegisterEmailField.classList.add("hidden");
+      authRegisterEmail.required = false;
+      passwordInput.closest(".auth-field").classList.add("hidden");
+      passwordInput.required = false;
+      passwordInput.value = "";
+      loginInput.readOnly = true;
+      authCodeField.classList.remove("hidden");
+      authCodeInput.required = true;
+      authCodeHint.classList.remove("hidden");
+      authCodeHint.textContent = t("auth.registerCodeHint", {
+        email: payload.destination_masked,
+      });
+      authCodeInput.focus();
+      return false;
+    }
+
+    async function submitRegistrationCode() {
+      const code = authCodeInput.value.trim();
+      if (!code) {
+        showToast(t("auth.codeRequired"), "error");
+        return false;
+      }
+      await apiFetch("/api/auth/register/verify", {
+        method: "POST",
+        body: JSON.stringify({ challenge_id: pendingRegistration.challenge_id, code }),
+      });
+      return true;
+    }
+
+    // `apiFetch` throws on a non-2xx and returns the parsed body otherwise, so a
+    // 202 arrives here as an ordinary payload carrying `status`.
+    async function submitCredentials() {
+      const payload = await apiFetch("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({
+          login: loginInput.value.trim(),
+          password: passwordInput.value,
+        }),
+      });
+      if (payload && payload.status === "2fa_required") {
+        pendingLoginChallenge = payload;
+        passwordInput.value = "";
+        setLoginCodeStep(true);
+        authCodeHint.textContent = t("auth.codeHint", { email: payload.destination_masked });
+        authCodeInput.focus();
+        return false;
+      }
+      return true;
+    }
+
+    async function submitLoginCode() {
+      const code = authCodeInput.value.trim();
+      if (!code) {
+        showToast(t("auth.codeRequired"), "error");
+        return false;
+      }
+      await apiFetch("/api/auth/login/verify", {
+        method: "POST",
+        body: JSON.stringify({ challenge_id: pendingLoginChallenge.challenge_id, code }),
+      });
+      return true;
+    }
+
     authForm.addEventListener("submit", async (event) => {
       event.preventDefault();
       signInBtn.disabled = true;
       signInBtn.setAttribute("aria-busy", "true");
       try {
-        await apiFetch("/api/auth/login", {
-          method: "POST",
-          body: JSON.stringify({
-            login: loginInput.value.trim(),
-            password: passwordInput.value,
-          }),
-        });
-        isModeratorAuthorized = true;
-        refreshAuthUi();
+        const acceptedInvite = pendingInvite !== null;
+        const registered = registerMode;
+        let signedIn;
+        if (registerMode) {
+          signedIn = pendingRegistration
+            ? await submitRegistrationCode()
+            : await submitRegistration();
+        } else if (pendingInvite) {
+          signedIn = await submitInvite();
+        } else if (pendingLoginChallenge) {
+          signedIn = await submitLoginCode();
+        } else {
+          signedIn = await submitCredentials();
+        }
+        if (!signedIn) return;
+        if (registered) {
+          setRegisterMode(false);
+          loginInput.readOnly = false;
+          passwordInput.closest(".auth-field").classList.remove("hidden");
+          passwordInput.required = true;
+        }
+        if (pendingInvite) {
+          pendingInvite = null;
+          setInviteStep(false);
+          authDialogTitle.textContent = t("auth.title");
+          authInvitePassword.value = "";
+          authCodeInput.value = "";
+        }
+        resetLoginCodeStep();
+        // Роль читается у сервера, а не предполагается: только что
+        // зарегистрировавшийся входит гостем, и редакционные разделы ему
+        // показывать нельзя.
+        await checkAuth();
         await loadDeskDates();
         await loadPendingDrafts();
         await loadDigests();
@@ -5466,24 +7268,87 @@
         await loadPublishTime();
         await loadLanguageQuota();
         await loadPipeline();
+        await loadSecurity();
         passwordInput.value = "";
-        showToast(t("auth.signedIn"), "success");
+        showToast(
+          t(registered ? "auth.registered" : acceptedInvite ? "auth.inviteAccepted" : "auth.signedIn"),
+          "success",
+        );
       } catch (error) {
         passwordInput.value = "";
-        const detail = error.message === "invalid credentials"
-          ? t("auth.badCredentials")
-          : error.message;
-        showToast(t("auth.failed", { detail }), "error");
+        if (registerMode) {
+          authCodeInput.value = "";
+          showToast(t("auth.registerFailed", { detail: error.message }), "error");
+        } else if (pendingInvite) {
+          authCodeInput.value = "";
+          showToast(t("auth.inviteFailed", { detail: error.message }), "error");
+        } else if (pendingLoginChallenge) {
+          // A code can be mistyped, but a spent or expired one cannot be retried:
+          // fall back to the password step rather than leaving a dead field.
+          authCodeInput.value = "";
+          const retryable = error.message === "verification code is not valid";
+          if (!retryable) resetLoginCodeStep();
+          showToast(t("auth.codeFailed", { detail: error.message }), "error");
+        } else {
+          const detail = error.message === "invalid credentials"
+            ? t("auth.badCredentials")
+            : error.message;
+          showToast(t("auth.failed", { detail }), "error");
+        }
       } finally {
         signInBtn.disabled = false;
         signInBtn.setAttribute("aria-busy", "false");
       }
     });
 
-    demoAccessBtn.addEventListener("click", () => {
-      loginInput.value = "moderator";
-      passwordInput.value = "stage1-demo";
-      authForm.requestSubmit();
+    accessRequestBtn.addEventListener("click", requestAccess);
+    adminInviteBtn.addEventListener("click", inviteAccount);
+    toggleRegisterBtn.addEventListener("click", () => {
+      resetLoginCodeStep();
+      loginInput.readOnly = false;
+      passwordInput.closest(".auth-field").classList.remove("hidden");
+      passwordInput.required = true;
+      setRegisterMode(!registerMode);
+    });
+
+    yandexSignInBtn.addEventListener("click", () => startYandexHandshake("login"));
+    securityYandexLinkBtn.addEventListener("click", () => startYandexHandshake("link"));
+    securityYandexUnlinkBtn.addEventListener("click", () => {
+      yandexUnlinkArmed = true;
+      renderSecurityYandex();
+      securityYandexPassword.focus();
+    });
+    securityYandexConfirmBtn.addEventListener("click", confirmYandexUnlink);
+
+    securityEmailSendBtn.addEventListener("click", sendEmailCode);
+    securityEmailConfirmBtn.addEventListener("click", confirmEmailCode);
+    securityTwoFactorToggle.addEventListener("change", toggleTwoFactor);
+    securityCredentialsSendBtn.addEventListener("click", sendCredentialsCode);
+    securityCredentialsConfirmBtn.addEventListener("click", confirmCredentialsCode);
+
+    securityEventTypeSelect.addEventListener("change", () => loadSecurityEvents());
+    securityOutcomeSelect.addEventListener("change", () => loadSecurityEvents());
+    securityScopeSelect.addEventListener("change", () => loadSecurityEvents());
+
+    securityEventsMoreBtn.addEventListener("click", () => {
+      securityEventsLimit += 25;
+      loadSecurityEvents({ append: true });
+    });
+
+    revokeOtherSessionsBtn.addEventListener("click", async () => {
+      revokeOtherSessionsBtn.disabled = true;
+      try {
+        const result = await apiFetch("/api/security/sessions/revoke-others", {
+          method: "POST",
+          body: "{}",
+        });
+        showToast(t("security.revokedOthers", { count: result.revoked }), "success");
+        await loadSecurity();
+      } catch (error) {
+        showToast(t("security.revokeFailed", { detail: error.message }), "error");
+      } finally {
+        revokeOtherSessionsBtn.disabled = false;
+      }
     });
 
     signOutBtn.addEventListener("click", async () => {
@@ -5505,6 +7370,7 @@
       await loadPublishTime();
       await loadLanguageQuota();
       await loadPipeline();
+      await loadSecurity();
       showToast(t("auth.signedOut"), "success");
     });
 
@@ -5642,7 +7508,13 @@
       // flashes the Russian defaults baked into the markup.
       setLanguage(currentLanguage, { persist: false });
       refreshAuthUi();
+      // The Yandex handshake returns here carrying its outcome in the fragment,
+      // and the cookie it set is already in place -- so this runs before the
+      // session check, and the fragment is cleared before the deep-link test
+      // below reads `location.hash`.
       await checkAuth();
+      consumeAuthFragment();
+      consumeInviteParam();
       const hash = (location.hash || "").toLowerCase();
       if (hash === "#desk" || hash === "#login") openAuthDialog();
       await loadPublicWeek(requestedWeekKey(), { applyDeepLink: true });
@@ -5654,6 +7526,7 @@
       await loadPublishTime();
       await loadLanguageQuota();
       await loadPipeline();
+      await loadSecurity();
     }
 
     bootstrap();

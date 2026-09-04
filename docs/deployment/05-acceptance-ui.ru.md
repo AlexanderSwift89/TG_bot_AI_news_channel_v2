@@ -55,7 +55,8 @@
    проверка URL).
 8. Проверьте, что **нет кнопки «Демо-вход»** ни на ленте, ни в
    диалоге входа. Ее наличие означает, что frontend собран не в production-режиме:
-   `runtime-config.js` должен содержать `demoLoginEnabled: false`.
+   `runtime-config.js` не должен содержать `demoLoginEnabled`; при включённом
+   Yandex ID в нём должно быть `"yandexLoginEnabled": true`.
 9. Откройте DevTools (F12) → **Console** и **Network**: ошибок CORS и mixed
    content нет, запросы уходят на `https://api.ainewsdesk.ru`.
 10. Откройте `https://ainewsdesk.ru/robots.txt` и

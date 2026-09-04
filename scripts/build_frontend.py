@@ -117,6 +117,7 @@ def build_frontend(
     api_base_url: str,
     output_dir: Path,
     site_url: str = DEFAULT_SITE_URL,
+    yandex_login_enabled: bool = False,
 ) -> None:
     normalized_api_url = _normalize_https_url(api_base_url, "api_base_url")
     normalized_site_url = _normalize_https_url(site_url, "site_url")
@@ -156,9 +157,12 @@ def build_frontend(
             content.replace(DEFAULT_SITE_URL, normalized_site_url),
             encoding="utf-8",
         )
+    # This file is the only configuration the static artifact gets: the console
+    # served from REG.RU never reaches the API's own `/runtime-config.js`. A flag
+    # added on the backend but not here simply never reaches the deployed page.
     config = {
         "apiBaseUrl": normalized_api_url,
-        "demoLoginEnabled": False,
+        "yandexLoginEnabled": bool(yandex_login_enabled),
     }
     runtime_config = f"window.SIGNAL_DESK_CONFIG = Object.freeze({json.dumps(config)});\n"
     (output_dir / "runtime-config.js").write_text(runtime_config, encoding="utf-8")
@@ -169,8 +173,18 @@ def main() -> None:
     parser.add_argument("--api-base-url", required=True)
     parser.add_argument("--site-url", default=DEFAULT_SITE_URL)
     parser.add_argument("--output-dir", type=Path, default=ROOT / "dist" / "frontend")
+    parser.add_argument(
+        "--yandex-login-enabled",
+        action="store_true",
+        help="draw the Yandex ID sign-in button; must match YANDEX_OAUTH_ENABLED on the API",
+    )
     args = parser.parse_args()
-    build_frontend(args.api_base_url, args.output_dir, site_url=args.site_url)
+    build_frontend(
+        args.api_base_url,
+        args.output_dir,
+        site_url=args.site_url,
+        yandex_login_enabled=args.yandex_login_enabled,
+    )
 
 
 if __name__ == "__main__":

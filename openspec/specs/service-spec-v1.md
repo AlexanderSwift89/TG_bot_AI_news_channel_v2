@@ -457,7 +457,23 @@
   `auto` снимает override. Provider без настроенного API-ключа выбрать нельзя.
   `source_provider` из кабинета не меняется.
 - Scheduler: `scheduler_enabled=false`, `scheduler_interval_seconds=30`, `scheduler_auto_publish_approved=true`.
-- Auth: `moderator_login="moderator"`, `moderator_password="stage1-demo"` (plain local password), `session_cookie_name="ai_news_session"`, `session_ttl_minutes=480`, `moderator_token="change-me-token"`.
+- Auth: `moderator_login="moderator"`, `moderator_password_hash=""`, `session_cookie_name="ai_news_session"`,
+  `session_ttl_minutes=480`, `moderator_token="change-me-token"`. Эти значения **засевают**
+  первую учётную запись (роль `admin`) при первом старте; после её создания источником истины
+  становится SQLite, и правка `.env` пароль не меняет. `moderator_password` в production
+  обязан отличаться от значения по умолчанию, независимо от наличия хеша.
+- Доступ: роли `admin` и `moderator`; сессии персистентны и отзываемы
+  (`session_touch_interval_seconds=60`); блокировка подбора считается по журналу
+  (`login_attempt_limit=5`, `login_attempt_window_minutes=15`) и требует
+  `trusted_proxy_ips` в production.
+- Коды подтверждения: `auth_challenge_ttl_minutes=10`, `auth_challenge_max_attempts=5`,
+  `auth_challenge_resend_seconds=60`, `auth_challenge_max_sends_per_hour=5`,
+  `login_2fa_required=false`.
+- Почта: `email_provider="auto"`, `smtp_port=465`, `smtp_use_ssl=true`,
+  `smtp_from_name="AI News Desk"`, `smtp_timeout_seconds=15`; в production транспорт обязателен.
+- Yandex ID: `yandex_oauth_enabled=false`, `yandex_oauth_scope="login:info login:email"`,
+  `yandex_oauth_state_ttl_minutes=10`; вход только для заранее привязанного аккаунта.
+- Журнал безопасности: `security_audit_retention_days=180`.
 - Хранилище: `sqlite_path="data/service.sqlite3"`.
 - Порт `8000` задан командой запуска/Docker Compose и не является полем `Settings`.
 - Все поля `Settings` читаются из одноимённых переменных окружения в верхнем

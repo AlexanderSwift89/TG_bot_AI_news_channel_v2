@@ -236,19 +236,99 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 
 ### 5.2 Ролевой доступ
 
-- `Guest`: доступ только к публичной ленте.
-- `Moderator`: доступ к публичной ленте, кабинету модератора, разделу pipeline и виджету `Сводка дня`.
+- `Guest` (без учётной записи): доступ только к публичной ленте.
+- `Guest` (зарегистрированная учётная запись): то же самое плюс своя вкладка `Доступ` — свои
+  сессии, свой журнал, своя почта, свой пароль и заявка на права. Ни одного редакционного
+  разрешения у него нет.
+- `Moderator`: доступ к публичной ленте, кабинету модератора, разделу pipeline, виджету
+  `Сводка дня` и вкладке `Доступ` в объёме своей учётной записи.
+- `Admin`: всё перечисленное плюс управление учётными записями и журнал безопасности всего
+  сервиса.
 
 ### 5.3 Авторизация
 
-- `POST /api/auth/login`, body `{"login":"moderator","password":"stage1-demo"}` в
-  локальном профиле -> `200 {"ok":true,"role":"moderator"}` и подписанная
-  expiring HttpOnly cookie без server-side session storage.
-- Неверные credentials -> `401 {"detail":"invalid credentials"}`.
-- `POST /api/auth/logout` -> `200 {"ok":true}`.
-- `GET /api/auth/session` -> guest
-  `{"authenticated":false,"role":"guest"}` либо состояние moderator session.
-- Закрытые методы принимают cookie либо `X-Moderator-Token`. Без них -> `401 {"detail":"unauthorized"}`.
+- `POST /api/auth/login`, body `{"login":..., "password":...}`:
+  - без второго фактора -> `200 {"ok":true,"role":...,"account":{...}}` и подписанная
+    HttpOnly cookie, ссылающаяся на строку в `moderator_sessions`;
+  - со вторым фактором -> `202 {"status":"2fa_required","challenge_id":...,
+    "destination_masked":"e***@example.ru","expires_at":...,"resend_after_seconds":...}`
+    **без cookie**.
+- `POST /api/auth/login/verify`, body `{"challenge_id":...,"code":...}` -> `200` и cookie.
+- Неверные credentials -> `401 {"detail":"invalid credentials"}`; тот же ответ при неизвестном
+  логине, отключённой учётной записи и учётной записи без пароля.
+- Превышение лимита попыток -> `429 {"detail":"too many login attempts; try again later"}`
+  с заголовком `Retry-After`.
+- `POST /api/auth/logout` -> `200 {"ok":true}`; строка сессии помечается отозванной, поэтому
+  cookie перестаёт действовать даже если браузер её сохранил.
+- `GET /api/auth/session` -> гость `{"authenticated":false,"role":"guest"}` (форма не менялась)
+  либо `{"authenticated":true,"role":...,"auth_method":...,"account":{...}}`.
+- `POST /api/auth/invite/accept`, body `{"challenge_id":...,"code":...,"password":...}` ->
+  `200` и cookie; публичный, потому что у приглашённого ещё нет сессии.
+- `POST /api/auth/register`, body `{"login":...,"email":...,"password":...}` -> `202`
+  `{"status":"verification_required","challenge_id":...,"destination_masked":...}`. Учётная
+  запись создаётся в состоянии `pending` с ролью `guest` и войти до подтверждения не может.
+  `409` — логин занят, `422` — недопустимый логин, адрес, слабый пароль или попытка занять
+  `ADMIN_EMAIL`, `429` — превышен потолок регистраций с этого адреса.
+- `POST /api/auth/register/verify`, body `{"challenge_id":...,"code":...}` -> `200` и cookie;
+  учётная запись становится `active`, адрес — подтверждённым, роль остаётся `guest`.
+- Закрытые методы принимают cookie либо `X-Moderator-Token`. Без них ->
+  `401 {"detail":"unauthorized"}`. Разделы `/api/security/*` и `/api/admin/*` токен не
+  принимают -> `403`.
+
+### 5.3.1 Вход через Yandex ID
+
+- `GET /api/auth/yandex/start?mode=login|link&redirect_to=...` -> `200 {"authorize_url": ...}`.
+  Не редирект: кабинет вызывает эндпойнт через `fetch`, который проглотил бы `302` в
+  opaque-ответ, и навигацию выполняет сам. `mode=link` требует сессию; недопустимый
+  `redirect_to` -> `422`; выключенный провайдер -> `503`.
+- `GET /api/auth/yandex/callback?code&state` -> `303` на `{redirect_to}#auth=<исход>`, где исход
+  один из `ok`, `linked`, `denied`, `yandex_not_linked`, `yandex_taken`, `error`. Исход едет во
+  фрагменте: он не уходит на сервер и не попадает в журнал доступа обратного прокси.
+  Неизвестный или переигранный `state` -> `400`.
+
+### 5.3.2 Своя учётная запись (`/api/security/*`)
+
+Требуют сессию с учётной записью; `X-Moderator-Token` -> `403`.
+
+- `GET /account` -> учётная запись, признак администратора и список привязок.
+- `GET /sessions` -> действующие сессии; `POST /sessions/{id}/revoke`;
+  `POST /sessions/revoke-others`.
+- `GET /events?limit&offset&event_type&outcome&scope` -> журнал. `scope=all` доступен только
+  администратору, иначе `403`; неизвестный `event_type` -> `422`.
+- `POST /email/start` -> `202`; `POST /email/verify` -> `200`.
+- `POST /2fa` `{enabled}` -> `200`; включение без подтверждённого адреса -> `409`.
+- `POST /credentials/start` `{current_password,new_login?,new_password?}` -> `202`;
+  неверный текущий пароль -> `401`, неподтверждённый адрес -> `409`, занятый логин -> `409`,
+  слабый пароль -> `422`.
+- `POST /credentials/verify` `{challenge_id,code}` -> `200`; отзывает прочие сессии.
+- `POST /yandex/unlink` `{current_password}` -> `200`.
+- `POST /access-request` `{note?}` -> `200`. Заявка на права модератора; прав не даёт.
+  `409` — заявка уже подана или у учётной записи они уже есть.
+- Смена адреса администратором отклоняется с `409`: этот адрес задан `ADMIN_EMAIL` и меняется
+  только правкой `.env` на сервере с рестартом.
+
+Общие коды для кодов подтверждения: `401` — неверный, `410` — истёк, `429` — попытки или
+частота исчерпаны, `503` — письмо не отправлено.
+
+### 5.3.3 Управление доступом (`/api/admin/*`)
+
+Требуют роль `admin` и сессию с учётной записью.
+
+- `GET /accounts` -> список учётных записей и допустимые роли.
+- `POST /accounts` `{login,email,role,display_name?}` -> `201` с приглашением; занятый логин ->
+  `409`, неизвестная роль или неверный адрес -> `422`.
+- `POST /accounts/{id}/invite` -> повторная отправка приглашения.
+- `POST /accounts/{id}/role` `{role}` -> `200`; понижение последнего активного администратора ->
+  `409`.
+- `POST /accounts/{id}/status` `{active}` -> `200`; отключение отзывает сессии; отключение
+  последнего активного администратора -> `409`.
+- `POST /accounts/{id}/revoke-sessions` -> `200 {"ok":true,"revoked":N}`.
+- `POST /accounts/{id}/access-request/decline` -> `200`. Роль не меняется, заявку можно подать
+  заново. `409` — нерассмотренной заявки нет.
+- Назначаемые роли — только `moderator` и `guest`. Попытка выдать `admin` -> `422`: эта роль
+  следует за `ADMIN_EMAIL`. Понижение или отключение администратора -> `409`.
+- `GET /security/sessions` -> действующие сессии всего сервиса.
+- Действие над несуществующей учётной записью -> `404`.
 
 ### 5.4 Очередь и решения модерации
 

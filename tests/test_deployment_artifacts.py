@@ -45,7 +45,7 @@ def test_frontend_builder_creates_production_safe_artifact(tmp_path: Path) -> No
     assert 'sizes="256x256"' in html
     runtime_config = (output / "runtime-config.js").read_text(encoding="utf-8")
     assert '"apiBaseUrl": "https://api.signal-desk.example"' in runtime_config
-    assert '"demoLoginEnabled": false' in runtime_config
+    assert "demoLoginEnabled" not in runtime_config
     for filename in (
         "favicon.ico",
         "apple-touch-icon.png",

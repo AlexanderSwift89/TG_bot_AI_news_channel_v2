@@ -16,6 +16,7 @@ from app.calendar_logic import (
     publish_moment_for_date,
     week_key_for_date,
 )
+from app.auth_accounts import bootstrap_account, reconcile_admin_email, reset_account_from_env
 from app.config import Settings
 from app.content_generation import (
     CONTENT_PROVIDER_CHOICES,
@@ -37,6 +38,15 @@ from app.dedup import (
 )
 from app.models import Draft, DraftState, Language, RawNewsItem, SourceLink
 from app.sources import SourceClient
+from app.security_audit import (
+    EVENT_ACCOUNT_BOOTSTRAPPED,
+    EVENT_ACCOUNT_RESET_FROM_ENV,
+    EVENT_ADMIN_EMAIL_CHANGED,
+    OUTCOME_FAILURE,
+    OUTCOME_SUCCESS,
+    purge_if_due,
+    record_event,
+)
 from app.state_machine import (
     allowed_actions,
     allowed_publication_actions,
@@ -214,6 +224,82 @@ class AINewsService:
         self._apply_stored_topic_plan()
         self._apply_stored_publish_time()
         self._apply_stored_language_quota()
+        self._bootstrap_moderator_account()
+
+    # --- Moderator accounts -----------------------------------------------
+
+    @synchronized
+    def _bootstrap_moderator_account(self) -> None:
+        """Seed the first account from `.env`, once.
+
+        Does nothing when a row already exists, so a restart cannot resurrect a
+        password the moderator has since changed. `MODERATOR_BOOTSTRAP_RESET` is
+        the deliberate exception: it re-seeds the credentials and ends every
+        session for that account, which is how an operator who can restart the
+        container but not open a shell inside it recovers access. Production
+        configuration refuses the flag.
+        """
+
+        if self.settings.moderator_bootstrap_reset:
+            result = reset_account_from_env(self.db, self.settings)
+            record_event(
+                self.db,
+                EVENT_ACCOUNT_RESET_FROM_ENV,
+                OUTCOME_SUCCESS,
+                account_id=result.account_id,
+                login_attempted=result.login,
+                auth_method="bootstrap",
+                reason=result.reason,
+            )
+            return
+
+        result = bootstrap_account(self.db, self.settings)
+        if result.created:
+            record_event(
+                self.db,
+                EVENT_ACCOUNT_BOOTSTRAPPED,
+                OUTCOME_SUCCESS,
+                account_id=result.account_id,
+                login_attempted=result.login,
+                auth_method="bootstrap",
+                reason=result.reason,
+            )
+            return
+
+        self._reconcile_admin_email()
+
+    def _reconcile_admin_email(self) -> None:
+        """Догнать адрес администратора за `ADMIN_EMAIL` из `.env`.
+
+        Посев срабатывает только на пустой таблице, поэтому без этой сверки
+        правка `ADMIN_EMAIL` после первого запуска не доходила бы до базы: код
+        при входе продолжал бы уходить на прежний ящик.
+        """
+
+        outcome = reconcile_admin_email(self.db, self.settings)
+        if outcome.changed:
+            record_event(
+                self.db,
+                EVENT_ADMIN_EMAIL_CHANGED,
+                OUTCOME_SUCCESS,
+                account_id=outcome.account_id,
+                auth_method="bootstrap",
+                reason=outcome.reason,
+                # Полные адреса в журнал не попадают; видно только сам факт и
+                # сколько сессий пришлось закрыть.
+                payload={"revoked_sessions": outcome.revoked_sessions},
+            )
+        elif outcome.reason not in {"already in sync", "no administrator account"}:
+            # Расхождение осталось: администратор продолжает получать код на
+            # прежний ящик, и об этом должен остаться след.
+            record_event(
+                self.db,
+                EVENT_ADMIN_EMAIL_CHANGED,
+                OUTCOME_FAILURE,
+                account_id=outcome.account_id,
+                auth_method="bootstrap",
+                reason=outcome.reason,
+            )
 
     # --- Publication time chosen by the moderator -------------------------
 
@@ -1326,6 +1412,10 @@ class AINewsService:
 
         self._apply_moderation_sla(now=utc_now_naive())
         self._run_moderation_reminders(now=utc_now_naive())
+        # Retention for the security journal rides the tick that already runs.
+        # It rate-limits itself to once an hour, so this costs one settings read
+        # on every other pass.
+        purge_if_due(self.db, self.settings)
 
         # A manually scheduled publication is honoured before the calendar rules and
         # regardless of them: the moderator may aim at a Saturday, a Sunday, or an hour

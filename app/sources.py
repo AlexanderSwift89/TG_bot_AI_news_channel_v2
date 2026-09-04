@@ -241,7 +241,11 @@ class SourceClient:
         ]
         for url in self.settings.rss_urls:
             try:
-                payload = get_bytes(url, headers=_RSS_HEADERS, timeout=20)
+                # A feed with a broken certificate chain is common and costs
+                # only that feed; refusing it would lose the day's material.
+                payload = get_bytes(
+                    url, headers=_RSS_HEADERS, timeout=20, allow_insecure_retry=True
+                )
                 items = [
                     item
                     for item in self._parse_rss_like(ET.fromstring(payload), url)
@@ -281,7 +285,9 @@ class SourceClient:
         result: list[RawNewsItem] = []
         for feed_url in urls:
             try:
-                payload = get_bytes(feed_url, headers=_RSS_HEADERS, timeout=20)
+                payload = get_bytes(
+                    feed_url, headers=_RSS_HEADERS, timeout=20, allow_insecure_retry=True
+                )
                 root = ET.fromstring(payload)
             except Exception as exc:
                 self.fetch_warnings.append(f"{feed_url}: {short_error(exc)}")

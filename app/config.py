@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.auth_passwords import describe_hash_problem
 from app.calendar_logic import normalize_publish_time
 
 
@@ -16,7 +17,6 @@ class Settings(BaseSettings):
     app_env: Literal["development", "test", "production"] = "development"
     cors_allow_origins: list[str] = Field(default_factory=list)
     public_api_base_url: str = ""
-    demo_login_enabled: bool = True
     session_secret: str = "local-development-session-secret-change-me"
     session_cookie_secure: bool = False
     session_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
@@ -115,6 +115,71 @@ class Settings(BaseSettings):
     session_cookie_name: str = Field(default="ai_news_session", min_length=3)
     session_ttl_minutes: int = Field(default=480, ge=30, le=1440)
     moderator_token: str = Field(default="change-me-token", min_length=8)
+    # Seeds the bootstrap account's address. Only a seed: once the account row
+    # exists the database is authoritative and this value is ignored.
+    # Единственный адрес, которому разрешена роль администратора. Проверяется на
+    # каждом пути, ведущем к этой роли: посев, приглашение, смена роли, смена
+    # адреса. Значение вынесено в настройку, а не зашито в код, чтобы личный
+    # адрес не попадал в историю репозитория и в опубликованный образ; сменить
+    # его может только тот, кто и так владеет сервером.
+    admin_email: str = "alexander.lyapunov89@yandex.ru"
+    # Re-seeds the bootstrap account's credentials from this file at startup.
+    # The escape hatch for an operator who can restart the container but cannot
+    # get a shell inside it; production configuration refuses it.
+    moderator_bootstrap_reset: bool = False
+    # How stale a session's `last_seen_at` may get before a request refreshes it.
+    # Writing on every request would put a SQLite write under the shared
+    # connection lock on the hot path of every authenticated route.
+    session_touch_interval_seconds: int = Field(default=60, ge=0, le=3600)
+    # Addresses and user agents in the security journal are personal data, and an
+    # unauthenticated endpoint writes a row per failed attempt, so the journal
+    # cannot grow forever.
+    security_audit_retention_days: int = Field(default=180, ge=7, le=3650)
+    # Reverse proxies whose `X-Forwarded-For` may be believed. Empty means the
+    # socket peer is the client, which is correct for a direct local run and
+    # wrong behind Caddy -- hence the production rule below.
+    trusted_proxy_ips: list[str] = Field(default_factory=list)
+    login_attempt_limit: int = Field(default=5, ge=1, le=50)
+    login_attempt_window_minutes: int = Field(default=15, ge=1, le=1440)
+
+    # Verification codes. A six-digit code is only as strong as these limits, so
+    # they are the security control -- not the code length.
+    auth_challenge_ttl_minutes: int = Field(default=10, ge=1, le=60)
+    auth_challenge_max_attempts: int = Field(default=5, ge=1, le=20)
+    auth_challenge_resend_seconds: int = Field(default=60, ge=15, le=900)
+    auth_challenge_max_sends_per_hour: int = Field(default=5, ge=1, le=50)
+    # Forces the second factor on for every account that has a verified address,
+    # overriding the per-account switch. Off by default so a broken mail provider
+    # can never lock the editorial team out of the console.
+    login_2fa_required: bool = False
+
+    # Outgoing mail. The default host is Yandex Cloud Postbox; the same code
+    # talks to Yandex 360 or any other provider by changing these values.
+    email_provider: Literal["auto", "smtp", "local"] = "auto"
+    smtp_host: str = ""
+    smtp_port: int = Field(default=465, ge=1, le=65535)
+    smtp_use_ssl: bool = True
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_from_name: str = "AI News Desk"
+    smtp_timeout_seconds: int = Field(default=15, ge=3, le=120)
+
+    # Yandex ID. An additional way in, never the only one: the password path is
+    # always kept, so an outage at oauth.yandex.ru cannot close the console.
+    yandex_oauth_enabled: bool = False
+    yandex_oauth_client_id: str = ""
+    yandex_oauth_client_secret: str = ""
+    # Must be registered verbatim in the Yandex OAuth application.
+    yandex_oauth_redirect_uri: str = ""
+    yandex_oauth_authorize_url: str = "https://oauth.yandex.ru/authorize"
+    yandex_oauth_token_url: str = "https://oauth.yandex.ru/token"
+    yandex_oauth_userinfo_url: str = "https://login.yandex.ru/info?format=json"
+    yandex_oauth_scope: str = "login:info login:email"
+    yandex_oauth_state_ttl_minutes: int = Field(default=10, ge=1, le=60)
+    # Where the console lives, for the redirect back after the handshake. The
+    # frontend is a separate static host, so this is not the API's own origin.
+    frontend_base_url: str = ""
     sqlite_path: str = "data/service.sqlite3"
 
     @field_validator("publish_time")
@@ -156,17 +221,14 @@ class Settings(BaseSettings):
     @field_validator("moderator_password_hash")
     @classmethod
     def validate_moderator_password_hash(cls, value: str) -> str:
+        # The rule for what a stored credential looks like lives with the verifier
+        # that enforces it at login; a second copy here would eventually drift and
+        # accept a hash the login path rejects.
         if not value:
             return value
-        try:
-            algorithm, iterations_raw, salt, digest = value.split("$", 3)
-            iterations = int(iterations_raw)
-        except ValueError as exc:
-            raise ValueError("moderator_password_hash has an invalid format") from exc
-        if algorithm != "pbkdf2_sha256" or iterations < 100_000 or not salt:
-            raise ValueError("moderator_password_hash must use PBKDF2-SHA256 with at least 100000 iterations")
-        if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest.lower()):
-            raise ValueError("moderator_password_hash digest must be 64 hexadecimal characters")
+        problem = describe_hash_problem(value)
+        if problem is not None:
+            raise ValueError(f"moderator_password_hash is invalid: {problem}")
         return value
 
     @model_validator(mode="after")
@@ -182,13 +244,50 @@ class Settings(BaseSettings):
                 raise ValueError(f"topic_keywords must contain config for topic: {topic}")
         if self.session_cookie_samesite == "none" and not self.session_cookie_secure:
             raise ValueError("session_cookie_secure must be true when session_cookie_samesite is 'none'")
+        # Port and transport have to agree. A mismatch fails inside `smtplib` in a
+        # way that is very hard to read back from the traceback.
+        if self.smtp_port == 465 and not self.smtp_use_ssl:
+            raise ValueError("smtp_use_ssl must be true on port 465 (implicit TLS)")
+        if self.smtp_port == 587 and self.smtp_use_ssl:
+            raise ValueError("smtp_use_ssl must be false on port 587 (STARTTLS)")
+        if self.email_provider == "smtp" and not (self.smtp_host and self.smtp_from):
+            raise ValueError("smtp_host and smtp_from are required when email_provider is 'smtp'")
+        if self.yandex_oauth_enabled and not (
+            self.yandex_oauth_client_id
+            and self.yandex_oauth_client_secret
+            and self.yandex_oauth_redirect_uri
+        ):
+            raise ValueError(
+                "yandex_oauth_client_id, yandex_oauth_client_secret and "
+                "yandex_oauth_redirect_uri are required when yandex_oauth_enabled is true"
+            )
         if self.app_env == "production":
-            if self.demo_login_enabled:
-                raise ValueError("demo_login_enabled must be false in production")
             if not self.moderator_password_hash:
                 raise ValueError("moderator_password_hash must be configured in production")
             if self.moderator_token == "change-me-token":
                 raise ValueError("moderator_token must be changed in production")
+            # The hash is what the service verifies against, but the plaintext
+            # default is still the seed a fresh installation would bootstrap from,
+            # and it is a literal published in this repository.
+            if self.moderator_password == "stage1-demo":
+                raise ValueError("moderator_password must be changed in production")
+            if self.moderator_bootstrap_reset:
+                raise ValueError("moderator_bootstrap_reset must be false in production")
+            # Behind a reverse proxy the socket peer is always the proxy. Without
+            # this list every caller shares one throttle bucket, so a single
+            # attacker could lock out the whole editorial team.
+            if not self.trusted_proxy_ips:
+                raise ValueError("trusted_proxy_ips must list the reverse proxy in production")
+            # Without a real transport there is no way to change a password and no
+            # second factor -- both would fail at the moment they are needed.
+            if self.email_provider == "local" or not (self.smtp_host and self.smtp_from):
+                raise ValueError("an SMTP transport must be configured in production")
+            if not self.frontend_base_url.startswith("https://"):
+                raise ValueError("frontend_base_url must be an https origin in production")
+            # The redirect target is registered with Yandex and receives the
+            # authorization code, so it has to be the real API over TLS.
+            if self.yandex_oauth_enabled and not self.yandex_oauth_redirect_uri.startswith("https://"):
+                raise ValueError("yandex_oauth_redirect_uri must use HTTPS in production")
             if self.session_secret == "local-development-session-secret-change-me":
                 raise ValueError("session_secret must be changed in production")
             if len(self.session_secret) < 32:

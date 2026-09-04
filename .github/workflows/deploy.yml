@@ -33,6 +33,10 @@ jobs:
       IMAGE_SHA: ${{ inputs.image_sha || github.event.workflow_run.head_sha || github.sha }}
       API_BASE_URL: ${{ vars.PRODUCTION_API_BASE_URL }}
       FRONTEND_URL: ${{ vars.PRODUCTION_FRONTEND_URL }}
+      # Должна совпадать с YANDEX_OAUTH_ENABLED в .env на VM: статический кабинет
+      # не читает /runtime-config.js сервиса, у него свой, собранный здесь. Если
+      # включить провайдера только на бэкенде, кнопка входа не появится.
+      YANDEX_LOGIN_ENABLED: ${{ vars.PRODUCTION_YANDEX_LOGIN_ENABLED || 'false' }}
       YC_HOST: ${{ secrets.YC_HOST }}
       YC_USER: ${{ secrets.YC_USER }}
       REG_RU_HOST: ${{ secrets.REG_RU_HOST }}
@@ -112,10 +116,16 @@ jobs:
             "APP_DIR=/opt/signal-desk sh /opt/signal-desk/deploy/deploy-backend.sh '$image_ref'"
 
       - name: Build REG.RU frontend artifact
-        run: >-
-          python scripts/build_frontend.py
-          --api-base-url "$API_BASE_URL"
-          --site-url "$FRONTEND_URL"
+        shell: bash
+        run: |
+          yandex_flag=""
+          if [ "$YANDEX_LOGIN_ENABLED" = "true" ]; then
+            yandex_flag="--yandex-login-enabled"
+          fi
+          python scripts/build_frontend.py \
+            --api-base-url "$API_BASE_URL" \
+            --site-url "$FRONTEND_URL" \
+            $yandex_flag
 
       - name: Deploy frontend to REG.RU over SFTP
         shell: bash

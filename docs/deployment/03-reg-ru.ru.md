@@ -164,7 +164,7 @@ GitHub Actions кладёт в каталог сайта frontend-артефак
 | Файл | Содержимое |
 |---|---|
 | `index.html` | публичная лента AI News Desk и кабинет модератора |
-| `runtime-config.js` | `apiBaseUrl` = `https://api.ainewsdesk.ru`, `demoLoginEnabled: false` |
+| `runtime-config.js` | `apiBaseUrl` = `https://api.ainewsdesk.ru`, `yandexLoginEnabled` = значение `YANDEX_OAUTH_ENABLED` на API |
 | `favicon.ico` | ICO со слоями 32×32 и 256×256 |
 | `apple-touch-icon.png` | 256×256, домашний экран iOS |
 | `icon-192.png`, `icon-512.png` | 256×256 PNG; `icon-192.png` — favicon для Google/Яндекс |
@@ -192,7 +192,8 @@ GitHub Actions кладёт в каталог сайта frontend-артефак
 4. Вкладка **Network**: запросы `/api/public/...` уходят на
    `https://api.ainewsdesk.ru`, а не на `ainewsdesk.ru`.
 5. В шапке нет полей логина. Кнопки **Демо-вход** / **Use demo** не должно быть:
-   production-артефакт собирается с `demoLoginEnabled: false`.
+   демо-вход удалён из кабинета; если включён Yandex ID, артефакт собирается
+   с флагом `--yandex-login-enabled`, иначе кнопка входа не появится.
 6. На вкладке браузера отображается favicon сигнала, не иконка по умолчанию.
    `https://ainewsdesk.ru/icon-192.png` и `https://ainewsdesk.ru/favicon.ico`
    возвращают `200 OK` без редиректа. В исходнике главной первым `rel="icon"`

@@ -1,11 +1,23 @@
 from __future__ import annotations
 
+import logging
+
 from app.config import get_settings
 from app.content_generation import ContentGenerator
 from app.db import Database
 from app.moderation_api import build_app
 from app.runtime_scheduler import SchedulerRuntime
 from app.service import AINewsService
+
+# Until now nothing configured logging, so the only handler was whatever uvicorn
+# installed for itself. That mattered: `app.http_client` warns through a logger
+# when it falls back to an unverified TLS certificate, and with no handler that
+# warning went nowhere. One `basicConfig` makes those visible in the container
+# log without turning the service into a logging framework.
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
 
 settings = get_settings()
 database = Database(settings.sqlite_path)
