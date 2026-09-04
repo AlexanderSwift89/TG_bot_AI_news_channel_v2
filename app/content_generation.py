@@ -244,17 +244,100 @@ def headline_prefix(label: str) -> str:
 
 
 def _strip_headline_prefixes(first: str, *prefixes: str) -> str:
+    """The first line without its leading markers, however many times repeated.
+
+    A model shown an already prefixed body sometimes prefixes it once more
+    («Рубрика: Рубрика: заголовок»), so stripping runs until the line stops
+    opening with a known marker.
+    """
     line = first.strip()
-    markers = [headline_prefix(item) for item in prefixes if item]
-    markers.extend([WEEKLY_DIGEST_HEADER, WEEKLY_DIGEST_HEADER_EN])
+    markers: list[str] = []
     seen: set[str] = set()
-    for marker in markers:
-        if marker in seen:
+    for item in (*prefixes, WEEKLY_DIGEST_HEADER, WEEKLY_DIGEST_HEADER_EN):
+        marker = headline_prefix(item) if item else ""
+        if not marker or marker in seen:
             continue
         seen.add(marker)
-        if line.startswith(marker):
-            return line[len(marker) :].strip()
+        markers.append(marker)
+    stripped = True
+    while stripped and line:
+        stripped = False
+        for marker in markers:
+            if line.startswith(marker):
+                line = line[len(marker) :].strip()
+                stripped = True
+                break
     return line
+
+
+def _headline_key(text: str) -> str:
+    """Comparison form of one headline part: case, quotes and edge punctuation off."""
+    return " ".join((text or "").split()).casefold().strip("«»\"'<>.,;:!?-— ")
+
+
+def _drop_label_echo(title: str, label: str) -> tuple[str, bool]:
+    """Title without the colon-separated parts that only repeat the rubric.
+
+    Under the rubric «ИИ в городской среде» a weaker model answers
+    «Технологии: ИИ в городской среде»: it invents a rubric for the left side and
+    puts the real rubric where the headline belongs. Prefixing that line yields
+    «ИИ в городской среде: Технологии: ИИ в городской среде». The parts that say
+    nothing but the rubric are dropped, and the flag reports that this happened —
+    what such a line leaves behind is usually not a headline either.
+    """
+    marker = _headline_key(label)
+    if not marker:
+        return title, False
+    present = [part.strip() for part in title.split(":") if part.strip()]
+    kept = [part for part in present if _headline_key(part) != marker]
+    if len(kept) == len(present):
+        return title, False
+    return ": ".join(kept), True
+
+
+def _is_headline_content(title: str) -> bool:
+    """Whether what is left of a headline still states a fact or asks a question.
+
+    Consulted only after a rubric echo was removed: such a line usually leaves
+    behind a second rubric-like word («Технологии»), which names nothing.
+    """
+    text = title.strip()
+    if not text:
+        return False
+    if text.endswith("?"):
+        return True
+    return len(text.split()) >= 3
+
+
+def _headline_from_lead(body: str) -> str:
+    """A headline recovered from the opening paragraph of the same body, or `""`.
+
+    Nothing is invented: the first sentence of the lead is the fact the material
+    opens with. Subheading lines end with a colon and are skipped.
+    """
+    for raw in (body or "").splitlines():
+        line = " ".join(raw.split())
+        if not line or line.endswith(":"):
+            continue
+        sentence = re.split(r"(?<=[.!?])\s", line, maxsplit=1)[0]
+        words = sentence.strip().rstrip(".!").split()
+        if len(words) < 4:
+            continue
+        return " ".join(words[:10]).rstrip(" ,;:.-—")
+    return ""
+
+
+def _headline_line(prefix: str, label: str, title: str) -> str:
+    """`{prefix} {title}`, or the rubric alone when the title is only the rubric.
+
+    Nothing was recovered beyond the rubric itself — a fallback name equal to it,
+    say — and a line that names it on both sides of the colon is exactly the
+    defect this module removes. The rubric without a hanging colon is the same
+    neutral form `digest_headline()` falls back to.
+    """
+    if label and _headline_key(title) == _headline_key(label):
+        return _fit_prefixed_headline("", label)
+    return _fit_prefixed_headline(prefix, title)
 
 
 def _fit_prefixed_headline(prefix: str, title: str) -> str:
@@ -276,20 +359,32 @@ def ensure_prefixed_headline(
 ) -> str:
     """Guarantee the first line is `{prefix}: {title}`, idempotently.
 
-    Replaces a copied skeleton word such as «Заголовок». Does not invent a
-    title when the body is empty beyond `fallback_title` or the prefix label.
+    Replaces a copied skeleton word such as «Заголовок» and drops a title that
+    only echoes the rubric back, which prefixing would otherwise turn into
+    «ИИ в городской среде: Технологии: ИИ в городской среде».
+
+    Does not invent a title. A copied skeleton word means the model wrote no
+    headline at all, so `fallback_title` names the material. An echoed rubric
+    means it wrote a first line and filled it with the rubric, so the opening
+    sentence of the same body is closer to the material than a fallback that
+    would name the rubric a second time.
     """
     prefix = headline_prefix(prefix)
-    fallback = " ".join((fallback_title or prefix.rstrip(":")).split())
+    label = prefix.rstrip(":")
+    fallback = " ".join((fallback_title or label).split())
     text = (body or "").strip()
     if not text:
-        return _fit_prefixed_headline(prefix, fallback)
+        return _headline_line(prefix, label, fallback)
     first, _, rest = text.partition("\n")
     title = _strip_headline_prefixes(first, prefix)
     generic = title.casefold().strip("<>. ")
     if not title or generic in _GENERIC_HEADLINES:
         title = fallback
-    line = _fit_prefixed_headline(prefix, title)
+    else:
+        title, echoed = _drop_label_echo(title, label)
+        if echoed and not _is_headline_content(title):
+            title = _headline_from_lead(rest) or fallback
+    line = _headline_line(prefix, label, title)
     remainder = rest.lstrip("\n").strip()
     if remainder:
         return f"{line}\n\n{remainder}"
@@ -390,7 +485,9 @@ class ContentGenerator:
         "«собрано из источников»). "
         "Первая строка — заголовок вида «<название рубрики>: <факт или вопрос>»: "
         "название рубрики копируй дословно из задания, не пиши слова «Тема дня» и "
-        "«Заголовок». "
+        "«Заголовок». Название рубрики встречается в заголовке ровно один раз: "
+        "после двоеточия стоит новый факт или вопрос, а не повтор рубрики и не "
+        "другая рубрика перед ней. "
         "Материал верстается блоками, и разметка так же обязательна, как содержание:\n"
         f"1) заголовок — первая строка «рубрика: название», до {HEADLINE_MAX_CHARS} "
         "символов, без точки в конце;\n"
@@ -1478,7 +1575,10 @@ class ContentGenerator:
         return normalize_structure(text)
 
     def _fallback_post_title(self, topic: str) -> str:
-        return f"Что меняется в теме «{self.topic_label(topic)}»"
+        # The rubric is already the left-hand side of the headline, so the
+        # fallback name must not repeat it: «ИИ в городской среде: Что меняется
+        # в теме сегодня», not «… : Что меняется в теме «ИИ в городской среде»».
+        return "Что меняется в теме сегодня"
 
     @staticmethod
     def _digest_title_from_posts(bodies: list[str]) -> str:
@@ -1502,7 +1602,9 @@ class ContentGenerator:
             if len(words) >= 6:
                 title = " ".join(words[:10]).rstrip(",:;.")
             else:
-                title = f"Что меняется в теме «{label}»"
+                # `label` is the prefix of this very line; naming it again here
+                # would produce the echo `_drop_label_echo()` exists to remove.
+                title = "Что меняется в теме сегодня"
         return ensure_prefixed_headline(title, label, fallback_title=title)
 
     @staticmethod
@@ -1919,6 +2021,9 @@ class ContentGenerator:
             f"- первая строка строго «{self.topic_label(topic)}: » + заголовок-факт "
             "или вопрос; название рубрики копируй дословно, не пиши «Тема дня» и "
             "«Заголовок»;",
+            f"- название рубрики в заголовке ровно один раз: «{self.topic_label(topic)}» "
+            "после двоеточия не повторяй и не ставь перед ним другую рубрику "
+            f"(«Технологии: {self.topic_label(topic)}» — ошибка);",
             "- каждый блок сообщает то, чего читатель не знал: компании, продукты, цифры, практики;",
             "- конкретно и по делу, без воды;",
             f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",

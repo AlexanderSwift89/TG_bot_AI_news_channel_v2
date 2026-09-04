@@ -172,7 +172,7 @@ Behavior:
 The default local profile (`SOURCE_PROVIDER=local` or `auto` with empty RSS/GNews, `CONTENT_PROVIDER=auto` without text-LLM keys, `IMAGE_PROVIDER=auto` without YandexART keys) is supposed to look like a daily review, not like a source-collector dump.
 
 After `POST /ops/ingest` → approve → `POST /ops/publish-approved` (or a scheduler tick after approve), the public feed should show:
-- a Russian headline of the form `<day's topic>: <fact or question>` (first line of `body_ru`), without the meta phrase `Тема дня:` and without `RSS item from ...`;
+- a Russian headline of the form `<day's topic>: <fact or question>` (first line of `body_ru`), without the meta phrase `Тема дня:` and without `RSS item from ...`; the rubric is named exactly once in that line -- `ИИ в городской среде: Технологии: ИИ в городской среде` is a headline defect;
 - an analytical `body_ru` built from current article titles and RSS/GNews descriptions, laid out as blocks separated by blank lines -- a headline line, a lead paragraph, 2-4 blocks each opening with its own subheading line ending in a colon, and a `Что это значит для индустрии:` block followed by the verdict -- not a wall of text and not a numbered list of feed URLs;
 - a publication meta line like `Публикация: HH:MM · D месяц YYYY · Язык: RU · ИИ: Local/Local` (the credit matches the selected providers);
 - a numbered `Статьи-источники` block with unique article-title hyperlinks to current permalinks, not visible raw URLs and not repeated sources; the first three links are visible immediately, the rest stay collapsed under «Ещё N источников» until expanded;

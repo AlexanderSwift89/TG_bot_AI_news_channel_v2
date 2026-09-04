@@ -255,6 +255,34 @@ The layout is now a contract with three enforcement points, all of them in
   already follows the skeleton passes through untouched, and a second pass
   changes nothing.
 
+### The rubric is named once
+
+The first line is `<topic label>: <headline>`, and the two halves must not be
+the same thing. A weaker model under a rubric whose name reads like a headline
+-- `ИИ в городской среде`, the kind of rubric a moderator adds in **Тематики** --
+answers with `Технологии: ИИ в городской среде`: it invents a rubric for the
+left side and puts the real rubric where the headline belongs. Prefixing that
+line produced `ИИ в городской среде: Технологии: ИИ в городской среде`, and
+because the card title is the first line of the body, the reader saw the loop.
+
+The same three enforcement points apply:
+
+- The author, revision and editor prompts state that the rubric appears in the
+  headline exactly once and that a repeat of it is a `structure` blocker.
+- `ensure_prefixed_headline()` drops every colon-separated part of the first
+  line that says nothing but the rubric, and strips a prefix that was applied
+  twice (`Рубрика: Рубрика: …`) however many times it repeats.
+- What such a line leaves behind is usually a second rubric-like word, not a
+  headline, so a title of fewer than three words is replaced -- by the opening
+  sentence of the same body, taken verbatim, and only then by the caller's
+  fallback name. Nothing is invented, and a body that already carries a real
+  headline (including one with a colon of its own) passes through untouched.
+  A generic fallback name never repeats the rubric either: it is
+  `Что меняется в теме сегодня`, not `Что меняется в теме «<rubric>»`.
+- When nothing at all survives but the rubric -- the English edition passes
+  `topic_label_en` as both the prefix and the fallback name -- the line is the
+  rubric alone, without a hanging colon.
+
 Two consequences worth knowing:
 
 - A subheading with no colon and no line break of its own is not recoverable by
