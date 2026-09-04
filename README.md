@@ -226,7 +226,8 @@ The layout is now a contract with three enforcement points, all of them in
 `app/editorial_review.py`:
 
 - **One skeleton, quoted verbatim.** `render_structure_template()` writes the
-  layout out as a shape the model can copy -- headline line, lead paragraph,
+  layout out as a shape the model can copy -- a first line
+  `<topic label>: <headline>` (digest: `Недельный дайджест: <name>`), lead paragraph,
   `MIN_SEMANTIC_BLOCKS`-`MAX_SEMANTIC_BLOCKS` blocks each opening with its own
   subheading line, then the block that starts with `CONCLUSION_HEADING`
   (`Что это значит для индустрии:`) -- plus the rules that name the separators
@@ -244,7 +245,9 @@ The layout is now a contract with three enforcement points, all of them in
   prompt makes them `structure` blockers regardless of how good the content is.
 - **What the model still gets wrong is repaired mechanically.**
   `normalize_structure()` runs inside `clean_editorial_text()`, so it covers
-  every path into storage. It splits a subheading off the paragraph glued to it,
+  every path into storage. It keeps a capitalized `Рубрика: Заголовок` first
+  line intact (otherwise the required prefix would be split off as a subheading)
+  and still splits a subheading off the paragraph glued to it in later blocks,
   turns list items into blocks of their own (they used to have their markers
   deleted in place, which left them as invisible single-newline lines), and
   lifts the closing heading out of the sentence that swallowed it. It only moves
@@ -400,8 +403,9 @@ Behavior:
   translation and must not reach production.
 - The public post/digest APIs return `body_ru`, `body_en`, `title_ru` and
   `title_en` in every payload. A daily post takes its title from the first line
-  of its body; a digest takes its title from the headline that follows the
-  `Недельный AI digest:` marker, and carries the week it covers separately as
+  of its body (`<topic label>: <headline>`); a digest takes its title from that
+  same first line (`Недельный дайджест: <name>` / `Weekly digest: <name>`), and
+  carries the week it covers separately as
   `window_start`/`window_end`. Every entry of `source_links` carries
   `title`, `url`, `language` and — for a translated source — `title_en`. The
   browser picks the edition; there is no `lang` parameter on the API.
@@ -613,7 +617,7 @@ seed used until they save a plan of their own.
 - Web sessions are signed, expiring, `HttpOnly` cookies that reference a revocable row in `moderator_sessions`, so a sign-out or an administrator closes access at once instead of waiting out the TTL. Production uses a PBKDF2-SHA256 moderator password hash, secure cookies, exact-origin CORS, origin checks for browser mutations, and login throttling.
 - `SOURCE_PROVIDER=auto` uses the demo corpus only when both `RSS_URLS` and `GNEWS_API_KEY` are empty. Non-empty feeds or a GNews key switch to live items under `auto` and `local`. `real` always uses the network.
 - Saturday remains `skip_day` for the scheduler when a manual Saturday draft is `approved` and carries no manual publication moment: such a post is published by the moderator through publish-now. Giving it a moment is the way to have a tick publish it on that day.
-- Sunday stores the digest under `week_key=<Sunday ISO date>`, over the Monday-Saturday window of that week, initially as `awaiting_moderation/unpublished`. With DeepSeek/GigaChat configured, `body_ru` is a model-written review of the week's published posts; the offline local provider keeps the deterministic assembly of those post bodies. Both start with `Недельный AI digest:`, and the line after that marker is the headline of the week, which becomes the digest title. The marker itself is never shown as a title. The digest reaches public APIs only after separate Approve and Publish actions.
+- Sunday stores the digest under `week_key=<Sunday ISO date>`, over the Monday-Saturday window of that week, initially as `awaiting_moderation/unpublished`. With DeepSeek/GigaChat configured, `body_ru` is a model-written review of the week's published posts; the offline local provider keeps the deterministic assembly of those post bodies. Both open with `Недельный дайджест: <name derived from the week's posts>`; that whole first line is the digest title. The digest reaches public APIs only after separate Approve and Publish actions.
 - The public weekly page orders cards by recency: closer calendar dates appear higher. A daily post uses `post_date`; the digest uses `week_key` (Sunday), so a public digest sits above that week's Monday-Saturday posts.
 - The digest has its own cover in `weekly_summaries.image_url`, generated from the digest text under the `weekly_digest` topic. It is created on the first build and replaced only by an explicit regeneration.
 - Hiding, unpublishing, restoring, or replacing a daily post rebuilds an existing digest from the current public Monday-Saturday posts, keeps its cover, and returns it to `awaiting_moderation/unpublished` for re-approval. A digest explicitly hidden by the moderator keeps its exact snapshot until Restore or Regenerate. If no public post remains, the retained digest stays unpublished.

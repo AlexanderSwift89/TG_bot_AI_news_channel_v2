@@ -66,10 +66,10 @@ TOPIC_LABELS_EN = {
 # Topic used for the Sunday digest cover; it is not part of `DAILY_TOPICS`.
 WEEKLY_DIGEST_TOPIC = "weekly_digest"
 
-# First line of every digest body; the UI and `digest_headline()` recognise it as
-# a digest. It is a marker, not the title: the title is the headline that follows.
-WEEKLY_DIGEST_HEADER = "Недельный AI digest:"
-WEEKLY_DIGEST_HEADER_EN = "Weekly AI digest:"
+# Opening of every digest headline. Marker and title share one line:
+# `Недельный дайджест: <название недели>`. The card title is that whole line.
+WEEKLY_DIGEST_HEADER = "Недельный дайджест:"
+WEEKLY_DIGEST_HEADER_EN = "Weekly digest:"
 
 # Shown instead of a headline while a digest has no body yet, or when the body
 # carries nothing but the marker line.
@@ -218,27 +218,106 @@ def topic_label(topic: str, language: str = "ru") -> str:
     return labels.get(topic, topic)
 
 
-def digest_headline(body: str | None, language: str = "ru") -> str:
-    """Title of a weekly digest: the headline its body opens with.
+_GENERIC_HEADLINES = frozenset(
+    {
+        "заголовок",
+        "заголовок одной строкой",
+        "<заголовок одной строкой>",
+        "title",
+        "headline",
+        "название дайджеста",
+        "<название дайджеста>",
+        "<заголовок поста>",
+        "<название рубрики>: <заголовок поста>",
+        "<название, выведенное из текстов постов недели>",
+        "недельный дайджест: <название, выведенное из текстов постов недели>",
+    }
+)
 
-    A digest body starts with `WEEKLY_DIGEST_HEADER` (or its English
-    counterpart) and carries the model-written headline of the week on the next
-    content line. That headline is the digest's title; the week the digest
-    covers belongs to the subtitle, so it is deliberately not spliced in here.
-    A body that is empty or holds nothing but the marker falls back to a
-    neutral label.
+
+def headline_prefix(label: str) -> str:
+    """`LLM и агенты:` — the left-hand side of a required first line."""
+    text = " ".join((label or "").split())
+    if not text:
+        return ""
+    return text if text.endswith(":") else f"{text}:"
+
+
+def _strip_headline_prefixes(first: str, *prefixes: str) -> str:
+    line = first.strip()
+    markers = [headline_prefix(item) for item in prefixes if item]
+    markers.extend([WEEKLY_DIGEST_HEADER, WEEKLY_DIGEST_HEADER_EN])
+    seen: set[str] = set()
+    for marker in markers:
+        if marker in seen:
+            continue
+        seen.add(marker)
+        if line.startswith(marker):
+            return line[len(marker) :].strip()
+    return line
+
+
+def _fit_prefixed_headline(prefix: str, title: str) -> str:
+    prefix = headline_prefix(prefix)
+    title = " ".join((title or "").split())
+    budget = HEADLINE_MAX_CHARS - len(prefix) - (1 if prefix else 0)
+    if budget < 1:
+        return f"{prefix} {title}".strip()[:HEADLINE_MAX_CHARS]
+    if len(title) > budget:
+        title = title[:budget].rstrip(" ,;:-")
+    return f"{prefix} {title}".strip()
+
+
+def ensure_prefixed_headline(
+    body: str,
+    prefix: str,
+    *,
+    fallback_title: str = "",
+) -> str:
+    """Guarantee the first line is `{prefix}: {title}`, idempotently.
+
+    Replaces a copied skeleton word such as «Заголовок». Does not invent a
+    title when the body is empty beyond `fallback_title` or the prefix label.
+    """
+    prefix = headline_prefix(prefix)
+    fallback = " ".join((fallback_title or prefix.rstrip(":")).split())
+    text = (body or "").strip()
+    if not text:
+        return _fit_prefixed_headline(prefix, fallback)
+    first, _, rest = text.partition("\n")
+    title = _strip_headline_prefixes(first, prefix)
+    generic = title.casefold().strip("<>. ")
+    if not title or generic in _GENERIC_HEADLINES:
+        title = fallback
+    line = _fit_prefixed_headline(prefix, title)
+    remainder = rest.lstrip("\n").strip()
+    if remainder:
+        return f"{line}\n\n{remainder}"
+    return line
+
+
+def digest_headline(body: str | None, language: str = "ru") -> str:
+    """Title of a weekly digest: the first line of its body, prefix included.
+
+    A digest opens with `Недельный дайджест: <название>` (English: `Weekly
+    digest: <name>`). That whole line is the card title; the week the digest
+    covers belongs to the subtitle. A body that is empty or holds nothing but
+    the marker falls back to a neutral label without a hanging colon.
     """
 
     fallback = DIGEST_TITLE_FALLBACK_EN if language == "en" else DIGEST_TITLE_FALLBACK
+    preferred = WEEKLY_DIGEST_HEADER_EN if language == "en" else WEEKLY_DIGEST_HEADER
+    markers = (WEEKLY_DIGEST_HEADER, WEEKLY_DIGEST_HEADER_EN)
     for raw_line in str(body or "").splitlines():
         line = raw_line.strip()
-        # A model sometimes writes the marker and the headline on one line.
-        for marker in (WEEKLY_DIGEST_HEADER, WEEKLY_DIGEST_HEADER_EN):
-            if line.startswith(marker):
-                line = line[len(marker):].strip()
         line = line.replace("**", "").replace("__", "").replace("`", "").lstrip("# ").strip()
-        if line:
+        if not line:
+            continue
+        if any(line == marker or line == marker.rstrip(":") for marker in markers):
+            continue
+        if line.startswith(WEEKLY_DIGEST_HEADER) or line.startswith(WEEKLY_DIGEST_HEADER_EN):
             return line[:HEADLINE_MAX_CHARS]
+        return f"{preferred} {line}"[:HEADLINE_MAX_CHARS]
     return fallback
 
 
@@ -308,9 +387,13 @@ class ContentGenerator:
     POST_SYSTEM_PROMPT = (
         "Ты аналитический редактор AI-издания. Пиши самостоятельный аналитический материал "
         "на русском языке. Без мета-описаний процесса («тема дня», «ниже обзор», "
-        "«собрано из источников»). Начинай с факта или вопроса. "
+        "«собрано из источников»). "
+        "Первая строка — заголовок вида «<название рубрики>: <факт или вопрос>»: "
+        "название рубрики копируй дословно из задания, не пиши слова «Тема дня» и "
+        "«Заголовок». "
         "Материал верстается блоками, и разметка так же обязательна, как содержание:\n"
-        f"1) заголовок — первая строка, до {HEADLINE_MAX_CHARS} символов, без точки в конце;\n"
+        f"1) заголовок — первая строка «рубрика: название», до {HEADLINE_MAX_CHARS} "
+        "символов, без точки в конце;\n"
         "2) вводный абзац — 2–3 предложения сразу с главного факта или вопроса;\n"
         f"3) {MIN_SEMANTIC_BLOCKS}–{MAX_SEMANTIC_BLOCKS} смысловых блока: у каждого "
         f"подзаголовок ОТДЕЛЬНОЙ строкой до {SUBHEADING_MAX_CHARS} символов с двоеточием "
@@ -332,8 +415,11 @@ class ContentGenerator:
         "обзор на русском языке: что было главным на неделе, какие сюжеты "
         "повторялись, какие выводы можно сделать. Не пересказывай посты по "
         "очереди и не нумеруй дни. Без мета-описаний процесса сборки и без URL. "
+        "Первая строка — «Недельный дайджест: <название>», где название выведено "
+        "из текстов постов; не копируй слово «Заголовок». "
         "Разметка обязательна и совпадает с разметкой дневного поста:\n"
-        f"1) заголовок — первая строка, до {HEADLINE_MAX_CHARS} символов, без точки в конце;\n"
+        f"1) заголовок — первая строка «Недельный дайджест: <название>», "
+        f"до {HEADLINE_MAX_CHARS} символов, без точки в конце;\n"
         "2) вводный абзац — сквозной тезис недели;\n"
         f"3) {MIN_SEMANTIC_BLOCKS}–{MAX_SEMANTIC_BLOCKS} блока с повторяющимися сюжетами "
         f"недели: подзаголовок ОТДЕЛЬНОЙ строкой до {SUBHEADING_MAX_CHARS} символов "
@@ -612,7 +698,7 @@ class ContentGenerator:
         self.last_editorial_review = {}
         if not items:
             body = (
-                f"Что происходит в теме «{self.topic_label(topic)}»?\n\n"
+                f"{self.topic_label(topic)}: Что происходит в теме?\n\n"
                 "Свежих материалов для разбора сейчас недостаточно. "
                 "Как только источники вернут релевантные публикации, "
                 "здесь появится конкретный анализ тренда."
@@ -631,8 +717,18 @@ class ContentGenerator:
             if text:
                 self.last_content_provider = provider
                 reviewed = self.run_editorial_review(text, topic=topic, sources=sources)
-                return self.enforce_body_length(reviewed), self._source_links_from_items(items)
+                body = ensure_prefixed_headline(
+                    reviewed,
+                    self.topic_label(topic),
+                    fallback_title=self._fallback_post_title(topic),
+                )
+                return self.enforce_body_length(body), self._source_links_from_items(items)
         body, links = self._generate_post_local(items=items, topic=topic)
+        body = ensure_prefixed_headline(
+            body,
+            self.topic_label(topic),
+            fallback_title=self._fallback_post_title(topic),
+        )
         return self.enforce_body_length(body), links
 
     def run_editorial_review(
@@ -862,13 +958,14 @@ class ContentGenerator:
 
         The provider path returns a model-written review of the week; the local
         path keeps the deterministic offline assembly of the same post bodies.
-        Both start with `WEEKLY_DIGEST_HEADER`.
+        Both open with `Недельный дайджест: <название>` on a single first line.
         """
         bodies = [body.strip() for body in post_bodies if body and body.strip()]
         self.last_content_provider = "local"
         self.last_editorial_review = {}
         if not bodies:
             return ""
+        fallback_title = self._digest_title_from_posts(bodies)
         provider = self.resolve_content_provider()
         if provider in LLM_TEXT_PROVIDERS:
             text = self._complete_text(
@@ -888,14 +985,24 @@ class ContentGenerator:
                     sources=[body[:600] for body in bodies],
                     digest=True,
                 )
-                return f"{WEEKLY_DIGEST_HEADER}\n\n{self.enforce_body_length(reviewed)}"
+                prefixed = ensure_prefixed_headline(
+                    reviewed,
+                    WEEKLY_DIGEST_HEADER,
+                    fallback_title=fallback_title,
+                )
+                return self.enforce_body_length(prefixed)
         self._log_prompt(
             kind="weekly_digest",
             provider="local",
             system_prompt=self.DIGEST_SYSTEM_PROMPT,
             user_prompt=self._build_digest_prompt(bodies=bodies, week_key=week_key),
         )
-        return "\n\n".join([WEEKLY_DIGEST_HEADER, *bodies])
+        headline = ensure_prefixed_headline(
+            fallback_title,
+            WEEKLY_DIGEST_HEADER,
+            fallback_title=DIGEST_TITLE_FALLBACK,
+        )
+        return "\n\n".join([headline, *bodies])
 
     def _build_digest_prompt(self, bodies: list[str], week_key: str) -> str:
         min_chars = self.settings.post_body_min_chars
@@ -907,7 +1014,8 @@ class ContentGenerator:
             "",
             "Содержательные требования:",
             "- собери связный обзор недели, а не пересказ постов по очереди;",
-            "- заголовок — главный итог недели, без мета-фраз вроде «дайджест недели»;",
+            "- первая строка строго «Недельный дайджест: » + название, выведенное "
+            "из текстов постов ниже; не копируй слово «Заголовок»;",
             "- конкретно и по делу, без воды;",
             f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
             "- опирайся только на приведённые публикации, не выдумывай факты.",
@@ -924,6 +1032,8 @@ class ContentGenerator:
         *,
         kind: str = "post_translation",
         digest: bool = False,
+        topic_label: str = "",
+        topic_label_en: str = "",
     ) -> str | None:
         """English edition of an already generated Russian body.
 
@@ -940,7 +1050,15 @@ class ContentGenerator:
             self.last_translation_provider = None
             self.last_translation_error = "source body is empty"
             return None
-        header, source = self._split_digest_header(source) if digest else ("", source)
+        header, source = ("", source)
+        if digest:
+            header, source = self._split_digest_header(source)
+        elif topic_label:
+            header, source = self._split_prefixed_headline(
+                source,
+                ru_prefix=topic_label,
+                en_prefix=topic_label_en or topic_label,
+            )
         prompt = self._build_translation_prompt(source)
         provider = self.resolve_content_provider()
         if provider in LLM_TEXT_PROVIDERS:
@@ -972,16 +1090,41 @@ class ContentGenerator:
         return self._compose_translation(header, self._translate_local(source))
 
     @staticmethod
+    def _split_prefixed_headline(
+        body: str,
+        *,
+        ru_prefix: str,
+        en_prefix: str,
+    ) -> tuple[str, str]:
+        """Detach a required first-line prefix so it is not translated ad hoc."""
+        ru = headline_prefix(ru_prefix)
+        en = headline_prefix(en_prefix) or ru
+        first, _, rest = (body or "").strip().partition("\n")
+        first = first.strip()
+        if ru and first.startswith(ru):
+            name = first[len(ru) :].strip()
+            remainder = f"{name}\n{rest}".strip() if name else rest.strip()
+            return en, remainder
+        return en, body
+
+    @staticmethod
     def _split_digest_header(body: str) -> tuple[str, str]:
         """Detach the Russian digest marker so it is not translated ad hoc."""
-        if not body.startswith(WEEKLY_DIGEST_HEADER):
-            return "", body
-        remainder = body[len(WEEKLY_DIGEST_HEADER):].strip()
-        return WEEKLY_DIGEST_HEADER_EN, remainder
+        return ContentGenerator._split_prefixed_headline(
+            body,
+            ru_prefix=WEEKLY_DIGEST_HEADER,
+            en_prefix=WEEKLY_DIGEST_HEADER_EN,
+        )
 
     @staticmethod
     def _compose_translation(header: str, body: str) -> str:
-        return f"{header}\n\n{body}" if header else body
+        text = (body or "").strip()
+        prefix = headline_prefix(header)
+        if not prefix:
+            return text
+        if not text:
+            return prefix.rstrip(":")
+        return ensure_prefixed_headline(text, prefix, fallback_title=prefix.rstrip(":"))
 
     def _build_translation_prompt(self, body_ru: str) -> str:
         min_chars = self.settings.post_body_min_chars
@@ -1334,16 +1477,33 @@ class ContentGenerator:
         text = re.sub(r"\n{3,}", "\n\n", text)
         return normalize_structure(text)
 
+    def _fallback_post_title(self, topic: str) -> str:
+        return f"Что меняется в теме «{self.topic_label(topic)}»"
+
+    @staticmethod
+    def _digest_title_from_posts(bodies: list[str]) -> str:
+        for body in bodies:
+            for raw in body.splitlines():
+                line = raw.strip()
+                if not line:
+                    continue
+                title = _strip_headline_prefixes(line)
+                if title and title.casefold().strip("<>. ") not in _GENERIC_HEADLINES:
+                    return title
+        return DIGEST_TITLE_FALLBACK
+
     @staticmethod
     def _local_headline(lead_fact: str, label: str) -> str:
         cleaned = lead_fact.strip().rstrip(".")
         if cleaned.endswith("?"):
-            return cleaned
-        words = cleaned.split()
-        if len(words) >= 6:
-            short = " ".join(words[:10]).rstrip(",:;.")
-            return short
-        return f"Что меняется в теме «{label}»"
+            title = cleaned
+        else:
+            words = cleaned.split()
+            if len(words) >= 6:
+                title = " ".join(words[:10]).rstrip(",:;.")
+            else:
+                title = f"Что меняется в теме «{label}»"
+        return ensure_prefixed_headline(title, label, fallback_title=title)
 
     @staticmethod
     def _generate_image_local(prompt: str) -> str | None:
@@ -1750,7 +1910,9 @@ class ContentGenerator:
             "",
             "Содержательные требования:",
             "- пиши как самостоятельный аналитический материал, а не техническую сводку;",
-            "- заголовок — факт или вопрос, без мета-фраз вроде «тема дня» / «обзор источников»;",
+            f"- первая строка строго «{self.topic_label(topic)}: » + заголовок-факт "
+            "или вопрос; название рубрики копируй дословно, не пиши «Тема дня» и "
+            "«Заголовок»;",
             "- каждый блок сообщает то, чего читатель не знал: компании, продукты, цифры, практики;",
             "- конкретно и по делу, без воды;",
             f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",

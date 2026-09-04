@@ -61,7 +61,7 @@ MODERATOR_TOKEN=change-me-token
 SCHEDULER_ENABLED=false
 SOURCE_PROVIDER=local
 DAILY_TOPICS=["llm_and_agents","ai_in_business","ai_in_development","robotics_and_hardware","ai_regulation_and_security"]
-TOPIC_KEYWORDS={"llm_and_agents":["llm","agent","copilot","gpt","claude","prompt"],"ai_in_business":["startup","funding","enterprise","рынок","бизнес","productivity"],"ai_in_development":["open source","framework","model release","api","benchmark","sdk"],"robotics_and_hardware":["robot","drone","chip","npu","gpu","edge ai"],"ai_regulation_and_security":["safety","regulation","compliance","ethics","privacy","risk"]}
+TOPIC_KEYWORDS={"llm_and_agents":["llm","agent","copilot","gpt","claude","prompt","агент","промпт","нейросет","языков"],"ai_in_business":["startup","funding","enterprise","рынок","бизнес","productivity","стартап","внедрен","корпоратив"],"ai_in_development":["open source","framework","model release","api","benchmark","sdk","фреймворк","релиз","открыт","разработк"],"robotics_and_hardware":["robot","drone","chip","npu","gpu","edge ai","робот","роботов","дрон","чип","железо","нейроморф"],"ai_regulation_and_security":["safety","regulation","compliance","ethics","privacy","risk","регулирован","этик","безопасност","конфиденциальн","риск"]}
 RSS_URLS=[]
 GNEWS_API_KEY=
 SQLITE_PATH=data/service.sqlite3
@@ -157,7 +157,7 @@ Behavior:
 - Mon-Fri: scheduler prepares/uses the daily draft from the draft window and, at/after publish time with `SCHEDULER_AUTO_PUBLISH_APPROVED=true`, publishes once its state is `approved`.
 - A moderator-chosen publication moment overrides `PUBLISH_TIME` for its own draft. Set it in **Editorial desk -> Время публикации** or with `POST /api/moderation/{draft_id}/schedule` (`{"publish_at":"2026-09-02T18:45"}`, local time in `TIMEZONE`). Until it arrives a tick returns `waiting_manual_publish_time` and publishes nothing; at/after it the tick publishes and reports `scheduled_published`. Due moments are honoured before the calendar rules, so a scheduled post also goes out on a Saturday. **Отменить план** (`/unschedule`) returns the draft to the calendar rule; publishing, `reject`, `reopen`, and `regenerate` clear the moment on their own.
 - Sat: skip day. It stays a skip day when a manual Saturday draft is `approved` and carries no manual publication moment — such a post is published by the moderator. Giving it a moment is how a tick publishes it on that day.
-- Sun: builds a digest over the Monday-Saturday window of that week as `awaiting_moderation/unpublished`. It stores `week_key` as the Sunday ISO date. With DeepSeek/GigaChat configured, `body_ru` is a model-written review of the week's published posts; the offline local provider keeps the deterministic assembly of the post bodies. Both begin with `Недельный AI digest:`. The digest also gets its own cover in `weekly_summaries.image_url`; a failure there returns `digest_generation_failed` with the provider reason. It becomes public only after **Approve** and **Publish**; then its Sunday `week_key` places it above the week's daily posts.
+- Sun: builds a digest over the Monday-Saturday window of that week as `awaiting_moderation/unpublished`. It stores `week_key` as the Sunday ISO date. With DeepSeek/GigaChat configured, `body_ru` is a model-written review of the week's published posts; the offline local provider keeps the deterministic assembly of the post bodies. Both open with a single line `Недельный дайджест: <title derived from the week's posts>`; that line is the card title, and the covered week goes in the subtitle (`window_start`/`window_end` in the public API). The digest also gets its own cover in `weekly_summaries.image_url`; a failure there returns `digest_generation_failed` with the provider reason. It becomes public only after **Approve** and **Publish**; then its Sunday `week_key` places it above the week's daily posts.
 - When generation fails (most often a provider error while the mandatory cover is produced), no draft row is written. The tick returns `daily_generation_failed` with the provider reason, and the same reason is reported as `last_error` and a failed `scheduler` stage by `GET /api/pipeline/status/latest`. The reason is kept in memory only and is lost on restart.
 - Moderation reminders are emitted only to process stdout.
 - The weekday-to-topic mapping comes from the moderator's topic plan (see 7.8). Until a plan is saved it is derived from `.env`: Monday-Friday use `DAILY_TOPICS[0]` through `[4]`. A manual Saturday post reuses Friday's topic, because the weekday index is clamped to the number of scheduled days.
@@ -168,7 +168,7 @@ Behavior:
 The default local profile (`SOURCE_PROVIDER=local` or `auto` with empty RSS/GNews, `CONTENT_PROVIDER=auto` without text-LLM keys, `IMAGE_PROVIDER=auto` without YandexART keys) is supposed to look like a daily review, not like a source-collector dump.
 
 After `POST /ops/ingest` → approve → `POST /ops/publish-approved` (or a scheduler tick after approve), the public feed should show:
-- a Russian headline that starts with a fact or question (first line of `body_ru`), without the meta phrase `Тема дня:` and without `RSS item from ...`;
+- a Russian headline of the form `<day's topic>: <fact or question>` (first line of `body_ru`), without the meta phrase `Тема дня:` and without `RSS item from ...`;
 - an analytical `body_ru` built from current article titles and RSS/GNews descriptions, laid out as blocks separated by blank lines -- a headline line, a lead paragraph, 2-4 blocks each opening with its own subheading line ending in a colon, and a `Что это значит для индустрии:` block followed by the verdict -- not a wall of text and not a numbered list of feed URLs;
 - a publication meta line like `Публикация: HH:MM · D месяц YYYY · Язык: RU · ИИ: Local/Local` (the credit matches the selected providers);
 - a numbered `Статьи-источники` block with unique article-title hyperlinks to current permalinks, not visible raw URLs and not repeated sources; the first three links are visible immediately, the rest stay collapsed under «Ещё N источников» until expanded;
@@ -179,6 +179,7 @@ After moderator login, **Daily brief** is filled from the latest draft metadata 
 - **Sources** — `RSS: N · GNews: M · Selected: K`;
 - **Language quota** — the shares the material was built to plus `met` or `fallback`,
   and for a fallback the requested and available counts per language;
+  next to it, `selected` / `pool` / `feed` RU/EN counts, so a broken split is distinguishable from an empty RU pool;
 - **Moderation** — the actual draft state (`Awaiting decision`, `Published`, and so on).
 
 Moderator also sees generation prompt logs:
@@ -600,7 +601,9 @@ curl -sS -X POST "$BASE_URL/api/moderation/quota"   -H "X-Moderator-Token: $MODE
 ```
 
 5. Build the day's draft and open the daily brief: the `Языковая квота` line shows the
-   quota the material was built to, plus `(met)` or `(fallback)` with the reason.
+   quota the material was built to, plus `(met)` or `(fallback)` with the reason, and
+   the `selected` / `pool` / `feed` RU/EN counts. English-locale headlines are not
+   evidence of an EN-only pool — check `source_links[].language`.
 
 The quota is stored in `runtime_settings` under the `language_quota` key and survives a
 restart. `Вернуть из конфигурации` (`POST /api/moderation/quota/reset`) deletes the

@@ -52,6 +52,8 @@ def test_draft_carries_the_english_edition(
     metadata = json.loads(row["metadata_json"])
     assert metadata["translation_provider"] == "local"
     assert metadata["topic_label_en"]
+    assert draft.body_ru.startswith(f"{metadata['topic_label']}:")
+    assert draft.body_en.startswith(f"{metadata['topic_label_en']}:")
     assert "translation_error" not in metadata
 
 

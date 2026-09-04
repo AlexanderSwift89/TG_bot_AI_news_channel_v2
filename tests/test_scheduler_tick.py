@@ -184,7 +184,7 @@ def test_scheduler_builds_sunday_digest_from_previous_week(
         ("2026-08-09",),
     ).fetchone()
     assert digest is not None
-    assert digest["body_ru"].startswith("Недельный AI digest:")
+    assert digest["body_ru"].startswith("Недельный дайджест:")
     sunday_posts = service.db.conn.execute(
         "SELECT COUNT(*) AS count FROM published_posts WHERE post_date = ?",
         ("2026-08-09",),

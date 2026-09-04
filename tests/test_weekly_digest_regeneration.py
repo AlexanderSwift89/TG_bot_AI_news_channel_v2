@@ -58,7 +58,7 @@ def test_scheduled_sunday_digest_gets_a_cover(
     assert service.run_scheduler_tick(now=sunday)["action"] == "digest_built"
 
     row = digest_row(service)
-    assert row["body_ru"].startswith("Недельный AI digest:")
+    assert row["body_ru"].startswith("Недельный дайджест:")
     assert row["image_url"]
     assert row["state"] == "awaiting_moderation"
     assert row["visibility"] == "unpublished"
@@ -95,7 +95,7 @@ def test_digest_regeneration_rebuilds_body_and_cover_from_the_week(
     after = digest_row(service)
     assert result["image_url"] == "data:image/png;base64,RGlnZXN0"
     assert after["image_url"] != before["image_url"]
-    assert after["body_ru"].startswith("Недельный AI digest:")
+    assert after["body_ru"].startswith("Недельный дайджест:")
     # The digest is derived from the published posts of that week.
     for post_date in WEEKDAYS:
         body = service.db.conn.execute(

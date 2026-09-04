@@ -70,11 +70,26 @@ class Settings(BaseSettings):
     )
     topic_keywords: dict[str, list[str]] = Field(
         default_factory=lambda: {
-            "llm_and_agents": ["llm", "agent", "copilot", "gpt", "claude", "prompt"],
-            "ai_in_business": ["startup", "funding", "enterprise", "рынок", "бизнес", "productivity"],
-            "ai_in_development": ["open source", "framework", "model release", "api", "benchmark", "sdk"],
-            "robotics_and_hardware": ["robot", "drone", "chip", "npu", "gpu", "edge ai"],
-            "ai_regulation_and_security": ["safety", "regulation", "compliance", "ethics", "privacy", "risk"],
+            "llm_and_agents": [
+                "llm", "agent", "copilot", "gpt", "claude", "prompt",
+                "агент", "промпт", "нейросет", "языков",
+            ],
+            "ai_in_business": [
+                "startup", "funding", "enterprise", "рынок", "бизнес", "productivity",
+                "стартап", "внедрен", "корпоратив",
+            ],
+            "ai_in_development": [
+                "open source", "framework", "model release", "api", "benchmark", "sdk",
+                "фреймворк", "релиз", "открыт", "разработк",
+            ],
+            "robotics_and_hardware": [
+                "robot", "drone", "chip", "npu", "gpu", "edge ai",
+                "робот", "роботов", "дрон", "чип", "железо", "нейроморф",
+            ],
+            "ai_regulation_and_security": [
+                "safety", "regulation", "compliance", "ethics", "privacy", "risk",
+                "регулирован", "этик", "безопасност", "конфиденциальн", "риск",
+            ],
         }
     )
     topic_selection_min_items: int = Field(default=3, ge=1, le=20)

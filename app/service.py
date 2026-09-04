@@ -20,11 +20,13 @@ from app.auth_accounts import bootstrap_account, reconcile_admin_email, reset_ac
 from app.config import Settings
 from app.content_generation import (
     CONTENT_PROVIDER_CHOICES,
+    DIGEST_TITLE_FALLBACK,
     IMAGE_PROVIDER_CHOICES,
     LLM_TEXT_PROVIDERS,
     WEEKLY_DIGEST_HEADER,
     WEEKLY_DIGEST_TOPIC,
     ContentGenerator,
+    ensure_prefixed_headline,
 )
 from app.db import Database
 from app.dedup import (
@@ -918,7 +920,16 @@ class AINewsService:
             metadata = {}
 
         self.generator.drain_prompt_logs()
-        body_en = self.generator.translate_to_en(row["body_ru"])
+        topic = str(metadata.get("topic") or "")
+        body_en = self.generator.translate_to_en(
+            row["body_ru"],
+            topic_label=str(
+                metadata.get("topic_label") or self.generator.topic_label(topic)
+            ),
+            topic_label_en=str(
+                metadata.get("topic_label_en") or self.generator.topic_label(topic, "en")
+            ),
+        )
         # The English headlines of the sources belong to the same edition, so a
         # rebuild refreshes them together with the body.
         source_links = self.generator.translate_source_titles(
@@ -1318,7 +1329,11 @@ class AINewsService:
         body, source_links = self.generator.generate_post(selected, topic=resolved_topic)
         editorial_review = self.generator.last_editorial_review
         source_links = self.generator.translate_source_titles(source_links)
-        body_en = self.generator.translate_to_en(body)
+        body_en = self.generator.translate_to_en(
+            body,
+            topic_label=self.generator.topic_label(resolved_topic),
+            topic_label_en=self.generator.topic_label(resolved_topic, "en"),
+        )
         translation_error = self.generator.last_translation_error
         translation_inherited = False
         if not body_en and fallback_body_en:
@@ -1352,6 +1367,12 @@ class AINewsService:
             # was actually built to -- otherwise a stored fallback reason would be
             # read against a quota that never produced it.
             "quota_ru_percent": str(self.ru_percent),
+            "feed_ru": str(sum(1 for item in normalized if item.language == "ru")),
+            "feed_en": str(sum(1 for item in normalized if item.language == "en")),
+            "pool_ru": str(sum(1 for item in candidate_pool if item.language == "ru")),
+            "pool_en": str(sum(1 for item in candidate_pool if item.language == "en")),
+            "selected_ru": str(sum(1 for item in selected if item.language == "ru")),
+            "selected_en": str(sum(1 for item in selected if item.language == "en")),
             "rss_count": str(rss_count),
             "gnews_count": str(gnews_count),
             "selected_count": str(len(source_links)),
@@ -2793,10 +2814,6 @@ class AINewsService:
         stored_body = str(row["body_ru"] or "")
         if not stored_body.strip():
             raise ValueError("digest has no Russian text to review")
-        # The header is the digest's fixed opening, not prose for the editor to weigh.
-        body = stored_body
-        if body.startswith(WEEKLY_DIGEST_HEADER):
-            body = body[len(WEEKLY_DIGEST_HEADER):].lstrip("\n")
 
         window = [item.isoformat() for item in digest_window_dates(sunday)]
         placeholders = ",".join(["?"] * len(window))
@@ -2812,7 +2829,7 @@ class AINewsService:
         metadata = self._digest_metadata(row["metadata_json"])
         self.generator.drain_prompt_logs()
         reviewed = self.generator.run_editorial_review(
-            body,
+            stored_body,
             topic=WEEKLY_DIGEST_TOPIC,
             sources=[str(item["body_ru"])[:600] for item in source_rows],
             digest=True,
@@ -2841,7 +2858,12 @@ class AINewsService:
             self.db.conn.commit()
             raise ValueError(f"editorial review failed: {detail}")
 
-        new_body = f"{WEEKLY_DIGEST_HEADER}\n\n{self.generator.enforce_body_length(reviewed)}"
+        new_body = ensure_prefixed_headline(
+            reviewed,
+            WEEKLY_DIGEST_HEADER,
+            fallback_title=DIGEST_TITLE_FALLBACK,
+        )
+        new_body = self.generator.enforce_body_length(new_body)
         body_changed = new_body.strip() != stored_body.strip()
         metadata.update(editorial_review_metadata(review))
         previous_cycles = 0

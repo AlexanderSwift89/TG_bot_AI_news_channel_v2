@@ -140,8 +140,8 @@ def test_the_revised_text_replaces_the_stored_russian_edition(settings: Settings
     assert "Переписанная редакция" in stored["body_ru"]
     # Russian is the source of truth, so the English edition follows it. The stored
     # text is padded to the minimum length, so it starts with -- rather than equals --
-    # what the provider returned.
-    assert stored["body_en"].startswith("Reviewed English edition")
+    # what the provider returned. The translator reattaches the English rubric prefix.
+    assert stored["body_en"].startswith("LLM and agents: Reviewed English edition")
 
 
 def test_the_cover_and_the_sources_are_left_alone(settings: Settings) -> None:

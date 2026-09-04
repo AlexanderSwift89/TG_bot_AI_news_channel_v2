@@ -643,6 +643,13 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         if quota_reason:
             quota = f"{quota} · {quota_reason[:200]}"
         selected = metadata.get("selected_count") or str(len(links))
+        selected_ru = metadata.get("selected_ru")
+        if selected_ru is not None:
+            quota = (
+                f"{quota} · selected RU {selected_ru} / EN {metadata.get('selected_en', '?')}"
+                f" · pool RU {metadata.get('pool_ru', '?')} / EN {metadata.get('pool_en', '?')}"
+                f" · feed RU {metadata.get('feed_ru', '?')} / EN {metadata.get('feed_en', '?')}"
+            )
         sources = f"RSS: {rss_count} · GNews: {gnews_count} · Selected: {selected}"
         warnings = (metadata.get("source_warnings") or "").strip()
         if warnings:
@@ -670,7 +677,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         stripped = (text or "").strip()
         line = stripped.splitlines()[0] if stripped else fallback
         line = line.replace("**", "").replace("__", "").replace("`", "").lstrip("# ")
-        return line[:110]
+        return line[:140]
 
     def moderation_error_status(detail: str) -> int:
         if detail.startswith("publication is already in status"):

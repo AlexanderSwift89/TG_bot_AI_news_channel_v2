@@ -319,7 +319,7 @@ class SourceClient:
             return None
         summary = _item_summary(node)
         published_at = self._parse_datetime(_item_published_raw(node))
-        language = self._guess_language(f"{title} {summary}")
+        language = self._guess_language(f"{title} {summary}", url)
         return RawNewsItem(
             source_name=feed_url,
             title=title,
@@ -368,7 +368,7 @@ class SourceClient:
                 continue
             published_at = self._parse_datetime(str(article.get("publishedAt") or ""))
             summary = _plain_text(str(article.get("description") or article.get("content") or ""))
-            language = self._guess_language(f"{title} {summary}")
+            language = self._guess_language(f"{title} {summary}", url)
             items.append(
                 RawNewsItem(
                     source_name="gnews",
@@ -395,8 +395,21 @@ class SourceClient:
             return utc_now_naive()
 
     @staticmethod
-    def _guess_language(text: str) -> str:
+    def _host_looks_russian(url: str) -> bool:
+        host = (urlsplit(url).netloc or "").lower()
+        if host.startswith("www."):
+            host = host[4:]
+        if not host:
+            return False
+        if host == "habr.com" or host.endswith(".habr.com"):
+            return True
+        return host.endswith(".ru") or host.endswith(".su") or host.endswith(".xn--p1ai")
+
+    @staticmethod
+    def _guess_language(text: str, url: str = "") -> str:
         for ch in text:
             if "а" <= ch.lower() <= "я" or ch.lower() == "ё":
                 return "ru"
+        if SourceClient._host_looks_russian(url):
+            return "ru"
         return "en"

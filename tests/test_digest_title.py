@@ -24,13 +24,13 @@ INDEX_HTML = Path(__file__).resolve().parents[1] / "app" / "static" / "index.htm
 def test_digest_headline_reads_the_line_after_the_marker() -> None:
     body = f"{WEEKLY_DIGEST_HEADER}\n\n**Неделя больших моделей**\n\nВводный абзац недели."
 
-    assert digest_headline(body) == "Неделя больших моделей"
+    assert digest_headline(body) == f"{WEEKLY_DIGEST_HEADER} Неделя больших моделей"
 
 
 def test_digest_headline_handles_a_marker_written_inline() -> None:
     body = f"{WEEKLY_DIGEST_HEADER_EN} The week of open weights\n\nOpening paragraph."
 
-    assert digest_headline(body, "en") == "The week of open weights"
+    assert digest_headline(body, "en") == f"{WEEKLY_DIGEST_HEADER_EN} The week of open weights"
 
 
 def test_digest_headline_falls_back_when_the_body_carries_no_headline() -> None:
@@ -40,10 +40,10 @@ def test_digest_headline_falls_back_when_the_body_carries_no_headline() -> None:
 
 def test_digest_headline_never_carries_the_week_it_covers() -> None:
     """The week belongs to the subtitle, so it must not leak into the title."""
-    body = f"{WEEKLY_DIGEST_HEADER}\n\nАгенты выходят в продакшн\n\nВводный абзац."
+    body = f"{WEEKLY_DIGEST_HEADER} Агенты выходят в продакшн\n\nВводный абзац."
 
     assert "2026" not in digest_headline(body)
-    assert "неделя" not in digest_headline(body).casefold()
+    assert digest_headline(body).startswith(WEEKLY_DIGEST_HEADER)
 
 
 def test_digest_window_bounds_cover_monday_to_sunday() -> None:
@@ -122,7 +122,7 @@ def test_public_digest_carries_a_headline_title_and_the_week_it_covers(
     assert digest["title_ru"] == digest["title"]
     # The old synthetic title spelled the week out; it now lives in the subtitle.
     assert week_key not in digest["title_ru"]
-    assert not digest["title_ru"].startswith(WEEKLY_DIGEST_HEADER)
+    assert digest["title_ru"].startswith(WEEKLY_DIGEST_HEADER)
     assert digest["window_start"] == window[0]
     assert digest["window_end"] == week_key
 

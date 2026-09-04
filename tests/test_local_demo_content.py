@@ -259,6 +259,7 @@ def test_offline_ingest_builds_review_cover_and_source_metrics() -> None:
     draft = service.ingest_from_sources(scheduled_post_date="2026-08-17")
 
     assert "RSS item from" not in draft.body_ru
+    assert draft.body_ru.startswith("LLM и агенты:")
     assert "Тема дня:" not in draft.body_ru
     assert "Что это значит для индустрии:" in draft.body_ru
     assert "\n-" not in draft.body_ru
@@ -343,6 +344,7 @@ def test_published_local_post_is_review_not_rss_plumbing() -> None:
     assert payload is not None
     assert "RSS item from" not in payload["body_ru"]
     assert "Тема дня:" not in payload["title"]
+    assert payload["title"].startswith("LLM и агенты:")
     assert "Что это значит для индустрии:" in payload["body_ru"]
     assert payload["image_url"].startswith("data:image/svg+xml;base64,")
     assert payload["source_links"]

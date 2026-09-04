@@ -258,6 +258,8 @@ def test_the_digest_skeleton_asks_for_week_wide_blocks_and_the_same_closing_line
     digest_prompt = generator._build_digest_prompt(bodies=["Пост недели."], week_key="2026-08-30")
 
     assert "\n".join(render_structure_template(digest=True)) in digest_prompt
+    assert "Недельный дайджест: <название, выведенное из текстов постов недели>" in digest_prompt
+    assert "<Заголовок одной строкой>" not in digest_prompt
     assert "повторяющийся сюжет недели" in digest_prompt
     assert CONCLUSION_HEADING in digest_prompt
 
@@ -314,6 +316,7 @@ def test_the_offline_writer_produces_a_body_that_satisfies_the_contract(
     report = analyze_structure(body)
 
     assert report.has_headline
+    assert body.splitlines()[0].startswith("LLM и агенты:")
     assert len(report.subheadings) >= 2
     assert report.has_conclusion
     # The conclusion heading is a block of its own, with the verdict after it.
@@ -326,3 +329,35 @@ def test_the_console_repairs_the_same_layout_for_bodies_stored_before_the_contra
 
     assert "function normalizeDisplayStructure" in page
     assert "return normalizeDisplayStructure(stripped);" in page
+    assert "const DIGEST_LEAD_LINES = 1;" in page
+    assert "keepHeadline" in page
+
+
+def test_a_topic_prefixed_headline_is_not_split_off_as_a_subheading() -> None:
+    headline = "LLM и агенты: Оркестраторы выходят из лабораторий в продакшен"
+    intro = "Команды переносят мультиагентные схемы в рабочие контуры."
+    body = f"{headline}\n\n{intro}"
+
+    assert normalize_structure(body) == body
+    assert analyze_structure(body).headline == headline
+
+
+def test_the_author_prompt_asks_for_the_rubric_prefix(settings: Settings) -> None:
+    generator = ContentGenerator(settings=settings)
+    items = normalize_items(
+        [
+            RawNewsItem(
+                source_name="rss",
+                title="Оркестратор агентов вышел в открытый доступ",
+                url="https://example.com/a",
+                language="ru",
+                published_at=datetime.now(UTC).replace(tzinfo=None),
+                summary="Планировщик задач для мультиагентных систем.",
+            )
+        ]
+    )
+    prompt = generator._build_summary_prompt(items=items, topic="llm_and_agents")
+
+    assert "LLM и агенты:" in prompt
+    assert "<Заголовок одной строкой>" not in prompt
+    assert "не пиши «Тема дня»" in prompt

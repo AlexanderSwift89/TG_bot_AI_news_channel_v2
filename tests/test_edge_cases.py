@@ -303,6 +303,7 @@ def test_daily_draft_contains_topic_metadata(service: AINewsService, sample_raw_
 def test_local_generator_builds_summary_not_raw_links(service: AINewsService, sample_raw_items) -> None:
     draft = service.ingest_and_prepare(sample_raw_items, topic="ai_in_business")
     assert "Тема дня: ИИ в бизнесе." not in draft.body_ru
+    assert draft.body_ru.startswith("ИИ в бизнесе:")
     assert "Что это значит для индустрии:" in draft.body_ru
     assert "В центре повестки" not in draft.body_ru
     assert "\n-" not in draft.body_ru

@@ -41,7 +41,7 @@ MAX_SCORE = 5
 CONCLUSION_HEADING = "Что это значит для индустрии:"
 CONCLUSION_HEADING_EN = "What this means for the industry:"
 
-HEADLINE_MAX_CHARS = 90
+HEADLINE_MAX_CHARS = 120
 SUBHEADING_MAX_CHARS = 70
 PARAGRAPH_MAX_CHARS = 700
 MIN_SEMANTIC_BLOCKS = 2
@@ -94,16 +94,18 @@ _STRUCTURE = QualityCriterion(
     key="structure",
     title="Структура",
     rule=(
-        "заголовок отдельной строкой; вводный абзац; "
+        "заголовок отдельной первой строкой в формате «рубрика: название» "
+        "(для дайджеста «Недельный дайджест: название»); вводный абзац; "
         f"{MIN_SEMANTIC_BLOCKS}–{MAX_SEMANTIC_BLOCKS} смысловых блока, у каждого "
         "подзаголовок отдельной строкой с двоеточием и следующий за ним абзац; "
         f"финальный блок, открывающийся строкой «{CONCLUSION_HEADING}»; "
         "между всеми блоками — пустая строка"
     ),
     blocker=(
-        "нет заголовка отдельной строкой, нет финального блока с выводом, "
-        "подзаголовок стоит в одной строке с текстом абзаца или материал идёт "
-        "сплошным полотном без пустых строк между блоками"
+        "нет заголовка отдельной строкой, заголовок — голое слово «Заголовок», "
+        "нет финального блока с выводом, подзаголовок стоит в одной строке с "
+        "текстом абзаца или материал идёт сплошным полотном без пустых строк "
+        "между блоками"
     ),
 )
 
@@ -122,7 +124,9 @@ _NO_META = QualityCriterion(
     title="Без мета-описаний",
     rule=(
         "нет фраз о процессе сборки («тема дня», «ниже обзор», «собрано из "
-        "источников»), нет нумерации источников"
+        "источников»), нет нумерации источников; префикс названия рубрики или "
+        "«Недельный дайджест:» в первой строке — обязательная часть заголовка, "
+        "а не мета-описание"
     ),
     blocker="в тексте описан процесс подготовки материала",
 )
@@ -194,11 +198,25 @@ def render_structure_template(*, digest: bool = False) -> list[str]:
         if digest
         else "конкретная практика, решение или событие"
     )
+    headline = (
+        "Недельный дайджест: <название, выведенное из текстов постов недели>"
+        if digest
+        else "<Название рубрики>: <заголовок поста>"
+    )
+    headline_rule = (
+        "заголовок — первая строка вида «Недельный дайджест: <название>», "
+        f"до {HEADLINE_MAX_CHARS} символов, без точки в конце; не копируй слово "
+        "«Заголовок»;"
+        if digest
+        else "заголовок — первая строка вида «<Название рубрики>: <заголовок поста>», "
+        f"до {HEADLINE_MAX_CHARS} символов, без точки в конце; название рубрики "
+        "копируй дословно, не пиши слова «Тема дня» и «Заголовок»;"
+    )
     return [
         f"Обязательная разметка {subject} — блоки строго в этом порядке, каждый "
         "отделён от соседнего пустой строкой:",
         "",
-        "<Заголовок одной строкой>",
+        headline,
         "",
         "<Вводный абзац>",
         "",
@@ -215,7 +233,7 @@ def render_structure_template(*, digest: bool = False) -> list[str]:
         "<Абзац с выводом>",
         "",
         "Правила разметки:",
-        f"- заголовок — первая строка, до {HEADLINE_MAX_CHARS} символов, без точки в конце;",
+        f"- {headline_rule}",
         f"- вводный абзац — 2–3 предложения, первое из них даёт {lead};",
         f"- смысловых блоков {MIN_SEMANTIC_BLOCKS}–{MAX_SEMANTIC_BLOCKS}, в каждом — "
         f"{block_topic};",
@@ -656,7 +674,7 @@ def _split_inline_heading(line: str) -> tuple[str, str]:
     return heading, match.group(2).strip()
 
 
-def _normalize_block(block: str) -> list[str]:
+def _normalize_block(block: str, *, preserve_capital_headline: bool = False) -> list[str]:
     result: list[str] = []
     sentences: list[str] = []
 
@@ -682,11 +700,20 @@ def _normalize_block(block: str) -> list[str]:
             continue
         heading, remainder = _split_inline_heading(line)
         if heading:
+            if (
+                preserve_capital_headline
+                and remainder[:1].isupper()
+            ):
+                sentences.append(line)
+                preserve_capital_headline = False
+                continue
             flush()
             result.append(heading)
             sentences.append(remainder)
+            preserve_capital_headline = False
             continue
         sentences.append(line)
+        preserve_capital_headline = False
     flush()
     return [item for item in result if item]
 
@@ -709,8 +736,14 @@ def normalize_structure(text: str) -> str:
         return ""
     source = _CONCLUSION_INLINE.sub(lambda match: f"\n\n{match.group(1)}:\n\n", source)
     blocks: list[str] = []
-    for raw_block in re.split(r"\n{2,}", source):
-        blocks.extend(_normalize_block(raw_block))
+    for index, raw_block in enumerate(re.split(r"\n{2,}", source)):
+        # A topic-prefixed headline ("LLM и агенты: Оркестраторы …") matches the
+        # glued-subheading regex. Keep the first block intact when the remainder
+        # starts with a capital — that is a title, not a paragraph glued to a
+        # subheading (those continue in lowercase).
+        blocks.extend(
+            _normalize_block(raw_block, preserve_capital_headline=index == 0)
+        )
     return "\n\n".join(blocks)
 
 

@@ -2884,7 +2884,7 @@
         "providers.saveFailed": "Не удалось сохранить провайдеров: {detail}",
         "nav.tabTopics": "Тематики",
         "topics.catalogueTitle": "Справочник тем",
-        "topics.catalogueLede": "Названия попадают в карточку материала и в промпты генерации, ключевые слова \u2014 в запрос к источникам и в отбор новостей.",
+        "topics.catalogueLede": "Названия попадают в карточку материала и в промпты генерации, ключевые слова \u2014 в запрос к источникам и в отбор новостей. Для русской ленты добавляйте стемы на обоих языках (робот, дрон, чип \u2014 не только robot).",
         "topics.scheduleTitle": "Расписание недели",
         "topics.weekendNote": "Суббота повторяет тему пятницы, воскресенье занято недельным дайджестом.",
         "topics.nameRu": "Название (RU)",
@@ -3376,7 +3376,7 @@
         "providers.saveFailed": "Could not save the providers: {detail}",
         "nav.tabTopics": "Topics",
         "topics.catalogueTitle": "Topic catalogue",
-        "topics.catalogueLede": "Names appear on the material card and in the generation prompts; keywords drive the source query and the news selection.",
+        "topics.catalogueLede": "Names appear on the material card and in the generation prompts; keywords drive the source query and the news selection. Include stems in both languages for a Russian feed (робот, дрон, чип \u2014 not only robot).",
         "topics.scheduleTitle": "Week schedule",
         "topics.weekendNote": "Saturday repeats Friday\u2019s topic; Sunday belongs to the weekly digest.",
         "topics.nameRu": "Name (RU)",
@@ -4006,7 +4006,7 @@
         .replace(CONCLUSION_AFTER_SENTENCE, "$1\n\n$2:\n\n")
         .replace(CONCLUSION_AT_LINE_START, "$1:\n\n");
       const blocks = [];
-      source.split(/\n{2,}/).forEach((rawBlock) => {
+      source.split(/\n{2,}/).forEach((rawBlock, blockIndex) => {
         let sentences = [];
         const flush = () => {
           if (sentences.length) {
@@ -4033,10 +4033,14 @@
           }
           const inline = line.match(INLINE_HEADING);
           if (inline && inline[1].replace(/:$/, "").includes(" ")) {
-            flush();
-            blocks.push(inline[1].trim());
-            sentences.push(inline[2].trim());
-            return;
+            const remainder = inline[2].trim();
+            const keepHeadline = blockIndex === 0 && remainder && remainder[0] === remainder[0].toUpperCase();
+            if (!keepHeadline) {
+              flush();
+              blocks.push(inline[1].trim());
+              sentences.push(remainder);
+              return;
+            }
           }
           sentences.push(line);
         });
@@ -4063,9 +4067,9 @@
 
     // Leading lines the body renderer drops because the card already carries them
     // above the text: a daily post hands over its headline, a digest hands over
-    // the marker line plus the headline that became the card title.
+    // the single first line `Недельный дайджест: <название>`.
     const POST_LEAD_LINES = 1;
-    const DIGEST_LEAD_LINES = 2;
+    const DIGEST_LEAD_LINES = 1;
 
     function renderEditorialText(container, value, omitLeadingLines = 0) {
       container.replaceChildren();

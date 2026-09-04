@@ -61,7 +61,7 @@ MODERATOR_TOKEN=change-me-token
 SCHEDULER_ENABLED=false
 SOURCE_PROVIDER=local
 DAILY_TOPICS=["llm_and_agents","ai_in_business","ai_in_development","robotics_and_hardware","ai_regulation_and_security"]
-TOPIC_KEYWORDS={"llm_and_agents":["llm","agent","copilot","gpt","claude","prompt"],"ai_in_business":["startup","funding","enterprise","рынок","бизнес","productivity"],"ai_in_development":["open source","framework","model release","api","benchmark","sdk"],"robotics_and_hardware":["robot","drone","chip","npu","gpu","edge ai"],"ai_regulation_and_security":["safety","regulation","compliance","ethics","privacy","risk"]}
+TOPIC_KEYWORDS={"llm_and_agents":["llm","agent","copilot","gpt","claude","prompt","агент","промпт","нейросет","языков"],"ai_in_business":["startup","funding","enterprise","рынок","бизнес","productivity","стартап","внедрен","корпоратив"],"ai_in_development":["open source","framework","model release","api","benchmark","sdk","фреймворк","релиз","открыт","разработк"],"robotics_and_hardware":["robot","drone","chip","npu","gpu","edge ai","робот","роботов","дрон","чип","железо","нейроморф"],"ai_regulation_and_security":["safety","regulation","compliance","ethics","privacy","risk","регулирован","этик","безопасност","конфиденциальн","риск"]}
 RSS_URLS=[]
 GNEWS_API_KEY=
 SQLITE_PATH=data/service.sqlite3
@@ -161,7 +161,7 @@ SCHEDULER_AUTO_PUBLISH_APPROVED=true
 - Пн-Пт: планировщик создаёт/использует daily-драфт с момента открытия окна, а в момент или после publish time при `SCHEDULER_AUTO_PUBLISH_APPROVED=true` публикует его после `approved`.
 - Назначенный модератором момент публикации отменяет `PUBLISH_TIME` для своего черновика. Задаётся в блоке **Редакция -> Время публикации** или вызовом `POST /api/moderation/{draft_id}/schedule` (`{"publish_at":"2026-09-02T18:45"}`, локальное время в `TIMEZONE`). До наступления момента tick возвращает `waiting_manual_publish_time` и ничего не публикует; в момент или позже — публикует и возвращает `scheduled_published`. Наступившие моменты исполняются до применения календарных правил, поэтому запланированный пост выходит и в субботу. **Отменить план** (`/unschedule`) возвращает черновик к календарному правилу; публикация, `reject`, `reopen` и `regenerate` снимают момент сами.
 - Сб: день пропускается. Он остаётся пропущенным, если субботний ручной черновик `approved` и не имеет назначенного момента публикации — такой пост публикует модератор. Чтобы его опубликовал tick, назначьте момент.
-- Вс: собирается digest по окну Пн-Сб этой недели со стартовым состоянием `awaiting_moderation/unpublished`. В `week_key` сохраняется ISO-дата воскресенья. При настроенных DeepSeek/GigaChat `body_ru` — это сгенерированный моделью обзор опубликованных постов недели; offline-провайдер сохраняет детерминированную сборку тел постов. Оба варианта начинаются с `Недельный AI digest:`; строка после этого маркера — заголовок недели, он же заголовок карточки дайджеста, а сама неделя уходит в подзаголовок (`window_start`/`window_end` в public API). У дайджеста есть собственная обложка в `weekly_summaries.image_url`; при ошибке провайдера tick возвращает `digest_generation_failed` с причиной. В public API он появляется только после **Approve** и **Publish**, после чего `week_key` ставит его выше daily-постов недели.
+- Вс: собирается digest по окну Пн-Сб этой недели со стартовым состоянием `awaiting_moderation/unpublished`. В `week_key` сохраняется ISO-дата воскресенья. При настроенных DeepSeek/GigaChat `body_ru` — это сгенерированный моделью обзор опубликованных постов недели; offline-провайдер сохраняет детерминированную сборку тел постов. Оба варианта начинаются одной строкой `Недельный дайджест: <название>` (название выведено из текстов постов); она же — заголовок карточки, а сама неделя уходит в подзаголовок (`window_start`/`window_end` в public API). У дайджеста есть собственная обложка в `weekly_summaries.image_url`; при ошибке провайдера tick возвращает `digest_generation_failed` с причиной. В public API он появляется только после **Approve** и **Publish**, после чего `week_key` ставит его выше daily-постов недели.
 - Если генерация упала (чаще всего это ошибка провайдера на обязательной обложке), строка черновика не создаётся. Tick возвращает `daily_generation_failed` с причиной от провайдера, та же причина отдаётся в поле `last_error` и в упавшей стадии `scheduler` через `GET /api/pipeline/status/latest`. Причина хранится только в памяти процесса и теряется при рестарте.
 - Напоминания о модерации выводятся только в stdout процесса.
 - Связь weekday→topic задаётся планом тематик модератора (см. 7.8). Пока план не сохранён, она выводится из `.env`: Пн-Пт используют `DAILY_TOPICS[0]`—`[4]`. Ручной субботний пост берёт тему пятницы, так как индекс дня ограничен количеством дней расписания.
@@ -172,7 +172,7 @@ SCHEDULER_AUTO_PUBLISH_APPROVED=true
 Локальный профиль по умолчанию (`SOURCE_PROVIDER=local` или `auto` при пустых RSS/GNews, `CONTENT_PROVIDER=auto` без ключей text LLM, `IMAGE_PROVIDER=auto` без YandexART) должен выглядеть как ежедневный обзор, а не как дамп source collector.
 
 После `POST /ops/ingest` → approve → `POST /ops/publish-approved` (или tick планировщика после approve) публичная лента должна показывать:
-- русскоязычный заголовок-факт или вопрос (первая строка `body_ru`), без мета-фразы `Тема дня:` и без `RSS item from ...`;
+- русскоязычный заголовок вида `<тема дня>: <факт или вопрос>` (первая строка `body_ru`), без мета-фразы `Тема дня:` и без `RSS item from ...`;
 - аналитический `body_ru` по **содержанию текущих статей** (заголовок + описание из RSS/GNews), свёрстанный блоками через пустую строку: строка-заголовок, вводный абзац, 2–4 блока с подзаголовком отдельной строкой и двоеточием в конце, затем блок `Что это значит для индустрии:` и абзац вывода — не сплошное полотно и не нумерованный список URL лент;
 - мета-строку вида `Published: HH:MM · D Month YYYY · Language: RU · ИИ: Local/Local` (подпись нейросетей соответствует выбранным провайдерам);
 - нумерованный блок `Source articles` с уникальными заголовками-гиперссылками на актуальные permalink статей, без повторов и без отображаемых сырых URL; сразу видны первые три ссылки, остальные скрыты под «Ещё N источников»;
@@ -183,6 +183,7 @@ SCHEDULER_AUTO_PUBLISH_APPROVED=true
 - **Sources** — `RSS: N · GNews: M · Selected: K`;
 - **Language quota** — доли, под которые собран материал, плюс `met` или `fallback`,
   а при отклонении — сколько карточек каждого языка запрошено и сколько нашлось;
+  рядом — `selected` / `pool` / `feed` RU/EN, чтобы отличить сломанный split от пустого RU-пула;
 - **Moderation** — фактический статус драфта (`Awaiting decision`, `Published` и т.д.).
 
 Также модератору доступны логи промптов генерации:
@@ -605,7 +606,9 @@ curl -sS -X POST "$BASE_URL/api/moderation/quota"   -H "X-Moderator-Token: $MODE
 ```
 
 5. Соберите черновик дня и откройте сводку: строка `Языковая квота` покажет квоту, под
-   которую собран материал, и `(met)` либо `(fallback)` с причиной.
+   которую собран материал, и `(met)` либо `(fallback)` с причиной, плюс счётчики
+   `selected` / `pool` / `feed` RU/EN. Английские заголовки в EN-locale не доказывают
+   EN-only пул — смотрите `source_links[].language`.
 
 Квота хранится в таблице `runtime_settings` под ключом `language_quota` и переживает
 рестарт процесса. `Вернуть из конфигурации` (`POST /api/moderation/quota/reset`) удаляет

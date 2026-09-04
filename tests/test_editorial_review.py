@@ -577,7 +577,7 @@ def test_weekly_digest_body_passes_through_the_same_review_loop(settings: Settin
         [_long_body("Пост понедельника"), _long_body("Пост вторника")], week_key="2026-01-11"
     )
 
-    assert digest.startswith("Недельный AI digest:")
+    assert digest.startswith("Недельный дайджест:")
     assert "Переписанный итог недели" in digest
     assert "editorial_review" in _kinds(calls)
     editor_prompt = next(
