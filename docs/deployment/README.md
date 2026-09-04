@@ -12,9 +12,9 @@
 
 | # | Документ | Сервис | Что получаем |
 |---|---|---|---|
-| 1 | [01-yandex-cloud.ru.md](01-yandex-cloud.ru.md) | Yandex Cloud Console | ВМ, диск под SQLite, статический IP, порты, API-ключ YandexART |
+| 1 | [01-yandex-cloud.ru.md](01-yandex-cloud.ru.md) | Yandex Cloud Console | ВМ, диск под SQLite, статический IP, порты, API-ключ Alice AI ART |
 | 2 | [03-reg-ru.ru.md](03-reg-ru.ru.md) | REG.RU / Яндекс Вебмастер | DNS для API и сайта, HTTPS, SFTP, SEO-файлы и регистрация индексации |
-| 3 | [04-content-providers.ru.md](04-content-providers.ru.md) | GNews, DeepSeek, GigaChat, YandexART | ключи провайдеров в `/opt/signal-desk/.env` |
+| 3 | [04-content-providers.ru.md](04-content-providers.ru.md) | GNews, DeepSeek, GigaChat, Alice AI ART | ключи провайдеров в `/opt/signal-desk/.env` |
 | 4 | [02-github.ru.md](02-github.ru.md) | GitHub | environment `production`, переменные, секреты, доступ к GHCR, первый деплой и откат |
 | 5 | [06-access-manual-setup.ru.md](06-access-manual-setup.ru.md) | Postbox, Yandex ID, `.env` | доступ: администратор, почта для кодов, вход через Yandex ID |
 | 6 | [05-acceptance-ui.ru.md](05-acceptance-ui.ru.md) | кабинет AI News Desk | приемка конвейера и прав доступа через браузер |

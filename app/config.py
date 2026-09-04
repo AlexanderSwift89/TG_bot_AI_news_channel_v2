@@ -108,14 +108,28 @@ class Settings(BaseSettings):
     gigachat_scope: str = "GIGACHAT_API_PERS"
     gigachat_model: str = "GigaChat-2-Max"
     yandex_art_api_key: str = ""
+    yandex_art_folder_id: str = ""
+    # Yandex AI Studio switches off the old asynchronous image API and the
+    # yandex-art model on 2026-09-07. `images` is the new synchronous
+    # OpenAI-compatible Images API and the only mode with a future;
+    # `legacy_async` is the emergency rollback and stops working on that date.
+    yandex_art_api_mode: Literal["images", "legacy_async"] = "images"
+    yandex_art_images_url: str = "https://ai.api.cloud.yandex.net/v1/images/generations"
+    yandex_art_model: str = "aliceai-image-art-3.0"
+    # Empty means "send no size at all" and let the model pick its own default.
+    yandex_art_image_size: str = "1024x1024"
+    # The new API answers synchronously, so one request waits out the whole
+    # generation -- this is the budget the old polling loop used to spend.
+    yandex_art_request_timeout_seconds: int = Field(default=120, ge=10, le=600)
+    yandex_art_prompt_max_chars: int = Field(default=500, ge=100, le=500)
+    yandex_art_style: str = "digital illustration"
+    # Legacy async contract. Kept only so that `legacy_async` stays a one-line
+    # rollback; delete once the Images API is confirmed in production.
     yandex_art_base_url: str = "https://llm.api.cloud.yandex.net/foundationModels/v1/imageGenerationAsync"
     yandex_art_operations_url: str = "https://llm.api.cloud.yandex.net/operations"
-    yandex_art_folder_id: str = ""
-    yandex_art_model: str = "yandex-art/latest"
-    yandex_art_prompt_max_chars: int = Field(default=500, ge=100, le=500)
+    yandex_art_legacy_model: str = "yandex-art/latest"
     yandex_art_poll_timeout_seconds: int = Field(default=120, ge=10, le=600)
     yandex_art_poll_interval_seconds: int = Field(default=3, ge=1, le=30)
-    yandex_art_style: str = "digital illustration"
 
     content_provider: Literal["auto", "local", "deepseek", "gigachat"] = "auto"
     image_provider: Literal["auto", "local", "yandexart"] = "auto"

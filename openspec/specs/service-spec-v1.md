@@ -223,7 +223,7 @@
 - **WHEN** формируется черновик,
   **THEN** все использованные content/image prompts сохраняются в `post_drafts.metadata_json.prompt_logs_json` и доступны авторизованному модератору через UI и API для анализа.
 - **WHEN** пост отображается в публичной ленте,
-  **THEN** мета-строка публикации имеет вид `Публикация: HH:MM · D месяц YYYY · Язык: RU` (месяц — русское название) и дополняется подписью нейросетей `ИИ: <текстовая LLM>/<image-провайдер>`, например `ИИ: DeepSeek/YandexART`.
+  **THEN** мета-строка публикации имеет вид `Публикация: HH:MM · D месяц YYYY · Язык: RU` (месяц — русское название) и дополняется подписью нейросетей `ИИ: <текстовая LLM>/<image-провайдер>`, например `ИИ: DeepSeek/Alice AI ART`.
 - **WHEN** отображается недельный дайджест,
   **THEN** его мета-строка несёт вид публикации, охваченную неделю, время публикации и ту же подпись нейросетей, что и ежедневный пост.
 - **WHEN** черновик или дайджест сформирован,
@@ -245,8 +245,8 @@
 - **WHEN** финальный `body_ru` готов,
   **THEN** сервис выполняет отдельный вызов выбранного text LLM (`DeepSeek` или `GigaChat`), передавая текст поста вместе со специализированным system prompt для подготовки промпта изображения.
 - **WHEN** text LLM вернул image prompt,
-  **THEN** этот prompt вместе с настроенным style нормализуется и сокращается до лимита YandexART 500 символов, после чего передаётся для генерации тематического изображения; прямое построение production image prompt только строковым шаблоном не соответствует требованию.
-- Статус реализации: перед YandexART сервис выполняет отдельный вызов выбранного DeepSeek/GigaChat по полному `body_ru`; результат без изменений передаётся image provider. При отсутствии или ошибке text LLM YandexART не вызывается, а обязательный image gate блокирует публикацию. Локальная шаблонная сборка применяется только offline image provider.
+  **THEN** этот prompt вместе с настроенным style нормализуется и сокращается до лимита image provider 500 символов, после чего передаётся для генерации тематического изображения; прямое построение production image prompt только строковым шаблоном не соответствует требованию.
+- Статус реализации: перед Alice AI ART сервис выполняет отдельный вызов выбранного DeepSeek/GigaChat по полному `body_ru`; результат без изменений передаётся image provider. При отсутствии или ошибке text LLM Alice AI ART не вызывается, а обязательный image gate блокирует публикацию. Локальная шаблонная сборка применяется только offline image provider.
 - **WHEN** обязательное изображение к посту не сгенерировано,
   **THEN** новый неполный черновик не сохраняется; неуспешная regenerate не меняет состояние исходного черновика.
 - **WHEN** свежая обложка при regenerate не сгенерирована, но исходный draft или его сохранённая публикация имеет валидный `image_url`,
@@ -254,9 +254,12 @@
 - **WHEN** нет ни новой, ни наследуемой обложки,
   **THEN** regenerate возвращает фактическую причину ошибки image provider и атомарно сохраняет исходное состояние.
 - **WHEN** legacy-черновик уже сохранён без `image_url`,
-  **THEN** approve или publish повторно запускает YandexART, сохраняет полученное изображение до смены статуса, а при ошибке возвращает понятную диагностику и не публикует неполный пост.
-- **WHEN** YandexART вернул asynchronous operation ID,
-  **THEN** сервис опрашивает `https://llm.api.cloud.yandex.net/operations/{id}` до готового изображения, ошибки операции или настроенного timeout.
+  **THEN** approve или publish повторно запускает Alice AI ART, сохраняет полученное изображение до смены статуса, а при ошибке возвращает понятную диагностику и не публикует неполный пост.
+- **WHEN** сервис генерирует обложку через Alice AI ART,
+  **THEN** он выполняет один синхронный `POST` на OpenAI-совместимый Images API (`yandex_art_images_url`) с полями `model` (`art://<folder>/<model>`), `prompt`, `n`, `response_format` и `size`, и получает изображение в том же ответе как `data[0].b64_json`; media type сохраняемого data URI определяется по декодированным байтам, а не предполагается.
+- **WHEN** запрос к Images API завершился транзиентной ошибкой (429 или 5xx),
+  **THEN** сервис повторяет его один раз; отказ по существу (400, 401) не повторяется.
+- Исторический контракт: до 07.09.2026 Yandex AI Studio поддерживает асинхронный API, при котором генерация возвращала operation ID, а сервис опрашивал `https://llm.api.cloud.yandex.net/operations/{id}`. Он доступен только как аварийный откат `yandex_art_api_mode="legacy_async"` и удаляется вместе с датой отключения.
 - **WHEN** пост публикуется,
   **THEN** `body_ru` содержит 900–1400 символов, а после текста присутствует нумерованный блок уникальных заголовков-гиперссылок на статьи-источники: первые три видны сразу, остальные — в выпадающем списке.
 - **WHEN** качественного контента недостаточно,
@@ -430,7 +433,7 @@
 - UI-канал: web-интерфейс (публичная зона + auth-зона модератора).
 - Источники: `RSS + GNews API`.
 - LLM-слой: `DeepSeek` или `GigaChat`.
-- Генерация изображения: `YandexART` через Yandex Foundation Models API.
+- Генерация изображения: `Alice AI ART` через OpenAI-совместимый Images API Yandex AI Studio.
 - Хранилище: `SQLite` + персистентный volume.
 - Runtime scheduler: собственный `SchedulerRuntime` на daemon-thread с интервалом `scheduler_interval_seconds`; APScheduler не используется.
 - Локальный контейнер: `Docker Compose`, порт `8000`, volume `./data:/app/data`.
@@ -469,8 +472,8 @@
 - `topic_selection_min_items = 3`
 - Источники: `rss_urls=[]`, `gnews_api_key=""`, `gnews_language="en"`, `gnews_query="artificial intelligence"`, `gnews_max_items=20`.
 - DeepSeek: `deepseek_api_key=""`, `deepseek_base_url="https://api.deepseek.com/v1/chat/completions"`, `deepseek_model="deepseek-chat"`.
-- GigaChat: `gigachat_api_key=""`, `gigachat_base_url="https://gigachat.devices.sberbank.ru/api/v1/chat/completions"`, `gigachat_oauth_url="https://ngw.devices.sberbank.ru:9443/api/v2/oauth"`, `gigachat_scope="GIGACHAT_API_PERS"`, `gigachat_model="GigaChat-2-Max"`. OAuth и chat к хостам Sber при ошибке проверки сертификата (НУЦ Минцифры) повторяются без проверки цепочки; ошибка обмена токена попадает в `last_error`. DeepSeek и YandexART — fail-closed.
-- YandexART: `yandex_art_api_key=""`, `yandex_art_base_url="https://llm.api.cloud.yandex.net/foundationModels/v1/imageGenerationAsync"`, `yandex_art_operations_url="https://llm.api.cloud.yandex.net/operations"`, `yandex_art_folder_id=""`, `yandex_art_model="yandex-art/latest"`, `yandex_art_prompt_max_chars=500`, `yandex_art_poll_timeout_seconds=120`, `yandex_art_poll_interval_seconds=3`, `yandex_art_style="digital illustration"`.
+- GigaChat: `gigachat_api_key=""`, `gigachat_base_url="https://gigachat.devices.sberbank.ru/api/v1/chat/completions"`, `gigachat_oauth_url="https://ngw.devices.sberbank.ru:9443/api/v2/oauth"`, `gigachat_scope="GIGACHAT_API_PERS"`, `gigachat_model="GigaChat-2-Max"`. OAuth и chat к хостам Sber при ошибке проверки сертификата (НУЦ Минцифры) повторяются без проверки цепочки; ошибка обмена токена попадает в `last_error`. DeepSeek и Alice AI ART — fail-closed.
+- Alice AI ART: `yandex_art_api_key=""`, `yandex_art_folder_id=""`, `yandex_art_api_mode="images"` (`images|legacy_async`), `yandex_art_images_url="https://ai.api.cloud.yandex.net/v1/images/generations"`, `yandex_art_model="aliceai-image-art-3.0"`, `yandex_art_image_size="1024x1024"`, `yandex_art_request_timeout_seconds=120`, `yandex_art_prompt_max_chars=500`, `yandex_art_style="digital illustration"`. Только для отката `legacy_async`: `yandex_art_base_url="https://llm.api.cloud.yandex.net/foundationModels/v1/imageGenerationAsync"`, `yandex_art_operations_url="https://llm.api.cloud.yandex.net/operations"`, `yandex_art_legacy_model="yandex-art/latest"`, `yandex_art_poll_timeout_seconds=120`, `yandex_art_poll_interval_seconds=3`.
 - Провайдеры: `content_provider="auto"` (`auto|local|deepseek|gigachat`), `image_provider="auto"` (`auto|local|yandexart`), `source_provider="auto"` (`auto|local|real`).
 - `content_provider` и `image_provider` дополнительно переопределяются модератором
   из кабинета (`Editorial desk -> Нейросети генерации`). Выбор хранится в
@@ -520,7 +523,7 @@
 - `Daily brief` и логи промптов доступны только модератору;
 - публичная мета-строка daily-поста содержит `post_date`, время публикации в
   `Europe/Moscow`, язык `RU` и подпись нейросетей `ИИ: <текстовая LLM>/<image-провайдер>`
-  (например `ИИ: DeepSeek/YandexART`); дайджест помечается как воскресный и
+  (например `ИИ: DeepSeek/Alice AI ART`); дайджест помечается как воскресный и
   несёт ту же подпись;
 - у каждой публичной карточки daily-поста и воскресного дайджеста справа в строке мета есть иконка «Поделиться» без текстовой подписи; ссылка открывает ту же неделю и ту же карточку через
   `?week={week_key}` и якорь `#post-{id}` / `#digest`, а не через логический `public_url`;

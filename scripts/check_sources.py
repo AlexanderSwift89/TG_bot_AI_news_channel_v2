@@ -9,6 +9,7 @@ from urllib.request import Request, urlopen
 from xml.etree import ElementTree as ET
 
 from app.config import Settings
+from app.content_generation import build_images_headers, build_images_payload
 from app.sources import SourceClient, _REQUEST_HEADERS, _looks_like_feed_url
 
 
@@ -174,13 +175,15 @@ def main() -> int:
             _fail("gigachat-oauth", f"{type(exc).__name__}: {exc}")
             failures += 1
 
-    print("\n=== YandexART ===")
+    print("\n=== Image generation (Yandex AI Studio) ===")
     if not settings.yandex_art_api_key or not settings.yandex_art_folder_id:
         _skip("yandexart", "API key or folder id is empty")
-    else:
+    elif settings.yandex_art_api_mode == "legacy_async":
+        # The contract Yandex switches off on 2026-09-07. Kept so that the
+        # rollback can be verified too; delete with the runtime code path.
         payload = json.dumps(
             {
-                "modelUri": f"art://{settings.yandex_art_folder_id}/{settings.yandex_art_model}",
+                "modelUri": f"art://{settings.yandex_art_folder_id}/{settings.yandex_art_legacy_model}",
                 "generationOptions": {"mimeType": "image/png"},
                 "messages": [{"weight": 1, "text": "simple abstract blue circle, no text"}],
             }
@@ -199,10 +202,45 @@ def main() -> int:
             )
             data = json.loads(body.decode("utf-8"))
             op_id = data.get("id") or data.get("operationId")
-            _ok("yandexart", f"HTTP {status}, operation={op_id or 'inline-result'}")
+            _ok("yandexart-legacy", f"HTTP {status}, operation={op_id or 'inline-result'}")
         except HTTPError as exc:
             err = exc.read().decode("utf-8", errors="replace")[:300]
-            _fail("yandexart", f"HTTP {exc.code}: {err}")
+            _fail("yandexart-legacy", f"HTTP {exc.code}: {err}")
+            failures += 1
+        except Exception as exc:
+            _fail("yandexart-legacy", f"{type(exc).__name__}: {exc}")
+            failures += 1
+    else:
+        # The point of this branch is to prove the exact request the service
+        # sends, so the body and the headers come from the runtime helpers
+        # instead of being spelled out a second time here.
+        request_headers = build_images_headers(settings)
+        request_headers.update({"Content-Type": "application/json", "Accept": "application/json"})
+        payload = json.dumps(
+            build_images_payload(settings, "simple abstract blue circle, no text")
+        ).encode("utf-8")
+        try:
+            status, _, body = _fetch(
+                settings.yandex_art_images_url,
+                headers=request_headers,
+                data=payload,
+                timeout=settings.yandex_art_request_timeout_seconds,
+            )
+            data = json.loads(body.decode("utf-8"))
+            entries = data.get("data") or []
+            first = entries[0] if isinstance(entries, list) and entries else {}
+            if isinstance(first, dict) and first.get("b64_json"):
+                detail = f"b64_json, {len(first['b64_json'])} chars"
+            elif isinstance(first, dict) and first.get("url"):
+                detail = f"url {first['url'][:60]}"
+            else:
+                detail = f"unexpected shape: {json.dumps(data)[:200]}"
+            _ok("yandexart", f"HTTP {status}, model={settings.yandex_art_model}, image={detail}")
+        except HTTPError as exc:
+            err = exc.read().decode("utf-8", errors="replace")[:300]
+            # A 404 here means the endpoint path is wrong -- correct
+            # YANDEX_ART_IMAGES_URL in .env. A 400 names the offending field.
+            _fail("yandexart", f"HTTP {exc.code} at {settings.yandex_art_images_url}: {err}")
             failures += 1
         except Exception as exc:
             _fail("yandexart", f"{type(exc).__name__}: {exc}")

@@ -19,7 +19,7 @@
 - `web-ui` (frontend): публичная лента + закрытые модераторские разделы.
 - `SQLite` (локальный файл БД): история новостей, черновиков, модерации, публикаций, weekly summary.
 - `Модератор` (человек): ручное решение `approved/rejected` в web-кабинете.
-- Внешние провайдеры: RSS, GNews API, LLM-провайдер (DeepSeek или GigaChat), YandexART (Yandex Foundation Models API).
+- Внешние провайдеры: RSS, GNews API, LLM-провайдер (DeepSeek или GigaChat), Alice AI ART (OpenAI-совместимый Images API Yandex AI Studio).
 
 ## 3. Интеграции и фактические параметры конфигурации
 
@@ -71,21 +71,21 @@
 - `GIGACHAT_API_KEY`, `GIGACHAT_BASE_URL`, `GIGACHAT_OAUTH_URL`, `GIGACHAT_SCOPE`, `GIGACHAT_MODEL=GigaChat-2-Max`;
 - `DEFAULT_STYLE=brief`, `HUMOR_TOPIC_STYLE=light`.
 
-Отдельных `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL` и `POST_LANGUAGE` нет. Первый LLM-запрос формирует русский `body_ru`; требуемый второй запрос должен получать этот текст и возвращать только prompt для YandexART.
+Отдельных `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL` и `POST_LANGUAGE` нет. Первый LLM-запрос формирует русский `body_ru`; требуемый второй запрос должен получать этот текст и возвращать только prompt для Alice AI ART.
 
-### 3.4 Генерация изображения: YandexART (Yandex Foundation Models API)
+### 3.4 Генерация изображения: Alice AI ART (OpenAI-совместимый Images API Yandex AI Studio)
 
 Назначение:
 - генерация тематического изображения по image prompt, который должен быть подготовлен text LLM на основании готового `body_ru`.
 
 Параметры:
 - `IMAGE_PROVIDER=auto|local|yandexart` (default `auto`);
-- `YANDEX_ART_API_KEY`, `YANDEX_ART_FOLDER_ID`, URL/model/poll/style-параметры из `Settings`;
+- `YANDEX_ART_API_KEY`, `YANDEX_ART_FOLDER_ID`, `YANDEX_ART_API_MODE`, URL/model/size/timeout/style-параметры из `Settings`;
 - `POST_WITHOUT_IMAGE_ALLOWED=false`, `IMAGE_REQUIRED=true`.
 
-При недоступности обязательного image provider неполный черновик не сохраняется. YandexART-ответ поддерживает URL и вложенные base64-поля; цепочка выполняется до двух раз.
+При недоступности обязательного image provider неполный черновик не сохраняется. Вызов синхронный: изображение приходит в том же ответе, разбор поддерживает и `data[].b64_json`, и `data[].url`, а media type сохраняемого data URI читается по сигнатуре байтов. Транзиентная ошибка повторяется один раз внутри вызова, вся цепочка (image prompt + генерация) — до двух раз.
 
-Implementation status: перед YandexART `ContentGenerator.generate_image()` выполняет отдельный вызов выбранного DeepSeek/GigaChat по полному `body_ru` и передаёт его результат image provider. Offline image provider сохраняет отображаемый inline SVG; `_build_image_prompt()` используется только на этом пути.
+Implementation status: перед Alice AI ART `ContentGenerator.generate_image()` выполняет отдельный вызов выбранного DeepSeek/GigaChat по полному `body_ru` и передаёт его результат image provider. Offline image provider сохраняет отображаемый inline SVG; `_build_image_prompt()` используется только на этом пути.
 
 ### 3.5 Локальная БД SQLite
 
@@ -120,7 +120,7 @@ Implemented MVP:
 - Topics: `DAILY_TOPICS=["llm_and_agents","ai_in_business","ai_in_development","robotics_and_hardware","ai_regulation_and_security"]`; `TOPIC_KEYWORDS` default определен в `app/config.py`.
 - Sources: `RSS_URLS=[]`, `GNEWS_API_KEY=""`, `GNEWS_LANGUAGE=en`, `GNEWS_QUERY="artificial intelligence"`, `GNEWS_MAX_ITEMS=20`, `SOURCE_PROVIDER=auto`.
 - Text providers: `CONTENT_PROVIDER=auto`, `DEEPSEEK_API_KEY=""`, `DEEPSEEK_BASE_URL=https://api.deepseek.com/v1/chat/completions`, `DEEPSEEK_MODEL=deepseek-chat`, `GIGACHAT_API_KEY=""`, `GIGACHAT_BASE_URL=https://gigachat.devices.sberbank.ru/api/v1/chat/completions`, `GIGACHAT_OAUTH_URL=https://ngw.devices.sberbank.ru:9443/api/v2/oauth`, `GIGACHAT_SCOPE=GIGACHAT_API_PERS`, `GIGACHAT_MODEL=GigaChat-2-Max`.
-- Image provider: `IMAGE_PROVIDER=auto`, `YANDEX_ART_API_KEY=""`, `YANDEX_ART_FOLDER_ID=""`, `YANDEX_ART_BASE_URL=https://llm.api.cloud.yandex.net/foundationModels/v1/imageGenerationAsync`, `YANDEX_ART_OPERATIONS_URL=https://llm.api.cloud.yandex.net/operations`, `YANDEX_ART_MODEL=yandex-art/latest`, `YANDEX_ART_POLL_TIMEOUT_SECONDS=120`, `YANDEX_ART_POLL_INTERVAL_SECONDS=3`, `YANDEX_ART_STYLE="digital illustration"`.
+- Image provider: `IMAGE_PROVIDER=auto`, `YANDEX_ART_API_KEY=""`, `YANDEX_ART_FOLDER_ID=""`, `YANDEX_ART_API_MODE=images`, `YANDEX_ART_IMAGES_URL=https://ai.api.cloud.yandex.net/v1/images/generations`, `YANDEX_ART_MODEL=aliceai-image-art-3.0`, `YANDEX_ART_IMAGE_SIZE=1024x1024`, `YANDEX_ART_REQUEST_TIMEOUT_SECONDS=120`, `YANDEX_ART_STYLE="digital illustration"`. Только для отката `legacy_async`: `YANDEX_ART_BASE_URL=https://llm.api.cloud.yandex.net/foundationModels/v1/imageGenerationAsync`, `YANDEX_ART_OPERATIONS_URL=https://llm.api.cloud.yandex.net/operations`, `YANDEX_ART_LEGACY_MODEL=yandex-art/latest`, `YANDEX_ART_POLL_TIMEOUT_SECONDS=120`, `YANDEX_ART_POLL_INTERVAL_SECONDS=3`.
 - Runtime/auth/storage: `SCHEDULER_ENABLED=false`, `SCHEDULER_INTERVAL_SECONDS=30`, `SCHEDULER_AUTO_PUBLISH_APPROVED=true`, `MODERATOR_LOGIN=moderator`, `MODERATOR_PASSWORD=stage1-demo`, `SESSION_COOKIE_NAME=ai_news_session`, `SESSION_TTL_MINUTES=480`, `MODERATOR_TOKEN=change-me-token`, `SQLITE_PATH=data/service.sqlite3`.
 
 ## 4. Диаграмма развертывания (Deployment) — Этап 1
@@ -139,7 +139,7 @@ flowchart LR
         RSS[RSS feeds]
         GNEWS[GNews API]
         LLM[LLM provider DeepSeek or GigaChat]
-        IMG[YandexART]
+        IMG[Alice AI ART]
     end
 
     APP --> DB
@@ -163,7 +163,7 @@ sequenceDiagram
     participant APP as ai-news-web-service
     participant RSS as RSS/GNews
     participant LLM as LLM Provider
-    participant IMG as YandexART
+    participant IMG as Alice AI ART
     participant DB as SQLite
     participant MOD as Moderator
     participant UI as Web UI
@@ -176,7 +176,7 @@ sequenceDiagram
     APP->>LLM: Compose coherent RU source review
     LLM-->>APP: body_ru
     APP->>LLM: body_ru + image-prompt system instruction
-    LLM-->>APP: YandexART image prompt
+    LLM-->>APP: Alice AI ART image prompt
     APP->>IMG: Generate image from returned prompt
     IMG-->>APP: Image asset
     APP->>DB: Save post_draft(status=awaiting_moderation)
@@ -201,7 +201,7 @@ sequenceDiagram
 3. Сервис сохраняет сырые и нормализованные данные в SQLite для трассировки и аудита.
 4. Text LLM формирует аналитический материал 900–1400 символов; уникальные `{title,url}` сохраняются отдельно для нумерованного блока заголовков-гиперссылок (в UI сразу видны 3, остальные в `details`). Local fallback соблюдает тот же контракт.
 5. Требуемый второй text-LLM вызов получает `body_ru` и специализированный system prompt, возвращая image prompt.
-6. YandexART генерирует тематическое изображение по image prompt.
+6. Alice AI ART генерирует тематическое изображение по image prompt одним синхронным вызовом.
 7. Черновик переводится в `awaiting_moderation` и становится доступным в web-кабинете модератора.
 8. Tick печатает напоминания в stdout, только когда целое число оставшихся минут точно равно одному из значений `MODERATION_REMINDERS_MINUTES`; отдельного канала доставки и защиты от повторов нет.
 9. Если модератор подтверждает в SLA, следующий scheduler tick может опубликовать пост; `/ops/publish-approved` также публикует его немедленно.
@@ -219,5 +219,5 @@ sequenceDiagram
 - Виджет `Сводка дня` недоступен для гостя и доступен только модератору.
 - Ежедневный flow проходит через модерационный gate без автопубликации при SLA timeout.
 - Недельный дайджест проходит тот же ручной lifecycle и набор действий, что daily-пост: Approve, Publish, Reject, Unpublish, Hide from site, Restore, Reopen, Regenerate и Regenerate cover.
-- Публичная лента публикует `body_ru` с изображением и отдельным нижним блоком ссылок. Local fallback даёт аналитический материал по демо-корпусу; offline image provider отдаёт видимый inline SVG. Для YandexART image prompt готовится отдельным text-LLM вызовом. Мета-строка публикации: `HH:MM · D месяц YYYY · Язык: RU`. Модератору доступны логи промптов генерации. Карточки недели упорядочены по актуальности календарной даты: public Sunday digest (`week_key`) стоит выше daily-постов (`post_date`) той же недели.
+- Публичная лента публикует `body_ru` с изображением и отдельным нижним блоком ссылок. Local fallback даёт аналитический материал по демо-корпусу; offline image provider отдаёт видимый inline SVG. Для Alice AI ART image prompt готовится отдельным text-LLM вызовом. Мета-строка публикации: `HH:MM · D месяц YYYY · Язык: RU`. Модератору доступны логи промптов генерации. Карточки недели упорядочены по актуальности календарной даты: public Sunday digest (`week_key`) стоит выше daily-постов (`post_date`) той же недели.
 - SQLite хранит сущности pipeline и действия модерации, но не отдельный журнал каждого технического шага.

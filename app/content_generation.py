@@ -92,7 +92,7 @@ LLM_TEXT_PROVIDERS = ("deepseek", "gigachat")
 PROVIDER_LABELS = {
     "deepseek": "DeepSeek",
     "gigachat": "GigaChat",
-    "yandexart": "YandexART",
+    "yandexart": "Alice AI ART",
     "local": "Local",
     "auto": "Auto",
 }
@@ -424,12 +424,105 @@ def provider_label(provider: str | None) -> str:
 
 
 def generated_by_label(content_provider: str | None, image_provider: str | None) -> str:
-    """`DeepSeek/YandexART` style credit line for a post or a digest."""
+    """`DeepSeek/Alice AI ART` style credit line for a post or a digest."""
     parts = [
         provider_label(content_provider),
         provider_label(image_provider),
     ]
     return "/".join(part for part in parts if part)
+
+
+def build_images_payload(settings: Settings, prompt: str) -> dict[str, object]:
+    """Request body for the OpenAI-compatible Images API.
+
+    Module level, and shared with `scripts/check_sources.py` on purpose: that
+    smoke test exists to prove this exact body against a live key, and it
+    proves nothing if it builds a body of its own -- which is precisely how the
+    old YandexART check drifted away from the code it was meant to check.
+    """
+
+    payload: dict[str, object] = {
+        "model": f"art://{settings.yandex_art_folder_id}/{settings.yandex_art_model}",
+        "prompt": prompt,
+        "n": 1,
+        "response_format": "b64_json",
+    }
+    if settings.yandex_art_image_size:
+        payload["size"] = settings.yandex_art_image_size
+    return payload
+
+
+def build_images_headers(settings: Settings) -> dict[str, str]:
+    """Auth and folder headers for the Images API.
+
+    `x-folder-id` is what the Yandex-native hosts expect; `OpenAI-Project` is
+    where the OpenAI SDK puts the `project` argument that Yandex documents as
+    the way to pass a folder id to this host. Sending both costs nothing and
+    spares a round of 400s if only one of them turns out to be honoured.
+    """
+
+    return {
+        "Authorization": f"Api-Key {settings.yandex_art_api_key}",
+        "x-folder-id": settings.yandex_art_folder_id,
+        "OpenAI-Project": settings.yandex_art_folder_id,
+    }
+
+
+# Pause before the single retry of an Images API call. A constant rather than a
+# setting: the only comparable knob left is `yandex_art_poll_interval_seconds`,
+# which belongs to the legacy contract and disappears with it.
+_IMAGES_RETRY_DELAY_SECONDS = 3
+
+# HTTP renderings that are worth one more attempt. A 400 or a 401 will not
+# improve on a retry; a rate limit, a gateway error or a dropped connection may.
+_TRANSIENT_ERROR_MARKERS = (
+    "HTTP 408",
+    "HTTP 425",
+    "HTTP 429",
+    "HTTP 500",
+    "HTTP 502",
+    "HTTP 503",
+    "HTTP 504",
+)
+
+
+def _is_transient_error(message: str) -> bool:
+    """Whether a `short_error` string describes a failure worth retrying once.
+
+    Provider errors reach the caller as text, not as exceptions -- `_post_json`
+    swallows the exception and keeps only its `short_error` rendering -- so the
+    decision has to be made on that rendering.
+    """
+
+    if any(marker in message for marker in _TRANSIENT_ERROR_MARKERS):
+        return True
+    return message.startswith(("URLError", "TimeoutError", "timeout", "socket.timeout"))
+
+
+def _data_uri_from_base64(value: str) -> str | None:
+    """Data URI for base64 image bytes, typed by what the bytes actually are.
+
+    The old async API was asked for PNG explicitly through `generationOptions`.
+    The Images API has no such field and Yandex documents JPEG, so the media
+    type has to be read off the payload instead of assumed. A browser would
+    sniff past a wrong label; Telegram is not guaranteed to.
+    """
+
+    try:
+        raw = base64.b64decode(value, validate=True)
+    except Exception:
+        return None
+    if raw.startswith(b"\xff\xd8\xff"):
+        media_type = "image/jpeg"
+    elif raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        media_type = "image/png"
+    elif raw.startswith(b"RIFF") and raw[8:12] == b"WEBP":
+        media_type = "image/webp"
+    elif raw.startswith(b"GIF8"):
+        media_type = "image/gif"
+    else:
+        media_type = "image/png"
+    return f"data:{media_type};base64,{value}"
 
 
 @dataclass(slots=True)
@@ -1430,7 +1523,8 @@ class ContentGenerator:
                 if image_url:
                     return image_url
             if not self.last_image_error:
-                self.last_image_error = "YandexART did not return an image"
+                label = PROVIDER_LABELS["yandexart"]
+                self.last_image_error = f"{label} did not return an image"
             return None
         image_prompt = self._build_image_prompt(post_text=post_text, topic=topic)
         if not image_prompt.strip():
@@ -1659,7 +1753,7 @@ class ContentGenerator:
         selection = self.image_provider_override or self.settings.image_provider
         if selection in {"yandexart", "local"}:
             return selection
-        return "yandexart" if self.settings.yandex_art_api_key else "local"
+        return "yandexart" if self.image_provider_available("yandexart") else "local"
 
     def _generate_via_llm(
         self,
@@ -1739,14 +1833,68 @@ class ContentGenerator:
         return token
 
     def _generate_image_via_yandexart(self, prompt: str) -> str | None:
+        """Cover from Yandex AI Studio, through whichever contract is configured.
+
+        The method name is kept because it is the seam the rest of the service
+        and its tests reach for. Behind it are two different APIs: the
+        synchronous Images API that replaces YandexART, and the asynchronous
+        Operation contract Yandex switches off on 2026-09-07.
+        """
         if not self.settings.yandex_art_api_key or not self.settings.yandex_art_folder_id:
-            self.last_image_error = "YandexART API key or folder ID is not configured"
+            self.last_image_error = "Yandex image API key or folder ID is not configured"
             return None
-        model_uri = f"art://{self.settings.yandex_art_folder_id}/{self.settings.yandex_art_model}"
         positive_prompt = self._fit_yandex_prompt(prompt)
         if not positive_prompt:
-            self.last_image_error = "YandexART prompt is empty"
+            self.last_image_error = "Yandex image prompt is empty"
             return None
+        if self.settings.yandex_art_api_mode == "legacy_async":
+            return self._generate_image_via_legacy_async(positive_prompt)
+        return self._generate_image_via_images_api(positive_prompt)
+
+    def _generate_image_via_images_api(self, positive_prompt: str) -> str | None:
+        """One synchronous request to the OpenAI-compatible Images API.
+
+        There is no operation to poll any more: the call blocks for as long as
+        the image takes, so the entire generation budget lives in one timeout
+        rather than in a loop.
+        """
+        label = PROVIDER_LABELS["yandexart"]
+        payload = build_images_payload(self.settings, positive_prompt)
+        headers = build_images_headers(self.settings)
+        # A synchronous call surfaces a rate limit or a gateway hiccup directly,
+        # where the async contract used to absorb it inside the poll loop. One
+        # cheap retry here is worth more than another turn of the outer loop in
+        # `generate_image`, which would pay for a fresh text-LLM prompt first.
+        for attempt in range(2):
+            data = self._post_json(
+                self.settings.yandex_art_images_url,
+                payload,
+                headers=headers,
+                timeout=self.settings.yandex_art_request_timeout_seconds,
+            )
+            if data is not None:
+                image = self._extract_image_from_payload(data)
+                if not image:
+                    self.last_image_error = f"{label} response has no image"
+                return image
+            error = self._last_request_error or f"{label} request failed"
+            self.last_image_error = error
+            if attempt == 0 and _is_transient_error(error):
+                time.sleep(_IMAGES_RETRY_DELAY_SECONDS)
+                continue
+            return None
+        return None
+
+    def _generate_image_via_legacy_async(self, positive_prompt: str) -> str | None:
+        """The pre-2026-09-07 contract: start an Operation, then poll it.
+
+        Kept only so that `YANDEX_ART_API_MODE=legacy_async` is a one-line
+        rollback while the Images API is being confirmed against a live key.
+        Delete this method, `_poll_yandex_operation` and the settings they read
+        once that confirmation lands -- Yandex switches the endpoint off on
+        2026-09-07 whether or not this code is still here.
+        """
+        model_uri = f"art://{self.settings.yandex_art_folder_id}/{self.settings.yandex_art_legacy_model}"
         payload = {
             "modelUri": model_uri,
             "generationOptions": {"mimeType": "image/png"},
@@ -1826,11 +1974,7 @@ class ContentGenerator:
                 if value.startswith(("http://", "https://", "data:image/")):
                     return value
                 if key in {"image", "b64_json", "base64", "imageBytes"} and value:
-                    try:
-                        base64.b64decode(value, validate=True)
-                        return f"data:image/png;base64,{value}"
-                    except Exception:
-                        return None
+                    return _data_uri_from_base64(value)
                 return None
             if isinstance(value, dict):
                 priority = (

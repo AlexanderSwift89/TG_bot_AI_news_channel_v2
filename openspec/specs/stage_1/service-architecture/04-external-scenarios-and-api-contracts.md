@@ -8,12 +8,12 @@
 
 - `RSS` и `GNEWS`;
 - `LLM` (DeepSeek или GigaChat);
-- `IMG` (YandexART);
+- `IMG` (Alice AI ART);
 - `WEB` (публичная лента + модераторский кабинет + auth API).
 
 ## 1. Сквозной E2E-сценарий (daily flow)
 
-Диаграмма фиксирует реализованный контракт внешней DeepSeek/GigaChat + YandexART-цепочки. Offline provider path остаётся локальным и не считается проверкой внешней интеграции.
+Диаграмма фиксирует реализованный контракт внешней DeepSeek/GigaChat + Alice AI ART-цепочки. Offline provider path остаётся локальным и не считается проверкой внешней интеграции.
 
 ```mermaid
 sequenceDiagram
@@ -22,7 +22,7 @@ sequenceDiagram
     participant RSS as RSS feeds
     participant GNEWS as GNews API
     participant LLM as LLM provider
-    participant IMG as YandexART
+    participant IMG as Alice AI ART
     participant WEB as Web UI/API
     participant MOD as Moderator
     participant PUB as Public user
@@ -34,7 +34,7 @@ sequenceDiagram
     APP->>LLM: Compose coherent source review
     LLM-->>APP: body_ru
     APP->>LLM: body_ru + dedicated image-prompt system instruction
-    LLM-->>APP: YandexART image prompt
+    LLM-->>APP: Alice AI ART image prompt
     APP->>IMG: Generate post image from prompt
     IMG-->>APP: Image URL / binary
     APP-->>WEB: Put draft into moderation queue
@@ -174,7 +174,7 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 
 ```json
 {
-  "system": "Ты арт-директор AI-издания. На основании полного текста статьи подготовь один самостоятельный визуальный prompt для YandexART. Не добавляй пояснений.",
+  "system": "Ты арт-директор AI-издания. На основании полного текста статьи подготовь один самостоятельный визуальный prompt для Alice AI ART. Не добавляй пояснений.",
   "user": {
     "body_ru": "Полный текст готового обзора...",
     "constraints": ["без надписей", "без логотипов", "editorial illustration"]
@@ -182,11 +182,11 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 }
 ```
 
-Ответ LLM должен содержать только готовый image prompt. APP передаёт его в YandexART без замены локальным тематическим шаблоном.
+Ответ LLM должен содержать только готовый image prompt. APP передаёт его в Alice AI ART без замены локальным тематическим шаблоном.
 
-Статус: контракт реализован для YandexART. APP выполняет отдельный вызов выбранного DeepSeek/GigaChat по полному `body_ru` и передаёт точный результат в YandexART. При недоступности text LLM YandexART не вызывается; offline image provider сохраняет отображаемый inline SVG.
+Статус: контракт реализован для Alice AI ART. APP выполняет отдельный вызов выбранного DeepSeek/GigaChat по полному `body_ru` и передаёт точный результат в Alice AI ART. При недоступности text LLM Alice AI ART не вызывается; offline image provider сохраняет отображаемый inline SVG.
 
-## 4. Контракты для `IMG` (YandexART)
+## 4. Контракты для `IMG` (Alice AI ART)
 
 ### 4.1 Назначение
 
@@ -194,14 +194,21 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 
 ### 4.2 Запрос APP -> IMG
 
+Один синхронный `POST` на OpenAI-совместимый Images API
+(`YANDEX_ART_IMAGES_URL`, по умолчанию
+`https://ai.api.cloud.yandex.net/v1/images/generations`) с заголовками
+`Authorization: Api-Key <ключ>` и `x-folder-id: <каталог>`. Операция не
+создаётся и не опрашивается.
+
 Поле `prompt` должно быть результатом отдельного LLM-контракта из §3.4.
 
 ```json
 {
-  "model": "yandexart",
+  "model": "art://<folder_id>/aliceai-image-art-3.0",
   "prompt": "Editorial illustration about AI safety...",
-  "size": "1024x1024",
-  "quality": "standard"
+  "n": 1,
+  "response_format": "b64_json",
+  "size": "1024x1024"
 }
 ```
 
@@ -210,9 +217,10 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 ```json
 {
   "created": 1785200000,
+  "output_format": "jpeg",
   "data": [
     {
-      "url": "https://cdn.yandex.example/generated-image.png"
+      "b64_json": "/9j/4AAQSkZJRgABAQ..."
     }
   ]
 }
@@ -220,7 +228,10 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 
 Внутренний контракт APP:
 
-- APP сохраняет `image_url` (или локальный временный файл);
+- APP сохраняет `image_url` как data URI; media type определяется по сигнатуре декодированных байтов, а не по полю ответа — Alice AI ART отдаёт JPEG, поэтому строка начинается с `data:image/jpeg;base64,`;
+- разбор ответа принимает и `data[].url`: тогда сохраняется сама ссылка;
+- транзиентная ошибка (408/425/429/5xx, транспорт) повторяется один раз внутри вызова; 400 и 401 не повторяются;
+- до 07.09.2026 доступен аварийный откат `YANDEX_ART_API_MODE=legacy_async` на прежний асинхронный контракт (`modelUri`/`generationOptions`/`messages` + опрос `Operation`);
 - дефолтная политика v1: `POST_WITHOUT_IMAGE_ALLOWED=false`, `IMAGE_REQUIRED=true`;
 - публикация разрешена только с изображением;
 - если обязательный `image_url` отсутствует, неполный draft не сохраняется; неуспешная regenerate не меняет состояние исходного draft.
@@ -553,8 +564,8 @@ unavailable for status '<state>'`), и при `unschedule` без назначе
   "env_content_provider": "auto",
   "env_image_provider": "auto",
   "content_options": [{"value":"deepseek","label":"DeepSeek","available":true}],
-  "image_options": [{"value":"yandexart","label":"YandexART","available":true}],
-  "generated_by": "DeepSeek/YandexART"
+  "image_options": [{"value":"yandexart","label":"Alice AI ART","available":true}],
+  "generated_by": "DeepSeek/Alice AI ART"
 }
 ```
 
@@ -635,7 +646,7 @@ unavailable for status '<state>'`), и при `unschedule` без назначе
 - `GET /api/public/posts/latest` -> `{"item":null}` либо `{"item":Post}`.
 - `GET /api/public/posts/{post_id}` -> `{"item":Post}`; неизвестный, unpublished или hidden integer id -> `404 {"detail":"post not found"}`.
 - `Post`: `id`, UUID `draft_id`, `title`, `body_ru`, `image_url`, уникальные `source_links[]`, `post_date`, `published_at`, `public_url`, `visibility:"public"`, nullable `content_provider`/`image_provider` и `generated_by`.
-- `generated_by` — подпись нейросетей в формате `DeepSeek/YandexART` (текст/изображение). Значения читаются из `post_drafts.metadata_json` исходного черновика через LEFT JOIN по `draft_id`; для публикаций, созданных до появления фичи, поля пусты, и UI не выводит подпись.
+- `generated_by` — подпись нейросетей в формате `DeepSeek/Alice AI ART` (текст/изображение). Значения читаются из `post_drafts.metadata_json` исходного черновика через LEFT JOIN по `draft_id`; для публикаций, созданных до появления фичи, поля пусты, и UI не выводит подпись.
 - Все public endpoints и legacy `/feed` фильтруют только `visibility=public`.
 
 `public_url` вычисляется как `/news/{id}`, но FastAPI не регистрирует такой route: это логический будущий URL, а не routable страница MVP. Публичный UI сейчас доступен только на `/` и `/en/`. Кнопка «Поделиться» копирует клиентский адрес `/?week={week_key}#post-{id}` (для дайджеста — `#digest`) на документе текущей локали; `public_url` в буфер не подставляется.

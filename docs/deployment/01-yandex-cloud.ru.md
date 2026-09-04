@@ -7,7 +7,7 @@
 
 Итог главы: работающая ВМ с Docker, отдельным диском под SQLite, статическим
 IP-адресом, открытыми портами 80/443, Cloud Backup (или снимками data disk) и
-API-ключом YandexART.
+API-ключом Alice AI ART.
 
 > Названия пунктов меню в облачных консолях меняются. Ориентируйтесь на смысл
 > шага и на блок **Проверка** — он описывает, что должно быть видно в интерфейсе
@@ -243,9 +243,9 @@ UI консоли эти шаги не выполняет. Все команды
 **Проверка.** `findmnt /opt/signal-desk/data` показывает смонтированный диск,
 `docker compose version` отвечает без ошибки, оба файла существуют с правами `600`.
 
-## 8. Создайте сервисный аккаунт и API-ключ для YandexART
+## 8. Создайте сервисный аккаунт и API-ключ для Alice AI ART
 
-Обложки постов генерирует YandexART, поэтому ключ обязателен при
+Обложки постов генерирует Alice AI ART, поэтому ключ обязателен при
 `IMAGE_REQUIRED=true`.
 
 1. **Identity and Access Management (IAM) → Сервисные аккаунты → Создать сервисный аккаунт**.
@@ -293,7 +293,7 @@ UI консоли эти шаги не выполняет. Все команды
       снимков `signal-desk-data`.
 - [ ] Диск смонтирован в `/opt/signal-desk/data`, Docker установлен.
 - [ ] `/opt/signal-desk/.env` и `.deploy.env` созданы с правами `600`.
-- [ ] API-ключ YandexART выпущен и сохранен в `.env`.
+- [ ] API-ключ Alice AI ART выпущен и сохранен в `.env`.
 
 ## Официальные материалы
 
@@ -304,4 +304,4 @@ UI консоли эти шаги не выполняет. Все команды
 - Cloud Backup: <https://yandex.cloud/ru/docs/backup/>
 - Расписания снимков дисков: <https://yandex.cloud/ru/docs/compute/concepts/snapshot-schedule>
 - API-ключи сервисных аккаунтов: <https://yandex.cloud/ru/docs/iam/concepts/authorization/api-key>
-- Генерация изображений (YandexART): <https://yandex.cloud/ru/docs/foundation-models/concepts/yandexart/>
+- Генерация изображений (Alice AI ART): <https://aistudio.yandex.ru/docs/ru/ai-studio/concepts/generation/>

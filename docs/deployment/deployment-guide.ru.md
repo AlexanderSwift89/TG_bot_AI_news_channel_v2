@@ -69,7 +69,7 @@ GitHub main
 3. REG.RU домен и хостинг с SFTP-доступом.
 4. Два DNS-имени из одного родительского домена.
 5. Локально: Python 3.11+, Docker и Docker Compose.
-6. Production credentials внешних провайдеров: GNews/RSS, DeepSeek или GigaChat, YandexART.
+6. Production credentials внешних провайдеров: GNews/RSS, DeepSeek или GigaChat, Alice AI ART.
 
 Перед инфраструктурными работами проверьте проект локально по разделу 4.
 

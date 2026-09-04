@@ -105,10 +105,10 @@ Canonical live RSS sample list (same as commented example in `.env.example`). Sm
 Important:
 - Source behavior follows the exact `SOURCE_PROVIDER=auto` rule above; content/image `auto` behavior depends on their credentials.
 - `CONTENT_PROVIDER=auto` prefers DeepSeek, then GigaChat, then local fallback.
-- `IMAGE_PROVIDER=auto` selects YandexART when credentials exist; external generation failures are not replaced by a local placeholder.
+- `IMAGE_PROVIDER=auto` selects Alice AI ART when both `YANDEX_ART_API_KEY` and `YANDEX_ART_FOLDER_ID` exist; external generation failures are not replaced by a local placeholder.
 - The published `body_ru` is enforced to 900–1400 characters. Sources are rendered as a numbered list whose article titles link to their permalinks; the first three are visible immediately, the rest stay collapsed under «Ещё N источников».
 - Model Markdown artifacts are removed before persistence; the web UI safely renders paragraphs and short subheadings without exposing `**`, `__`, `#`, or backticks.
-- Required YandexART flow is `body_ru -> dedicated DeepSeek/GigaChat image-prompt call -> compact final positive prompt to 500 characters -> YandexART`. The implementation performs that second call over the complete article; provider smoke tests should capture both text calls and the prompt supplied to YandexART. The local prompt is only for the offline image provider.
+- Required Alice AI ART flow is `body_ru -> dedicated DeepSeek/GigaChat image-prompt call -> compact final positive prompt to 500 characters -> Alice AI ART`. The implementation performs that second call over the complete article; provider smoke tests should capture both text calls and the prompt supplied to Alice AI ART. The local prompt is only for the offline image provider.
 - Real publication in local mode means: draft approved and published, then visible through `GET /feed` and on the local web site.
 
 ### 3.2 Real provider smoke checks (outside app stubs)
@@ -137,11 +137,12 @@ curl -sS https://gigachat.devices.sberbank.ru/api/v1/chat/completions \
   -d '{"model":"GigaChat-2-Max","messages":[{"role":"user","content":"Return exactly: OK-GIGACHAT"}],"temperature":0}'
 ```
 
-YandexART (async image generation):
-- set `YANDEX_ART_FOLDER_ID`;
-- keep `YANDEX_ART_OPERATIONS_URL=https://llm.api.cloud.yandex.net/operations`; this host differs from the generic Yandex Cloud operations API;
-- run one request via app flow (section 7), then verify generated `image_url` in DB/feed.
-- Save the operation ID from provider response/logs. A legacy draft without `image_url` is repaired automatically on the next approve/publish attempt; a failed repair is stored in `metadata_json.image_generation_error` and shown in the moderator UI.
+Alice AI ART (synchronous image generation):
+- set `YANDEX_ART_FOLDER_ID`; it is half of the `art://<folder>/<model>` URI, and without it `IMAGE_PROVIDER=auto` falls back to `local`;
+- keep `YANDEX_ART_API_MODE=images` and `YANDEX_ART_MODEL=aliceai-image-art-3.0`. Yandex switches the old model and the asynchronous `imageGenerationAsync` + `Operation` API off on 2026-09-07; an `.env` written before the migration still pins `yandex-art/latest` and must be updated;
+- prove the contract without generating a draft: `python scripts/check_sources.py` sends the exact request the service sends and prints the endpoint, the model and the size of the returned image. A `404` there means `YANDEX_ART_IMAGES_URL` is wrong; a `400` names the offending field;
+- then run one request via app flow (section 7) and verify the generated `image_url` in DB/feed. The cover is stored as a data URI; Alice AI ART returns JPEG, so it reads `data:image/jpeg;base64,...`. A legacy draft without `image_url` is repaired automatically on the next approve/publish attempt; a failed repair is stored in `metadata_json.image_generation_error` and shown in the moderator UI.
+- `YANDEX_ART_API_MODE=legacy_async` is the emergency rollback to the old contract (it polls `https://llm.api.cloud.yandex.net/operations/{id}`, a host that differs from the generic Yandex Cloud Operations API). It stops working on 2026-09-07.
 
 ### 3.3 Scheduler setup for full local run
 
@@ -169,7 +170,7 @@ Behavior:
 
 ### 3.4 Expected local demo result in the web UI
 
-The default local profile (`SOURCE_PROVIDER=local` or `auto` with empty RSS/GNews, `CONTENT_PROVIDER=auto` without text-LLM keys, `IMAGE_PROVIDER=auto` without YandexART keys) is supposed to look like a daily review, not like a source-collector dump.
+The default local profile (`SOURCE_PROVIDER=local` or `auto` with empty RSS/GNews, `CONTENT_PROVIDER=auto` without text-LLM keys, `IMAGE_PROVIDER=auto` without Alice AI ART keys) is supposed to look like a daily review, not like a source-collector dump.
 
 After `POST /ops/ingest` → approve → `POST /ops/publish-approved` (or a scheduler tick after approve), the public feed should show:
 - a Russian headline of the form `<day's topic>: <fact or question>` (first line of `body_ru`), without the meta phrase `Тема дня:` and without `RSS item from ...`; the rubric is named exactly once in that line -- `ИИ в городской среде: Технологии: ИИ в городской среде` is a headline defect;
@@ -458,7 +459,7 @@ Minimum check:
 1. Sign in and open **Editorial desk**; the `Нейросети генерации` card is at the
    top of the right sidebar, above **Generate today's draft**.
 2. Pick the text LLM (`Auto|DeepSeek|GigaChat|Local`) and the cover provider
-   (`Auto|YandexART|Local`), then press `Сохранить выбор`.
+   (`Auto|Alice AI ART|Local`), then press `Сохранить выбор`.
 3. A provider without a configured API key is marked `— ключ не настроен` and
    cannot be selected; a direct API call with it returns `409`. `yandexart`
    additionally requires `YANDEX_ART_FOLDER_ID`.
@@ -470,7 +471,7 @@ curl -sS -X POST "$BASE_URL/api/moderation/providers"   -H "X-Moderator-Token: $
 ```
 
 5. Generate and publish a draft: the public post and digest cards carry the
-   `ИИ: DeepSeek/YandexART` credit in their subtitle.
+   `ИИ: DeepSeek/Alice AI ART` credit in their subtitle.
 
 The selection is stored in the `runtime_settings` table and survives a restart.
 It takes precedence over `CONTENT_PROVIDER`/`IMAGE_PROVIDER` from `.env`, and
@@ -856,7 +857,7 @@ The service retries GigaChat OAuth and chat without verifying the chain, as
 transport reason (`HTTP 401`, `URLError`, `gigachat oauth returned no access_token`) instead of
 the generic translation phrase.
 
-### YandexART fails with `URLError: _ssl.c:1063: The handshake operation timed out`
+### Image generation fails with `URLError: _ssl.c:1063: The handshake operation timed out`
 
 Cause:
 - The TCP connection to `llm.api.cloud.yandex.net` succeeds but the TLS handshake never completes.
@@ -954,7 +955,7 @@ Before pushing changes:
 3. End-to-end scenario from section 7 succeeds.
 4. DB persistence verified for your run mode.
 5. `pytest -q` passes locally.
-6. Real-provider checks done for DeepSeek, GigaChat, and YandexART (section 3.2), with saved request/operation IDs.
+6. Real-provider checks done for DeepSeek, GigaChat, and Alice AI ART (section 3.2); for the image provider, save the `scripts/check_sources.py` output showing the endpoint, the model and the returned image.
 
 ## Access, audit and recovery
 

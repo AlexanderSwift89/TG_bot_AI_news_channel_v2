@@ -57,16 +57,16 @@ context: |
   - Пайплайн формирования ежедневного поста одинаков для DeepSeek и GigaChat: topic_selection → expand_topic_pool → языковая квота → post_summary → редактура → перевод → заголовки источников → image_prompt. Различаются только URL, имя модели и способ получения access token.
   - Local content fallback формирует детерминированный связный RU-обзор без URL и независимых bullet-карточек.
   - После подготовки body_ru сервис должен отдельным вызовом DeepSeek или GigaChat сформировать prompt для изображения, передав полный текст поста вместе со специализированным системным prompt.
-  - Только полученный от LLM image prompt передается в YandexART для генерации тематического изображения.
-  - Перед YandexART Stage 1 выполняет второй DeepSeek/GigaChat-вызов по полному body_ru и передаёт его результат image provider; при недоступности text LLM изображение считается отсутствующим.
-  - Локальный шаблон image prompt используется только offline image provider и не подменяет YandexART-цепочку.
+  - Только полученный от LLM image prompt передается в Alice AI ART для генерации тематического изображения.
+  - Перед Alice AI ART Stage 1 выполняет второй DeepSeek/GigaChat-вызов по полному body_ru и передаёт его результат image provider; при недоступности text LLM изображение считается отсутствующим.
+  - Локальный шаблон image prompt используется только offline image provider и не подменяет Alice AI ART-цепочку.
 
   Базовый стек и фактические ограничения Stage 1:
   - Среда выполнения: Python 3.11.
   - Планировщик: собственный SchedulerRuntime (daemon-thread + периодический вызов run_scheduler_tick), не APScheduler.
   - Источники: RSS + GNews API.
   - LLM-слой: настраиваемый провайдер (DeepSeek или GigaChat).
-  - Генерация изображений: YandexART через Yandex Foundation Models API.
+  - Генерация изображений: Alice AI ART через OpenAI-совместимый Images API Yandex AI Studio (синхронный вызов; старый асинхронный Alice AI ART отключается 07.09.2026).
   - UI-канал: web-интерфейс (публичная зона + auth-зона модератора).
   - Хранилище: SQLite с персистентным Docker volume.
   - HTTP-порт контейнера и Docker Compose: 8000.

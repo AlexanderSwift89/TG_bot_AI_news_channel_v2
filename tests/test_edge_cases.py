@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -447,13 +448,16 @@ def test_body_cleanup_removes_markdown_artifacts(service: AINewsService) -> None
     assert service.settings.post_body_min_chars <= len(result) <= service.settings.post_body_max_chars
 
 
-def test_yandexart_uses_llm_operations_host(monkeypatch) -> None:
+def test_legacy_async_mode_uses_llm_operations_host(monkeypatch) -> None:
+    # The rollback contract, alive only until Yandex switches it off on
+    # 2026-09-07. Delete this test together with the code path it covers.
     settings = Settings(
         sqlite_path=":memory:",
         moderator_token="test-token",
         content_provider="deepseek",
         deepseek_api_key="deepseek-test-key",
         image_provider="yandexart",
+        yandex_art_api_mode="legacy_async",
         yandex_art_api_key="yandex-test-key",
         yandex_art_folder_id="folder-id",
     )
@@ -494,8 +498,8 @@ def test_yandexart_prompt_is_trimmed_to_provider_limit(monkeypatch) -> None:
     sent_prompts: list[str] = []
 
     def fake_post(url, payload, headers=None, timeout=30):
-        sent_prompts.append(payload["messages"][0]["text"])
-        return {"response": {"image": "aGVsbG8="}}
+        sent_prompts.append(payload["prompt"])
+        return {"data": [{"b64_json": "aGVsbG8="}]}
 
     monkeypatch.setattr(generator, "_post_json", fake_post)
 
@@ -503,6 +507,151 @@ def test_yandexart_prompt_is_trimmed_to_provider_limit(monkeypatch) -> None:
     assert len(sent_prompts) == 1
     assert 1 <= len(sent_prompts[0]) <= settings.yandex_art_prompt_max_chars
     assert not sent_prompts[0].endswith((" ", ",", ";", ":", "-", "."))
+
+
+def images_api_settings(**overrides) -> Settings:
+    base = dict(
+        sqlite_path=":memory:",
+        moderator_token="test-token",
+        content_provider="deepseek",
+        deepseek_api_key="deepseek-test-key",
+        image_provider="yandexart",
+        yandex_art_api_key="yandex-test-key",
+        yandex_art_folder_id="folder-id",
+    )
+    base.update(overrides)
+    return Settings(**base)
+
+
+def test_images_api_posts_once_to_the_openai_compatible_endpoint(monkeypatch) -> None:
+    generator = ContentGenerator(images_api_settings())
+    calls: list[tuple[str, dict, dict, int]] = []
+
+    def fake_post(url, payload, headers=None, timeout=30):
+        calls.append((url, payload, headers or {}, timeout))
+        return {"data": [{"b64_json": "aGVsbG8="}]}
+
+    def forbidden_get(url, headers=None, timeout=30):
+        raise AssertionError("the Images API is synchronous; nothing to poll")
+
+    monkeypatch.setattr(generator, "_post_json", fake_post)
+    monkeypatch.setattr(generator, "_get_json", forbidden_get)
+
+    assert generator._generate_image_via_yandexart("яркая сцена")
+
+    assert len(calls) == 1
+    url, payload, headers, timeout = calls[0]
+    assert url == "https://ai.api.cloud.yandex.net/v1/images/generations"
+    assert payload["model"] == "art://folder-id/aliceai-image-art-3.0"
+    assert payload["prompt"].endswith("яркая сцена")
+    assert payload["n"] == 1
+    assert payload["response_format"] == "b64_json"
+    assert payload["size"] == "1024x1024"
+    assert "messages" not in payload and "modelUri" not in payload
+    assert headers["Authorization"] == "Api-Key yandex-test-key"
+    assert headers["x-folder-id"] == "folder-id"
+    assert timeout == 120
+
+
+def test_images_api_omits_size_when_it_is_not_configured(monkeypatch) -> None:
+    generator = ContentGenerator(images_api_settings(yandex_art_image_size=""))
+    payloads: list[dict] = []
+
+    monkeypatch.setattr(
+        generator,
+        "_post_json",
+        lambda url, payload, headers=None, timeout=30: (
+            payloads.append(payload) or {"data": [{"b64_json": "aGVsbG8="}]}
+        ),
+    )
+
+    assert generator._generate_image_via_yandexart("сцена")
+    assert "size" not in payloads[0]
+
+
+def test_images_api_labels_the_data_uri_from_the_actual_bytes(monkeypatch) -> None:
+    # The old API was asked for PNG explicitly; the Images API has no such
+    # field and Yandex documents JPEG, so the media type is read off the bytes.
+    jpeg = base64.b64encode(bytes.fromhex("ffd8ff") + b"payload").decode("ascii")
+    generator = ContentGenerator(images_api_settings())
+
+    monkeypatch.setattr(
+        generator,
+        "_post_json",
+        lambda url, payload, headers=None, timeout=30: {"data": [{"b64_json": jpeg}]},
+    )
+
+    assert generator._generate_image_via_yandexart("сцена") == f"data:image/jpeg;base64,{jpeg}"
+
+
+def test_images_api_accepts_a_url_response(monkeypatch) -> None:
+    generator = ContentGenerator(images_api_settings())
+
+    monkeypatch.setattr(
+        generator,
+        "_post_json",
+        lambda url, payload, headers=None, timeout=30: {
+            "data": [{"url": "https://storage.example/cover.jpg"}]
+        },
+    )
+
+    assert generator._generate_image_via_yandexart("сцена") == "https://storage.example/cover.jpg"
+
+
+def test_images_api_failure_reports_the_error_and_never_falls_back_to_local(monkeypatch) -> None:
+    generator = ContentGenerator(images_api_settings())
+
+    def failing_post(url, payload, headers=None, timeout=30):
+        generator._last_request_error = "HTTP 400 Bad Request | unknown field"
+        return None
+
+    monkeypatch.setattr(generator, "_post_json", failing_post)
+    monkeypatch.setattr(
+        generator,
+        "_generate_image_prompt_via_llm",
+        lambda post_text, topic: "промпт",
+    )
+    monkeypatch.setattr(
+        generator,
+        "_generate_image_local",
+        lambda prompt: (_ for _ in ()).throw(AssertionError("no silent local fallback")),
+    )
+
+    assert generator.generate_image(post_text="текст", topic="ai") is None
+    assert "HTTP 400" in generator.last_image_error
+
+
+def test_images_api_retries_once_on_a_transient_error(monkeypatch) -> None:
+    generator = ContentGenerator(images_api_settings())
+    attempts: list[int] = []
+
+    def flaky_post(url, payload, headers=None, timeout=30):
+        attempts.append(1)
+        if len(attempts) == 1:
+            generator._last_request_error = "HTTP 429 Too Many Requests"
+            return None
+        return {"data": [{"b64_json": "aGVsbG8="}]}
+
+    monkeypatch.setattr(generator, "_post_json", flaky_post)
+    monkeypatch.setattr("app.content_generation.time.sleep", lambda seconds: None)
+
+    assert generator._generate_image_via_yandexart("сцена")
+    assert len(attempts) == 2
+
+
+def test_images_api_does_not_retry_a_rejected_request(monkeypatch) -> None:
+    generator = ContentGenerator(images_api_settings())
+    attempts: list[int] = []
+
+    def rejecting_post(url, payload, headers=None, timeout=30):
+        attempts.append(1)
+        generator._last_request_error = "HTTP 401 Unauthorized"
+        return None
+
+    monkeypatch.setattr(generator, "_post_json", rejecting_post)
+
+    assert generator._generate_image_via_yandexart("сцена") is None
+    assert len(attempts) == 1
 
 
 def test_ingest_requires_image_when_configured(monkeypatch, service: AINewsService, sample_raw_items) -> None:

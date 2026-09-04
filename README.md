@@ -205,13 +205,13 @@ whether the deployed console shows the Yandex button — is collected in
    selected text provider; it is mandatory unless `TRANSLATION_REQUIRED=false`.
    The headlines of non-English sources are translated in one batched call and
    stored as `title_en`; a failure there degrades to the original headline.
-8. Required target image flow: send the completed `body_ru` to DeepSeek or GigaChat with a dedicated image-prompt system instruction, then pass the returned prompt to YandexART.
+8. Required target image flow: send the completed `body_ru` to DeepSeek or GigaChat with a dedicated image-prompt system instruction, then pass the returned prompt to Alice AI ART.
 9. Mandatory image generation before a complete draft is saved.
 10. Reversible moderator lifecycle with unlimited regenerate; historical regeneration uses only the stored corpus for the publication's service-timezone calendar date.
 11. Publication and audit persistence in SQLite. `unpublish` and `hide` retain the row; public APIs expose only `visibility=public`.
 12. A partial unique index enforces one public daily post per `post_date`; publishing/restoring a replacement automatically unpublishes the previous public version.
 13. Covers can be replaced on their own: `regenerate_image` reruns only the image flow over the unchanged `body_ru`, for both a daily draft and the Sunday digest.
-14. Every draft and digest records the networks that actually produced it (`metadata_json.content_provider`, `metadata_json.image_provider`); the public subtitle credits them as `ИИ: DeepSeek/YandexART`.
+14. Every draft and digest records the networks that actually produced it (`metadata_json.content_provider`, `metadata_json.image_provider`); the public subtitle credits them as `ИИ: DeepSeek/Alice AI ART`.
 
 ## Post structure
 
@@ -469,26 +469,32 @@ in. It is unchanged.
 The moderator selects the networks in **Editorial desk -> Нейросети генерации** (top of the review-queue sidebar, right above **Generate today's draft**), without a redeploy or an `.env` change:
 
 - Text (LLM): `Auto`, `DeepSeek`, `GigaChat`, `Local`.
-- Image: `Auto`, `YandexART`, `Local`.
+- Image: `Auto`, `Alice AI ART`, `Local`.
 
 Behavior:
 - `Auto` clears the override, so `CONTENT_PROVIDER` / `IMAGE_PROVIDER` from `.env` decide again (and `auto` there still falls back to the first provider with a configured key).
-- A provider whose API key is missing is shown as `— ключ не настроен`, cannot be selected, and is rejected by the API with `409`. YandexART additionally requires `YANDEX_ART_FOLDER_ID`.
+- A provider whose API key is missing is shown as `— ключ не настроен`, cannot be selected, and is rejected by the API with `409`. Alice AI ART additionally requires `YANDEX_ART_FOLDER_ID` — it is half of the `art://<folder>/<model>` URI, so `auto` treats a key without a folder id as no image provider at all.
 - The selection is stored in the `runtime_settings` table and survives a restart; the API keys themselves stay in `.env` and are never sent to the browser.
 - The choice applies to the next generation of text and cover: **Generate today's draft**, `regenerate`, `regenerate_image`, the digest rebuild, and every scheduler tick.
 - `content_provider`/`image_provider` in metadata record the provider that *actually* produced the content. If DeepSeek is selected but its call fails, generation falls back to the local writer and the post is credited `Local`, not `DeepSeek`.
-- GigaChat OAuth (`GIGACHAT_OAUTH_URL`) and chat (`GIGACHAT_BASE_URL`) retry a TLS handshake without verifying the chain when Python's CA store lacks Минцифры НУЦ — the same opt-in as `scripts/check_sources.py`. DeepSeek and YandexART stay fail-closed. A swallowed OAuth exception used to look like `gigachat returned no translation`; the transport error is now `last_error`. With `TRANSLATION_REQUIRED=true` that still blocks the draft: the author may fall back to local, the English edition does not.
+- GigaChat OAuth (`GIGACHAT_OAUTH_URL`) and chat (`GIGACHAT_BASE_URL`) retry a TLS handshake without verifying the chain when Python's CA store lacks Минцифры НУЦ — the same opt-in as `scripts/check_sources.py`. DeepSeek and Yandex AI Studio stay fail-closed. A swallowed OAuth exception used to look like `gigachat returned no translation`; the transport error is now `last_error`. With `TRANSLATION_REQUIRED=true` that still blocks the draft: the author may fall back to local, the English edition does not.
 - A digest whose cover was kept (not regenerated) keeps the provider that originally produced that cover.
+
+Image API migration (deadline 2026-09-07):
+- Yandex AI Studio switches off the `yandex-art` model and the asynchronous `imageGenerationAsync` + `Operation` polling API on 2026-09-07. The service calls the replacement — model `aliceai-image-art-3.0` over the synchronous Images API — by default.
+- `YANDEX_ART_API_MODE=legacy_async` restores the old contract as a one-line emergency rollback and stops working on that date. It reads `YANDEX_ART_BASE_URL`, `YANDEX_ART_OPERATIONS_URL`, `YANDEX_ART_LEGACY_MODEL` and `YANDEX_ART_POLL_*`; all of those exist only for the rollback and are removed with it.
+- An `.env` written before the migration pins `YANDEX_ART_MODEL=yandex-art/latest` and will keep calling the retired model. Update it, or drop the line to take the new default.
+- `python scripts/check_sources.py` sends the exact request the service sends (it shares `build_images_payload`/`build_images_headers` with the runtime) and prints the endpoint, the model and the size of the returned image, so the contract can be proven against a live key without generating a draft.
 
 The credit line is exposed as `generated_by` by the public post/digest APIs, the moderation queue, and the digest workspace, and is rendered in the subtitle of both the daily post and the weekly digest.
 
 Stage 1 content behavior:
 - `_generate_post_local()` produces a deterministic connected RU review without embedding source URLs; external providers produce the model-generated review.
 - `SOURCE_PROVIDER=local` or `auto` with empty `RSS_URLS` and empty `GNEWS_API_KEY` uses the demo corpus. If `RSS_URLS` (or a GNews key) is set, the collector fetches current articles even under `local`/`auto`; `source_links` are unique article permalinks, not feed URLs. Duplicate canonical URLs and matching titles are dropped. `.env.example` ships the offline defaults.
-- For YandexART, `ContentGenerator` performs a separate DeepSeek/GigaChat call over the complete `body_ru`, compacts the final positive prompt to the provider's 500-character limit, and passes it to the image provider. Async operations are polled at `https://llm.api.cloud.yandex.net/operations/{id}`. If a legacy draft has no image, approve/publish retries generation, persists the cover, and reports the provider error when recovery fails.
+- For Alice AI ART, `ContentGenerator` performs a separate DeepSeek/GigaChat call over the complete `body_ru`, compacts the final positive prompt to the provider's 500-character limit, and passes it to the image provider. The call is a single synchronous `POST` to the OpenAI-compatible Images API (`YANDEX_ART_IMAGES_URL`, default `https://ai.api.cloud.yandex.net/v1/images/generations`) carrying `model`, `prompt`, `n`, `response_format` and `size`; the image comes back in the same response as `data[0].b64_json` and is stored as a data URI whose media type is read off the decoded bytes (Alice AI ART returns JPEG). A rate limit or gateway error is retried once inside the call. If a legacy draft has no image, approve/publish retries generation, persists the cover, and reports the provider error when recovery fails.
 - The fully local image provider keeps a deterministic inline SVG cover (`data:image/svg+xml;base64,...`) so the offline development/test path remains visible in the UI.
 
-`regenerate_image` is the narrow counterpart of `regenerate`: it keeps `draft_id`, `body_ru`, and `source_links` and only reruns the image flow (DeepSeek/GigaChat image prompt, then YandexART) over the unchanged text. It is available for every state that allows `regenerate`, does not change the draft state, and appends its prompts to `metadata_json.prompt_logs_json`. A provider failure keeps the previous cover, records `image_generation_error`, and is not written to `moderation_events`. When the draft already has a publication, its stored cover is updated too, so the public post and the draft never diverge.
+`regenerate_image` is the narrow counterpart of `regenerate`: it keeps `draft_id`, `body_ru`, and `source_links` and only reruns the image flow (DeepSeek/GigaChat image prompt, then Alice AI ART) over the unchanged text. It is available for every state that allows `regenerate`, does not change the draft state, and appends its prompts to `metadata_json.prompt_logs_json`. A provider failure keeps the previous cover, records `image_generation_error`, and is not written to `moderation_events`. When the draft already has a publication, its stored cover is updated too, so the public post and the draft never diverge.
 
 `regenerate` creates a new content variant without an attempt limit. It reads `news_normalized` (or `news_raw` as fallback) for the original calendar date and never mixes in current live feeds. It requests a fresh cover; if the image provider temporarily fails and the parent already has a valid cover, the child safely inherits that cover and records `image_fallback`, `image_inherited_from`, and the provider error in metadata. Without either a generated or inherited cover, regeneration fails with the actual provider reason. An empty historical corpus is also a moderator-visible error. The parent becomes `superseded` only after the child is successfully created.
 
@@ -670,7 +676,7 @@ seed used until they save a plan of their own.
   layout drops to one column and the account card returns to its place directly under the
   reader's own sessions, ahead of the two administrative panels.
 - The provider selector sits at the top of the Editorial desk sidebar, directly above **Generate today's draft**, because it decides what the next generation run uses.
-- Public post and digest cards, the draft meta line, and the digest meta line show the networks behind the publication as `DeepSeek/YandexART`; drafts created before this feature have no recorded providers and simply omit the credit.
+- Public post and digest cards, the draft meta line, and the digest meta line show the networks behind the publication as `DeepSeek/Alice AI ART`; drafts created before this feature have no recorded providers and simply omit the credit.
 - The `RU | EN` switch in the top bar changes both the interface labels and the
   language edition of every publication, for guests and moderators alike. The
   local server also serves `/en/`, mirroring the deployed static artifact.

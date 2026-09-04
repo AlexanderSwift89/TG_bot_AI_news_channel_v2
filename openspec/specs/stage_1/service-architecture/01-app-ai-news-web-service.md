@@ -59,18 +59,18 @@
 4. Сохраняет все использованные content/image prompts в `metadata_json.prompt_logs_json` для аудита модератором.
 4a. Сохраняет фактически сработавшие провайдеры в `metadata_json.content_provider` и `metadata_json.image_provider`. Провайдер берётся из выбора модератора (`runtime_settings`), затем из `.env`. Если выбранный LLM не ответил и генерация ушла в local fallback, записывается `local`: подпись отражает то, что реально сформировало пост, а не заказанное.
 5. Передаёт готовый `body_ru` в DeepSeek или GigaChat отдельным запросом со специализированным system prompt для подготовки image prompt.
-6. Передаёт полученный image prompt в `YandexART`.
+6. Передаёт полученный image prompt в `Alice AI ART` одним синхронным вызовом Images API.
 7. Если обязательное изображение не получено, неполный черновик не сохраняется.
 8. Причина несохранения запоминается: tick возвращает `daily_generation_failed` с текстом ошибки, `GET /api/pipeline/status/latest` отдает её в `last_error` и в упавшей стадии `scheduler`. Хранение — только in-memory, до рестарта процесса.
 
 Implementation status:
 - пайплайн формирования поста одинаков для DeepSeek и GigaChat (`LLM_TEXT_PROVIDERS`): отбор темы, добор пула, квота, текст, редактура, перевод, заголовки источников, image prompt; различаются только URL, модель и токен;
-- OAuth и chat GigaChat при ошибке сертификата НУЦ Минцифры повторяются без проверки цепочки (`allow_insecure_retry=True`, как `scripts/check_sources.py`); DeepSeek и YandexART остаются fail-closed. Сбой обмена токена пишется в `_last_request_error` / `last_error`, а не маскируется под «gigachat returned no translation»;
+- OAuth и chat GigaChat при ошибке сертификата НУЦ Минцифры повторяются без проверки цепочки (`allow_insecure_retry=True`, как `scripts/check_sources.py`); DeepSeek и Yandex AI Studio остаются fail-closed. Сбой обмена токена пишется в `_last_request_error` / `last_error`, а не маскируется под «gigachat returned no translation»;
 - local fallback `_generate_post_local()` возвращает детерминированный аналитический RU-текст без URL, без независимых bullet-карточек и без мета-фраз вроде `Тема дня:`; первая строка — `<название рубрики>: <название поста>`;
-- для YandexART шаг 5 реализован отдельным вызовом выбранного DeepSeek/GigaChat по полному `body_ru`; результат передаётся image provider;
+- для Alice AI ART шаг 5 реализован отдельным вызовом выбранного DeepSeek/GigaChat по полному `body_ru`; результат передаётся image provider;
 - локальный шаблон prompt используется только offline image provider;
 - prompt logs доступны в кабинете модератора, pipeline UI и `GET /api/moderation/{draft_id}/prompts`;
-- выбор провайдеров доступен модератору в `Editorial desk -> Нейросети генерации` (вверху правой колонки, над `Generate today's draft`) и через `GET|POST /api/moderation/providers`; подпись `generated_by` (`DeepSeek/YandexART`) отдаётся public API поста и дайджеста и выводится в подзаголовке публикации;
+- выбор провайдеров доступен модератору в `Editorial desk -> Нейросети генерации` (вверху правой колонки, над `Generate today's draft`) и через `GET|POST /api/moderation/providers`; подпись `generated_by` (`DeepSeek/Alice AI ART`) отдаётся public API поста и дайджеста и выводится в подзаголовке публикации;
 - языковую квоту RU/EN задаёт модератор во вкладке `Контроль выпуска` и через
   `GET|POST /api/moderation/quota` (+ `POST /api/moderation/quota/reset`): доля русских
   источников в процентах, от 1 до 99; английская доля — дополнение. Квота действует
@@ -160,7 +160,7 @@ Lifecycle `Request regenerate`:
 
 ## 5. Внешние взаимодействия
 
-Ниже показан реализованный целевой flow для YandexART. Offline image provider использует локальный детерминированный prompt и не считается проверкой внешней LLM/YandexART-цепочки.
+Ниже показан реализованный целевой flow для Alice AI ART. Offline image provider использует локальный детерминированный prompt и не считается проверкой внешней LLM/Alice AI ART-цепочки.
 
 ```mermaid
 sequenceDiagram
@@ -171,7 +171,7 @@ sequenceDiagram
     participant RSS as RSS Sources
     participant GNEWS as GNews API
     participant LLM as LLM API
-    participant IMG as Image API (YandexART)
+    participant IMG as Image API (Alice AI ART)
     participant UI as Web UI
     participant MOD as Moderator
     participant PUB as Public user

@@ -108,11 +108,11 @@ SCHEDULER_ENABLED=true
 Важно:
 - Источники подчиняются точному правилу `SOURCE_PROVIDER=auto` выше; поведение `auto` для текста и изображений зависит от их credentials.
 - `CONTENT_PROVIDER=auto` сначала использует DeepSeek, затем GigaChat, затем локальный fallback.
-- `IMAGE_PROVIDER=auto` выбирает YandexART при наличии ключа; ошибка внешней генерации не подменяется локальной заглушкой.
+- `IMAGE_PROVIDER=auto` выбирает Alice AI ART при наличии ключа и каталога; ошибка внешней генерации не подменяется локальной заглушкой.
 - Публикуемая статья содержит 900–1400 символов в `body_ru`; источники выводятся нумерованным блоком, где заголовок статьи является гиперссылкой на permalink. Сразу видны первые три источника, остальные — в выпадающем списке; API отдаёт полный список.
 - Служебные Markdown-маркеры модели удаляются до сохранения; web-UI безопасно формирует абзацы и короткие подзаголовки без отображения `**`, `__`, `#` и backticks.
 - Вёрстка текста восстанавливается до сохранения: `normalize_structure()` отделяет подзаголовок от приклеенного к нему абзаца, превращает пункты списка в отдельные блоки и вытаскивает строку `Что это значит для индустрии:` из предложения, которое её проглотило. Функция только переносит границы блоков и не переписывает текст.
-- Обязательная YandexART-цепочка: `body_ru -> отдельный вызов DeepSeek/GigaChat для image prompt -> ограничение итогового positive prompt до 500 символов -> YandexART`. Реализация выполняет второй вызов по полному тексту статьи; smoke-check должен зафиксировать оба text-LLM вызова и prompt, переданный YandexART. Локальный prompt используется только offline image provider.
+- Обязательная Alice AI ART-цепочка: `body_ru -> отдельный вызов DeepSeek/GigaChat для image prompt -> ограничение итогового positive prompt до 500 символов -> Alice AI ART`. Реализация выполняет второй вызов по полному тексту статьи; smoke-check должен зафиксировать оба text-LLM вызова и prompt, переданный Alice AI ART. Локальный prompt используется только offline image provider.
 - Реальная публикация в локальном контуре означает: драфт прошёл approve и publish, после чего виден в `GET /feed` и на локальном веб-сайте.
 
 ### 3.2 Smoke-check реальных провайдеров (вне app-stub)
@@ -141,11 +141,12 @@ curl -sS https://gigachat.devices.sberbank.ru/api/v1/chat/completions \
   -d '{"model":"GigaChat-2-Max","messages":[{"role":"user","content":"Return exactly: OK-GIGACHAT"}],"temperature":0}'
 ```
 
-YandexART (асинхронная генерация изображения):
-- задайте `YANDEX_ART_FOLDER_ID`;
-- оставьте `YANDEX_ART_OPERATIONS_URL=https://llm.api.cloud.yandex.net/operations`: этот host отличается от generic Yandex Cloud Operations API;
-- выполните один запрос через app-flow (секция 7), затем проверьте `image_url` в БД/ленте;
-- сохраните `operation_id` из ответа/логов провайдера. Legacy-черновик без `image_url` автоматически восстанавливается при следующем approve/publish; причина неуспешной попытки сохраняется в `metadata_json.image_generation_error` и показывается модератору.
+Alice AI ART (синхронная генерация изображения):
+- задайте `YANDEX_ART_FOLDER_ID`: это половина URI `art://<folder>/<model>`, без него `IMAGE_PROVIDER=auto` откатывается на `local`;
+- оставьте `YANDEX_ART_API_MODE=images` и `YANDEX_ART_MODEL=aliceai-image-art-3.0`. Yandex отключает старую модель и асинхронный API `imageGenerationAsync` + `Operation` 07.09.2026; `.env`, написанный до миграции, всё ещё фиксирует `yandex-art/latest` и требует правки;
+- проверьте контракт, не генерируя черновик: `python scripts/check_sources.py` отправляет ровно тот же запрос, что и сервис, и печатает эндпоинт, модель и размер полученного изображения. `404` означает неверный `YANDEX_ART_IMAGES_URL`, `400` называет проблемное поле;
+- затем выполните один запрос через app-flow (секция 7) и проверьте `image_url` в БД/ленте. Обложка хранится как data URI; Alice AI ART возвращает JPEG, поэтому строка начинается с `data:image/jpeg;base64,`. Legacy-черновик без `image_url` автоматически восстанавливается при следующем approve/publish; причина неуспешной попытки сохраняется в `metadata_json.image_generation_error` и показывается модератору;
+- `YANDEX_ART_API_MODE=legacy_async` — аварийный откат на старый контракт (опрос `https://llm.api.cloud.yandex.net/operations/{id}`, этот host отличается от generic Yandex Cloud Operations API). Перестаёт работать 07.09.2026.
 
 ### 3.3 Настройка планировщика для полноценного локального прогона
 
@@ -173,7 +174,7 @@ SCHEDULER_AUTO_PUBLISH_APPROVED=true
 
 ### 3.4 Ожидаемый вид local-демо в веб-UI
 
-Локальный профиль по умолчанию (`SOURCE_PROVIDER=local` или `auto` при пустых RSS/GNews, `CONTENT_PROVIDER=auto` без ключей text LLM, `IMAGE_PROVIDER=auto` без YandexART) должен выглядеть как ежедневный обзор, а не как дамп source collector.
+Локальный профиль по умолчанию (`SOURCE_PROVIDER=local` или `auto` при пустых RSS/GNews, `CONTENT_PROVIDER=auto` без ключей text LLM, `IMAGE_PROVIDER=auto` без Alice AI ART) должен выглядеть как ежедневный обзор, а не как дамп source collector.
 
 После `POST /ops/ingest` → approve → `POST /ops/publish-approved` (или tick планировщика после approve) публичная лента должна показывать:
 - русскоязычный заголовок вида `<тема дня>: <факт или вопрос>` (первая строка `body_ru`), без мета-фразы `Тема дня:` и без `RSS item from ...`; название рубрики стоит в этой строке ровно один раз — `ИИ в городской среде: Технологии: ИИ в городской среде` считается дефектом заголовка;
@@ -462,7 +463,7 @@ curl -sS http://127.0.0.1:8000/api/public/posts/latest
 1. Войдите в кабинет и откройте вкладку **Editorial desk**: блок `Нейросети
    генерации` находится вверху правой колонки, над кнопкой **Generate today's draft**.
 2. Выберите LLM для текста (`Auto|DeepSeek|GigaChat|Local`) и провайдера обложки
-   (`Auto|YandexART|Local`), нажмите `Сохранить выбор`.
+   (`Auto|Alice AI ART|Local`), нажмите `Сохранить выбор`.
 3. Провайдер без настроенного API-ключа помечен `— ключ не настроен` и недоступен
    для выбора; прямой API-вызов с ним возвращает `409`. Для `yandexart`
    дополнительно нужен `YANDEX_ART_FOLDER_ID`.
@@ -474,7 +475,7 @@ curl -sS -X POST "$BASE_URL/api/moderation/providers"   -H "X-Moderator-Token: $
 ```
 
 5. Сгенерируйте черновик и опубликуйте его: в подзаголовке публичной карточки
-   поста и дайджеста появится подпись `ИИ: DeepSeek/YandexART`.
+   поста и дайджеста появится подпись `ИИ: DeepSeek/Alice AI ART`.
 
 Выбор хранится в таблице `runtime_settings` и переживает рестарт процесса; он
 имеет приоритет над `CONTENT_PROVIDER`/`IMAGE_PROVIDER` из `.env`, а значение
@@ -859,7 +860,7 @@ OAuth на `GIGACHAT_OAUTH_URL` не вернул access token. Раньше и�
 Если токен всё равно не выдан, в `last_error` будет транспортная причина (`HTTP 401`,
 `URLError`, `gigachat oauth returned no access_token`), а не общая фраза про translation.
 
-### YandexART падает с `URLError: _ssl.c:1063: The handshake operation timed out`
+### Генерация изображения падает с `URLError: _ssl.c:1063: The handshake operation timed out`
 
 Причина:
 - TCP-соединение с `llm.api.cloud.yandex.net` устанавливается, но TLS-handshake не завершается.
@@ -957,7 +958,7 @@ docker compose down --remove-orphans
 3. Сквозной сценарий из секции 7 проходит успешно.
 4. Персистентность БД проверена для используемого режима запуска.
 5. `pytest -q` проходит локально.
-6. Пройдены проверки реальных провайдеров DeepSeek, GigaChat и YandexART (секция 3.2), сохранены request/operation ID.
+6. Пройдены проверки реальных провайдеров DeepSeek, GigaChat и Alice AI ART (секция 3.2), сохранены request/operation ID.
 
 ## Доступ, аудит и восстановление
 

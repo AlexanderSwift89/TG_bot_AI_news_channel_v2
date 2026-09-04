@@ -4700,7 +4700,7 @@
       title.textContent = heading;
       const meta = document.createElement("div");
       meta.className = "meta";
-      // Credit the networks that produced the text and the cover, e.g. "DeepSeek/YandexART".
+      // Credit the networks that produced the text and the cover, e.g. "DeepSeek/Alice AI ART".
       const credit = item.generated_by ? ` · ${t("common.aiCredit")}: ${item.generated_by}` : "";
       const edition = localizedBody(item);
       const shown = edition.fallback ? (currentLanguage === "en" ? "RU" : "EN") : currentLanguage.toUpperCase();
@@ -4985,7 +4985,7 @@
         const detail = draft.image_generation_error
           ? ` Last attempt: ${draft.image_generation_error}.`
           : "";
-        draftImageWarning.textContent = `This draft has no cover. The service will retry YandexART on the next approval or publication attempt.${detail}`;
+        draftImageWarning.textContent = `This draft has no cover. The service will retry the image provider on the next approval or publication attempt.${detail}`;
         draftImageWarning.classList.remove("hidden");
       }
       renderSourceLinks(

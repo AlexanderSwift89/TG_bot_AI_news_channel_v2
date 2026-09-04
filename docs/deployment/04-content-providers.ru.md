@@ -1,7 +1,7 @@
 # Провайдеры контента: получение ключей через веб-кабинеты
 
 AI News Desk обращается к четырем внешним сервисам: источники новостей (RSS и
-GNews), текстовая модель (DeepSeek или GigaChat) и генератор обложек (YandexART).
+GNews), текстовая модель (DeepSeek или GigaChat) и генератор обложек (Alice AI ART).
 Здесь — что нажимать в кабинете каждого провайдера, куда класть полученный ключ и
 как проверить, что ключ работает.
 
@@ -152,26 +152,50 @@ python scripts/check_sources.py
    проверкой цепочки. Сервис повторяет эти два вызова без проверки сертификата
    — так же, как `scripts/check_sources.py`. Если токен всё равно не получен,
    ошибка OAuth попадает в `last_error` (и в тост), а не маскируется под
-   «gigachat returned no translation». DeepSeek и YandexART по-прежнему
+   «gigachat returned no translation». DeepSeek и Yandex AI Studio по-прежнему
    fail-closed.
 
 **Проверка.** Задайте `CONTENT_PROVIDER=gigachat` (или выберите `GigaChat` в
 кабинете, **Editorial desk -> Нейросети генерации**), пересоздайте контейнер API
 и сгенерируйте черновик: в блоке **Generation prompts** провайдером будет указан
-`gigachat`, а подпись публикации — `GigaChat/YandexART`.
+`gigachat`, а подпись публикации — `GigaChat/Alice AI ART`.
 
-## 5. YandexART (обложки)
+## 5. Alice AI ART (обложки)
 
 Ключ выпускается в консоли Yandex Cloud — процедура описана в
-[01-yandex-cloud.ru.md](01-yandex-cloud.ru.md), шаг 8. В `.env` попадают два
-значения:
+[01-yandex-cloud.ru.md](01-yandex-cloud.ru.md), шаг 8. Ключ и каталог те же, что
+и у прежней модели YandexART: миграция 07.09.2026 меняет только модель и API.
 
 ```dotenv
 YANDEX_ART_API_KEY=<секрет API-ключа сервисного аккаунта>
 YANDEX_ART_FOLDER_ID=<ID каталога>
+YANDEX_ART_API_MODE=images
+YANDEX_ART_MODEL=aliceai-image-art-3.0
 IMAGE_PROVIDER=auto
 IMAGE_REQUIRED=true
 ```
+
+`YANDEX_ART_FOLDER_ID` — половина URI `art://<folder>/<model>`, поэтому ключ без
+каталога не даёт провайдера: `IMAGE_PROVIDER=auto` в этом случае честно выбирает
+`local`, а не падает на каждой обложке.
+
+**Миграция 07.09.2026.** Yandex AI Studio отключает модель `yandex-art` и старый
+асинхронный API генерации изображений (`imageGenerationAsync` + опрос
+`Operation`). Сервис по умолчанию вызывает замену: модель
+`aliceai-image-art-3.0` через синхронный OpenAI-совместимый Images API
+(`YANDEX_ART_IMAGES_URL`, по умолчанию
+`https://ai.api.cloud.yandex.net/v1/images/generations`). Что нужно сделать на
+сервере:
+
+1. В `/opt/signal-desk/.env` заменить `YANDEX_ART_MODEL=yandex-art/latest` на
+   `aliceai-image-art-3.0` либо удалить строку — тогда возьмётся новое значение
+   по умолчанию. `.env`, написанный до миграции, содержит старую модель и после
+   отключения перестанет генерировать обложки.
+2. Проверить контракт на живом ключе: `python scripts/check_sources.py`. Скрипт
+   отправляет ровно тот же запрос, что и сервис, и печатает эндпоинт, модель и
+   размер полученного изображения.
+3. Если что-то пошло не так до 07.09.2026 — откат одной строкой:
+   `YANDEX_ART_API_MODE=legacy_async`. После этой даты откат перестаёт работать.
 
 При `IMAGE_REQUIRED=true` генерация «все или ничего»: если обложка не получена,
 черновик не сохраняется целиком, вместе с уже сгенерированным текстом. Причина
@@ -272,4 +296,4 @@ cookie.
 - GNews API: <https://gnews.io/docs/v4>
 - DeepSeek Platform: <https://platform.deepseek.com>
 - GigaChat API: <https://developers.sber.ru/docs/ru/gigachat/api/overview>
-- YandexART: <https://yandex.cloud/ru/docs/foundation-models/concepts/yandexart/>
+- Alice AI ART: <https://aistudio.yandex.ru/docs/ru/ai-studio/concepts/generation/>

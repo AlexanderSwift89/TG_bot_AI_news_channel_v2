@@ -56,10 +56,10 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   2. Verify `expired_sla`, no automatic publication, and successful manual reopen/approve/regenerate.
 
 - [ ] `image_fail`
-  1. Run ingest/regenerate with a test double that returns `None` from YandexART.
+  1. Run ingest/regenerate with a test double that returns `None` from the image provider.
   2. Verify the operation fails with `image generation failed: draft requires cover image`.
   3. Verify no incomplete child draft is saved and the parent keeps its previous state.
-  4. For a legacy approved row with `image_url=NULL`, restore the provider and call publish. Verify YandexART is polled through `https://llm.api.cloud.yandex.net/operations/{id}`, `image_url` is persisted, and publication succeeds. On provider failure verify `metadata_json.image_generation_error` is visible in UI.
+  4. For a legacy approved row with `image_url=NULL`, restore the provider and call publish. Verify a single synchronous `POST` to `YANDEX_ART_IMAGES_URL` returns the cover in the same response, `image_url` is persisted as `data:image/jpeg;base64,...`, and publication succeeds. On provider failure verify `metadata_json.image_generation_error` is visible in UI.
 
 - [ ] unlimited and atomic `regenerate`
   1. Create a draft, save its fields, call regenerate, and compare the child:
@@ -115,7 +115,7 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   8. Verify in the console that **Editorial desk -> Время публикации** shows the timezone in the field label, that the queue item meta carries `план: <moment>`, that **Контроль выпуска** shows the moment in the `publish` stage, and that `GET /api/moderation/$DRAFT_ID/events` lists `schedule` and `unschedule`.
 
 - [ ] cover-only regeneration against the live image provider
-  1. With YandexART configured, pick a draft and record its current fields:
+  1. With Alice AI ART configured, pick a draft and record its current fields:
      ```bash
      python -c "import sqlite3,sys; c=sqlite3.connect('data/service.sqlite3'); print(c.execute('select body_ru,image_url,source_links_json from post_drafts where draft_id=?',(sys.argv[1],)).fetchone()); c.close()" "$DRAFT_ID"
      curl -sS -X POST "$BASE_URL/api/moderation/$DRAFT_ID/regenerate-image" -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json" -d '{"request_id":"manual-cover-1"}'
@@ -177,21 +177,21 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   3. Verify every source is `{title, url}`, the list has no duplicate URLs or titles, and each item is rendered as a numbered article-title hyperlink under `Статьи-источники`. If there are more than three sources, only the first three are visible until the «Ещё N источников» control is expanded; the API payload still contains the full list.
   4. Verify neither API payload nor rendered text contains model Markdown markers such as `**text**`, `__text__`, headings prefixed with `#`, or backticks; paragraphs and short subheadings remain readable.
   5. Capture provider requests or test doubles proving two separate text-LLM calls: source articles → `body_ru`, then `body_ru` + dedicated image system prompt → `image_prompt`.
-  6. Verify the exact result of the second call is supplied to YandexART.
+  6. Verify the exact result of the second call is supplied to Alice AI ART.
 
-  The offline local image provider does not prove steps 4–5. Run this scenario with `CONTENT_PROVIDER=deepseek|gigachat` and `IMAGE_PROVIDER=yandexart`, and capture/test-double both text calls plus the exact prompt supplied to YandexART.
+  The offline local image provider does not prove steps 4–5. Run this scenario with `CONTENT_PROVIDER=deepseek|gigachat` and `IMAGE_PROVIDER=yandexart`, and capture/test-double both text calls plus the exact prompt supplied to Alice AI ART.
 
 - [ ] provider selection in the moderator console and the publication credit
   1. Sign in, open **Release control**, and read the current selection:
      ```bash
      curl -sS "$BASE_URL/api/moderation/providers" -H "X-Moderator-Token: $MODERATOR_TOKEN"
      ```
-  2. With real keys in `.env`, select `DeepSeek` (or `GigaChat`) and `YandexART`, save, and verify the toast plus the persisted value:
+  2. With real keys in `.env`, select `DeepSeek` (or `GigaChat`) and `Alice AI ART`, save, and verify the toast plus the persisted value:
      ```bash
      curl -sS -X POST "$BASE_URL/api/moderation/providers" -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json" -d '{"content_provider":"deepseek","image_provider":"yandexart"}'
      ```
   3. Verify a provider without a configured key is shown as `— ключ не настроен`, cannot be picked in the UI, and returns `409` when posted directly.
-  4. Generate a draft, approve, and publish it. Verify the public card subtitle reads `ИИ: DeepSeek/YandexART` and `generated_by` matches in `GET /api/public/posts/latest`.
+  4. Generate a draft, approve, and publish it. Verify the public card subtitle reads `ИИ: DeepSeek/Alice AI ART` and `generated_by` matches in `GET /api/public/posts/latest`.
   5. Rebuild the Sunday digest and verify the same credit appears in its subtitle and in `GET /api/public/digest/latest`.
   6. Restart the service and verify the selection survived (`GET /api/moderation/providers`).
   7. Negative check: select DeepSeek whose key is present but invalid, generate a draft, and verify the recorded credit is `Local` — the credit must name the network that actually produced the text, not the requested one. Repeat with GigaChat: the author may still fall back to local, but with `TRANSLATION_REQUIRED=true` the run must fail; `last_error` must name the OAuth/transport failure (`URLError`, `HTTP 401`, `gigachat oauth returned no access_token`), not `gigachat returned no translation`. A Python CA store without Минцифры НУЦ must still complete a valid GigaChat run (OAuth + chat retry without verifying the chain, as `scripts/check_sources.py`).

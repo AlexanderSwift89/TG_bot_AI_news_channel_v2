@@ -69,10 +69,10 @@ def publish_for_date(
 def test_generated_by_label_matches_the_public_subtitle_format() -> None:
     assert provider_label("deepseek") == "DeepSeek"
     assert provider_label("gigachat") == "GigaChat"
-    assert provider_label("yandexart") == "YandexART"
-    assert generated_by_label("deepseek", "yandexart") == "DeepSeek/YandexART"
-    assert generated_by_label("gigachat", "yandexart") == "GigaChat/YandexART"
-    assert generated_by_label(None, "yandexart") == "YandexART"
+    assert provider_label("yandexart") == "Alice AI ART"
+    assert generated_by_label("deepseek", "yandexart") == "DeepSeek/Alice AI ART"
+    assert generated_by_label("gigachat", "yandexart") == "GigaChat/Alice AI ART"
+    assert generated_by_label(None, "yandexart") == "Alice AI ART"
     assert generated_by_label(None, None) == ""
 
 
@@ -100,6 +100,30 @@ def test_provider_override_wins_over_env_configuration() -> None:
     assert generator.content_provider_override is None
     assert generator.resolve_content_provider() == "local"
     assert generator.resolve_image_provider() == "local"
+
+
+def test_auto_image_provider_needs_the_folder_id_not_just_the_key() -> None:
+    generator = ContentGenerator(
+        settings=provider_settings(
+            image_provider="auto",
+            yandex_art_api_key="yandex-test-key",
+            yandex_art_folder_id="",
+        )
+    )
+
+    # A key without a folder id cannot build `art://<folder>/<model>`, so
+    # selecting the provider would only buy a failure on every cover.
+    assert generator.resolve_image_provider() == "local"
+
+    generator = ContentGenerator(
+        settings=provider_settings(
+            image_provider="auto",
+            yandex_art_api_key="yandex-test-key",
+            yandex_art_folder_id="folder-id",
+        )
+    )
+
+    assert generator.resolve_image_provider() == "yandexart"
 
 
 def test_provider_settings_report_availability_from_credentials() -> None:
@@ -184,7 +208,7 @@ def test_provider_endpoint_reports_labels_and_credit_line(settings, service) -> 
     labels = {item["value"]: item["label"] for item in payload["content_options"]}
     assert labels["deepseek"] == "DeepSeek"
     assert labels["gigachat"] == "GigaChat"
-    assert {item["value"]: item["label"] for item in payload["image_options"]}["yandexart"] == "YandexART"
+    assert {item["value"]: item["label"] for item in payload["image_options"]}["yandexart"] == "Alice AI ART"
 
 
 def test_empty_provider_update_is_rejected(settings, service) -> None:
