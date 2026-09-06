@@ -1,0 +1,117 @@
+"""The document, its brand assets, the runtime config and the two health probes.
+
+First group moved out of `build_app()` because it is the one that depends on the
+least: no authentication, no domain logic, and the only database access is the
+`SELECT 1` in `/readyz`. Everything it needs arrives through `deps`.
+
+Route paths, media types and cache headers are unchanged -- `deploy/smoke-test.sh`
+asserts several of them literally, and the frontend build lists the same files.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi.responses import FileResponse
+
+from app.api.deps import get_service, get_settings, get_static_dir, get_web_ui_path
+from app.config import Settings
+from app.service import AINewsService
+
+router = APIRouter()
+
+# Brand assets are served by name from a fixed table rather than by a route per
+# file: adding one used to mean a new handler here plus edits in the frontend
+# build, the SFTP list and the smoke test. The table is an allow-list, so a
+# filename never reaches the filesystem unless it appears here -- path traversal
+# is impossible by construction.
+BRAND_ASSETS: dict[str, str] = {
+    "favicon.ico": "image/x-icon",
+    "apple-touch-icon.png": "image/png",
+    "icon-192.png": "image/png",
+    "icon-512.png": "image/png",
+    "site.webmanifest": "application/manifest+json",
+}
+
+
+def _static_asset(static_dir: Path, filename: str, media_type: str) -> FileResponse:
+    path = static_dir / filename
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="asset is not available")
+    return FileResponse(
+        path,
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+def _document(web_ui_path: Path) -> FileResponse:
+    if not web_ui_path.exists():
+        raise HTTPException(status_code=404, detail="web ui is not available")
+    return FileResponse(web_ui_path, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/", include_in_schema=False)
+def web_ui(web_ui_path: Path = Depends(get_web_ui_path)) -> FileResponse:
+    return _document(web_ui_path)
+
+
+@router.get("/en", include_in_schema=False)
+@router.get("/en/", include_in_schema=False)
+def web_ui_en(web_ui_path: Path = Depends(get_web_ui_path)) -> FileResponse:
+    """The English locale, mirroring the `/en/` directory of the static build.
+
+    Serves the same document: the language is chosen client-side, and the
+    production artifact is the one that carries English metadata in its head.
+    """
+
+    return _document(web_ui_path)
+
+
+def _register_brand_asset(filename: str, media_type: str) -> None:
+    @router.get(f"/{filename}", include_in_schema=False, name=f"asset_{filename.replace('.', '_')}")
+    def _asset(static_dir: Path = Depends(get_static_dir)) -> FileResponse:
+        return _static_asset(static_dir, filename, media_type)
+
+
+for _filename, _media_type in BRAND_ASSETS.items():
+    _register_brand_asset(_filename, _media_type)
+
+
+@router.get("/runtime-config.js", include_in_schema=False)
+def runtime_config(settings: Settings = Depends(get_settings)) -> Response:
+    payload = {
+        "apiBaseUrl": settings.public_api_base_url.rstrip("/"),
+        "yandexLoginEnabled": settings.yandex_oauth_enabled,
+    }
+    return Response(
+        content=f"window.SIGNAL_DESK_CONFIG = Object.freeze({json.dumps(payload)});",
+        media_type="application/javascript",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/healthz")
+async def healthcheck() -> dict[str, str]:
+    # Deliberately does not touch SQLite. Publication holds `db.lock` for as
+    # long as the image provider takes -- minutes in the worst case -- and a
+    # probe that waits on the same connection turns a slow cover into a
+    # container restart in the middle of publishing. Liveness is "the process
+    # answers"; readiness of the database belongs to /readyz.
+    #
+    # `async` matters as much as the missing query: a plain `def` handler runs
+    # in the bounded anyio worker pool, shared with every other sync endpoint.
+    # If enough of those park on `db.lock` the pool is exhausted and liveness
+    # queues behind them -- which is the failure this endpoint exists to avoid.
+    # On the event loop it cannot be starved by blocked workers.
+    return {"status": "ok"}
+
+
+@router.get("/readyz")
+def readiness(service: AINewsService = Depends(get_service)) -> dict[str, str]:
+    # Separate from /healthz on purpose: this one is allowed to block on the
+    # shared connection, so it must never be wired to a restart policy.
+    service.db.conn.execute("SELECT 1").fetchone()
+    return {"status": "ok"}

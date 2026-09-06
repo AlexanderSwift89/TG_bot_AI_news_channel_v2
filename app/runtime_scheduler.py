@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
 import threading
 import time
 
 from app.service import AINewsService
+
+logger = logging.getLogger(__name__)
 
 
 class SchedulerRuntime:
@@ -28,6 +31,10 @@ class SchedulerRuntime:
         while not self._stop_event.is_set():
             try:
                 self.service.run_scheduler_tick()
-            except Exception as exc:  # pragma: no cover - defensive runtime logging
-                print(f"[scheduler] tick failed: {exc}")
+            except Exception:  # pragma: no cover - defensive runtime logging
+                # `print` used to send this to stdout with no level, no timestamp
+                # and no traceback, in the one long-running loop the service has.
+                # `main` configures logging precisely so failures here are
+                # filterable in the container log; `exception` keeps the traceback.
+                logger.exception("scheduler tick failed")
             self._stop_event.wait(timeout=self.interval_seconds)

@@ -233,46 +233,6 @@ class SourceClient:
             return []
         return self._fetch_gnews_stub(api_key, query=query)
 
-    def explain_fetch(self) -> list[str]:
-        lines = [
-            f"rss_urls={len(self.settings.rss_urls)}",
-            f"source_provider={self.settings.source_provider}",
-            f"gnews_key_set={bool(self.settings.gnews_api_key)}",
-        ]
-        for url in self.settings.rss_urls:
-            try:
-                # A feed with a broken certificate chain is common and costs
-                # only that feed; refusing it would lose the day's material.
-                payload = get_bytes(
-                    url, headers=_RSS_HEADERS, timeout=20, allow_insecure_retry=True
-                )
-                items = [
-                    item
-                    for item in self._parse_rss_like(ET.fromstring(payload), url)
-                    if not _looks_like_feed_url(item.url)
-                ]
-                sample = items[0].title[:80] if items else "-"
-                lines.append(f"OK rss items={len(items)} {url} | {sample}")
-            except Exception as exc:
-                lines.append(f"FAIL rss {url} | {short_error(exc)}")
-        if not self.settings.gnews_api_key:
-            lines.append("SKIP gnews | key not set")
-            return lines
-        try:
-            payload = self._gnews_payload(self.settings.gnews_api_key, query=None)
-            articles = payload.get("articles") if isinstance(payload.get("articles"), list) else []
-            error = payload.get("errors") or payload.get("error")
-            if error and not articles:
-                lines.append(f"FAIL gnews | {error}")
-            else:
-                title = ""
-                if articles and isinstance(articles[0], dict):
-                    title = str(articles[0].get("title") or "")[:80]
-                lines.append(f"OK gnews articles={len(articles)} | {title or '-'}")
-        except Exception as exc:
-            lines.append(f"FAIL gnews | {short_error(exc)}")
-        return lines
-
     def _fetch_rss_stub(self, urls: list[str]) -> list[RawNewsItem]:
         del urls
         return [_demo_item(*item) for item in _LOCAL_DEMO_RSS_SPEC]

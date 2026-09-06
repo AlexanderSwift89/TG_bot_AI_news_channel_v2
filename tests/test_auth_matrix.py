@@ -1,0 +1,374 @@
+"""The access matrix, and the structural inventory that backs it up.
+
+Four gates guard the API, and two of them are built on a third:
+
+    account_auth              the widest -- any signed-in account, guest included
+    moderator_auth            editorial rights, or the shared operations token
+    moderator_account_auth    Depends(account_auth) + moderator rights
+    admin_auth                Depends(account_auth) + admin rights
+
+Test "moderator gets 200, anonymous gets 401" and all four behave identically.
+The only cells that tell them apart are the ones below in bold -- a guest passes
+`account_auth` but not `moderator_auth`, and the operations token passes
+`moderator_auth` but is deliberately refused by `account_auth` because a shared
+secret has no owner to attribute an action to.
+
+That matters because `moderator_account_auth` and `admin_auth` resolve their base
+gate by function identity. Split `build_app()` across modules and it becomes easy
+to end up with two `account_auth` objects, or to import the wrong one; the role
+check then stops running and every 403 quietly turns into a 200. This is not
+hypothetical: `admin_auth`'s own docstring claims it is built on
+`moderator_account_auth` while the code says `Depends(account_auth)`, and
+`moderator_account_auth` is currently wired to no route at all -- a divergence the
+suite did not notice.
+
+The matrix asserts behaviour on samples; `test_the_gate_inventory_matches_the_recorded_shape`
+and `test_the_admin_gate_always_carries_its_base_gate` assert structure on all 98
+routes. Both halves are needed: the first catches a route behind the wrong gate,
+the second catches a gate that is still declared but no longer reachable.
+"""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.auth_accounts import ROLE_GUEST, ROLE_MODERATOR, new_account_id
+from app.auth_passwords import hash_password
+from app.moderation_api import build_app
+
+GUEST_PASSWORD = "a-guest-password-value"
+MODERATOR_PASSWORD = "a-moderator-password"
+
+
+@pytest.fixture()
+def app(settings, service, email_outbox):
+    return build_app(settings=settings, service=service)
+
+
+@pytest.fixture()
+def anonymous_client(app) -> TestClient:
+    return TestClient(app)
+
+
+@pytest.fixture()
+def guest_client(app, service, sign_in) -> TestClient:
+    """A registered person who holds no rights yet.
+
+    The interesting principal: signed in, so `account_auth` lets them manage
+    their own password and sessions, but refused by every editorial route.
+    """
+
+    service.db.insert_account(
+        account_id=new_account_id(),
+        login="visitor.one",
+        role=ROLE_GUEST,
+        password_hash=hash_password(GUEST_PASSWORD),
+        email="visitor@ainewsdesk.ru",
+    )
+    client = TestClient(app)
+    sign_in(client, "visitor.one", GUEST_PASSWORD)
+    return client
+
+
+@pytest.fixture()
+def moderator_client(app, service, sign_in) -> TestClient:
+    service.db.insert_account(
+        account_id=new_account_id(),
+        login="editor.two",
+        role=ROLE_MODERATOR,
+        password_hash=hash_password(MODERATOR_PASSWORD),
+        email="editor.two@ainewsdesk.ru",
+    )
+    client = TestClient(app)
+    sign_in(client, "editor.two", MODERATOR_PASSWORD)
+    return client
+
+
+@pytest.fixture()
+def admin_client(app, settings, sign_in) -> TestClient:
+    client = TestClient(app)
+    sign_in(client, settings.moderator_login, settings.moderator_password)
+    return client
+
+
+@pytest.fixture()
+def token_headers(settings) -> dict[str, str]:
+    return {"X-Moderator-Token": settings.moderator_token}
+
+
+# One GET and one POST per future router group. The POST matters on its own:
+# `_verify_browser_origin` only runs on state-changing methods, so a gate that
+# passes a GET can still refuse a POST for an unrelated reason.
+ACCOUNT_GATE_GET = "/api/security/account"
+ACCOUNT_GATE_POST = "/api/security/sessions/revoke-others"
+MODERATOR_GATE_GET = "/api/moderation/pending"
+MODERATOR_GATE_POST = "/api/moderation/digests/2026-09-06/approve"
+ADMIN_GATE_GET = "/api/admin/accounts"
+ADMIN_GATE_POST = "/api/admin/security/sessions/any-session/revoke"
+PUBLIC_GET = "/api/public/posts/latest"
+
+
+def test_public_routes_are_open_to_everyone(
+    anonymous_client, guest_client, moderator_client, admin_client, token_headers
+) -> None:
+    assert anonymous_client.get(PUBLIC_GET).status_code == 200
+    assert guest_client.get(PUBLIC_GET).status_code == 200
+    assert moderator_client.get(PUBLIC_GET).status_code == 200
+    assert admin_client.get(PUBLIC_GET).status_code == 200
+    assert anonymous_client.get(PUBLIC_GET, headers=token_headers).status_code == 200
+
+
+def test_health_probes_are_open_and_readyz_touches_the_database(anonymous_client) -> None:
+    assert anonymous_client.get("/healthz").json() == {"status": "ok"}
+    assert anonymous_client.get("/readyz").json() == {"status": "ok"}
+
+
+# --- account_auth: the widest gate ------------------------------------------
+
+
+def test_anonymous_is_refused_by_the_account_gate(anonymous_client) -> None:
+    assert anonymous_client.get(ACCOUNT_GATE_GET).status_code == 401
+    assert anonymous_client.post(ACCOUNT_GATE_POST).status_code == 401
+
+
+def test_a_guest_passes_the_account_gate(guest_client) -> None:
+    """The cell that separates `account_auth` from `moderator_auth`.
+
+    A registered person with no rights still owns their password and sessions.
+    If this ever starts returning 403, `account_auth` has been swapped for one
+    of the stricter gates.
+    """
+
+    assert guest_client.get(ACCOUNT_GATE_GET).status_code == 200
+    assert guest_client.post(ACCOUNT_GATE_POST).status_code == 200
+
+
+def test_the_operations_token_is_refused_by_the_account_gate(
+    anonymous_client, token_headers
+) -> None:
+    """The cell that separates `account_auth` from `moderator_auth` the other way.
+
+    The token carries admin rights on editorial routes, and is deliberately
+    refused here: these actions have to name a person, and a shared secret has
+    no owner. The `detail` is asserted because a 403 from the wrong gate would
+    otherwise look identical.
+    """
+
+    response = anonymous_client.get(ACCOUNT_GATE_GET, headers=token_headers)
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "a signed-in account is required"
+
+
+# --- moderator_auth: editorial rights ---------------------------------------
+
+
+def test_anonymous_is_refused_by_the_moderator_gate(anonymous_client) -> None:
+    assert anonymous_client.get(MODERATOR_GATE_GET).status_code == 401
+    assert anonymous_client.post(MODERATOR_GATE_POST, json={}).status_code == 401
+
+
+def test_a_guest_is_refused_by_the_moderator_gate(guest_client) -> None:
+    """The third empty cell: a guest sees exactly what an anonymous visitor sees.
+
+    Asserting the `detail` distinguishes this refusal from the admin gate's --
+    swapping one for the other keeps the status code and changes only this string.
+    """
+
+    response = guest_client.get(MODERATOR_GATE_GET)
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "moderator rights are required"
+    assert guest_client.post(MODERATOR_GATE_POST, json={}).status_code == 403
+
+
+def test_a_moderator_passes_the_moderator_gate(moderator_client) -> None:
+    assert moderator_client.get(MODERATOR_GATE_GET).status_code == 200
+
+
+def test_the_operations_token_passes_the_moderator_gate(
+    anonymous_client, token_headers
+) -> None:
+    assert anonymous_client.get(MODERATOR_GATE_GET, headers=token_headers).status_code == 200
+
+
+# --- admin_auth: a named administrator --------------------------------------
+
+
+def test_a_moderator_is_refused_by_the_admin_gate(moderator_client) -> None:
+    response = moderator_client.get(ADMIN_GATE_GET)
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "administrator role is required"
+
+
+def test_a_guest_is_refused_by_the_admin_gate(guest_client) -> None:
+    assert guest_client.get(ADMIN_GATE_GET).status_code == 403
+    assert guest_client.post(ADMIN_GATE_POST).status_code == 403
+
+
+def test_the_operations_token_is_refused_by_the_admin_gate(
+    anonymous_client, token_headers
+) -> None:
+    """Refused by the base gate, not the role check -- hence this exact detail.
+
+    `admin_auth` is built on `account_auth`, so the token never reaches the role
+    comparison. If this message ever becomes "administrator role is required",
+    the token has started passing the base gate.
+    """
+
+    response = anonymous_client.get(ADMIN_GATE_GET, headers=token_headers)
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "a signed-in account is required"
+
+
+def test_an_admin_passes_every_gate(admin_client) -> None:
+    assert admin_client.get(ACCOUNT_GATE_GET).status_code == 200
+    assert admin_client.get(MODERATOR_GATE_GET).status_code == 200
+    assert admin_client.get(ADMIN_GATE_GET).status_code == 200
+
+
+# --- structural: the inventory the matrix cannot see ------------------------
+
+
+def _gates_of(dependant, seen: set[int] | None = None) -> frozenset[str]:
+    """Every `*_auth` dependency reachable from a route, however deep.
+
+    Recursive on purpose: `admin_auth` declares `Depends(account_auth)`, so the
+    base gate is a child of the role gate rather than a sibling. A flat scan
+    would report `{admin_auth}` and miss the very relationship that breaks.
+    """
+
+    seen = seen if seen is not None else set()
+    found: set[str] = set()
+    for sub in dependant.dependencies:
+        name = getattr(sub.call, "__name__", "")
+        if name.endswith("_auth"):
+            found.add(name)
+        if id(sub) not in seen:
+            seen.add(id(sub))
+            found |= _gates_of(sub, seen)
+    return frozenset(found)
+
+
+def _all_routes(app) -> list:
+    """Every route, including those mounted through `include_router`.
+
+    Starlette does not flatten an included router into `app.routes`: it appends
+    a wrapper that keeps the real routes on `original_router`. Walking only the
+    top level therefore goes blind exactly on the routers being extracted from
+    `build_app()` -- the moment these checks matter most. Found by this test
+    reporting 17 ungated routes instead of 28 after the first extraction.
+    """
+
+    collected = []
+    for route in app.routes:
+        inner = getattr(route, "original_router", None)
+        if inner is not None:
+            collected.extend(getattr(inner, "routes", []))
+        else:
+            collected.append(route)
+    return collected
+
+
+def _gate_map(app) -> dict[tuple[str, str], frozenset[str]]:
+    mapping: dict[tuple[str, str], frozenset[str]] = {}
+    for route in _all_routes(app):
+        dependant = getattr(route, "dependant", None)
+        if dependant is None:
+            continue
+        for method in sorted(getattr(route, "methods", set()) or {"GET"}):
+            if method in {"HEAD", "OPTIONS"}:
+                continue
+            mapping[(method, route.path)] = _gates_of(dependant)
+    return mapping
+
+
+def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
+    """A snapshot of how many routes sit behind which gate.
+
+    Deliberately counts rather than lists: the point is to fail when a route
+    changes gate or loses one, not to be rewritten every time a route is added.
+    A new route lands in one of the four buckets and the reviewer confirms the
+    bucket is the intended one.
+    """
+
+    counts: dict[frozenset[str], int] = {}
+    for gates in _gate_map(app).values():
+        counts[gates] = counts.get(gates, 0) + 1
+
+    assert counts[frozenset({"moderator_auth"})] == 50
+    # 28 ungated: the public feed, the health probes, the static assets and
+    # `/api/images/{image_id}`, which serves cover bytes and is deliberately
+    # open -- the cover is already part of every published post.
+    assert counts[frozenset()] == 28
+    assert counts[frozenset({"account_auth"})] == 12
+    assert counts[frozenset({"account_auth", "admin_auth"})] == 9
+
+
+def test_the_admin_gate_always_carries_its_base_gate(app) -> None:
+    """The invariant that survives a refactor; the counts above may not.
+
+    `admin_auth` is only as strong as the `account_auth` underneath it -- that
+    is what refuses the ownerless operations token before the role is even
+    considered. Split the routers and this pair is the first thing to come
+    apart, silently: `admin_auth` bound to a second `account_auth` object, or to
+    `moderator_auth`, still returns 200 for an admin and 403 for a moderator.
+    """
+
+    for (method, path), gates in _gate_map(app).items():
+        if "admin_auth" in gates:
+            assert "account_auth" in gates, f"{method} {path} lost its base gate"
+
+
+def test_no_route_is_guarded_by_two_role_gates(app) -> None:
+    """Two role gates on one route means one of them is not doing anything."""
+
+    role_gates = {"moderator_auth", "moderator_account_auth", "admin_auth"}
+    for (method, path), gates in _gate_map(app).items():
+        assert len(gates & role_gates) <= 1, f"{method} {path} declares {sorted(gates)}"
+
+
+def test_literal_paths_are_registered_before_the_parameterised_ones(app) -> None:
+    """Starlette matches in registration order, so `/latest` must come first.
+
+    Today there are no shadowed routes, but only because of the order the
+    decorators happen to appear in one long function. `include_router` replaces
+    that order with the order routers are mounted, and the failure is not a 404:
+    `/api/public/weeks/current` swallowed by `/api/public/weeks/{week_key}`
+    answers 200 with an empty digest for a week named "current".
+    """
+
+    routes = [
+        (i, set(getattr(r, "methods", set()) or set()), r.path)
+        for i, r in enumerate(_all_routes(app))
+        if getattr(r, "dependant", None) is not None
+    ]
+
+    def matches(pattern: str, literal: str) -> bool:
+        """Whether Starlette would route `literal` to `pattern`.
+
+        A parameter matches one whole segment and nothing else, so comparing the
+        prefix before `{` is not enough: `/api/moderation/schedule/reset` shares
+        a prefix with `/api/moderation/{draft_id}/approve` and is not shadowed
+        by it, because the final segments differ.
+        """
+
+        expected = re.sub(r"\{[^}]+\}", "[^/]+", re.escape(pattern).replace(r"\{", "{").replace(r"\}", "}"))
+        return re.fullmatch(expected, literal) is not None
+
+    for index, methods, path in routes:
+        if "{" in path:
+            continue
+        for other_index, other_methods, other_path in routes:
+            if other_index >= index or "{" not in other_path:
+                continue
+            if not methods & other_methods:
+                continue
+            assert not matches(other_path, path), (
+                f"{path} is registered after {other_path} and would be shadowed by it"
+            )

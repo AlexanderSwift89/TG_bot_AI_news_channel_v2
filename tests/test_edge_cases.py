@@ -13,6 +13,14 @@ from app.content_generation import ContentGenerator
 from app.ingestion import normalize_items
 from app.service import AINewsService
 
+# A real 1x1 PNG. These tests used to stand in base64("hello"), which let them
+# assert extraction while saying nothing about whether the bytes were an image --
+# and pinned a blind `image/png` label for payloads that were not images at all.
+_PNG_1X1 = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ"
+    "AAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+
 
 def test_quota_fallback_reason_is_saved(service: AINewsService, sample_raw_items) -> None:
     only_ru = [item for item in sample_raw_items if item.language == "ru"][: service.settings.items_per_post]
@@ -421,11 +429,58 @@ def test_yandexart_failure_does_not_use_local_stub(monkeypatch) -> None:
 
 
 def test_yandexart_extracts_nested_image_list() -> None:
-    encoded = "aGVsbG8="
+    encoded = _PNG_1X1
     payload = {"response": {"images": [{"imageBytes": encoded}]}}
     assert ContentGenerator._extract_image_from_payload(payload) == (
         f"data:image/png;base64,{encoded}"
     )
+
+
+def test_line_wrapped_base64_still_yields_a_cover() -> None:
+    """A REST payload may wrap its base64; that must not cost us the cover.
+
+    `validate=True` rejects the newline, so the strictness has to apply to the
+    data rather than to its formatting -- otherwise a transport convention turns
+    into a lost cover and, with `image_required` on, a discarded draft.
+    """
+
+    wrapped = "\n".join(_PNG_1X1[i : i + 24] for i in range(0, len(_PNG_1X1), 24))
+    assert "\n" in wrapped
+    payload = {"data": [{"b64_json": wrapped}]}
+    assert ContentGenerator._extract_image_from_payload(payload) == (
+        f"data:image/png;base64,{_PNG_1X1}"
+    )
+
+
+def test_bytes_that_are_not_an_image_are_refused() -> None:
+    """Unrecognised bytes are refused rather than mislabelled as PNG.
+
+    Guessing `image/png` let a non-image payload through as a cover. The caller
+    already reports the miss through `last_image_error`.
+    """
+
+    not_an_image = base64.b64encode(b"hello").decode("ascii")
+    assert ContentGenerator._extract_image_from_payload({"data": [{"b64_json": not_an_image}]}) is None
+
+
+def test_an_error_envelope_url_is_not_taken_for_a_cover() -> None:
+    """Only URL-shaped keys may carry a cover URL.
+
+    The response walk visits every key, so an HTTP-200 error body -- or an
+    RFC 7807 payload whose `type` points at documentation -- used to be stored as
+    the cover.
+    """
+
+    rfc7807 = {"type": "https://example.test/errors/quota", "title": "quota exceeded"}
+    assert ContentGenerator._extract_image_from_payload(rfc7807) is None
+
+    envelope = {"error": {"docs": "https://example.test/help", "request_id": "abc"}}
+    assert ContentGenerator._extract_image_from_payload(envelope) is None
+
+    # A genuine URL key still works.
+    assert ContentGenerator._extract_image_from_payload(
+        {"data": [{"url": "https://example.test/cover.jpg"}]}
+    ) == "https://example.test/cover.jpg"
 
 
 def test_body_length_enforcement_never_cuts_below_minimum(service: AINewsService) -> None:
@@ -448,42 +503,6 @@ def test_body_cleanup_removes_markdown_artifacts(service: AINewsService) -> None
     assert service.settings.post_body_min_chars <= len(result) <= service.settings.post_body_max_chars
 
 
-def test_legacy_async_mode_uses_llm_operations_host(monkeypatch) -> None:
-    # The rollback contract, alive only until Yandex switches it off on
-    # 2026-09-07. Delete this test together with the code path it covers.
-    settings = Settings(
-        sqlite_path=":memory:",
-        moderator_token="test-token",
-        content_provider="deepseek",
-        deepseek_api_key="deepseek-test-key",
-        image_provider="yandexart",
-        yandex_art_api_mode="legacy_async",
-        yandex_art_api_key="yandex-test-key",
-        yandex_art_folder_id="folder-id",
-    )
-    generator = ContentGenerator(settings)
-    requested_urls: list[str] = []
-
-    monkeypatch.setattr(
-        generator,
-        "_post_json",
-        lambda url, payload, headers=None, timeout=30: {"id": "operation-id"},
-    )
-    monkeypatch.setattr(
-        generator,
-        "_get_json",
-        lambda url, headers=None, timeout=30: (
-            requested_urls.append(url)
-            or {"done": True, "response": {"image": "aGVsbG8="}}
-        ),
-    )
-
-    assert generator._generate_image_via_yandexart("prompt")
-    assert requested_urls == [
-        "https://llm.api.cloud.yandex.net/operations/operation-id"
-    ]
-
-
 def test_yandexart_prompt_is_trimmed_to_provider_limit(monkeypatch) -> None:
     settings = Settings(
         sqlite_path=":memory:",
@@ -499,7 +518,7 @@ def test_yandexart_prompt_is_trimmed_to_provider_limit(monkeypatch) -> None:
 
     def fake_post(url, payload, headers=None, timeout=30):
         sent_prompts.append(payload["prompt"])
-        return {"data": [{"b64_json": "aGVsbG8="}]}
+        return {"data": [{"b64_json": _PNG_1X1}]}
 
     monkeypatch.setattr(generator, "_post_json", fake_post)
 
@@ -529,13 +548,12 @@ def test_images_api_posts_once_to_the_openai_compatible_endpoint(monkeypatch) ->
 
     def fake_post(url, payload, headers=None, timeout=30):
         calls.append((url, payload, headers or {}, timeout))
-        return {"data": [{"b64_json": "aGVsbG8="}]}
-
-    def forbidden_get(url, headers=None, timeout=30):
-        raise AssertionError("the Images API is synchronous; nothing to poll")
+        return {"data": [{"b64_json": _PNG_1X1}]}
 
     monkeypatch.setattr(generator, "_post_json", fake_post)
-    monkeypatch.setattr(generator, "_get_json", forbidden_get)
+    # There is nothing left to poll: the generator no longer owns a GET helper
+    # at all, which is a stronger guarantee than the assertion that stood here.
+    assert not hasattr(generator, "_get_json")
 
     assert generator._generate_image_via_yandexart("яркая сцена")
 
@@ -561,7 +579,7 @@ def test_images_api_omits_size_when_it_is_not_configured(monkeypatch) -> None:
         generator,
         "_post_json",
         lambda url, payload, headers=None, timeout=30: (
-            payloads.append(payload) or {"data": [{"b64_json": "aGVsbG8="}]}
+            payloads.append(payload) or {"data": [{"b64_json": _PNG_1X1}]}
         ),
     )
 
@@ -630,7 +648,7 @@ def test_images_api_retries_once_on_a_transient_error(monkeypatch) -> None:
         if len(attempts) == 1:
             generator._last_request_error = "HTTP 429 Too Many Requests"
             return None
-        return {"data": [{"b64_json": "aGVsbG8="}]}
+        return {"data": [{"b64_json": _PNG_1X1}]}
 
     monkeypatch.setattr(generator, "_post_json", flaky_post)
     monkeypatch.setattr("app.content_generation.time.sleep", lambda seconds: None)

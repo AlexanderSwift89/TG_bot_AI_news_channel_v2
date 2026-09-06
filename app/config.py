@@ -109,27 +109,20 @@ class Settings(BaseSettings):
     gigachat_model: str = "GigaChat-2-Max"
     yandex_art_api_key: str = ""
     yandex_art_folder_id: str = ""
-    # Yandex AI Studio switches off the old asynchronous image API and the
-    # yandex-art model on 2026-09-07. `images` is the new synchronous
-    # OpenAI-compatible Images API and the only mode with a future;
-    # `legacy_async` is the emergency rollback and stops working on that date.
-    yandex_art_api_mode: Literal["images", "legacy_async"] = "images"
+    # Yandex AI Studio switched off the asynchronous image API and the
+    # yandex-art model on 2026-09-07. Only the synchronous OpenAI-compatible
+    # Images API remains, so there is no mode to select any more. A stale
+    # YANDEX_ART_API_MODE left in a deployed .env is ignored: `extra="ignore"`.
     yandex_art_images_url: str = "https://ai.api.cloud.yandex.net/v1/images/generations"
     yandex_art_model: str = "aliceai-image-art-3.0"
     # Empty means "send no size at all" and let the model pick its own default.
     yandex_art_image_size: str = "1024x1024"
-    # The new API answers synchronously, so one request waits out the whole
-    # generation -- this is the budget the old polling loop used to spend.
+    # The API answers synchronously, so one request waits out the whole
+    # generation. Held while the caller owns `db.lock`, so the budget is also a
+    # ceiling on how long a publication can stall every other request.
     yandex_art_request_timeout_seconds: int = Field(default=120, ge=10, le=600)
     yandex_art_prompt_max_chars: int = Field(default=500, ge=100, le=500)
     yandex_art_style: str = "digital illustration"
-    # Legacy async contract. Kept only so that `legacy_async` stays a one-line
-    # rollback; delete once the Images API is confirmed in production.
-    yandex_art_base_url: str = "https://llm.api.cloud.yandex.net/foundationModels/v1/imageGenerationAsync"
-    yandex_art_operations_url: str = "https://llm.api.cloud.yandex.net/operations"
-    yandex_art_legacy_model: str = "yandex-art/latest"
-    yandex_art_poll_timeout_seconds: int = Field(default=120, ge=10, le=600)
-    yandex_art_poll_interval_seconds: int = Field(default=3, ge=1, le=30)
 
     content_provider: Literal["auto", "local", "deepseek", "gigachat"] = "auto"
     image_provider: Literal["auto", "local", "yandexart"] = "auto"
@@ -267,7 +260,9 @@ class Settings(BaseSettings):
         return value
 
     @model_validator(mode="after")
-    def validate_ratio_sum(self) -> "Settings":
+    def validate_content_rules(self) -> "Settings":
+        """Ratios, lengths and topics -- the rules that shape a post."""
+
         if round(self.ru_ratio + self.en_ratio, 6) != 1.0:
             raise ValueError("ru_ratio + en_ratio must equal 1.0")
         if self.post_body_min_chars > self.post_body_max_chars:
@@ -277,8 +272,16 @@ class Settings(BaseSettings):
         for topic in self.daily_topics:
             if topic not in self.topic_keywords:
                 raise ValueError(f"topic_keywords must contain config for topic: {topic}")
+        return self
+
+    @model_validator(mode="after")
+    def validate_session_cookie(self) -> "Settings":
         if self.session_cookie_samesite == "none" and not self.session_cookie_secure:
             raise ValueError("session_cookie_secure must be true when session_cookie_samesite is 'none'")
+        return self
+
+    @model_validator(mode="after")
+    def validate_email_transport(self) -> "Settings":
         # Port and transport have to agree. A mismatch fails inside `smtplib` in a
         # way that is very hard to read back from the traceback.
         if self.smtp_port == 465 and not self.smtp_use_ssl:
@@ -287,6 +290,10 @@ class Settings(BaseSettings):
             raise ValueError("smtp_use_ssl must be false on port 587 (STARTTLS)")
         if self.email_provider == "smtp" and not (self.smtp_host and self.smtp_from):
             raise ValueError("smtp_host and smtp_from are required when email_provider is 'smtp'")
+        return self
+
+    @model_validator(mode="after")
+    def validate_yandex_oauth(self) -> "Settings":
         if self.yandex_oauth_enabled and not (
             self.yandex_oauth_client_id
             and self.yandex_oauth_client_secret
@@ -296,6 +303,19 @@ class Settings(BaseSettings):
                 "yandex_oauth_client_id, yandex_oauth_client_secret and "
                 "yandex_oauth_redirect_uri are required when yandex_oauth_enabled is true"
             )
+        return self
+
+    @model_validator(mode="after")
+    def validate_production_hardening(self) -> "Settings":
+        """Refuse to start a production process on development defaults.
+
+        These used to live at the bottom of a validator named after the ratio
+        check above, which is where a reader looking for "why is `*` rejected in
+        CORS" would never think to look. Pydantic runs `mode="after"` validators
+        in declaration order, so splitting them changes nothing about which
+        message a bad `.env` produces first.
+        """
+
         if self.app_env == "production":
             if not self.moderator_password_hash:
                 raise ValueError("moderator_password_hash must be configured in production")
@@ -335,6 +355,15 @@ class Settings(BaseSettings):
                 raise ValueError("cors_allow_origins cannot contain '*' in production")
             if any(not origin.startswith("https://") for origin in self.cors_allow_origins):
                 raise ValueError("production CORS origins must use HTTPS")
+            # Every other rule here refuses an unsafe start; this one refuses a
+            # silently idle one. The scheduler is the service: with it off there
+            # are no drafts and no publications, and nothing anywhere reports the
+            # difference -- the process is healthy, the site simply stops being
+            # updated. It also drives `purge_if_due`, so a production instance
+            # with the flag off quietly stops honouring the retention window it
+            # promises for the personal data in `security_events`.
+            if not self.scheduler_enabled:
+                raise ValueError("scheduler_enabled must be true in production")
         return self
 
 

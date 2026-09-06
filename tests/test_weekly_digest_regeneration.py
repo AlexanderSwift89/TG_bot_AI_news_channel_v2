@@ -44,6 +44,20 @@ def digest_row(service: AINewsService, week_key: str = WEEK_KEY):
     ).fetchone()
 
 
+def cover_bytes(service, image_url: str) -> bytes:
+    """Resolve a stored cover reference to its bytes.
+
+    Covers live in `post_images` and rows carry `/api/images/<id>`, so a test
+    that cares which cover a digest holds follows the reference instead of
+    matching the storage form.
+    """
+
+    assert image_url.startswith("/api/images/"), image_url
+    row = service.db.load_image(int(image_url.rsplit("/", 1)[1]))
+    assert row is not None
+    return bytes(row["bytes"])
+
+
 def stub_cover(service: AINewsService, monkeypatch, value: str | None) -> None:
     monkeypatch.setattr(service.generator, "generate_image", lambda *_a, **_k: value)
 
@@ -93,7 +107,7 @@ def test_digest_regeneration_rebuilds_body_and_cover_from_the_week(
     )
 
     after = digest_row(service)
-    assert result["image_url"] == "data:image/png;base64,RGlnZXN0"
+    assert cover_bytes(service, result["image_url"]) == b"Digest"
     assert after["image_url"] != before["image_url"]
     assert after["body_ru"].startswith("Недельный дайджест:")
     # The digest is derived from the published posts of that week.
@@ -129,7 +143,7 @@ def test_digest_image_regeneration_keeps_the_digest_text(
     )
 
     after = digest_row(service)
-    assert result["image_url"] == "data:image/png;base64,Q292ZXI="
+    assert cover_bytes(service, result["image_url"]) == b"Cover"
     assert after["body_ru"] == before["body_ru"]
     assert after["image_url"] != before["image_url"]
 
@@ -316,7 +330,7 @@ def test_digest_moderation_api_lists_and_regenerates(
         json={"request_id": "digest-api-build"},
     )
     assert built.status_code == 200
-    assert built.json()["item"]["image_url"] == "data:image/png;base64,QVBJMQ=="
+    assert cover_bytes(service, built.json()["item"]["image_url"]) == b"API1"
     assert built.json()["item"]["state"] == "awaiting_moderation"
     assert built.json()["item"]["visibility"] == "unpublished"
     assert set(built.json()["item"]["allowed_actions"]) == {
@@ -337,7 +351,7 @@ def test_digest_moderation_api_lists_and_regenerates(
         json={"request_id": "digest-api-cover"},
     )
     assert recovered.status_code == 200
-    assert recovered.json()["item"]["image_url"] == "data:image/png;base64,QVBJMg=="
+    assert cover_bytes(service, recovered.json()["item"]["image_url"]) == b"API2"
     assert recovered.json()["item"]["body_ru"] == built.json()["item"]["body_ru"]
 
     assert client.post(

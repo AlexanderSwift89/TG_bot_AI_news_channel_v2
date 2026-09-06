@@ -178,38 +178,6 @@ def main() -> int:
     print("\n=== Image generation (Yandex AI Studio) ===")
     if not settings.yandex_art_api_key or not settings.yandex_art_folder_id:
         _skip("yandexart", "API key or folder id is empty")
-    elif settings.yandex_art_api_mode == "legacy_async":
-        # The contract Yandex switches off on 2026-09-07. Kept so that the
-        # rollback can be verified too; delete with the runtime code path.
-        payload = json.dumps(
-            {
-                "modelUri": f"art://{settings.yandex_art_folder_id}/{settings.yandex_art_legacy_model}",
-                "generationOptions": {"mimeType": "image/png"},
-                "messages": [{"weight": 1, "text": "simple abstract blue circle, no text"}],
-            }
-        ).encode("utf-8")
-        try:
-            status, _, body = _fetch(
-                settings.yandex_art_base_url,
-                headers={
-                    "Authorization": f"Api-Key {settings.yandex_art_api_key}",
-                    "x-folder-id": settings.yandex_art_folder_id,
-                    "Content-Type": "application/json",
-                    "Accept": "application/json",
-                },
-                data=payload,
-                timeout=30,
-            )
-            data = json.loads(body.decode("utf-8"))
-            op_id = data.get("id") or data.get("operationId")
-            _ok("yandexart-legacy", f"HTTP {status}, operation={op_id or 'inline-result'}")
-        except HTTPError as exc:
-            err = exc.read().decode("utf-8", errors="replace")[:300]
-            _fail("yandexart-legacy", f"HTTP {exc.code}: {err}")
-            failures += 1
-        except Exception as exc:
-            _fail("yandexart-legacy", f"{type(exc).__name__}: {exc}")
-            failures += 1
     else:
         # The point of this branch is to prove the exact request the service
         # sends, so the body and the headers come from the runtime helpers

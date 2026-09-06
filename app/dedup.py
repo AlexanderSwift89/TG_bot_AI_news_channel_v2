@@ -128,13 +128,16 @@ def select_items_with_ratio(
     items: list[NormalizedNewsItem],
     items_per_post: int,
     ru_ratio: float,
-    en_ratio: float,
 ) -> tuple[list[NormalizedNewsItem], str | None]:
     unique_pool = unique_news_items(items, by_title=True)
     sorted_items = sorted(unique_pool, key=lambda item: item.quality_score, reverse=True)
     ru_items = [item for item in sorted_items if item.language == "ru"]
     en_items = [item for item in sorted_items if item.language == "en"]
 
+    # Only `ru_ratio` is taken: the English share is whatever is left, which is
+    # the same reason `Settings` does not store a second ratio. Accepting an
+    # `en_ratio` argument and then ignoring it was a trap in the signature --
+    # a caller could pass a value that silently did nothing.
     target_ru = round(items_per_post * ru_ratio)
     target_en = items_per_post - target_ru
 

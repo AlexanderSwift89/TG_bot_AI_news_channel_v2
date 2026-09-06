@@ -100,8 +100,7 @@ def test_quota_keeps_russian_robotics_items_when_the_pool_is_bilingual() -> None
         normalize_items(ru + en), "robotics_and_hardware"
     )
     selected, reason = select_items_with_ratio(
-        pool, items_per_post=10, ru_ratio=0.7, en_ratio=0.3
-    )
+        pool, items_per_post=10, ru_ratio=0.7)
 
     assert reason is None
     assert sum(1 for item in selected if item.language == "ru") == 7

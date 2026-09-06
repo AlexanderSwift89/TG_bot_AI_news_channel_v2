@@ -154,9 +154,3 @@ def fetch_identity(settings: Settings, access_token: str) -> YandexIdentity:
         email=str(payload.get("default_email") or ""),
         display_name=str(payload.get("real_name") or payload.get("display_name") or ""),
     )
-
-
-def describe_transport_error(exc: BaseException) -> str:
-    """A one-line, secret-free summary for the journal."""
-
-    return short_error(exc).split("|", 1)[0].strip()[:120]

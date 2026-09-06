@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 import json
+import logging
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from functools import wraps
@@ -69,7 +71,30 @@ from app.topic_plan import (
     weekday_options,
 )
 
+logger = logging.getLogger(__name__)
+
 ServiceMethod = TypeVar("ServiceMethod", bound=Callable[..., Any])
+
+def merge_prompt_logs(metadata: dict[str, str], new_logs: list[object]) -> None:
+    """Append `new_logs` to the prompt audit already stored in `metadata`.
+
+    The stored value is JSON in a text column, so it can be missing, malformed or
+    the wrong shape. Every one of those degrades to "start a fresh list" rather
+    than dropping the entries we are adding right now -- the audit is worth more
+    than the history when the two conflict.
+
+    Six inline copies of this used to sit in the draft and digest paths, which is
+    how they drifted apart in the first place.
+    """
+
+    try:
+        previous = json.loads(str(metadata.get("prompt_logs_json") or "[]"))
+    except json.JSONDecodeError:
+        previous = []
+    if not isinstance(previous, list):
+        previous = []
+    metadata["prompt_logs_json"] = json.dumps([*previous, *new_logs], ensure_ascii=False)
+
 
 # `runtime_settings` keys holding the moderator's provider selection.
 CONTENT_PROVIDER_SETTING_KEY = "content_provider"
@@ -107,9 +132,22 @@ MAX_MANUAL_REVIEW_ROUNDS = 5
 # publish moment moves *when* a material goes out, never *which day it counts for*.
 # `local_date()` is registered on the connection by `Database.register_local_date()`
 # and only matters for legacy rows that predate `scheduled_post_date`.
-# The aliases `p` (published_posts) and `d` (post_drafts) are part of the contract:
-# every query embedding this expression must use them.
-DESK_DATE_SQL = "COALESCE(p.post_date, d.scheduled_post_date, local_date(d.created_at))"
+# The table aliases are part of the contract. They used to be stated only in this
+# comment, which meant a fifth caller writing `FROM published_posts pub` would get
+# `no such column: p.post_date` at runtime -- and the test guarding this asserted
+# on the text of the constant, so it would not have caught it either. Taking them
+# as arguments turns the contract into a signature.
+def desk_date_sql(publication: str = "p", draft: str = "d") -> str:
+    """SQL for the calendar day a material counts for, under the given aliases."""
+
+    return (
+        f"COALESCE({publication}.post_date, {draft}.scheduled_post_date, "
+        f"local_date({draft}.created_at))"
+    )
+
+
+# Kept for the default aliases used across the desk queries.
+DESK_DATE_SQL = desk_date_sql()
 
 # States the editorial desk lists. `draft_created` is transient and never reaches the
 # queue, so it is absent here as it is from the desk query itself.
@@ -189,18 +227,6 @@ def normalize_source_links(raw: object) -> list[SourceLink]:
                 link["language"] = cast(Language, language)
             links.append(link)
     return unique_source_links(links)
-
-
-def source_link_urls(links: list[SourceLink] | list[str] | list[object]) -> list[str]:
-    urls: list[str] = []
-    for item in links:
-        if isinstance(item, str) and item.strip():
-            urls.append(item.strip())
-        elif isinstance(item, dict):
-            url = str(item.get("url") or "").strip()
-            if url:
-                urls.append(url)
-    return urls
 
 
 class AINewsService:
@@ -772,18 +798,11 @@ class AINewsService:
         topic = str(metadata.get("topic") or self.resolve_topic_for_date())
 
         self.generator.drain_prompt_logs()
-        image_url = self.generator.generate_image(row["body_ru"], topic=topic)
-        new_logs = self.generator.drain_prompt_logs()
-        try:
-            previous_logs = json.loads(str(metadata.get("prompt_logs_json") or "[]"))
-        except json.JSONDecodeError:
-            previous_logs = []
-        if not isinstance(previous_logs, list):
-            previous_logs = []
-        metadata["prompt_logs_json"] = json.dumps(
-            [*previous_logs, *new_logs],
-            ensure_ascii=False,
+        image_url = self._persist_cover(
+            self.generator.generate_image(row["body_ru"], topic=topic)
         )
+        new_logs = self.generator.drain_prompt_logs()
+        merge_prompt_logs(metadata, new_logs)
         metadata["image_provider"] = (
             self.generator.last_image_provider or self.generator.resolve_image_provider()
         )
@@ -827,10 +846,7 @@ class AINewsService:
         comment_text: str | None = None,
     ) -> dict[str, str]:
         """Replace only the cover of a draft; `body_ru` and its sources stay untouched."""
-        existing = self.db.conn.execute(
-            "SELECT draft_id FROM moderation_events WHERE request_id = ?",
-            (request_id,),
-        ).fetchone()
+        existing = self._event_for_request(request_id)
         if existing is not None:
             row = self.db.conn.execute(
                 "SELECT state, image_url FROM post_drafts WHERE draft_id = ?",
@@ -937,16 +953,7 @@ class AINewsService:
             force=force,
         )
         new_logs = self.generator.drain_prompt_logs()
-        try:
-            previous_logs = json.loads(str(metadata.get("prompt_logs_json") or "[]"))
-        except json.JSONDecodeError:
-            previous_logs = []
-        if not isinstance(previous_logs, list):
-            previous_logs = []
-        metadata["prompt_logs_json"] = json.dumps(
-            [*previous_logs, *new_logs],
-            ensure_ascii=False,
-        )
+        merge_prompt_logs(metadata, new_logs)
         metadata["translation_provider"] = self.generator.last_translation_provider or ""
 
         if not body_en:
@@ -1036,15 +1043,7 @@ class AINewsService:
         review = self.generator.last_editorial_review
         new_logs = self.generator.drain_prompt_logs()
 
-        try:
-            previous_logs = json.loads(str(metadata.get("prompt_logs_json") or "[]"))
-        except json.JSONDecodeError:
-            previous_logs = []
-        if not isinstance(previous_logs, list):
-            previous_logs = []
-        metadata["prompt_logs_json"] = json.dumps(
-            [*previous_logs, *new_logs], ensure_ascii=False
-        )
+        merge_prompt_logs(metadata, new_logs)
 
         if not review.get("enabled"):
             detail = str(review.get("error") or "the editor returned no readable verdict")
@@ -1115,10 +1114,7 @@ class AINewsService:
                 f"review rounds must be between 1 and {MAX_MANUAL_REVIEW_ROUNDS}"
             )
 
-        existing = self.db.conn.execute(
-            "SELECT draft_id FROM moderation_events WHERE request_id = ?",
-            (request_id,),
-        ).fetchone()
+        existing = self._event_for_request(request_id)
         if existing is not None:
             row = self.db.conn.execute(
                 "SELECT state, body_ru, metadata_json FROM post_drafts WHERE draft_id = ?",
@@ -1180,10 +1176,7 @@ class AINewsService:
         comment_text: str | None = None,
     ) -> dict[str, str]:
         """Replace only the English edition; `body_ru`, cover and sources stay put."""
-        existing = self.db.conn.execute(
-            "SELECT draft_id FROM moderation_events WHERE request_id = ?",
-            (request_id,),
-        ).fetchone()
+        existing = self._event_for_request(request_id)
         if existing is not None:
             row = self.db.conn.execute(
                 "SELECT state, body_en FROM post_drafts WHERE draft_id = ?",
@@ -1321,7 +1314,6 @@ class AINewsService:
             candidate_pool,
             items_per_post=self.settings.items_per_post,
             ru_ratio=self.ru_ratio,
-            en_ratio=self.en_ratio,
         )
 
         rss_count = sum(1 for item in raw_items if item.source_name != "gnews")
@@ -1341,7 +1333,9 @@ class AINewsService:
             # edition rather than losing the language entirely.
             body_en = fallback_body_en
             translation_inherited = True
-        image_url = self.generator.generate_image(body, topic=resolved_topic)
+        image_url = self._persist_cover(
+            self.generator.generate_image(body, topic=resolved_topic)
+        )
         image_error = self.generator.last_image_error
         prompt_logs = self.generator.drain_prompt_logs()
         image_inherited = False
@@ -1645,10 +1639,7 @@ class AINewsService:
         actor: str,
         comment_text: str | None = None,
     ) -> dict[str, str | None]:
-        existing = self.db.conn.execute(
-            "SELECT draft_id, action FROM moderation_events WHERE request_id = ?",
-            (request_id,),
-        ).fetchone()
+        existing = self._event_for_request(request_id)
         if existing is not None:
             row = self.db.conn.execute(
                 "SELECT state FROM post_drafts WHERE draft_id = ?",
@@ -2015,8 +2006,50 @@ class AINewsService:
             published.append({"draft_id": draft_id, "post_date": post_date, "state": state})
         return published
 
-    @synchronized
     def publish_if_approved(self, draft_id: str, post_date: str) -> str:
+        """Publish an approved draft, generating what it is still missing.
+
+        Deliberately not `@synchronized`: the two things a publication may still
+        have to produce -- a cover and an English edition -- are network calls
+        whose budget is minutes, and holding `db.lock` across them stops every
+        other request that touches SQLite. They are prepared here, outside the
+        lock; only the state change below runs inside it.
+
+        Preparing outside the lock means the draft could change underneath us,
+        so `_publish_if_approved_locked` re-reads the row and re-checks the state
+        rather than trusting anything read here.
+        """
+
+        self._prepare_publication_assets(draft_id)
+        return self._publish_if_approved_locked(draft_id, post_date)
+
+    def _prepare_publication_assets(self, draft_id: str) -> None:
+        """Fill in a missing cover and translation before the lock is taken.
+
+        Silent about failures on purpose: the locked path re-checks both and
+        raises the message a caller expects. Reporting here as well would turn a
+        best-effort preparation into a second, differently worded failure mode.
+        """
+
+        row = self.db.conn.execute(
+            "SELECT state, image_url, body_en FROM post_drafts WHERE draft_id = ?",
+            (draft_id,),
+        ).fetchone()
+        if row is None or self.normalize_state(row["state"]) != "approved":
+            return
+        if self.settings.image_required and not row["image_url"]:
+            try:
+                self._ensure_draft_image(draft_id)
+            except ValueError:
+                return
+        if self.settings.translation_required and not row["body_en"]:
+            try:
+                self._ensure_draft_translation(draft_id)
+            except ValueError:
+                return
+
+    @synchronized
+    def _publish_if_approved_locked(self, draft_id: str, post_date: str) -> str:
         row = self.db.conn.execute("SELECT * FROM post_drafts WHERE draft_id = ?", (draft_id,)).fetchone()
         if row is None:
             raise ValueError("draft not found")
@@ -2112,12 +2145,50 @@ class AINewsService:
         self._refresh_digest_for_date(post_date)
         return "published"
 
-    @synchronized
-    def unpublish(self, draft_id: str, request_id: str, actor: str) -> str:
-        existing = self.db.conn.execute(
-            "SELECT draft_id FROM moderation_events WHERE request_id = ?",
+    def _event_for_request(self, request_id: str) -> Any:
+        """The moderation event already recorded for `request_id`, if any.
+
+        Every reversible action is idempotent by `request_id`: a repeat must
+        return the current state rather than act twice. Eight call sites used to
+        inline this lookup with three different column lists for the same
+        question, which is how they drifted -- some returned `state`, some
+        `visibility`, for what is one contract.
+        """
+
+        return self.db.conn.execute(
+            "SELECT draft_id, action FROM moderation_events WHERE request_id = ?",
             (request_id,),
         ).fetchone()
+
+    def _persist_cover(self, image_url: str | None) -> str | None:
+        """Turn a freshly generated `data:` cover into a reference to stored bytes.
+
+        The generator hands back a `data:` URI because that is what a provider
+        returns and because it has no business knowing about the database. This
+        is the one place that decides where those bytes live, so every path --
+        daily draft, digest, either regeneration -- stores them the same way.
+
+        Anything that is not a `data:` URI passes through untouched: an already
+        converted `/api/images/...` reference, an external URL, or `None` when
+        generation failed.
+        """
+
+        if not image_url or not image_url.startswith("data:"):
+            return image_url
+        header, _, payload = image_url.partition(",")
+        media_type = header[5:].split(";")[0] or "application/octet-stream"
+        try:
+            raw = base64.b64decode("".join(payload.split()), validate=True)
+        except Exception:
+            # Undecodable bytes are not a cover. Returning the value unchanged
+            # keeps the existing failure path -- the caller still sees a string
+            # and reports it -- rather than inventing a new one here.
+            return image_url
+        return f"/api/images/{self.db.store_image(raw, media_type)}"
+
+    @synchronized
+    def unpublish(self, draft_id: str, request_id: str, actor: str) -> str:
+        existing = self._event_for_request(request_id)
         if existing is not None:
             row = self.db.conn.execute(
                 "SELECT state FROM post_drafts WHERE draft_id = ?",
@@ -2169,10 +2240,7 @@ class AINewsService:
 
     @synchronized
     def hide(self, draft_id: str, request_id: str, actor: str) -> str:
-        existing = self.db.conn.execute(
-            "SELECT action FROM moderation_events WHERE request_id = ?",
-            (request_id,),
-        ).fetchone()
+        existing = self._event_for_request(request_id)
         if existing is not None:
             row = self.db.conn.execute(
                 "SELECT visibility FROM published_posts WHERE draft_id = ?",
@@ -2200,10 +2268,7 @@ class AINewsService:
 
     @synchronized
     def restore(self, draft_id: str, request_id: str, actor: str) -> str:
-        existing = self.db.conn.execute(
-            "SELECT action FROM moderation_events WHERE request_id = ?",
-            (request_id,),
-        ).fetchone()
+        existing = self._event_for_request(request_id)
         if existing is not None:
             row = self.db.conn.execute(
                 "SELECT visibility FROM published_posts WHERE draft_id = ?",
@@ -2350,7 +2415,9 @@ class AINewsService:
             detail = self.generator.last_translation_error or "translation provider returned no text"
             raise ValueError(f"digest translation failed: {detail}")
         if force_image or not image_url:
-            new_image = self.generator.generate_image(body, topic=WEEKLY_DIGEST_TOPIC)
+            new_image = self._persist_cover(
+                self.generator.generate_image(body, topic=WEEKLY_DIGEST_TOPIC)
+            )
             # Only a real attempt updates the recorded cover provider; a kept cover
             # keeps the provider that actually produced it.
             metadata["image_provider"] = (
@@ -2412,10 +2479,6 @@ class AINewsService:
         return {str(key): str(item) for key, item in parsed.items()}
 
     @staticmethod
-    def digest_week_key(target_date: date) -> str:
-        """Sunday key of the week that contains `target_date`."""
-        return week_key_for_date(target_date).isoformat()
-
     @staticmethod
     def _validate_digest_week_key(week_key: str) -> date:
         try:
@@ -2645,17 +2708,10 @@ class AINewsService:
             raise ValueError("digest not found")
         metadata = self._digest_metadata(row["metadata_json"])
         self.generator.drain_prompt_logs()
-        image_url = self.generator.generate_image(row["body_ru"], topic=WEEKLY_DIGEST_TOPIC)
-        try:
-            previous_logs = json.loads(str(metadata.get("prompt_logs_json") or "[]"))
-        except json.JSONDecodeError:
-            previous_logs = []
-        if not isinstance(previous_logs, list):
-            previous_logs = []
-        metadata["prompt_logs_json"] = json.dumps(
-            [*previous_logs, *self.generator.drain_prompt_logs()],
-            ensure_ascii=False,
+        image_url = self._persist_cover(
+            self.generator.generate_image(row["body_ru"], topic=WEEKLY_DIGEST_TOPIC)
         )
+        merge_prompt_logs(metadata, self.generator.drain_prompt_logs())
         metadata["image_provider"] = (
             self.generator.last_image_provider or self.generator.resolve_image_provider()
         )
@@ -2730,16 +2786,7 @@ class AINewsService:
             self.resolve_source_links_json(row["source_links_json"]),
             force=True,
         )
-        try:
-            previous_logs = json.loads(str(metadata.get("prompt_logs_json") or "[]"))
-        except json.JSONDecodeError:
-            previous_logs = []
-        if not isinstance(previous_logs, list):
-            previous_logs = []
-        metadata["prompt_logs_json"] = json.dumps(
-            [*previous_logs, *self.generator.drain_prompt_logs()],
-            ensure_ascii=False,
-        )
+        merge_prompt_logs(metadata, self.generator.drain_prompt_logs())
         metadata["translation_provider"] = self.generator.last_translation_provider or ""
         if not body_en:
             detail = (
@@ -2838,15 +2885,7 @@ class AINewsService:
         review = self.generator.last_editorial_review
         new_logs = self.generator.drain_prompt_logs()
 
-        try:
-            previous_logs = json.loads(str(metadata.get("prompt_logs_json") or "[]"))
-        except json.JSONDecodeError:
-            previous_logs = []
-        if not isinstance(previous_logs, list):
-            previous_logs = []
-        metadata["prompt_logs_json"] = json.dumps(
-            [*previous_logs, *new_logs], ensure_ascii=False
-        )
+        merge_prompt_logs(metadata, new_logs)
 
         if not review.get("enabled"):
             detail = str(review.get("error") or "the editor returned no readable verdict")
@@ -2881,23 +2920,26 @@ class AINewsService:
         )
         self.db.conn.commit()
 
+        translation_error = ""
         if body_changed:
             try:
                 self._apply_digest_translation(week_key)
-            except ValueError:
+            except ValueError as exc:
                 # The reviewed Russian edition stands; the English one is behind and
-                # the moderator can rebuild it from the digest workspace.
-                pass
+                # the moderator can rebuild it from the digest workspace. Silence
+                # used to hide that divergence: the moderator would publish a digest
+                # whose English edition matched the pre-review Russian text with no
+                # signal at all. Report it the way `_apply_draft_review` does.
+                translation_error = str(exc)
 
         self._record_digest_event(week_key, request_id, "review_digest", actor, comment_text)
         self.db.conn.commit()
-        return self._digest_result(week_key)
+        result = self._digest_result(week_key)
+        result["translation_error"] = translation_error
+        return result
 
     def _digest_event(self, request_id: str) -> str | None:
-        row = self.db.conn.execute(
-            "SELECT draft_id FROM moderation_events WHERE request_id = ?",
-            (request_id,),
-        ).fetchone()
+        row = self._event_for_request(request_id)
         return str(row["draft_id"]) if row is not None else None
 
     def _record_digest_event(
@@ -3166,7 +3208,10 @@ class AINewsService:
         if not due:
             return
         reminders = "; ".join([f"{draft_id}:{minutes}m" for draft_id, minutes in due])
-        print(f"[scheduler] moderation reminders due: {reminders}")
+        # stdout only -- an external delivery channel is still planned/future.
+        # Going through the logger at least gives the reminder a level and a
+        # timestamp, so it can be found in the container log after the fact.
+        logger.info("moderation reminders due: %s", reminders)
 
     def resolve_topic_for_date(self, scheduled_post_date: str | None = None) -> str:
         """Topic the plan assigns to a date, in the service timezone.

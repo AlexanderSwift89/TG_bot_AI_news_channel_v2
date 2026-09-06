@@ -223,7 +223,7 @@
 - **WHEN** формируется черновик,
   **THEN** все использованные content/image prompts сохраняются в `post_drafts.metadata_json.prompt_logs_json` и доступны авторизованному модератору через UI и API для анализа.
 - **WHEN** пост отображается в публичной ленте,
-  **THEN** мета-строка публикации имеет вид `Публикация: HH:MM · D месяц YYYY · Язык: RU` (месяц — русское название) и дополняется подписью нейросетей `ИИ: <текстовая LLM>/<image-провайдер>`, например `ИИ: DeepSeek/Alice AI ART`.
+  **THEN** мета-строка публикации имеет вид `<post_date> · <время публикации> · <код локали>` и дополняется подписью нейросетей `ИИ: <текстовая LLM>/<image-провайдер>`, например `ИИ: DeepSeek/Alice AI ART`. Код локали — та редакция, которую читатель видит сейчас (`RU` или `EN`), а не фиксированный язык: после двуязычия язык выбирает читатель. Это единственное нормативное описание мета-строки; остальные документы ссылаются на него.
 - **WHEN** отображается недельный дайджест,
   **THEN** его мета-строка несёт вид публикации, охваченную неделю, время публикации и ту же подпись нейросетей, что и ежедневный пост.
 - **WHEN** черновик или дайджест сформирован,
@@ -241,7 +241,11 @@
 - **WHEN** при `SOURCE_PROVIDER=local` или `auto` заданы непустые `RSS_URLS` и/или `GNEWS_API_KEY`,
   **THEN** collector использует живые материалы (как при `auto` с credentials); `SOURCE_PROVIDER=real` всегда ходит в сеть.
 - **WHEN** выбран offline image provider,
-  **THEN** `image_url` является отображаемым inline SVG (`data:image/svg+xml;base64,...`), а не нерезолвящимся URL `https://images.local/...`.
+  **THEN** обложка является отображаемым inline SVG (media type `image/svg+xml`), а не нерезолвящимся URL `https://images.local/...`.
+- **WHEN** обложка сгенерирована любым провайдером,
+  **THEN** её байты сохраняются в таблице `post_images` и адресуются по идентификатору; в строке материала лежит относительная ссылка `/api/images/<id>`, а в ответе API — абсолютная (с `PUBLIC_API_BASE_URL`), потому что консоль отдаётся с другого origin, чем API.
+- **WHEN** один и тот же материал опубликован,
+  **THEN** черновик и публикация ссылаются на одну строку `post_images` (ключ — sha256 содержимого), а не хранят одинаковые байты дважды.
 - **WHEN** финальный `body_ru` готов,
   **THEN** сервис выполняет отдельный вызов выбранного text LLM (`DeepSeek` или `GigaChat`), передавая текст поста вместе со специализированным system prompt для подготовки промпта изображения.
 - **WHEN** text LLM вернул image prompt,
@@ -259,7 +263,7 @@
   **THEN** он выполняет один синхронный `POST` на OpenAI-совместимый Images API (`yandex_art_images_url`) с полями `model` (`art://<folder>/<model>`), `prompt`, `n`, `response_format` и `size`, и получает изображение в том же ответе как `data[0].b64_json`; media type сохраняемого data URI определяется по декодированным байтам, а не предполагается.
 - **WHEN** запрос к Images API завершился транзиентной ошибкой (429 или 5xx),
   **THEN** сервис повторяет его один раз; отказ по существу (400, 401) не повторяется.
-- Исторический контракт: до 07.09.2026 Yandex AI Studio поддерживает асинхронный API, при котором генерация возвращала operation ID, а сервис опрашивал `https://llm.api.cloud.yandex.net/operations/{id}`. Он доступен только как аварийный откат `yandex_art_api_mode="legacy_async"` и удаляется вместе с датой отключения.
+- Исторический контракт: до 07.09.2026 Yandex AI Studio поддерживал асинхронный API, при котором генерация возвращала operation ID, а сервис опрашивал `https://llm.api.cloud.yandex.net/operations/{id}`. Контракт отключён провайдером в эту дату и удалён из кода вместе с настройками отката.
 - **WHEN** пост публикуется,
   **THEN** `body_ru` содержит 900–1400 символов, а после текста присутствует нумерованный блок уникальных заголовков-гиперссылок на статьи-источники: первые три видны сразу, остальные — в выпадающем списке.
 - **WHEN** качественного контента недостаточно,
@@ -473,7 +477,7 @@
 - Источники: `rss_urls=[]`, `gnews_api_key=""`, `gnews_language="en"`, `gnews_query="artificial intelligence"`, `gnews_max_items=20`.
 - DeepSeek: `deepseek_api_key=""`, `deepseek_base_url="https://api.deepseek.com/v1/chat/completions"`, `deepseek_model="deepseek-chat"`.
 - GigaChat: `gigachat_api_key=""`, `gigachat_base_url="https://gigachat.devices.sberbank.ru/api/v1/chat/completions"`, `gigachat_oauth_url="https://ngw.devices.sberbank.ru:9443/api/v2/oauth"`, `gigachat_scope="GIGACHAT_API_PERS"`, `gigachat_model="GigaChat-2-Max"`. OAuth и chat к хостам Sber при ошибке проверки сертификата (НУЦ Минцифры) повторяются без проверки цепочки; ошибка обмена токена попадает в `last_error`. DeepSeek и Alice AI ART — fail-closed.
-- Alice AI ART: `yandex_art_api_key=""`, `yandex_art_folder_id=""`, `yandex_art_api_mode="images"` (`images|legacy_async`), `yandex_art_images_url="https://ai.api.cloud.yandex.net/v1/images/generations"`, `yandex_art_model="aliceai-image-art-3.0"`, `yandex_art_image_size="1024x1024"`, `yandex_art_request_timeout_seconds=120`, `yandex_art_prompt_max_chars=500`, `yandex_art_style="digital illustration"`. Только для отката `legacy_async`: `yandex_art_base_url="https://llm.api.cloud.yandex.net/foundationModels/v1/imageGenerationAsync"`, `yandex_art_operations_url="https://llm.api.cloud.yandex.net/operations"`, `yandex_art_legacy_model="yandex-art/latest"`, `yandex_art_poll_timeout_seconds=120`, `yandex_art_poll_interval_seconds=3`.
+- Alice AI ART: `yandex_art_api_key=""`, `yandex_art_folder_id=""`, `yandex_art_images_url="https://ai.api.cloud.yandex.net/v1/images/generations"`, `yandex_art_model="aliceai-image-art-3.0"`, `yandex_art_image_size="1024x1024"`, `yandex_art_request_timeout_seconds=120`, `yandex_art_prompt_max_chars=500`, `yandex_art_style="digital illustration"`.
 - Провайдеры: `content_provider="auto"` (`auto|local|deepseek|gigachat`), `image_provider="auto"` (`auto|local|yandexart`), `source_provider="auto"` (`auto|local|real`).
 - `content_provider` и `image_provider` дополнительно переопределяются модератором
   из кабинета (`Editorial desk -> Нейросети генерации`). Выбор хранится в

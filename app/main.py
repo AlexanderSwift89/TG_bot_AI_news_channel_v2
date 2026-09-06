@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import logging
 
+from fastapi import FastAPI
+
 from app.config import get_settings
 from app.content_generation import ContentGenerator
 from app.db import Database
@@ -26,28 +28,28 @@ service = AINewsService(settings, database, generator)
 app = build_app(settings=settings, service=service)
 
 
-def _register_lifecycle_handler(app_obj: object, event: str, handler: object) -> None:
-    add_event_handler = getattr(app_obj, "add_event_handler", None)
-    if callable(add_event_handler):
-        add_event_handler(event, handler)
-        return
-    router = getattr(app_obj, "router", None)
-    if router is None:
-        raise RuntimeError("Application router is unavailable for lifecycle registration")
-    if event == "startup":
-        on_startup = getattr(router, "on_startup", None)
-        if isinstance(on_startup, list):
-            on_startup.append(handler)
-            return
-    elif event == "shutdown":
-        on_shutdown = getattr(router, "on_shutdown", None)
-        if isinstance(on_shutdown, list):
-            on_shutdown.append(handler)
-            return
-    raise RuntimeError(f"Unsupported lifecycle event registration: {event}")
+def attach_scheduler(app_obj: FastAPI, runtime: SchedulerRuntime) -> None:
+    """Run `runtime` for as long as `app_obj` is serving.
+
+    Starlette 1.4 removed `add_event_handler`; `router.on_startup` is what is
+    left, and it is what the getattr-chain that used to stand here actually ended
+    up using -- the other two branches were unreachable on this stack. The chain
+    is gone for that reason, not because the API is stable: these lists are
+    themselves deprecated in favour of `lifespan`. That migration belongs in
+    `build_app`, which owns the `FastAPI(...)` call, and is deliberately not done
+    here, because the test suite constructs `build_app` directly and a lifespan
+    attached there would need a switch to keep the background thread out of every
+    test.
+
+    Split out of the module body so that the wiring can be asserted without
+    importing `main` for its side effects; it previously had no test at all.
+    """
+
+    app_obj.router.on_startup.append(runtime.start)
+    app_obj.router.on_shutdown.append(runtime.stop)
+
 
 scheduler_runtime: SchedulerRuntime | None = None
 if settings.scheduler_enabled:
     scheduler_runtime = SchedulerRuntime(service=service, interval_seconds=settings.scheduler_interval_seconds)
-    _register_lifecycle_handler(app, "startup", scheduler_runtime.start)
-    _register_lifecycle_handler(app, "shutdown", scheduler_runtime.stop)
+    attach_scheduler(app, scheduler_runtime)

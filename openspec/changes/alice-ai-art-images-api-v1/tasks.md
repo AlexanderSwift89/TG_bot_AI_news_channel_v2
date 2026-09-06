@@ -41,5 +41,11 @@
 ## Осталось сделать вне этого change
 
 - [x] T17a. Обновить `YANDEX_ART_MODEL` в локальном `.env` — старое значение переопределяло новое умолчание.
-- [ ] T17b. То же в `/opt/signal-desk/.env` на проде, затем прогнать там `python scripts/check_sources.py`.
-- [ ] T18. После подтверждения на проде удалить ветку `legacy_async` целиком: `_generate_image_via_legacy_async`, `_poll_yandex_operation`, настройки `yandex_art_base_url` / `yandex_art_operations_url` / `yandex_art_legacy_model` / `yandex_art_poll_*`, легаси-ветку смоук-теста, `test_legacy_async_mode_uses_llm_operations_host` и присвоение `last_image_error` внутри `_get_json`.
+- [x] T17b. То же в `/opt/signal-desk/.env` на проде, затем прогнать там `python scripts/check_sources.py`.
+      Подтверждено владельцем 06.09.2026: на проде `YANDEX_ART_MODEL=aliceai-image-art-3.0`.
+- [x] T18. После подтверждения на проде удалить ветку `legacy_async` целиком: `_generate_image_via_legacy_async`, `_poll_yandex_operation`, настройки `yandex_art_base_url` / `yandex_art_operations_url` / `yandex_art_legacy_model` / `yandex_art_poll_*`, легаси-ветку смоук-теста, `test_legacy_async_mode_uses_llm_operations_host` и присвоение `last_image_error` внутри `_get_json`.
+      Выполнено. Три уточнения к исходному перечню, найденные при удалении:
+      1. `_fit_yandex_prompt` лежал **между** двумя удаляемыми функциями и жив — вызывается на пути `images`. Удаление диапазоном строк снесло бы его и сломало генерацию всех обложек; удаляли пофункционально.
+      2. `_get_json` умирал целиком, а не только строкой `last_image_error`: его единственным вызывающим был `_poll_yandex_operation`. Вместе с ним убран `get_json` из импорта `app/content_generation.py`.
+      3. Легаси-ветки в `deploy/smoke-test.sh` не существовало — она была в `scripts/check_sources.py`. Упоминания `YANDEX_*` в смоук-тесте относятся к `YANDEX_LOGIN_ENABLED` и не связаны с генерацией изображений.
+      Дополнительно удалён сам селектор `yandex_art_api_mode`: режим остался один. Старая строка в развёрнутом `.env` игнорируется благодаря `extra="ignore"`.

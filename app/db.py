@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 
+from app.migrations import apply_pending
 from app.models import NormalizedNewsItem
 from app.time_utils import as_utc_naive, local_date_from_utc, utc_now_naive
 
@@ -94,6 +96,24 @@ class Database:
               source_links_json TEXT NOT NULL,
               created_at TEXT NOT NULL,
               visibility TEXT NOT NULL DEFAULT 'public'
+            );
+
+            -- Cover bytes, addressed by content hash rather than by the row that
+            -- happens to use them. Covers used to live as base64 `data:` URIs in
+            -- `image_url`, which put ~1.9 MiB per row into the database and into
+            -- every API response carrying that row: a week page came to ~13 MiB,
+            -- and a `data:` URI is not cacheable on its own, so the console
+            -- refetched every cover on every list refresh.
+            --
+            -- `sha256` is unique because publishing copies a draft's cover into
+            -- `published_posts`: the same bytes were stored twice, and now they
+            -- are stored once and referenced twice.
+            CREATE TABLE IF NOT EXISTS post_images (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              sha256 TEXT NOT NULL UNIQUE,
+              media_type TEXT NOT NULL,
+              bytes BLOB NOT NULL,
+              created_at TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS runtime_settings (
@@ -304,6 +324,13 @@ class Database:
         )
         self.conn.commit()
 
+        # Everything above is idempotent and describes the current shape of the
+        # schema. Anything that has to run exactly once -- a backfill, a rewrite,
+        # a data migration -- goes through `apply_pending`, which records what it
+        # has done in `PRAGMA user_version`.
+        with self.lock:
+            apply_pending(self.conn)
+
     def register_local_date(self, timezone: str) -> None:
         """Expose `local_date(utc_stamp)` to SQL, in the service timezone.
 
@@ -438,24 +465,6 @@ class Database:
         return self.conn.execute(
             "SELECT * FROM moderator_accounts ORDER BY created_at ASC, login ASC"
         ).fetchall()
-
-    def count_active_admins(self, excluding_account_id: str | None = None) -> int:
-        """Active admins, optionally ignoring one account.
-
-        The caller uses this to refuse a change that would leave the service with
-        nobody able to grant access.
-        """
-
-        sql = (
-            "SELECT COUNT(*) AS total FROM moderator_accounts "
-            "WHERE role = 'admin' AND status = 'active'"
-        )
-        params: list[object] = []
-        if excluding_account_id is not None:
-            sql += " AND account_id != ?"
-            params.append(excluding_account_id)
-        row = self.conn.execute(sql, tuple(params)).fetchone()
-        return int(row["total"])
 
     def update_account(self, account_id: str, **fields: object) -> None:
         unknown = set(fields) - self._ACCOUNT_UPDATABLE_COLUMNS
@@ -1096,6 +1105,37 @@ class Database:
         )
         self.conn.commit()
         return int(cursor.rowcount)
+
+    def store_image(self, raw: bytes, media_type: str) -> int:
+        """Keep cover bytes once, addressed by their own hash.
+
+        Publishing copies a draft's cover into `published_posts`, and a
+        regenerated cover often differs from the previous one only by the row
+        that points at it. Keying on the content hash means the same bytes are
+        stored once however many rows reference them; `INSERT OR IGNORE`
+        followed by a lookup is the two-statement form of "get or create" that
+        SQLite gives us without an upsert returning clause.
+        """
+
+        digest = hashlib.sha256(raw).hexdigest()
+        with self.lock:
+            self.conn.execute(
+                "INSERT OR IGNORE INTO post_images (sha256, media_type, bytes, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (digest, media_type, raw, utc_now_naive().isoformat()),
+            )
+            row = self.conn.execute(
+                "SELECT id FROM post_images WHERE sha256 = ?", (digest,)
+            ).fetchone()
+            self.conn.commit()
+        return int(row["id"])
+
+    def load_image(self, image_id: int):
+        with self.lock:
+            return self.conn.execute(
+                "SELECT media_type, bytes, sha256 FROM post_images WHERE id = ?",
+                (image_id,),
+            ).fetchone()
 
     def insert_raw_news(self, source_name: str, title: str, url: str, language: str, published_at: datetime) -> None:
         self.conn.execute(

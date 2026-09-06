@@ -26,6 +26,22 @@ def _long_body(marker: str) -> str:
     return f"{marker}\n\n{filler * 8}"
 
 
+def _long_body_en(marker: str) -> str:
+    """English counterpart of `_long_body`, for stubbed translations.
+
+    `_long_body` fills with Russian prose, so using it for a translation answer
+    produced a "translation" that was ~95% Cyrillic. That was invisible while
+    nothing checked the language of the result; it is exactly the echo the
+    generator now rejects, so the fixture has to be honest about being English.
+    """
+
+    filler = (
+        "The company shipped the tool, and teams compare it with their previous stack. "
+        "The difference shows in maintenance cost and in how fast a hypothesis is tested. "
+    )
+    return f"{marker}\n\n{filler * 8}"
+
+
 def _reviewing_generator(
     settings: Settings,
     answers: Answers,
@@ -596,7 +612,7 @@ def test_the_draft_carries_the_review_protocol_and_the_dialogue_into_the_console
         settings,
         {
             "post_summary": _long_body("Пост дня"),
-            "post_translation": _long_body("English edition of the day"),
+            "post_translation": _long_body_en("English edition of the day"),
             ("editorial_review", 1): _revision_request(),
             ("editorial_revision", 1): _long_body("Исправленный пост дня"),
             ("editorial_review", 2): _approval(),
@@ -635,8 +651,8 @@ def _reviewed_service(settings: Settings) -> tuple[AINewsService, ContentGenerat
         {
             "post_summary": _long_body("Пост дня"),
             "weekly_digest": _long_body("Итог недели"),
-            "post_translation": _long_body("English edition"),
-            "digest_translation": _long_body("English digest"),
+            "post_translation": _long_body_en("English edition"),
+            "digest_translation": _long_body_en("English digest"),
             "editorial_review": _approval(),
         },
     )

@@ -59,7 +59,7 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   1. Run ingest/regenerate with a test double that returns `None` from the image provider.
   2. Verify the operation fails with `image generation failed: draft requires cover image`.
   3. Verify no incomplete child draft is saved and the parent keeps its previous state.
-  4. For a legacy approved row with `image_url=NULL`, restore the provider and call publish. Verify a single synchronous `POST` to `YANDEX_ART_IMAGES_URL` returns the cover in the same response, `image_url` is persisted as `data:image/jpeg;base64,...`, and publication succeeds. On provider failure verify `metadata_json.image_generation_error` is visible in UI.
+  4. For a legacy approved row with `image_url=NULL`, restore the provider and call publish. Verify a single synchronous `POST` to `YANDEX_ART_IMAGES_URL` returns the cover in the same response, a row appears in `post_images` with `media_type='image/jpeg'`, `image_url` is persisted as `/api/images/<id>`, the public payload carries that URL made absolute, and publication succeeds. On provider failure verify `metadata_json.image_generation_error` is visible in UI.
 
 - [ ] unlimited and atomic `regenerate`
   1. Create a draft, save its fields, call regenerate, and compare the child:

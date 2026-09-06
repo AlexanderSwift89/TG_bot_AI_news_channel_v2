@@ -8,17 +8,25 @@ version = "0.1.0"
 description = "Stage 1 MVP for AI news moderation and publication flow"
 readme = "README.md"
 requires-python = ">=3.11"
+# Upper bounds are not pessimism: `app/main.py` already depends on Starlette
+# having removed `add_event_handler` and on `router.on_startup` still existing,
+# and `app/config.py` is built entirely on pydantic v2 `model_validator`. Without
+# a ceiling the next major of any of these lands in the production image on the
+# next rebuild, because the image resolves dependencies afresh on every build.
+# The ceiling is the cheap half; a lock file with hashes is the other half.
 dependencies = [
-  "fastapi>=0.116.0",
-  "pydantic>=2.11.0",
-  "pydantic-settings>=2.10.0",
-  "uvicorn>=0.35.0",
+  "fastapi>=0.116.0,<1",
+  "pydantic>=2.11.0,<3",
+  "pydantic-settings>=2.10.0,<3",
+  "uvicorn>=0.35.0,<1",
 ]
 
 [project.optional-dependencies]
 dev = [
-  "httpx2>=2.0.0",
-  "pytest>=8.4.0",
+  # `httpx2`, not `httpx`: Starlette 1.4 does `import httpx2 as httpx` in its
+  # test client. This is the correct package, not a typo.
+  "httpx2>=2.0.0,<3",
+  "pytest>=8.4.0,<9",
 ]
 
 [tool.pytest.ini_options]

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.moderation_api import build_app
-from app.service import DESK_DATE_SQL, AINewsService
+from app.service import DESK_DATE_SQL, AINewsService, desk_date_sql
 from app.time_utils import local_date_from_utc, utc_now_naive
 
 
@@ -281,6 +281,45 @@ def test_the_group_expression_names_the_aliases_the_desk_queries_use() -> None:
     assert "p.post_date" in DESK_DATE_SQL
     assert "d.scheduled_post_date" in DESK_DATE_SQL
     assert "local_date(d.created_at)" in DESK_DATE_SQL
+
+
+def test_the_group_expression_takes_the_aliases_it_needs() -> None:
+    """The alias contract is a signature, not a comment.
+
+    A caller joining `published_posts pub` used to get `no such column: p.post_date`
+    at runtime, because the aliases were baked into a constant and only stated in
+    a comment above it.
+    """
+
+    assert desk_date_sql("pub", "dr") == (
+        "COALESCE(pub.post_date, dr.scheduled_post_date, local_date(dr.created_at))"
+    )
+    assert desk_date_sql() == DESK_DATE_SQL
+
+
+def test_the_group_expression_prefers_the_publication_date(service: AINewsService) -> None:
+    """COALESCE order is the actual rule: publication, then schedule, then creation.
+
+    Asserted through SQLite so that the precedence is exercised rather than the
+    text of the expression matched.
+    """
+
+    conn = service.db.conn
+    conn.execute("CREATE TEMP TABLE d_rows (scheduled_post_date TEXT, created_at TEXT)")
+    conn.execute("CREATE TEMP TABLE p_rows (post_date TEXT)")
+
+    def resolve(post_date, scheduled, created):
+        conn.execute("DELETE FROM d_rows")
+        conn.execute("DELETE FROM p_rows")
+        conn.execute("INSERT INTO d_rows VALUES (?, ?)", (scheduled, created))
+        conn.execute("INSERT INTO p_rows VALUES (?)", (post_date,))
+        sql = f"SELECT {desk_date_sql('p', 'd')} AS v FROM d_rows d, p_rows p"
+        return conn.execute(sql).fetchone()["v"]
+
+    created_at = "2026-08-26T21:00:00"
+    assert resolve("2026-08-24", "2026-08-25", created_at) == "2026-08-24"
+    assert resolve(None, "2026-08-25", created_at) == "2026-08-25"
+    assert resolve(None, None, created_at) == "2026-08-27"  # local_date shifts to MSK
 
 
 # --------------------------------------------------------------------------- console

@@ -29,6 +29,10 @@ def _production_settings() -> Settings:
         smtp_host="postbox.cloud.yandex.net",
         smtp_from="desk@ainewsdesk.example",
         frontend_base_url="https://ainewsdesk.example",
+        # A production instance with the scheduler off publishes nothing and
+        # stops purging the security journal, and neither is visible from
+        # outside -- so the configuration refuses it.
+        scheduler_enabled=True,
     )
 
 

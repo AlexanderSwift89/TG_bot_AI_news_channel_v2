@@ -80,7 +80,7 @@
 
 Параметры:
 - `IMAGE_PROVIDER=auto|local|yandexart` (default `auto`);
-- `YANDEX_ART_API_KEY`, `YANDEX_ART_FOLDER_ID`, `YANDEX_ART_API_MODE`, URL/model/size/timeout/style-параметры из `Settings`;
+- `YANDEX_ART_API_KEY`, `YANDEX_ART_FOLDER_ID`, URL/model/size/timeout/style-параметры из `Settings`;
 - `POST_WITHOUT_IMAGE_ALLOWED=false`, `IMAGE_REQUIRED=true`.
 
 При недоступности обязательного image provider неполный черновик не сохраняется. Вызов синхронный: изображение приходит в том же ответе, разбор поддерживает и `data[].b64_json`, и `data[].url`, а media type сохраняемого data URI читается по сигнатуре байтов. Транзиентная ошибка повторяется один раз внутри вызова, вся цепочка (image prompt + генерация) — до двух раз.
@@ -120,7 +120,7 @@ Implemented MVP:
 - Topics: `DAILY_TOPICS=["llm_and_agents","ai_in_business","ai_in_development","robotics_and_hardware","ai_regulation_and_security"]`; `TOPIC_KEYWORDS` default определен в `app/config.py`.
 - Sources: `RSS_URLS=[]`, `GNEWS_API_KEY=""`, `GNEWS_LANGUAGE=en`, `GNEWS_QUERY="artificial intelligence"`, `GNEWS_MAX_ITEMS=20`, `SOURCE_PROVIDER=auto`.
 - Text providers: `CONTENT_PROVIDER=auto`, `DEEPSEEK_API_KEY=""`, `DEEPSEEK_BASE_URL=https://api.deepseek.com/v1/chat/completions`, `DEEPSEEK_MODEL=deepseek-chat`, `GIGACHAT_API_KEY=""`, `GIGACHAT_BASE_URL=https://gigachat.devices.sberbank.ru/api/v1/chat/completions`, `GIGACHAT_OAUTH_URL=https://ngw.devices.sberbank.ru:9443/api/v2/oauth`, `GIGACHAT_SCOPE=GIGACHAT_API_PERS`, `GIGACHAT_MODEL=GigaChat-2-Max`.
-- Image provider: `IMAGE_PROVIDER=auto`, `YANDEX_ART_API_KEY=""`, `YANDEX_ART_FOLDER_ID=""`, `YANDEX_ART_API_MODE=images`, `YANDEX_ART_IMAGES_URL=https://ai.api.cloud.yandex.net/v1/images/generations`, `YANDEX_ART_MODEL=aliceai-image-art-3.0`, `YANDEX_ART_IMAGE_SIZE=1024x1024`, `YANDEX_ART_REQUEST_TIMEOUT_SECONDS=120`, `YANDEX_ART_STYLE="digital illustration"`. Только для отката `legacy_async`: `YANDEX_ART_BASE_URL=https://llm.api.cloud.yandex.net/foundationModels/v1/imageGenerationAsync`, `YANDEX_ART_OPERATIONS_URL=https://llm.api.cloud.yandex.net/operations`, `YANDEX_ART_LEGACY_MODEL=yandex-art/latest`, `YANDEX_ART_POLL_TIMEOUT_SECONDS=120`, `YANDEX_ART_POLL_INTERVAL_SECONDS=3`.
+- Image provider: `IMAGE_PROVIDER=auto`, `YANDEX_ART_API_KEY=""`, `YANDEX_ART_FOLDER_ID=""`, `YANDEX_ART_IMAGES_URL=https://ai.api.cloud.yandex.net/v1/images/generations`, `YANDEX_ART_MODEL=aliceai-image-art-3.0`, `YANDEX_ART_IMAGE_SIZE=1024x1024`, `YANDEX_ART_REQUEST_TIMEOUT_SECONDS=120`, `YANDEX_ART_STYLE="digital illustration"`.
 - Runtime/auth/storage: `SCHEDULER_ENABLED=false`, `SCHEDULER_INTERVAL_SECONDS=30`, `SCHEDULER_AUTO_PUBLISH_APPROVED=true`, `MODERATOR_LOGIN=moderator`, `MODERATOR_PASSWORD=stage1-demo`, `SESSION_COOKIE_NAME=ai_news_session`, `SESSION_TTL_MINUTES=480`, `MODERATOR_TOKEN=change-me-token`, `SQLITE_PATH=data/service.sqlite3`.
 
 ## 4. Диаграмма развертывания (Deployment) — Этап 1
@@ -219,5 +219,5 @@ sequenceDiagram
 - Виджет `Сводка дня` недоступен для гостя и доступен только модератору.
 - Ежедневный flow проходит через модерационный gate без автопубликации при SLA timeout.
 - Недельный дайджест проходит тот же ручной lifecycle и набор действий, что daily-пост: Approve, Publish, Reject, Unpublish, Hide from site, Restore, Reopen, Regenerate и Regenerate cover.
-- Публичная лента публикует `body_ru` с изображением и отдельным нижним блоком ссылок. Local fallback даёт аналитический материал по демо-корпусу; offline image provider отдаёт видимый inline SVG. Для Alice AI ART image prompt готовится отдельным text-LLM вызовом. Мета-строка публикации: `HH:MM · D месяц YYYY · Язык: RU`. Модератору доступны логи промптов генерации. Карточки недели упорядочены по актуальности календарной даты: public Sunday digest (`week_key`) стоит выше daily-постов (`post_date`) той же недели.
+- Публичная лента публикует `body_ru` с изображением и отдельным нижним блоком ссылок. Local fallback даёт аналитический материал по демо-корпусу; offline image provider отдаёт видимый inline SVG. Для Alice AI ART image prompt готовится отдельным text-LLM вызовом. Мета-строка публикации описана в `service-spec-v1.md` §4 и здесь не дублируется. Модератору доступны логи промптов генерации. Карточки недели упорядочены по актуальности календарной даты: public Sunday digest (`week_key`) стоит выше daily-постов (`post_date`) той же недели.
 - SQLite хранит сущности pipeline и действия модерации, но не отдельный журнал каждого технического шага.

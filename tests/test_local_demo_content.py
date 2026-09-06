@@ -265,7 +265,11 @@ def test_offline_ingest_builds_review_cover_and_source_metrics() -> None:
     assert "\n-" not in draft.body_ru
     assert all(link["url"] not in draft.body_ru for link in draft.source_links)
     assert draft.image_url is not None
-    assert draft.image_url.startswith("data:image/svg+xml;base64,")
+    assert draft.image_url.startswith("/api/images/")
+    # The offline provider draws an SVG placeholder; the cover is now stored
+    # rather than inlined, so the format is checked on the stored media type.
+    stored = service.db.load_image(int(draft.image_url.rsplit("/", 1)[1]))
+    assert stored["media_type"] == "image/svg+xml"
     assert service.settings.post_body_min_chars <= len(draft.body_ru) <= service.settings.post_body_max_chars
     assert all(isinstance(link, dict) and "title" in link and "url" in link for link in draft.source_links)
     urls = [link["url"] for link in draft.source_links]
@@ -346,7 +350,11 @@ def test_published_local_post_is_review_not_rss_plumbing() -> None:
     assert "Тема дня:" not in payload["title"]
     assert payload["title"].startswith("LLM и агенты:")
     assert "Что это значит для индустрии:" in payload["body_ru"]
-    assert payload["image_url"].startswith("data:image/svg+xml;base64,")
+    assert payload["image_url"].startswith("/api/images/")
+    # The offline provider draws an SVG placeholder. The cover is stored rather
+    # than inlined, so the format is checked where it now lives.
+    stored = service.db.load_image(int(payload["image_url"].rsplit("/", 1)[1]))
+    assert stored["media_type"] == "image/svg+xml"
     assert payload["source_links"]
     assert all(isinstance(link, dict) and link.get("title") and link.get("url") for link in payload["source_links"])
     metadata = json.loads(

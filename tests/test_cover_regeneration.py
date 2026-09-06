@@ -18,6 +18,22 @@ def stub_cover(service: AINewsService, monkeypatch, value: str | None) -> None:
     )
 
 
+def cover_bytes(service: AINewsService, image_url: str) -> bytes:
+    """The bytes a stored cover reference resolves to.
+
+    Covers are kept in `post_images` and referenced as `/api/images/<id>`, so a
+    test that wants to know *which* cover a row holds has to follow the
+    reference. Comparing the reference string alone would still work here, but
+    resolving it keeps these tests describing the cover rather than the way it
+    happens to be stored.
+    """
+
+    assert image_url.startswith("/api/images/"), image_url
+    row = service.db.load_image(int(image_url.rsplit("/", 1)[1]))
+    assert row is not None
+    return bytes(row["bytes"])
+
+
 def draft_row(service: AINewsService, draft_id: str):
     return service.db.conn.execute(
         "SELECT body_ru, image_url, source_links_json, metadata_json FROM post_drafts WHERE draft_id = ?",
@@ -41,8 +57,8 @@ def test_regenerate_image_replaces_only_the_cover(
     )
 
     after = draft_row(service, draft.draft_id)
-    assert result["image_url"] == "data:image/png;base64,QUJD"
-    assert after["image_url"] == "data:image/png;base64,QUJD"
+    assert cover_bytes(service, result["image_url"]) == b"ABC"
+    assert after["image_url"] == result["image_url"]
     assert after["image_url"] != before["image_url"]
     # The moderated content the cover was generated from is untouched.
     assert after["body_ru"] == before["body_ru"]
@@ -164,7 +180,7 @@ def test_regenerate_image_syncs_the_published_cover(
         "SELECT image_url FROM published_posts WHERE draft_id = ?",
         (draft.draft_id,),
     ).fetchone()
-    assert published["image_url"] == "data:image/png;base64,UHVibGlj"
+    assert cover_bytes(service, published["image_url"]) == b"Public"
     assert service._draft_state(draft.draft_id) == "published"
 
 
@@ -192,8 +208,15 @@ def test_regenerate_image_endpoint_requires_auth_and_reports_unknown_drafts(
     assert response.status_code == 200
     payload = response.json()
     assert payload["action"] == "regenerate_image"
-    assert payload["image_url"] == "data:image/png;base64,QVBJ"
+    assert cover_bytes(service, payload["image_url"]) == b"API"
     assert payload["effective_draft_id"] == draft.draft_id
+
+    # The reference the API hands out has to resolve for an unauthenticated
+    # reader: covers are part of every published post.
+    served = client.get(payload["image_url"])
+    assert served.status_code == 200
+    assert served.content == b"API"
+    assert served.headers["cache-control"] == "public, max-age=31536000, immutable"
 
     missing = client.post(
         "/api/moderation/unknown-draft/regenerate-image",

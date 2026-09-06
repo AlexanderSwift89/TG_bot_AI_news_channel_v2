@@ -106,7 +106,7 @@ def test_select_items_with_ratio_does_not_repeat_sources() -> None:
         _item("EN one copy", "https://example.com/1?utm_source=gnews", "en", 0.65),
         _item("EN two", "https://example.com/2", "en", 0.6),
     ]
-    selected, reason = select_items_with_ratio(items, items_per_post=4, ru_ratio=0.7, en_ratio=0.3)
+    selected, reason = select_items_with_ratio(items, items_per_post=4, ru_ratio=0.7)
     urls = [item.canonical_url for item in selected]
     titles = [item.title.casefold() for item in selected]
     assert len(selected) == 4

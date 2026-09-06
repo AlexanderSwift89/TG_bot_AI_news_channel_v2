@@ -14,16 +14,40 @@ CURRENT_IMAGE_FILE="$APP_DIR/.current-image"
 PREVIOUS_IMAGE_FILE="$APP_DIR/.previous-image"
 FAILED_IMAGE_FILE="$APP_DIR/.failed-image"
 
+probe() {
+  docker compose --env-file "$RELEASE_ENV" -f "$COMPOSE_FILE" exec -T api \
+    python -c "import sys,urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/$1', timeout=$2).read()"
+}
+
 wait_for_api() {
+  # Liveness first: /healthz deliberately never touches SQLite, so it answers as
+  # soon as the process is up.
   attempt=0
-  until docker compose --env-file "$RELEASE_ENV" -f "$COMPOSE_FILE" exec -T api \
-    python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).read()"
+  until probe healthz 3
   do
     attempt=$((attempt + 1))
     if [ "$attempt" -ge 12 ]; then
       return 1
     fi
     sleep 5
+  done
+
+  # Then readiness, because /healthz alone can no longer fail a bad release. A
+  # broken schema, a lost migration or a read-only data disk all leave the
+  # process answering /healthz perfectly while the service cannot serve a single
+  # row -- and this is the only check whose result triggers the rollback below.
+  # The container was just recreated, so no publication can be holding db.lock;
+  # a short budget is enough and keeps a genuinely stuck database from stalling
+  # the deploy.
+  attempt=0
+  until probe readyz 10
+  do
+    attempt=$((attempt + 1))
+    if [ "$attempt" -ge 3 ]; then
+      echo "Backend is live but not ready: the database probe failed." >&2
+      return 1
+    fi
+    sleep 10
   done
 }
 

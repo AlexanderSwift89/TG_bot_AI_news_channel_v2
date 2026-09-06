@@ -37,7 +37,7 @@ from app.editorial_review import (
     pick_best,
     render_structure_template,
 )
-from app.http_client import get_json, post_bytes, post_json, short_error
+from app.http_client import post_bytes, post_json, short_error
 from app.models import NormalizedNewsItem, SourceLink
 from app.time_utils import utc_now_naive
 
@@ -469,8 +469,8 @@ def build_images_headers(settings: Settings) -> dict[str, str]:
 
 
 # Pause before the single retry of an Images API call. A constant rather than a
-# setting: the only comparable knob left is `yandex_art_poll_interval_seconds`,
-# which belongs to the legacy contract and disappears with it.
+# setting: one synchronous call already carries its own timeout budget, and a
+# second knob for the gap between two attempts would be tuning noise.
 _IMAGES_RETRY_DELAY_SECONDS = 3
 
 # HTTP renderings that are worth one more attempt. A 400 or a 401 will not
@@ -499,6 +499,32 @@ def _is_transient_error(message: str) -> bool:
     return message.startswith(("URLError", "TimeoutError", "timeout", "socket.timeout"))
 
 
+def _looks_russian(text: str, *, threshold: float = 0.30) -> bool:
+    """Whether `text` is Russian rather than a translation of it.
+
+    Deliberately a script ratio and not language detection: the question is only
+    "did the model hand back its input". The threshold sits in a very wide gap --
+    an echoed body is ~100% Cyrillic and a half-translated one ~50%, while an
+    English edition quoting a Russian name or headline runs to a few percent at
+    most. It is set well above that upper end rather than just above zero,
+    because the cost of the two errors is not symmetric: a false positive burns
+    a retry and can block a publication, a false negative ships one bad edition.
+    """
+
+    letters = [ch for ch in text if ch.isalpha()]
+    if not letters:
+        return False
+    cyrillic = sum(1 for ch in letters if "Ѐ" <= ch <= "ӿ")
+    return cyrillic / len(letters) > threshold
+
+
+# Keys under which a provider may legitimately hand back a cover. The response
+# walk visits every key, so these gate what counts as an image and keep an error
+# envelope's own URLs from being stored as one.
+_IMAGE_URL_KEYS = frozenset({"image_url", "imageUrl", "url", "image"})
+_IMAGE_BYTES_KEYS = frozenset({"image", "b64_json", "base64", "imageBytes"})
+
+
 def _data_uri_from_base64(value: str) -> str | None:
     """Data URI for base64 image bytes, typed by what the bytes actually are.
 
@@ -508,8 +534,14 @@ def _data_uri_from_base64(value: str) -> str | None:
     sniff past a wrong label; Telegram is not guaranteed to.
     """
 
+    # `validate=True` rejects any character outside the base64 alphabet, and that
+    # includes the newlines a REST payload is entitled to wrap its base64 in.
+    # Dropping whitespace first keeps the strictness where it belongs -- on the
+    # actual data -- instead of turning a transport convention into a lost cover
+    # and, because `image_required` is on, a discarded draft.
+    compact = "".join(value.split())
     try:
-        raw = base64.b64decode(value, validate=True)
+        raw = base64.b64decode(compact, validate=True)
     except Exception:
         return None
     if raw.startswith(b"\xff\xd8\xff"):
@@ -520,9 +552,16 @@ def _data_uri_from_base64(value: str) -> str | None:
         media_type = "image/webp"
     elif raw.startswith(b"GIF8"):
         media_type = "image/gif"
+    elif raw[4:8] == b"ftyp" and raw[8:12] in {b"avif", b"avis"}:
+        media_type = "image/avif"
+    elif raw[4:8] == b"ftyp" and raw[8:12] in {b"heic", b"heix", b"heim", b"heis"}:
+        media_type = "image/heic"
     else:
-        media_type = "image/png"
-    return f"data:{media_type};base64,{value}"
+        # Not any format a browser renders. Guessing `image/png` here used to let
+        # an error payload through as a cover; refusing is honest and the caller
+        # already has a failure path (`last_image_error` -> `image_generation_error`).
+        return None
+    return f"data:{media_type};base64,{compact}"
 
 
 @dataclass(slots=True)
@@ -1259,12 +1298,21 @@ class ContentGenerator:
                     system_prompt=self.TRANSLATION_SYSTEM_PROMPT,
                     user_prompt=prompt,
                 )
-                if text:
+                if text and not _looks_russian(text):
                     self.last_translation_provider = provider
                     return self._compose_translation(
                         header,
                         self.enforce_body_length(text, language="en"),
                     )
+                if text:
+                    # A model that echoes its input is a known failure mode on long
+                    # bodies, and "non-empty" was the only test the result had to
+                    # pass. The echo is truthy, so it sailed through
+                    # `translation_required`, landed in `body_en` and was served
+                    # at /en/ as the English edition -- with no signal anywhere,
+                    # because the reader-facing "Russian only" badge keys off an
+                    # *empty* field. Spend the second attempt on it instead.
+                    self._last_request_error = "translation returned Russian text"
             self.last_translation_provider = None
             self.last_translation_error = (
                 self._last_request_error or f"{provider} returned no translation"
@@ -1833,12 +1881,11 @@ class ContentGenerator:
         return token
 
     def _generate_image_via_yandexart(self, prompt: str) -> str | None:
-        """Cover from Yandex AI Studio, through whichever contract is configured.
+        """Cover from Yandex AI Studio through the synchronous Images API.
 
         The method name is kept because it is the seam the rest of the service
-        and its tests reach for. Behind it are two different APIs: the
-        synchronous Images API that replaces YandexART, and the asynchronous
-        Operation contract Yandex switches off on 2026-09-07.
+        and its tests reach for. The asynchronous Operation contract it used to
+        dispatch to was switched off by Yandex on 2026-09-07 and is gone.
         """
         if not self.settings.yandex_art_api_key or not self.settings.yandex_art_folder_id:
             self.last_image_error = "Yandex image API key or folder ID is not configured"
@@ -1847,8 +1894,6 @@ class ContentGenerator:
         if not positive_prompt:
             self.last_image_error = "Yandex image prompt is empty"
             return None
-        if self.settings.yandex_art_api_mode == "legacy_async":
-            return self._generate_image_via_legacy_async(positive_prompt)
         return self._generate_image_via_images_api(positive_prompt)
 
     def _generate_image_via_images_api(self, positive_prompt: str) -> str | None:
@@ -1885,42 +1930,6 @@ class ContentGenerator:
             return None
         return None
 
-    def _generate_image_via_legacy_async(self, positive_prompt: str) -> str | None:
-        """The pre-2026-09-07 contract: start an Operation, then poll it.
-
-        Kept only so that `YANDEX_ART_API_MODE=legacy_async` is a one-line
-        rollback while the Images API is being confirmed against a live key.
-        Delete this method, `_poll_yandex_operation` and the settings they read
-        once that confirmation lands -- Yandex switches the endpoint off on
-        2026-09-07 whether or not this code is still here.
-        """
-        model_uri = f"art://{self.settings.yandex_art_folder_id}/{self.settings.yandex_art_legacy_model}"
-        payload = {
-            "modelUri": model_uri,
-            "generationOptions": {"mimeType": "image/png"},
-            "messages": [{"weight": 1, "text": positive_prompt}],
-        }
-        started = self._post_json(
-            self.settings.yandex_art_base_url,
-            payload,
-            headers={
-                "Authorization": f"Api-Key {self.settings.yandex_art_api_key}",
-                "x-folder-id": self.settings.yandex_art_folder_id,
-            },
-            timeout=30,
-        )
-        if not started:
-            self.last_image_error = self._last_request_error or "YandexART generation request failed"
-            return None
-
-        operation_id = started.get("id") or started.get("operationId")
-        if operation_id:
-            return self._poll_yandex_operation(operation_id)
-        image = self._extract_image_from_payload(started)
-        if not image:
-            self.last_image_error = "YandexART response has no operation ID or image"
-        return image
-
     def _fit_yandex_prompt(self, prompt: str) -> str:
         limit = self.settings.yandex_art_prompt_max_chars
         style = " ".join(self.settings.yandex_art_style.split()).strip(" .")
@@ -1934,46 +1943,20 @@ class ContentGenerator:
             shortened = shortened[:word_boundary]
         return shortened.rstrip(" ,;:-.")
 
-    def _poll_yandex_operation(self, operation_id: str) -> str | None:
-        operation_url = f"{self.settings.yandex_art_operations_url.rstrip('/')}/{operation_id}"
-        deadline = time.time() + self.settings.yandex_art_poll_timeout_seconds
-        while time.time() < deadline:
-            payload = self._get_json(
-                operation_url,
-                headers={"Authorization": f"Api-Key {self.settings.yandex_art_api_key}"},
-                timeout=20,
-            )
-            if not payload:
-                time.sleep(self.settings.yandex_art_poll_interval_seconds)
-                continue
-            if payload.get("done"):
-                error = payload.get("error")
-                if error:
-                    if isinstance(error, dict):
-                        self.last_image_error = str(
-                            error.get("message") or error.get("code") or "YandexART operation failed"
-                        )
-                    else:
-                        self.last_image_error = str(error)
-                    return None
-                image = self._extract_image_from_payload(payload)
-                if not image:
-                    self.last_image_error = "completed YandexART operation has no image"
-                return image
-            time.sleep(self.settings.yandex_art_poll_interval_seconds)
-        self.last_image_error = (
-            f"YandexART operation timed out after "
-            f"{self.settings.yandex_art_poll_timeout_seconds} seconds"
-        )
-        return None
-
     @staticmethod
     def _extract_image_from_payload(payload: dict[str, object]) -> str | None:
         def extract(value: object, key: str = "") -> str | None:
             if isinstance(value, str):
-                if value.startswith(("http://", "https://", "data:image/")):
+                # A bare http(s) string is only a cover when it sits under a key
+                # that claims to be one. The generic walk below visits every key
+                # in the response, so accepting any URL-shaped string made an
+                # HTTP-200 error envelope -- or an RFC 7807 body whose `type` is
+                # a documentation link -- storable as the cover.
+                if key in _IMAGE_URL_KEYS and value.startswith(("http://", "https://")):
                     return value
-                if key in {"image", "b64_json", "base64", "imageBytes"} and value:
+                if value.startswith("data:image/"):
+                    return value
+                if key in _IMAGE_BYTES_KEYS and value:
                     return _data_uri_from_base64(value)
                 return None
             if isinstance(value, dict):
@@ -2309,19 +2292,3 @@ class ContentGenerator:
             self._last_request_error = short_error(exc)
             return None
 
-    def _get_json(
-        self,
-        url: str,
-        headers: dict[str, str] | None = None,
-        timeout: int = 30,
-    ) -> dict[str, object] | None:
-        req_headers = {"Accept": "application/json"}
-        if headers:
-            req_headers.update(headers)
-        self._last_request_error = None
-        try:
-            return get_json(url, headers=req_headers, timeout=timeout)
-        except Exception as exc:
-            self._last_request_error = short_error(exc)
-            self.last_image_error = self._last_request_error
-            return None

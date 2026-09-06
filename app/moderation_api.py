@@ -16,6 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
+from app.api.web import router as web_router
 from app.auth_accounts import (
     ASSIGNABLE_ROLES,
     ROLE_ADMIN,
@@ -131,8 +132,15 @@ from app.time_utils import (
 
 
 class LoginRequest(BaseModel):
-    login: str = Field(min_length=1)
-    password: str = Field(min_length=1)
+    # `max_length` matters here more than on the other models: this endpoint is
+    # unauthenticated and writes `login` verbatim into the security journal, so
+    # without a bound one caller can append megabyte rows to SQLite at will --
+    # under the same `db.lock` the rest of the service needs. `RegisterRequest`
+    # has carried a 64-character bound all along; this one was simply missed.
+    login: str = Field(min_length=1, max_length=64)
+    # Generously above any real passphrase, but bounded: PBKDF2 runs 240k
+    # iterations over whatever arrives, so an unbounded field is CPU to burn.
+    password: str = Field(min_length=1, max_length=1024)
 
 
 class ModerationActionRequest(BaseModel):
@@ -534,6 +542,25 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             raise _deny(request, auth, "admin_role_required", "administrator role is required")
         return auth
 
+    def public_cover_url(value: str | None) -> str | None:
+        """Absolute URL for a stored cover, relative reference for anything else.
+
+        Covers are kept in the database as `/api/images/<id>` so the rows stay
+        portable -- no hostname baked into data that gets backed up and restored.
+        The browser cannot use that as-is: in production the console is served
+        from the static host while the API answers on another origin, and the
+        frontend assigns `image_url` straight to `img.src` without the prefix it
+        puts on `fetch`. Left relative, every cover would 404 in production and
+        nowhere else, because a single-origin local run resolves it correctly.
+
+        Anything that is not a stored reference -- an external provider URL, a
+        legacy `data:` URI, `None` -- passes through untouched.
+        """
+
+        if not value or not value.startswith("/api/images/"):
+            return value
+        return f"{settings.public_api_base_url.rstrip('/')}{value}"
+
     def parse_source_links(value: str | None) -> list[dict[str, str]]:
         """Public shape of a source link.
 
@@ -740,7 +767,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "title_en": build_title(body_en, "en") if body_en else None,
             "body_ru": row["body_ru"],
             "body_en": body_en,
-            "image_url": row["image_url"],
+            "image_url": public_cover_url(row["image_url"]),
             "source_links": parse_source_links(row["source_links_json"]),
             "post_date": post_date,
             "published_at": row["created_at"],
@@ -774,7 +801,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "body_en": draft_body_en,
             "body_length": len(row["body_ru"]),
             "body_en_length": len(draft_body_en or ""),
-            "image_url": row["image_url"],
+            "image_url": public_cover_url(row["image_url"]),
             "content_provider": metadata.get("content_provider"),
             "image_provider": metadata.get("image_provider"),
             "generated_by": generated_by_label(
@@ -948,68 +975,14 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "message": f"action '{action}' completed",
         }
 
-    @app.get("/en", include_in_schema=False)
-    @app.get("/en/", include_in_schema=False)
-    def web_ui_en() -> FileResponse:
-        """English entry point, mirroring the `/en/` directory of the static build.
-
-        The page is the same single-page app; it reads its language from the path,
-        so a local run behaves like the deployed REG.RU artifact.
-        """
-        return web_ui()
-
-    @app.get("/")
-    def web_ui() -> FileResponse:
-        if not web_ui_path.exists():
-            raise HTTPException(status_code=404, detail="web ui is not available")
-        return FileResponse(web_ui_path, headers={"Cache-Control": "no-store"})
-
-    def _static_asset(filename: str, media_type: str) -> FileResponse:
-        path = static_dir / filename
-        if not path.exists():
-            raise HTTPException(status_code=404, detail="asset is not available")
-        return FileResponse(
-            path,
-            media_type=media_type,
-            headers={"Cache-Control": "public, max-age=86400"},
-        )
-
-    @app.get("/favicon.ico", include_in_schema=False)
-    def favicon_ico() -> FileResponse:
-        return _static_asset("favicon.ico", "image/x-icon")
-
-    @app.get("/apple-touch-icon.png", include_in_schema=False)
-    def apple_touch_icon() -> FileResponse:
-        return _static_asset("apple-touch-icon.png", "image/png")
-
-    @app.get("/icon-192.png", include_in_schema=False)
-    def icon_192() -> FileResponse:
-        return _static_asset("icon-192.png", "image/png")
-
-    @app.get("/icon-512.png", include_in_schema=False)
-    def icon_512() -> FileResponse:
-        return _static_asset("icon-512.png", "image/png")
-
-    @app.get("/site.webmanifest", include_in_schema=False)
-    def web_manifest() -> FileResponse:
-        return _static_asset("site.webmanifest", "application/manifest+json")
-
-    @app.get("/runtime-config.js", include_in_schema=False)
-    def runtime_config() -> Response:
-        payload = {
-            "apiBaseUrl": settings.public_api_base_url.rstrip("/"),
-            "yandexLoginEnabled": settings.yandex_oauth_enabled,
-        }
-        return Response(
-            content=f"window.SIGNAL_DESK_CONFIG = Object.freeze({json.dumps(payload)});",
-            media_type="application/javascript",
-            headers={"Cache-Control": "no-store"},
-        )
-
-    @app.get("/healthz")
-    def healthcheck() -> dict[str, str]:
-        service.db.conn.execute("SELECT 1").fetchone()
-        return {"status": "ok"}
+    # The document, brand assets, runtime config and both health probes now
+    # live in `app.api.web`. They depend on nothing but `app.state`, which is
+    # what made them the first group safe to move out of this function.
+    app.state.settings = settings
+    app.state.service = service
+    app.state.static_dir = static_dir
+    app.state.web_ui_path = web_ui_path
+    app.include_router(web_router)
 
     @app.post("/api/auth/login")
     def auth_login(payload: LoginRequest, request: Request, response: Response) -> dict[str, object]:
@@ -2502,6 +2475,28 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             )
         return {"ok": True, "self": session_id == auth.session_id}
 
+    @app.get("/api/images/{image_id}")
+    def public_image(image_id: int) -> Response:
+        """Cover bytes, addressed by id.
+
+        Public and unauthenticated on purpose: the cover is already part of every
+        published post. Cached hard because the id addresses immutable content --
+        a regenerated cover is different bytes and therefore a different id, so
+        nothing under a given URL ever changes.
+        """
+
+        row = service.db.load_image(image_id)
+        if row is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="image not found")
+        return Response(
+            content=row["bytes"],
+            media_type=row["media_type"],
+            headers={
+                "Cache-Control": "public, max-age=31536000, immutable",
+                "ETag": f'"{row["sha256"]}"',
+            },
+        )
+
     @app.get("/api/public/posts/latest")
     def public_post_latest() -> dict[str, object]:
         row = service.db.conn.execute(
@@ -2554,7 +2549,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "window_end": window_end,
             "body_ru": row["body_ru"],
             "body_en": body_en,
-            "image_url": row["image_url"],
+            "image_url": public_cover_url(row["image_url"]),
             "source_links": parse_source_links(row["source_links_json"]),
             "published_at": row["created_at"],
             "title": digest_headline(row["body_ru"]),
@@ -2731,15 +2726,14 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
 
         return local_date_from_utc(utc_now_naive().isoformat(), settings.timezone) or ""
 
-    @app.get("/api/moderation/dates")
-    def moderation_dates(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
+    @app.get("/api/moderation/dates", dependencies=[Depends(moderator_auth)])
+    def moderation_dates() -> dict[str, object]:
         """The desk's date index: one row per calendar day that carries material.
 
         It reads only state and date columns, so the sidebar can be refreshed after
         every moderation action without pulling a single post body.
         """
 
-        _ = auth
         rows = service.db.conn.execute(
             f"""
             SELECT {DESK_DATE_SQL} AS desk_date,
@@ -2776,12 +2770,10 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             )
         return {"timezone": settings.timezone, "today": desk_today(), "items": items}
 
-    @app.get("/api/moderation/pending")
+    @app.get("/api/moderation/pending", dependencies=[Depends(moderator_auth)])
     def moderation_pending(
         date_filter: str | None = Query(default=None, alias="date"),
-        auth: AuthContext = Depends(moderator_auth),
     ) -> dict[str, object]:
-        _ = auth
         desk_date = parse_desk_date(date_filter)
         # Without `date` the endpoint keeps its original contract: the newest 200 rows
         # across every day. With it the desk loads exactly one day, which also puts
@@ -2815,12 +2807,10 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "items": [serialize_draft(row) for row in rows],
         }
 
-    @app.get("/api/moderation/publications")
+    @app.get("/api/moderation/publications", dependencies=[Depends(moderator_auth)])
     def moderation_publications(
         date_filter: str | None = Query(default=None, alias="date"),
-        auth: AuthContext = Depends(moderator_auth),
     ) -> dict[str, object]:
-        _ = auth
         desk_date = parse_desk_date(date_filter)
         clause = "" if desk_date is None else f"WHERE {DESK_DATE_SQL} = ?"
         params: tuple[str, ...] = () if desk_date is None else (desk_date,)
@@ -2840,9 +2830,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "items": [serialize_draft(row) for row in rows],
         }
 
-    @app.get("/api/moderation/{draft_id}/events")
-    def moderation_events_api(draft_id: str, auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
-        _ = auth
+    @app.get("/api/moderation/{draft_id}/events", dependencies=[Depends(moderator_auth)])
+    def moderation_events_api(draft_id: str) -> dict[str, object]:
         rows = service.db.conn.execute(
             """
             SELECT request_id, action, actor, comment_text, created_at
@@ -2866,9 +2855,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             ]
         }
 
-    @app.get("/api/moderation/{draft_id}/prompts")
-    def moderation_prompts_api(draft_id: str, auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
-        _ = auth
+    @app.get("/api/moderation/{draft_id}/prompts", dependencies=[Depends(moderator_auth)])
+    def moderation_prompts_api(draft_id: str) -> dict[str, object]:
         row = service.db.conn.execute(
             "SELECT draft_id, metadata_json FROM post_drafts WHERE draft_id = ?",
             (draft_id,),
@@ -2880,12 +2868,10 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "items": parse_prompt_logs(parse_metadata(row["metadata_json"])),
         }
 
-    @app.post("/api/moderation/generate")
+    @app.post("/api/moderation/generate", dependencies=[Depends(moderator_auth)])
     def moderation_generate_now(
         payload: GenerateDraftRequest | None = None,
-        auth: AuthContext = Depends(moderator_auth),
     ) -> dict[str, object]:
-        _ = auth
         request = payload or GenerateDraftRequest()
         try:
             result = service.generate_daily_draft_now(allow_skipped_day=request.allow_skipped_day)
@@ -2910,29 +2896,26 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "message": message,
         }
 
-    @app.post("/api/moderation/{draft_id}/approve")
-    def moderation_approve(
-        draft_id: str,
-        payload: ModerationActionRequest,
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        return _apply_moderation_decision(draft_id=draft_id, action="approve", payload=payload, auth=auth)
+    # Same shape as the digest state actions above, and registered the same way:
+    # concrete paths in a loop, through a factory so the closure captures each
+    # action rather than the last one.
+    DRAFT_DECISION_ACTIONS = ("approve", "reject", "regenerate")
 
-    @app.post("/api/moderation/{draft_id}/reject")
-    def moderation_reject(
-        draft_id: str,
-        payload: ModerationActionRequest,
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        return _apply_moderation_decision(draft_id=draft_id, action="reject", payload=payload, auth=auth)
+    def _register_draft_decision(action: str) -> None:
+        @app.post(f"/api/moderation/{{draft_id}}/{action}")
+        def _draft_decision_route(
+            draft_id: str,
+            payload: ModerationActionRequest,
+            auth: AuthContext = Depends(moderator_auth),
+        ) -> dict[str, object]:
+            return _apply_moderation_decision(
+                draft_id=draft_id, action=action, payload=payload, auth=auth
+            )
 
-    @app.post("/api/moderation/{draft_id}/regenerate")
-    def moderation_regenerate(
-        draft_id: str,
-        payload: ModerationActionRequest,
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        return _apply_moderation_decision(draft_id=draft_id, action="regenerate", payload=payload, auth=auth)
+        _draft_decision_route.__name__ = f"moderation_{action}"
+
+    for _draft_action in DRAFT_DECISION_ACTIONS:
+        _register_draft_decision(_draft_action)
 
     @app.post("/api/moderation/{draft_id}/regenerate-image")
     def moderation_regenerate_image(
@@ -2958,7 +2941,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "request_id": request_id,
             "action": "regenerate_image",
             "state": result["state"],
-            "image_url": result["image_url"],
+            "image_url": public_cover_url(result["image_url"]),
             "effective_draft_id": draft_id,
             "message": "cover regenerated; the moderated text is unchanged",
         }
@@ -3045,13 +3028,11 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     ) -> dict[str, object]:
         return _apply_moderation_decision(draft_id=draft_id, action="reopen", payload=payload, auth=auth)
 
-    @app.post("/api/moderation/{draft_id}/publish")
+    @app.post("/api/moderation/{draft_id}/publish", dependencies=[Depends(moderator_auth)])
     def moderation_publish_now(
         draft_id: str,
         payload: PublishNowRequest,
-        auth: AuthContext = Depends(moderator_auth),
     ) -> dict[str, object]:
-        _ = auth
         current = service.db.conn.execute(
             "SELECT state, scheduled_post_date FROM post_drafts WHERE draft_id = ?",
             (draft_id,),
@@ -3250,7 +3231,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "title_en": digest_headline(digest_body_en, "en") if digest_body_en else None,
             "body_ru": digest_body_ru,
             "body_en": digest_body_en,
-            "image_url": digest["image_url"] if digest is not None else None,
+            "image_url": public_cover_url(digest["image_url"]) if digest is not None else None,
             "content_provider": metadata.get("content_provider"),
             "image_provider": metadata.get("image_provider"),
             "translation_provider": metadata.get("translation_provider"),
@@ -3272,9 +3253,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "allowed_actions": actions,
         }
 
-    @app.get("/api/moderation/digests")
-    def moderation_digests(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
-        _ = auth
+    @app.get("/api/moderation/digests", dependencies=[Depends(moderator_auth)])
+    def moderation_digests() -> dict[str, object]:
         return {"items": [serialize_moderation_digest(key) for key in moderation_week_keys()]}
 
     def _digest_action_response(
@@ -3294,13 +3274,13 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                     comment_text=payload.comment_text,
                 )
             elif action == "publish":
-                service.publish_weekly_digest(week_key, request_id, auth.actor)
+                service.publish_weekly_digest(week_key, request_id, auth.audit_actor)
             elif action == "unpublish":
-                service.unpublish_weekly_digest(week_key, request_id, auth.actor)
+                service.unpublish_weekly_digest(week_key, request_id, auth.audit_actor)
             elif action == "hide":
-                service.hide_weekly_digest(week_key, request_id, auth.actor)
+                service.hide_weekly_digest(week_key, request_id, auth.audit_actor)
             elif action == "restore":
-                service.restore_weekly_digest(week_key, request_id, auth.actor)
+                service.restore_weekly_digest(week_key, request_id, auth.audit_actor)
             else:
                 raise ValueError("unsupported action")
         except ValueError as exc:
@@ -3313,139 +3293,86 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "item": serialize_moderation_digest(week_key),
         }
 
-    @app.post("/api/moderation/digests/{week_key}/approve")
-    def moderation_digest_approve(
-        week_key: str,
-        payload: ModerationActionRequest,
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        return _digest_action_response(week_key, "approve", payload, auth)
+    # Seven routes that differ only by the action they name. Registering concrete
+    # paths in a loop keeps the URL set and the OpenAPI schema byte-identical --
+    # a single `{action}` path parameter would have turned an unknown action from
+    # a 404 into a 400, and would sit next to the literal siblings under
+    # `/api/moderation/` where shadowing is a real hazard.
+    DIGEST_STATE_ACTIONS = ("approve", "publish", "reject", "unpublish", "hide", "restore", "reopen")
 
-    @app.post("/api/moderation/digests/{week_key}/publish")
-    def moderation_digest_publish(
-        week_key: str,
-        payload: ModerationActionRequest,
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        return _digest_action_response(week_key, "publish", payload, auth)
+    def _register_digest_state_action(action: str) -> None:
+        # A factory, not a bare loop body: Python binds a closed-over loop
+        # variable late, so every route would otherwise answer for the last action.
+        @app.post(f"/api/moderation/digests/{{week_key}}/{action}")
+        def _digest_state_route(
+            week_key: str,
+            payload: ModerationActionRequest,
+            auth: AuthContext = Depends(moderator_auth),
+        ) -> dict[str, object]:
+            return _digest_action_response(week_key, action, payload, auth)
 
-    @app.post("/api/moderation/digests/{week_key}/reject")
-    def moderation_digest_reject(
-        week_key: str,
-        payload: ModerationActionRequest,
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        return _digest_action_response(week_key, "reject", payload, auth)
+        _digest_state_route.__name__ = f"moderation_digest_{action.replace('-', '_')}"
 
-    @app.post("/api/moderation/digests/{week_key}/unpublish")
-    def moderation_digest_unpublish(
-        week_key: str,
-        payload: ModerationActionRequest,
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        return _digest_action_response(week_key, "unpublish", payload, auth)
+    for _digest_action in DIGEST_STATE_ACTIONS:
+        _register_digest_state_action(_digest_action)
 
-    @app.post("/api/moderation/digests/{week_key}/hide")
-    def moderation_digest_hide(
-        week_key: str,
-        payload: ModerationActionRequest,
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        return _digest_action_response(week_key, "hide", payload, auth)
+    # Three rebuild routes with one shape. Only the service call, the audit action
+    # and the message ever differed; the request-id prefix follows the URL suffix.
+    # `message` stays a callable so the plain rebuild can name the week.
+    DIGEST_REBUILDS: tuple[tuple[str, str, str, Callable[[str], str]], ...] = (
+        (
+            "regenerate",
+            "regenerate_weekly_digest",
+            "regenerate_digest",
+            lambda week: f"digest for week {week} was rebuilt from the week's public posts",
+        ),
+        (
+            "regenerate-image",
+            "regenerate_weekly_digest_image",
+            "regenerate_digest_image",
+            lambda _week: "digest cover regenerated; the digest text is unchanged",
+        ),
+        (
+            "regenerate-translation",
+            "regenerate_weekly_digest_translation",
+            "regenerate_digest_translation",
+            lambda _week: "English digest edition regenerated; the Russian text is unchanged",
+        ),
+    )
 
-    @app.post("/api/moderation/digests/{week_key}/restore")
-    def moderation_digest_restore(
-        week_key: str,
-        payload: ModerationActionRequest,
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        return _digest_action_response(week_key, "restore", payload, auth)
+    def _register_digest_rebuild(
+        suffix: str, method: str, action: str, message: Callable[[str], str]
+    ) -> None:
+        @app.post(f"/api/moderation/digests/{{week_key}}/{suffix}")
+        def _digest_rebuild_route(
+            week_key: str,
+            payload: ModerationActionRequest,
+            auth: AuthContext = Depends(moderator_auth),
+        ) -> dict[str, object]:
+            request_id = payload.request_id or f"web-digest-{suffix}-{time_ns()}"
+            try:
+                result = getattr(service, method)(
+                    week_key=week_key,
+                    request_id=request_id,
+                    actor=auth.audit_actor,
+                    comment_text=payload.comment_text,
+                )
+            except ValueError as exc:
+                detail = str(exc)
+                raise HTTPException(
+                    status_code=moderation_error_status(detail), detail=detail
+                ) from exc
+            return {
+                "request_id": request_id,
+                "action": action,
+                "message": message(week_key),
+                "item": serialize_moderation_digest(result["week_key"]),
+            }
 
-    @app.post("/api/moderation/digests/{week_key}/reopen")
-    def moderation_digest_reopen(
-        week_key: str,
-        payload: ModerationActionRequest,
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        return _digest_action_response(week_key, "reopen", payload, auth)
+        _digest_rebuild_route.__name__ = f"moderation_digest_{suffix.replace('-', '_')}"
 
-    @app.post("/api/moderation/digests/{week_key}/regenerate")
-    def moderation_digest_regenerate(
-        week_key: str,
-        payload: ModerationActionRequest,
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        request_id = payload.request_id or (
-            f"web-digest-regenerate-{time_ns()}"
-        )
-        try:
-            result = service.regenerate_weekly_digest(
-                week_key=week_key,
-                request_id=request_id,
-                actor=auth.audit_actor,
-                comment_text=payload.comment_text,
-            )
-        except ValueError as exc:
-            detail = str(exc)
-            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
-        return {
-            "request_id": request_id,
-            "action": "regenerate_digest",
-            "message": f"digest for week {week_key} was rebuilt from the week's public posts",
-            "item": serialize_moderation_digest(result["week_key"]),
-        }
-
-    @app.post("/api/moderation/digests/{week_key}/regenerate-image")
-    def moderation_digest_regenerate_image(
-        week_key: str,
-        payload: ModerationActionRequest,
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        request_id = payload.request_id or (
-            f"web-digest-regenerate-image-{time_ns()}"
-        )
-        try:
-            result = service.regenerate_weekly_digest_image(
-                week_key=week_key,
-                request_id=request_id,
-                actor=auth.audit_actor,
-                comment_text=payload.comment_text,
-            )
-        except ValueError as exc:
-            detail = str(exc)
-            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
-        return {
-            "request_id": request_id,
-            "action": "regenerate_digest_image",
-            "message": "digest cover regenerated; the digest text is unchanged",
-            "item": serialize_moderation_digest(result["week_key"]),
-        }
-
-    @app.post("/api/moderation/digests/{week_key}/regenerate-translation")
-    def moderation_digest_regenerate_translation(
-        week_key: str,
-        payload: ModerationActionRequest,
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        request_id = payload.request_id or (
-            f"web-digest-regenerate-translation-{time_ns()}"
-        )
-        try:
-            result = service.regenerate_weekly_digest_translation(
-                week_key=week_key,
-                request_id=request_id,
-                actor=auth.audit_actor,
-                comment_text=payload.comment_text,
-            )
-        except ValueError as exc:
-            detail = str(exc)
-            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
-        return {
-            "request_id": request_id,
-            "action": "regenerate_digest_translation",
-            "message": "English digest edition regenerated; the Russian text is unchanged",
-            "item": serialize_moderation_digest(result["week_key"]),
-        }
+    for _suffix, _method, _action, _message in DIGEST_REBUILDS:
+        _register_digest_rebuild(_suffix, _method, _action, _message)
 
     def serialize_provider_settings(payload: dict[str, object]) -> dict[str, object]:
         """Add display labels so the console can render the choices as they appear in posts."""
@@ -3470,9 +3397,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "generated_by": generated_by_label(content_provider, image_provider),
         }
 
-    @app.get("/api/moderation/schedule")
-    def moderation_schedule(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
-        _ = auth
+    @app.get("/api/moderation/schedule", dependencies=[Depends(moderator_auth)])
+    def moderation_schedule() -> dict[str, object]:
         return service.publication_schedule()
 
     @app.post("/api/moderation/schedule")
@@ -3494,9 +3420,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         result = service.reset_publish_time(actor=auth.audit_actor)
         return {"message": "publication time restored from the configuration", **result}
 
-    @app.get("/api/moderation/quota")
-    def moderation_quota(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
-        _ = auth
+    @app.get("/api/moderation/quota", dependencies=[Depends(moderator_auth)])
+    def moderation_quota() -> dict[str, object]:
         return service.language_quota()
 
     @app.post("/api/moderation/quota")
@@ -3518,9 +3443,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         result = service.reset_language_quota(actor=auth.audit_actor)
         return {"message": "language quota restored from the configuration", **result}
 
-    @app.get("/api/moderation/providers")
-    def moderation_providers(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
-        _ = auth
+    @app.get("/api/moderation/providers", dependencies=[Depends(moderator_auth)])
+    def moderation_providers() -> dict[str, object]:
         return serialize_provider_settings(service.provider_settings())
 
     @app.post("/api/moderation/providers")
@@ -3547,9 +3471,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             **serialize_provider_settings(result),
         }
 
-    @app.get("/api/moderation/topics")
-    def moderation_topics(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
-        _ = auth
+    @app.get("/api/moderation/topics", dependencies=[Depends(moderator_auth)])
+    def moderation_topics() -> dict[str, object]:
         return service.topic_plan()
 
     @app.post("/api/moderation/topics")
@@ -3571,11 +3494,9 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             ) from exc
         return {"message": "topic plan updated", **result}
 
-    @app.post("/api/moderation/topics/reset")
+    @app.post("/api/moderation/topics/reset", dependencies=[Depends(moderator_auth)])
     def moderation_topics_reset(
-        auth: AuthContext = Depends(moderator_auth),
     ) -> dict[str, object]:
-        _ = auth
         return {
             "message": "topic plan reset to configuration defaults",
             **service.reset_topic_plan(),
@@ -3589,7 +3510,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     ) -> dict[str, object]:
         request_id = payload.request_id or f"web-digest-review-{time_ns()}"
         try:
-            service.review_weekly_digest_again(
+            result = service.review_weekly_digest_again(
                 week_key=week_key,
                 request_id=request_id,
                 actor=auth.audit_actor,
@@ -3599,27 +3520,40 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         except ValueError as exc:
             detail = str(exc)
             raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        translation_error = result.get("translation_error", "")
+        message = f"editorial review ran {payload.rounds} round(s) over the digest"
+        if translation_error:
+            message = f"{message}. The English edition is now behind: {translation_error}"
         return {
             "week_key": week_key,
             "request_id": request_id,
             "action": "review_digest",
             "rounds": payload.rounds,
-            "message": f"editorial review ran {payload.rounds} round(s) over the digest",
+            "translation_error": translation_error,
+            "message": message,
             "item": serialize_moderation_digest(week_key),
         }
 
-    @app.get("/api/pipeline/status/latest")
-    def pipeline_status_latest(auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
-        _ = auth
+    @app.get("/api/pipeline/status/latest", dependencies=[Depends(moderator_auth)])
+    def pipeline_status_latest() -> dict[str, object]:
         return _load_pipeline_status(run_id="latest")
 
-    @app.get("/api/pipeline/status/{run_id}")
-    def pipeline_status(run_id: str, auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
-        _ = auth
+    @app.get("/api/pipeline/status/{run_id}", dependencies=[Depends(moderator_auth)])
+    def pipeline_status(run_id: str) -> dict[str, object]:
+        # `run_id` is echoed, never used for lookup: Stage 1 keeps no persistent
+        # pipeline runs, so both routes build an estimated status from the newest
+        # `post_drafts` row. This is the documented contract, not an oversight --
+        # see openspec/specs/stage_1/service-architecture/
+        # 04-external-scenarios-and-api-contracts.md:690. Persisting runs and
+        # correlation IDs is tracked as target architecture, not Stage 1 scope.
         return _load_pipeline_status(run_id=run_id)
 
-    # Legacy API compatibility
-    @app.get("/feed")
+    # Legacy API compatibility. Kept alive for callers predating `/api/...`, but
+    # hidden from OpenAPI so they stop reading as part of the current contract.
+    # The frontend uses `/api/...` exclusively; these have no in-repo consumer
+    # beyond two tests. Retirement plan: deprecation headers next release, then
+    # removal. `/ops/*` below is NOT legacy -- it is the operational contract.
+    @app.get("/feed", include_in_schema=False)
     def public_feed() -> dict[str, list[dict[str, object]]]:
         rows = service.db.conn.execute(
             """
@@ -3635,12 +3569,14 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         ).fetchall()
         return {"items": [serialize_post(row) for row in rows]}
 
-    @app.get("/moderation/drafts")
+    @app.get(
+        "/moderation/drafts",
+        dependencies=[Depends(moderator_auth)],
+        include_in_schema=False,
+    )
     def moderation_drafts(
         state: str | None = Query(default=None),
-        auth: AuthContext = Depends(moderator_auth),
     ) -> dict[str, list[dict[str, object]]]:
-        _ = auth
         where_sql = "WHERE state = ?" if state else ""
         params: tuple[object, ...] = (state,) if state else tuple()
         rows = service.db.conn.execute(
@@ -3660,7 +3596,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                     "draft_id": row["draft_id"],
                     "state": row["state"],
                     "body_ru": row["body_ru"],
-                    "image_url": row["image_url"],
+                    "image_url": public_cover_url(row["image_url"]),
                     "source_links": parse_source_links(row["source_links_json"]),
                     "created_at": row["created_at"],
                     "moderation_deadline_at": row["moderation_deadline_at"],
@@ -3673,33 +3609,18 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             ]
         }
 
-    @app.get("/moderation/events/{draft_id}")
-    def moderation_events_legacy(draft_id: str, auth: AuthContext = Depends(moderator_auth)) -> dict[str, list[dict[str, str | None]]]:
-        _ = auth
-        rows = service.db.conn.execute(
-            """
-            SELECT request_id, action, actor, comment_text, created_at
-            FROM moderation_events
-            WHERE draft_id = ?
-            ORDER BY id DESC
-            LIMIT 20
-            """,
-            (draft_id,),
-        ).fetchall()
-        return {
-            "items": [
-                {
-                    "request_id": row["request_id"],
-                    "action": row["action"],
-                    "actor": row["actor"],
-                    "comment_text": row["comment_text"],
-                    "created_at": row["created_at"],
-                }
-                for row in rows
-            ]
-        }
+    @app.get(
+        "/moderation/events/{draft_id}",
+        dependencies=[Depends(moderator_auth)],
+        include_in_schema=False,
+    )
+    def moderation_events_legacy(draft_id: str) -> dict[str, object]:
+        # The body was a byte-for-byte copy of the `/api/...` route, down to the
+        # LIMIT and the key order. Delegating keeps the URL alive for anything
+        # still calling it while leaving one place to change.
+        return moderation_events_api(draft_id)
 
-    @app.post("/moderation/decision")
+    @app.post("/moderation/decision", include_in_schema=False)
     def moderation_decision(payload: ModerationRequest, auth: AuthContext = Depends(moderator_auth)) -> dict[str, object]:
         try:
             result = service.moderate_with_result(
@@ -3718,15 +3639,13 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "effective_draft_id": result["effective_draft_id"],
         }
 
-    @app.post("/ops/ingest")
-    def ops_ingest(auth: AuthContext = Depends(moderator_auth)) -> dict[str, str]:
-        _ = auth
+    @app.post("/ops/ingest", dependencies=[Depends(moderator_auth)])
+    def ops_ingest() -> dict[str, str]:
         draft = service.ingest_from_sources()
         return {"draft_id": draft.draft_id, "state": draft.state}
 
-    @app.post("/ops/publish-approved")
-    def ops_publish_approved(payload: PublishRequest, auth: AuthContext = Depends(moderator_auth)) -> dict[str, str]:
-        _ = auth
+    @app.post("/ops/publish-approved", dependencies=[Depends(moderator_auth)])
+    def ops_publish_approved(payload: PublishRequest) -> dict[str, str]:
         post_date = payload.post_date or date.today().isoformat()
         try:
             state = service.publish_if_approved(payload.draft_id, post_date)
@@ -3734,9 +3653,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"draft_id": payload.draft_id, "state": state, "post_date": post_date}
 
-    @app.post("/ops/scheduler/tick")
-    def ops_scheduler_tick(auth: AuthContext = Depends(moderator_auth)) -> dict[str, str]:
-        _ = auth
+    @app.post("/ops/scheduler/tick", dependencies=[Depends(moderator_auth)])
+    def ops_scheduler_tick() -> dict[str, str]:
         return service.run_scheduler_tick()
 
     return app

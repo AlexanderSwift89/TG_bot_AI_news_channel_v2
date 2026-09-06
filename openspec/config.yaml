@@ -142,6 +142,8 @@ context: |
   - security_events
   - auth_challenges
   - oauth_states
+  - post_images (байты обложек, адресуются по sha256; строки материалов ссылаются на /api/images/<id>)
+  - runtime_settings (значения, которыми модератор управляет из кабинета: план тем, квота, время публикации, провайдеры)
 
 rules:
   proposal:

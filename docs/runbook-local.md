@@ -139,10 +139,10 @@ curl -sS https://gigachat.devices.sberbank.ru/api/v1/chat/completions \
 
 Alice AI ART (synchronous image generation):
 - set `YANDEX_ART_FOLDER_ID`; it is half of the `art://<folder>/<model>` URI, and without it `IMAGE_PROVIDER=auto` falls back to `local`;
-- keep `YANDEX_ART_API_MODE=images` and `YANDEX_ART_MODEL=aliceai-image-art-3.0`. Yandex switches the old model and the asynchronous `imageGenerationAsync` + `Operation` API off on 2026-09-07; an `.env` written before the migration still pins `yandex-art/latest` and must be updated;
+- keep `YANDEX_ART_MODEL=aliceai-image-art-3.0`. Yandex switched the old model and the asynchronous `imageGenerationAsync` + `Operation` API off on 2026-09-07; an `.env` written before the migration still pins `yandex-art/latest` and must be updated -- the variable silently overrides the code default, so the mistake shows up only as failing covers;
 - prove the contract without generating a draft: `python scripts/check_sources.py` sends the exact request the service sends and prints the endpoint, the model and the size of the returned image. A `404` there means `YANDEX_ART_IMAGES_URL` is wrong; a `400` names the offending field;
-- then run one request via app flow (section 7) and verify the generated `image_url` in DB/feed. The cover is stored as a data URI; Alice AI ART returns JPEG, so it reads `data:image/jpeg;base64,...`. A legacy draft without `image_url` is repaired automatically on the next approve/publish attempt; a failed repair is stored in `metadata_json.image_generation_error` and shown in the moderator UI.
-- `YANDEX_ART_API_MODE=legacy_async` is the emergency rollback to the old contract (it polls `https://llm.api.cloud.yandex.net/operations/{id}`, a host that differs from the generic Yandex Cloud Operations API). It stops working on 2026-09-07.
+- then run one request via app flow (section 7) and verify the generated `image_url` in DB/feed. Cover bytes go to `post_images`; the row carries `/api/images/<id>` and the API answer makes it absolute. Alice AI ART returns JPEG, which is what the stored `media_type` reads. A legacy draft without `image_url` is repaired automatically on the next approve/publish attempt; a failed repair is stored in `metadata_json.image_generation_error` and shown in the moderator UI.
+- there is no mode to select any more: the asynchronous contract is gone and `YANDEX_ART_API_MODE` is no longer read.
 
 ### 3.3 Scheduler setup for full local run
 
@@ -175,9 +175,9 @@ The default local profile (`SOURCE_PROVIDER=local` or `auto` with empty RSS/GNew
 After `POST /ops/ingest` → approve → `POST /ops/publish-approved` (or a scheduler tick after approve), the public feed should show:
 - a Russian headline of the form `<day's topic>: <fact or question>` (first line of `body_ru`), without the meta phrase `Тема дня:` and without `RSS item from ...`; the rubric is named exactly once in that line -- `ИИ в городской среде: Технологии: ИИ в городской среде` is a headline defect;
 - an analytical `body_ru` built from current article titles and RSS/GNews descriptions, laid out as blocks separated by blank lines -- a headline line, a lead paragraph, 2-4 blocks each opening with its own subheading line ending in a colon, and a `Что это значит для индустрии:` block followed by the verdict -- not a wall of text and not a numbered list of feed URLs;
-- a publication meta line like `Публикация: HH:MM · D месяц YYYY · Язык: RU · ИИ: Local/Local` (the credit matches the selected providers);
+- a publication meta line like `2026-09-06 · 08:30 · RU · ИИ: Local/Local` -- date, publication time, the locale currently shown, and a credit matching the selected providers;
 - a numbered `Статьи-источники` block with unique article-title hyperlinks to current permalinks, not visible raw URLs and not repeated sources; the first three links are visible immediately, the rest stay collapsed under «Ещё N источников» until expanded;
-- a visible cover image (`data:image/svg+xml;base64,...` for the offline image provider).
+- a visible cover image (an inline SVG for the offline image provider), served from `/api/images/<id>`.
 
 After moderator login, **Daily brief** is filled from the latest draft metadata via `GET /api/pipeline/status/latest`:
 - **Topic** — topic label, for example `LLM и агенты`, not `n/a` and not the first line of `body_ru`;
@@ -442,7 +442,7 @@ Minimum check:
 3. Confirm source links and image are rendered.
 4. On the daily-post card (and the Sunday digest card, if present) click the **Share** icon on the right of the meta line (there is no visible label). On desktop the URL is copied and a toast confirms it. Paste the URL in a new tab: the same week and the same card open (`?week=` plus `#post-{id}` / `#digest`), not a `/news/...` path.
 5. If UI and `/feed` diverge, capture both outputs and treat as publication regression.
-6. For this real-provider path, confirm the article is not the local meta template with `Тема дня:` and that `image_url` is a provider URL, not a local `data:image/svg+xml;base64,...` cover.
+6. For this real-provider path, confirm the article is not the local meta template with `Тема дня:` and that the stored cover has an `image/jpeg` media type in `post_images`, not the offline provider's `image/svg+xml`.
 
 ### 7.6 Moderation checks through integrated UI
 
@@ -887,7 +887,7 @@ Fix:
 1. Confirm `.env` uses `SOURCE_PROVIDER=local` or empty RSS/GNews with `auto`.
 2. Restart the app so it loads the current code.
 3. `POST /ops/ingest`, approve, then `POST /ops/publish-approved`.
-4. Refresh `http://127.0.0.1:8000/` and confirm the latest post is an analytical piece with a visible SVG cover and meta line `Публикация: HH:MM · D месяц YYYY · Язык: RU`.
+4. Refresh `http://127.0.0.1:8000/` and confirm the latest post is an analytical piece with a visible SVG cover and a meta line of the shape `<date> · <time> · <locale>`.
 
 ### Browser shows plain JSON instead of layout
 

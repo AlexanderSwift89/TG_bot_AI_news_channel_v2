@@ -136,6 +136,14 @@ def _sanitize_payload(payload: dict[str, object] | None) -> str:
     return json.dumps(safe, ensure_ascii=False, sort_keys=True)
 
 
+def _clip(value: str | None, limit: int) -> str | None:
+    """Bound a free-text journal field, keeping `None` distinct from empty."""
+
+    if value is None:
+        return None
+    return value[:limit]
+
+
 def record_event(
     db: Database,
     event_type: str,
@@ -150,7 +158,14 @@ def record_event(
     reason: str | None = None,
     payload: dict[str, object] | None = None,
 ) -> None:
-    """The only writer of `security_events`."""
+    """The only writer of `security_events`.
+
+    Free-text fields are bounded here rather than at each call site. Two of them
+    arrive from unauthenticated callers -- `login_attempted` straight from a
+    request body, `reason` often carrying a provider's error string -- and this
+    table is on the same connection, under the same lock, as everything else the
+    service does. A validator upstream can be forgotten; this cannot.
+    """
 
     db.insert_security_event(
         event_id=uuid.uuid4().hex,
@@ -158,12 +173,12 @@ def record_event(
         outcome=outcome,
         account_id=account_id,
         target_account_id=target_account_id,
-        login_attempted=login_attempted,
+        login_attempted=_clip(login_attempted, 64),
         auth_method=auth_method,
         session_id=session_id,
         ip=ip,
         user_agent=user_agent,
-        reason=reason,
+        reason=_clip(reason, 400),
         payload_json=_sanitize_payload(payload),
     )
 

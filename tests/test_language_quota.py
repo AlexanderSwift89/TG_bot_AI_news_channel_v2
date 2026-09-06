@@ -69,8 +69,7 @@ def _split(items) -> tuple[int, int]:
 
 def test_a_full_pool_is_split_exactly_by_the_quota() -> None:
     selected, reason = select_items_with_ratio(
-        _pool(ru=20, en=20), items_per_post=10, ru_ratio=0.7, en_ratio=0.3
-    )
+        _pool(ru=20, en=20), items_per_post=10, ru_ratio=0.7)
 
     assert _split(selected) == (7, 3)
     assert reason is None
@@ -82,8 +81,7 @@ def test_a_full_pool_is_split_exactly_by_the_quota() -> None:
 )
 def test_the_split_follows_whatever_ratio_is_given(ru_ratio: float, expected) -> None:
     selected, reason = select_items_with_ratio(
-        _pool(ru=20, en=20), items_per_post=10, ru_ratio=ru_ratio, en_ratio=1 - ru_ratio
-    )
+        _pool(ru=20, en=20), items_per_post=10, ru_ratio=ru_ratio)
 
     assert _split(selected) == expected
     assert reason is None
@@ -92,8 +90,7 @@ def test_the_split_follows_whatever_ratio_is_given(ru_ratio: float, expected) ->
 def test_a_short_language_is_filled_from_the_other_one_and_reported() -> None:
     """A post of ten is still a post of ten; the moderator is told why it is skewed."""
     selected, reason = select_items_with_ratio(
-        _pool(ru=20, en=1), items_per_post=10, ru_ratio=0.7, en_ratio=0.3
-    )
+        _pool(ru=20, en=1), items_per_post=10, ru_ratio=0.7)
 
     assert _split(selected) == (9, 1)
     assert len(selected) == 10
@@ -104,8 +101,7 @@ def test_a_short_language_is_filled_from_the_other_one_and_reported() -> None:
 
 def test_a_pool_smaller_than_the_post_yields_what_there_is() -> None:
     selected, _ = select_items_with_ratio(
-        _pool(ru=2, en=1), items_per_post=10, ru_ratio=0.7, en_ratio=0.3
-    )
+        _pool(ru=2, en=1), items_per_post=10, ru_ratio=0.7)
 
     assert len(selected) == 3
 
@@ -113,8 +109,7 @@ def test_a_pool_smaller_than_the_post_yields_what_there_is() -> None:
 def test_the_quota_never_repeats_an_item() -> None:
     """Padding must not re-use material already picked for the other language."""
     selected, _ = select_items_with_ratio(
-        _pool(ru=20, en=1), items_per_post=10, ru_ratio=0.7, en_ratio=0.3
-    )
+        _pool(ru=20, en=1), items_per_post=10, ru_ratio=0.7)
 
     urls = [item.canonical_url for item in selected]
     assert len(urls) == len(set(urls))
@@ -174,7 +169,7 @@ def test_a_value_that_is_not_a_number_is_refused(value) -> None:
 def test_the_band_matches_the_configuration_bounds() -> None:
     """`.env` keeps both ratios strictly inside 0..1, so neither language can vanish."""
     with pytest.raises(ValueError):
-        Settings(sqlite_path=":memory:", moderator_token="test-token", ru_ratio=1.0, en_ratio=0.0)
+        Settings(sqlite_path=":memory:", moderator_token="test-token", ru_ratio=1.0)
     assert (MIN_RU_PERCENT, MAX_RU_PERCENT) == (1, 99)
 
 
@@ -258,7 +253,6 @@ def test_the_quota_reports_the_item_split_it_will_produce(settings: Settings) ->
         _pool(ru=20, en=20),
         items_per_post=settings.items_per_post,
         ru_ratio=service.ru_ratio,
-        en_ratio=service.en_ratio,
     )
     assert _split(selected) == (payload["target_ru_items"], payload["target_en_items"])
 
