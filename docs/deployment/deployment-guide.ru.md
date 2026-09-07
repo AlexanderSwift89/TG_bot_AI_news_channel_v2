@@ -49,7 +49,8 @@ GitHub main
 | `docker-compose.yml` | локальный контейнерный запуск |
 | `compose.production.yml` | API + Caddy для Yandex Cloud VM |
 | `deploy/Caddyfile` | HTTPS reverse proxy и TLS через ACME |
-| `deploy/deploy-backend.sh` | backup, deploy по immutable image SHA, health-check, auto-rollback |
+| `deploy/deploy-backend.sh` | backup, предполётная проверка `.env`, deploy по immutable image SHA, health-check, auto-rollback |
+| `app/preflight.py` | `python -m app.preflight` — принимает ли образ конфигурацию сервера; запускается до замены контейнера |
 | `deploy/rollback-backend.sh` | ручной откат на предыдущий image |
 | `deploy/smoke-test.sh` | публичные API/frontend smoke-проверки |
 | `scripts/build_frontend.py` | создание frontend-артефакта для REG.RU |
@@ -438,9 +439,13 @@ deploy/smoke-test.sh
    - копирует deployment files на VM;
    - выполняет GHCR login;
    - делает SQLite backup текущей версии;
-   - запускает новый immutable image;
-   - проверяет локальный `/healthz`;
-   - автоматически возвращает предыдущий image при ошибке;
+   - **проверяет конфигурацию сервера новым образом** (`python -m app.preflight`)
+     до замены работающего контейнера; при отказе deployment прекращается, и
+     предыдущий релиз продолжает работать;
+   - запускает новый immutable image (только сервис `api`, без ожидания caddy);
+   - проверяет локальный `/healthz`, затем `/readyz`;
+   - при ошибке печатает последние 200 строк лога контейнера и автоматически
+     возвращает предыдущий image;
    - генерирует frontend;
    - загружает frontend на REG.RU по SFTP;
    - проверяет публичные backend/frontend URL.
@@ -558,7 +563,35 @@ docker compose --env-file .release.env -f compose.production.yml start api
 
 ### 12.1 Автоматический
 
-Если новый backend не проходит локальный health-check за 60 секунд, `deploy-backend.sh` возвращает image из `.previous-image` и завершает workflow с ошибкой.
+Если новый backend не отвечает на `/healthz` за 90 секунд или не проходит
+`/readyz`, `deploy-backend.sh` печатает последние 200 строк лога контейнера,
+возвращает image из `.previous-image` и завершает workflow с ошибкой.
+
+Лог печатается всегда: без него отказ виден только как
+`container signal-desk-api-1 is unhealthy`, а причина — traceback процесса,
+который умер до того, как uvicorn открыл сокет, — остаётся внутри контейнера.
+
+Обновление затрагивает только сервис `api` (`up -d --no-deps api`). Caddy
+объявляет `depends_on: api: condition: service_healthy`, поэтому обычный
+`up -d` сам ждёт health-check и при неудаче завершает скрипт под `set -eu` —
+до ожидания, до лога и до отката. Health-check выполняет сам скрипт, который
+умеет отчитаться и откатиться; caddy поднимается последним, когда `api` уже
+признан здоровым.
+
+### 12.1.1 Отказ на предполётной проверке
+
+Если сообщение выглядит так:
+
+```
+The deployed configuration is not accepted by <image>; deployment aborted.
+Nothing was replaced: the previous release is still serving.
+preflight: configuration rejected
+  - scheduler_enabled is false in production: no drafts, no publications and no retention purge will run
+```
+
+— значит `/opt/signal-desk/.env` не удовлетворяет требованиям нового релиза.
+Продакшен при этом не тронут. Исправьте `.env` (см. `.env.production.example`)
+и перезапустите `deploy-production`.
 
 ### 12.2 Ручной backend rollback
 

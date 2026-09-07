@@ -239,3 +239,77 @@ def test_smoke_runtime_config_rejects_yandex_flag_mismatch() -> None:
     )
     result = _run_smoke_runtime_config(payload, "https://api.ainewsdesk.ru", "true")
     assert result.returncode != 0
+
+
+def _deploy_script(name: str) -> str:
+    return (ROOT / "deploy" / name).read_text(encoding="utf-8")
+
+
+def test_deploy_replaces_only_the_api_container_so_its_own_health_gate_runs() -> None:
+    """A bare `up -d` hands the health gate to compose, which cannot recover.
+
+    Caddy declares `depends_on: api: condition: service_healthy`, so `up -d`
+    blocks on the api healthcheck and exits non-zero when it never passes. Under
+    `set -eu` that ends the script on the spot -- before `wait_for_api`, before
+    the container log is read, and before the rollback. A release once failed
+    exactly that way, reporting `container signal-desk-api-1 is unhealthy` and
+    nothing more, with the previous image left un-restored.
+
+    Every `up` that starts api must therefore carry `--no-deps`; the wait
+    belongs to the script, which can report and roll back.
+    """
+
+    for name in ("deploy-backend.sh", "rollback-backend.sh"):
+        script = _deploy_script(name)
+        for line in script.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("#") or "up -d" not in stripped:
+                continue
+            if "caddy" in stripped:
+                # Brought up last, once api is already known to be healthy.
+                continue
+            assert "--no-deps" in stripped, f"{name}: {stripped}"
+
+
+def test_deploy_checks_the_configuration_before_replacing_the_release() -> None:
+    """`app.main` builds Settings at import, so a rejected setting is an outage.
+
+    Asking the new image about the deployed `.env` first turns that outage into
+    a failed deployment with a readable reason, while the previous release keeps
+    serving.
+    """
+
+    script = _deploy_script("deploy-backend.sh")
+
+    assert "python -m app.preflight" in script
+    assert script.index("if ! preflight; then") < script.index("compose up -d --no-deps api")
+    assert "Nothing was replaced" in script
+
+
+def test_deploy_prints_the_container_log_when_the_health_check_fails() -> None:
+    """The failure that started all this was diagnosable only from this log."""
+
+    deploy = _deploy_script("deploy-backend.sh")
+    assert deploy.count("dump_api_log") >= 3  # definition, failed release, failed rollback
+    assert "logs --no-color --tail 200 api" in deploy
+    assert "logs --no-color --tail 200 api" in _deploy_script("rollback-backend.sh")
+
+
+def test_api_healthcheck_tolerates_a_boot_that_runs_a_migration() -> None:
+    """Migrations run at import, before uvicorn binds; the budget must cover it."""
+
+    compose = (ROOT / "compose.production.yml").read_text(encoding="utf-8")
+    match = re.search(r"start_period:\s*(\d+)s", compose)
+    assert match is not None
+    assert int(match.group(1)) >= 60
+
+
+def test_the_timezone_database_is_a_declared_dependency() -> None:
+    """`Settings.timezone` is resolved with `zoneinfo` while `app.main` imports.
+
+    Without the IANA database that is not a runtime error, it is a process that
+    never starts -- and relying on the base image to ship one makes the failure
+    depend on something this repository does not control.
+    """
+
+    assert 'tzdata' in (ROOT / "pyproject.toml").read_text(encoding="utf-8")

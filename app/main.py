@@ -22,6 +22,12 @@ logging.basicConfig(
 )
 
 settings = get_settings()
+# Configuration that is wrong but not dangerous. `deploy-backend.sh` refuses a
+# release on these through `app.preflight`, where refusing is free; here the
+# process is already the only thing standing between the readers and an empty
+# site, so it starts and says so instead.
+for _problem in settings.production_warnings():
+    logging.getLogger(__name__).warning("configuration: %s", _problem)
 database = Database(settings.sqlite_path)
 generator = ContentGenerator(settings=settings)
 service = AINewsService(settings, database, generator)

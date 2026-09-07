@@ -355,16 +355,39 @@ class Settings(BaseSettings):
                 raise ValueError("cors_allow_origins cannot contain '*' in production")
             if any(not origin.startswith("https://") for origin in self.cors_allow_origins):
                 raise ValueError("production CORS origins must use HTTPS")
-            # Every other rule here refuses an unsafe start; this one refuses a
-            # silently idle one. The scheduler is the service: with it off there
-            # are no drafts and no publications, and nothing anywhere reports the
-            # difference -- the process is healthy, the site simply stops being
-            # updated. It also drives `purge_if_due`, so a production instance
-            # with the flag off quietly stops honouring the retention window it
-            # promises for the personal data in `security_events`.
-            if not self.scheduler_enabled:
-                raise ValueError("scheduler_enabled must be true in production")
         return self
+
+    def production_warnings(self) -> list[str]:
+        """Production settings that are wrong but must not stop the process.
+
+        Every rule in `validate_production_hardening` refuses an *unsafe* start.
+        This list is the other kind: configuration that makes the service less
+        useful without making it dangerous. The distinction is operational, not
+        stylistic -- a refusal here costs an outage.
+
+        That is not hypothetical. `scheduler_enabled` was briefly enforced as a
+        refusal, and the deployment of that release never started: the container
+        stayed up, `/healthz` never answered, and the whole thing surfaced as
+        `container signal-desk-api-1 is unhealthy` with no message anywhere.
+        Turning a service that was merely idle into a service that is entirely
+        gone is a bad trade, so the condition is reported instead:
+        `app.preflight` fails the deployment on it *before* the running
+        container is replaced, and `app.main` logs it on every start.
+        """
+
+        problems: list[str] = []
+        if self.app_env == "production" and not self.scheduler_enabled:
+            # The scheduler is the service: with it off there are no drafts and
+            # no publications, and nothing else reports the difference -- the
+            # process is healthy, the site simply stops being updated. It also
+            # drives `purge_if_due`, so an instance with the flag off quietly
+            # stops honouring the retention window it promises for the personal
+            # data in `security_events`.
+            problems.append(
+                "scheduler_enabled is false in production: no drafts, no publications "
+                "and no retention purge will run"
+            )
+        return problems
 
 
 @lru_cache(maxsize=1)

@@ -18,6 +18,13 @@ dependencies = [
   "fastapi>=0.116.0,<1",
   "pydantic>=2.11.0,<3",
   "pydantic-settings>=2.10.0,<3",
+  # `Settings.timezone` is resolved with `zoneinfo.ZoneInfo` while `app.main` is
+  # still importing, so a missing IANA database is not a runtime error -- it is
+  # a process that never starts. Until now nothing declared one: it worked only
+  # because `python:3.11-slim` happens to ship `/usr/share/zoneinfo`, which is a
+  # property of the base image, not a dependency of this package. A base image
+  # change would have surfaced as an unexplained unhealthy container.
+  "tzdata>=2025.1",
   "uvicorn>=0.35.0,<1",
 ]
 
@@ -26,7 +33,10 @@ dev = [
   # `httpx2`, not `httpx`: Starlette 1.4 does `import httpx2 as httpx` in its
   # test client. This is the correct package, not a typo.
   "httpx2>=2.0.0,<3",
-  "pytest>=8.4.0,<9",
+  # `<9` was wrong the moment it was written: the suite is developed and run on
+  # pytest 9, so that ceiling made a fresh `pip install -e ".[dev]"` install a
+  # major version older than the one anything is tested against.
+  "pytest>=8.4.0,<10",
 ]
 
 [tool.pytest.ini_options]

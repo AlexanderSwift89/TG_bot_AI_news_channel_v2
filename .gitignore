@@ -40,3 +40,6 @@ data/
 *.db
 *.sqlite3
 .gstack/
+
+# Business / commercial documents (local only, never published)
+business/

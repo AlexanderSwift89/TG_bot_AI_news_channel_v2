@@ -31,7 +31,8 @@ def _production_settings() -> Settings:
         frontend_base_url="https://ainewsdesk.example",
         # A production instance with the scheduler off publishes nothing and
         # stops purging the security journal, and neither is visible from
-        # outside -- so the configuration refuses it.
+        # outside. It is reported rather than refused -- see
+        # `tests/test_production_config.py` for why the difference matters.
         scheduler_enabled=True,
     )
 

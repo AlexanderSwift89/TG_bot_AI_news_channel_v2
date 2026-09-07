@@ -23,15 +23,23 @@ fi
 printf 'IMAGE_REF=%s\n' "$PREVIOUS_IMAGE" > "$RELEASE_ENV"
 chmod 600 "$RELEASE_ENV"
 docker compose --env-file "$RELEASE_ENV" -f "$COMPOSE_FILE" pull api
-docker compose --env-file "$RELEASE_ENV" -f "$COMPOSE_FILE" up -d --remove-orphans
+# `--no-deps api` for the same reason as in deploy-backend.sh: caddy declares
+# `depends_on: api: service_healthy`, so a bare `up -d` waits on the healthcheck
+# itself and, on failure, exits the script under `set -eu` before the loop below
+# ever runs. This is the recovery path -- it must not be able to fail silently.
+docker compose --env-file "$RELEASE_ENV" -f "$COMPOSE_FILE" up -d --no-deps api
 
 attempt=0
 until docker compose --env-file "$RELEASE_ENV" -f "$COMPOSE_FILE" exec -T api \
   python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).read()"
 do
   attempt=$((attempt + 1))
-  if [ "$attempt" -ge 12 ]; then
+  if [ "$attempt" -ge 18 ]; then
     echo "Rollback image failed its health check." >&2
+    echo "--- api container log (last 200 lines) ---" >&2
+    docker compose --env-file "$RELEASE_ENV" -f "$COMPOSE_FILE" \
+      logs --no-color --tail 200 api >&2 || true
+    echo "--- end of api container log ---" >&2
     exit 1
   fi
   sleep 5
