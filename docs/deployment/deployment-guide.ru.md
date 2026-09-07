@@ -483,6 +483,14 @@ Smoke, среди прочего, читает `https://ainewsdesk.ru/runtime-co
 4. Demo login отсутствует.
 5. Moderator login устанавливает Secure HttpOnly cookie.
 6. `GET /api/moderation/pending` без auth → 401.
+6.1. `POST /api/auth/login` **без** `Origin` и `Sec-Fetch-Site` → 403
+    (`origin is not allowed`): так выглядит межсайтовая отправка формы, и прод
+    обязан отклонить её до того, как session-cookie что-то значит.
+6.2. `POST /api/auth/login` с `Origin: https://ainewsdesk.ru` и неверным
+    паролем → 401. Кабинет отдаётся со статического хоста, поэтому вход — это
+    кросс-доменный запрос, проходящий только потому, что этот origin указан в
+    `CORS_ALLOW_ORIGINS`. Ответ 403 здесь означает ровно одно: список origin на
+    сервере потерял адрес кабинета, и вся редакция не сможет войти.
 7. Ingest → approve → publish проходит с реальными providers.
 8. Публикация видна на REG.RU frontend.
 9. После `docker compose restart api` данные остаются.

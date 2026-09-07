@@ -47,15 +47,49 @@ if [ "$moderation_status" != "401" ]; then
   exit 1
 fi
 
-# 2. A wrong password must be refused, not crash. 401 proves the whole auth path
-#    is wired -- database, password hashing, throttle; 500 means it is not, and
-#    the guest-session check above cannot tell the difference.
-login_status=$(curl --silent --show-error --max-time 20 --output /dev/null \
+# 2. The sign-in path, in the two halves production actually has. A single
+#    bare POST cannot test it: this check used to send one and expect 401, which
+#    production never returns, because the browser-origin rule refuses the
+#    request before any password is looked at. The two halves need two requests.
+
+# 2a. A POST carrying neither `Origin` nor `Sec-Fetch-Site` is what a cross-site
+#     form post looks like, and it would still arrive with the session cookie
+#     attached. Production refuses it, and this is the only place that proves
+#     the rule is live on the deployed instance rather than merely in the tests.
+bare_post_status=$(curl --silent --show-error --max-time 20 --output /dev/null \
   --write-out '%{http_code}' -X POST "$API_BASE_URL/api/auth/login" \
   -H 'Content-Type: application/json' \
   --data '{"login":"smoke-test-no-such-user","password":"smoke-test-wrong-password"}')
+if [ "$bare_post_status" != "403" ]; then
+  echo "FAIL: a login POST with no Origin answered $bare_post_status, expected 403" >&2
+  exit 1
+fi
+
+# 2b. The console is served from the static host, so its sign-in is a
+#     cross-origin POST that passes only because `CORS_ALLOW_ORIGINS` lists that
+#     origin. Sending the same header reproduces the real sign-in, and a 401
+#     proves the whole auth path is wired -- database, password hashing,
+#     throttle. It also catches a `CORS_ALLOW_ORIGINS` that no longer contains
+#     the console origin, which would lock the editorial team out of login while
+#     every other check here still passed.
+if [ -n "$FRONTEND_URL" ]; then
+  login_origin_header="Origin: $FRONTEND_URL"
+else
+  # Nothing to speak for the console; `Sec-Fetch-Site` is the other header a
+  # real browser fetch always carries, and it reaches the same credential check.
+  login_origin_header="Sec-Fetch-Site: same-origin"
+fi
+login_status=$(curl --silent --show-error --max-time 20 --output /dev/null \
+  --write-out '%{http_code}' -X POST "$API_BASE_URL/api/auth/login" \
+  -H 'Content-Type: application/json' -H "$login_origin_header" \
+  --data '{"login":"smoke-test-no-such-user","password":"smoke-test-wrong-password"}')
 case "$login_status" in
   401|429) : ;;  # 429 means the throttle answered first, which is also healthy
+  403)
+    echo "FAIL: rejected login answered 403 for origin ${FRONTEND_URL:-<none>}." >&2
+    echo "      CORS_ALLOW_ORIGINS on the server must list the console origin." >&2
+    exit 1
+    ;;
   *)
     echo "FAIL: rejected login answered $login_status, expected 401 (or 429 when throttled)" >&2
     exit 1

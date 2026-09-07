@@ -8,8 +8,11 @@ import sys
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
+from app.moderation_api import build_app
 from scripts.build_frontend import build_frontend
+from tests.test_production_config import production_settings
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -313,3 +316,70 @@ def test_the_timezone_database_is_a_declared_dependency() -> None:
     """
 
     assert 'tzdata' in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+
+
+CONSOLE_ORIGIN = "https://ainewsdesk.example"
+
+SMOKE_CREDENTIALS = {
+    "login": "smoke-test-no-such-user",
+    "password": "smoke-test-wrong-password",
+}
+
+
+def test_smoke_login_probe_expects_what_production_actually_answers(service) -> None:
+    """The smoke test has to assert statuses the deployed service returns.
+
+    It did not. It sent one bare POST and expected 401, but production answers
+    403 to a POST carrying neither `Origin` nor `Sec-Fetch-Site`: the
+    browser-origin rule runs before any password is looked at, so that request
+    never reaches the credential check the assertion was written for. The
+    deployment failed on it, and nothing in the suite noticed, because nothing
+    tied the script's expectations to the behaviour of the app.
+
+    This test is that tie. Both halves of the sign-in path are exercised here in
+    the shapes `smoke-test.sh` sends, and the script is read back to confirm it
+    still sends them.
+    """
+
+    settings = production_settings(cors_allow_origins=[CONSOLE_ORIGIN])
+    client = TestClient(build_app(settings=settings, service=service))
+
+    # No headers: a cross-site form post, refused before the session cookie
+    # means anything.
+    bare = client.post("/api/auth/login", json=SMOKE_CREDENTIALS)
+    # The console posts from the static host, so this is a cross-origin request
+    # that passes only because the allow-list names that origin.
+    from_console = client.post(
+        "/api/auth/login", json=SMOKE_CREDENTIALS, headers={"Origin": CONSOLE_ORIGIN}
+    )
+    # The fallback the script uses when it is given no frontend URL.
+    same_site = client.post(
+        "/api/auth/login", json=SMOKE_CREDENTIALS, headers={"Sec-Fetch-Site": "same-origin"}
+    )
+    # An origin the allow-list does not name is refused, which is what makes 2b
+    # a real check of `CORS_ALLOW_ORIGINS` and not just of the auth path.
+    from_elsewhere = client.post(
+        "/api/auth/login", json=SMOKE_CREDENTIALS, headers={"Origin": "https://evil.example"}
+    )
+
+    assert bare.status_code == 403
+    assert from_console.status_code == 401
+    assert same_site.status_code == 401
+    assert from_elsewhere.status_code == 403
+
+    script = _deploy_script("smoke-test.sh")
+    assert '"$bare_post_status" != "403"' in script
+    assert "Origin: $FRONTEND_URL" in script
+    assert "Sec-Fetch-Site: same-origin" in script
+
+
+def test_smoke_explains_a_403_on_the_console_sign_in() -> None:
+    """A 403 there means one thing, and the operator should not have to guess.
+
+    The console origin missing from `CORS_ALLOW_ORIGINS` locks the whole
+    editorial team out of sign-in while every other check in this script passes.
+    """
+
+    script = _deploy_script("smoke-test.sh")
+
+    assert "CORS_ALLOW_ORIGINS on the server must list the console origin" in script
