@@ -165,6 +165,54 @@ def test_every_styled_class_the_document_uses_actually_exists(document: str) -> 
     assert candidates <= defined, f"classes used with no CSS rule: {sorted(candidates - defined)}"
 
 
+def test_the_credential_form_stays_shut_until_storage_is_known_to_work(
+    document: str,
+) -> None:
+    """Three ways in, and all three have to be closed.
+
+    An administrator reached the form on an install with no
+    `SURFACE_SECRET_KEY`, typed a bot token into it and lost the lot. The button
+    was disabled -- but only after the first load returned, and only if it
+    returned at all, and a disabled button does not stop the dialog being opened
+    by anything else.
+    """
+
+    # 1. The state before anything is known must not read as "fine".
+    assert 'let surfaceStorageProblem = "unloaded";' in document
+
+    # 2. A failed load must not leave the previous, permissive state behind.
+    loader = re.search(
+        r"async function loadSurfaceAccounts\(\).*?\n    \}", document, re.DOTALL
+    ).group(0)
+    assert "renderSurfaceStorageState();" in loader.split("catch")[-1], (
+        "a failed load must re-render the blocked state, not fail silently"
+    )
+
+    # 3. The dialog refuses on its own, independent of the button.
+    opener = re.search(
+        r"function openSurfaceAccountDialog\(kind, account\) \{(.*?)\n      spec\.config_fields",
+        document,
+        re.DOTALL,
+    ).group(1)
+    assert "if (surfaceStorageProblem)" in opener
+    assert "return;" in opener
+
+
+def test_the_blocked_message_is_localized_and_says_what_to_do(document: str) -> None:
+    """The server names the setting; the console has to name the remedy.
+
+    The operator saw the raw English detail inside a Russian dialog, with no
+    hint that the fix is a line in `.env` on the server.
+    """
+
+    for key in ("surfaces.storageBlocked", "surfaces.storageUnknown"):
+        assert f'"{key}"' in document, key
+    assert "SURFACE_SECRET_KEY" in document
+    assert "surfaceStorageMessage()" in document
+    # The save dialog wraps the same failure rather than echoing the raw detail.
+    assert 'error.message.includes("SURFACE_SECRET_KEY")' in document
+
+
 def test_publishing_and_retracting_ask_before_acting(document: str) -> None:
     """Both reach an audience; the UX review flagged that nothing else here does."""
 

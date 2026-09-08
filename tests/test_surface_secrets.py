@@ -13,6 +13,7 @@ from app.surface_secrets import (
     KEY_BYTES,
     SurfaceSecretError,
     generate_key,
+    key_problem,
     seal,
     secret_hint,
     unseal,
@@ -80,6 +81,34 @@ def test_a_truncated_row_is_reported_rather_than_decrypted() -> None:
 
     with pytest.raises(SurfaceSecretError):
         unseal(blob[:8], key_material=key, surface_id="s-1", kind="telegram")
+
+
+def test_the_module_prints_a_usable_key_when_run_as_a_command(capsys) -> None:
+    """`python -m app.surface_secrets` is the documented way to produce one.
+
+    A command rather than a `python -c` one-liner in the documentation: a
+    one-liner that imports `app` picks up whichever copy is first on the path,
+    and a stale one installed in site-packages has no `surface_secrets` at all.
+    """
+
+    from app.surface_secrets import _main
+
+    _main()
+
+    printed = capsys.readouterr().out.strip()
+    assert key_problem(printed) == "", printed
+    # And it is a fresh key each time, not a constant baked into the module.
+    _main()
+    assert capsys.readouterr().out.strip() != printed
+
+
+def test_key_problem_names_the_fault_without_raising() -> None:
+    """Asked before a credential is typed, so it reports rather than raises."""
+
+    assert key_problem(generate_key()) == ""
+    assert "not set" in key_problem("")
+    assert "base64" in key_problem("!!!")
+    assert f"{KEY_BYTES} bytes" in key_problem("c2hvcnQ=")
 
 
 def test_the_hint_identifies_a_token_without_being_one() -> None:

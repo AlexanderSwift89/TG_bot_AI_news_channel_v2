@@ -126,6 +126,20 @@ def unseal(blob: bytes, *, key_material: str, surface_id: str, kind: str) -> dic
     return {str(key_name): str(value) for key_name, value in parsed.items()}
 
 
+def _main() -> None:
+    """`python -m app.surface_secrets` -- print a key to paste into `.env`.
+
+    An entry point rather than a line in the documentation because the
+    documented alternative was a `python -c` one-liner, and a one-liner that
+    imports `app` picks up whichever copy of the package is first on the path.
+    A stale one installed in site-packages has no `surface_secrets` at all, so
+    the instruction failed with an import error on exactly the machines where
+    the operator is least able to tell why.
+    """
+
+    print(generate_key())
+
+
 def secret_hint(value: str) -> str:
     """What the console is allowed to show of a credential it must never return.
 
@@ -139,3 +153,7 @@ def secret_hint(value: str) -> str:
     if len(value) <= 8:
         return "*" * len(value)
     return f"...{value[-4:]}"
+
+
+if __name__ == "__main__":  # pragma: no cover - exercised as a command
+    _main()

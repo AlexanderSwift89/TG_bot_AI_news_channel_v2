@@ -99,6 +99,16 @@
       Причина: правило hardening про ключ действует только при `APP_ENV=production`; вне его администратор узнавал о проблеме после того, как уже ввёл токен бота.
       Проверка: `::test_the_console_is_told_before_a_token_is_typed`, `::test_a_configured_service_reports_storage_as_ready`.
 
+- [x] T41. Закрыть форму учётных данных, пока хранилище не подтверждено рабочим: состояние стартует как `unloaded`, неудачная загрузка перерисовывает блокировку, и `openSurfaceAccountDialog()` отказывает сам, независимо от состояния кнопки.
+      Причина: администратор дошёл до формы на установке без `SURFACE_SECRET_KEY` и ввёл в неё токен бота. Кнопка блокировалась только после первой удачной загрузки, а `catch` в `loadSurfaceAccounts()` глушил ошибку и оставлял разрешающее состояние.
+      Проверка: `tests/test_surface_ui.py::test_the_credential_form_stays_shut_until_storage_is_known_to_work`.
+- [x] T42. Показывать причину на языке кабинета и с указанием, что делать, — и в блоке, и в диалоге сохранения.
+      Причина: сервер называет переменную, но не лекарство, и делает это по-английски внутри русского интерфейса.
+      Проверка: `::test_the_blocked_message_is_localized_and_says_what_to_do`.
+- [x] T43. Добавить `python -m app.surface_secrets`, печатающий готовый ключ.
+      Причина: документированный `python -c "from app.surface_secrets import ..."` импортирует тот экземпляр пакета `app`, который первым окажется на пути; устаревшая копия в site-packages не содержит `surface_secrets` вовсе.
+      Проверка: `tests/test_surface_secrets.py::test_the_module_prints_a_usable_key_when_run_as_a_command`.
+
 ## Развёртывание и документация
 
 - [x] T33. Открыть `/feeds/*` и `/news/*` в `deploy/Caddyfile`; остальной домен API остаётся `noindex`.

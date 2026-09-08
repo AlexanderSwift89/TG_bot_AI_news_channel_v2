@@ -636,7 +636,8 @@ buttons remain the site's own.
   `APP_ENV=production` -- so a development or staging install starts happily and
   would fail at the first save. `GET /api/surfaces` reports `storage_ready` and
   `storage_problem`, the console disables the form and shows the reason, and
-  `app/main.py` logs it at startup.
+  `app/main.py` logs it at startup. `python -m app.surface_secrets` prints a key
+  to paste into `.env`.
 - **Credentials are sealed at rest.** `app/surface_secrets.py` encrypts them with
   AES-GCM under `SURFACE_SECRET_KEY`, which lives in the environment and never in the
   database -- the SQLite file is backed up fourteen times over and copied off the
