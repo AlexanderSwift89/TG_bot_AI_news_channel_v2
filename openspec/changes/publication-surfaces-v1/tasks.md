@@ -84,6 +84,21 @@
 - [x] T32. Ключи `surfaces.*` в обоих словарях; статические подписи без плейсхолдеров.
       Проверка: `tests/test_surface_ui.py`.
 
+## Диагностируемость отказов
+
+- [x] T37. Добавить `PATCH` и `DELETE` в `allow_methods` CORS.
+      Причина: маршруты учётных данных — первые в сервисе, использующие эти методы. Метода нет в списке — preflight отклоняется, запрос не уходит вовсе, и кабинет показывает `Failed to fetch` без статуса, тела и строки в журнале.
+      Проверка: `tests/test_surface_error_reporting.py::test_every_method_the_surface_routes_use_survives_preflight`.
+- [x] T38. Ловить `SurfaceSecretError` в маршрутах поверхностей (`SURFACE_ERRORS`) и в местах мягкой деградации `feed_url()` / `dzen_account()`.
+      Причина: он наследует `RuntimeError`, а не `SurfaceError` (модуль `surface_secrets` ниже уровнем и не импортирует пакет поверхностей). Из-за этого пустой `SURFACE_SECRET_KEY` уходил необработанным 500, а непрочитанный ключ ронял список поверхностей и ленту.
+      Проверка: `::test_saving_without_a_key_answers_with_the_reason`, `::test_a_broken_key_does_not_take_the_surface_list_down`, `::test_the_dzen_feed_survives_an_unreadable_key`.
+- [x] T39. Перехватывать необработанные исключения middleware, зарегистрированным до CORS.
+      Причина: `ServerErrorMiddleware` стоит снаружи CORS, поэтому его 500 уходит без `Access-Control-Allow-Origin`. Кабинет живёт на другом домене — браузер отказывается показывать такой ответ, и любая необработанная ошибка в любом маршруте выглядит как `Failed to fetch`.
+      Проверка: `::test_an_unhandled_error_still_reaches_the_browser_readable`.
+- [x] T40. Сообщать о непригодном хранилище до ввода токена: `storage_ready` / `storage_problem` в `GET /api/surfaces`, блокировка формы в кабинете, предупреждение в журнале при старте.
+      Причина: правило hardening про ключ действует только при `APP_ENV=production`; вне его администратор узнавал о проблеме после того, как уже ввёл токен бота.
+      Проверка: `::test_the_console_is_told_before_a_token_is_typed`, `::test_a_configured_service_reports_storage_as_ready`.
+
 ## Развёртывание и документация
 
 - [x] T33. Открыть `/feeds/*` и `/news/*` в `deploy/Caddyfile`; остальной домен API остаётся `noindex`.
@@ -91,6 +106,7 @@
 - [x] T34. Добавить проверки исключения в `deploy/smoke-test.sh`.
 - [x] T35. Написать `docs/deployment/07-surfaces.ru.md` — ручная настройка от бота до подключения ленты; внести в индекс `docs/deployment/README.md`.
 - [x] T36. Описать поверхности в `README.md` и в `.env.example` / `.env.production.example`.
+- [x] T36a. Описать разбор `Failed to fetch` в `docs/deployment/07-surfaces.ru.md` и оговорить, что требование ключа проверяется только в production.
 
 ## Открытые вопросы
 

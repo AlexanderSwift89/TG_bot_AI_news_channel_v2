@@ -3207,6 +3207,7 @@
         "surfaces.counter": "{count} из {limit} знаков",
         "surfaces.counterOver": "{count} из {limit} знаков — длиннее лимита поверхности",
         "surfaces.settingsTitle": "Поверхности публикации",
+        "surfaces.storageBlocked": "Учётные данные сохранить нельзя: {reason}. Задайте SURFACE_SECRET_KEY в .env на сервере и перезапустите контейнер — см. docs/deployment/07-surfaces.ru.md.",
         "surfaces.settingsLede": "Учётные данные хранятся в базе в зашифрованном виде и никогда не возвращаются наружу — в кабинете видны только последние знаки.",
         "surfaces.accountTitle": "Учётные данные поверхности",
         "surfaces.add": "Добавить поверхность",
@@ -3757,6 +3758,7 @@
         "surfaces.counter": "{count} of {limit} characters",
         "surfaces.counterOver": "{count} of {limit} characters — over this surface's limit",
         "surfaces.settingsTitle": "Publication surfaces",
+        "surfaces.storageBlocked": "Credentials cannot be stored: {reason}. Set SURFACE_SECRET_KEY in the server .env and restart the container -- see docs/deployment/07-surfaces.ru.md.",
         "surfaces.settingsLede": "Credentials are stored encrypted and never returned by the API — the console shows only the last few characters.",
         "surfaces.accountTitle": "Surface credentials",
         "surfaces.add": "Add a surface",
@@ -4874,6 +4876,7 @@
     let surfaceAccounts = [];
     let surfaceEntries = [];
     let surfacesEnabled = false;
+    let surfaceStorageProblem = "";
     let surfaceEntityKey = null;
     let surfaceEditContext = null;
     let surfaceAccountContext = null;
@@ -5178,6 +5181,22 @@
       });
     }
 
+    function renderSurfaceStorageState() {
+      // Credentials are sealed with SURFACE_SECRET_KEY. Without a usable one the
+      // form cannot save anything, and the failure used to arrive as a network
+      // error after the token had already been typed. Say so first, and take the
+      // Add button away rather than letting it lead nowhere.
+      const blocked = Boolean(surfaceStorageProblem);
+      const addBtn = document.getElementById("surfaceAddBtn");
+      if (addBtn) addBtn.disabled = blocked;
+      if (surfaceAdminHint) {
+        surfaceAdminHint.textContent = blocked
+          ? t("surfaces.storageBlocked", { reason: surfaceStorageProblem })
+          : "";
+        surfaceAdminHint.classList.toggle("surface-error", blocked);
+      }
+    }
+
     function openSurfaceAccountDialog(kind, account) {
       const spec = surfaceKinds.find((entry) => entry.kind === kind);
       if (!spec) return;
@@ -5267,7 +5286,9 @@
         surfaceAccounts = payload.surfaces || [];
         surfaceKinds = payload.kinds || [];
         surfacesEnabled = Boolean(payload.enabled);
+        surfaceStorageProblem = payload.storage_problem || "";
         renderSurfaceAccounts();
+        renderSurfaceStorageState();
         const select = document.getElementById("surfaceKindSelect");
         if (select && !select.options.length) {
           surfaceKinds.forEach((spec) => {

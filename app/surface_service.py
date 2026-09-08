@@ -46,7 +46,13 @@ from app.security_audit import (
     OUTCOME_SUCCESS,
     record_event,
 )
-from app.surface_secrets import seal, secret_hint, unseal
+from app.surface_secrets import (
+    SurfaceSecretError,
+    key_problem,
+    seal,
+    secret_hint,
+    unseal,
+)
 from app.surfaces import build_publisher, spec_for
 from app.surfaces.base import (
     SURFACE_KINDS,
@@ -198,9 +204,23 @@ class SurfaceService:
         token = ""
         try:
             token = (self._secrets(row).get("feed_token") or "").strip()
-        except SurfaceError:
+        except (SurfaceError, SurfaceSecretError):
             token = ""
         return f"{base}/feeds/dzen/{token}.xml" if token else f"{base}/feeds/dzen.xml"
+
+    def storage_problem(self) -> str:
+        """Why credentials cannot be stored right now, or `""` when they can.
+
+        Surfaces can be switched on without a key: the hardening rule that
+        demands one only runs for `APP_ENV=production`, so a development or
+        staging install starts happily and fails at the first save. Reported
+        here so the console can say so before anyone types a token, and so
+        `app/main.py` can log it at startup.
+        """
+
+        if not self.settings.surfaces_enabled:
+            return ""
+        return key_problem(self.settings.surface_secret_key)
 
     # -- accounts ------------------------------------------------------------
 
@@ -911,7 +931,7 @@ class SurfaceService:
         for row in rows:
             try:
                 stored = (self._secrets(row).get("feed_token") or "").strip()
-            except SurfaceError:
+            except (SurfaceError, SurfaceSecretError):
                 continue
             if stored == token.strip():
                 return row

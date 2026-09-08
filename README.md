@@ -631,6 +631,12 @@ buttons remain the site's own.
   refused there -- it lives in deploy scripts and curl commands, which is the wrong
   place for the key to a public channel. Publishing to a surface is `moderator_auth`,
   next to the Publish button it stands beside.
+- **A surface that cannot store anything says so first.** Credentials are sealed
+  with `SURFACE_SECRET_KEY`, and the rule that demands one runs only for
+  `APP_ENV=production` -- so a development or staging install starts happily and
+  would fail at the first save. `GET /api/surfaces` reports `storage_ready` and
+  `storage_problem`, the console disables the form and shows the reason, and
+  `app/main.py` logs it at startup.
 - **Credentials are sealed at rest.** `app/surface_secrets.py` encrypts them with
   AES-GCM under `SURFACE_SECRET_KEY`, which lives in the environment and never in the
   database -- the SQLite file is backed up fourteen times over and copied off the

@@ -31,6 +31,13 @@ for _problem in settings.production_warnings():
 database = Database(settings.sqlite_path)
 generator = ContentGenerator(settings=settings)
 service = AINewsService(settings, database, generator)
+# Surfaces can be switched on without a key outside production, where the
+# hardening rule does not run. That configuration starts, serves, and then fails
+# on the first credential save -- so it is reported at startup rather than
+# discovered by an administrator with a bot token already typed into the form.
+_storage_problem = service.surfaces.storage_problem()
+if _storage_problem:
+    logging.getLogger(__name__).warning("publication surfaces: %s", _storage_problem)
 app = build_app(settings=settings, service=service)
 
 

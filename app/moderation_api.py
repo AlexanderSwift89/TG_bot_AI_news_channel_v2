@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import logging
 import hmac
 import json
 import secrets
@@ -13,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from app.api.feeds import router as feeds_router
@@ -124,6 +125,7 @@ from app.security_audit import (
     record_event,
     resolve_client_ip,
 )
+from app.surface_secrets import SurfaceSecretError
 from app.surfaces.base import SURFACE_KINDS, SurfaceError
 from app.time_utils import (
     as_utc_naive,
@@ -132,6 +134,15 @@ from app.time_utils import (
     parse_local_datetime,
     utc_now_naive,
 )
+
+logger = logging.getLogger(__name__)
+
+# What a surface route may raise and still be answering a caller rather than
+# failing. `SurfaceSecretError` is in the list because it is *not* a
+# `SurfaceError` -- it extends `RuntimeError` directly, since `surface_secrets`
+# is a lower-level module than the surfaces package and does not import it. That
+# gap is exactly how a missing SURFACE_SECRET_KEY escaped as an unhandled 500.
+SURFACE_ERRORS = (ValueError, SurfaceError, SurfaceSecretError)
 
 
 class LoginRequest(BaseModel):
@@ -410,12 +421,40 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     web_ui_path = Path(__file__).resolve().parent / "static" / "index.html"
     static_dir = web_ui_path.parent
     email_sender = resolve_email_sender(settings)
+
+    # Registered before the CORS middleware on purpose, which makes it the inner
+    # of the two: its response passes back out through CORS and picks up the
+    # `Access-Control-Allow-Origin` header.
+    #
+    # Without it an unhandled exception is turned into a 500 by Starlette's
+    # ServerErrorMiddleware, which sits *outside* CORS. That 500 carries no CORS
+    # headers, so a browser on the console's origin refuses to expose it and
+    # `fetch` rejects with `TypeError: Failed to fetch` -- a message that names
+    # neither the route nor the reason. The console is served from a different
+    # origin than the API in production, so this applied to every unhandled
+    # error in the service, and it is what made a missing SURFACE_SECRET_KEY
+    # look like a network fault.
+    @app.middleware("http")
+    async def report_unhandled_errors(request: Request, call_next) -> Response:
+        try:
+            return await call_next(request)
+        except Exception:
+            # Logged with its traceback here because this is now the only place
+            # it is seen: the exception no longer reaches ServerErrorMiddleware.
+            logger.exception("unhandled error while serving %s %s", request.method, request.url.path)
+            return JSONResponse(status_code=500, content={"detail": "internal server error"})
+
     if settings.cors_allow_origins:
         app.add_middleware(
             CORSMiddleware,
             allow_origins=settings.cors_allow_origins,
             allow_credentials=True,
-            allow_methods=["GET", "POST", "OPTIONS"],
+            # PATCH and DELETE are here because the surface credential routes
+            # are the first in the service to use them. A method missing from
+            # this list fails its CORS preflight, and a failed preflight reaches
+            # the console as `TypeError: Failed to fetch` -- no status, no body,
+            # nothing in the server log, because the request never arrives.
+            allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
             allow_headers=["Content-Type", "X-Moderator-Token"],
         )
 
@@ -3731,6 +3770,11 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                 for spec in SURFACE_KINDS.values()
             ],
             "enabled": settings.surfaces_enabled,
+            # Whether a credential can be stored at all. The form is useless
+            # without it, so the console reads this instead of discovering the
+            # problem when a save fails with the token already typed in.
+            "storage_ready": not service.surfaces.storage_problem(),
+            "storage_problem": service.surfaces.storage_problem(),
         }
 
     @app.post("/api/surfaces")
@@ -3746,7 +3790,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                 enabled=payload.enabled, config=payload.config,
                 secrets=payload.secrets, actor=auth.audit_actor,
             )
-        except (ValueError, SurfaceError) as exc:
+        except SURFACE_ERRORS as exc:
             raise _surface_error(exc) from exc
 
     @app.patch("/api/surfaces/{surface_id}")
@@ -3765,7 +3809,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                 enabled=payload.enabled, config=payload.config,
                 secrets=payload.secrets, actor=auth.audit_actor,
             )
-        except (ValueError, SurfaceError) as exc:
+        except SURFACE_ERRORS as exc:
             raise _surface_error(exc) from exc
 
     @app.delete("/api/surfaces/{surface_id}")
@@ -3790,7 +3834,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         _verify_browser_origin(request)
         try:
             return service.surfaces.check_account(surface_id, auth.audit_actor)
-        except (ValueError, SurfaceError) as exc:
+        except SURFACE_ERRORS as exc:
             raise _surface_error(exc) from exc
 
     @app.get("/api/moderation/{entity_key}/surfaces")
@@ -3805,7 +3849,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                 "entity_key": entity_key,
                 "surfaces": service.surfaces.describe_all(entity_kind, entity_key),
             }
-        except (ValueError, SurfaceError) as exc:
+        except SURFACE_ERRORS as exc:
             raise _surface_error(exc) from exc
 
     @app.put("/api/moderation/{entity_key}/surfaces/{surface_id}/content")
@@ -3832,7 +3876,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                 image_url=payload.image_url or None,
                 adapted_by="manual", actor=auth.audit_actor,
             )
-        except (ValueError, SurfaceError) as exc:
+        except SURFACE_ERRORS as exc:
             raise _surface_error(exc) from exc
 
     @app.post("/api/moderation/{entity_key}/surfaces/{surface_id}/adapt")
@@ -3849,7 +3893,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                 surface_id=surface_id, entity_kind=payload.entity_kind,
                 entity_key=entity_key, actor=auth.audit_actor,
             )
-        except (ValueError, SurfaceError) as exc:
+        except SURFACE_ERRORS as exc:
             raise _surface_error(exc) from exc
 
     @app.post("/api/moderation/{entity_key}/surfaces/publish")
@@ -3898,7 +3942,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                     )
                     for surface_id in targets
                 ]
-        except (ValueError, SurfaceError) as exc:
+        except SURFACE_ERRORS as exc:
             raise _surface_error(exc) from exc
         return {"entity_key": entity_key, "surfaces": results}
 
@@ -3915,7 +3959,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             return service.surfaces.unschedule(
                 surface_id=surface_id, entity_kind=payload.entity_kind, entity_key=entity_key
             )
-        except (ValueError, SurfaceError) as exc:
+        except SURFACE_ERRORS as exc:
             raise _surface_error(exc) from exc
 
     @app.post("/api/moderation/{entity_key}/surfaces/{surface_id}/retract")
@@ -3932,7 +3976,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                 surface_id=surface_id, entity_kind=payload.entity_kind,
                 entity_key=entity_key, actor=auth.audit_actor,
             )
-        except (ValueError, SurfaceError) as exc:
+        except SURFACE_ERRORS as exc:
             raise _surface_error(exc) from exc
 
     @app.post("/ops/surfaces/dispatch", dependencies=[Depends(moderator_auth)])

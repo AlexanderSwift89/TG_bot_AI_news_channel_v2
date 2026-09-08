@@ -50,6 +50,21 @@ def generate_key() -> str:
     return base64.b64encode(os.urandom(KEY_BYTES)).decode("ascii")
 
 
+def key_problem(key_material: str) -> str:
+    """Why this key cannot seal anything, or `""` when it can.
+
+    Asked before a credential is typed rather than after. Without it the first
+    sign that storage is unusable is a failed save -- with the operator's token
+    already in a form field, and the reason only in the server log.
+    """
+
+    try:
+        _load_key(key_material)
+    except SurfaceSecretError as exc:
+        return str(exc)
+    return ""
+
+
 def _load_key(key_material: str) -> bytes:
     if not key_material:
         raise SurfaceSecretError(
