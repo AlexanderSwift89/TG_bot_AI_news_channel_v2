@@ -38,6 +38,16 @@ service = AINewsService(settings, database, generator)
 _storage_problem = service.surfaces.storage_problem()
 if _storage_problem:
     logging.getLogger(__name__).warning("publication surfaces: %s", _storage_problem)
+elif settings.surfaces_enabled:
+    # Which origin publications will be addressed on. An empty
+    # `PUBLIC_SITE_BASE_URL` silently means "the API origin", and that choice
+    # decides which domain has to be the one verified with Dzen -- a mismatch
+    # makes Dzen drop every item without saying so. Stated at startup rather
+    # than left to be inferred from two settings and a fallback.
+    logging.getLogger(__name__).info(
+        "publication surfaces: publications will be addressed on %s",
+        settings.public_base_url,
+    )
 app = build_app(settings=settings, service=service)
 
 

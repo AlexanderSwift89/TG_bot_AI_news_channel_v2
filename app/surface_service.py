@@ -128,15 +128,12 @@ class SurfaceService:
     def _public_base(self) -> str:
         """Where a reader's copy of a publication lives.
 
-        Falls back to the API origin so a single-origin local run produces
-        working links without configuration. In production the two differ: the
-        reader site is the verified domain Dzen requires, and the API origin
-        carries `X-Robots-Tag: noindex` from Caddy.
+        Delegates to `Settings.public_base_url` so the fallback has exactly one
+        definition; this method stays because it reads better at its call sites
+        than the settings attribute does.
         """
 
-        return (
-            self.settings.public_site_base_url or self.settings.public_api_base_url or ""
-        ).rstrip("/")
+        return self.settings.public_base_url
 
     def public_post_url(self, post_date: str, draft_id: str) -> str:
         base = self._public_base()

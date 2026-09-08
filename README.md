@@ -680,6 +680,11 @@ which makes Dzen the only *pull* surface here and changes what a publication tim
   one article per resolvable URL on the verified domain, and the console's hash-routed
   SPA cannot provide that. Both are exempted from the API domain's blanket `noindex` in
   `deploy/Caddyfile`; served with `noindex` the import fails silently.
+- **Which domain those URLs use** is `Settings.public_base_url`: `PUBLIC_SITE_BASE_URL`
+  when set, otherwise `PUBLIC_API_BASE_URL`. Both are supported -- the second is the
+  setup where the API domain is the one verified with Dzen, which is why the two paths
+  above are crawlable. The effective origin is logged at startup, because it decides
+  which domain has to be verified and a mismatch makes Dzen drop every item silently.
 - Edits and retractions reach Dzen only inside its seven-day window. Past it, **Снять
   публикацию** refuses with a reason instead of reporting a success that will not happen.
 

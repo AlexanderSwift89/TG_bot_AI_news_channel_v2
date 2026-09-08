@@ -233,10 +233,29 @@ class Settings(BaseSettings):
     # 10 MB, so the window is bounded by item count rather than by history.
     dzen_feed_max_items: int = Field(default=50, ge=1, le=500)
     # Where a reader's copy of a publication lives. Dzen requires one article per
-    # resolvable URL on the verified domain, so this is the reader site, not the
-    # API origin -- and the API origin is `noindex` in Caddy, which would make it
-    # the wrong answer even if it resolved.
+    # resolvable URL on the domain whose ownership was verified with it, so this
+    # is the reader site.
+    #
+    # Empty is a supported answer, not an omission: `public_base_url` below then
+    # uses the API origin, which is the setup where the operator verifies the API
+    # domain with Dzen instead. `deploy/Caddyfile` exempts `/feeds/*` and
+    # `/news/*` from that domain's `noindex` so a crawler can read them.
     public_site_base_url: str = ""
+
+    @property
+    def public_base_url(self) -> str:
+        """The origin a reader's copy of a publication is addressed on.
+
+        One definition rather than three: the surface service, the Dzen feed and
+        the production warning each had their own copy of this `or` chain, and a
+        rule that disagreed with the fallback it was describing is what refused a
+        deployment of a working configuration.
+
+        The reader site wins when it is set; otherwise the API origin serves the
+        publication pages itself.
+        """
+
+        return (self.public_site_base_url or self.public_api_base_url or "").rstrip("/")
 
     @field_validator("publish_time")
     @classmethod
@@ -438,14 +457,24 @@ class Settings(BaseSettings):
                 "scheduler_enabled is false in production: no drafts, no publications "
                 "and no retention purge will run"
             )
-        if self.app_env == "production" and self.surfaces_enabled and not self.public_site_base_url:
-            # A surface still publishes without it, but every post reaches the
-            # reader without a link back and the Dzen feed cannot be built at
-            # all. That is degraded, not dangerous, so it is reported and not
-            # refused.
+        if self.app_env == "production" and self.surfaces_enabled and not self.public_base_url:
+            # Only when there is no public origin at all. An empty
+            # `public_site_base_url` on its own is not a fault: `public_base_url`
+            # falls back to the API origin, which is a documented and supported
+            # setup -- the operator verifies the API domain with Dzen instead of
+            # the reader domain, and `deploy/Caddyfile` exempts `/feeds/*` and
+            # `/news/*` from the domain's `noindex` for exactly that.
+            #
+            # This condition used to be `not self.public_site_base_url`, with a
+            # message claiming the Dzen feed could not be built. Both halves were
+            # wrong, and since `production_warnings()` is what `app/preflight.py`
+            # refuses a deployment on, that mistake blocked releases of a
+            # perfectly good configuration and sent the operator chasing a
+            # problem that did not exist.
             problems.append(
-                "public_site_base_url is empty while surfaces are enabled: publications "
-                "will carry no link back to the site and the Dzen feed cannot be built"
+                "no public origin is configured while surfaces are enabled: set "
+                "public_site_base_url to the reader domain, or public_api_base_url "
+                "to the API domain, so publications can carry a resolvable link"
             )
         return problems
 

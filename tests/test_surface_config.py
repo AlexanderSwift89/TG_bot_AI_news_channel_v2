@@ -72,19 +72,65 @@ def test_production_requires_an_https_api_origin() -> None:
         _with_surfaces(public_api_base_url="http://api.ainewsdesk.example")
 
 
-def test_a_missing_public_site_is_reported_rather_than_refused() -> None:
-    """Degraded, not dangerous -- so it warns.
+def test_an_empty_reader_domain_does_not_block_a_deployment() -> None:
+    """Publishing from the API origin is a supported setup, not a misconfiguration.
 
-    Publication still works without it; the posts simply carry no link back and
-    the Dzen feed cannot be built. `app/preflight.py` turns this into a failed
-    deployment before the running container is replaced, which is where failing
-    is free.
+    This was a warning, and `app/preflight.py` refuses a deployment on any
+    warning -- so it blocked releases of a working configuration, with a message
+    claiming the Dzen feed could not be built. Both halves were false: the
+    origin falls back to the API domain, whose `/feeds/*` and `/news/*` are
+    exempt from `noindex` in `deploy/Caddyfile` for exactly this reason.
     """
 
     settings = _with_surfaces(public_site_base_url="")
 
-    problems = settings.production_warnings()
-    assert any("public_site_base_url" in problem for problem in problems)
+    assert settings.production_warnings() == []
+    assert settings.public_base_url == "https://api.ainewsdesk.example"
+
+
+def test_publications_stay_addressable_without_a_reader_domain() -> None:
+    """The claim the old warning made, checked rather than asserted in prose."""
+
+    from app.content_generation import ContentGenerator
+    from app.db import Database
+    from app.service import AINewsService
+
+    settings = _with_surfaces(
+        public_site_base_url="",
+        content_provider="local", image_provider="local", source_provider="local",
+    )
+    service = AINewsService(
+        settings, Database(":memory:"), ContentGenerator(settings=settings)
+    )
+
+    link = service.surfaces.public_post_url("2026-09-08", "abcdef1234")
+    assert link.startswith("https://api.ainewsdesk.example/news/")
+
+
+def test_production_refuses_only_when_no_origin_exists_at_all() -> None:
+    """The condition the warning should have carried.
+
+    Unreachable in practice -- hardening already demands an https
+    `public_api_base_url` when surfaces are on -- but it is the honest form of
+    the rule, and it is what makes the fallback and the warning agree.
+    """
+
+    settings = _with_surfaces()
+    bare = settings.model_copy(
+        update={"public_site_base_url": "", "public_api_base_url": ""}
+    )
+
+    problems = bare.production_warnings()
+    assert any("no public origin" in problem for problem in problems)
+
+
+def test_the_reader_domain_wins_when_both_are_set() -> None:
+    settings = _with_surfaces(
+        public_site_base_url="https://ainewsdesk.example",
+        public_api_base_url="https://api.ainewsdesk.example",
+    )
+
+    assert settings.public_base_url == "https://ainewsdesk.example"
 
 
 def test_the_key_is_not_the_session_secret(monkeypatch) -> None:

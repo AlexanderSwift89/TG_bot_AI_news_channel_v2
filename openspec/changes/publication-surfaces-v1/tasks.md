@@ -109,6 +109,12 @@
       Причина: документированный `python -c "from app.surface_secrets import ..."` импортирует тот экземпляр пакета `app`, который первым окажется на пути; устаревшая копия в site-packages не содержит `surface_secrets` вовсе.
       Проверка: `tests/test_surface_secrets.py::test_the_module_prints_a_usable_key_when_run_as_a_command`.
 
+- [x] T44. Свести запасной вариант публичного адреса в одно определение — `Settings.public_base_url` — и переписать предупреждение так, чтобы оно срабатывало только при полном отсутствии публичного адреса.
+      Причина: правило требовало непустой `public_site_base_url` и утверждало, что иначе «лента Дзена не может быть построена». Обе половины неверны: адрес откатывается на домен API, а `validate_production_hardening` уже требует по нему `https`, когда поверхности включены. Поскольку `app/preflight.py` отклоняет деплой на любом предупреждении, эта ошибка заблокировала выкладку рабочей конфигурации (Вариант A из `07-surfaces.ru.md`) и отправила оператора искать несуществующую проблему.
+      Проверка: `tests/test_surface_config.py::test_an_empty_reader_domain_does_not_block_a_deployment`, `::test_publications_stay_addressable_without_a_reader_domain`, `::test_production_refuses_only_when_no_origin_exists_at_all`.
+- [x] T45. Писать в журнал при старте, на каком домене будут адресоваться публикации.
+      Причина: пустой `PUBLIC_SITE_BASE_URL` молча означает «домен API», и именно этот выбор определяет, права на какой домен нужно подтверждать в Дзене. Несовпадение Дзен не сообщает — он просто выбрасывает материалы.
+
 ## Развёртывание и документация
 
 - [x] T33. Открыть `/feeds/*` и `/news/*` в `deploy/Caddyfile`; остальной домен API остаётся `noindex`.

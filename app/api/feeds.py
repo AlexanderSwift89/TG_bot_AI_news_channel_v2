@@ -83,7 +83,7 @@ def _feed_document(service: AINewsService, settings: Settings, token: str) -> st
             break
         items.append(item)
 
-    base = (settings.public_site_base_url or settings.public_api_base_url or "").rstrip("/")
+    base = settings.public_base_url
     return build_feed(
         items,
         channel_title=str(account["title"] or "AI News Desk"),
