@@ -10,6 +10,7 @@ from app.db import Database
 from app.email_sender import LocalEmailSender
 from app.models import RawNewsItem
 from app.service import AINewsService
+from app.surface_secrets import generate_key
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -102,6 +103,64 @@ def service(settings: Settings) -> AINewsService:
     db = Database(settings.sqlite_path)
     generator = ContentGenerator(settings=settings)
     return AINewsService(settings=settings, db=db, generator=generator)
+
+
+@pytest.fixture()
+def surface_settings(settings: Settings) -> Settings:
+    """`settings` with publication surfaces switched on and a key to seal with.
+
+    Separate from `settings` so that every existing test keeps running against a
+    service where surfaces do not exist -- which is also the configuration most
+    installations run.
+    """
+
+    return settings.model_copy(
+        update={
+            "surfaces_enabled": True,
+            "surface_secret_key": generate_key(),
+            "public_api_base_url": "https://api.test",
+            "public_site_base_url": "https://site.test",
+            "surface_retry_base_seconds": 60,
+            "surface_max_attempts": 3,
+        }
+    )
+
+
+@pytest.fixture()
+def surface_service(surface_settings: Settings) -> AINewsService:
+    db = Database(surface_settings.sqlite_path)
+    generator = ContentGenerator(settings=surface_settings)
+    return AINewsService(settings=surface_settings, db=db, generator=generator)
+
+
+@pytest.fixture()
+def telegram_surface(surface_service: AINewsService) -> str:
+    """An enabled Telegram surface with a stored token. Returns its id."""
+
+    account = surface_service.surfaces.save_account(
+        surface_id=None,
+        kind="telegram",
+        title="@test_channel",
+        enabled=True,
+        config={"chat_id": "@test_channel"},
+        secrets={"bot_token": "123456789:TESTTOKEN"},
+        actor="tester",
+    )
+    return account["surface_id"]
+
+
+@pytest.fixture()
+def approved_draft(surface_service: AINewsService, sample_raw_items):
+    """A draft that has cleared moderation and is ready to go out."""
+
+    draft = surface_service.ingest_and_prepare(sample_raw_items)
+    surface_service.moderate(
+        draft_id=draft.draft_id,
+        request_id="surface-approve",
+        action="approve",
+        actor="moderator",
+    )
+    return draft
 
 
 @pytest.fixture()

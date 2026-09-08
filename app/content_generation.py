@@ -37,7 +37,13 @@ from app.editorial_review import (
     pick_best,
     render_structure_template,
 )
-from app.http_client import post_bytes, post_json, short_error
+from app.http_client import (
+    TRANSIENT_ERROR_MARKERS,
+    is_transient_error,
+    post_bytes,
+    post_json,
+    short_error,
+)
 from app.models import NormalizedNewsItem, SourceLink
 from app.time_utils import utc_now_naive
 
@@ -473,30 +479,11 @@ def build_images_headers(settings: Settings) -> dict[str, str]:
 # second knob for the gap between two attempts would be tuning noise.
 _IMAGES_RETRY_DELAY_SECONDS = 3
 
-# HTTP renderings that are worth one more attempt. A 400 or a 401 will not
-# improve on a retry; a rate limit, a gateway error or a dropped connection may.
-_TRANSIENT_ERROR_MARKERS = (
-    "HTTP 408",
-    "HTTP 425",
-    "HTTP 429",
-    "HTTP 500",
-    "HTTP 502",
-    "HTTP 503",
-    "HTTP 504",
-)
-
-
-def _is_transient_error(message: str) -> bool:
-    """Whether a `short_error` string describes a failure worth retrying once.
-
-    Provider errors reach the caller as text, not as exceptions -- `_post_json`
-    swallows the exception and keeps only its `short_error` rendering -- so the
-    decision has to be made on that rendering.
-    """
-
-    if any(marker in message for marker in _TRANSIENT_ERROR_MARKERS):
-        return True
-    return message.startswith(("URLError", "TimeoutError", "timeout", "socket.timeout"))
+# Kept as module-level names because tests and the surface publishers import the
+# same classifier; the definition itself moved to `app.http_client`, where both
+# it and the raw HTTP helpers live.
+_TRANSIENT_ERROR_MARKERS = TRANSIENT_ERROR_MARKERS
+_is_transient_error = is_transient_error
 
 
 def _looks_russian(text: str, *, threshold: float = 0.30) -> bool:
@@ -677,6 +664,41 @@ class ContentGenerator:
         "Use plain text without Markdown markup: no **, __, #, backticks or other "
         "service markers, and no bulleted or numbered lists. "
         "Answer with the English text only."
+    )
+
+    # Adaptation for a publication surface. Not a translation and not a rewrite:
+    # the facts, the conclusion and the voice stay, the shape changes to fit
+    # somewhere the canonical post does not. Telegram is the case that forces
+    # this to exist -- a photo caption holds 1024 characters and a post is up to
+    # 1400 -- so the instruction is about compression before anything else.
+    TELEGRAM_ADAPT_SYSTEM_PROMPT = (
+        "Ты — редактор Telegram-канала об искусственном интеллекте. Тебе дают "
+        "готовый пост с сайта, и ты делаешь из него версию для канала. "
+        "Сохрани заголовок первой строкой, все факты, цифры, названия продуктов "
+        "и итоговый вывод. Убери длинные подводки и повторы: в канале читают "
+        "с телефона и по диагонали. Подзаголовки не нужны — вместо них короткие "
+        "абзацы по одной мысли, разделённые пустой строкой. "
+        "Ответ должен уместиться в {limit} знаков, включая пробелы; это жёсткий "
+        "предел, а не пожелание. "
+        "Пиши обычным текстом: без Markdown, без **, __, #, обратных кавычек, "
+        "без маркированных и нумерованных списков, без эмодзи и без ссылок — "
+        "ссылки добавит сервис. Ответь только текстом поста."
+    )
+
+    # Dzen is the opposite pressure: the reader arrived to read, the format
+    # rewards length, and the block structure the editorial pipeline already
+    # produces maps directly onto Dzen's headings.
+    DZEN_ADAPT_SYSTEM_PROMPT = (
+        "Ты — редактор канала в Дзене об искусственном интеллекте. Тебе дают "
+        "готовый пост с сайта, и ты делаешь из него версию для Дзена. "
+        "Сохрани заголовок первой строкой, все факты, цифры и итоговый вывод. "
+        "Формат Дзена вознаграждает развёрнутый текст: раскрой контекст и "
+        "последствия там, где на сайте была сжатая формулировка. "
+        "Держи структуру блоками: подзаголовок на отдельной строке с двоеточием "
+        "на конце, затем абзацы, блоки разделены пустой строкой. "
+        "Ориентир объёма — около {limit} знаков. "
+        "Пиши обычным текстом: без Markdown, без **, __, #, обратных кавычек и "
+        "без списков. Ответь только текстом статьи."
     )
 
     SOURCE_TITLES_SYSTEM_PROMPT = (
@@ -1254,6 +1276,83 @@ class ContentGenerator:
         for idx, body in enumerate(bodies, start=1):
             lines.append(f"{idx}. {body}")
         return "\n".join(lines)
+
+    def adapt_for_surface(
+        self,
+        body_ru: str,
+        *,
+        surface_kind: str,
+        limit_chars: int,
+        topic_label: str = "",
+    ) -> str:
+        """Rewrite a finished post into the shape one surface needs.
+
+        Raises rather than returning the original on failure. A silent fallback
+        would hand `TelegramPublisher.render` a 1400-character body, which it
+        would refuse anyway -- one step later and with a message about a caption
+        limit instead of about the model that did not answer.
+
+        The length ceiling is enforced here as well as asked for in the prompt:
+        models treat a character budget as advice, and the surface treats it as
+        a rule.
+        """
+
+        source = (body_ru or "").strip()
+        if not source:
+            raise ValueError("нечего адаптировать: исходный текст пуст")
+
+        prompts = {
+            "telegram": self.TELEGRAM_ADAPT_SYSTEM_PROMPT,
+            "dzen": self.DZEN_ADAPT_SYSTEM_PROMPT,
+        }
+        if surface_kind not in prompts:
+            raise ValueError(f"нет правил адаптации для поверхности '{surface_kind}'")
+        system_prompt = prompts[surface_kind].format(limit=limit_chars)
+
+        provider = self.resolve_content_provider()
+        if provider not in LLM_TEXT_PROVIDERS:
+            # The offline stub cannot compress prose. Trimming the canonical body
+            # at a sentence boundary is not an adaptation, but it is honest about
+            # what it is and it keeps a keyless environment usable.
+            return self._trim_to_limit(self.clean_editorial_text(source), limit_chars)
+
+        rubric_line = f"Рубрика: {topic_label}\n\n" if topic_label else ""
+        user_prompt = f"{rubric_line}Исходный пост:\n\n{source}"
+
+        for _ in range(2):
+            text = self._complete_text(
+                provider=provider,
+                kind=f"surface_adapt_{surface_kind}",
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+            )
+            if not text:
+                continue
+            cleaned = self.clean_editorial_text(text)
+            if len(cleaned) <= limit_chars:
+                return cleaned
+            # One retry, because a model that overshot once often lands on a
+            # second pass; then the deterministic trim, because a moderator
+            # waiting on a publication is better served by a slightly blunt
+            # ending than by an error.
+            user_prompt = (
+                f"{user_prompt}\n\nПредыдущий вариант был длиннее {limit_chars} знаков "
+                f"({len(cleaned)}). Сократи его, сохранив факты и вывод."
+            )
+        last = self.clean_editorial_text(text) if text else source
+        return self._trim_to_limit(last, limit_chars)
+
+    @staticmethod
+    def _trim_to_limit(text: str, limit_chars: int) -> str:
+        """Cut at the last sentence that fits, or hard-cut with an ellipsis."""
+
+        if len(text) <= limit_chars:
+            return text
+        trimmed = text[:limit_chars].rstrip()
+        cut = max(trimmed.rfind("."), trimmed.rfind("!"), trimmed.rfind("?"))
+        if cut > limit_chars // 2:
+            return trimmed[: cut + 1]
+        return f"{trimmed[: limit_chars - 1].rstrip(',:; ')}…"
 
     def translate_to_en(
         self,

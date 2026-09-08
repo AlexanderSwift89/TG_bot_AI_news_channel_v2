@@ -66,6 +66,16 @@ EVENT_ACCOUNT_ENABLED = "account_enabled"
 EVENT_INVITE_SENT = "invite_sent"
 EVENT_INVITE_ACCEPTED = "invite_accepted"
 EVENT_ACCOUNT_REGISTERED = "account_registered"
+# Publication surfaces. Credentials for an outbound channel are the same class of
+# secret as an account's, so they are journalled in the same place rather than in
+# a log line: "who attached a bot token to which channel, and when" has to be
+# answerable months later.
+EVENT_SURFACE_SAVED = "surface_saved"
+EVENT_SURFACE_DELETED = "surface_deleted"
+EVENT_SURFACE_CHECKED = "surface_checked"
+EVENT_SURFACE_PUBLISHED = "surface_published"
+EVENT_SURFACE_FAILED = "surface_failed"
+EVENT_SURFACE_RETRACTED = "surface_retracted"
 EVENT_REGISTRATION_CONFIRMED = "registration_confirmed"
 EVENT_ACCESS_REQUESTED = "access_requested"
 EVENT_ACCESS_GRANTED = "access_granted"

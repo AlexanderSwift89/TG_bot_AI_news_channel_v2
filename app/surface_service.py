@@ -1,0 +1,918 @@
+"""Publication to surfaces other than this website.
+
+Three rules shape everything here, and each of them exists because of something
+this service already learned:
+
+**Network never runs under `db.lock`.** `publish_if_approved` was split for this
+reason and `tests/test_lock_contention.py` pins the result; a surface dispatch
+sends more outbound requests than a publication ever did, so it follows the same
+claim / call / record shape -- take the lock to claim, drop it to talk to
+Telegram, take it again to write down what happened.
+
+**An interrupted dispatch is never retried on its own.** Telegram has no
+idempotency key. A row stuck in `claimed` means the process died somewhere
+around the send, and nothing on our side can tell "never sent" from "sent, and
+the reply was lost". Retrying resolves that ambiguity by guessing, and half the
+guesses put a second copy of a post in a public channel. So it stops and asks a
+human, who can look at the channel in two seconds.
+
+**The website is not one of these surfaces.** Its publication is
+`published_posts.visibility`, written by the path that has always written it.
+`site_entry()` renders it in the same shape as a real surface so the console has
+one uniform list, but nothing here writes it.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import uuid
+from datetime import datetime, timedelta
+from functools import wraps
+from typing import Any, Callable, TypeVar, cast
+
+from app.config import Settings
+from app.content_generation import generated_by_label
+from app.db import Database
+from app.security_audit import (
+    EVENT_SURFACE_CHECKED,
+    EVENT_SURFACE_DELETED,
+    EVENT_SURFACE_FAILED,
+    EVENT_SURFACE_PUBLISHED,
+    EVENT_SURFACE_RETRACTED,
+    EVENT_SURFACE_SAVED,
+    OUTCOME_FAILURE,
+    OUTCOME_SUCCESS,
+    record_event,
+)
+from app.surface_secrets import seal, secret_hint, unseal
+from app.surfaces import build_publisher, spec_for
+from app.surfaces.base import (
+    SURFACE_KINDS,
+    PublicationReceipt,
+    SurfaceError,
+    SurfacePayload,
+    TransientSurfaceError,
+)
+from app.time_utils import format_local_datetime, utc_now_naive
+
+logger = logging.getLogger(__name__)
+
+ServiceMethod = TypeVar("ServiceMethod", bound=Callable[..., Any])
+
+ENTITY_POST = "post"
+ENTITY_DIGEST = "digest"
+
+STATE_IDLE = "idle"
+STATE_SCHEDULED = "scheduled"
+STATE_CLAIMED = "claimed"
+STATE_PUBLISHED = "published"
+STATE_FAILED = "failed"
+STATE_RETRACTED = "retracted"
+
+# What a moderator may do to a surface publication in each state. Mirrors the
+# shape of `app/state_machine.py` for drafts: the console asks rather than
+# deciding for itself, so one table answers both sides.
+SURFACE_ACTIONS: dict[str, tuple[str, ...]] = {
+    STATE_IDLE: ("publish", "schedule", "adapt", "edit"),
+    STATE_SCHEDULED: ("unschedule", "publish", "adapt", "edit"),
+    STATE_CLAIMED: (),
+    STATE_PUBLISHED: ("retract", "adapt", "edit"),
+    STATE_FAILED: ("publish", "schedule", "retry", "adapt", "edit"),
+    STATE_RETRACTED: ("publish", "schedule", "adapt", "edit"),
+}
+
+
+def synchronized(method: ServiceMethod) -> ServiceMethod:
+    @wraps(method)
+    def wrapper(self: "SurfaceService", *args: Any, **kwargs: Any) -> Any:
+        with self.db.lock:
+            return method(self, *args, **kwargs)
+
+    return cast(ServiceMethod, wrapper)
+
+
+def publication_slug(post_date: str, key: str) -> str:
+    """The stable, readable last segment of a publication's public address.
+
+    Dzen keys an article by its URL and refuses to treat two URLs as one
+    material, so this has to stay the same for the life of a publication. It is
+    built from the calendar date and a prefix of the draft id: the date makes it
+    legible, the id makes it unique on a day that carries a replacement.
+    """
+
+    return f"{post_date}-{key[:8]}" if post_date else key[:8]
+
+
+class SurfaceService:
+    """Everything about publishing to Telegram and Dzen.
+
+    Constructed by `AINewsService`, which exposes it as `service.surfaces`. Holds
+    no state of its own beyond its collaborators: the database is the truth.
+    """
+
+    def __init__(self, settings: Settings, db: Database, generator: Any) -> None:
+        self.settings = settings
+        self.db = db
+        self.generator = generator
+
+    # -- addresses -----------------------------------------------------------
+
+    def _public_base(self) -> str:
+        """Where a reader's copy of a publication lives.
+
+        Falls back to the API origin so a single-origin local run produces
+        working links without configuration. In production the two differ: the
+        reader site is the verified domain Dzen requires, and the API origin
+        carries `X-Robots-Tag: noindex` from Caddy.
+        """
+
+        return (
+            self.settings.public_site_base_url or self.settings.public_api_base_url or ""
+        ).rstrip("/")
+
+    def public_post_url(self, post_date: str, draft_id: str) -> str:
+        base = self._public_base()
+        if not base:
+            return ""
+        return f"{base}/news/{publication_slug(post_date, draft_id)}"
+
+    def public_digest_url(self, week_key: str) -> str:
+        base = self._public_base()
+        if not base:
+            return ""
+        return f"{base}/digest/{week_key}"
+
+    @synchronized
+    def publication_by_slug(self, slug: str) -> Any:
+        """The published post a `/news/<slug>` address refers to.
+
+        The slug carries a date and an id prefix, but the lookup keys on the
+        prefix alone: a replacement published for the same day gets its own slug
+        from its own id, and matching on the date as well would make an
+        otherwise valid address stop resolving when a moderator moved the post
+        to another calendar day.
+        """
+
+        prefix = (slug or "").rsplit("-", 1)[-1]
+        if len(prefix) < 6:
+            return None
+        return self.db.conn.execute(
+            """
+            SELECT p.*, d.metadata_json
+            FROM published_posts p
+            LEFT JOIN post_drafts d ON d.draft_id = p.draft_id
+            WHERE p.visibility = 'public' AND p.draft_id LIKE ?
+            LIMIT 1
+            """,
+            (f"{prefix}%",),
+        ).fetchone()
+
+    def absolute_image_url(self, image_url: str | None) -> str | None:
+        """A cover address a third party can actually fetch.
+
+        Telegram downloads the photo itself and Dzen fetches the `enclosure`, so
+        the stored `/api/images/<id>` reference is useless to both. This is the
+        same prefixing `public_cover_url()` does for the console, kept separate
+        because the console may legitimately fall back to a relative URL and an
+        outbound surface may not.
+        """
+
+        if not image_url:
+            return None
+        if image_url.startswith(("http://", "https://")):
+            return image_url
+        base = (self.settings.public_api_base_url or "").rstrip("/")
+        if not base:
+            return None
+        return f"{base}{image_url}"
+
+    def feed_url(self, surface_id: str) -> str:
+        row = self.account(surface_id)
+        if row is None:
+            return ""
+        base = self._public_base()
+        if not base:
+            return ""
+        token = ""
+        try:
+            token = (self._secrets(row).get("feed_token") or "").strip()
+        except SurfaceError:
+            token = ""
+        return f"{base}/feeds/dzen/{token}.xml" if token else f"{base}/feeds/dzen.xml"
+
+    # -- accounts ------------------------------------------------------------
+
+    def account(self, surface_id: str) -> Any:
+        return self.db.conn.execute(
+            "SELECT * FROM surface_accounts WHERE surface_id = ?", (surface_id,)
+        ).fetchone()
+
+    def _secrets(self, row: Any) -> dict[str, str]:
+        blob = row["secret_ciphertext"]
+        if not blob:
+            return {}
+        return unseal(
+            bytes(blob),
+            key_material=self.settings.surface_secret_key,
+            surface_id=str(row["surface_id"]),
+            kind=str(row["kind"]),
+        )
+
+    def _config(self, row: Any) -> dict[str, str]:
+        try:
+            parsed = json.loads(row["config_json"] or "{}")
+        except json.JSONDecodeError:
+            return {}
+        return {str(k): str(v) for k, v in parsed.items()} if isinstance(parsed, dict) else {}
+
+    def _publisher(self, row: Any):
+        config = self._config(row)
+        if row["kind"] == "dzen":
+            # The feed address is derived, not stored: it depends on the secret
+            # path segment, and duplicating it in `config_json` would let the two
+            # disagree after a token change.
+            config = {**config, "feed_url": self.feed_url(str(row["surface_id"]))}
+        return build_publisher(
+            str(row["kind"]),
+            secrets=self._secrets(row),
+            config=config,
+        )
+
+    @synchronized
+    def list_accounts(self) -> list[dict[str, Any]]:
+        rows = self.db.conn.execute(
+            "SELECT * FROM surface_accounts ORDER BY kind ASC, title ASC"
+        ).fetchall()
+        return [self.serialize_account(row) for row in rows]
+
+    def serialize_account(self, row: Any) -> dict[str, Any]:
+        """The public shape of a surface account.
+
+        `secret_ciphertext` is never in it, in any form. The console shows
+        `secret_hint` -- four trailing characters -- which is enough to tell one
+        pasted token from another and not enough to be one.
+        """
+
+        kind = str(row["kind"])
+        spec = SURFACE_KINDS.get(kind)
+        return {
+            "surface_id": str(row["surface_id"]),
+            "kind": kind,
+            "title": str(row["title"]),
+            "enabled": bool(row["enabled"]),
+            "config": self._config(row),
+            "secret_hint": str(row["secret_hint"] or ""),
+            "secret_updated_at": str(row["secret_updated_at"] or ""),
+            "has_secret": bool(row["secret_ciphertext"]),
+            "status": str(row["status"] or "unverified"),
+            "status_detail": str(row["status_detail"] or ""),
+            "status_checked_at": str(row["status_checked_at"] or ""),
+            "delivery": spec.delivery if spec else "push",
+            "body_limit": spec.body_limit if spec else 0,
+            "supports_retract": spec.supports_retract if spec else False,
+            "feed_url": self.feed_url(str(row["surface_id"])) if kind == "dzen" else "",
+        }
+
+    @synchronized
+    def save_account(
+        self,
+        *,
+        surface_id: str | None,
+        kind: str,
+        title: str,
+        enabled: bool,
+        config: dict[str, str],
+        secrets: dict[str, str] | None,
+        actor: str,
+    ) -> dict[str, Any]:
+        """Create or update a surface, sealing any credential that came with it.
+
+        `secrets` of `None` means "leave the stored credential alone": the form
+        cannot show a secret, so it cannot send one back unchanged, and treating
+        an empty field as a deletion would wipe a working token on every edit of
+        an unrelated field.
+        """
+
+        spec = spec_for(kind)
+        title = (title or "").strip()
+        if not title:
+            raise ValueError("surface title is required")
+        for field in spec.config_fields:
+            if field.required and not (config.get(field.name) or "").strip():
+                raise ValueError(f"'{field.label_ru}' is required for {spec.title_ru}")
+
+        now = utc_now_naive().isoformat()
+        existing = self.account(surface_id) if surface_id else None
+        target_id = str(existing["surface_id"]) if existing is not None else uuid.uuid4().hex
+
+        if secrets is not None:
+            for field in spec.secret_fields:
+                if field.required and not (secrets.get(field.name) or "").strip():
+                    raise ValueError(f"'{field.label_ru}' is required for {spec.title_ru}")
+            cleaned = {k: v for k, v in secrets.items() if v}
+            blob = seal(
+                cleaned, key_material=self.settings.surface_secret_key,
+                surface_id=target_id, kind=kind,
+            ) if cleaned else None
+            primary = spec.secret_fields[0].name if spec.secret_fields else ""
+            hint = secret_hint(cleaned.get(primary, "")) if primary else ""
+        elif existing is not None:
+            blob = existing["secret_ciphertext"]
+            hint = str(existing["secret_hint"] or "")
+        else:
+            blob, hint = None, ""
+
+        config_json = json.dumps(config, ensure_ascii=False, sort_keys=True)
+        if existing is None:
+            self.db.conn.execute(
+                """
+                INSERT INTO surface_accounts(
+                  surface_id, kind, title, enabled, config_json, secret_ciphertext,
+                  secret_hint, secret_updated_at, status, created_at, updated_at, created_by
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'unverified', ?, ?, ?)
+                """,
+                (target_id, kind, title, int(enabled), config_json, blob, hint,
+                 now if blob else None, now, now, actor),
+            )
+        else:
+            self.db.conn.execute(
+                """
+                UPDATE surface_accounts
+                SET kind = ?, title = ?, enabled = ?, config_json = ?, secret_ciphertext = ?,
+                    secret_hint = ?, secret_updated_at = ?, updated_at = ?,
+                    status = CASE WHEN ? THEN 'unverified' ELSE status END
+                WHERE surface_id = ?
+                """,
+                (kind, title, int(enabled), config_json, blob, hint,
+                 now if secrets is not None else existing["secret_updated_at"],
+                 now, 1 if secrets is not None else 0, target_id),
+            )
+        self.db.conn.commit()
+        record_event(
+            self.db, EVENT_SURFACE_SAVED, OUTCOME_SUCCESS, account_id=actor,
+            reason=f"{kind}:{title}",
+            payload={"surface_id": target_id, "credentials_changed": secrets is not None},
+        )
+        return self.serialize_account(self.account(target_id))
+
+    @synchronized
+    def delete_account(self, surface_id: str, actor: str) -> None:
+        row = self.account(surface_id)
+        if row is None:
+            raise ValueError("surface not found")
+        self.db.conn.execute("DELETE FROM surface_accounts WHERE surface_id = ?", (surface_id,))
+        self.db.conn.execute("DELETE FROM surface_publications WHERE surface_id = ?", (surface_id,))
+        self.db.conn.execute("DELETE FROM surface_content WHERE surface_id = ?", (surface_id,))
+        self.db.conn.commit()
+        record_event(
+            self.db, EVENT_SURFACE_DELETED, OUTCOME_SUCCESS, account_id=actor,
+            reason=f"{row['kind']}:{row['title']}", payload={"surface_id": surface_id},
+        )
+
+    def check_account(self, surface_id: str, actor: str) -> dict[str, Any]:
+        """Ask the surface whether it accepts us, without holding the lock.
+
+        Split the same way a publication is: the row is read under the lock, the
+        provider is called outside it, and the verdict is written back under it.
+        """
+
+        with self.db.lock:
+            row = self.account(surface_id)
+            if row is None:
+                raise ValueError("surface not found")
+            publisher = self._publisher(row)
+
+        try:
+            verdict = publisher.check()
+        except SurfaceError as exc:
+            verdict = type("V", (), {"ok": False, "detail": str(exc), "account_label": ""})()
+
+        with self.db.lock:
+            self.db.conn.execute(
+                "UPDATE surface_accounts SET status = ?, status_detail = ?, status_checked_at = ? "
+                "WHERE surface_id = ?",
+                ("ok" if verdict.ok else "failed", verdict.detail,
+                 utc_now_naive().isoformat(), surface_id),
+            )
+            self.db.conn.commit()
+            record_event(
+                self.db, EVENT_SURFACE_CHECKED,
+                OUTCOME_SUCCESS if verdict.ok else OUTCOME_FAILURE,
+                account_id=actor, reason=verdict.detail[:200],
+                payload={"surface_id": surface_id},
+            )
+            return self.serialize_account(self.account(surface_id))
+
+    # -- content -------------------------------------------------------------
+
+    def _entity_row(self, entity_kind: str, entity_key: str) -> Any:
+        if entity_kind == ENTITY_DIGEST:
+            return self.db.conn.execute(
+                "SELECT * FROM weekly_summaries WHERE week_key = ?", (entity_key,)
+            ).fetchone()
+        return self.db.conn.execute(
+            "SELECT * FROM post_drafts WHERE draft_id = ?", (entity_key,)
+        ).fetchone()
+
+    def _override(self, surface_id: str, entity_kind: str, entity_key: str) -> Any:
+        return self.db.conn.execute(
+            "SELECT * FROM surface_content WHERE surface_id = ? AND entity_kind = ? AND entity_key = ?",
+            (surface_id, entity_kind, entity_key),
+        ).fetchone()
+
+    def build_payload(self, row: Any, entity_kind: str, entity_key: str) -> SurfacePayload:
+        """Resolve canonical content plus overrides into one payload.
+
+        Inheritance is applied here and nowhere else: by the time an adapter sees
+        a payload, a `NULL` override has already become the canonical value. That
+        is what lets `TelegramPublisher.render` stay ignorant of the fact that
+        per-surface versions exist at all.
+        """
+
+        entity = self._entity_row(entity_kind, entity_key)
+        if entity is None:
+            raise ValueError("material not found")
+        override = self._override(str(row["surface_id"]), entity_kind, entity_key)
+
+        body = (override["body_override"] if override is not None else None) or entity["body_ru"]
+        image_url = (
+            (override["image_url_override"] if override is not None else None)
+            or entity["image_url"]
+        )
+        try:
+            source_links = json.loads(entity["source_links_json"] or "[]")
+        except json.JSONDecodeError:
+            source_links = []
+        try:
+            metadata = json.loads(entity["metadata_json"] or "{}")
+        except (json.JSONDecodeError, IndexError, KeyError):
+            metadata = {}
+
+        headline = (body or "").strip().splitlines()[0] if (body or "").strip() else ""
+        title = (override["title_override"] if override is not None else None) or headline
+
+        if entity_kind == ENTITY_DIGEST:
+            public_url = self.public_digest_url(entity_key)
+            post_date = str(metadata.get("week_key") or entity_key)
+        else:
+            post_date = str(entity["scheduled_post_date"] or "")
+            public_url = self.public_post_url(post_date, entity_key)
+
+        published = self.db.conn.execute(
+            "SELECT created_at FROM published_posts WHERE draft_id = ?", (entity_key,)
+        ).fetchone() if entity_kind == ENTITY_POST else None
+
+        return SurfacePayload(
+            entity_kind=entity_kind,
+            entity_key=entity_key,
+            title=title,
+            body=body or "",
+            image_url=image_url,
+            image_absolute_url=self.absolute_image_url(image_url),
+            source_links=source_links if isinstance(source_links, list) else [],
+            public_url=public_url,
+            topic=str(metadata.get("topic") or ""),
+            topic_label=str(metadata.get("topic_label") or ""),
+            credit=generated_by_label(
+                str(metadata.get("content_provider") or ""),
+                str(metadata.get("image_provider") or ""),
+            ),
+            published_at=str(
+                (published["created_at"] if published is not None else None)
+                or utc_now_naive().isoformat()
+            ),
+        )
+
+    @synchronized
+    def save_override(
+        self, *, surface_id: str, entity_kind: str, entity_key: str,
+        title: str | None, body: str | None, image_url: str | None,
+        adapted_by: str, actor: str,
+    ) -> dict[str, Any]:
+        now = utc_now_naive().isoformat()
+        self.db.conn.execute(
+            """
+            INSERT INTO surface_content(
+              surface_id, entity_kind, entity_key, title_override, body_override,
+              image_url_override, adapted_by, adapted_at, updated_at, updated_by
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(surface_id, entity_kind, entity_key) DO UPDATE SET
+              title_override = excluded.title_override,
+              body_override = excluded.body_override,
+              image_url_override = excluded.image_url_override,
+              adapted_by = excluded.adapted_by,
+              adapted_at = excluded.adapted_at,
+              updated_at = excluded.updated_at,
+              updated_by = excluded.updated_by
+            """,
+            (surface_id, entity_kind, entity_key, title, body, image_url,
+             adapted_by, now, now, actor),
+        )
+        self.db.conn.commit()
+        return self.describe(surface_id, entity_kind, entity_key)
+
+    @synchronized
+    def clear_override(self, *, surface_id: str, entity_kind: str, entity_key: str) -> dict[str, Any]:
+        self.db.conn.execute(
+            "DELETE FROM surface_content WHERE surface_id = ? AND entity_kind = ? AND entity_key = ?",
+            (surface_id, entity_kind, entity_key),
+        )
+        self.db.conn.commit()
+        return self.describe(surface_id, entity_kind, entity_key)
+
+    def adapt(self, *, surface_id: str, entity_kind: str, entity_key: str, actor: str) -> dict[str, Any]:
+        """Rewrite the canonical text to this surface's shape, with the model.
+
+        Outside the lock, like every other provider call: adaptation is an LLM
+        round trip with the same budget as generation.
+        """
+
+        with self.db.lock:
+            row = self.account(surface_id)
+            if row is None:
+                raise ValueError("surface not found")
+            spec = spec_for(str(row["kind"]))
+            payload = self.build_payload(row, entity_kind, entity_key)
+            entity = self._entity_row(entity_kind, entity_key)
+            canonical = str(entity["body_ru"])
+
+        adapted = self.generator.adapt_for_surface(
+            canonical,
+            surface_kind=spec.kind,
+            limit_chars=spec.adapt_budget,
+            topic_label=payload.topic_label,
+        )
+        return self.save_override(
+            surface_id=surface_id, entity_kind=entity_kind, entity_key=entity_key,
+            title=None, body=adapted, image_url=None,
+            adapted_by=spec.kind, actor=actor,
+        )
+
+    # -- publication records -------------------------------------------------
+
+    def _record(self, surface_id: str, entity_kind: str, entity_key: str) -> Any:
+        return self.db.conn.execute(
+            "SELECT * FROM surface_publications "
+            "WHERE surface_id = ? AND entity_kind = ? AND entity_key = ?",
+            (surface_id, entity_kind, entity_key),
+        ).fetchone()
+
+    def _ensure_record(self, surface_id: str, entity_kind: str, entity_key: str) -> Any:
+        row = self._record(surface_id, entity_kind, entity_key)
+        if row is not None:
+            return row
+        now = utc_now_naive().isoformat()
+        self.db.conn.execute(
+            "INSERT INTO surface_publications(surface_id, entity_kind, entity_key, state, "
+            "created_at, updated_at) VALUES(?, ?, ?, 'idle', ?, ?)",
+            (surface_id, entity_kind, entity_key, now, now),
+        )
+        self.db.conn.commit()
+        return self._record(surface_id, entity_kind, entity_key)
+
+    def describe(self, surface_id: str, entity_kind: str, entity_key: str) -> dict[str, Any]:
+        account = self.account(surface_id)
+        if account is None:
+            raise ValueError("surface not found")
+        record = self._record(surface_id, entity_kind, entity_key)
+        override = self._override(surface_id, entity_kind, entity_key)
+        state = str(record["state"]) if record is not None else STATE_IDLE
+        spec = SURFACE_KINDS.get(str(account["kind"]))
+
+        scheduled_at = record["scheduled_at"] if record is not None else None
+        return {
+            "surface_id": surface_id,
+            "kind": str(account["kind"]),
+            "title": str(account["title"]),
+            "enabled": bool(account["enabled"]),
+            "delivery": spec.delivery if spec else "push",
+            "body_limit": spec.body_limit if spec else 0,
+            "adapt_budget": spec.adapt_budget if spec else 0,
+            "state": state,
+            "actions": list(SURFACE_ACTIONS.get(state, ())),
+            "scheduled_at": str(scheduled_at or ""),
+            "scheduled_at_local": format_local_datetime(
+                datetime.fromisoformat(scheduled_at) if scheduled_at else None,
+                self.settings.timezone,
+            ),
+            "published_at": str((record["published_at"] if record is not None else "") or ""),
+            "external_url": str((record["external_url"] if record is not None else "") or ""),
+            "external_id": str((record["external_id"] if record is not None else "") or ""),
+            "attempts": int(record["attempts"]) if record is not None else 0,
+            "last_error": str((record["last_error"] if record is not None else "") or ""),
+            "has_override": override is not None and bool(override["body_override"]),
+            "override_body": str((override["body_override"] if override is not None else "") or ""),
+            "override_title": str((override["title_override"] if override is not None else "") or ""),
+            "adapted_by": str((override["adapted_by"] if override is not None else "") or ""),
+        }
+
+    @synchronized
+    def describe_all(self, entity_kind: str, entity_key: str) -> list[dict[str, Any]]:
+        rows = self.db.conn.execute(
+            "SELECT surface_id FROM surface_accounts WHERE enabled = 1 ORDER BY kind, title"
+        ).fetchall()
+        return [self.describe(str(row["surface_id"]), entity_kind, entity_key) for row in rows]
+
+    # -- scheduling ----------------------------------------------------------
+
+    @synchronized
+    def schedule(
+        self, *, surface_id: str, entity_kind: str, entity_key: str,
+        publish_at: datetime | None, now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Arm a surface's own moment. `None` means "as soon as the next pass runs"."""
+
+        self._ensure_record(surface_id, entity_kind, entity_key)
+        moment = publish_at or (now or utc_now_naive())
+        self.db.conn.execute(
+            "UPDATE surface_publications SET state = ?, scheduled_at = ?, next_attempt_at = NULL, "
+            "last_error = NULL, updated_at = ? "
+            "WHERE surface_id = ? AND entity_kind = ? AND entity_key = ?",
+            (STATE_SCHEDULED, moment.isoformat(), utc_now_naive().isoformat(),
+             surface_id, entity_kind, entity_key),
+        )
+        self.db.conn.commit()
+        return self.describe(surface_id, entity_kind, entity_key)
+
+    @synchronized
+    def unschedule(self, *, surface_id: str, entity_kind: str, entity_key: str) -> dict[str, Any]:
+        row = self._record(surface_id, entity_kind, entity_key)
+        if row is None or str(row["state"]) != STATE_SCHEDULED:
+            raise ValueError("surface publication is not scheduled")
+        self.db.conn.execute(
+            "UPDATE surface_publications SET state = ?, scheduled_at = NULL, updated_at = ? "
+            "WHERE surface_id = ? AND entity_kind = ? AND entity_key = ?",
+            (STATE_IDLE, utc_now_naive().isoformat(), surface_id, entity_kind, entity_key),
+        )
+        self.db.conn.commit()
+        return self.describe(surface_id, entity_kind, entity_key)
+
+    @synchronized
+    def schedule_many(
+        self, *, surface_ids: list[str], entity_kind: str, entity_key: str,
+        publish_at: datetime | None, now: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """The fan-out: one moment, several surfaces, one transaction.
+
+        This is "синхронно" in the request. Delivery is still per surface -- a
+        Telegram failure must not stop a Dzen publication of the same post -- so
+        what is shared here is the intent and the moment, not the outcome.
+        """
+
+        return [
+            self.schedule(
+                surface_id=surface_id, entity_kind=entity_kind, entity_key=entity_key,
+                publish_at=publish_at, now=now,
+            )
+            for surface_id in surface_ids
+        ]
+
+    # -- dispatch ------------------------------------------------------------
+
+    @synchronized
+    def _release_expired_claims(self, now: datetime) -> int:
+        """Take back claims whose dispatch never came home, without retrying them.
+
+        `next_attempt_at` is deliberately left NULL: this row is not eligible for
+        the automatic retry that a transient failure gets. Someone has to look at
+        the channel and say whether the post is there.
+        """
+
+        cutoff = (now - timedelta(seconds=self.settings.surface_claim_lease_seconds)).isoformat()
+        cursor = self.db.conn.execute(
+            "UPDATE surface_publications SET state = ?, last_error = ?, next_attempt_at = NULL, "
+            "updated_at = ? WHERE state = ? AND claimed_at IS NOT NULL AND claimed_at <= ?",
+            (STATE_FAILED,
+             "отправка прервана: неизвестно, дошла ли публикация — проверьте канал вручную",
+             now.isoformat(), STATE_CLAIMED, cutoff),
+        )
+        self.db.conn.commit()
+        return cursor.rowcount or 0
+
+    @synchronized
+    def _claim(self, record_id: int, now: datetime) -> Any:
+        """Compare-and-set a due row to `claimed`, or return None if someone won.
+
+        The `WHERE` clause repeats the eligibility test rather than trusting the
+        scan that selected the row: between the scan and here the lock has not
+        been dropped today, but it will be the moment this class grows a second
+        caller, and a claim that is only correct by accident is worse than no
+        claim at all.
+        """
+
+        key = uuid.uuid4().hex
+        cursor = self.db.conn.execute(
+            """
+            UPDATE surface_publications
+            SET state = ?, claimed_at = ?, attempts = attempts + 1,
+                idempotency_key = ?, updated_at = ?
+            WHERE id = ?
+              AND state IN (?, ?)
+              AND (scheduled_at IS NULL OR scheduled_at <= ?)
+              AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+            """,
+            (STATE_CLAIMED, now.isoformat(), key, now.isoformat(), record_id,
+             STATE_SCHEDULED, STATE_FAILED, now.isoformat(), now.isoformat()),
+        )
+        self.db.conn.commit()
+        if not cursor.rowcount:
+            return None
+        return self.db.conn.execute(
+            "SELECT * FROM surface_publications WHERE id = ?", (record_id,)
+        ).fetchone()
+
+    @synchronized
+    def _due_ids(self, now: datetime) -> list[int]:
+        rows = self.db.conn.execute(
+            """
+            SELECT p.id FROM surface_publications p
+            JOIN surface_accounts a ON a.surface_id = p.surface_id
+            WHERE a.enabled = 1
+              AND (
+                    (p.state = ? AND p.scheduled_at IS NOT NULL AND p.scheduled_at <= ?)
+                 OR (p.state = ? AND p.next_attempt_at IS NOT NULL AND p.next_attempt_at <= ?)
+              )
+            ORDER BY p.scheduled_at ASC, p.id ASC
+            """,
+            (STATE_SCHEDULED, now.isoformat(), STATE_FAILED, now.isoformat()),
+        ).fetchall()
+        return [int(row["id"]) for row in rows]
+
+    @synchronized
+    def _prepare_dispatch(self, record: Any) -> tuple[Any, Any, Any]:
+        account = self.account(str(record["surface_id"]))
+        if account is None:
+            raise SurfaceError("поверхность удалена")
+        publisher = self._publisher(account)
+        payload = self.build_payload(account, str(record["entity_kind"]), str(record["entity_key"]))
+        return account, publisher, payload
+
+    @synchronized
+    def _record_success(self, record_id: int, receipt: PublicationReceipt, content_hash: str, actor: str) -> None:
+        now = utc_now_naive().isoformat()
+        self.db.conn.execute(
+            "UPDATE surface_publications SET state = ?, published_at = ?, external_id = ?, "
+            "external_url = ?, last_error = NULL, next_attempt_at = NULL, claimed_at = NULL, "
+            "content_hash = ?, updated_at = ? WHERE id = ?",
+            (STATE_PUBLISHED, now, receipt.external_id, receipt.external_url or "",
+             content_hash, now, record_id),
+        )
+        self.db.conn.commit()
+        record_event(
+            self.db, EVENT_SURFACE_PUBLISHED, OUTCOME_SUCCESS, account_id=actor,
+            reason=receipt.detail[:200], payload={"record_id": record_id},
+        )
+
+    @synchronized
+    def _record_failure(self, record_id: int, message: str, *, retryable: bool, actor: str) -> None:
+        row = self.db.conn.execute(
+            "SELECT attempts FROM surface_publications WHERE id = ?", (record_id,)
+        ).fetchone()
+        attempts = int(row["attempts"]) if row is not None else 1
+        now = utc_now_naive()
+        next_attempt = None
+        if retryable and attempts < self.settings.surface_max_attempts:
+            delay = min(
+                self.settings.surface_retry_base_seconds * (2 ** max(attempts - 1, 0)),
+                3600,
+            )
+            next_attempt = (now + timedelta(seconds=delay)).isoformat()
+        self.db.conn.execute(
+            "UPDATE surface_publications SET state = ?, last_error = ?, next_attempt_at = ?, "
+            "claimed_at = NULL, updated_at = ? WHERE id = ?",
+            (STATE_FAILED, message[:500], next_attempt, now.isoformat(), record_id),
+        )
+        self.db.conn.commit()
+        record_event(
+            self.db, EVENT_SURFACE_FAILED, OUTCOME_FAILURE, account_id=actor,
+            reason=message[:200], payload={"record_id": record_id, "retry_at": next_attempt or ""},
+        )
+
+    def dispatch_one(self, record_id: int, now: datetime | None = None, actor: str = "scheduler") -> dict[str, Any]:
+        """Claim, deliver, record -- with the lock held only for the first and last."""
+
+        moment = now or utc_now_naive()
+        record = self._claim(record_id, moment)
+        if record is None:
+            return {"record_id": record_id, "state": "skipped"}
+
+        try:
+            _account, publisher, payload = self._prepare_dispatch(record)
+            rendered = publisher.render(payload)
+            receipt = publisher.publish(
+                rendered, idempotency_key=str(record["idempotency_key"] or "")
+            )
+            receipt.published_at = utc_now_naive().isoformat()
+        except TransientSurfaceError as exc:
+            self._record_failure(record_id, str(exc), retryable=True, actor=actor)
+            return {"record_id": record_id, "state": STATE_FAILED, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001 - one surface must not stop the others
+            self._record_failure(record_id, str(exc), retryable=False, actor=actor)
+            return {"record_id": record_id, "state": STATE_FAILED, "error": str(exc)}
+
+        digest = hashlib.sha256(rendered.text.encode("utf-8")).hexdigest()
+        self._record_success(record_id, receipt, digest, actor)
+        return {
+            "record_id": record_id,
+            "state": STATE_PUBLISHED,
+            "external_url": receipt.external_url or "",
+        }
+
+    def dispatch_due(self, now: datetime | None = None) -> list[dict[str, Any]]:
+        """Every surface publication whose moment has come.
+
+        Called from `SchedulerRuntime._loop`, **not** from `run_scheduler_tick`:
+        that method is `@synchronized`, and running these outbound calls inside
+        it would put every Telegram round trip under `db.lock` -- exactly the
+        regression `tests/test_lock_contention.py` exists to prevent.
+        """
+
+        if not self.settings.surfaces_enabled:
+            return []
+        moment = now or utc_now_naive()
+        self._release_expired_claims(moment)
+        return [self.dispatch_one(record_id, moment) for record_id in self._due_ids(moment)]
+
+    def publish_now(
+        self, *, surface_id: str, entity_kind: str, entity_key: str, actor: str,
+    ) -> dict[str, Any]:
+        """The console's "Опубликовать" for one surface: arm it and send it now."""
+
+        self.schedule(
+            surface_id=surface_id, entity_kind=entity_kind, entity_key=entity_key,
+            publish_at=utc_now_naive(),
+        )
+        with self.db.lock:
+            record = self._record(surface_id, entity_kind, entity_key)
+        outcome = self.dispatch_one(int(record["id"]), actor=actor)
+        result = self.describe(surface_id, entity_kind, entity_key)
+        result["dispatch"] = outcome
+        return result
+
+    def retract(self, *, surface_id: str, entity_kind: str, entity_key: str, actor: str) -> dict[str, Any]:
+        with self.db.lock:
+            account = self.account(surface_id)
+            record = self._record(surface_id, entity_kind, entity_key)
+            if account is None or record is None:
+                raise ValueError("surface publication not found")
+            if str(record["state"]) != STATE_PUBLISHED:
+                raise ValueError("surface publication is not published")
+            publisher = self._publisher(account)
+            receipt = PublicationReceipt(
+                external_id=str(record["external_id"] or ""),
+                external_url=str(record["external_url"] or "") or None,
+                published_at=str(record["published_at"] or ""),
+            )
+
+        publisher.retract(receipt)
+
+        with self.db.lock:
+            self.db.conn.execute(
+                "UPDATE surface_publications SET state = ?, updated_at = ? WHERE id = ?",
+                (STATE_RETRACTED, utc_now_naive().isoformat(), int(record["id"])),
+            )
+            self.db.conn.commit()
+            record_event(
+                self.db, EVENT_SURFACE_RETRACTED, OUTCOME_SUCCESS, account_id=actor,
+                payload={"surface_id": surface_id, "entity_key": entity_key},
+            )
+            return self.describe(surface_id, entity_kind, entity_key)
+
+    # -- the Dzen feed -------------------------------------------------------
+
+    @synchronized
+    def dzen_feed_rows(self, surface_id: str) -> list[tuple[Any, str, str]]:
+        rows = self.db.conn.execute(
+            """
+            SELECT entity_kind, entity_key, published_at
+            FROM surface_publications
+            WHERE surface_id = ? AND state = ?
+            ORDER BY published_at DESC
+            LIMIT ?
+            """,
+            (surface_id, STATE_PUBLISHED, self.settings.dzen_feed_max_items),
+        ).fetchall()
+        return [(row, str(row["entity_kind"]), str(row["entity_key"])) for row in rows]
+
+    @synchronized
+    def dzen_account(self, token: str = "") -> Any:
+        """The enabled Dzen surface whose feed token matches the requested path.
+
+        A mismatched token is not an authorization failure -- the feed is public
+        by necessity, since Dzen fetches it unauthenticated -- it is simply not
+        this surface's address, and the caller turns it into a 404.
+        """
+
+        rows = self.db.conn.execute(
+            "SELECT * FROM surface_accounts WHERE kind = 'dzen' AND enabled = 1"
+        ).fetchall()
+        for row in rows:
+            try:
+                stored = (self._secrets(row).get("feed_token") or "").strip()
+            except SurfaceError:
+                continue
+            if stored == token.strip():
+                return row
+        return None

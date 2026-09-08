@@ -1,0 +1,203 @@
+"""The Dzen feed, and the publication pages its items point at.
+
+Everything here is unauthenticated by necessity: Dzen fetches the feed as an
+anonymous crawler, and the pages have to resolve for a reader who arrives from
+Dzen. That is also why it follows `app/api/web.py` into its own module instead
+of joining the ninety routes inside `build_app()` -- like that one, it depends on
+nothing but `deps`.
+
+`GET /news/{slug}` exists because of a Dzen requirement rather than a product
+one: the feed's `link` and `guid` must be a real, resolvable address, one
+article per URL. The console's SPA routes on a hash and cannot provide that, so
+these pages are rendered server-side. They are deliberately plain -- a headline,
+the body, the cover, the sources, and the metadata a crawler reads.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import json
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+
+from app.api.deps import get_service, get_settings
+from app.config import Settings
+from app.service import AINewsService
+from app.surfaces.base import SurfaceError
+from app.surfaces.dzen import MAX_FEED_BYTES, build_feed, build_item
+
+router = APIRouter()
+
+
+def _etag(payload: str) -> str:
+    return '"' + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32] + '"'
+
+
+def _conditional(request: Request, payload: str, media_type: str) -> Response:
+    """Serve `payload`, or a 304 when the caller already has this version.
+
+    Dzen polls every two to five minutes and reads the whole document each time.
+    A feed that changes a few times a day should not be transferred a few
+    hundred times a day, and `If-None-Match` is what stops that.
+    """
+
+    tag = _etag(payload)
+    if request.headers.get("if-none-match") == tag:
+        return Response(status_code=304, headers={"ETag": tag, "Cache-Control": "public, max-age=60"})
+    return Response(
+        content=payload,
+        media_type=media_type,
+        headers={
+            "ETag": tag,
+            "Cache-Control": "public, max-age=60",
+            # The API origin is `noindex` wholesale in Caddy. These two routes
+            # are the exception: a Dzen item that a crawler may not read is an
+            # item Dzen will not take.
+            "X-Robots-Tag": "all",
+        },
+    )
+
+
+def _feed_document(service: AINewsService, settings: Settings, token: str) -> str:
+    account = service.surfaces.dzen_account(token)
+    if account is None:
+        raise HTTPException(status_code=404, detail="feed is not available")
+
+    config = service.surfaces._config(account)
+    author = str(config.get("author_name") or "")
+    items: list[str] = []
+    size = 0
+    for _row, entity_kind, entity_key in service.surfaces.dzen_feed_rows(str(account["surface_id"])):
+        try:
+            payload = service.surfaces.build_payload(account, entity_kind, entity_key)
+            item = build_item(payload, author=author)
+        except (SurfaceError, ValueError):
+            # One unrenderable material must not empty the feed: Dzen would read
+            # the shorter document as a set of deletions.
+            continue
+        size += len(item.encode("utf-8"))
+        if size > MAX_FEED_BYTES:
+            # Dzen gives up on a document over 10 MB, so the oldest items are
+            # dropped rather than the whole feed being lost.
+            break
+        items.append(item)
+
+    base = (settings.public_site_base_url or settings.public_api_base_url or "").rstrip("/")
+    return build_feed(
+        items,
+        channel_title=str(account["title"] or "AI News Desk"),
+        channel_link=base or "https://ainewsdesk.ru",
+        channel_description="Ежедневные материалы об искусственном интеллекте",
+    )
+
+
+@router.get("/feeds/dzen.xml", include_in_schema=False)
+def dzen_feed(
+    request: Request,
+    service: AINewsService = Depends(get_service),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    return _conditional(
+        request, _feed_document(service, settings, ""), "application/rss+xml; charset=utf-8"
+    )
+
+
+@router.get("/feeds/dzen/{token}.xml", include_in_schema=False)
+def dzen_feed_with_token(
+    token: str,
+    request: Request,
+    service: AINewsService = Depends(get_service),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    """The same feed at an unguessable address.
+
+    Not authentication -- Dzen fetches anonymously, so anyone holding the URL can
+    read it. It only keeps the feed from being found by walking the site, which
+    is worth one configuration field and nothing more.
+    """
+
+    return _conditional(
+        request, _feed_document(service, settings, token), "application/rss+xml; charset=utf-8"
+    )
+
+
+_PAGE = """<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>{title}</title>
+<link rel="canonical" href="{url}" />
+<meta property="og:type" content="article" />
+<meta property="og:title" content="{title}" />
+<meta property="og:url" content="{url}" />
+{og_image}
+<style>
+body{{margin:0 auto;padding:24px 16px;max-width:44rem;font:16px/1.6 system-ui,sans-serif;color:#16181d}}
+img{{max-width:100%;height:auto;border-radius:8px}}
+h1{{font-size:1.6rem;line-height:1.25}}
+h2{{font-size:1.15rem;margin-top:1.8em}}
+footer{{margin-top:2.5em;padding-top:1em;border-top:1px solid #dcdfe5;color:#5b6472;font-size:.9rem}}
+</style>
+</head><body>
+<article>
+<h1>{title}</h1>
+{cover}
+{body}
+{sources}
+</article>
+<footer>{credit}</footer>
+</body></html>
+"""
+
+
+@router.get("/news/{slug}", include_in_schema=False)
+def publication_page(
+    slug: str,
+    service: AINewsService = Depends(get_service),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    row = service.surfaces.publication_by_slug(slug)
+    if row is None:
+        raise HTTPException(status_code=404, detail="publication is not available")
+
+    body = str(row["body_ru"] or "")
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    title = lines[0] if lines else "Публикация"
+    url = service.surfaces.public_post_url(str(row["post_date"] or ""), str(row["draft_id"]))
+
+    from app.surfaces.dzen import body_to_html, sources_to_html
+
+    try:
+        links = json.loads(row["source_links_json"] or "[]")
+    except json.JSONDecodeError:
+        links = []
+    try:
+        metadata = json.loads(row["metadata_json"] or "{}")
+    except (json.JSONDecodeError, TypeError):
+        metadata = {}
+
+    cover = service.surfaces.absolute_image_url(row["image_url"])
+    from app.content_generation import generated_by_label
+
+    credit = generated_by_label(
+        str(metadata.get("content_provider") or ""), str(metadata.get("image_provider") or "")
+    )
+    page = _PAGE.format(
+        title=html.escape(title),
+        url=html.escape(url, quote=True),
+        og_image=(
+            f'<meta property="og:image" content="{html.escape(cover, quote=True)}" />'
+            if cover
+            else ""
+        ),
+        cover=f'<img src="{html.escape(cover, quote=True)}" alt="" />' if cover else "",
+        body=body_to_html(body),
+        sources=sources_to_html(links if isinstance(links, list) else []),
+        credit=html.escape(credit),
+    )
+    return Response(
+        content=page,
+        media_type="text/html; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=300", "X-Robots-Tag": "all"},
+    )

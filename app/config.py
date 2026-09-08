@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 from functools import lru_cache
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -9,6 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.auth_passwords import describe_hash_problem
 from app.calendar_logic import normalize_publish_time
+from app.surface_secrets import KEY_BYTES as SURFACE_KEY_BYTES
 
 
 class Settings(BaseSettings):
@@ -210,6 +212,32 @@ class Settings(BaseSettings):
     frontend_base_url: str = ""
     sqlite_path: str = "data/service.sqlite3"
 
+    # Publication surfaces -- Telegram and Dzen. Off by default: an installation
+    # that has not configured a surface must behave exactly as it did before
+    # they existed, and the scheduler must not spend a pass looking for work
+    # that cannot exist.
+    surfaces_enabled: bool = False
+    # Base64 of 32 random bytes; seals surface credentials in SQLite. Kept apart
+    # from `session_secret` because the two have opposite rotation costs:
+    # rotating a session secret signs everyone out and is routine, rotating this
+    # one destroys every stored credential.
+    surface_secret_key: str = ""
+    # How long a dispatch may hold a claim before it is treated as interrupted.
+    # Generous on purpose: the cost of waiting is a late post, and the cost of
+    # deciding too early is a second copy of a post in a public channel.
+    surface_claim_lease_seconds: int = Field(default=300, ge=30, le=3600)
+    surface_max_attempts: int = Field(default=3, ge=1, le=10)
+    surface_retry_base_seconds: int = Field(default=60, ge=10, le=3600)
+    surface_request_timeout_seconds: int = Field(default=30, ge=5, le=120)
+    # Dzen reads the whole feed on every poll and gives up after 10 seconds and
+    # 10 MB, so the window is bounded by item count rather than by history.
+    dzen_feed_max_items: int = Field(default=50, ge=1, le=500)
+    # Where a reader's copy of a publication lives. Dzen requires one article per
+    # resolvable URL on the verified domain, so this is the reader site, not the
+    # API origin -- and the API origin is `noindex` in Caddy, which would make it
+    # the wrong answer even if it resolved.
+    public_site_base_url: str = ""
+
     @field_validator("publish_time")
     @classmethod
     def validate_publish_time(cls, value: str) -> str:
@@ -355,6 +383,29 @@ class Settings(BaseSettings):
                 raise ValueError("cors_allow_origins cannot contain '*' in production")
             if any(not origin.startswith("https://") for origin in self.cors_allow_origins):
                 raise ValueError("production CORS origins must use HTTPS")
+            if self.surfaces_enabled:
+                # Without a key the credentials cannot be sealed, and the only
+                # alternatives are storing a bot token in cleartext or failing at
+                # the moment a moderator saves the form. Refusing here is the one
+                # option that fails before anything is written down.
+                if not self.surface_secret_key:
+                    raise ValueError(
+                        "surface_secret_key is required when surfaces_enabled is true"
+                    )
+                try:
+                    key_length = len(base64.b64decode(self.surface_secret_key, validate=True))
+                except Exception:  # noqa: BLE001 - the reason is the message below
+                    raise ValueError("surface_secret_key must be valid base64") from None
+                if key_length != SURFACE_KEY_BYTES:
+                    raise ValueError(
+                        f"surface_secret_key must decode to {SURFACE_KEY_BYTES} bytes"
+                    )
+                # Telegram fetches a cover by URL and Dzen requires an absolute
+                # `link`; both are unreachable without a public origin.
+                if not self.public_api_base_url.startswith("https://"):
+                    raise ValueError(
+                        "public_api_base_url must be an https origin when surfaces_enabled is true"
+                    )
         return self
 
     def production_warnings(self) -> list[str]:
@@ -386,6 +437,15 @@ class Settings(BaseSettings):
             problems.append(
                 "scheduler_enabled is false in production: no drafts, no publications "
                 "and no retention purge will run"
+            )
+        if self.app_env == "production" and self.surfaces_enabled and not self.public_site_base_url:
+            # A surface still publishes without it, but every post reaches the
+            # reader without a link back and the Dzen feed cannot be built at
+            # all. That is degraded, not dangerous, so it is reported and not
+            # refused.
+            problems.append(
+                "public_site_base_url is empty while surfaces are enabled: publications "
+                "will carry no link back to the site and the Dzen feed cannot be built"
             )
         return problems
 

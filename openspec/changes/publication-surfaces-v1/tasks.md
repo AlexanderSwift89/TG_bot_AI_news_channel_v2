@@ -1,0 +1,93 @@
+# Tasks: publication-surfaces-v1
+
+## Хранение
+
+- [x] T1. Добавить таблицы `surface_accounts`, `surface_publications`, `surface_content` в `init_schema()`.
+      Причина: нумерованная миграция не нужна — `CREATE TABLE IF NOT EXISTS` идемпотентен, backfill отсутствует, «уже сделано» видно из схемы.
+      Проверка: `tests/test_surface_publications.py`.
+- [x] T2. Добавить индексы `idx_surface_publications_due` по `(state, scheduled_at)`, `idx_surface_publications_entity` и `idx_surface_content_entity` по `(entity_kind, entity_key)`.
+      Причина: первый читается на каждом проходе цикла планировщика, остальные два — при каждом выборе черновика на столе.
+- [x] T3. Реализовать `app/surface_secrets.py`: `seal()`, `unseal()`, `generate_key()`, `secret_hint()` на AES-GCM с AAD `kind:surface_id`.
+      Проверка: `tests/test_surface_secrets.py` — в том числе то, что токен не читается в сохранённых байтах и что шифротекст нельзя переставить между строками.
+
+## Порт адаптеров
+
+- [x] T4. Объявить `SurfacePublisher`, `SurfacePayload`, `RenderedPost`, `PublicationReceipt`, `CredentialCheck` и декларативные `SURFACE_KINDS` в `app/surfaces/base.py`.
+      Причина: форма учётных данных, валидация и лимиты адаптера читают одни и те же данные и не могут разойтись.
+- [x] T5. Реализовать `TelegramPublisher`: `getMe`+`getChat` в `check`, `sendPhoto`/`sendMessage` в `publish`, `deleteMessage` в `retract`.
+      Проверка: `tests/test_telegram_render.py`.
+- [x] T6. Реализовать измерение подписи по видимому тексту в кодовых единицах UTF-16 (`visible_length`).
+      Причина: Telegram считает текст после разбора сущностей, разметка в лимит не входит, а эмодзи вне BMP стоит два.
+      Проверка: `::test_markup_does_not_count_against_the_caption_limit`, `::test_an_astral_emoji_counts_as_two_because_the_limit_is_utf16`.
+- [x] T7. Реализовать `DzenPublisher` и сборку ленты: `build_item()`, `build_feed()`, `body_to_html()` через существующие `split_blocks()`/`is_subheading()` из `app/editorial_review.py`.
+      Причина: разбор структуры уже есть и используется редакционным ревью; вторая реализация разошлась бы с первой.
+      Проверка: `tests/test_dzen_feed.py`.
+- [x] T8. Добавить `LocalPublisher` — фейк без сети, аналог `content_provider="local"`.
+- [x] T9. Поднять `is_transient_error()` и `TRANSIENT_ERROR_MARKERS` из `app/content_generation.py` в `app/http_client.py`.
+      Причина: генератор изображений и поверхности задают один вопрос об одних и тех же строках `short_error`; два списка HTTP-кодов разошлись бы.
+
+## Сервисный слой
+
+- [x] T10. Реализовать `SurfaceService` отдельным модулем, а не методами `AINewsService`.
+      Причина: `app/service.py` — крупнейший модуль сервиса, а публикация на поверхность разделяет с генерацией черновика только рукоятку базы.
+- [x] T11. Реализовать цикл «захват под замком → сеть вне замка → запись под замком» (`_claim`, `dispatch_one`, `_record_success`, `_record_failure`).
+      Проверка: `tests/test_surface_dispatch.py::test_a_claim_can_only_be_won_once`, `::test_a_second_pass_does_not_deliver_it_again`.
+- [x] T12. Реализовать `_release_expired_claims()`: прерванный захват уходит в `failed` с `next_attempt_at = NULL`.
+      Причина: у Telegram нет ключа идемпотентности, автоповтор в половине случаев кладёт дубль в публичный канал.
+      Проверка: `::test_an_interrupted_dispatch_stops_and_asks_for_a_human`.
+- [x] T13. Реализовать повтор временных ошибок с экспоненциальной паузой и потолком `SURFACE_MAX_ATTEMPTS`; постоянные ошибки не повторять.
+      Проверка: `::test_a_transient_failure_is_retried_after_a_delay`, `::test_a_permanent_failure_is_not_retried`, `::test_retries_stop_at_the_configured_ceiling`.
+- [x] T14. Реализовать разрешение наследования в `build_payload()` — до вызова адаптера.
+      Причина: адаптер не должен знать, что версии для поверхностей существуют.
+      Проверка: `tests/test_surface_publications.py::test_an_override_replaces_the_body_and_clearing_it_restores_inheritance`.
+- [x] T15. Реализовать `schedule_many()` — веер с общим моментом и раздельной доставкой.
+      Проверка: `::test_the_fan_out_arms_every_surface_at_one_moment`, `tests/test_surface_dispatch.py::test_one_failing_surface_does_not_stop_another`.
+- [x] T16. Реализовать `adapt()` через новый `ContentGenerator.adapt_for_surface()` с промптами под Telegram и Дзен; вызов модели — вне замка.
+- [x] T17. Вызвать `dispatch_due()` из `SchedulerRuntime._loop`, **не** из `run_scheduler_tick()`.
+      Причина: тик `@synchronized`; вызов изнутри держал бы `db.lock` на время каждого обращения к Telegram.
+      Проверка: `tests/test_surface_lock_contention.py` — поведенчески и утверждением по исходному коду.
+
+## Конфигурация
+
+- [x] T18. Добавить `SURFACES_ENABLED`, `SURFACE_SECRET_KEY`, `SURFACE_CLAIM_LEASE_SECONDS`, `SURFACE_MAX_ATTEMPTS`, `SURFACE_RETRY_BASE_SECONDS`, `SURFACE_REQUEST_TIMEOUT_SECONDS`, `DZEN_FEED_MAX_ITEMS`, `PUBLIC_SITE_BASE_URL`.
+- [x] T19. Дополнить `validate_production_hardening()`: при `surfaces_enabled` требовать валидный 32-байтный ключ и `https` в `public_api_base_url`.
+      Причина: без ключа учётные данные негде запечатать, без https Telegram не скачает обложку. Отказ на старте дешевле отказа в момент сохранения формы.
+      Проверка: `tests/test_surface_config.py`.
+- [x] T20. Дополнить `production_warnings()` пустым `public_site_base_url` — это деградация, а не опасность, поэтому предупреждение, а не отказ.
+- [x] T21. Добавить `cryptography>=44.0.0,<49` в `pyproject.toml` с верхней границей, как требуют остальные зависимости.
+
+## API
+
+- [x] T22. Маршруты учётных данных за `admin_auth`: `GET|POST|PATCH|DELETE /api/surfaces`, `POST /api/surfaces/{id}/check`.
+      Проверка: `tests/test_surface_api.py::test_the_shared_token_can_publish_but_cannot_hold_the_credentials`.
+- [x] T23. Маршруты публикации за `moderator_auth`: состояние, версия, адаптация, публикация/планирование, снятие плана и публикации, `POST /ops/surfaces/dispatch`.
+- [x] T24. Никогда не возвращать секрет наружу — только `secret_hint`; отсутствующий `secrets` в запросе означает «оставить сохранённый».
+      Проверка: `::test_the_token_never_comes_back_out_of_the_api`, `::test_editing_a_surface_without_sending_secrets_keeps_the_stored_token`.
+- [x] T25. Вынести ленту и страницы публикаций в `app/api/feeds.py` по образцу `app/api/web.py`; аутентифицированные маршруты оставить внутри `build_app()`.
+      Причина: вынос гейтов `moderator_auth`/`admin_auth` из замыкания — отдельный рефакторинг авторизации со своим риском.
+- [x] T26. Реализовать `ETag` и `304` для ленты — Дзен читает её целиком каждые 2–5 минут.
+- [x] T27. Обновить снимок инвентаря гейтов в `tests/test_auth_matrix.py` с объяснением каждой дельты.
+
+## Кабинет
+
+- [x] T28. Блок «Внешние поверхности» на редакционном столе по образцу `schedule-group`.
+- [x] T29. Диалоги правки версии (со счётчиком знаков) и учётных данных (форма строится по описанию из API).
+- [x] T30. Карточка учётных данных в «Контроле выпуска» под существующим классом `.admin-only`.
+      Причина: гейт по роли в кабинете уже есть; второй механизм был бы лишним.
+- [x] T31. Подтверждение перед публикацией и снятием: обе видит аудитория, а удалить сообщение в Telegram можно только 48 часов.
+- [x] T32. Ключи `surfaces.*` в обоих словарях; статические подписи без плейсхолдеров.
+      Проверка: `tests/test_surface_ui.py`.
+
+## Развёртывание и документация
+
+- [x] T33. Открыть `/feeds/*` и `/news/*` в `deploy/Caddyfile`; остальной домен API остаётся `noindex`.
+      Причина: лента под `noindex` читается, но материалы из неё Дзен выбрасывает молча.
+- [x] T34. Добавить проверки исключения в `deploy/smoke-test.sh`.
+- [x] T35. Написать `docs/deployment/07-surfaces.ru.md` — ручная настройка от бота до подключения ленты; внести в индекс `docs/deployment/README.md`.
+- [x] T36. Описать поверхности в `README.md` и в `.env.example` / `.env.production.example`.
+
+## Открытые вопросы
+
+- [ ] O1. Синтаксис `deploy/Caddyfile` не проверен `caddy validate`: на машине разработки нет запущенного Docker. Проверить до деплоя.
+- [ ] O2. Подтверждение прав на домен в Дзене и набор 10 подписчиков — внешние предусловия, выполняются владельцем канала.
+- [ ] O3. Поверхности для недельного дайджеста: модель данных готова (`entity_kind='digest'`), кабинет и адаптация — нет.

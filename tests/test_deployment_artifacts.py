@@ -158,11 +158,44 @@ def test_production_compose_uses_immutable_external_image_and_persistent_data() 
 
 
 def test_api_proxy_blocks_search_indexing() -> None:
+    """The API domain stays out of search results -- everywhere but two paths.
+
+    The blanket `Disallow` used to be the whole rule. It now carries an
+    exception, because Dzen fetches the RSS feed as an anonymous crawler and
+    follows each item to an article URL: served under `noindex` the import
+    fails silently, with the feed fetched and every item dropped.
+    """
+
     caddyfile = (ROOT / "deploy" / "Caddyfile").read_text(encoding="utf-8")
 
     assert '@robots path /robots.txt' in caddyfile
-    assert 'respond @robots "User-agent: *\\nDisallow: /\\n" 200' in caddyfile
+    assert 'Disallow: /\\n" 200' in caddyfile
     assert 'X-Robots-Tag "noindex, nofollow"' in caddyfile
+    # ...and the default must still be the closed one: the `noindex` header is
+    # bound to everything that is *not* the two crawlable paths, so a new route
+    # is private unless someone deliberately opens it.
+    assert '@private not path /feeds/* /news/*' in caddyfile
+    assert 'header @private X-Robots-Tag "noindex, nofollow"' in caddyfile
+
+
+def test_the_dzen_feed_and_publication_pages_are_crawlable() -> None:
+    """The exception is asserted as well as the rule, on both halves.
+
+    A header exemption without the matching `robots.txt` line, or the reverse,
+    reads as working and is not.
+    """
+
+    caddyfile = (ROOT / "deploy" / "Caddyfile").read_text(encoding="utf-8")
+    smoke_test = (ROOT / "deploy" / "smoke-test.sh").read_text(encoding="utf-8")
+
+    assert '@crawlable path /feeds/* /news/*' in caddyfile
+    assert 'header @crawlable X-Robots-Tag "all"' in caddyfile
+    assert 'Allow: /feeds/' in caddyfile
+    assert 'Allow: /news/' in caddyfile
+    # And the deployment checks it against the running service, because the
+    # Caddyfile is not exercised by any test that runs before it is deployed.
+    assert '"$API_BASE_URL/feeds/dzen.xml"' in smoke_test
+    assert "x-robots-tag: all" in smoke_test
 
 
 def test_deploy_parameterizes_and_verifies_frontend_site_url() -> None:

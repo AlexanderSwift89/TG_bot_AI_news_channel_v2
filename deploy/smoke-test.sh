@@ -101,6 +101,19 @@ esac
 curl --fail --silent --show-error --max-time 20 --retry 3 --head "$API_BASE_URL/healthz" |
   grep --ignore-case --fixed-strings "x-robots-tag: noindex" >/dev/null
 
+# 3a. ...with the two exceptions Dzen needs. It crawls the feed anonymously and
+#     follows each item to an article URL; served with `noindex` the import
+#     fails silently, so the exemption is asserted rather than assumed. The
+#     status does not matter here -- Caddy sets the header either way, and the
+#     paths 404 until a Dzen surface is configured -- only the header does.
+#     `--fail` is omitted for the same reason.
+curl --silent --show-error --max-time 20 --retry 3 --head "$API_BASE_URL/feeds/dzen.xml" |
+  grep --ignore-case --fixed-strings "x-robots-tag: all" >/dev/null
+curl --silent --show-error --max-time 20 --retry 3 --head "$API_BASE_URL/news/probe" |
+  grep --ignore-case --fixed-strings "x-robots-tag: all" >/dev/null
+curl --fail --silent --show-error --max-time 20 --retry 3 "$API_BASE_URL/robots.txt" |
+  grep --fixed-strings "Allow: /feeds/" >/dev/null
+
 if [ -n "$FRONTEND_URL" ]; then
   curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/" >/dev/null
   curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/favicon.ico" >/dev/null

@@ -1422,6 +1422,124 @@
       font-weight: 600;
     }
 
+    /* Publication surfaces. Shares the schedule group's vocabulary on purpose:
+       both answer "when does this go out", and a moderator reading the desk
+       should not have to learn two layouts for one question. */
+    .surface-group {
+      display: grid;
+      gap: 8px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    .surface-list {
+      display: grid;
+      gap: 8px;
+    }
+
+    .surface-row {
+      display: grid;
+      gap: 6px;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface-muted, transparent);
+    }
+
+    .surface-row-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 8px;
+    }
+
+    .surface-name {
+      font-weight: 600;
+    }
+
+    .surface-badge {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--ink-soft);
+    }
+
+    .surface-badge.is-published { color: var(--ok, #1a7f4b); border-color: currentColor; }
+    .surface-badge.is-failed { color: var(--danger, #b3261e); border-color: currentColor; }
+    .surface-badge.is-scheduled { color: var(--ink); border-color: currentColor; }
+
+    .surface-meta,
+    .surface-counter {
+      margin: 0;
+      color: var(--ink-soft);
+      font-size: 12px;
+      line-height: 1.6;
+    }
+
+    .surface-error {
+      margin: 0;
+      color: var(--danger, #b3261e);
+      font-size: 12px;
+      line-height: 1.6;
+    }
+
+    .surface-counter.is-over {
+      color: var(--danger, #b3261e);
+      font-weight: 600;
+    }
+
+    .surface-row-actions,
+    .surface-bulk,
+    .surface-admin-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: end;
+      gap: 8px;
+    }
+
+    .surface-bulk-field {
+      display: grid;
+      gap: 6px;
+      flex: 1 1 220px;
+      min-width: 200px;
+    }
+
+    .surface-bulk-field .label { margin-bottom: 0; }
+
+    .surface-status {
+      margin: 0;
+      color: var(--ink-soft);
+      font-size: 12px;
+      line-height: 1.6;
+    }
+
+    .surface-accounts {
+      display: grid;
+      gap: 8px;
+      margin: 8px 0;
+    }
+
+    .surface-toggle {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 8px 0;
+      font-size: 13px;
+    }
+
+    #surfaceEditBody {
+      width: 100%;
+      min-height: 220px;
+      font: inherit;
+    }
+
+    @media (max-width: 640px) {
+      .surface-bulk { flex-direction: column; align-items: stretch; }
+    }
+
     @media (max-width: 640px) {
       .schedule-controls { flex-direction: column; align-items: stretch; }
       .schedule-controls .btn { width: 100%; }
@@ -1948,6 +2066,24 @@
               Publication follows the calendar rule. Approve the post to set your own time.
             </p>
           </div>
+          <div class="surface-group" role="group" data-i18n-aria="surfaces.group" aria-label="Publication surfaces">
+            <div class="label" data-i18n="surfaces.title">Внешние поверхности</div>
+            <div class="surface-list" id="surfaceList">
+              <p class="provider-hint" data-i18n="surfaces.loading">Загружаем поверхности…</p>
+            </div>
+            <div class="surface-bulk">
+              <div class="surface-bulk-field">
+                <label class="label" for="surfaceBulkAt" id="surfaceBulkAtLabel" data-i18n="surfaces.at">Дата и время</label>
+                <input class="auth-input" id="surfaceBulkAt" type="datetime-local" step="60"
+                       aria-describedby="surfaceStatus" />
+              </div>
+              <button class="btn approve" id="surfacePublishAllBtn" type="button" data-i18n="surfaces.publishAll">Опубликовать везде</button>
+              <button class="btn" id="surfaceScheduleAllBtn" type="button" data-i18n="surfaces.scheduleAll">Запланировать везде</button>
+            </div>
+            <p class="surface-status" id="surfaceStatus" role="status" data-i18n="surfaces.hint">
+              Каждая поверхность публикуется независимо: со своей версией текста и в своё время.
+            </p>
+          </div>
         </div>
 
         <div class="history" id="historyBox" data-i18n="common.historyEmpty">
@@ -2129,6 +2265,19 @@
             <button class="btn" id="resetQuotaBtn" type="button" data-i18n="quota.reset">Вернуть из конфигурации</button>
           </div>
           <p class="provider-hint" id="quotaHint" role="status" data-i18n="quota.loading">Загружаем языковую квоту…</p>
+        </div>
+
+        <div class="label admin-only hidden" style="margin-top: 16px;" data-i18n="surfaces.settingsTitle">Поверхности публикации</div>
+        <div class="admin-only hidden" id="surfaceAdminBox">
+          <p class="topics-lede" data-i18n="surfaces.settingsLede">
+            Учётные данные хранятся в базе в зашифрованном виде и никогда не возвращаются наружу — в кабинете видны только последние знаки.
+          </p>
+          <div class="surface-accounts" id="surfaceAccounts"></div>
+          <div class="surface-admin-actions">
+            <select class="auth-input" id="surfaceKindSelect" data-i18n-aria="surfaces.kind" aria-label="Тип поверхности"></select>
+            <button class="btn" id="surfaceAddBtn" type="button" data-i18n="surfaces.add">Добавить поверхность</button>
+          </div>
+          <p class="provider-hint" id="surfaceAdminHint" role="status"></p>
         </div>
 
         <div class="label" style="margin-top: 16px;" data-i18n="ops.audit">Reliability and audit</div>
@@ -2384,6 +2533,42 @@
     <p data-i18n="footer.tagline">AI News Desk — обзор новостей об искусственном интеллекте.</p>
     <button class="footer-signin" id="openSignInBtn" type="button" data-i18n="footer.signIn">Вход для редакции</button>
   </footer>
+  <dialog class="auth-dialog" id="surfaceEditDialog" aria-labelledby="surfaceEditTitle">
+    <form method="dialog" class="auth-form" id="surfaceEditForm">
+      <h2 class="title" id="surfaceEditTitle" data-i18n="surfaces.editTitle">Версия для поверхности</h2>
+      <p class="provider-hint" id="surfaceEditLede"></p>
+      <label class="label" for="surfaceEditBody" data-i18n="surfaces.editBody">Текст публикации</label>
+      <textarea id="surfaceEditBody" rows="14" aria-describedby="surfaceEditCounter"></textarea>
+      <p class="surface-counter" id="surfaceEditCounter" role="status"></p>
+      <div class="auth-actions">
+        <button class="btn approve" id="surfaceEditSaveBtn" type="button" data-i18n="surfaces.editSave">Сохранить версию</button>
+        <button class="btn" id="surfaceEditAdaptBtn" type="button" data-i18n="surfaces.adapt">Адаптировать</button>
+        <button class="btn" id="surfaceEditClearBtn" type="button" data-i18n="surfaces.editClear">Вернуть общий текст</button>
+        <button class="btn" id="surfaceEditCancelBtn" type="button" value="cancel" data-i18n="surfaces.editCancel">Закрыть</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="auth-dialog" id="surfaceAccountDialog" aria-labelledby="surfaceAccountTitle">
+    <form method="dialog" class="auth-form" id="surfaceAccountForm">
+      <h2 class="title" id="surfaceAccountTitle" data-i18n="surfaces.accountTitle">Учётные данные поверхности</h2>
+      <label class="label" for="surfaceAccountName" data-i18n="surfaces.name">Название</label>
+      <input class="auth-input" id="surfaceAccountName" type="text" autocomplete="off" />
+      <div id="surfaceAccountFields"></div>
+      <label class="surface-toggle">
+        <input type="checkbox" id="surfaceAccountEnabled" checked />
+        <span data-i18n="surfaces.enabled">Публиковать на эту поверхность</span>
+      </label>
+      <p class="provider-hint" id="surfaceAccountHint" role="status"></p>
+      <div class="auth-actions">
+        <button class="btn approve" id="surfaceAccountSaveBtn" type="button" data-i18n="surfaces.save">Сохранить</button>
+        <button class="btn" id="surfaceAccountCheckBtn" type="button" data-i18n="surfaces.check">Проверить связь</button>
+        <button class="btn reject" id="surfaceAccountDeleteBtn" type="button" data-i18n="surfaces.delete">Удалить</button>
+        <button class="btn" id="surfaceAccountCancelBtn" type="button" value="cancel" data-i18n="surfaces.editCancel">Закрыть</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog class="auth-dialog" id="authDialog" aria-labelledby="authDialogTitle">
     <form class="auth-box" id="authForm">
       <div class="auth-dialog-head">
@@ -2952,6 +3137,64 @@
         "ops.idempotencyText": "Повтор запроса решения не меняет итоговое состояние.",
         "ops.latestPrompts": "Промпты последнего черновика",
         "ops.promptsLoading": "Загружаем промпты…",
+        "surfaces.group": "Внешние поверхности",
+        "surfaces.title": "Внешние поверхности",
+        "surfaces.loading": "Загружаем поверхности…",
+        "surfaces.none": "Ни одна внешняя поверхность не настроена. Администратор добавляет их в разделе «Контроль выпуска».",
+        "surfaces.off": "Публикация на внешние поверхности выключена в конфигурации сервиса (SURFACES_ENABLED).",
+        "surfaces.hint": "Каждая поверхность публикуется независимо: со своей версией текста и в своё время.",
+        "surfaces.at": "Дата и время",
+        "surfaces.atZone": "Дата и время ({timezone})",
+        "surfaces.publishAll": "Опубликовать везде",
+        "surfaces.scheduleAll": "Запланировать везде",
+        "surfaces.adapt": "Адаптировать",
+        "surfaces.edit": "Править версию",
+        "surfaces.publish": "Опубликовать",
+        "surfaces.schedule": "Запланировать",
+        "surfaces.unschedule": "Снять план",
+        "surfaces.retract": "Снять публикацию",
+        "surfaces.retry": "Повторить",
+        "surfaces.stateIdle": "не запланирована",
+        "surfaces.stateScheduled": "запланирована на {when}",
+        "surfaces.stateClaimed": "отправляется…",
+        "surfaces.statePublished": "опубликована",
+        "surfaces.stateFailed": "ошибка",
+        "surfaces.stateRetracted": "снята",
+        "surfaces.pullNote": "Дзен забирает материал из ленты сам, в течение 2–5 минут после назначенного времени.",
+        "surfaces.inherited": "наследует общий текст",
+        "surfaces.overridden": "своя версия ({source})",
+        "surfaces.sourceManual": "вручную",
+        "surfaces.confirmPublish": "Опубликовать материал на поверхности «{title}»? Это увидят подписчики.",
+        "surfaces.confirmPublishAll": "Опубликовать материал на всех поверхностях ({count})? Это увидят подписчики.",
+        "surfaces.confirmRetract": "Снять публикацию с поверхности «{title}»?",
+        "surfaces.confirmDelete": "Удалить поверхность «{title}» вместе с её публикациями и версиями?",
+        "surfaces.editTitle": "Версия для поверхности",
+        "surfaces.editBody": "Текст публикации",
+        "surfaces.editSave": "Сохранить версию",
+        "surfaces.editClear": "Вернуть общий текст",
+        "surfaces.editCancel": "Закрыть",
+        "surfaces.counter": "{count} из {limit} знаков",
+        "surfaces.counterOver": "{count} из {limit} знаков — длиннее лимита поверхности",
+        "surfaces.settingsTitle": "Поверхности публикации",
+        "surfaces.settingsLede": "Учётные данные хранятся в базе в зашифрованном виде и никогда не возвращаются наружу — в кабинете видны только последние знаки.",
+        "surfaces.accountTitle": "Учётные данные поверхности",
+        "surfaces.add": "Добавить поверхность",
+        "surfaces.save": "Сохранить",
+        "surfaces.delete": "Удалить",
+        "surfaces.check": "Проверить связь",
+        "surfaces.checking": "Проверяем связь…",
+        "surfaces.enabled": "Публиковать на эту поверхность",
+        "surfaces.kind": "Тип поверхности",
+        "surfaces.name": "Название",
+        "surfaces.secretStored": "Сохранено ({hint}). Оставьте поле пустым, чтобы не менять.",
+        "surfaces.feedUrl": "Адрес ленты для Дзен Студии: {url}",
+        "surfaces.statusOk": "связь есть",
+        "surfaces.statusFailed": "ошибка связи",
+        "surfaces.statusUnverified": "связь не проверена",
+        "surfaces.saved": "Сохранено.",
+        "surfaces.deleted": "Поверхность удалена.",
+        "surfaces.adapting": "Адаптируем текст под поверхность…",
+        "surfaces.working": "Выполняем…",
         "footer.tagline": "AI News Desk — обзор новостей об искусственном интеллекте.",
         "footer.signIn": "Вход для редакции",
       },
@@ -3444,6 +3687,64 @@
         "ops.idempotencyText": "Repeating a decision request does not change the final state.",
         "ops.latestPrompts": "Latest draft prompts",
         "ops.promptsLoading": "Loading prompt logs…",
+        "surfaces.group": "Publication surfaces",
+        "surfaces.title": "Publication surfaces",
+        "surfaces.loading": "Loading surfaces…",
+        "surfaces.none": "No external surface is configured. An administrator adds them under Release control.",
+        "surfaces.off": "Publishing to external surfaces is switched off in the service configuration (SURFACES_ENABLED).",
+        "surfaces.hint": "Every surface publishes independently: its own version of the text, at its own time.",
+        "surfaces.at": "Date and time",
+        "surfaces.atZone": "Date and time ({timezone})",
+        "surfaces.publishAll": "Publish everywhere",
+        "surfaces.scheduleAll": "Schedule everywhere",
+        "surfaces.adapt": "Adapt",
+        "surfaces.edit": "Edit version",
+        "surfaces.publish": "Publish",
+        "surfaces.schedule": "Schedule",
+        "surfaces.unschedule": "Cancel schedule",
+        "surfaces.retract": "Retract",
+        "surfaces.retry": "Retry",
+        "surfaces.stateIdle": "not scheduled",
+        "surfaces.stateScheduled": "scheduled for {when}",
+        "surfaces.stateClaimed": "sending…",
+        "surfaces.statePublished": "published",
+        "surfaces.stateFailed": "failed",
+        "surfaces.stateRetracted": "retracted",
+        "surfaces.pullNote": "Dzen collects the material from the feed itself, within 2-5 minutes of the scheduled time.",
+        "surfaces.inherited": "inherits the shared text",
+        "surfaces.overridden": "own version ({source})",
+        "surfaces.sourceManual": "manual",
+        "surfaces.confirmPublish": "Publish this material to «{title}»? Subscribers will see it.",
+        "surfaces.confirmPublishAll": "Publish this material to all {count} surfaces? Subscribers will see it.",
+        "surfaces.confirmRetract": "Retract the publication from «{title}»?",
+        "surfaces.confirmDelete": "Delete the surface «{title}» along with its publications and versions?",
+        "surfaces.editTitle": "Version for this surface",
+        "surfaces.editBody": "Publication text",
+        "surfaces.editSave": "Save version",
+        "surfaces.editClear": "Restore the shared text",
+        "surfaces.editCancel": "Close",
+        "surfaces.counter": "{count} of {limit} characters",
+        "surfaces.counterOver": "{count} of {limit} characters — over this surface's limit",
+        "surfaces.settingsTitle": "Publication surfaces",
+        "surfaces.settingsLede": "Credentials are stored encrypted and never returned by the API — the console shows only the last few characters.",
+        "surfaces.accountTitle": "Surface credentials",
+        "surfaces.add": "Add a surface",
+        "surfaces.save": "Save",
+        "surfaces.delete": "Delete",
+        "surfaces.check": "Test connection",
+        "surfaces.checking": "Testing the connection…",
+        "surfaces.enabled": "Publish to this surface",
+        "surfaces.kind": "Surface type",
+        "surfaces.name": "Name",
+        "surfaces.secretStored": "Stored ({hint}). Leave empty to keep it.",
+        "surfaces.feedUrl": "Feed address for Dzen Studio: {url}",
+        "surfaces.statusOk": "connection works",
+        "surfaces.statusFailed": "connection failed",
+        "surfaces.statusUnverified": "connection not tested",
+        "surfaces.saved": "Saved.",
+        "surfaces.deleted": "Surface deleted.",
+        "surfaces.adapting": "Adapting the text for this surface…",
+        "surfaces.working": "Working…",
         "footer.tagline": "AI News Desk — a review of artificial intelligence news.",
         "footer.signIn": "Editorial sign-in",
       },
@@ -4451,6 +4752,12 @@
       scheduleAtLabel.textContent = timezone
         ? t("schedule.field", { timezone })
         : t("schedule.fieldPlain");
+      const surfaceBulkAtLabel = document.getElementById("surfaceBulkAtLabel");
+      if (surfaceBulkAtLabel) {
+        surfaceBulkAtLabel.textContent = timezone
+          ? t("surfaces.atZone", { timezone })
+          : t("surfaces.at");
+      }
       const armedLocal = (draft && draft.scheduled_publish_at_local) || "";
       if (!scheduleInputDirty) {
         scheduleAtInput.value = armedLocal;
@@ -4518,9 +4825,520 @@
       accountTabs.forEach((tab) => tab.classList.toggle("hidden", !hasAccount));
       accountTabs.forEach((tab) => tab.setAttribute("aria-disabled", String(!hasAccount)));
       adminOnlyNodes.forEach((node) => node.classList.toggle("hidden", !isAdmin));
+      if (isModeratorAuthorized) void loadSurfaceAccounts();
       guestOnlyNodes.forEach((node) => node.classList.toggle("hidden", isModeratorAuthorized));
       refreshYandexSignInButton();
       if (isModeratorAuthorized) closeAuthDialog();
+    }
+
+    // --- Publication surfaces ------------------------------------------------
+    //
+    // The desk shows one row per configured surface, each with its own state,
+    // its own moment and its own version of the text. The website is not one of
+    // them: it keeps the Decision and Visibility groups above, because its
+    // publication means something different -- a row in `published_posts`
+    // rather than an outbound delivery.
+
+    let surfaceKinds = [];
+    let surfaceAccounts = [];
+    let surfaceEntries = [];
+    let surfacesEnabled = false;
+    let surfaceEntityKey = null;
+    let surfaceEditContext = null;
+    let surfaceAccountContext = null;
+
+    const surfaceList = document.getElementById("surfaceList");
+    const surfaceStatus = document.getElementById("surfaceStatus");
+    const surfaceBulkAt = document.getElementById("surfaceBulkAt");
+    const surfaceEditDialog = document.getElementById("surfaceEditDialog");
+    const surfaceEditBody = document.getElementById("surfaceEditBody");
+    const surfaceEditCounter = document.getElementById("surfaceEditCounter");
+    const surfaceEditLede = document.getElementById("surfaceEditLede");
+    const surfaceAccountDialog = document.getElementById("surfaceAccountDialog");
+    const surfaceAccountFields = document.getElementById("surfaceAccountFields");
+    const surfaceAccountHint = document.getElementById("surfaceAccountHint");
+    const surfaceAdminHint = document.getElementById("surfaceAdminHint");
+
+    function surfaceStateLabel(entry) {
+      if (entry.state === "scheduled") {
+        return t("surfaces.stateScheduled", {
+          when: entry.scheduled_at_local || entry.scheduled_at,
+        });
+      }
+      const key = {
+        idle: "surfaces.stateIdle",
+        claimed: "surfaces.stateClaimed",
+        published: "surfaces.statePublished",
+        failed: "surfaces.stateFailed",
+        retracted: "surfaces.stateRetracted",
+      }[entry.state];
+      return key ? t(key) : entry.state;
+    }
+
+    function renderSurfaceList() {
+      if (!surfaceList) return;
+      surfaceList.replaceChildren();
+      if (!surfacesEnabled) {
+        const note = document.createElement("p");
+        note.className = "provider-hint";
+        note.textContent = t("surfaces.off");
+        surfaceList.append(note);
+        return;
+      }
+      if (!surfaceEntries.length) {
+        const note = document.createElement("p");
+        note.className = "provider-hint";
+        note.textContent = t("surfaces.none");
+        surfaceList.append(note);
+        return;
+      }
+
+      surfaceEntries.forEach((entry) => {
+        const row = document.createElement("div");
+        row.className = "surface-row";
+
+        const head = document.createElement("div");
+        head.className = "surface-row-head";
+        const name = document.createElement("span");
+        name.className = "surface-name";
+        name.textContent = entry.title;
+        const badge = document.createElement("span");
+        badge.className = "surface-badge is-" + entry.state;
+        badge.textContent = surfaceStateLabel(entry);
+        head.append(name, badge);
+        if (entry.external_url) {
+          const link = document.createElement("a");
+          link.href = entry.external_url;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = entry.external_url;
+          head.append(link);
+        }
+        row.append(head);
+
+        const meta = document.createElement("p");
+        meta.className = "surface-meta";
+        const version = entry.has_override
+          ? t("surfaces.overridden", {
+              source: entry.adapted_by === "manual"
+                ? t("surfaces.sourceManual")
+                : entry.adapted_by,
+            })
+          : t("surfaces.inherited");
+        // A pull surface cannot promise a minute, and this row is the only
+        // place a moderator would find that out before it matters.
+        meta.textContent = entry.delivery === "pull"
+          ? version + " · " + t("surfaces.pullNote")
+          : version;
+        row.append(meta);
+
+        if (entry.last_error) {
+          const error = document.createElement("p");
+          error.className = "surface-error";
+          error.textContent = entry.last_error;
+          row.append(error);
+        }
+
+        const actions = document.createElement("div");
+        actions.className = "surface-row-actions";
+        const available = new Set(entry.actions || []);
+        const buttons = [
+          ["adapt", "surfaces.adapt"],
+          ["edit", "surfaces.edit"],
+          ["publish", "surfaces.publish"],
+          ["unschedule", "surfaces.unschedule"],
+          ["retract", "surfaces.retract"],
+        ];
+        buttons.forEach((pair) => {
+          const action = pair[0];
+          if (!available.has(action)) return;
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = action === "publish" ? "btn approve" : "btn";
+          button.textContent = t(pair[1]);
+          button.addEventListener("click", () => runSurfaceAction(entry, action));
+          actions.append(button);
+        });
+        row.append(actions);
+        surfaceList.append(row);
+      });
+    }
+
+    async function loadSurfaces(draftId) {
+      surfaceEntityKey = draftId || null;
+      if (!draftId || !isModeratorAuthorized) {
+        surfaceEntries = [];
+        renderSurfaceList();
+        return;
+      }
+      try {
+        const payload = await apiFetch(
+          "/api/moderation/" + encodeURIComponent(draftId) + "/surfaces?entity_kind=post",
+        );
+        surfaceEntries = payload.surfaces || [];
+        renderSurfaceList();
+      } catch (error) {
+        surfaceEntries = [];
+        renderSurfaceList();
+        if (surfaceStatus) surfaceStatus.textContent = error.message;
+      }
+    }
+
+    async function runSurfaceAction(entry, action) {
+      if (!surfaceEntityKey) return;
+      const base = "/api/moderation/" + encodeURIComponent(surfaceEntityKey) + "/surfaces";
+
+      if (action === "edit") {
+        openSurfaceEditor(entry);
+        return;
+      }
+      // Publishing reaches subscribers and a retraction is bounded by the
+      // surface's own window, so both ask first. The generation buttons do not:
+      // they change a draft nobody outside the desk has seen.
+      if (action === "publish"
+        && !window.confirm(t("surfaces.confirmPublish", { title: entry.title }))) {
+        return;
+      }
+      if (action === "retract"
+        && !window.confirm(t("surfaces.confirmRetract", { title: entry.title }))) {
+        return;
+      }
+
+      surfaceStatus.textContent = t(action === "adapt" ? "surfaces.adapting" : "surfaces.working");
+      try {
+        if (action === "adapt") {
+          await apiFetch(base + "/" + encodeURIComponent(entry.surface_id) + "/adapt", {
+            method: "POST",
+            body: JSON.stringify({ entity_kind: "post" }),
+          });
+        } else if (action === "publish") {
+          await apiFetch(base + "/publish", {
+            method: "POST",
+            body: JSON.stringify({ entity_kind: "post", surface_ids: [entry.surface_id] }),
+          });
+        } else if (action === "unschedule" || action === "retract") {
+          await apiFetch(
+            base + "/" + encodeURIComponent(entry.surface_id) + "/" + action,
+            { method: "POST", body: JSON.stringify({ entity_kind: "post" }) },
+          );
+        }
+        surfaceStatus.textContent = t("surfaces.hint");
+      } catch (error) {
+        surfaceStatus.textContent = error.message;
+      }
+      await loadSurfaces(surfaceEntityKey);
+    }
+
+    async function publishToAllSurfaces(scheduled) {
+      if (!surfaceEntityKey || !surfaceEntries.length) return;
+      const publishAt = scheduled && surfaceBulkAt ? surfaceBulkAt.value : "";
+      if (scheduled && !publishAt) {
+        surfaceStatus.textContent = t("schedule.missingValue");
+        return;
+      }
+      if (!scheduled && !window.confirm(
+        t("surfaces.confirmPublishAll", { count: surfaceEntries.length }),
+      )) {
+        return;
+      }
+      surfaceStatus.textContent = t("surfaces.working");
+      const body = { entity_kind: "post", surface_ids: [] };
+      if (publishAt) body.publish_at = publishAt;
+      try {
+        await apiFetch(
+          "/api/moderation/" + encodeURIComponent(surfaceEntityKey) + "/surfaces/publish",
+          { method: "POST", body: JSON.stringify(body) },
+        );
+        surfaceStatus.textContent = t("surfaces.hint");
+      } catch (error) {
+        surfaceStatus.textContent = error.message;
+      }
+      await loadSurfaces(surfaceEntityKey);
+    }
+
+    function updateSurfaceCounter() {
+      if (!surfaceEditContext) return;
+      const limit = surfaceEditContext.adapt_budget || surfaceEditContext.body_limit || 0;
+      const count = surfaceEditBody.value.length;
+      const over = limit > 0 && count > limit;
+      surfaceEditCounter.textContent = t(over ? "surfaces.counterOver" : "surfaces.counter", {
+        count: count,
+        limit: limit,
+      });
+      surfaceEditCounter.classList.toggle("is-over", over);
+    }
+
+    function openSurfaceEditor(entry) {
+      surfaceEditContext = entry;
+      surfaceEditLede.textContent = entry.title;
+      surfaceEditBody.value = entry.override_body || "";
+      updateSurfaceCounter();
+      surfaceEditDialog.showModal();
+    }
+
+    async function saveSurfaceVersion(body) {
+      if (!surfaceEditContext || !surfaceEntityKey) return;
+      const path = "/api/moderation/" + encodeURIComponent(surfaceEntityKey)
+        + "/surfaces/" + encodeURIComponent(surfaceEditContext.surface_id) + "/content";
+      try {
+        await apiFetch(path, {
+          method: "PUT",
+          body: JSON.stringify({ entity_kind: "post", body: body }),
+        });
+        surfaceEditDialog.close();
+        await loadSurfaces(surfaceEntityKey);
+      } catch (error) {
+        surfaceEditCounter.textContent = error.message;
+      }
+    }
+
+    // --- Surface credentials (administrator only) ---------------------------
+
+    function renderSurfaceAccounts() {
+      const box = document.getElementById("surfaceAccounts");
+      if (!box) return;
+      box.replaceChildren();
+      surfaceAccounts.forEach((account) => {
+        const row = document.createElement("div");
+        row.className = "surface-row";
+
+        const head = document.createElement("div");
+        head.className = "surface-row-head";
+        const name = document.createElement("span");
+        name.className = "surface-name";
+        name.textContent = account.title + " · " + account.kind;
+        const badge = document.createElement("span");
+        const statusKey = {
+          ok: "surfaces.statusOk",
+          failed: "surfaces.statusFailed",
+        }[account.status] || "surfaces.statusUnverified";
+        badge.className = account.status === "ok"
+          ? "surface-badge is-published"
+          : account.status === "failed"
+            ? "surface-badge is-failed"
+            : "surface-badge";
+        badge.textContent = t(statusKey);
+        head.append(name, badge);
+        row.append(head);
+
+        if (account.status_detail) {
+          const detail = document.createElement("p");
+          detail.className = "surface-meta";
+          detail.textContent = account.status_detail;
+          row.append(detail);
+        }
+        if (account.feed_url) {
+          const feed = document.createElement("p");
+          feed.className = "surface-meta";
+          feed.textContent = t("surfaces.feedUrl", { url: account.feed_url });
+          row.append(feed);
+        }
+
+        const actions = document.createElement("div");
+        actions.className = "surface-row-actions";
+        const edit = document.createElement("button");
+        edit.type = "button";
+        edit.className = "btn";
+        edit.textContent = t("surfaces.save");
+        edit.addEventListener("click", () => openSurfaceAccountDialog(account.kind, account));
+        actions.append(edit);
+        row.append(actions);
+        box.append(row);
+      });
+    }
+
+    function openSurfaceAccountDialog(kind, account) {
+      const spec = surfaceKinds.find((entry) => entry.kind === kind);
+      if (!spec) return;
+      surfaceAccountContext = { kind: kind, account: account || null };
+      document.getElementById("surfaceAccountName").value = account ? account.title : "";
+      document.getElementById("surfaceAccountEnabled").checked = account ? account.enabled : true;
+      surfaceAccountHint.textContent = "";
+      surfaceAccountFields.replaceChildren();
+
+      spec.config_fields.concat(spec.secret_fields).forEach((field) => {
+        const label = document.createElement("label");
+        label.className = "label";
+        label.setAttribute("for", "surfaceField_" + field.name);
+        label.textContent = currentLanguage === "en" ? field.label_en : field.label_ru;
+        const input = document.createElement("input");
+        input.className = "auth-input";
+        input.id = "surfaceField_" + field.name;
+        input.dataset.fieldName = field.name;
+        input.dataset.secret = String(field.secret);
+        // A secret is never sent to the browser, so the field starts empty and
+        // an empty field means "keep what is stored" rather than "erase it".
+        input.type = field.secret ? "password" : "text";
+        input.autocomplete = "off";
+        input.placeholder = field.placeholder || "";
+        if (!field.secret && account) {
+          input.value = (account.config || {})[field.name] || "";
+        }
+        surfaceAccountFields.append(label, input);
+        if (field.secret && account && account.secret_hint) {
+          const hint = document.createElement("p");
+          hint.className = "surface-meta";
+          hint.textContent = t("surfaces.secretStored", { hint: account.secret_hint });
+          surfaceAccountFields.append(hint);
+        }
+      });
+
+      document.getElementById("surfaceAccountDeleteBtn").classList.toggle("hidden", !account);
+      document.getElementById("surfaceAccountCheckBtn").classList.toggle("hidden", !account);
+      surfaceAccountDialog.showModal();
+    }
+
+    function collectSurfaceAccountForm() {
+      const config = {};
+      const secrets = {};
+      surfaceAccountFields.querySelectorAll("input[data-field-name]").forEach((input) => {
+        const value = input.value.trim();
+        if (input.dataset.secret === "true") {
+          if (value) secrets[input.dataset.fieldName] = value;
+        } else {
+          config[input.dataset.fieldName] = value;
+        }
+      });
+      const payload = {
+        kind: surfaceAccountContext.kind,
+        title: document.getElementById("surfaceAccountName").value.trim(),
+        enabled: document.getElementById("surfaceAccountEnabled").checked,
+        config: config,
+      };
+      // Omitted entirely rather than sent empty: the API reads a missing
+      // `secrets` as "leave the stored credential alone".
+      if (Object.keys(secrets).length) payload.secrets = secrets;
+      return payload;
+    }
+
+    async function loadSurfaceAccounts() {
+      if (!isModeratorAuthorized) return;
+      try {
+        const payload = await apiFetch("/api/surfaces");
+        surfaceAccounts = payload.surfaces || [];
+        surfaceKinds = payload.kinds || [];
+        surfacesEnabled = Boolean(payload.enabled);
+        renderSurfaceAccounts();
+        const select = document.getElementById("surfaceKindSelect");
+        if (select && !select.options.length) {
+          surfaceKinds.forEach((spec) => {
+            const option = document.createElement("option");
+            option.value = spec.kind;
+            option.textContent = currentLanguage === "en" ? spec.title_en : spec.title_ru;
+            select.append(option);
+          });
+        }
+      } catch (error) {
+        // A moderator without administrator rights simply has no panel here.
+      }
+    }
+
+    function bindSurfaceControls() {
+      const publishAllBtn = document.getElementById("surfacePublishAllBtn");
+      if (publishAllBtn) {
+        publishAllBtn.addEventListener("click", () => publishToAllSurfaces(false));
+      }
+      const scheduleAllBtn = document.getElementById("surfaceScheduleAllBtn");
+      if (scheduleAllBtn) {
+        scheduleAllBtn.addEventListener("click", () => publishToAllSurfaces(true));
+      }
+      if (surfaceEditBody) surfaceEditBody.addEventListener("input", updateSurfaceCounter);
+
+      const saveBtn = document.getElementById("surfaceEditSaveBtn");
+      if (saveBtn) saveBtn.addEventListener("click", () => saveSurfaceVersion(surfaceEditBody.value));
+      const clearBtn = document.getElementById("surfaceEditClearBtn");
+      if (clearBtn) clearBtn.addEventListener("click", () => saveSurfaceVersion(""));
+      const cancelBtn = document.getElementById("surfaceEditCancelBtn");
+      if (cancelBtn) cancelBtn.addEventListener("click", () => surfaceEditDialog.close());
+
+      const adaptBtn = document.getElementById("surfaceEditAdaptBtn");
+      if (adaptBtn) {
+        adaptBtn.addEventListener("click", async () => {
+          if (!surfaceEditContext) return;
+          surfaceEditCounter.textContent = t("surfaces.adapting");
+          await runSurfaceAction(surfaceEditContext, "adapt");
+          const refreshed = surfaceEntries.find(
+            (entry) => entry.surface_id === surfaceEditContext.surface_id,
+          );
+          if (refreshed) {
+            surfaceEditContext = refreshed;
+            surfaceEditBody.value = refreshed.override_body || "";
+          }
+          updateSurfaceCounter();
+        });
+      }
+
+      const addBtn = document.getElementById("surfaceAddBtn");
+      if (addBtn) {
+        addBtn.addEventListener("click", () => {
+          const select = document.getElementById("surfaceKindSelect");
+          if (select && select.value) openSurfaceAccountDialog(select.value, null);
+        });
+      }
+      const accountCancel = document.getElementById("surfaceAccountCancelBtn");
+      if (accountCancel) accountCancel.addEventListener("click", () => surfaceAccountDialog.close());
+
+      const accountSave = document.getElementById("surfaceAccountSaveBtn");
+      if (accountSave) {
+        accountSave.addEventListener("click", async () => {
+          const payload = collectSurfaceAccountForm();
+          const account = surfaceAccountContext.account;
+          const path = account
+            ? "/api/surfaces/" + encodeURIComponent(account.surface_id)
+            : "/api/surfaces";
+          try {
+            await apiFetch(path, {
+              method: account ? "PATCH" : "POST",
+              body: JSON.stringify(payload),
+            });
+            surfaceAccountDialog.close();
+            surfaceAdminHint.textContent = t("surfaces.saved");
+            await loadSurfaceAccounts();
+            if (surfaceEntityKey) await loadSurfaces(surfaceEntityKey);
+          } catch (error) {
+            surfaceAccountHint.textContent = error.message;
+          }
+        });
+      }
+
+      const accountCheck = document.getElementById("surfaceAccountCheckBtn");
+      if (accountCheck) {
+        accountCheck.addEventListener("click", async () => {
+          const account = surfaceAccountContext ? surfaceAccountContext.account : null;
+          if (!account) return;
+          surfaceAccountHint.textContent = t("surfaces.checking");
+          try {
+            const result = await apiFetch(
+              "/api/surfaces/" + encodeURIComponent(account.surface_id) + "/check",
+              { method: "POST" },
+            );
+            surfaceAccountHint.textContent = result.status_detail || t("surfaces.statusOk");
+            await loadSurfaceAccounts();
+          } catch (error) {
+            surfaceAccountHint.textContent = error.message;
+          }
+        });
+      }
+
+      const accountDelete = document.getElementById("surfaceAccountDeleteBtn");
+      if (accountDelete) {
+        accountDelete.addEventListener("click", async () => {
+          const account = surfaceAccountContext ? surfaceAccountContext.account : null;
+          if (!account) return;
+          if (!window.confirm(t("surfaces.confirmDelete", { title: account.title }))) return;
+          try {
+            await apiFetch("/api/surfaces/" + encodeURIComponent(account.surface_id), {
+              method: "DELETE",
+            });
+            surfaceAccountDialog.close();
+            surfaceAdminHint.textContent = t("surfaces.deleted");
+            await loadSurfaceAccounts();
+            if (surfaceEntityKey) await loadSurfaces(surfaceEntityKey);
+          } catch (error) {
+            surfaceAccountHint.textContent = error.message;
+          }
+        });
+      }
     }
 
     async function checkAuth() {
@@ -4917,6 +5735,11 @@
     }
 
     function renderDraftDetails(draft) {
+      // Surfaces follow the selection. Fire-and-forget because this function is
+      // synchronous and the surface rows render on their own once they arrive;
+      // making the whole card wait on a network call would stall the text a
+      // moderator is here to read.
+      void loadSurfaces(draft ? draft.draft_id : null);
       if (!draft) {
         document.getElementById("draftLabel").textContent = t("desk.draftNone");
         document.getElementById("draftTitle").textContent = t("desk.draftTitle");
@@ -8043,6 +8866,9 @@
       // flashes the Russian defaults baked into the markup.
       setLanguage(currentLanguage, { persist: false });
       refreshAuthUi();
+      // Before the session check, so the controls are live by the time
+      // `checkAuth` reveals the desk to a moderator who is already signed in.
+      bindSurfaceControls();
       // The Yandex handshake returns here carrying its outcome in the fragment,
       // and the cookie it set is already in place -- so this runs before the
       // session check, and the fragment is cleared before the deep-link test

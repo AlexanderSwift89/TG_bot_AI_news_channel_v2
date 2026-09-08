@@ -301,13 +301,21 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     for gates in _gate_map(app).values():
         counts[gates] = counts.get(gates, 0) + 1
 
-    assert counts[frozenset({"moderator_auth"})] == 50
-    # 28 ungated: the public feed, the health probes, the static assets and
-    # `/api/images/{image_id}`, which serves cover bytes and is deliberately
-    # open -- the cover is already part of every published post.
-    assert counts[frozenset()] == 28
+    # 58 = 50 plus the eight publication-surface routes. Publishing to a surface
+    # is editorial work and sits with the Publish button it stands next to.
+    assert counts[frozenset({"moderator_auth"})] == 58
+    # 31 ungated: the public feed, the health probes, the static assets,
+    # `/api/images/{image_id}` -- which serves cover bytes and is deliberately
+    # open, the cover being part of every published post -- and the three added
+    # for Dzen: the two feed addresses and `/news/{slug}`. Those three have to be
+    # anonymous because Dzen crawls them as an anonymous reader would.
+    assert counts[frozenset()] == 31
     assert counts[frozenset({"account_auth"})] == 12
-    assert counts[frozenset({"account_auth", "admin_auth"})] == 9
+    # 13 = 9 plus the four surface-credential routes. An outbound bot token is a
+    # service-wide secret, so it sits with the account-role routes rather than
+    # with the editorial ones -- and `admin_auth` refuses the shared operations
+    # token, which is the property `test_surface_api.py` pins directly.
+    assert counts[frozenset({"account_auth", "admin_auth"})] == 13
 
 
 def test_the_admin_gate_always_carries_its_base_gate(app) -> None:

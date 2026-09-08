@@ -55,6 +55,37 @@ def short_error(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
+# HTTP renderings that are worth one more attempt. A 400 or a 401 will not
+# improve on a retry; a rate limit, a gateway error or a dropped connection may.
+#
+# Lives here rather than next to either caller because both the image provider
+# and the surface publishers have to answer the same question about the same
+# `short_error` strings. Two copies of a list of status codes is two lists that
+# drift.
+TRANSIENT_ERROR_MARKERS = (
+    "HTTP 408",
+    "HTTP 425",
+    "HTTP 429",
+    "HTTP 500",
+    "HTTP 502",
+    "HTTP 503",
+    "HTTP 504",
+)
+
+
+def is_transient_error(message: str) -> bool:
+    """Whether a `short_error` string describes a failure worth retrying.
+
+    Provider and surface errors reach their callers as text, not as exceptions --
+    the call sites swallow the exception and keep only its `short_error`
+    rendering -- so the decision has to be made on that rendering.
+    """
+
+    if any(marker in message for marker in TRANSIENT_ERROR_MARKERS):
+        return True
+    return message.startswith(("URLError", "TimeoutError", "timeout", "socket.timeout"))
+
+
 def decode_payload(raw: bytes, headers: object | None = None) -> bytes:
     encoding = ""
     if headers is not None:

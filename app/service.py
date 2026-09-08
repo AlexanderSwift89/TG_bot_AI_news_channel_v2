@@ -42,6 +42,7 @@ from app.dedup import (
 )
 from app.models import Draft, DraftState, Language, RawNewsItem, SourceLink
 from app.sources import SourceClient
+from app.surface_service import SurfaceService
 from app.security_audit import (
     EVENT_ACCOUNT_BOOTSTRAPPED,
     EVENT_ACCOUNT_RESET_FROM_ENV,
@@ -240,6 +241,11 @@ class AINewsService:
         self.db = db
         self.generator = generator
         self.sources = SourceClient(settings)
+        # Publication to Telegram and Dzen. A collaborator rather than more
+        # methods here: this class is already the largest in the service, and
+        # surface publication shares nothing with draft generation but the
+        # database handle.
+        self.surfaces = SurfaceService(settings, db, generator)
         # Stage 1 keeps the last generation failure in memory only; it is lost on restart.
         self.last_pipeline_error: str | None = None
         # Moderator's topic catalogue and weekday schedule; loaded from

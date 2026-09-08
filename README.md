@@ -88,6 +88,17 @@ Canonical Stage 1 API:
 - `POST /api/auth/register`, `POST /api/auth/register/verify` - open registration. The account is
   created in a pending state and becomes an active `guest` once the emailed code confirms the
   address; it carries no rights.
+- `GET /api/surfaces` - configured publication surfaces plus the field descriptions the
+  credential form is rendered from. `POST|PATCH|DELETE /api/surfaces[/{id}]` and
+  `POST /api/surfaces/{id}/check` manage them and are `admin_auth`; the shared token is
+  refused. Secrets are never returned -- only a four-character hint.
+- `GET /api/moderation/{entity_key}/surfaces` - per-surface state, schedule and version
+  of one material. `PUT .../surfaces/{id}/content` stores a version (an empty body
+  restores inheritance), `POST .../surfaces/{id}/adapt` writes one with the model, and
+  `POST .../surfaces/publish` publishes or schedules on one, several or every surface.
+- `GET /feeds/dzen.xml`, `GET /feeds/dzen/{token}.xml`, `GET /news/{slug}` - the Dzen
+  feed and the publication pages its items link to. Unauthenticated by necessity: Dzen
+  crawls them anonymously.
 - `POST /api/security/access-request` - a guest asks an administrator for moderator rights.
 - `POST /api/admin/accounts/{id}/access-request/decline` - decline such a request; the role is
   unchanged and the person may ask again.
@@ -598,6 +609,91 @@ publication can be handed to the scheduler.
 Execution needs a tick: either `SCHEDULER_ENABLED=true` or an external
 `POST /ops/scheduler/tick`. With the scheduler off the plan is stored and runs on the
 next tick, whenever it comes.
+
+## Publication surfaces: Telegram and Dzen
+
+The website is not the only place a post can go. A service with
+`SURFACES_ENABLED=true` also publishes to a Telegram channel and to a Dzen channel --
+either together at one moment, or each on its own schedule with its own version of the
+text. Manual setup is documented in
+[docs/deployment/07-surfaces.ru.md](docs/deployment/07-surfaces.ru.md).
+
+**The website is not one of these surfaces.** Its publication is
+`published_posts.visibility`, written by the path that has always written it, and it
+means something different from an outbound delivery. Publishing to Telegram does not
+publish to the site, and the reverse is equally true. The console lists the site
+alongside the surfaces so a moderator sees one picture, but the Decision and Visibility
+buttons remain the site's own.
+
+- **Credentials are entered in the console, by an administrator.** `POST /api/surfaces`
+  and its siblings sit behind `admin_auth`: an outbound bot token is a service-wide
+  secret whose blast radius is the channel itself. The shared `X-Moderator-Token` is
+  refused there -- it lives in deploy scripts and curl commands, which is the wrong
+  place for the key to a public channel. Publishing to a surface is `moderator_auth`,
+  next to the Publish button it stands beside.
+- **Credentials are sealed at rest.** `app/surface_secrets.py` encrypts them with
+  AES-GCM under `SURFACE_SECRET_KEY`, which lives in the environment and never in the
+  database -- the SQLite file is backed up fourteen times over and copied off the
+  machine by hand. The API returns only the last four characters. An empty secret field
+  in the form means "keep the stored one", because the form can never show it back.
+- **Each surface carries its own version.** `surface_content` holds a per-surface title,
+  body and cover; `NULL` means inherit the canonical material, so a version tracks later
+  edits until someone deliberately overrides it. **Адаптировать** rewrites the canonical
+  text for the surface with the content model, and the result stays editable by hand.
+- **Each surface carries its own moment.** `surface_publications` holds one row per
+  (surface, material) with its own state and `scheduled_at`. **Опубликовать везде** and
+  **Запланировать везде** are the same route with a wider `surface_ids`: one intent and
+  one moment, but delivery stays per surface, so a Telegram failure cannot stop a Dzen
+  publication of the same post.
+
+### Telegram
+
+Bot API allows 1024 characters of photo caption and a post here is 900-1400, so a
+Telegram publication always carries an adapted, shorter version -- the adaptation budget
+is 900, leaving room for the source links and the credit line. Two details of that limit
+are handled explicitly: it counts the text *after* entity parsing, so `<b>` and
+`<a href>` cost nothing, and it counts UTF-16 code units, so an astral emoji costs two.
+A caption over the limit is **refused rather than truncated**: a caption cut at 1024
+characters ends mid-sentence in a public channel, and the moderator can fix the text.
+
+### Dzen
+
+**Dzen has no public publishing API for ordinary authors.** The one documented and
+permitted way to automate it is the RSS feed a channel may import from a verified site,
+which makes Dzen the only *pull* surface here and changes what a publication time means:
+
+- The service makes the material eligible at the chosen minute; Dzen collects it on its
+  own polling interval, every 2-5 minutes. "Simultaneously" is accurate to minutes, not
+  to the second, and the console says so on the row rather than leaving it to be
+  discovered.
+- There is no receipt. Dzen assigns the publication its address when it takes it and
+  never reports it back, so `external_url` stays empty rather than invented.
+- `GET /feeds/dzen.xml` (or `/feeds/dzen/{token}.xml`) is the document Dzen reads.
+  `GET /news/{slug}` serves the per-publication page each item points at -- Dzen requires
+  one article per resolvable URL on the verified domain, and the console's hash-routed
+  SPA cannot provide that. Both are exempted from the API domain's blanket `noindex` in
+  `deploy/Caddyfile`; served with `noindex` the import fails silently.
+- Edits and retractions reach Dzen only inside its seven-day window. Past it, **Снять
+  публикацию** refuses with a reason instead of reporting a success that will not happen.
+
+### Delivery, retries, and the one case that stops
+
+Dispatch runs from `SchedulerRuntime._loop`, deliberately **outside**
+`run_scheduler_tick()`: that method is `@synchronized`, and dispatching from inside it
+would hold `db.lock` across every outbound call. The cycle is claim (under the lock),
+deliver (outside it), record (under it again) -- the same split
+`publish_if_approved` uses, pinned by `tests/test_surface_lock_contention.py`.
+
+- A transient failure (429, 502, a dropped connection) is retried up to
+  `SURFACE_MAX_ATTEMPTS` with an exponential delay. A permanent one (a bad token, a
+  missing channel) is not retried at all.
+- **An interrupted dispatch is never retried automatically.** Telegram has no
+  idempotency key, so a row left `claimed` past `SURFACE_CLAIM_LEASE_SECONDS` means the
+  process died somewhere around the send, and nothing here can tell "never sent" from
+  "sent, reply lost". Retrying resolves that by guessing, and half the guesses put a
+  second copy of a post in a public channel. It stops and asks a human to look.
+- `POST /ops/surfaces/dispatch` drives the same pass from outside, alongside
+  `/ops/scheduler/tick`.
 
 ## Topic configuration
 

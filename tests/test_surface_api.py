@@ -1,0 +1,265 @@
+"""Who may attach a channel, who may publish to it, and what never leaves.
+
+Two gates, and the split is the point. Credentials are `admin_auth`: an outbound
+bot token is a service-wide secret whose blast radius is the channel itself.
+Publishing is `moderator_auth`: deciding what goes out is editorial work, and
+holding the key to the channel is not the same job.
+"""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.moderation_api import build_app
+from app.service import AINewsService
+from app.surfaces.local import LocalPublisher
+
+
+@pytest.fixture()
+def app(surface_service: AINewsService, email_outbox, monkeypatch):
+    monkeypatch.setattr(
+        "app.surface_service.build_publisher",
+        lambda kind, *, secrets, config: LocalPublisher(secrets=secrets, config=config),
+    )
+    return build_app(settings=surface_service.settings, service=surface_service)
+
+
+@pytest.fixture()
+def client(app) -> TestClient:
+    """An unauthenticated caller."""
+
+    return TestClient(app)
+
+
+@pytest.fixture()
+def admin(app, surface_service: AINewsService, sign_in) -> TestClient:
+    """A signed-in administrator.
+
+    Credentials routes are `admin_auth`, and the shared `X-Moderator-Token`
+    deliberately cannot reach it -- a token that lives in `.env` and is pasted
+    into curl commands is the wrong thing to hold the key to a public channel.
+    """
+
+    signed = TestClient(app)
+    sign_in(
+        signed,
+        surface_service.settings.moderator_login,
+        surface_service.settings.moderator_password,
+    )
+    return signed
+
+
+def _token(settings: Settings) -> dict[str, str]:
+    """The shared operations token: reaches `moderator_auth`, never `admin_auth`."""
+
+    return {"X-Moderator-Token": settings.moderator_token}
+
+
+def test_an_anonymous_caller_sees_nothing(client: TestClient) -> None:
+    assert client.get("/api/surfaces").status_code == 401
+    assert client.post("/api/surfaces", json={"kind": "telegram", "title": "x"}).status_code == 401
+
+
+def test_the_shared_token_can_publish_but_cannot_hold_the_credentials(
+    client: TestClient, surface_service: AINewsService, telegram_surface: str, approved_draft
+) -> None:
+    """The split that makes the two gates worth having.
+
+    `MODERATOR_TOKEN` lives in `.env` and gets pasted into curl commands and
+    deploy scripts. It is the right credential for "run the pipeline" and the
+    wrong one for "attach a bot token to a public channel", so it reaches
+    `moderator_auth` and is refused by `admin_auth`.
+    """
+
+    headers = _token(surface_service.settings)
+
+    assert client.get("/api/surfaces", headers=headers).status_code == 200
+    assert client.post(
+        f"/api/moderation/{approved_draft.draft_id}/surfaces/publish",
+        json={"entity_kind": "post"},
+        headers=headers,
+    ).status_code == 200
+
+    for method, path in (
+        ("post", "/api/surfaces"),
+        ("patch", f"/api/surfaces/{telegram_surface}"),
+        ("delete", f"/api/surfaces/{telegram_surface}"),
+        ("post", f"/api/surfaces/{telegram_surface}/check"),
+    ):
+        response = getattr(client, method)(
+            path,
+            headers=headers,
+            **({"json": {"kind": "telegram", "title": "x", "config": {"chat_id": "@x"}}}
+               if method in {"post", "patch"} and not path.endswith("/check") else {}),
+        )
+        assert response.status_code == 403, f"{method.upper()} {path} let the token through"
+
+
+def test_a_surface_can_be_created_and_listed(
+    admin: TestClient, client: TestClient, surface_service: AINewsService
+) -> None:
+    created = admin.post(
+        "/api/surfaces",
+        json={
+            "kind": "telegram",
+            "title": "@channel",
+            "enabled": True,
+            "config": {"chat_id": "@channel"},
+            "secrets": {"bot_token": "123456789:REALTOKEN"},
+        },
+    )
+    assert created.status_code == 200, created.text
+    body = created.json()
+    assert body["kind"] == "telegram"
+    assert body["has_secret"] is True
+
+    listed = client.get("/api/surfaces", headers=_token(surface_service.settings))
+    assert listed.status_code == 200
+    assert [entry["title"] for entry in listed.json()["surfaces"]] == ["@channel"]
+
+
+def test_the_token_never_comes_back_out_of_the_api(
+    client: TestClient, surface_service: AINewsService, telegram_surface: str
+) -> None:
+    """The one assertion that matters most in this file."""
+
+    listed = client.get("/api/surfaces", headers=_token(surface_service.settings))
+
+    assert "123456789:TESTTOKEN" not in listed.text
+    assert "TESTTOKEN" not in listed.text
+    assert listed.json()["surfaces"][0]["secret_hint"] == "...OKEN"
+
+
+def test_the_credential_form_is_described_by_the_api(
+    client: TestClient, surface_service: AINewsService
+) -> None:
+    """The console renders its form from this, so the two cannot disagree."""
+
+    kinds = client.get("/api/surfaces", headers=_token(surface_service.settings)).json()["kinds"]
+    by_kind = {entry["kind"]: entry for entry in kinds}
+
+    assert set(by_kind) == {"telegram", "dzen"}
+    assert by_kind["telegram"]["delivery"] == "push"
+    assert by_kind["telegram"]["body_limit"] == 1024
+    assert [f["name"] for f in by_kind["telegram"]["secret_fields"]] == ["bot_token"]
+    assert [f["name"] for f in by_kind["telegram"]["config_fields"]] == ["chat_id"]
+    # A pull surface has to be labelled as one: the console shows a different
+    # promise about when the material actually appears.
+    assert by_kind["dzen"]["delivery"] == "pull"
+
+
+def test_a_bad_kind_is_refused(admin: TestClient) -> None:
+    response = admin.post(
+        "/api/surfaces",
+        json={"kind": "vkontakte", "title": "x", "config": {}, "secrets": {}},
+    )
+    assert response.status_code == 400
+    assert "vkontakte" in response.text
+
+
+def test_a_missing_required_field_is_refused(admin: TestClient) -> None:
+    response = admin.post(
+        "/api/surfaces",
+        json={
+            "kind": "telegram", "title": "@x", "config": {},
+            "secrets": {"bot_token": "1:AA"},
+        },
+    )
+    assert response.status_code == 400
+    assert "Канал" in response.text
+
+
+def test_publishing_reports_each_surface_separately(
+    client: TestClient, surface_service: AINewsService, telegram_surface: str, approved_draft
+) -> None:
+    response = client.post(
+        f"/api/moderation/{approved_draft.draft_id}/surfaces/publish",
+        json={"entity_kind": "post", "surface_ids": []},
+        headers=_token(surface_service.settings),
+    )
+
+    assert response.status_code == 200, response.text
+    surfaces = response.json()["surfaces"]
+    assert len(surfaces) == 1
+    assert surfaces[0]["state"] == "published"
+
+
+def test_scheduling_in_the_past_is_refused(
+    client: TestClient, surface_service: AINewsService, telegram_surface: str, approved_draft
+) -> None:
+    response = client.post(
+        f"/api/moderation/{approved_draft.draft_id}/surfaces/publish",
+        json={"entity_kind": "post", "publish_at": "2020-01-01T09:00"},
+        headers=_token(surface_service.settings),
+    )
+
+    assert response.status_code == 400
+    assert "future" in response.text
+
+
+def test_publishing_with_no_configured_surface_says_so(
+    client: TestClient, surface_service: AINewsService, approved_draft
+) -> None:
+    response = client.post(
+        f"/api/moderation/{approved_draft.draft_id}/surfaces/publish",
+        json={"entity_kind": "post"},
+        headers=_token(surface_service.settings),
+    )
+
+    assert response.status_code == 400
+    assert "no enabled surfaces" in response.text
+
+
+def test_an_empty_version_clears_the_override_instead_of_publishing_nothing(
+    client: TestClient, surface_service: AINewsService, telegram_surface: str, approved_draft
+) -> None:
+    client.put(
+        f"/api/moderation/{approved_draft.draft_id}/surfaces/{telegram_surface}/content",
+        json={"entity_kind": "post", "body": "Своя версия."},
+        headers=_token(surface_service.settings),
+    )
+    assert surface_service.surfaces.describe(
+        telegram_surface, "post", approved_draft.draft_id
+    )["has_override"]
+
+    client.put(
+        f"/api/moderation/{approved_draft.draft_id}/surfaces/{telegram_surface}/content",
+        json={"entity_kind": "post", "body": "  "},
+        headers=_token(surface_service.settings),
+    )
+
+    described = surface_service.surfaces.describe(
+        telegram_surface, "post", approved_draft.draft_id
+    )
+    assert described["has_override"] is False
+
+
+def test_credential_changes_are_journalled(
+    admin: TestClient, surface_service: AINewsService
+) -> None:
+    """Who attached a bot token to which channel has to be answerable later."""
+
+    admin.post(
+        "/api/surfaces",
+        json={
+            "kind": "telegram", "title": "@audited", "config": {"chat_id": "@audited"},
+            "secrets": {"bot_token": "1:AA"},
+        },
+    )
+
+    events = surface_service.db.conn.execute(
+        "SELECT event_type, reason FROM security_events WHERE event_type = 'surface_saved'"
+    ).fetchall()
+    assert len(events) == 1
+    assert "telegram:@audited" in events[0]["reason"]
+
+
+def test_the_dispatch_ops_route_exists_for_an_external_scheduler(
+    client: TestClient, surface_service: AINewsService
+) -> None:
+    response = client.post("/ops/surfaces/dispatch", headers=_token(surface_service.settings))
+
+    assert response.status_code == 200
+    assert response.json() == {"dispatched": []}

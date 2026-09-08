@@ -18,6 +18,7 @@
 | 4 | [02-github.ru.md](02-github.ru.md) | GitHub | environment `production`, переменные, секреты, доступ к GHCR, первый деплой и откат |
 | 5 | [06-access-manual-setup.ru.md](06-access-manual-setup.ru.md) | Postbox, Yandex ID, `.env` | доступ: администратор, почта для кодов, вход через Yandex ID |
 | 6 | [05-acceptance-ui.ru.md](05-acceptance-ui.ru.md) | кабинет AI News Desk | приемка конвейера и прав доступа через браузер |
+| 7 | [07-surfaces.ru.md](07-surfaces.ru.md) | Telegram, Дзен, кабинет | публикация постов во внешние каналы: бот, RSS-лента Дзена, учётные данные |
 
 Нумерация файлов отражает их роль, а не жесткую очередность: GitHub (`02`)
 настраивается после REG.RU, потому что в его переменные попадают SFTP-путь и
@@ -40,7 +41,8 @@
 
 | Где | Что хранится | Кто меняет |
 |---|---|---|
-| `/opt/signal-desk/.env` на ВМ | пароль и токен модератора, `SESSION_SECRET`, ключи провайдеров | оператор вручную по SSH |
+| `/opt/signal-desk/.env` на ВМ | пароль и токен модератора, `SESSION_SECRET`, `SURFACE_SECRET_KEY`, ключи провайдеров | оператор вручную по SSH |
+| таблица `surface_accounts` в SQLite | учётные данные Telegram и Дзена, зашифрованные `SURFACE_SECRET_KEY` | администратор через кабинет |
 | `/opt/signal-desk/.deploy.env` на ВМ | `API_DOMAIN`, `ACME_EMAIL` | оператор вручную по SSH |
 | GitHub environment `production` (secrets) | доступы SSH и SFTP для деплоя | оператор через UI GitHub |
 | GitHub environment `production` (variables) | публичные URL и путь каталога сайта | оператор через UI GitHub |
@@ -59,6 +61,10 @@ CI не изменяет `.env` на ВМ — это осознанное раз
 - Обложка обязательна (`IMAGE_REQUIRED=true`): сбой генератора изображений
   отменяет весь черновик, причина видна в `GET /api/pipeline/status/latest`.
 - Наружу открыты только порты 80/443 на Caddy; порт 8000 остается внутренним.
+- Публикация во внешние каналы выключена по умолчанию (`SURFACES_ENABLED=false`).
+  Домен API закрыт от индексации целиком, кроме `/feeds/*` и `/news/*`: их
+  обязан читать краулер Дзена. Подробности — в
+  [07-surfaces.ru.md](07-surfaces.ru.md).
 
 ## Смежная документация
 

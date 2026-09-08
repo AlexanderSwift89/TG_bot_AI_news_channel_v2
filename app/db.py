@@ -136,6 +136,86 @@ class Database:
               metadata_json TEXT NOT NULL DEFAULT '{}'
             );
 
+            -- Publication surfaces: where a post goes besides this site.
+            --
+            -- The website itself is deliberately absent from these tables. Its
+            -- publication is `published_posts.visibility`, written by the path
+            -- that has always written it; giving it a row here would be a second
+            -- copy of that state to keep in agreement with the first. The API
+            -- synthesises a `site` entry when it lists surfaces, so the console
+            -- still sees one uniform list.
+            CREATE TABLE IF NOT EXISTS surface_accounts (
+              surface_id TEXT PRIMARY KEY,
+              kind TEXT NOT NULL,
+              title TEXT NOT NULL,
+              enabled INTEGER NOT NULL DEFAULT 0,
+              config_json TEXT NOT NULL DEFAULT '{}',
+              -- AES-GCM ciphertext produced by `app/surface_secrets.py`. The
+              -- key lives in the environment, never here: this file is copied
+              -- to a backup fourteen times over and pulled off the machine by
+              -- hand, and a bot token in cleartext would travel with every copy.
+              secret_ciphertext BLOB,
+              secret_hint TEXT,
+              secret_updated_at TEXT,
+              status TEXT NOT NULL DEFAULT 'unverified',
+              status_checked_at TEXT,
+              status_detail TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              created_by TEXT,
+              UNIQUE(kind, title)
+            );
+
+            -- One row per (surface, material): its own state, its own moment.
+            -- This is what makes "своя версия в своё время" expressible -- the
+            -- website's publication and a Telegram publication of the same
+            -- draft are separate facts that neither implies nor blocks the other.
+            CREATE TABLE IF NOT EXISTS surface_publications (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              surface_id TEXT NOT NULL,
+              entity_kind TEXT NOT NULL,
+              entity_key TEXT NOT NULL,
+              state TEXT NOT NULL DEFAULT 'idle',
+              scheduled_at TEXT,
+              claimed_at TEXT,
+              published_at TEXT,
+              external_id TEXT,
+              external_url TEXT,
+              attempts INTEGER NOT NULL DEFAULT 0,
+              next_attempt_at TEXT,
+              last_error TEXT,
+              idempotency_key TEXT,
+              content_hash TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              UNIQUE(surface_id, entity_kind, entity_key)
+            );
+
+            -- Per-surface text. NULL in a column means "inherit the canonical
+            -- material", which is why the columns are nullable rather than
+            -- filled with a copy: a copy would stop tracking later edits, and
+            -- nothing would show whether a version was deliberate or stale.
+            --
+            -- Separate from `surface_publications` because the two are written
+            -- by different actors at different times: a moderator or the model
+            -- writes content, and it outlives any number of publications and
+            -- retractions of it, while publication state is the machine's.
+            CREATE TABLE IF NOT EXISTS surface_content (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              surface_id TEXT NOT NULL,
+              entity_kind TEXT NOT NULL,
+              entity_key TEXT NOT NULL,
+              title_override TEXT,
+              body_override TEXT,
+              image_url_override TEXT,
+              adapted_by TEXT,
+              adapted_at TEXT,
+              metadata_json TEXT NOT NULL DEFAULT '{}',
+              updated_at TEXT NOT NULL,
+              updated_by TEXT,
+              UNIQUE(surface_id, entity_kind, entity_key)
+            );
+
             CREATE TABLE IF NOT EXISTS moderator_accounts (
               account_id TEXT PRIMARY KEY,
               login TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -321,6 +401,23 @@ class Database:
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_oauth_states_expiry "
             "ON oauth_states(expires_at)"
+        )
+        # The dispatcher scans for due surface publications on every pass of the
+        # scheduler loop, so the lookup by state plus moment must not degrade
+        # into a full table scan the way the manual publication scan would have.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_surface_publications_due "
+            "ON surface_publications(state, scheduled_at)"
+        )
+        # The editorial desk asks for every surface of one material each time a
+        # moderator selects a draft.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_surface_publications_entity "
+            "ON surface_publications(entity_kind, entity_key)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_surface_content_entity "
+            "ON surface_content(entity_kind, entity_key)"
         )
         self.conn.commit()
 

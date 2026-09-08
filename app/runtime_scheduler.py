@@ -30,6 +30,16 @@ class SchedulerRuntime:
     def _loop(self) -> None:
         while not self._stop_event.is_set():
             try:
+                # Deliberately before the tick and outside it. `run_scheduler_tick`
+                # is `@synchronized`, so anything called from inside it holds
+                # `db.lock` for its whole duration -- and a surface dispatch is a
+                # round trip to Telegram. Driving it from here keeps every
+                # outbound call out of the lock, which is the property
+                # `tests/test_lock_contention.py` exists to defend.
+                self.service.surfaces.dispatch_due()
+            except Exception:  # pragma: no cover - defensive runtime logging
+                logger.exception("surface dispatch failed")
+            try:
                 self.service.run_scheduler_tick()
             except Exception:  # pragma: no cover - defensive runtime logging
                 # `print` used to send this to stdout with no level, no timestamp

@@ -6,15 +6,26 @@
 {$API_DOMAIN} {
 	encode zstd gzip
 
+	# The API domain stays out of search results, with two exceptions that Dzen
+	# forces: it fetches the RSS feed as an anonymous crawler, and it requires
+	# every item to point at a resolvable article URL. Both were being served
+	# with `noindex` under a blanket `Disallow`, which is exactly how a Dzen
+	# import fails silently -- the feed is fetched, the items are dropped, and
+	# nothing on either side reports a reason.
 	@robots path /robots.txt
 	header @robots Content-Type "text/plain; charset=utf-8"
-	respond @robots "User-agent: *\nDisallow: /\n" 200
+	respond @robots "User-agent: *\nAllow: /feeds/\nAllow: /news/\nDisallow: /\n" 200
 
 	header {
 		-Server
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
-		X-Robots-Tag "noindex, nofollow"
 	}
+
+	@crawlable path /feeds/* /news/*
+	header @crawlable X-Robots-Tag "all"
+
+	@private not path /feeds/* /news/*
+	header @private X-Robots-Tag "noindex, nofollow"
 
 	reverse_proxy api:8000 {
 		health_uri /healthz
