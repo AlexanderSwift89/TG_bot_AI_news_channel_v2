@@ -93,6 +93,78 @@ def test_a_static_label_never_carries_an_unfilled_placeholder(
         assert "{" not in text, f"static label {key} carries a placeholder: {text}"
 
 
+def test_the_surface_dialogs_are_built_like_the_sign_in_dialog(document: str) -> None:
+    """A dialog's layout *is* these classes; inventing new ones produces none of it.
+
+    Both surface dialogs first shipped with `class="auth-form"` -- a class that
+    exists nowhere in the stylesheet -- and a `.title` heading borrowed from the
+    cards. The result rendered with no padding, no grid and no gap: the heading
+    overflowed the 420px dialog and the fields wrapped into each other.
+
+    `.auth-box` supplies the padding and the row gap, `.auth-dialog-title` the
+    24px heading, and `.auth-field` is what stacks each label above its input.
+    """
+
+    for dialog_id in ("surfaceEditDialog", "surfaceAccountDialog"):
+        block = re.search(
+            rf'<dialog[^>]*id="{dialog_id}".*?</dialog>', document, re.DOTALL
+        )
+        assert block, dialog_id
+        markup = block.group(0)
+        assert 'class="auth-box"' in markup, f"{dialog_id} must use the dialog grid"
+        assert "auth-dialog-title" in markup, f"{dialog_id} must use the dialog heading"
+        assert "auth-form" not in markup, f"{dialog_id} uses a class that does not exist"
+        assert 'class="auth-field"' in markup, f"{dialog_id} must stack its labels"
+
+
+def test_generated_credential_fields_are_wrapped_in_auth_field(document: str) -> None:
+    """The fields the form builds at runtime need the same wrapper as the static ones.
+
+    Appending a label and an input as flat siblings leaves them inline, and they
+    wrap into each other as soon as a label is wider than the space beside its
+    input -- which is every label in the Telegram form.
+    """
+
+    builder = re.search(
+        r"spec\.config_fields\.concat\(spec\.secret_fields\)\.forEach\(.*?\n      \}\);",
+        document,
+        re.DOTALL,
+    )
+    assert builder, "the credential field builder moved; update this test"
+    body = builder.group(0)
+    assert 'className = "auth-field"' in body
+    assert "wrapper.append(label, input)" in body
+
+
+def test_every_styled_class_the_document_uses_actually_exists(document: str) -> None:
+    """The general form of the bug above: a class name with no rule behind it.
+
+    Cheap to check and it fails loudly, which is what the frontend needs most --
+    there is no build step, no bundler and no linter to notice that a class was
+    misspelled or invented.
+    """
+
+    style = re.search(r"<style>(.*?)</style>", document, re.DOTALL).group(1)
+    defined = set(re.findall(r"\.([A-Za-z][\w-]*)", style))
+
+    markup = document.split("<style>")[0] + document.split("</style>", 1)[1].split("<script>")[0]
+    used: set[str] = set()
+    for attr in re.findall(r'class="([^"]+)"', markup):
+        used.update(attr.split())
+    script = re.search(r"<script>(.*)</script>", document, re.DOTALL).group(1)
+    for value in re.findall(r'className = "([^"]+)"', script):
+        used.update(value.split())
+
+    # Behavioural hooks: queried by selector to show, hide or find a node, and
+    # deliberately carrying no styling of their own.
+    js_only = {"account-tab", "admin-only", "guest-only", "restricted"}
+    # A trailing hyphen is a concatenation prefix (`"surface-badge is-" + state`),
+    # not a class name.
+    candidates = {c for c in used if not c.endswith("-")} - js_only
+
+    assert candidates <= defined, f"classes used with no CSS rule: {sorted(candidates - defined)}"
+
+
 def test_publishing_and_retracting_ask_before_acting(document: str) -> None:
     """Both reach an audience; the UX review flagged that nothing else here does."""
 

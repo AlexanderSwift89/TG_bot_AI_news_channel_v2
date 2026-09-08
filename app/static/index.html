@@ -1530,10 +1530,23 @@
       font-size: 13px;
     }
 
+    /* The generated credential inputs are grid items of `.auth-box` only
+       indirectly -- they sit inside this container -- so it has to carry the
+       same gap, or every field would touch the one above it. */
+    .auth-fields {
+      display: grid;
+      gap: 10px;
+    }
+
+    /* A textarea needs more room than a sign-in form. Widened here rather than
+       on `.auth-dialog` so the credential dialog keeps the 420px the rest of
+       the console's dialogs use. */
+    .auth-dialog-wide {
+      width: min(680px, calc(100vw - 32px));
+    }
+
     #surfaceEditBody {
-      width: 100%;
       min-height: 220px;
-      font: inherit;
     }
 
     @media (max-width: 640px) {
@@ -2533,12 +2546,22 @@
     <p data-i18n="footer.tagline">AI News Desk — обзор новостей об искусственном интеллекте.</p>
     <button class="footer-signin" id="openSignInBtn" type="button" data-i18n="footer.signIn">Вход для редакции</button>
   </footer>
-  <dialog class="auth-dialog" id="surfaceEditDialog" aria-labelledby="surfaceEditTitle">
-    <form method="dialog" class="auth-form" id="surfaceEditForm">
-      <h2 class="title" id="surfaceEditTitle" data-i18n="surfaces.editTitle">Версия для поверхности</h2>
+  <!-- Both surface dialogs follow `authDialog` exactly: `.auth-box` for the grid
+       and the padding, `.auth-dialog-head` + `.auth-dialog-title` for the
+       heading, and one `.auth-field` per control. Those classes are the layout;
+       a dialog that invents its own gets no padding, no gap and no label
+       stacking, and its fields wrap into each other. -->
+  <dialog class="auth-dialog auth-dialog-wide" id="surfaceEditDialog" aria-labelledby="surfaceEditTitle">
+    <form class="auth-box" method="dialog" id="surfaceEditForm">
+      <div class="auth-dialog-head">
+        <h2 class="auth-dialog-title" id="surfaceEditTitle" data-i18n="surfaces.editTitle">Версия для поверхности</h2>
+        <button class="auth-close" id="surfaceEditCloseBtn" type="button" data-i18n-aria="surfaces.editCancel" aria-label="Закрыть">&times;</button>
+      </div>
       <p class="provider-hint" id="surfaceEditLede"></p>
-      <label class="label" for="surfaceEditBody" data-i18n="surfaces.editBody">Текст публикации</label>
-      <textarea id="surfaceEditBody" rows="14" aria-describedby="surfaceEditCounter"></textarea>
+      <div class="auth-field">
+        <label for="surfaceEditBody" data-i18n="surfaces.editBody">Текст публикации</label>
+        <textarea id="surfaceEditBody" rows="14" aria-describedby="surfaceEditCounter"></textarea>
+      </div>
       <p class="surface-counter" id="surfaceEditCounter" role="status"></p>
       <div class="auth-actions">
         <button class="btn approve" id="surfaceEditSaveBtn" type="button" data-i18n="surfaces.editSave">Сохранить версию</button>
@@ -2550,11 +2573,19 @@
   </dialog>
 
   <dialog class="auth-dialog" id="surfaceAccountDialog" aria-labelledby="surfaceAccountTitle">
-    <form method="dialog" class="auth-form" id="surfaceAccountForm">
-      <h2 class="title" id="surfaceAccountTitle" data-i18n="surfaces.accountTitle">Учётные данные поверхности</h2>
-      <label class="label" for="surfaceAccountName" data-i18n="surfaces.name">Название</label>
-      <input class="auth-input" id="surfaceAccountName" type="text" autocomplete="off" />
-      <div id="surfaceAccountFields"></div>
+    <form class="auth-box" method="dialog" id="surfaceAccountForm">
+      <div class="auth-dialog-head">
+        <h2 class="auth-dialog-title" id="surfaceAccountTitle" data-i18n="surfaces.accountTitle">Учётные данные поверхности</h2>
+        <button class="auth-close" id="surfaceAccountCloseBtn" type="button" data-i18n-aria="surfaces.editCancel" aria-label="Закрыть">&times;</button>
+      </div>
+      <p class="provider-hint" id="surfaceAccountKind"></p>
+      <div class="auth-field">
+        <label for="surfaceAccountName" data-i18n="surfaces.name">Название</label>
+        <input class="auth-input" id="surfaceAccountName" type="text" autocomplete="off" />
+      </div>
+      <!-- Filled by `openSurfaceAccountDialog` from the field description the
+           API returns, one `.auth-field` per input. -->
+      <div class="auth-fields" id="surfaceAccountFields"></div>
       <label class="surface-toggle">
         <input type="checkbox" id="surfaceAccountEnabled" checked />
         <span data-i18n="surfaces.enabled">Публиковать на эту поверхность</span>
@@ -5156,11 +5187,26 @@
       surfaceAccountHint.textContent = "";
       surfaceAccountFields.replaceChildren();
 
+      // Which surface is being edited. The title is generic on purpose -- there
+      // is one dialog for every kind -- so without this line a Telegram form and
+      // a Dzen form are told apart only by their field labels.
+      const kindLine = document.getElementById("surfaceAccountKind");
+      if (kindLine) {
+        kindLine.textContent = currentLanguage === "en" ? spec.title_en : spec.title_ru;
+      }
+
       spec.config_fields.concat(spec.secret_fields).forEach((field) => {
+        // One `.auth-field` per control, exactly like the markup of the sign-in
+        // dialog: that class is what stacks a label above its input. Appending
+        // the two as flat siblings leaves them inline and they wrap into each
+        // other as soon as a label is longer than the space beside its input.
+        const wrapper = document.createElement("div");
+        wrapper.className = "auth-field";
+
         const label = document.createElement("label");
-        label.className = "label";
         label.setAttribute("for", "surfaceField_" + field.name);
         label.textContent = currentLanguage === "en" ? field.label_en : field.label_ru;
+
         const input = document.createElement("input");
         input.className = "auth-input";
         input.id = "surfaceField_" + field.name;
@@ -5170,17 +5216,20 @@
         // an empty field means "keep what is stored" rather than "erase it".
         input.type = field.secret ? "password" : "text";
         input.autocomplete = "off";
+        input.spellcheck = false;
         input.placeholder = field.placeholder || "";
         if (!field.secret && account) {
           input.value = (account.config || {})[field.name] || "";
         }
-        surfaceAccountFields.append(label, input);
+        wrapper.append(label, input);
+
         if (field.secret && account && account.secret_hint) {
           const hint = document.createElement("p");
-          hint.className = "surface-meta";
+          hint.className = "auth-hint";
           hint.textContent = t("surfaces.secretStored", { hint: account.secret_hint });
-          surfaceAccountFields.append(hint);
+          wrapper.append(hint);
         }
+        surfaceAccountFields.append(wrapper);
       });
 
       document.getElementById("surfaceAccountDeleteBtn").classList.toggle("hidden", !account);
@@ -5248,8 +5297,12 @@
       if (saveBtn) saveBtn.addEventListener("click", () => saveSurfaceVersion(surfaceEditBody.value));
       const clearBtn = document.getElementById("surfaceEditClearBtn");
       if (clearBtn) clearBtn.addEventListener("click", () => saveSurfaceVersion(""));
-      const cancelBtn = document.getElementById("surfaceEditCancelBtn");
-      if (cancelBtn) cancelBtn.addEventListener("click", () => surfaceEditDialog.close());
+      // Both the footer button and the × in the head close the dialog; the head
+       // control is what a reader reaches for, and every other dialog here has one.
+      ["surfaceEditCancelBtn", "surfaceEditCloseBtn"].forEach((id) => {
+        const node = document.getElementById(id);
+        if (node) node.addEventListener("click", () => surfaceEditDialog.close());
+      });
 
       const adaptBtn = document.getElementById("surfaceEditAdaptBtn");
       if (adaptBtn) {
@@ -5275,8 +5328,10 @@
           if (select && select.value) openSurfaceAccountDialog(select.value, null);
         });
       }
-      const accountCancel = document.getElementById("surfaceAccountCancelBtn");
-      if (accountCancel) accountCancel.addEventListener("click", () => surfaceAccountDialog.close());
+      ["surfaceAccountCancelBtn", "surfaceAccountCloseBtn"].forEach((id) => {
+        const node = document.getElementById(id);
+        if (node) node.addEventListener("click", () => surfaceAccountDialog.close());
+      });
 
       const accountSave = document.getElementById("surfaceAccountSaveBtn");
       if (accountSave) {
