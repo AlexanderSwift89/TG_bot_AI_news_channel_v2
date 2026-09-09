@@ -48,6 +48,18 @@
       `::test_a_duplicate_name_and_a_duplicate_id_are_both_refused`,
       `::test_the_standard_preset_cannot_be_shadowed_by_a_saved_one`.
 
+- [x] T7a. Валидировать числовой параметр по нижней границе того провайдера, который пресет
+      реально называет (`content_provider`/`image_provider`), а не по объединению границ всех
+      провайдеров сразу; то же — в консоли (`tuningEffectiveMinimum`) для атрибута `min`,
+      текста подсказки и живой проверки.
+      Причина: найдено при повторном ревью. `temperature: 0` у GigaChat не был отклонён ни
+      сервером, ни консолью — валидация использовала самую мягкую границу среди всех сетей
+      (0.0 у DeepSeek), хотя пресет уже указывает конкретную сеть. Значение сохранялось,
+      активировалось и уходило в реальный запрос к GigaChat непроверенным; итог зависел от
+      того, отклонит ли сама GigaChat, а не от валидации сервиса.
+      Проверка: `tests/test_generation_profile.py::test_the_floor_actually_checked_is_the_one_the_chosen_network_enforces`,
+      `tests/test_generation_profile_ui.py::test_the_shown_and_enforced_floor_matches_the_network_actually_selected`.
+
 ## Сборка тела запроса
 
 - [x] T8. Вынести `build_chat_payload()` на уровень модуля рядом с `build_images_payload()`.

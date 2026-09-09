@@ -70,7 +70,7 @@ def test_the_bounds_come_from_the_specs_and_never_from_the_markup(html: str) -> 
     start = html.index("function buildTuningParamField(")
     body = html[start : html.index("function buildTuningModelField(", start)]
 
-    assert "input.min = String(spec.minimum)" in body
+    assert "input.min = String(effectiveMin)" in body
     assert "input.max = String(spec.maximum)" in body
     assert "input.step = String(spec.step)" in body
 
@@ -78,6 +78,33 @@ def test_the_bounds_come_from_the_specs_and_never_from_the_markup(html: str) -> 
     dialog_markup = html[dialog_start : html.index("</dialog>", dialog_start)]
     assert not re.search(r'\smin="[\d.]', dialog_markup)
     assert not re.search(r'\smax="[\d.]', dialog_markup)
+
+
+def test_the_shown_and_enforced_floor_matches_the_network_actually_selected(html: str) -> None:
+    """GigaChat refuses a temperature of exactly 0 that DeepSeek accepts.
+
+    `spec.minimum` alone is the loosest floor across every provider a parameter
+    can apply to. Showing and enforcing only that would let the console accept a
+    value the network the preset actually names would reject -- a mismatch that
+    would only surface later, as a failed generation. `tuningEffectiveMinimum`
+    is what closes that gap, and it has to be read by the field renderer, the
+    range hint, and the live validator alike -- three separate places a fix
+    could be applied to only one of.
+    """
+    assert "function tuningEffectiveMinimum(spec, provider)" in html
+    assert "spec.minimum_by_provider" in html
+
+    for anchor in (
+        "function buildTuningParamField(",
+        "function tuningRangeText(",
+        "function validateTuningDraft(",
+    ):
+        start = html.index(anchor)
+        end = html.index("\n    function ", start + 1)
+        body = html[start:end]
+        assert "tuningEffectiveMinimum(spec, provider)" in body, (
+            f"{anchor} does not consult the per-provider floor"
+        )
 
 
 def test_the_console_talks_to_every_profile_endpoint(html: str) -> None:

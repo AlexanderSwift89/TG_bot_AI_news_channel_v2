@@ -515,21 +515,22 @@ def _clean_model(value: Any, *, name: str, field_name: str) -> str:
     return model
 
 
-def _clean_number(value: Any, spec: ParameterSpec, *, name: str) -> float | int:
-    """One numeric knob, checked against the widest range any provider allows.
+def _clean_number(value: Any, spec: ParameterSpec, *, name: str, provider: str) -> float | int:
+    """One numeric knob, checked against the floor the named provider actually enforces.
 
-    The floor checked here is the loosest of the per-provider floors: a preset
-    is authored before it is switched on, and it may legitimately be written for
-    a provider it is not pointed at yet. Anything the *active* provider will not
-    accept comes back as that provider's own error, not one invented here.
+    `provider` is the preset's own `content_provider`/`image_provider` -- known at
+    save time, because the preset already commits to one. Validating against the
+    loosest floor across every provider a parameter could ever apply to would let
+    a value through that the *chosen* provider rejects outright: GigaChat refuses
+    an exact 0 temperature that DeepSeek accepts, and a preset already says which
+    of the two it targets.
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"пресет «{name}»: параметр «{spec.label_ru}» должен быть числом")
     if spec.kind == "int" and not float(value).is_integer():
         raise ValueError(f"пресет «{name}»: параметр «{spec.label_ru}» должен быть целым числом")
     number: float | int = int(value) if spec.kind == "int" else float(value)
-    floors = [item for item in (spec.minimum, *spec.minimum_by_provider.values()) if item is not None]
-    low = min(floors) if floors else None
+    low = spec.minimum_for(provider)
     if low is not None and number < low:
         raise ValueError(
             f"пресет «{name}»: параметр «{spec.label_ru}» не может быть меньше {_pretty(low)}"
@@ -576,6 +577,7 @@ def _clean_params(
     *,
     name: str,
     field_name: str,
+    provider: str,
 ) -> dict[str, Any]:
     if value is None:
         return {}
@@ -599,7 +601,7 @@ def _clean_params(
         elif spec.kind == "text":
             cleaned[spec.name] = _clean_text(raw, spec, name=name)
         else:
-            cleaned[spec.name] = _clean_number(raw, spec, name=name)
+            cleaned[spec.name] = _clean_number(raw, spec, name=name, provider=provider)
     return cleaned
 
 
@@ -690,12 +692,14 @@ def validate_profile_payload(payload: Any, settings: "Settings") -> GenerationPr
                     TEXT_PARAMETER_SPECS,
                     name=name,
                     field_name="параметры текста",
+                    provider=content_provider,
                 ),
                 image_params=_clean_params(
                     entry.get("image_params"),
                     IMAGE_PARAMETER_SPECS,
                     name=name,
                     field_name="параметры изображения",
+                    provider=image_provider,
                 ),
                 created_at=str(entry.get("created_at") or ""),
                 updated_at=str(entry.get("updated_at") or ""),

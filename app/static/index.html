@@ -8022,13 +8022,26 @@
       return candidate;
     }
 
-    function tuningRangeText(spec) {
+    // GigaChat refuses an exact 0 temperature that DeepSeek accepts; the shared
+    // `spec.minimum` is the loosest floor across every provider a parameter can
+    // apply to, so the network actually selected in this section overrides it
+    // with its own floor when one is on record. Mirrors `ParameterSpec.minimum_for`
+    // on the server, which is what the saved value is actually checked against.
+    function tuningEffectiveMinimum(spec, provider) {
+      if (spec.minimum_by_provider && Object.prototype.hasOwnProperty.call(spec.minimum_by_provider, provider)) {
+        return spec.minimum_by_provider[provider];
+      }
+      return spec.minimum;
+    }
+
+    function tuningRangeText(spec, provider) {
       const parts = [];
       if (spec.providers && spec.providers.length === 1) {
         parts.push(t("tuning.onlyFor", { provider: spec.providers[0] }));
       }
-      if (spec.minimum !== null && spec.maximum !== null) {
-        parts.push(t("tuning.rangeNumber", { min: spec.minimum, max: spec.maximum }));
+      const min = tuningEffectiveMinimum(spec, provider);
+      if (min !== null && spec.maximum !== null) {
+        parts.push(t("tuning.rangeNumber", { min, max: spec.maximum }));
       }
       parts.push(
         spec.default === null || spec.default === undefined
@@ -8040,7 +8053,7 @@
       return parts.join(" · ");
     }
 
-    function buildTuningParamField(spec, params) {
+    function buildTuningParamField(spec, params, provider) {
       const field = document.createElement("div");
       field.className = "auth-field";
       const id = `tuningParam-${spec.name}`;
@@ -8066,7 +8079,8 @@
         input.type = spec.kind === "text" ? "text" : "number";
         // The bounds are attributes as well as a check, so the browser's own
         // spinner refuses to walk past them.
-        if (spec.minimum !== null && spec.minimum !== undefined) input.min = String(spec.minimum);
+        const effectiveMin = tuningEffectiveMinimum(spec, provider);
+        if (effectiveMin !== null && effectiveMin !== undefined) input.min = String(effectiveMin);
         if (spec.maximum !== null && spec.maximum !== undefined) input.max = String(spec.maximum);
         if (spec.step !== null && spec.step !== undefined) input.step = String(spec.step);
         if (spec.max_chars) input.maxLength = spec.max_chars;
@@ -8091,7 +8105,7 @@
 
       const range = document.createElement("p");
       range.className = "tuning-range";
-      range.textContent = tuningRangeText(spec);
+      range.textContent = tuningRangeText(spec, provider);
 
       input.addEventListener("input", () => {
         const raw = input.value.trim();
@@ -8222,7 +8236,9 @@
       const textParams = document.createElement("div");
       textParams.className = "tuning-params";
       (specs.text || []).forEach((spec) => {
-        textParams.appendChild(buildTuningParamField(spec, tuningDraft.text_params));
+        textParams.appendChild(
+          buildTuningParamField(spec, tuningDraft.text_params, tuningDraft.content_provider),
+        );
       });
       text.appendChild(textParams);
 
@@ -8249,7 +8265,9 @@
       const imageParams = document.createElement("div");
       imageParams.className = "tuning-params";
       (specs.image || []).forEach((spec) => {
-        imageParams.appendChild(buildTuningParamField(spec, tuningDraft.image_params));
+        imageParams.appendChild(
+          buildTuningParamField(spec, tuningDraft.image_params, tuningDraft.image_provider),
+        );
       });
       image.appendChild(imageParams);
 
@@ -8264,7 +8282,7 @@
       if (!tuningDraft) return true;
       const specs = tuningSpecs();
       let ok = true;
-      const check = (spec, params) => {
+      const check = (spec, params, provider) => {
         const node = document.getElementById(`tuningParam-${spec.name}`);
         if (!node) return;
         const value = params[spec.name];
@@ -8272,9 +8290,10 @@
         let bad = false;
         if (value !== undefined && value !== null && value !== "") {
           if (spec.kind === "float" || spec.kind === "int") {
+            const min = tuningEffectiveMinimum(spec, provider);
             bad =
               Number.isNaN(Number(value)) ||
-              (spec.minimum !== null && Number(value) < spec.minimum) ||
+              (min !== null && min !== undefined && Number(value) < min) ||
               (spec.maximum !== null && Number(value) > spec.maximum);
           } else if (spec.pattern) {
             bad = !new RegExp(spec.pattern).test(String(value));
@@ -8284,8 +8303,8 @@
         if (range) range.classList.toggle("is-error", bad);
         if (bad) ok = false;
       };
-      (specs.text || []).forEach((spec) => check(spec, tuningDraft.text_params));
-      (specs.image || []).forEach((spec) => check(spec, tuningDraft.image_params));
+      (specs.text || []).forEach((spec) => check(spec, tuningDraft.text_params, tuningDraft.content_provider));
+      (specs.image || []).forEach((spec) => check(spec, tuningDraft.image_params, tuningDraft.image_provider));
       const named = Boolean(tuningNameInput.value.trim());
       tuningSaveBtn.disabled = !tuningEditable() || tuningDraft.is_default || !ok || !named;
       tuningSaveAsBtn.disabled = !tuningEditable() || !ok || !named;

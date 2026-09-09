@@ -229,6 +229,40 @@ def test_a_value_outside_its_range_is_refused_and_the_bounds_are_accepted() -> N
         )
 
 
+def test_the_floor_actually_checked_is_the_one_the_chosen_network_enforces() -> None:
+    """GigaChat rejects an exact 0 temperature that DeepSeek accepts.
+
+    Validating against the loosest floor across every provider a parameter can
+    ever apply to -- rather than the floor the preset's own `content_provider`
+    enforces -- would let a value through the console that the network it is
+    actually bound for refuses outright, with no earlier warning than the
+    generation call that later fails and falls back to the offline template.
+    """
+    settings = tuning_settings()
+
+    with pytest.raises(ValueError, match="не может быть меньше 0.01"):
+        validate_profile_payload(
+            {"presets": [preset_payload(
+                content_provider="gigachat", text_params={"temperature": 0}
+            )]},
+            settings,
+        )
+    # The floor that is actually enforced, not a stricter one invented here.
+    validate_profile_payload(
+        {"presets": [preset_payload(
+            content_provider="gigachat", text_params={"temperature": 0.01}
+        )]},
+        settings,
+    )
+    # DeepSeek's floor is the plain 0.0 -- unaffected by GigaChat's.
+    validate_profile_payload(
+        {"presets": [preset_payload(
+            content_provider="deepseek", text_params={"temperature": 0}
+        )]},
+        settings,
+    )
+
+
 def test_an_unknown_parameter_is_refused_and_named_in_the_message() -> None:
     settings = tuning_settings()
 
