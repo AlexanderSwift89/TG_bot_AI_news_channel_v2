@@ -125,7 +125,7 @@ DeepSeek (chat completion):
 curl -sS https://api.deepseek.com/v1/chat/completions \
   -H "Authorization: Bearer $DEEPSEEK_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"model":"deepseek-chat","messages":[{"role":"user","content":"Return exactly: OK-DEEPSEEK"}],"temperature":0}'
+  -d '{"model":"deepseek-v4-flash","messages":[{"role":"user","content":"Return exactly: OK-DEEPSEEK"}],"temperature":0}'
 ```
 
 GigaChat (chat completion):

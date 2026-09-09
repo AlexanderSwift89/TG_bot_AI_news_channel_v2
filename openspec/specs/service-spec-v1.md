@@ -475,7 +475,7 @@
 - `topic_keywords = {"topic":[...]}` — посевные ключевые слова плана тематик
 - `topic_selection_min_items = 3`
 - Источники: `rss_urls=[]`, `gnews_api_key=""`, `gnews_language="en"`, `gnews_query="artificial intelligence"`, `gnews_max_items=20`.
-- DeepSeek: `deepseek_api_key=""`, `deepseek_base_url="https://api.deepseek.com/v1/chat/completions"`, `deepseek_model="deepseek-chat"`.
+- DeepSeek: `deepseek_api_key=""`, `deepseek_base_url="https://api.deepseek.com/v1/chat/completions"`, `deepseek_model="deepseek-v4-flash"`.
 - GigaChat: `gigachat_api_key=""`, `gigachat_base_url="https://gigachat.devices.sberbank.ru/api/v1/chat/completions"`, `gigachat_oauth_url="https://ngw.devices.sberbank.ru:9443/api/v2/oauth"`, `gigachat_scope="GIGACHAT_API_PERS"`, `gigachat_model="GigaChat-2-Max"`. OAuth и chat к хостам Sber при ошибке проверки сертификата (НУЦ Минцифры) повторяются без проверки цепочки; ошибка обмена токена попадает в `last_error`. DeepSeek и Alice AI ART — fail-closed.
 - Alice AI ART: `yandex_art_api_key=""`, `yandex_art_folder_id=""`, `yandex_art_images_url="https://ai.api.cloud.yandex.net/v1/images/generations"`, `yandex_art_model="aliceai-image-art-3.0"`, `yandex_art_image_size="1024x1024"`, `yandex_art_request_timeout_seconds=120`, `yandex_art_prompt_max_chars=500`, `yandex_art_style="digital illustration"`.
 - Провайдеры: `content_provider="auto"` (`auto|local|deepseek|gigachat`), `image_provider="auto"` (`auto|local|yandexart`), `source_provider="auto"` (`auto|local|real`).

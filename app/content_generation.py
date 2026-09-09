@@ -12,6 +12,13 @@ from typing import TYPE_CHECKING
 
 from app.config import Settings
 from app.dedup import source_link_language, unique_news_items, unique_source_links
+from app.generation_profile import (
+    GenerationPreset,
+    GenerationProfile,
+    default_preset,
+    resolve_image_value,
+    resolve_text_params,
+)
 from app.editorial_review import (
     CONCLUSION_HEADING,
     CONCLUSION_HEADING_EN,
@@ -438,23 +445,69 @@ def generated_by_label(content_provider: str | None, image_provider: str | None)
     return "/".join(part for part in parts if part)
 
 
-def build_images_payload(settings: Settings, prompt: str) -> dict[str, object]:
+def build_chat_payload(
+    settings: Settings,
+    provider: str,
+    system_prompt: str,
+    user_prompt: str,
+    profile: "GenerationProfile | None" = None,
+) -> dict[str, object]:
+    """Request body for an OpenAI-compatible chat completion.
+
+    Module level for the same reason `build_images_payload` is, and the reason
+    has already cost this service once: `scripts/check_sources.py` used to build
+    its own DeepSeek body, so it went on reporting a healthy provider while the
+    model id it carried had been retired.
+
+    With no profile -- and with the standard preset -- the body is byte-for-byte
+    the one this service sent before presets existed: the messages, the 0.2
+    temperature that used to be a literal here, and the model id. Every other
+    knob is absent until a moderator sets it, which is what makes turning the
+    feature on a no-op.
+    """
+
+    preset = profile.active(settings) if profile is not None else default_preset(settings)
+    payload: dict[str, object] = {
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+    payload.update(resolve_text_params(preset, provider))
+    model = preset.model_for(provider, settings)
+    if model:
+        payload["model"] = model
+    return payload
+
+
+def build_images_payload(
+    settings: Settings,
+    prompt: str,
+    profile: "GenerationProfile | None" = None,
+) -> dict[str, object]:
     """Request body for the OpenAI-compatible Images API.
 
     Module level, and shared with `scripts/check_sources.py` on purpose: that
     smoke test exists to prove this exact body against a live key, and it
     proves nothing if it builds a body of its own -- which is precisely how the
     old YandexART check drifted away from the code it was meant to check.
+
+    `profile` is optional and last so that the two-argument call in that script
+    keeps building today's body. A second builder taking a profile would be the
+    very drift this helper exists to prevent.
     """
 
+    preset = profile.active(settings) if profile is not None else default_preset(settings)
+    model = preset.model_for("yandexart", settings) or settings.yandex_art_model
     payload: dict[str, object] = {
-        "model": f"art://{settings.yandex_art_folder_id}/{settings.yandex_art_model}",
+        "model": f"art://{settings.yandex_art_folder_id}/{model}",
         "prompt": prompt,
         "n": 1,
         "response_format": "b64_json",
     }
-    if settings.yandex_art_image_size:
-        payload["size"] = settings.yandex_art_image_size
+    size = resolve_image_value(preset, settings, "image_size")
+    if size:
+        payload["size"] = size
     return payload
 
 
@@ -717,15 +770,25 @@ class ContentGenerator:
         self._prompt_logs: list[PromptLogEntry] = []
         self.last_image_error: str | None = None
         self._last_request_error: str | None = None
+        # Set by `_complete_text()` on every path that returns no text, so a
+        # caller that falls back to the offline template can say what happened.
+        self._last_completion_error: str | None = None
         # Moderator-selected providers; `None` keeps the `.env` configuration.
         self.content_provider_override: str | None = None
         self.image_provider_override: str | None = None
         # Moderator-edited topic catalogue; `None` keeps the `.env` topics and the
         # built-in label tables. Injected by `AINewsService`, never read from disk here.
         self.topic_catalogue: "TopicPlan | None" = None
+        self.generation_profile: GenerationProfile | None = None
         # Provider that actually produced the last text/cover, recorded in draft
         # metadata and shown in the public subtitle.
         self.last_content_provider: str | None = None
+        # Why the text LLM produced nothing, when it produced nothing. The body
+        # then comes from the offline template, and `last_content_provider` says
+        # `local` -- correctly, but without ever saying why. A retired model id
+        # went unnoticed for weeks behind exactly that silence, so the reason now
+        # travels beside the provider, the way `last_translation_error` does.
+        self.last_content_error: str | None = None
         self.last_image_provider: str | None = None
         self.last_translation_provider: str | None = None
         self.last_translation_error: str | None = None
@@ -759,6 +822,26 @@ class ContentGenerator:
     def set_topic_catalogue(self, plan: "TopicPlan | None") -> None:
         """Apply the moderator's topic catalogue to labels and keyword selection."""
         self.topic_catalogue = plan
+
+    def set_generation_profile(self, profile: GenerationProfile | None) -> None:
+        """Apply the moderator's model and parameter preset.
+
+        `None` means "nothing saved", which resolves to the standard preset and
+        therefore to the configuration in `.env` -- the same shape
+        `set_topic_catalogue()` uses, and the reason enabling this feature
+        changes no request until somebody saves something.
+        """
+        self.generation_profile = profile
+
+    def active_preset(self) -> "GenerationPreset":
+        """The preset in force, standard when the moderator has saved none."""
+        if self.generation_profile is not None:
+            return self.generation_profile.active(self.settings)
+        return default_preset(self.settings)
+
+    def active_model(self, provider: str) -> str:
+        """Model id the next call to `provider` will name."""
+        return self.active_preset().model_for(provider, self.settings)
 
     def topic_label(self, topic: str, language: str = "ru") -> str:
         """Display name of `topic`: the moderator's, then the built-in, then the slug.
@@ -946,6 +1029,7 @@ class ContentGenerator:
     def generate_post(self, items: list[NormalizedNewsItem], topic: str) -> tuple[str, list[SourceLink]]:
         items = unique_news_items(items, by_title=True)
         self.last_content_provider = "local"
+        self.last_content_error = None
         self.last_editorial_review = {}
         if not items:
             body = (
@@ -974,6 +1058,12 @@ class ContentGenerator:
                     fallback_title=self._fallback_post_title(topic),
                 )
                 return self.enforce_body_length(body), self._source_links_from_items(items)
+            # The selected network was asked and did not answer. The offline
+            # template still produces a body, so nothing downstream fails --
+            # which is exactly why the reason has to be carried out of here.
+            self.last_content_error = (
+                self._last_completion_error or f"{provider} returned no text"
+            )
         body, links = self._generate_post_local(items=items, topic=topic)
         body = ensure_prefixed_headline(
             body,
@@ -1213,6 +1303,7 @@ class ContentGenerator:
         """
         bodies = [body.strip() for body in post_bodies if body and body.strip()]
         self.last_content_provider = "local"
+        self.last_content_error = None
         self.last_editorial_review = {}
         if not bodies:
             return ""
@@ -1242,6 +1333,9 @@ class ContentGenerator:
                     fallback_title=fallback_title,
                 )
                 return self.enforce_body_length(prefixed)
+            self.last_content_error = (
+                self._last_completion_error or f"{provider} returned no text"
+            )
         self._log_prompt(
             kind="weekly_digest",
             provider="local",
@@ -1663,7 +1757,7 @@ class ContentGenerator:
                 self._log_prompt(
                     kind="image_generation",
                     provider="yandexart",
-                    system_prompt=self.settings.yandex_art_style,
+                    system_prompt=self.image_style(),
                     user_prompt=image_prompt,
                 )
                 image_url = self._generate_image_via_yandexart(image_prompt)
@@ -2003,7 +2097,7 @@ class ContentGenerator:
         rather than in a loop.
         """
         label = PROVIDER_LABELS["yandexart"]
-        payload = build_images_payload(self.settings, positive_prompt)
+        payload = build_images_payload(self.settings, positive_prompt, self.generation_profile)
         headers = build_images_headers(self.settings)
         # A synchronous call surfaces a rate limit or a gateway hiccup directly,
         # where the async contract used to absorb it inside the poll loop. One
@@ -2029,9 +2123,16 @@ class ContentGenerator:
             return None
         return None
 
+    def image_style(self) -> str:
+        """Cover style in force: the preset's, else the configured one."""
+        return str(resolve_image_value(self.active_preset(), self.settings, "image_style") or "")
+
     def _fit_yandex_prompt(self, prompt: str) -> str:
-        limit = self.settings.yandex_art_prompt_max_chars
-        style = " ".join(self.settings.yandex_art_style.split()).strip(" .")
+        limit = int(
+            resolve_image_value(self.active_preset(), self.settings, "image_prompt_max_chars")
+            or self.settings.yandex_art_prompt_max_chars
+        )
+        style = " ".join(self.image_style().split()).strip(" .")
         description = " ".join(prompt.split()).strip()
         combined = ". ".join(part for part in (style, description) if part)
         if len(combined) <= limit:
@@ -2286,18 +2387,19 @@ class ContentGenerator:
             user_prompt=user_prompt,
             round=round,
         )
-        payload = {
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            "temperature": 0.2,
-        }
+        self._last_completion_error = None
+        payload = build_chat_payload(
+            self.settings,
+            provider,
+            system_prompt,
+            user_prompt,
+            self.generation_profile,
+        )
         if provider == "deepseek":
             if not self.settings.deepseek_api_key:
                 entry.response = "(not called: no DeepSeek API key configured)"
+                self._last_completion_error = "no DeepSeek API key configured"
                 return None
-            payload["model"] = self.settings.deepseek_model
             response = self._post_json(
                 self.settings.deepseek_base_url,
                 payload,
@@ -2308,8 +2410,8 @@ class ContentGenerator:
             access_token = self._gigachat_access_token()
             if not access_token:
                 entry.response = "(not called: no GigaChat access token)"
+                self._last_completion_error = "no GigaChat access token"
                 return None
-            payload["model"] = self.settings.gigachat_model
             response = self._post_json(
                 self.settings.gigachat_base_url,
                 payload,
@@ -2319,11 +2421,12 @@ class ContentGenerator:
             )
         else:
             entry.response = f"(not called: unknown provider {provider!r})"
+            self._last_completion_error = f"unknown provider {provider!r}"
             return None
         if not response:
-            entry.response = (
-                f"(no answer: {self._last_request_error or 'provider returned nothing'})"
-            )
+            detail = self._last_request_error or "provider returned nothing"
+            entry.response = f"(no answer: {detail})"
+            self._last_completion_error = detail
             return None
         answer = (
             response.get("choices", [{}])[0]
@@ -2333,6 +2436,8 @@ class ContentGenerator:
             or None
         )
         entry.response = answer or "(no answer: empty completion)"
+        if answer is None:
+            self._last_completion_error = "empty completion"
         return answer
 
     def _build_image_prompt(self, post_text: str, topic: str) -> str:

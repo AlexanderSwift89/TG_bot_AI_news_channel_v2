@@ -78,6 +78,7 @@ from app.content_generation import (
     provider_label,
 )
 from app.dedup import MAX_RU_PERCENT, MIN_RU_PERCENT, source_link_language
+from app.generation_models import merged_catalogue
 from app.service import (
     DESK_DATE_SQL,
     DESK_STATES,
@@ -270,6 +271,46 @@ class ProviderSettingsRequest(BaseModel):
 
     content_provider: str | None = Field(default=None, min_length=1)
     image_provider: str | None = Field(default=None, min_length=1)
+
+
+class GenerationPresetRequest(BaseModel):
+    """One tuning preset, as the console submits it.
+
+    Deliberately loose about parameter values: bounds live in one table in
+    `app.generation_profile`, and `validate_profile_payload()` is what enforces
+    them, because its refusal is written in Russian for the moderator to read.
+    Duplicating the ranges here would give the same field two ceilings and one
+    English error message nobody asked for.
+    """
+
+    id: str = Field(min_length=2, max_length=40)
+    name: str = Field(min_length=1, max_length=40)
+    content_provider: str = Field(default="", max_length=32)
+    content_model: str = Field(default="", max_length=64)
+    image_provider: str = Field(default="", max_length=32)
+    image_model: str = Field(default="", max_length=64)
+    text_params: dict[str, object] = Field(default_factory=dict)
+    image_params: dict[str, object] = Field(default_factory=dict)
+    created_at: str = Field(default="", max_length=32)
+    updated_at: str = Field(default="", max_length=32)
+
+
+class GenerationProfileRequest(BaseModel):
+    """The whole preset document, submitted at once.
+
+    Replaced wholesale rather than patched, for the reason `TopicPlanRequest` is:
+    `active_preset_id` and the list have to stay consistent, and a partial write
+    could leave the active preset pointing at something the same request removed.
+    """
+
+    active_preset_id: str = Field(default="default", min_length=1, max_length=40)
+    presets: list[GenerationPresetRequest] = Field(default_factory=list)
+
+
+class ActivatePresetRequest(BaseModel):
+    """Switching presets, without resending the list."""
+
+    preset_id: str = Field(min_length=1, max_length=40)
 
 
 class TopicDefinitionRequest(BaseModel):
@@ -3476,11 +3517,17 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
 
         content_provider = str(payload["effective_content_provider"])
         image_provider = str(payload["effective_image_provider"])
+        active = service.generator.active_preset()
         return {
             **payload,
             "content_options": with_labels(payload.get("content_options")),
             "image_options": with_labels(payload.get("image_options")),
             "generated_by": generated_by_label(content_provider, image_provider),
+            # Additive: the request contract of this endpoint is unchanged, and
+            # the desk card uses this only to name the preset in its hint.
+            "active_preset": {"id": active.id, "name": active.name},
+            "active_content_model": service.generator.active_model(content_provider),
+            "active_image_model": service.generator.active_model(image_provider),
         }
 
     @app.get("/api/moderation/schedule", dependencies=[Depends(moderator_auth)])
@@ -3555,6 +3602,75 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         return {
             "message": "generation providers updated",
             **serialize_provider_settings(result),
+        }
+
+    @app.get("/api/moderation/generation/profile", dependencies=[Depends(moderator_auth)])
+    def moderation_generation_profile() -> dict[str, object]:
+        return service.generation_profile()
+
+    @app.post("/api/moderation/generation/profile")
+    def moderation_generation_profile_update(
+        payload: GenerationProfileRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        try:
+            result = service.update_generation_profile(
+                payload.model_dump(),
+                actor=auth.audit_actor,
+            )
+        except ValueError as exc:
+            # Every rejection from `validate_profile_payload()` is a fault in the
+            # submitted document, and its message is written to be shown as-is.
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
+        return {"message": "generation profile updated", **result}
+
+    @app.post("/api/moderation/generation/profile/activate")
+    def moderation_generation_profile_activate(
+        payload: ActivatePresetRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        try:
+            result = service.activate_generation_preset(
+                payload.preset_id,
+                actor=auth.audit_actor,
+            )
+        except ValueError as exc:
+            detail = str(exc)
+            # A missing key is a state conflict the moderator can fix elsewhere;
+            # anything else from here is a fault in the submitted preset id.
+            status_code = (
+                moderation_error_status(detail)
+                if detail.endswith("has no API key configured")
+                else status.HTTP_422_UNPROCESSABLE_CONTENT
+            )
+            raise HTTPException(status_code=status_code, detail=detail) from exc
+        return {"message": "generation preset activated", **result}
+
+    @app.post("/api/moderation/generation/profile/reset")
+    def moderation_generation_profile_reset(
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        return {
+            "message": "generation profile reset to configuration defaults",
+            **service.reset_generation_profile(actor=auth.audit_actor),
+        }
+
+    @app.post("/api/moderation/generation/models/refresh", dependencies=[Depends(moderator_auth)])
+    def moderation_generation_models_refresh() -> dict[str, object]:
+        """Ask each provider what it serves right now. Persists nothing.
+
+        Answers 200 even when a provider fails: a per-provider error map is more
+        use than an all-or-nothing status, because one unreachable network is no
+        reason to hide the other's models.
+        """
+        catalogue, errors = merged_catalogue(settings, service.generator)
+        return {
+            "message": "model catalogue refreshed",
+            "model_options": catalogue,
+            "errors": errors,
         }
 
     @app.get("/api/moderation/topics", dependencies=[Depends(moderator_auth)])

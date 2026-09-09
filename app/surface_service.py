@@ -246,6 +246,15 @@ class SurfaceService:
 
     def _publisher(self, row: Any):
         config = self._config(row)
+        if row["kind"] == "telegram":
+            # Network route, not editorial configuration: it comes from `.env`,
+            # so an operator changes how the service reaches Telegram without
+            # touching any channel's stored credentials.
+            config = {
+                **config,
+                "api_base_url": self.settings.telegram_api_base_url,
+                "proxy_url": self.settings.telegram_proxy_url,
+            }
         if row["kind"] == "dzen":
             # The feed address is derived, not stored: it depends on the secret
             # path segment, and duplicating it in `config_json` would let the two

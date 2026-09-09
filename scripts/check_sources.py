@@ -9,7 +9,11 @@ from urllib.request import Request, urlopen
 from xml.etree import ElementTree as ET
 
 from app.config import Settings
-from app.content_generation import build_images_headers, build_images_payload
+from app.content_generation import (
+    build_chat_payload,
+    build_images_headers,
+    build_images_payload,
+)
 from app.sources import SourceClient, _REQUEST_HEADERS, _looks_like_feed_url
 
 
@@ -115,12 +119,16 @@ def main() -> int:
     if not settings.deepseek_api_key:
         _skip("deepseek", "DEEPSEEK_API_KEY is empty")
     else:
+        # The body comes from the runtime builder rather than being spelled out
+        # again here. A second copy is what let this check keep reporting a
+        # healthy provider while the model id it carried had been retired.
         payload = json.dumps(
-            {
-                "model": settings.deepseek_model,
-                "messages": [{"role": "user", "content": "Return exactly: OK-DEEPSEEK"}],
-                "temperature": 0,
-            }
+            build_chat_payload(
+                settings,
+                "deepseek",
+                "You are a connectivity probe.",
+                "Return exactly: OK-DEEPSEEK",
+            )
         ).encode("utf-8")
         try:
             status, _, body = _fetch(

@@ -115,6 +115,13 @@
 - [x] T45. Писать в журнал при старте, на каком домене будут адресоваться публикации.
       Причина: пустой `PUBLIC_SITE_BASE_URL` молча означает «домен API», и именно этот выбор определяет, права на какой домен нужно подтверждать в Дзене. Несовпадение Дзен не сообщает — он просто выбрасывает материалы.
 
+- [x] T46. Добавить `TELEGRAM_PROXY_URL` и `TELEGRAM_API_BASE_URL`, действующие только на вызовы Bot API; провести необязательный `proxy` через `app/http_client.py`.
+      Причина: Telegram недоступен с сетей, где работает сервис (`Errno 101`). Глобальный `HTTPS_PROXY` решил бы это ценой увода всего остального исходящего трафика — включая ключи DeepSeek, GigaChat, Alice AI ART и Yandex ID — через чужой узел ради сервисов, которые не заблокированы.
+      Проверка: `tests/test_telegram_egress.py`, в том числе `::test_the_proxy_is_not_applied_to_anything_but_telegram`.
+- [x] T47. Требовать `https` в `telegram_api_base_url` в production и НЕ требовать его в `telegram_proxy_url`.
+      Причина: у первого TLS завершается на указанном хосте, и токен бота приходит к нему открытым; у второго urllib открывает `CONNECT`, и TLS идёт сквозным образом до Telegram.
+      Проверка: `::test_production_refuses_a_plaintext_api_host`, `::test_a_plaintext_proxy_is_accepted_in_production`.
+
 ## Развёртывание и документация
 
 - [x] T33. Открыть `/feeds/*` и `/news/*` в `deploy/Caddyfile`; остальной домен API остаётся `noindex`.

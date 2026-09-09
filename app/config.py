@@ -103,10 +103,16 @@ class Settings(BaseSettings):
     gnews_max_items: int = Field(default=20, ge=1, le=100)
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com/v1/chat/completions"
-    deepseek_model: str = "deepseek-chat"
+    deepseek_model: str = "deepseek-v4-flash"
+    # Catalogue endpoint, kept as its own setting rather than derived from the
+    # chat URL: the two providers put `/models` under different prefixes (`/v1`
+    # vs `/api/v1`), so any string surgery on the URL above is wrong for one of
+    # them the day it is written.
+    deepseek_models_url: str = "https://api.deepseek.com/v1/models"
     gigachat_api_key: str = ""
     gigachat_base_url: str = "https://gigachat.devices.sberbank.ru/api/v1/chat/completions"
     gigachat_oauth_url: str = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
+    gigachat_models_url: str = "https://gigachat.devices.sberbank.ru/api/v1/models"
     gigachat_scope: str = "GIGACHAT_API_PERS"
     gigachat_model: str = "GigaChat-2-Max"
     yandex_art_api_key: str = ""
@@ -229,6 +235,25 @@ class Settings(BaseSettings):
     surface_max_attempts: int = Field(default=3, ge=1, le=10)
     surface_retry_base_seconds: int = Field(default=60, ge=10, le=3600)
     surface_request_timeout_seconds: int = Field(default=30, ge=5, le=120)
+    # Reaching Telegram from a network that blocks it. Both are empty by default
+    # and change nothing; either one on its own is enough, and they are scoped to
+    # Telegram on purpose.
+    #
+    # Setting `HTTPS_PROXY` in the environment would appear to do the same job
+    # and would be a mistake: `app/http_client.py` is shared by every outbound
+    # call in the service, so it would also route the DeepSeek, GigaChat, Yandex
+    # ART and Yandex OAuth traffic -- credentials included -- through a foreign
+    # hop, to reach services that were never blocked.
+    #
+    # `telegram_api_base_url` points at a host that forwards to the Bot API: a
+    # reverse proxy of your own, or a self-hosted `telegram-bot-api`. TLS
+    # terminates there, so it has to be a host you control, and production
+    # requires https.
+    telegram_api_base_url: str = "https://api.telegram.org"
+    # An HTTP proxy used only for Telegram calls. `http://` here is not a
+    # downgrade: urllib issues a CONNECT and the TLS session is negotiated end to
+    # end with Telegram, so the bot token is never exposed to the proxy.
+    telegram_proxy_url: str = ""
     # Dzen reads the whole feed on every poll and gives up after 10 seconds and
     # 10 MB, so the window is bounded by item count rather than by history.
     dzen_feed_max_items: int = Field(default=50, ge=1, le=500)
@@ -424,6 +449,15 @@ class Settings(BaseSettings):
                 if not self.public_api_base_url.startswith("https://"):
                     raise ValueError(
                         "public_api_base_url must be an https origin when surfaces_enabled is true"
+                    )
+                # TLS terminates at whatever this points to, so a plaintext value
+                # would put the bot token on the wire in clear. The proxy setting
+                # is deliberately not held to this: there the TLS session runs
+                # end to end with Telegram through a CONNECT tunnel.
+                if not self.telegram_api_base_url.startswith("https://"):
+                    raise ValueError(
+                        "telegram_api_base_url must be an https origin: the bot token "
+                        "is sent to it"
                     )
         return self
 

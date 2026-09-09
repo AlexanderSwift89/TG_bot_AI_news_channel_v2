@@ -7,7 +7,7 @@ import ssl
 import zlib
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener, urlopen
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +112,29 @@ def _is_tls_verify_error(exc: BaseException) -> bool:
     return "CERTIFICATE_VERIFY_FAILED" in text or "SSLCertVerificationError" in text
 
 
-def _urlopen(req: Request, timeout: int, allow_insecure_retry: bool = False):
+def _opener(proxy: str):
+    """An opener that reaches the destination through `proxy`, or the default one.
+
+    Scoped to a single call rather than set through `HTTP_PROXY`/`HTTPS_PROXY`,
+    which `urlopen`'s default opener would otherwise pick up for *every* request
+    this module makes. That distinction is the whole point: only Telegram is
+    blocked from the networks this service runs on, and routing the rest through
+    a foreign hop would send the DeepSeek, GigaChat, Yandex ART and Yandex OAuth
+    credentials through somebody else's machine to reach services that were
+    reachable all along.
+
+    An `http://` proxy is not a downgrade for an `https://` destination: urllib
+    issues a `CONNECT` and the TLS session is negotiated end to end with the
+    destination, so the bot token stays encrypted across the proxy hop. The
+    proxy sees the hostname, never the request.
+    """
+
+    if not proxy:
+        return None
+    return build_opener(ProxyHandler({"http": proxy, "https": proxy}))
+
+
+def _urlopen(req: Request, timeout: int, allow_insecure_retry: bool = False, proxy: str = ""):
     """Open `req`, optionally retrying an untrusted certificate without verification.
 
     The retry exists because some news feeds serve broken chains, and losing a
@@ -127,8 +149,21 @@ def _urlopen(req: Request, timeout: int, allow_insecure_retry: bool = False):
     Everything else carrying a credential fails closed.
     """
 
+    opener = _opener(proxy)
+
+    def _open(context: ssl.SSLContext):
+        if opener is None:
+            return urlopen(req, timeout=timeout, context=context)
+        # `build_opener` has already installed an HTTPSHandler; adding a second
+        # one to carry the context would shadow it, so the context is attached
+        # to the handler that is there.
+        for handler in opener.handlers:
+            if isinstance(handler, HTTPSHandler):
+                handler._context = context
+        return opener.open(req, timeout=timeout)
+
     try:
-        return urlopen(req, timeout=timeout, context=ssl.create_default_context())
+        return _open(ssl.create_default_context())
     except (URLError, ssl.SSLError) as exc:
         if not _is_tls_verify_error(exc):
             raise
@@ -142,7 +177,7 @@ def _urlopen(req: Request, timeout: int, allow_insecure_retry: bool = False):
             "TLS certificate verify failed for %s; retrying without verification",
             redact_url(req.full_url),
         )
-        return urlopen(req, timeout=timeout, context=ssl._create_unverified_context())
+        return _open(ssl._create_unverified_context())
 
 
 def _merge_headers(headers: dict[str, str] | None) -> dict[str, str]:
@@ -161,9 +196,10 @@ def get_bytes(
     headers: dict[str, str] | None = None,
     timeout: int = 20,
     allow_insecure_retry: bool = False,
+    proxy: str = "",
 ) -> bytes:
     req = Request(url, headers=_merge_headers(headers))
-    with _urlopen(req, timeout, allow_insecure_retry) as resp:
+    with _urlopen(req, timeout, allow_insecure_retry, proxy) as resp:
         return decode_payload(resp.read(), getattr(resp, "headers", None))
 
 
@@ -173,9 +209,10 @@ def post_bytes(
     headers: dict[str, str] | None = None,
     timeout: int = 30,
     allow_insecure_retry: bool = False,
+    proxy: str = "",
 ) -> bytes:
     req = Request(url, data=data, method="POST", headers=_merge_headers(headers))
-    with _urlopen(req, timeout, allow_insecure_retry) as resp:
+    with _urlopen(req, timeout, allow_insecure_retry, proxy) as resp:
         return decode_payload(resp.read(), getattr(resp, "headers", None))
 
 
@@ -184,9 +221,11 @@ def get_json(
     headers: dict[str, str] | None = None,
     timeout: int = 20,
     allow_insecure_retry: bool = False,
+    proxy: str = "",
 ) -> dict[str, object]:
     payload = get_bytes(
-        url, headers=headers, timeout=timeout, allow_insecure_retry=allow_insecure_retry
+        url, headers=headers, timeout=timeout,
+        allow_insecure_retry=allow_insecure_retry, proxy=proxy,
     )
     parsed = json.loads(payload.decode("utf-8"))
     if not isinstance(parsed, dict):
@@ -200,6 +239,7 @@ def post_json(
     headers: dict[str, str] | None = None,
     timeout: int = 30,
     allow_insecure_retry: bool = False,
+    proxy: str = "",
 ) -> dict[str, object]:
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req_headers = {"Content-Type": "application/json", "Accept": "application/json"}
@@ -211,6 +251,7 @@ def post_json(
         headers=req_headers,
         timeout=timeout,
         allow_insecure_retry=allow_insecure_retry,
+        proxy=proxy,
     )
     parsed = json.loads(raw.decode("utf-8"))
     if not isinstance(parsed, dict):

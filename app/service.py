@@ -64,6 +64,19 @@ from app.time_utils import (
     parse_local_datetime,
     utc_now_naive,
 )
+from app.generation_profile import (
+    DEFAULT_PRESET_ID,
+    MAX_NAME_CHARS,
+    MAX_PRESETS,
+    GenerationProfile,
+    builtin_models,
+    default_preset,
+    image_parameter_specs,
+    parse_profile,
+    serialize_profile,
+    text_parameter_specs,
+    validate_profile_payload,
+)
 from app.topic_plan import (
     TopicPlan,
     parse_plan,
@@ -100,6 +113,14 @@ def merge_prompt_logs(metadata: dict[str, str], new_logs: list[object]) -> None:
 # `runtime_settings` keys holding the moderator's provider selection.
 CONTENT_PROVIDER_SETTING_KEY = "content_provider"
 IMAGE_PROVIDER_SETTING_KEY = "image_provider"
+
+# `runtime_settings` key holding the moderator's tuning presets and which one is
+# switched on. Deliberately separate from the two provider keys above rather than
+# absorbing them: those answer "which network", this answers "which model of it,
+# and with what parameters". A preset may *set* the network -- activating one
+# writes the provider keys -- but it never becomes a second place to read it
+# from, so the two can never disagree.
+GENERATION_PROFILE_SETTING_KEY = "generation_profile"
 
 # `runtime_settings` key holding the moderator's topic catalogue and weekday
 # schedule. While the row is absent the plan is derived from `DAILY_TOPICS`, so a
@@ -255,6 +276,7 @@ class AINewsService:
         self.db.register_local_date(settings.timezone)
         self._reconcile_persisted_data()
         self._apply_stored_provider_settings()
+        self._apply_stored_generation_profile()
         self._apply_stored_topic_plan()
         self._apply_stored_publish_time()
         self._apply_stored_language_quota()
@@ -557,6 +579,183 @@ class AINewsService:
             )
         self._apply_stored_provider_settings()
         return self.provider_settings()
+
+    # --- Model and parameter presets chosen by the moderator --------------
+
+    def _apply_stored_generation_profile(self) -> None:
+        """Restore the moderator's tuning presets after a restart.
+
+        Only the profile is applied here. The network the active preset pins is
+        already in the provider keys, because activating a preset writes them --
+        which keeps `_apply_stored_provider_settings()` the single path that
+        decides which network runs, restart or not.
+        """
+        self._generation_profile = parse_profile(
+            self.db.read_runtime_setting(GENERATION_PROFILE_SETTING_KEY),
+            self.settings,
+        )
+        self.generator.set_generation_profile(self._generation_profile)
+
+    def generation_profile(self) -> dict[str, object]:
+        """Presets, the standard one, the specs to render them, and provenance."""
+        row = self.db.conn.execute(
+            "SELECT updated_at, updated_by FROM runtime_settings WHERE key = ?",
+            (GENERATION_PROFILE_SETTING_KEY,),
+        ).fetchone()
+        active = self._generation_profile.active(self.settings)
+        return {
+            **self._generation_profile.as_dict(),
+            "active_preset": active.as_dict(),
+            "default_preset": default_preset(self.settings).as_dict(),
+            # The console renders its inputs from these and hardcodes no bound,
+            # so the range it enforces and the range the server enforces are the
+            # same table read twice rather than two tables kept in step by hand.
+            "parameter_specs": {
+                "text": [spec.as_dict() for spec in text_parameter_specs()],
+                "image": [spec.as_dict() for spec in image_parameter_specs()],
+            },
+            "model_options": {
+                provider: [dict(model) for model in builtin_models(provider)]
+                for provider in ("deepseek", "gigachat", "yandexart")
+            },
+            "effective_models": {
+                provider: active.model_for(provider, self.settings)
+                for provider in ("deepseek", "gigachat", "yandexart")
+            },
+            "limits": {
+                "max_presets": MAX_PRESETS,
+                "max_name_chars": MAX_NAME_CHARS,
+            },
+            "is_custom": row is not None,
+            "updated_at": str(row["updated_at"]) if row is not None else None,
+            "updated_by": (
+                str(row["updated_by"]) if row is not None and row["updated_by"] else None
+            ),
+        }
+
+    @synchronized
+    def update_generation_profile(
+        self,
+        payload: dict[str, object],
+        *,
+        actor: str | None = None,
+    ) -> dict[str, object]:
+        """Validate and persist the whole preset document; invalid is rejected.
+
+        The document is replaced rather than patched, for the reason the topic
+        plan is: `active_preset_id` and the preset list have to stay consistent,
+        and a partial write could leave the active preset pointing at something
+        the same request deleted.
+        """
+        profile = validate_profile_payload(payload, self.settings)
+        self.db.write_runtime_setting(
+            GENERATION_PROFILE_SETTING_KEY, serialize_profile(profile), actor
+        )
+        self._apply_stored_generation_profile()
+        # Saving may have edited the preset that is currently switched on, and
+        # that preset carries the network, so the selection has to follow.
+        self._apply_preset_providers(actor=actor)
+        return self.generation_profile()
+
+    def _generation_provenance(self) -> dict[str, str]:
+        """Model ids and preset this generation ran under, as metadata entries.
+
+        Recorded even when the preset is the standard one, because "which model
+        wrote this" stopped being answerable from `.env` the moment a moderator
+        could change it -- and a retired model id that nobody could see in the
+        record is what made this worth writing down.
+        """
+        preset = self.generator.active_preset()
+        text_provider = self.generator.last_content_provider or ""
+        image_provider = self.generator.last_image_provider or ""
+        return {
+            "content_model": (
+                self.generator.active_model(text_provider) if text_provider else ""
+            ),
+            "image_model": (
+                self.generator.active_model(image_provider) if image_provider else ""
+            ),
+            "generation_preset": preset.name,
+            "generation_preset_id": preset.id,
+        }
+
+    def _apply_preset_providers(self, *, actor: str | None = None) -> None:
+        """Push the active preset's networks into the provider keys.
+
+        The standard preset pins nothing, so returning to it leaves the network
+        selection exactly where the moderator last put it -- resetting the
+        tuning is not a reason to also undo an unrelated choice.
+        """
+        active = self._generation_profile.active(self.settings)
+        if active.is_default:
+            return
+        self.db.write_runtime_setting(
+            CONTENT_PROVIDER_SETTING_KEY, active.content_provider, actor
+        )
+        self.db.write_runtime_setting(
+            IMAGE_PROVIDER_SETTING_KEY, active.image_provider, actor
+        )
+        self._apply_stored_provider_settings()
+
+    @synchronized
+    def activate_generation_preset(
+        self,
+        preset_id: str,
+        *,
+        actor: str | None = None,
+    ) -> dict[str, object]:
+        """Switch presets without resending the document.
+
+        A separate operation because switching is the frequent one: making the
+        console round-trip the whole list to change one field would let a stale
+        tab silently revert somebody else's edit.
+        """
+        wanted = str(preset_id or "").strip().lower() or DEFAULT_PRESET_ID
+        if wanted != DEFAULT_PRESET_ID and self._generation_profile.preset(wanted) is None:
+            raise ValueError(f"пресет «{wanted}» отсутствует в списке")
+        candidate = (
+            default_preset(self.settings)
+            if wanted == DEFAULT_PRESET_ID
+            else self._generation_profile.preset(wanted)
+        )
+        assert candidate is not None  # guarded above
+        # Credentials are checked here rather than at save time: a preset may be
+        # written before its key is configured, but switching to one that cannot
+        # run would break the next generation with no warning.
+        if not candidate.is_default:
+            if not self.generator.content_provider_available(candidate.content_provider):
+                raise ValueError(
+                    f"content provider '{candidate.content_provider}' has no API key configured"
+                )
+            if not self.generator.image_provider_available(candidate.image_provider):
+                raise ValueError(
+                    f"image provider '{candidate.image_provider}' has no API key configured"
+                )
+        updated = GenerationProfile(
+            active_preset_id=wanted,
+            presets=list(self._generation_profile.presets),
+        )
+        self.db.write_runtime_setting(
+            GENERATION_PROFILE_SETTING_KEY, serialize_profile(updated), actor
+        )
+        self._apply_stored_generation_profile()
+        self._apply_preset_providers(actor=actor)
+        return self.generation_profile()
+
+    @synchronized
+    def reset_generation_profile(self, actor: str | None = None) -> dict[str, object]:
+        """Drop every saved preset and go back to the standard one.
+
+        The row is removed rather than overwritten, so `is_custom` goes back to
+        reporting that the configuration is what is in effect.
+        """
+        _ = actor
+        self.db.conn.execute(
+            "DELETE FROM runtime_settings WHERE key = ?", (GENERATION_PROFILE_SETTING_KEY,)
+        )
+        self.db.conn.commit()
+        self._apply_stored_generation_profile()
+        return self.generation_profile()
 
     # --- Weekly topics defined by the moderator ---------------------------
 
@@ -1382,9 +1581,16 @@ class AINewsService:
             or self.generator.resolve_content_provider(),
             "image_provider": self.generator.last_image_provider
             or self.generator.resolve_image_provider(),
+            # Frozen for the same reason `topic_label` and `quota_ru_percent`
+            # are: a preset gets renamed, retuned or deleted, and the record of
+            # what actually produced this material must not move with it. The
+            # name is what a human reads back, the id is what correlates.
+            **self._generation_provenance(),
             "translation_provider": self.generator.last_translation_provider or "",
             **editorial_review_metadata(editorial_review),
         }
+        if self.generator.last_content_error:
+            metadata["content_generation_error"] = self.generator.last_content_error
         if image_error:
             metadata["image_generation_error"] = image_error
         if translation_error:
@@ -2402,6 +2608,12 @@ class AINewsService:
         metadata["content_provider"] = (
             self.generator.last_content_provider or self.generator.resolve_content_provider()
         )
+        # A rebuild that reached the network must not leave the previous
+        # rebuild's failure standing next to a body the model did write.
+        if self.generator.last_content_error:
+            metadata["content_generation_error"] = self.generator.last_content_error
+        else:
+            metadata.pop("content_generation_error", None)
         # A rebuild that skipped the review must not leave the previous
         # rebuild's verdict standing next to a body it never saw.
         for key in EDITORIAL_REVIEW_METADATA_KEYS:

@@ -494,6 +494,40 @@ Behavior:
 - GigaChat OAuth (`GIGACHAT_OAUTH_URL`) and chat (`GIGACHAT_BASE_URL`) retry a TLS handshake without verifying the chain when Python's CA store lacks Минцифры НУЦ — the same opt-in as `scripts/check_sources.py`. DeepSeek and Yandex AI Studio stay fail-closed. A swallowed OAuth exception used to look like `gigachat returned no translation`; the transport error is now `last_error`. With `TRANSLATION_REQUIRED=true` that still blocks the draft: the author may fall back to local, the English edition does not.
 - A digest whose cover was kept (not regenerated) keeps the provider that originally produced that cover.
 
+### Fine tuning: model subtype, request parameters and presets
+
+**Editorial desk -> Нейросети генерации -> Тонкие настройки** opens a dialog that goes past the
+network to the model it runs and the parameters it runs with. One preset covers the whole
+pipeline -- topic selection, the post, the editorial review, the translation and the cover prompt.
+
+- **Model subtype** is a seeded dropdown plus a free-text field. The seed lists what this release
+  knows about (`deepseek-v4-flash`/`-pro`/`-flash-vision-exp`, the `GigaChat-2-*` family,
+  `aliceai-image-art-3.0`); a saved value is validated by *shape*, never against that list, so a
+  model the provider ships later needs no release. **Обновить список моделей** asks each provider's
+  `GET /models` what it actually serves right now, and stores nothing.
+- **Parameters**, per network: `temperature`, `top_p`, `max_tokens`, DeepSeek's `thinking` /
+  `reasoning_effort`, GigaChat's `repetition_penalty`, and for the cover the size, the style and the
+  prompt length. `presence_penalty` and `frequency_penalty` are deliberately absent -- DeepSeek
+  documents both as no longer supported, so they would move in the console and change nothing.
+- **Bounds live in one table.** The API returns the parameter specs and the console builds its
+  `min`/`max`/`step` from them, so the range it enforces and the range the server enforces cannot
+  drift apart. An out-of-range value is refused with a moderator-readable Russian `detail`.
+- **Presets:** up to 25, named by the moderator, stored in `runtime_settings` and shared by every
+  moderator. `Стандартный` is *computed* from `.env` rather than stored, which is why it cannot be
+  edited or deleted and why **Вернуть стандартные** always has something to return to. Tune the
+  standard preset, give it a name and **Сохранить как новый** to create your first one.
+- **Nothing changes until something is saved.** With no stored preset the request body is
+  byte-for-byte the one the service sent before this feature existed -- the two messages, the 0.2
+  temperature that used to be hardcoded, and the model id. Pinned by
+  `tests/test_generation_profile.py::test_the_standard_preset_sends_the_body_this_service_always_sent`.
+- Draft metadata records `content_model`, `image_model`, `generation_preset` and
+  `generation_preset_id`, frozen at generation time the way `topic_label` is.
+
+> **DeepSeek model ids changed.** `deepseek-chat` and `deepseek-reasoner` were compatibility
+> aliases and stopped resolving on 2026-07-24. The default is now `deepseek-v4-flash`. A deployed
+> `.env` is **not** updated by a release -- change `DEEPSEEK_MODEL` there by hand, or every DeepSeek
+> call fails and the post is silently written by the offline template instead.
+
 Image API migration (this section is temporary and should be deleted once every deployed `.env` has been checked):
 - The service calls model `aliceai-image-art-3.0` over the synchronous Images API. The asynchronous `imageGenerationAsync` + `Operation` contract has been removed from the code, together with `YANDEX_ART_API_MODE` and the `YANDEX_ART_BASE_URL` / `OPERATIONS_URL` / `LEGACY_MODEL` / `POLL_*` settings; a stale line left in a deployed `.env` is ignored. Yandex AI Studio retires the old model and endpoint on 2026-09-07.
 - An `.env` written before the migration pins `YANDEX_ART_MODEL=yandex-art/latest` and will keep calling the retired model. Update it, or drop the line to take the new default.
@@ -687,6 +721,24 @@ which makes Dzen the only *pull* surface here and changes what a publication tim
   which domain has to be verified and a mismatch makes Dzen drop every item silently.
 - Edits and retractions reach Dzen only inside its seven-day window. Past it, **Снять
   публикацию** refuses with a reason instead of reporting a success that will not happen.
+
+### Reaching Telegram from a network that blocks it
+
+Telegram is unreachable from some networks this service runs on -- every Bot API
+call fails with `URLError: [Errno 101] Network is unreachable` while everything
+else answers. Two settings route around it, and both apply **only** to Telegram:
+`TELEGRAM_PROXY_URL` sends Bot API calls through an HTTP proxy (a `http://`
+proxy is not a downgrade -- urllib issues a `CONNECT` and TLS runs end to end
+with Telegram), and `TELEGRAM_API_BASE_URL` points at a host of your own that
+forwards to the Bot API, which production requires to be https because the bot
+token terminates there.
+
+Scoping matters more than either setting. `app/http_client.py` is shared by every
+outbound call in the service, so an `HTTPS_PROXY` environment variable would also
+route the content models, the image provider, Yandex OAuth and the ingestion --
+credentials included -- through a third party, to reach services that were never
+blocked. `docs/deployment/07-surfaces.ru.md` §2а covers all of it, including the
+VPN-with-policy-routing option that needs no configuration change at all.
 
 ### Delivery, retries, and the one case that stops
 

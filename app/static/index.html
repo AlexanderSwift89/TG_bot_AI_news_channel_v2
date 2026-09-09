@@ -1549,6 +1549,67 @@
       min-height: 220px;
     }
 
+    /* One network's knobs, boxed like a topic row so the dialog reads as a few
+       short forms rather than one long column of unrelated inputs. */
+    .tuning-section {
+      display: grid;
+      gap: 10px;
+      padding: 14px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface-2);
+    }
+
+    .tuning-section-title {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+      color: var(--ink-soft);
+    }
+
+    /* Two columns on a wide dialog: the numeric knobs are narrow, and stacking
+       them would push the buttons below the fold. */
+    .tuning-params {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .tuning-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      gap: 10px;
+    }
+
+    .tuning-toolbar .auth-field {
+      flex: 1 1 180px;
+      min-width: 0;
+    }
+
+    /* The per-field bound, shown under every input so the range is readable
+       before a value is rejected rather than after. */
+    .tuning-range {
+      margin: 0;
+      color: var(--ink-soft);
+      font-size: 11px;
+      line-height: 1.5;
+    }
+
+    .tuning-range.is-error {
+      color: var(--danger, #b3261e);
+    }
+
+    .tuning-invalid {
+      border-color: var(--danger, #b3261e);
+    }
+
+    @media (max-width: 720px) {
+      .tuning-params { grid-template-columns: 1fr; }
+    }
+
     @media (max-width: 640px) {
       .surface-bulk { flex-direction: column; align-items: stretch; }
     }
@@ -2126,6 +2187,11 @@
             <select class="auth-input" id="imageProviderSelect"></select>
           </div>
           <button class="btn approve" id="saveProvidersBtn" type="button" data-i18n="providers.save">Сохранить выбор</button>
+          <div class="provider-field">
+            <label class="label" for="presetSelect" data-i18n="tuning.preset">Пресет настроек</label>
+            <select class="auth-input" id="presetSelect"></select>
+          </div>
+          <button class="btn" id="openTuningBtn" type="button" data-i18n="tuning.open">Тонкие настройки</button>
           <p class="provider-hint" id="providerHint" data-i18n="providers.loading">Загружаем настройки провайдеров…</p>
         </div>
 
@@ -2596,6 +2662,42 @@
         <button class="btn" id="surfaceAccountCheckBtn" type="button" data-i18n="surfaces.check">Проверить связь</button>
         <button class="btn reject" id="surfaceAccountDeleteBtn" type="button" data-i18n="surfaces.delete">Удалить</button>
         <button class="btn" id="surfaceAccountCancelBtn" type="button" value="cancel" data-i18n="surfaces.editCancel">Закрыть</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Built exactly like `surfaceAccountDialog`: `.auth-box` for the grid and
+       padding, `.auth-dialog-head` for the heading, one `.auth-field` per
+       control. Every parameter input below is generated from the specs the API
+       returns, so no bound is written twice. -->
+  <dialog class="auth-dialog auth-dialog-wide" id="tuningDialog" aria-labelledby="tuningTitle">
+    <form class="auth-box" method="dialog" id="tuningForm">
+      <div class="auth-dialog-head">
+        <h2 class="auth-dialog-title" id="tuningTitle" data-i18n="tuning.title">Тонкие настройки генерации</h2>
+        <button class="auth-close" id="tuningCloseBtn" type="button" data-i18n-aria="tuning.close" aria-label="Закрыть">&times;</button>
+      </div>
+      <p class="provider-hint" data-i18n="tuning.lede">Пресет задаёт сеть, подтип модели и параметры запроса для всего конвейера: выбора темы, текста поста, редактуры, перевода и промпта обложки.</p>
+      <div class="tuning-toolbar">
+        <div class="auth-field">
+          <label for="tuningPresetSelect" data-i18n="tuning.preset">Пресет настроек</label>
+          <select class="auth-input" id="tuningPresetSelect"></select>
+        </div>
+        <div class="auth-field">
+          <label for="tuningNameInput" data-i18n="tuning.name">Название пресета</label>
+          <input class="auth-input" id="tuningNameInput" type="text" autocomplete="off" maxlength="40" />
+        </div>
+        <button class="btn" id="tuningActivateBtn" type="button" data-i18n="tuning.activate">Сделать активным</button>
+      </div>
+      <!-- Filled by `renderTuningSections()` from `parameter_specs`. -->
+      <div class="auth-fields" id="tuningSections"></div>
+      <button class="btn" id="tuningRefreshModelsBtn" type="button" data-i18n="tuning.refreshModels">Обновить список моделей</button>
+      <p class="provider-hint" id="tuningHint" role="status"></p>
+      <div class="auth-actions">
+        <button class="btn approve" id="tuningSaveBtn" type="button" data-i18n="tuning.save">Сохранить</button>
+        <button class="btn" id="tuningSaveAsBtn" type="button" data-i18n="tuning.saveAs">Сохранить как новый</button>
+        <button class="btn reject" id="tuningDeleteBtn" type="button" data-i18n="tuning.delete">Удалить</button>
+        <button class="btn" id="tuningResetBtn" type="button" data-i18n="tuning.reset">Вернуть стандартные</button>
+        <button class="btn" id="tuningCancelBtn" type="button" value="cancel" data-i18n="tuning.close">Закрыть</button>
       </div>
     </form>
   </dialog>
@@ -3098,6 +3200,48 @@
         "providers.hint": "Сейчас посты и дайджесты подписываются как «{credit}». Выбор применяется к следующей генерации текста, перевода и обложки; Auto использует конфигурацию из .env.",
         "providers.saved": "Провайдеры сохранены: {credit}.",
         "providers.saveFailed": "Не удалось сохранить провайдеров: {detail}",
+        "tuning.open": "Тонкие настройки",
+        "tuning.title": "Тонкие настройки генерации",
+        "tuning.close": "Закрыть",
+        "tuning.lede": "Пресет задаёт сеть, подтип модели и параметры запроса для всего конвейера: выбора темы, текста поста, редактуры, перевода и промпта обложки.",
+        "tuning.preset": "Пресет настроек",
+        "tuning.name": "Название пресета",
+        "tuning.namePlaceholder": "Например: тёплый черновик",
+        "tuning.activate": "Сделать активным",
+        "tuning.save": "Сохранить",
+        "tuning.saveAs": "Сохранить как новый",
+        "tuning.delete": "Удалить",
+        "tuning.reset": "Вернуть стандартные",
+        "tuning.refreshModels": "Обновить список моделей",
+        "tuning.sectionText": "Текст",
+        "tuning.sectionImage": "Изображение",
+        "tuning.network": "Нейросеть",
+        "tuning.model": "Подтип модели",
+        "tuning.modelInherit": "Как в конфигурации",
+        "tuning.modelCustom": "Указать вручную",
+        "tuning.modelCustomLabel": "Идентификатор модели",
+        "tuning.onlyFor": "только {provider}",
+        "tuning.rangeNumber": "от {min} до {max}",
+        "tuning.rangeDefault": "по умолчанию {value}",
+        "tuning.rangeUnset": "не отправляется, пока не задано",
+        "tuning.standardName": "Стандартный",
+        "tuning.standardHint": "Стандартный пресет вычисляется из конфигурации: его нельзя изменить или удалить, но к нему всегда можно вернуться. Измените параметры и укажите название, чтобы сохранить их отдельным пресетом.",
+        "tuning.customHint": "Активен пресет «{name}». Настройки применяются к следующей генерации.",
+        "tuning.loadFailed": "Не удалось загрузить пресеты.",
+        "tuning.authRequired": "Требуется вход модератора.",
+        "tuning.saved": "Пресеты сохранены.",
+        "tuning.saveFailed": "Не удалось сохранить: {detail}",
+        "tuning.activated": "Активирован пресет «{name}».",
+        "tuning.activateFailed": "Не удалось переключить пресет: {detail}",
+        "tuning.deleted": "Пресет удалён.",
+        "tuning.resetDone": "Возвращены стандартные настройки.",
+        "tuning.resetFailed": "Не удалось вернуть стандартные настройки: {detail}",
+        "tuning.modelsRefreshed": "Список моделей обновлён.",
+        "tuning.modelsRefreshFailed": "Не удалось обновить список моделей: {detail}",
+        "tuning.nameRequired": "У пресета должно быть название.",
+        "tuning.limitReached": "Больше {max} пресетов сохранить нельзя.",
+        "tuning.standardReadOnly": "Стандартный пресет менять нельзя — сохраните его как новый.",
+        "tuning.fixErrors": "Исправьте подсвеченные поля.",
         "nav.tabTopics": "Тематики",
         "topics.catalogueTitle": "Справочник тем",
         "topics.catalogueLede": "Названия попадают в карточку материала и в промпты генерации, ключевые слова \u2014 в запрос к источникам и в отбор новостей. Для русской ленты добавляйте стемы на обоих языках (робот, дрон, чип \u2014 не только robot).",
@@ -3650,6 +3794,48 @@
         "providers.hint": "Posts and digests are currently credited as {credit}. The selection applies to the next generation of text, translation and cover; Auto uses the .env configuration.",
         "providers.saved": "Providers saved: {credit}.",
         "providers.saveFailed": "Could not save the providers: {detail}",
+        "tuning.open": "Fine tuning",
+        "tuning.title": "Generation fine tuning",
+        "tuning.close": "Close",
+        "tuning.lede": "A preset sets the network, the model subtype and the request parameters for the whole pipeline: topic selection, post text, editorial review, translation and the cover prompt.",
+        "tuning.preset": "Settings preset",
+        "tuning.name": "Preset name",
+        "tuning.namePlaceholder": "For example: warm draft",
+        "tuning.activate": "Make active",
+        "tuning.save": "Save",
+        "tuning.saveAs": "Save as new",
+        "tuning.delete": "Delete",
+        "tuning.reset": "Restore standard",
+        "tuning.refreshModels": "Refresh model list",
+        "tuning.sectionText": "Text",
+        "tuning.sectionImage": "Image",
+        "tuning.network": "Network",
+        "tuning.model": "Model subtype",
+        "tuning.modelInherit": "As configured",
+        "tuning.modelCustom": "Enter manually",
+        "tuning.modelCustomLabel": "Model identifier",
+        "tuning.onlyFor": "{provider} only",
+        "tuning.rangeNumber": "from {min} to {max}",
+        "tuning.rangeDefault": "default {value}",
+        "tuning.rangeUnset": "not sent until set",
+        "tuning.standardName": "Standard",
+        "tuning.standardHint": "The standard preset is computed from the configuration: it cannot be edited or deleted, and you can always come back to it. Change the parameters and give it a name to save them as a preset of your own.",
+        "tuning.customHint": "Preset {name} is active. The settings apply to the next generation.",
+        "tuning.loadFailed": "Could not load the presets.",
+        "tuning.authRequired": "Moderator sign-in required.",
+        "tuning.saved": "Presets saved.",
+        "tuning.saveFailed": "Could not save: {detail}",
+        "tuning.activated": "Preset {name} activated.",
+        "tuning.activateFailed": "Could not switch preset: {detail}",
+        "tuning.deleted": "Preset deleted.",
+        "tuning.resetDone": "Standard settings restored.",
+        "tuning.resetFailed": "Could not restore the standard settings: {detail}",
+        "tuning.modelsRefreshed": "Model list refreshed.",
+        "tuning.modelsRefreshFailed": "Could not refresh the model list: {detail}",
+        "tuning.nameRequired": "A preset needs a name.",
+        "tuning.limitReached": "No more than {max} presets can be saved.",
+        "tuning.standardReadOnly": "The standard preset cannot be changed — save it as a new one.",
+        "tuning.fixErrors": "Correct the highlighted fields.",
         "nav.tabTopics": "Topics",
         "topics.catalogueTitle": "Topic catalogue",
         "topics.catalogueLede": "Names appear on the material card and in the generation prompts; keywords drive the source query and the news selection. Include stems in both languages for a Russian feed (робот, дрон, чип \u2014 not only robot).",
@@ -3946,6 +4132,21 @@
     const imageProviderSelect = document.getElementById("imageProviderSelect");
     const saveProvidersBtn = document.getElementById("saveProvidersBtn");
     const providerHint = document.getElementById("providerHint");
+    const presetSelect = document.getElementById("presetSelect");
+    const openTuningBtn = document.getElementById("openTuningBtn");
+    const tuningDialog = document.getElementById("tuningDialog");
+    const tuningPresetSelect = document.getElementById("tuningPresetSelect");
+    const tuningNameInput = document.getElementById("tuningNameInput");
+    const tuningSections = document.getElementById("tuningSections");
+    const tuningHint = document.getElementById("tuningHint");
+    const tuningSaveBtn = document.getElementById("tuningSaveBtn");
+    const tuningSaveAsBtn = document.getElementById("tuningSaveAsBtn");
+    const tuningDeleteBtn = document.getElementById("tuningDeleteBtn");
+    const tuningResetBtn = document.getElementById("tuningResetBtn");
+    const tuningActivateBtn = document.getElementById("tuningActivateBtn");
+    const tuningRefreshModelsBtn = document.getElementById("tuningRefreshModelsBtn");
+    const tuningCloseBtn = document.getElementById("tuningCloseBtn");
+    const tuningCancelBtn = document.getElementById("tuningCancelBtn");
     const publishTimeHourSelect = document.getElementById("publishTimeHourSelect");
     const publishTimeMinuteSelect = document.getElementById("publishTimeMinuteSelect");
     const savePublishTimeBtn = document.getElementById("savePublishTimeBtn");
@@ -7497,8 +7698,538 @@
         providerSaveInFlight = false;
         // Restore the stored selection so the console never shows an unsaved choice.
         await loadProviderSettings();
+        await loadGenerationProfile();
         showToast(t("providers.saveFailed", { detail: error.message }), "error");
       }
+    }
+
+
+    // --- Generation fine tuning ------------------------------------------
+    // Every bound rendered below comes from `parameter_specs` in the API
+    // response. The console deliberately hardcodes no minimum, maximum or step:
+    // the range it enforces and the range the server enforces have to be one
+    // table read twice, not two tables kept in step by hand.
+    let tuningProfile = null;
+    let tuningDraft = null;
+    let tuningSaveInFlight = false;
+    let tuningModelOptions = null;
+
+    function tuningEditable() {
+      return isModeratorAuthorized && !tuningSaveInFlight;
+    }
+
+    function tuningSpecs() {
+      if (!tuningProfile || !tuningProfile.parameter_specs) return { text: [], image: [] };
+      return tuningProfile.parameter_specs;
+    }
+
+    function tuningModelsFor(provider) {
+      const source = tuningModelOptions || (tuningProfile && tuningProfile.model_options) || {};
+      return Array.isArray(source[provider]) ? source[provider] : [];
+    }
+
+    function clonePreset(preset) {
+      return {
+        id: preset.id,
+        name: preset.name,
+        content_provider: preset.content_provider,
+        content_model: preset.content_model || "",
+        image_provider: preset.image_provider,
+        image_model: preset.image_model || "",
+        text_params: { ...(preset.text_params || {}) },
+        image_params: { ...(preset.image_params || {}) },
+      };
+    }
+
+    // A preset id has to satisfy `^[a-z0-9_]{2,40}$`, and the name is Cyrillic
+    // far more often than not, so the id is derived the way a topic slug is
+    // rather than asked for a second time.
+    function tuningPresetId(name, taken) {
+      let base = slugifyTopic(name).slice(0, 40);
+      if (base.length < 2) base = `preset_${base}`.slice(0, 40);
+      let candidate = base;
+      let index = 2;
+      while (taken.has(candidate)) {
+        const suffix = `_${index}`;
+        candidate = `${base.slice(0, 40 - suffix.length)}${suffix}`;
+        index += 1;
+      }
+      return candidate;
+    }
+
+    function tuningRangeText(spec) {
+      const parts = [];
+      if (spec.providers && spec.providers.length === 1) {
+        parts.push(t("tuning.onlyFor", { provider: spec.providers[0] }));
+      }
+      if (spec.minimum !== null && spec.maximum !== null) {
+        parts.push(t("tuning.rangeNumber", { min: spec.minimum, max: spec.maximum }));
+      }
+      parts.push(
+        spec.default === null || spec.default === undefined
+          ? t("tuning.rangeUnset")
+          : t("tuning.rangeDefault", { value: spec.default }),
+      );
+      const hint = currentLanguage === "en" ? spec.hint_en : spec.hint_ru;
+      if (hint) parts.push(hint);
+      return parts.join(" · ");
+    }
+
+    function buildTuningParamField(spec, params) {
+      const field = document.createElement("div");
+      field.className = "auth-field";
+      const id = `tuningParam-${spec.name}`;
+      const label = document.createElement("label");
+      label.setAttribute("for", id);
+      label.textContent = currentLanguage === "en" ? spec.label_en : spec.label_ru;
+
+      let input;
+      if (spec.kind === "enum") {
+        input = document.createElement("select");
+        const blank = document.createElement("option");
+        blank.value = "";
+        blank.textContent = t("tuning.rangeUnset");
+        input.appendChild(blank);
+        (spec.choices || []).forEach((choice) => {
+          const option = document.createElement("option");
+          option.value = choice;
+          option.textContent = choice;
+          input.appendChild(option);
+        });
+      } else {
+        input = document.createElement("input");
+        input.type = spec.kind === "text" ? "text" : "number";
+        // The bounds are attributes as well as a check, so the browser's own
+        // spinner refuses to walk past them.
+        if (spec.minimum !== null && spec.minimum !== undefined) input.min = String(spec.minimum);
+        if (spec.maximum !== null && spec.maximum !== undefined) input.max = String(spec.maximum);
+        if (spec.step !== null && spec.step !== undefined) input.step = String(spec.step);
+        if (spec.max_chars) input.maxLength = spec.max_chars;
+        if (spec.choices && spec.choices.length) {
+          const listId = `${id}-list`;
+          const datalist = document.createElement("datalist");
+          datalist.id = listId;
+          spec.choices.forEach((choice) => {
+            const option = document.createElement("option");
+            option.value = choice;
+            datalist.appendChild(option);
+          });
+          field.appendChild(datalist);
+          input.setAttribute("list", listId);
+        }
+      }
+      input.className = "auth-input";
+      input.id = id;
+      input.disabled = !tuningEditable();
+      const stored = params[spec.name];
+      input.value = stored === undefined || stored === null ? "" : String(stored);
+
+      const range = document.createElement("p");
+      range.className = "tuning-range";
+      range.textContent = tuningRangeText(spec);
+
+      input.addEventListener("input", () => {
+        const raw = input.value.trim();
+        if (!raw) {
+          delete params[spec.name];
+        } else if (spec.kind === "float" || spec.kind === "int") {
+          params[spec.name] = spec.kind === "int" ? parseInt(raw, 10) : parseFloat(raw);
+        } else {
+          params[spec.name] = raw;
+        }
+        validateTuningDraft();
+      });
+
+      field.append(label, input, range);
+      return field;
+    }
+
+    function buildTuningModelField(provider, current, onInput) {
+      const field = document.createElement("div");
+      field.className = "auth-field";
+      const id = `tuningModel-${provider}`;
+      const label = document.createElement("label");
+      label.setAttribute("for", id);
+      label.textContent = t("tuning.model");
+
+      const select = document.createElement("select");
+      select.className = "auth-input";
+      select.id = id;
+      select.disabled = !tuningEditable();
+
+      const inherit = document.createElement("option");
+      inherit.value = "";
+      inherit.textContent = t("tuning.modelInherit");
+      select.appendChild(inherit);
+
+      const known = tuningModelsFor(provider);
+      known.forEach((model) => {
+        const option = document.createElement("option");
+        option.value = model.id;
+        option.textContent = model.label || model.id;
+        select.appendChild(option);
+      });
+
+      // A model id the provider ships after this release must not need a
+      // deploy, so anything not on the list can still be typed in.
+      const custom = document.createElement("option");
+      custom.value = "__custom__";
+      custom.textContent = t("tuning.modelCustom");
+      select.appendChild(custom);
+
+      const manual = document.createElement("input");
+      manual.className = "auth-input";
+      manual.type = "text";
+      manual.maxLength = 64;
+      manual.placeholder = t("tuning.modelCustomLabel");
+      manual.disabled = !tuningEditable();
+
+      const listed = known.some((model) => model.id === current);
+      const isCustom = Boolean(current) && !listed;
+      select.value = isCustom ? "__custom__" : current || "";
+      manual.value = isCustom ? current : "";
+      manual.hidden = !isCustom;
+
+      select.addEventListener("change", () => {
+        if (select.value === "__custom__") {
+          manual.hidden = false;
+          onInput(manual.value.trim());
+        } else {
+          manual.hidden = true;
+          onInput(select.value);
+        }
+        validateTuningDraft();
+      });
+      manual.addEventListener("input", () => {
+        onInput(manual.value.trim());
+        validateTuningDraft();
+      });
+
+      field.append(label, select, manual);
+      return field;
+    }
+
+    function buildTuningProviderField(provider, options, onInput) {
+      const field = document.createElement("div");
+      field.className = "auth-field";
+      const id = `tuningProvider-${provider}`;
+      const label = document.createElement("label");
+      label.setAttribute("for", id);
+      label.textContent = t("tuning.network");
+      const select = document.createElement("select");
+      select.className = "auth-input";
+      select.id = id;
+      select.disabled = !tuningEditable();
+      fillProviderSelect(select, options, provider);
+      select.addEventListener("change", () => {
+        onInput(select.value);
+        renderTuningSections();
+      });
+      field.append(label, select);
+      return field;
+    }
+
+    function renderTuningSections() {
+      tuningSections.replaceChildren();
+      if (!tuningProfile || !tuningDraft) return;
+      const specs = tuningSpecs();
+
+      const text = document.createElement("div");
+      text.className = "tuning-section";
+      const textTitle = document.createElement("h3");
+      textTitle.className = "tuning-section-title";
+      textTitle.textContent = t("tuning.sectionText");
+      text.appendChild(textTitle);
+      text.appendChild(
+        buildTuningProviderField(
+          tuningDraft.content_provider,
+          providerSettings ? providerSettings.content_options : [],
+          (value) => {
+            tuningDraft.content_provider = value;
+          },
+        ),
+      );
+      text.appendChild(
+        buildTuningModelField(tuningDraft.content_provider, tuningDraft.content_model, (value) => {
+          tuningDraft.content_model = value;
+        }),
+      );
+      const textParams = document.createElement("div");
+      textParams.className = "tuning-params";
+      (specs.text || []).forEach((spec) => {
+        textParams.appendChild(buildTuningParamField(spec, tuningDraft.text_params));
+      });
+      text.appendChild(textParams);
+
+      const image = document.createElement("div");
+      image.className = "tuning-section";
+      const imageTitle = document.createElement("h3");
+      imageTitle.className = "tuning-section-title";
+      imageTitle.textContent = t("tuning.sectionImage");
+      image.appendChild(imageTitle);
+      image.appendChild(
+        buildTuningProviderField(
+          tuningDraft.image_provider,
+          providerSettings ? providerSettings.image_options : [],
+          (value) => {
+            tuningDraft.image_provider = value;
+          },
+        ),
+      );
+      image.appendChild(
+        buildTuningModelField(tuningDraft.image_provider, tuningDraft.image_model, (value) => {
+          tuningDraft.image_model = value;
+        }),
+      );
+      const imageParams = document.createElement("div");
+      imageParams.className = "tuning-params";
+      (specs.image || []).forEach((spec) => {
+        imageParams.appendChild(buildTuningParamField(spec, tuningDraft.image_params));
+      });
+      image.appendChild(imageParams);
+
+      tuningSections.append(text, image);
+      validateTuningDraft();
+    }
+
+    // Runs on every keystroke rather than on submit: a value the server would
+    // refuse should stop being savable the moment it is typed, and the reason
+    // should sit under the field that caused it.
+    function validateTuningDraft() {
+      if (!tuningDraft) return true;
+      const specs = tuningSpecs();
+      let ok = true;
+      const check = (spec, params) => {
+        const node = document.getElementById(`tuningParam-${spec.name}`);
+        if (!node) return;
+        const value = params[spec.name];
+        const range = node.parentElement.querySelector(".tuning-range");
+        let bad = false;
+        if (value !== undefined && value !== null && value !== "") {
+          if (spec.kind === "float" || spec.kind === "int") {
+            bad =
+              Number.isNaN(Number(value)) ||
+              (spec.minimum !== null && Number(value) < spec.minimum) ||
+              (spec.maximum !== null && Number(value) > spec.maximum);
+          } else if (spec.pattern) {
+            bad = !new RegExp(spec.pattern).test(String(value));
+          }
+        }
+        node.classList.toggle("tuning-invalid", bad);
+        if (range) range.classList.toggle("is-error", bad);
+        if (bad) ok = false;
+      };
+      (specs.text || []).forEach((spec) => check(spec, tuningDraft.text_params));
+      (specs.image || []).forEach((spec) => check(spec, tuningDraft.image_params));
+      const named = Boolean(tuningNameInput.value.trim());
+      tuningSaveBtn.disabled = !tuningEditable() || tuningDraft.is_default || !ok || !named;
+      tuningSaveAsBtn.disabled = !tuningEditable() || !ok || !named;
+      return ok;
+    }
+
+    function renderTuningDialog() {
+      if (!tuningProfile) {
+        tuningHint.textContent = isModeratorAuthorized
+          ? t("tuning.loadFailed")
+          : t("tuning.authRequired");
+        return;
+      }
+      const presets = [tuningProfile.default_preset, ...tuningProfile.presets];
+      tuningPresetSelect.replaceChildren();
+      presets.forEach((preset) => {
+        const option = document.createElement("option");
+        option.value = preset.id;
+        option.textContent = preset.id === "default" ? t("tuning.standardName") : preset.name;
+        option.selected = tuningDraft && preset.id === tuningDraft.id;
+        tuningPresetSelect.appendChild(option);
+      });
+      tuningPresetSelect.disabled = !tuningEditable();
+      // Left empty rather than filled with the standard preset's name: the
+      // field is where a new preset is named, and the only route to a first
+      // preset is tuning the standard one and saving it under a name.
+      tuningNameInput.value = tuningDraft.is_default ? "" : tuningDraft.name;
+      tuningNameInput.placeholder = t("tuning.namePlaceholder");
+      tuningNameInput.disabled = !tuningEditable();
+      tuningDeleteBtn.disabled = !tuningEditable() || tuningDraft.is_default;
+      tuningActivateBtn.disabled =
+        !tuningEditable() || tuningDraft.id === tuningProfile.active_preset_id;
+      tuningResetBtn.disabled = !tuningEditable() || !tuningProfile.is_custom;
+      tuningRefreshModelsBtn.disabled = !tuningEditable();
+      tuningHint.textContent = tuningDraft.is_default
+        ? t("tuning.standardHint")
+        : t("tuning.customHint", { name: tuningProfile.active_preset.name });
+      renderTuningSections();
+    }
+
+    function selectTuningPreset(presetId) {
+      if (!tuningProfile) return;
+      const found =
+        presetId === "default"
+          ? tuningProfile.default_preset
+          : tuningProfile.presets.find((preset) => preset.id === presetId);
+      tuningDraft = clonePreset(found || tuningProfile.default_preset);
+      tuningDraft.is_default = tuningDraft.id === "default";
+      renderTuningDialog();
+    }
+
+    function renderPresetSelect() {
+      const editable = isModeratorAuthorized && !tuningSaveInFlight;
+      presetSelect.disabled = !editable;
+      openTuningBtn.disabled = !editable;
+      presetSelect.replaceChildren();
+      if (!tuningProfile) return;
+      [tuningProfile.default_preset, ...tuningProfile.presets].forEach((preset) => {
+        const option = document.createElement("option");
+        option.value = preset.id;
+        option.textContent = preset.id === "default" ? t("tuning.standardName") : preset.name;
+        option.selected = preset.id === tuningProfile.active_preset_id;
+        presetSelect.appendChild(option);
+      });
+    }
+
+    async function loadGenerationProfile() {
+      if (!isModeratorAuthorized) {
+        tuningProfile = null;
+        renderPresetSelect();
+        return;
+      }
+      try {
+        tuningProfile = await apiFetch("/api/moderation/generation/profile");
+      } catch (_) {
+        tuningProfile = null;
+      }
+      renderPresetSelect();
+    }
+
+    function tuningDocument(extraPreset) {
+      const presets = tuningProfile.presets.map(clonePreset);
+      if (extraPreset) {
+        const at = presets.findIndex((preset) => preset.id === extraPreset.id);
+        if (at >= 0) presets[at] = extraPreset;
+        else presets.push(extraPreset);
+      }
+      return { active_preset_id: tuningProfile.active_preset_id, presets };
+    }
+
+    async function submitTuningDocument(document_, successKey, vars) {
+      tuningSaveInFlight = true;
+      renderTuningDialog();
+      try {
+        tuningProfile = await apiFetch("/api/moderation/generation/profile", {
+          method: "POST",
+          body: JSON.stringify(document_),
+        });
+        tuningSaveInFlight = false;
+        selectTuningPreset(tuningProfile.active_preset_id);
+        renderPresetSelect();
+        showToast(t(successKey, vars || {}), "success");
+      } catch (error) {
+        tuningSaveInFlight = false;
+        await loadGenerationProfile();
+        selectTuningPreset(tuningProfile ? tuningProfile.active_preset_id : "default");
+        showToast(t("tuning.saveFailed", { detail: error.message }), "error");
+      }
+    }
+
+    async function saveTuningPreset(asNew) {
+      if (!tuningProfile || !tuningDraft) return;
+      if (!validateTuningDraft()) {
+        showToast(t("tuning.fixErrors"), "error");
+        return;
+      }
+      const name = tuningNameInput.value.trim();
+      if (asNew || tuningDraft.is_default) {
+        if (!name || name === t("tuning.standardName")) {
+          showToast(t("tuning.nameRequired"), "error");
+          return;
+        }
+        if (tuningProfile.presets.length >= tuningProfile.limits.max_presets) {
+          showToast(t("tuning.limitReached", { max: tuningProfile.limits.max_presets }), "error");
+          return;
+        }
+        const taken = new Set(tuningProfile.presets.map((preset) => preset.id));
+        const copy = clonePreset(tuningDraft);
+        copy.id = tuningPresetId(name, taken);
+        copy.name = name;
+        await submitTuningDocument(tuningDocument(copy), "tuning.saved");
+        return;
+      }
+      const edited = clonePreset(tuningDraft);
+      edited.name = name;
+      await submitTuningDocument(tuningDocument(edited), "tuning.saved");
+    }
+
+    async function deleteTuningPreset() {
+      if (!tuningProfile || !tuningDraft || tuningDraft.is_default) return;
+      const remaining = tuningProfile.presets.filter((preset) => preset.id !== tuningDraft.id);
+      const active =
+        tuningProfile.active_preset_id === tuningDraft.id
+          ? "default"
+          : tuningProfile.active_preset_id;
+      await submitTuningDocument({ active_preset_id: active, presets: remaining }, "tuning.deleted");
+    }
+
+    async function activateTuningPreset(presetId) {
+      if (!tuningProfile) return;
+      tuningSaveInFlight = true;
+      renderTuningDialog();
+      try {
+        tuningProfile = await apiFetch("/api/moderation/generation/profile/activate", {
+          method: "POST",
+          body: JSON.stringify({ preset_id: presetId }),
+        });
+        tuningSaveInFlight = false;
+        selectTuningPreset(tuningProfile.active_preset_id);
+        renderPresetSelect();
+        await loadProviderSettings();
+        showToast(t("tuning.activated", { name: tuningProfile.active_preset.name }), "success");
+      } catch (error) {
+        tuningSaveInFlight = false;
+        await loadGenerationProfile();
+        selectTuningPreset(tuningProfile ? tuningProfile.active_preset_id : "default");
+        showToast(t("tuning.activateFailed", { detail: error.message }), "error");
+      }
+    }
+
+    async function resetTuningProfile() {
+      try {
+        tuningProfile = await apiFetch("/api/moderation/generation/profile/reset", {
+          method: "POST",
+        });
+        selectTuningPreset("default");
+        renderPresetSelect();
+        await loadProviderSettings();
+        showToast(t("tuning.resetDone"), "success");
+      } catch (error) {
+        showToast(t("tuning.resetFailed", { detail: error.message }), "error");
+      }
+    }
+
+    async function refreshTuningModels() {
+      try {
+        const data = await apiFetch("/api/moderation/generation/models/refresh", {
+          method: "POST",
+        });
+        tuningModelOptions = data.model_options;
+        renderTuningSections();
+        const failures = Object.values(data.errors || {});
+        if (failures.length) {
+          showToast(t("tuning.modelsRefreshFailed", { detail: failures.join("; ") }), "error");
+        } else {
+          showToast(t("tuning.modelsRefreshed"), "success");
+        }
+      } catch (error) {
+        showToast(t("tuning.modelsRefreshFailed", { detail: error.message }), "error");
+      }
+    }
+
+    function openTuningDialog() {
+      // The dialog is refused rather than merely hidden when the moderator is
+      // not signed in, the way the surface credential dialog is: a disabled
+      // button is a hint, not a gate.
+      if (!isModeratorAuthorized || !tuningProfile) return;
+      selectTuningPreset(tuningProfile.active_preset_id);
+      if (!tuningDialog.open) tuningDialog.showModal();
     }
 
     // Cyrillic names have to become `^[a-z0-9_]+$` slugs, because the slug is what
@@ -8699,6 +9430,7 @@
         await loadPendingDrafts();
         await loadDigests();
         await loadProviderSettings();
+        await loadGenerationProfile();
         await loadTopicPlan();
         await loadPublishTime();
         await loadLanguageQuota();
@@ -8824,6 +9556,7 @@
       await loadPendingDrafts();
       await loadDigests();
       await loadProviderSettings();
+      await loadGenerationProfile();
       await loadTopicPlan();
       await loadPublishTime();
       await loadLanguageQuota();
@@ -8919,6 +9652,18 @@
     reviewRoundsInput.addEventListener("input", () => setReviewStatus(t("reviewAgain.hint")));
     generateDraftBtn.addEventListener("click", () => generateDraftNow());
     saveProvidersBtn.addEventListener("click", () => saveProviderSettings());
+    openTuningBtn.addEventListener("click", () => openTuningDialog());
+    presetSelect.addEventListener("change", () => activateTuningPreset(presetSelect.value));
+    tuningPresetSelect.addEventListener("change", () => selectTuningPreset(tuningPresetSelect.value));
+    tuningNameInput.addEventListener("input", () => validateTuningDraft());
+    tuningSaveBtn.addEventListener("click", () => saveTuningPreset(false));
+    tuningSaveAsBtn.addEventListener("click", () => saveTuningPreset(true));
+    tuningDeleteBtn.addEventListener("click", () => deleteTuningPreset());
+    tuningActivateBtn.addEventListener("click", () => activateTuningPreset(tuningDraft.id));
+    tuningResetBtn.addEventListener("click", () => resetTuningProfile());
+    tuningRefreshModelsBtn.addEventListener("click", () => refreshTuningModels());
+    tuningCloseBtn.addEventListener("click", () => tuningDialog.close());
+    tuningCancelBtn.addEventListener("click", () => tuningDialog.close());
     savePublishTimeBtn.addEventListener("click", () => savePublishTime());
     resetPublishTimeBtn.addEventListener("click", () => resetPublishTime());
     saveQuotaBtn.addEventListener("click", () => saveLanguageQuota());
@@ -8986,6 +9731,7 @@
       await loadPendingDrafts();
       await loadDigests();
       await loadProviderSettings();
+      await loadGenerationProfile();
       await loadTopicPlan();
       await loadPublishTime();
       await loadLanguageQuota();

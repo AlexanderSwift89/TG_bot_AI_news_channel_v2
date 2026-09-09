@@ -75,17 +75,26 @@ class TelegramPublisher:
         self._token = (secrets.get("bot_token") or "").strip()
         self._chat_id = (config.get("chat_id") or "").strip()
         self._timeout = timeout
+        # Both come from the service, not from the credential form: reaching
+        # Telegram from a network that blocks it is an infrastructure decision
+        # made once for the installation, not per channel -- and a proxy URL may
+        # carry credentials of its own, which belong in `.env` beside the other
+        # secrets rather than in the database.
+        self._api_base_url = (config.get("api_base_url") or API_BASE_URL).rstrip("/")
+        self._proxy = (config.get("proxy_url") or "").strip()
         if not self._token:
             raise SurfaceError("Telegram: не задан токен бота")
         if not self._chat_id:
             raise SurfaceError("Telegram: не задан канал")
 
     def _url(self, method: str) -> str:
-        return f"{API_BASE_URL}/bot{self._token}/{method}"
+        return f"{self._api_base_url}/bot{self._token}/{method}"
 
     def _call(self, method: str, payload: dict[str, object]) -> dict[str, object]:
         try:
-            answer = post_json(self._url(method), payload, timeout=self._timeout)
+            answer = post_json(
+                self._url(method), payload, timeout=self._timeout, proxy=self._proxy
+            )
         except Exception as exc:  # noqa: BLE001 - reported as text, like every provider here
             raise _api_error(exc) from exc
         if not answer.get("ok"):
@@ -97,7 +106,7 @@ class TelegramPublisher:
 
     def check(self) -> CredentialCheck:
         try:
-            me = get_json(self._url("getMe"), timeout=self._timeout)
+            me = get_json(self._url("getMe"), timeout=self._timeout, proxy=self._proxy)
         except Exception as exc:  # noqa: BLE001
             return CredentialCheck(ok=False, detail=short_error(exc))
         if not me.get("ok"):
@@ -109,6 +118,7 @@ class TelegramPublisher:
             chat = get_json(
                 f"{self._url('getChat')}?chat_id={html.escape(self._chat_id)}",
                 timeout=self._timeout,
+                proxy=self._proxy,
             )
         except Exception as exc:  # noqa: BLE001
             return CredentialCheck(
