@@ -331,6 +331,8 @@ class GenerationPresetRequest(BaseModel):
     image_model: str = Field(default="", max_length=64)
     text_params: dict[str, object] = Field(default_factory=dict)
     image_params: dict[str, object] = Field(default_factory=dict)
+    apply_text: bool = True
+    apply_image: bool = True
     created_at: str = Field(default="", max_length=32)
     updated_at: str = Field(default="", max_length=32)
 
@@ -984,6 +986,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "translation_fallback": metadata.get("translation_fallback"),
             "translation_inherited_from": metadata.get("translation_inherited_from"),
             "image_generation_error": metadata.get("image_generation_error"),
+            "content_generation_error": metadata.get("content_generation_error"),
             "image_fallback": metadata.get("image_fallback"),
             "image_inherited_from": metadata.get("image_inherited_from"),
             # The prompt behind the cover in force, and who wrote it. The console
@@ -3576,6 +3579,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                 metadata.get("content_provider"), metadata.get("image_provider")
             ),
             "image_generation_error": metadata.get("image_generation_error"),
+            "content_generation_error": metadata.get("content_generation_error"),
             "translation_error": metadata.get("translation_error"),
             "source_links": parse_source_links(
                 digest["source_links_json"] if digest is not None else None

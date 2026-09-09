@@ -623,8 +623,10 @@ Behavior:
 ### Fine tuning: model subtype, request parameters and presets
 
 **Editorial desk -> Нейросети генерации -> Тонкие настройки** opens a dialog that goes past the
-network to the model it runs and the parameters it runs with. One preset covers the whole
-pipeline -- topic selection, the post, the editorial review, the translation and the cover prompt.
+network to the model it runs and the parameters it runs with. A preset can tune the authoring
+call and the cover independently; editorial review, topic selection and translations keep the
+standard sampling so a warm authoring profile cannot break JSON the rest of the pipeline has
+to parse.
 
 - **Model subtype** is a seeded dropdown plus a free-text field. The seed lists what this release
   knows about (`deepseek-v4-flash`/`-pro`/`-flash-vision-exp`, the `GigaChat-2-*` family,
@@ -642,6 +644,17 @@ pipeline -- topic selection, the post, the editorial review, the translation and
   moderator. `Стандартный` is *computed* from `.env` rather than stored, which is why it cannot be
   edited or deleted and why **Вернуть стандартные** always has something to return to. Tune the
   standard preset, give it a name and **Сохранить как новый** to create your first one.
+- **Independent engines.** Each preset has `apply_text` / `apply_image` (both true unless the
+  moderator locks a side). The desk toggles **Оставить стандартные настройки LLM** and **Оставить
+  стандартные настройки Alice AI ART** leave that engine on the standard model and sampling even
+  when the preset stores other values. Activation writes only the unlocked provider key and
+  checks credentials only for that engine, so a cover-only preset can be switched on without an
+  LLM key. The card **Нейросети генерации** still chooses the network.
+- **Structured sampling stays standard.** Editorial review, fact-check, topic selection and
+  translations (post, digest, source titles) always send temperature 0.2 without `thinking` /
+  a custom `max_tokens`. The authoring call (`post_summary`, digest, revisions, image prompt)
+  keeps the custom preset. DeepSeek `thinking=enabled` lengthens only that authoring timeout
+  (the cover budget, 120s by default).
 - **Nothing changes until something is saved.** With no stored preset the request body is
   byte-for-byte the one the service sent before this feature existed -- the two messages, the 0.2
   temperature that used to be hardcoded, and the model id. Pinned by

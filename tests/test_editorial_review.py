@@ -6,10 +6,13 @@ from datetime import UTC, datetime
 
 import pytest
 
+from fastapi.testclient import TestClient
+
 from app.config import Settings
 from app.content_generation import ContentGenerator
 from app.db import Database
 from app.models import RawNewsItem
+from app.moderation_api import build_app
 from app.service import AINewsService
 
 # Any answer keyed by `(kind, round)` wins over the same answer keyed by `kind`,
@@ -742,6 +745,70 @@ def test_a_digest_rebuild_without_a_review_drops_the_previous_verdict(
         ).fetchone()["metadata_json"]
     )
     assert not [key for key in rebuilt if key.startswith("editorial_review")]
+
+
+def test_a_custom_preset_still_runs_editorial_review(
+    settings: Settings, sample_raw_items
+) -> None:
+    """A warm authoring preset must not skip the editor the way a failed body does."""
+    service, _generator = _reviewed_service(settings)
+    service.update_generation_profile(
+        {
+            "active_preset_id": "warm",
+            "presets": [
+                {
+                    "id": "warm",
+                    "name": "Тёплый черновик",
+                    "content_provider": "deepseek",
+                    "content_model": "",
+                    "image_provider": "local",
+                    "image_model": "",
+                    "text_params": {
+                        "temperature": 0.9,
+                        "thinking": "enabled",
+                        "max_tokens": 64,
+                    },
+                    "image_params": {},
+                }
+            ],
+        },
+        actor="moderator",
+    )
+
+    draft = service.ingest_and_prepare(
+        sample_raw_items, scheduled_post_date="2026-01-05"
+    )
+
+    protocol = json.loads(draft.metadata["editorial_review_json"])
+    assert protocol["enabled"] is True
+    logs = json.loads(draft.metadata["prompt_logs_json"])
+    assert any(log["kind"] == "editorial_review" for log in logs)
+
+
+def test_an_llm_refusal_leaves_the_skip_reason_on_the_draft(
+    settings: Settings, sample_raw_items
+) -> None:
+    generator, _ = _reviewing_generator(
+        settings,
+        {"post_summary": None},
+        translation_required=False,
+    )
+    service = AINewsService(generator.settings, Database(":memory:"), generator)
+    draft = service.ingest_and_prepare(sample_raw_items)
+
+    assert draft.metadata["content_generation_error"]
+    assert not [key for key in draft.metadata if key.startswith("editorial_review")]
+
+    client = TestClient(build_app(settings=generator.settings, service=service))
+    pending = client.get(
+        "/api/moderation/pending",
+        headers={"X-Moderator-Token": generator.settings.moderator_token},
+    ).json()
+    item = next(item for item in pending["items"] if item["draft_id"] == draft.draft_id)
+
+    assert item["content_generation_error"]
+    assert item["editorial_review"] is None
+    assert item["content_provider"] == "local"
 
 
 def test_a_local_draft_carries_no_review_metadata_at_all(

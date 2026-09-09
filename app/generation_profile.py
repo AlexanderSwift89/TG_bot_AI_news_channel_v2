@@ -195,8 +195,8 @@ TEXT_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
         kind="enum",
         label_ru="Режим рассуждения",
         label_en="Reasoning mode",
-        hint_ru="Отключение заметно удешевляет и ускоряет генерацию.",
-        hint_en="Turning it off makes generation markedly cheaper and faster.",
+        hint_ru="Отключение заметно удешевляет и ускоряет генерацию. Включённый режим удлиняет авторский вызов — редактура и переводы его не получают.",
+        hint_en="Turning it off makes generation markedly cheaper and faster. When on, the author call waits longer; editorial review and translations do not inherit it.",
         choices=("enabled", "disabled"),
     ),
     ParameterSpec(
@@ -347,10 +347,10 @@ def env_model(settings: "Settings", provider: str) -> str:
 class GenerationPreset:
     """One saved way of running the pipeline, end to end.
 
-    A preset covers the whole conveyor rather than a single role: the same
-    tuning governs topic selection, the post, the editorial review, the
-    translation and the image prompt. Splitting it per role was considered and
-    deferred -- see the change's `design.md`.
+    `apply_text` / `apply_image` let a preset tune one engine and leave the
+    other on the standard behaviour. Structured calls (the editor, translations,
+    topic selection) still take standard sampling even when text is applied --
+    that isolation lives in the request builder, not as a third flag.
     """
 
     id: str
@@ -361,6 +361,8 @@ class GenerationPreset:
     image_model: str
     text_params: dict[str, float | int]
     image_params: dict[str, str | int]
+    apply_text: bool = True
+    apply_image: bool = True
     # Absent on the standard preset, which is computed rather than saved.
     created_at: str = ""
     updated_at: str = ""
@@ -392,6 +394,8 @@ class GenerationPreset:
             "image_model": self.image_model,
             "text_params": dict(self.text_params),
             "image_params": dict(self.image_params),
+            "apply_text": self.apply_text,
+            "apply_image": self.apply_image,
         }
         if self.created_at:
             payload["created_at"] = self.created_at
@@ -454,6 +458,8 @@ def default_preset(settings: "Settings") -> GenerationPreset:
         image_model="",
         text_params={},
         image_params={},
+        apply_text=True,
+        apply_image=True,
     )
 
 
@@ -556,6 +562,15 @@ def _clean_text(value: Any, spec: ParameterSpec, *, name: str) -> str:
             f"пресет «{name}»: значение «{text}» не подходит для параметра «{spec.label_ru}»"
         )
     return text
+
+
+def _as_bool(value: Any, *, default: bool, name: str, field_name: str) -> bool:
+    """A missing flag is the previous behaviour: the engine is applied."""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    raise ValueError(f"пресет «{name}»: {field_name} должен быть логическим значением")
 
 
 def _clean_enum(value: Any, spec: ParameterSpec, *, name: str) -> str:
@@ -701,6 +716,18 @@ def validate_profile_payload(payload: Any, settings: "Settings") -> GenerationPr
                     field_name="параметры изображения",
                     provider=image_provider,
                 ),
+                apply_text=_as_bool(
+                    entry.get("apply_text"),
+                    default=True,
+                    name=name,
+                    field_name="apply_text",
+                ),
+                apply_image=_as_bool(
+                    entry.get("apply_image"),
+                    default=True,
+                    name=name,
+                    field_name="apply_image",
+                ),
                 created_at=str(entry.get("created_at") or ""),
                 updated_at=str(entry.get("updated_at") or ""),
             )
@@ -714,6 +741,30 @@ def validate_profile_payload(payload: Any, settings: "Settings") -> GenerationPr
         raise ValueError(f"активный пресет «{active}» отсутствует в списке")
 
     return GenerationProfile(active_preset_id=active, presets=presets)
+
+
+def effective_text_preset(
+    profile: "GenerationProfile | None", settings: "Settings"
+) -> GenerationPreset:
+    """Preset whose model and sampling govern the next text call.
+
+    A locked text engine (`apply_text=False`) is the standard preset: the desk
+    still chooses the network, but the model id and parameters come from `.env`.
+    """
+    active = profile.active(settings) if profile is not None else default_preset(settings)
+    if active.is_default or not active.apply_text:
+        return default_preset(settings)
+    return active
+
+
+def effective_image_preset(
+    profile: "GenerationProfile | None", settings: "Settings"
+) -> GenerationPreset:
+    """Preset whose model and cover knobs govern the next image call."""
+    active = profile.active(settings) if profile is not None else default_preset(settings)
+    if active.is_default or not active.apply_image:
+        return default_preset(settings)
+    return active
 
 
 def resolve_text_params(preset: GenerationPreset, provider: str) -> dict[str, float | int]:

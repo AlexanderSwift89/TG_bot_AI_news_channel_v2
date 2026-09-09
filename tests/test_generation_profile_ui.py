@@ -156,6 +156,26 @@ def test_the_profile_is_reloaded_on_every_authentication_transition(html: str) -
     )
 
 
+def test_the_dialog_carries_independent_engine_locks(html: str) -> None:
+    """Each engine can stay on the standard preset without a second dialog."""
+    start = html.index("function buildTuningLockToggle(")
+    body = html[start : html.index("function renderTuningSections(", start)]
+
+    assert '"tuningLockText"' in body
+    assert '"tuningLockImage"' in body
+    assert "tuningDraft.apply_text = !input.checked" in body
+    assert "tuningDraft.apply_image = !input.checked" in body
+    assert "tuningDraft.is_default" in body
+
+    hint = html[html.index("function activePresetSideHint(") : html.index("function renderTuningDialog(")]
+    assert 't("tuning.hintTextOnly"' in hint
+    assert 't("tuning.hintImageOnly"' in hint
+    assert 't("tuning.bothLockedHint"' in hint
+
+    save = html[html.index("async function submitTuningDocument(") : html.index("async function saveTuningPreset(")]
+    assert "writeProviderHint()" in save
+
+
 def test_every_tuning_label_is_translated(html: str) -> None:
     """Both dictionaries carry every `tuning.` key the document uses.
 

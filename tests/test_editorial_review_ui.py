@@ -27,6 +27,8 @@ REVIEW_KEYS = (
     "review.advisory",
     "review.error",
     "review.droppedRevision",
+    "review.skippedLocal",
+    "review.skippedNetwork",
 )
 
 
@@ -107,11 +109,35 @@ def test_the_quality_panel_renders_the_verdict_scores_and_unresolved_issues() ->
     assert "unreviewed_revision_dropped" in body
 
 
+def test_an_empty_review_explains_local_and_network_skips() -> None:
+    html = _index_html()
+    start = html.index("function renderEditorialReview")
+    body = html[start : html.index("function uniqueSourceLinks", start)]
+
+    assert 't("review.skippedNetwork"' in body
+    assert 't("review.skippedLocal")' in body
+    assert "extras.content_generation_error" in body
+    assert 'extras.content_provider === "local"' in body
+
+
+def test_decision_history_empty_states_are_translated() -> None:
+    html = _index_html()
+    start = html.index("async function loadDecisionEvents")
+    body = html[start : html.index("async function loadDraftEvents", start)]
+
+    assert 't("common.historyEmpty")' in body
+    assert 't("common.historyNone")' in body
+    assert "Decision history: no moderation events yet." not in body
+    assert "Decision history: awaiting moderator action." not in body
+
+
 def test_the_quality_panel_is_wired_into_the_draft_and_the_digest_views() -> None:
     html = _index_html()
 
-    assert "renderEditorialReview(editorialReviewBox, draft.editorial_review)" in html
-    assert "renderEditorialReview(digestEditorialReview, digest.editorial_review)" in html
+    assert "renderEditorialReview(editorialReviewBox, draft.editorial_review," in html
+    assert "renderEditorialReview(digestEditorialReview, digest.editorial_review," in html
+    assert "content_generation_error: draft.content_generation_error" in html
+    assert "content_generation_error: digest.content_generation_error" in html
     # Clearing the selection must clear the panel too.
     assert html.count("renderEditorialReview(editorialReviewBox, null)") == 1
     assert html.count("renderEditorialReview(digestEditorialReview, null)") == 1
@@ -143,7 +169,13 @@ def test_every_review_placeholder_has_a_matching_translation_variable() -> None:
     ru = _i18n_block(html, "ru")
     en = _i18n_block(html, "en")
 
-    for key in ("review.rounds", "review.revisions", "review.error", "prompts.round"):
+    for key in (
+        "review.rounds",
+        "review.revisions",
+        "review.error",
+        "review.skippedNetwork",
+        "prompts.round",
+    ):
         ru_value = re.search(rf'"{re.escape(key)}": "([^"]*)"', ru)
         en_value = re.search(rf'"{re.escape(key)}": "([^"]*)"', en)
         assert ru_value and en_value

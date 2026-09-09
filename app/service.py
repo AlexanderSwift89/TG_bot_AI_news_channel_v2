@@ -71,6 +71,8 @@ from app.generation_profile import (
     GenerationProfile,
     builtin_models,
     default_preset,
+    effective_image_preset,
+    effective_text_preset,
     image_parameter_specs,
     parse_profile,
     serialize_profile,
@@ -655,8 +657,15 @@ class AINewsService:
                 for provider in ("deepseek", "gigachat", "yandexart")
             },
             "effective_models": {
-                provider: active.model_for(provider, self.settings)
-                for provider in ("deepseek", "gigachat", "yandexart")
+                "deepseek": effective_text_preset(
+                    self._generation_profile, self.settings
+                ).model_for("deepseek", self.settings),
+                "gigachat": effective_text_preset(
+                    self._generation_profile, self.settings
+                ).model_for("gigachat", self.settings),
+                "yandexart": effective_image_preset(
+                    self._generation_profile, self.settings
+                ).model_for("yandexart", self.settings),
             },
             "limits": {
                 "max_presets": MAX_PRESETS,
@@ -720,18 +729,26 @@ class AINewsService:
 
         The standard preset pins nothing, so returning to it leaves the network
         selection exactly where the moderator last put it -- resetting the
-        tuning is not a reason to also undo an unrelated choice.
+        tuning is not a reason to also undo an unrelated choice. A locked engine
+        (`apply_text` / `apply_image` false) is the same: that side stays on
+        the desk selection and the standard model/parameters.
         """
         active = self._generation_profile.active(self.settings)
         if active.is_default:
             return
-        self.db.write_runtime_setting(
-            CONTENT_PROVIDER_SETTING_KEY, active.content_provider, actor
-        )
-        self.db.write_runtime_setting(
-            IMAGE_PROVIDER_SETTING_KEY, active.image_provider, actor
-        )
-        self._apply_stored_provider_settings()
+        wrote = False
+        if active.apply_text:
+            self.db.write_runtime_setting(
+                CONTENT_PROVIDER_SETTING_KEY, active.content_provider, actor
+            )
+            wrote = True
+        if active.apply_image:
+            self.db.write_runtime_setting(
+                IMAGE_PROVIDER_SETTING_KEY, active.image_provider, actor
+            )
+            wrote = True
+        if wrote:
+            self._apply_stored_provider_settings()
 
     @synchronized
     def activate_generation_preset(
@@ -759,11 +776,15 @@ class AINewsService:
         # written before its key is configured, but switching to one that cannot
         # run would break the next generation with no warning.
         if not candidate.is_default:
-            if not self.generator.content_provider_available(candidate.content_provider):
+            if candidate.apply_text and not self.generator.content_provider_available(
+                candidate.content_provider
+            ):
                 raise ValueError(
                     f"content provider '{candidate.content_provider}' has no API key configured"
                 )
-            if not self.generator.image_provider_available(candidate.image_provider):
+            if candidate.apply_image and not self.generator.image_provider_available(
+                candidate.image_provider
+            ):
                 raise ValueError(
                     f"image provider '{candidate.image_provider}' has no API key configured"
                 )

@@ -1727,6 +1727,18 @@
       color: var(--ink-soft);
     }
 
+    .tuning-section-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .tuning-section.is-locked {
+      opacity: 0.78;
+    }
+
     /* Two columns on a wide dialog: the numeric knobs are narrow, and stacking
        them would push the buttons below the fold. */
     .tuning-params {
@@ -2887,7 +2899,7 @@
         <h2 class="auth-dialog-title" id="tuningTitle" data-i18n="tuning.title">Тонкие настройки генерации</h2>
         <button class="auth-close" id="tuningCloseBtn" type="button" data-i18n-aria="tuning.close" aria-label="Закрыть">&times;</button>
       </div>
-      <p class="provider-hint" data-i18n="tuning.lede">Пресет задаёт сеть, подтип модели и параметры запроса для всего конвейера: выбора темы, текста поста, редактуры, перевода и промпта обложки.</p>
+      <p class="provider-hint" data-i18n="tuning.lede">Пресет задаёт сеть, подтип модели и параметры запроса. Каждый движок можно оставить на стандартных настройках. Редакторская проверка и переводы не наследуют температуру и thinking авторского пресета.</p>
       <div class="tuning-toolbar">
         <div class="auth-field">
           <label for="tuningPresetSelect" data-i18n="tuning.preset">Пресет настроек</label>
@@ -3264,6 +3276,7 @@
         "sources.russianOriginalHint": "Заголовок переведён на английский; статья по ссылке — на русском языке.",
         "common.note": "Комментарий модератора (необязательно)",
         "common.historyEmpty": "История решений: ожидается действие модератора.",
+        "common.historyNone": "История решений: событий пока нет.",
         "common.prompts": "Промпты генерации",
         "prompts.system": "система",
         "prompts.user": "запрос",
@@ -3272,6 +3285,8 @@
         "prompts.round": "раунд {round}",
         "review.title": "Редакторская проверка",
         "review.empty": "Проверка не выполнялась для этого материала.",
+        "review.skippedLocal": "Провайдер текста — Local, проверка по правилам не выполняется.",
+        "review.skippedNetwork": "Проверка не запускалась: текстовая сеть не вернула текст ({detail}). Тело собрано офлайн-шаблоном.",
         "review.skipped": "Проверка не выполнялась",
         "review.ready": "Готов к публикации",
         "review.needsAttention": "Требует внимания",
@@ -3459,7 +3474,7 @@
         "tuning.open": "Тонкие настройки",
         "tuning.title": "Тонкие настройки генерации",
         "tuning.close": "Закрыть",
-        "tuning.lede": "Пресет задаёт сеть, подтип модели и параметры запроса для всего конвейера: выбора темы, текста поста, редактуры, перевода и промпта обложки.",
+        "tuning.lede": "Пресет задаёт сеть, подтип модели и параметры запроса. Каждый движок можно оставить на стандартных настройках. Редакторская проверка и переводы не наследуют температуру и thinking авторского пресета.",
         "tuning.preset": "Пресет настроек",
         "tuning.name": "Название пресета",
         "tuning.namePlaceholder": "Например: тёплый черновик",
@@ -3483,6 +3498,13 @@
         "tuning.standardName": "Стандартный",
         "tuning.standardHint": "Стандартный пресет вычисляется из конфигурации: его нельзя изменить или удалить, но к нему всегда можно вернуться. Измените параметры и укажите название, чтобы сохранить их отдельным пресетом.",
         "tuning.customHint": "Активен пресет «{name}». Настройки применяются к следующей генерации.",
+        "tuning.lockText": "Оставить стандартные настройки LLM",
+        "tuning.lockImage": "Оставить стандартные настройки Alice AI ART",
+        "tuning.lockActive": "На следующей генерации будут стандартные значения из конфигурации.",
+        "tuning.hintTextOnly": "Пресет «{name}»: меняет текст, обложка стандартная.",
+        "tuning.hintImageOnly": "Пресет «{name}»: текст стандартный, обложка из пресета.",
+        "tuning.bothLockedHint": "Пресет «{name}» не меняет ни текст, ни обложку — оба движка остаются стандартными.",
+        "tuning.localReviewHint": "Провайдер текста — Local: редакторская проверка выполняться не будет.",
         "tuning.loadFailed": "Не удалось загрузить пресеты.",
         "tuning.authRequired": "Требуется вход модератора.",
         "tuning.saved": "Пресеты сохранены.",
@@ -3903,6 +3925,7 @@
         "sources.russianOriginalHint": "The headline is translated into English; the linked article itself is in Russian.",
         "common.note": "Moderator note (optional)",
         "common.historyEmpty": "Decision history: awaiting moderator action.",
+        "common.historyNone": "Decision history: no moderation events yet.",
         "common.prompts": "Generation prompts",
         "prompts.system": "system",
         "prompts.user": "user",
@@ -3911,6 +3934,8 @@
         "prompts.round": "round {round}",
         "review.title": "Editorial review",
         "review.empty": "No editorial review ran for this material.",
+        "review.skippedLocal": "The text provider is Local, so editorial review does not run.",
+        "review.skippedNetwork": "Review did not start: the text network returned no text ({detail}). The body was assembled from the offline template.",
         "review.skipped": "Review did not run",
         "review.ready": "Ready to publish",
         "review.needsAttention": "Needs attention",
@@ -4098,7 +4123,7 @@
         "tuning.open": "Fine tuning",
         "tuning.title": "Generation fine tuning",
         "tuning.close": "Close",
-        "tuning.lede": "A preset sets the network, the model subtype and the request parameters for the whole pipeline: topic selection, post text, editorial review, translation and the cover prompt.",
+        "tuning.lede": "A preset sets the network, the model subtype and the request parameters. Each engine can be left on the standard settings. Editorial review and translations do not inherit the authoring preset's temperature or thinking.",
         "tuning.preset": "Settings preset",
         "tuning.name": "Preset name",
         "tuning.namePlaceholder": "For example: warm draft",
@@ -4122,6 +4147,13 @@
         "tuning.standardName": "Standard",
         "tuning.standardHint": "The standard preset is computed from the configuration: it cannot be edited or deleted, and you can always come back to it. Change the parameters and give it a name to save them as a preset of your own.",
         "tuning.customHint": "Preset {name} is active. The settings apply to the next generation.",
+        "tuning.lockText": "Keep standard LLM settings",
+        "tuning.lockImage": "Keep standard Alice AI ART settings",
+        "tuning.lockActive": "The next generation will use the standard values from configuration.",
+        "tuning.hintTextOnly": "Preset {name}: tunes the text; the cover stays standard.",
+        "tuning.hintImageOnly": "Preset {name}: text stays standard; the cover comes from the preset.",
+        "tuning.bothLockedHint": "Preset {name} changes neither text nor cover — both engines stay standard.",
+        "tuning.localReviewHint": "The text provider is Local: editorial review will not run.",
         "tuning.loadFailed": "Could not load the presets.",
         "tuning.authRequired": "Moderator sign-in required.",
         "tuning.saved": "Presets saved.",
@@ -5011,12 +5043,21 @@
       });
     }
 
-    function renderEditorialReview(container, review) {
+    function renderEditorialReview(container, review, extras) {
       container.replaceChildren();
+      extras = extras || {};
       if (!review || !review.enabled) {
         const notice = document.createElement("div");
         notice.className = "notice";
-        notice.textContent = t("review.empty");
+        if (extras.content_generation_error) {
+          notice.textContent = t("review.skippedNetwork", {
+            detail: extras.content_generation_error,
+          });
+        } else if (extras.content_provider === "local") {
+          notice.textContent = t("review.skippedLocal");
+        } else {
+          notice.textContent = t("review.empty");
+        }
         container.appendChild(notice);
         return;
       }
@@ -6492,21 +6533,24 @@
         draft.prompt_logs,
         t("desk.promptsEmpty"),
       );
-      renderEditorialReview(editorialReviewBox, draft.editorial_review);
+      renderEditorialReview(editorialReviewBox, draft.editorial_review, {
+        content_generation_error: draft.content_generation_error,
+        content_provider: draft.content_provider,
+      });
       renderDraftEditor(draft);
       updateActionButtons(draft);
     }
 
     async function loadDecisionEvents(subjectId, target) {
       if (!subjectId) {
-        target.textContent = "Decision history: awaiting moderator action.";
+        target.textContent = t("common.historyEmpty");
         return;
       }
       try {
         const data = await apiFetch(`/api/moderation/${encodeURIComponent(subjectId)}/events`);
         const items = Array.isArray(data.items) ? data.items : [];
         if (!items.length) {
-          target.textContent = "Decision history: no moderation events yet.";
+          target.textContent = t("common.historyNone");
           return;
         }
         target.textContent = items.map((item) => {
@@ -7834,8 +7878,7 @@
         providerSettings.image_options,
         providerSettings.image_provider,
       );
-      providerHint.textContent =
-        t("providers.hint", { credit: providerSettings.generated_by || "n/a" });
+      writeProviderHint();
     }
 
     function renderPublishTime(data) {
@@ -8106,6 +8149,8 @@
         image_model: preset.image_model || "",
         text_params: { ...(preset.text_params || {}) },
         image_params: { ...(preset.image_params || {}) },
+        apply_text: preset.apply_text !== false,
+        apply_image: preset.apply_image !== false,
       };
     }
 
@@ -8156,7 +8201,8 @@
       return parts.join(" · ");
     }
 
-    function buildTuningParamField(spec, params, provider) {
+    function buildTuningParamField(spec, params, provider, enabled) {
+      if (enabled === undefined) enabled = tuningEditable();
       const field = document.createElement("div");
       field.className = "auth-field";
       const id = `tuningParam-${spec.name}`;
@@ -8202,7 +8248,7 @@
       }
       input.className = "auth-input";
       input.id = id;
-      input.disabled = !tuningEditable();
+      input.disabled = !enabled;
       const stored = params[spec.name];
       input.value = stored === undefined || stored === null ? "" : String(stored);
 
@@ -8226,7 +8272,8 @@
       return field;
     }
 
-    function buildTuningModelField(provider, current, onInput) {
+    function buildTuningModelField(provider, current, onInput, enabled) {
+      if (enabled === undefined) enabled = tuningEditable();
       const field = document.createElement("div");
       field.className = "auth-field";
       const id = `tuningModel-${provider}`;
@@ -8237,7 +8284,7 @@
       const select = document.createElement("select");
       select.className = "auth-input";
       select.id = id;
-      select.disabled = !tuningEditable();
+      select.disabled = !enabled;
 
       const inherit = document.createElement("option");
       inherit.value = "";
@@ -8264,7 +8311,7 @@
       manual.type = "text";
       manual.maxLength = 64;
       manual.placeholder = t("tuning.modelCustomLabel");
-      manual.disabled = !tuningEditable();
+      manual.disabled = !enabled;
 
       const listed = known.some((model) => model.id === current);
       const isCustom = Boolean(current) && !listed;
@@ -8291,7 +8338,8 @@
       return field;
     }
 
-    function buildTuningProviderField(provider, options, onInput) {
+    function buildTuningProviderField(provider, options, onInput, enabled) {
+      if (enabled === undefined) enabled = tuningEditable();
       const field = document.createElement("div");
       field.className = "auth-field";
       const id = `tuningProvider-${provider}`;
@@ -8301,7 +8349,7 @@
       const select = document.createElement("select");
       select.className = "auth-input";
       select.id = id;
-      select.disabled = !tuningEditable();
+      select.disabled = !enabled;
       fillProviderSelect(select, options, provider);
       select.addEventListener("change", () => {
         onInput(select.value);
@@ -8311,17 +8359,57 @@
       return field;
     }
 
+    function tuningSectionLocked(side) {
+      if (!tuningDraft || tuningDraft.is_default) return false;
+      return side === "text" ? !tuningDraft.apply_text : !tuningDraft.apply_image;
+    }
+
+    function buildTuningLockToggle(side) {
+      const wrap = document.createElement("label");
+      wrap.className = "edit-toggle";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.id = side === "text" ? "tuningLockText" : "tuningLockImage";
+      input.checked = tuningSectionLocked(side);
+      input.disabled = !tuningEditable() || Boolean(tuningDraft && tuningDraft.is_default);
+      input.addEventListener("change", () => {
+        if (!tuningDraft) return;
+        if (side === "text") tuningDraft.apply_text = !input.checked;
+        else tuningDraft.apply_image = !input.checked;
+        renderTuningSections();
+        writeTuningHint();
+        writeProviderHint();
+      });
+      wrap.append(
+        input,
+        document.createTextNode(t(side === "text" ? "tuning.lockText" : "tuning.lockImage")),
+      );
+      return wrap;
+    }
+
     function renderTuningSections() {
       tuningSections.replaceChildren();
       if (!tuningProfile || !tuningDraft) return;
       const specs = tuningSpecs();
+      const textEnabled = tuningEditable() && !tuningSectionLocked("text");
+      const imageEnabled = tuningEditable() && !tuningSectionLocked("image");
 
       const text = document.createElement("div");
       text.className = "tuning-section";
+      if (tuningSectionLocked("text")) text.classList.add("is-locked");
+      const textHead = document.createElement("div");
+      textHead.className = "tuning-section-head";
       const textTitle = document.createElement("h3");
       textTitle.className = "tuning-section-title";
       textTitle.textContent = t("tuning.sectionText");
-      text.appendChild(textTitle);
+      textHead.append(textTitle, buildTuningLockToggle("text"));
+      text.appendChild(textHead);
+      if (tuningSectionLocked("text")) {
+        const locked = document.createElement("p");
+        locked.className = "tuning-range";
+        locked.textContent = t("tuning.lockActive");
+        text.appendChild(locked);
+      }
       text.appendChild(
         buildTuningProviderField(
           tuningDraft.content_provider,
@@ -8329,28 +8417,49 @@
           (value) => {
             tuningDraft.content_provider = value;
           },
+          textEnabled,
         ),
       );
       text.appendChild(
-        buildTuningModelField(tuningDraft.content_provider, tuningDraft.content_model, (value) => {
-          tuningDraft.content_model = value;
-        }),
+        buildTuningModelField(
+          tuningDraft.content_provider,
+          tuningDraft.content_model,
+          (value) => {
+            tuningDraft.content_model = value;
+          },
+          textEnabled,
+        ),
       );
       const textParams = document.createElement("div");
       textParams.className = "tuning-params";
       (specs.text || []).forEach((spec) => {
         textParams.appendChild(
-          buildTuningParamField(spec, tuningDraft.text_params, tuningDraft.content_provider),
+          buildTuningParamField(
+            spec,
+            tuningDraft.text_params,
+            tuningDraft.content_provider,
+            textEnabled,
+          ),
         );
       });
       text.appendChild(textParams);
 
       const image = document.createElement("div");
       image.className = "tuning-section";
+      if (tuningSectionLocked("image")) image.classList.add("is-locked");
+      const imageHead = document.createElement("div");
+      imageHead.className = "tuning-section-head";
       const imageTitle = document.createElement("h3");
       imageTitle.className = "tuning-section-title";
       imageTitle.textContent = t("tuning.sectionImage");
-      image.appendChild(imageTitle);
+      imageHead.append(imageTitle, buildTuningLockToggle("image"));
+      image.appendChild(imageHead);
+      if (tuningSectionLocked("image")) {
+        const locked = document.createElement("p");
+        locked.className = "tuning-range";
+        locked.textContent = t("tuning.lockActive");
+        image.appendChild(locked);
+      }
       image.appendChild(
         buildTuningProviderField(
           tuningDraft.image_provider,
@@ -8358,18 +8467,29 @@
           (value) => {
             tuningDraft.image_provider = value;
           },
+          imageEnabled,
         ),
       );
       image.appendChild(
-        buildTuningModelField(tuningDraft.image_provider, tuningDraft.image_model, (value) => {
-          tuningDraft.image_model = value;
-        }),
+        buildTuningModelField(
+          tuningDraft.image_provider,
+          tuningDraft.image_model,
+          (value) => {
+            tuningDraft.image_model = value;
+          },
+          imageEnabled,
+        ),
       );
       const imageParams = document.createElement("div");
       imageParams.className = "tuning-params";
       (specs.image || []).forEach((spec) => {
         imageParams.appendChild(
-          buildTuningParamField(spec, tuningDraft.image_params, tuningDraft.image_provider),
+          buildTuningParamField(
+            spec,
+            tuningDraft.image_params,
+            tuningDraft.image_provider,
+            imageEnabled,
+          ),
         );
       });
       image.appendChild(imageParams);
@@ -8414,6 +8534,52 @@
       return ok;
     }
 
+    function writeTuningHint() {
+      if (!tuningProfile) {
+        tuningHint.textContent = isModeratorAuthorized
+          ? t("tuning.loadFailed")
+          : t("tuning.authRequired");
+        return;
+      }
+      if (!tuningDraft || tuningDraft.is_default) {
+        tuningHint.textContent = t("tuning.standardHint");
+        return;
+      }
+      if (!tuningDraft.apply_text && !tuningDraft.apply_image) {
+        tuningHint.textContent = t("tuning.bothLockedHint", { name: tuningDraft.name });
+        return;
+      }
+      let hint = t("tuning.customHint", { name: tuningDraft.name });
+      if (tuningDraft.apply_text && tuningDraft.content_provider === "local") {
+        hint = `${hint} ${t("tuning.localReviewHint")}`;
+      }
+      tuningHint.textContent = hint;
+    }
+
+    function activePresetSideHint() {
+      if (!tuningProfile || !tuningProfile.active_preset) return "";
+      const active = tuningProfile.active_preset;
+      if (!active.id || active.id === "default") return "";
+      const applyText = active.apply_text !== false;
+      const applyImage = active.apply_image !== false;
+      if (applyText && applyImage) return t("tuning.customHint", { name: active.name });
+      if (!applyText && !applyImage) return t("tuning.bothLockedHint", { name: active.name });
+      if (!applyText) return t("tuning.hintImageOnly", { name: active.name });
+      return t("tuning.hintTextOnly", { name: active.name });
+    }
+
+    function writeProviderHint() {
+      if (!providerSettings) {
+        providerHint.textContent = isModeratorAuthorized
+          ? t("providers.loadFailed")
+          : t("providers.authRequired");
+        return;
+      }
+      const credit = t("providers.hint", { credit: providerSettings.generated_by || "n/a" });
+      const side = activePresetSideHint();
+      providerHint.textContent = side ? `${credit} ${side}` : credit;
+    }
+
     function renderTuningDialog() {
       if (!tuningProfile) {
         tuningHint.textContent = isModeratorAuthorized
@@ -8442,9 +8608,7 @@
         !tuningEditable() || tuningDraft.id === tuningProfile.active_preset_id;
       tuningResetBtn.disabled = !tuningEditable() || !tuningProfile.is_custom;
       tuningRefreshModelsBtn.disabled = !tuningEditable();
-      tuningHint.textContent = tuningDraft.is_default
-        ? t("tuning.standardHint")
-        : t("tuning.customHint", { name: tuningProfile.active_preset.name });
+      writeTuningHint();
       renderTuningSections();
     }
 
@@ -8486,6 +8650,7 @@
         tuningProfile = null;
       }
       renderPresetSelect();
+      writeProviderHint();
     }
 
     function tuningDocument(extraPreset) {
@@ -8509,6 +8674,7 @@
         tuningSaveInFlight = false;
         selectTuningPreset(tuningProfile.active_preset_id);
         renderPresetSelect();
+        writeProviderHint();
         showToast(t(successKey, vars || {}), "success");
       } catch (error) {
         tuningSaveInFlight = false;
@@ -9854,7 +10020,10 @@
         digest.prompt_logs,
         t("digest.promptsEmpty"),
       );
-      renderEditorialReview(digestEditorialReview, digest.editorial_review);
+      renderEditorialReview(digestEditorialReview, digest.editorial_review, {
+        content_generation_error: digest.content_generation_error,
+        content_provider: digest.content_provider,
+      });
       updateDigestButtons(digest);
     }
 

@@ -328,6 +328,8 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   9. Kill switch: set `EDITORIAL_REVIEW_MAX_ROUNDS=0`, regenerate, and verify no `editorial_*` prompt is logged and the draft metadata carries no `editorial_review_*` key at all.
   10. Digest: rebuild a Sunday digest against live providers and verify it went through the same loop against the week's published posts, with its own panel and dialogue under the digest tab.
   11. Offline profile: with `CONTENT_PROVIDER=local`, verify no `editorial_*` prompt is logged and the panel reports that no review ran — there is no offline critic by design.
+  12. Do not read an empty **История решений** as a skipped review: a freshly generated draft with a filled **Редакторская проверка** panel still has no `moderation_events` until approve/reject/edit or a manual extra review.
+  13. Activate a cover-only preset (toggle «Оставить стандартные настройки LLM») and verify the desk LLM dropdown does not move; generate and verify **Редакторская проверка** still runs when the text network answers.
 
 - [ ] date grouping and one-day paging of the editorial desk feed
   1. Seed at least three separate calendar days of material, including one day carrying two versions (generate the same day twice, so the older one becomes `superseded`) and one published day.

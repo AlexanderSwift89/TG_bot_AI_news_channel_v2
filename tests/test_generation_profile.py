@@ -18,6 +18,8 @@ from app.content_generation import (
     ContentGenerator,
     build_chat_payload,
     build_images_payload,
+    chat_completion_timeout_seconds,
+    uses_standard_sampling,
 )
 from app.db import Database
 from app.generation_profile import (
@@ -26,6 +28,7 @@ from app.generation_profile import (
     GenerationPreset,
     builtin_models,
     default_preset,
+    effective_text_preset,
     parse_profile,
     resolve_text_params,
     validate_profile_payload,
@@ -524,6 +527,302 @@ def test_a_network_that_answers_nothing_leaves_its_reason_behind() -> None:
 
     assert generator._complete_text("deepseek", "system", "user") is None
     assert generator._last_completion_error == "no DeepSeek API key configured"
+
+
+def test_a_document_without_apply_flags_applies_both_engines() -> None:
+    """Flags added later must not change already saved presets."""
+    settings = tuning_settings()
+    stored = json.dumps(
+        {
+            "active_preset_id": "warm",
+            "presets": [preset_payload(text_params={"temperature": 0.9})],
+        },
+        ensure_ascii=False,
+    )
+
+    profile = parse_profile(stored, settings)
+
+    assert profile.presets[0].apply_text is True
+    assert profile.presets[0].apply_image is True
+    assert effective_text_preset(profile, settings).text_params["temperature"] == 0.9
+
+
+def test_both_engines_may_be_locked_without_refusing_the_save() -> None:
+    settings = tuning_settings()
+
+    profile = validate_profile_payload(
+        {"presets": [preset_payload(apply_text=False, apply_image=False)]},
+        settings,
+    )
+
+    assert profile.presets[0].apply_text is False
+    assert profile.presets[0].apply_image is False
+
+
+def test_activating_a_cover_only_preset_does_not_move_the_text_network() -> None:
+    service = build_service(
+        tuning_settings(gigachat_api_key="g", deepseek_api_key="d")
+    )
+    service.update_provider_settings(
+        content_provider="gigachat", image_provider="local", actor="moderator"
+    )
+    service.update_generation_profile(
+        {
+            "active_preset_id": "default",
+            "presets": [
+                preset_payload(
+                    content_provider="deepseek",
+                    image_provider="local",
+                    apply_text=False,
+                    apply_image=True,
+                    text_params={"temperature": 0.9},
+                )
+            ],
+        },
+        actor="moderator",
+    )
+
+    service.activate_generation_preset("warm", actor="moderator")
+
+    assert service.provider_settings()["content_provider"] == "gigachat"
+    assert service.provider_settings()["image_provider"] == "local"
+    payload = build_chat_payload(
+        service.settings,
+        "gigachat",
+        "system text",
+        "user text",
+        service.generator.generation_profile,
+        "post_summary",
+    )
+    assert payload["temperature"] == 0.2
+
+
+def test_activating_a_text_only_preset_does_not_move_the_cover_network() -> None:
+    service = build_service(tuning_settings())
+    service.update_provider_settings(
+        content_provider="local", image_provider="local", actor="moderator"
+    )
+    service.update_generation_profile(
+        {
+            "active_preset_id": "default",
+            "presets": [
+                preset_payload(
+                    content_provider="local",
+                    image_provider="yandexart",
+                    apply_text=True,
+                    apply_image=False,
+                )
+            ],
+        },
+        actor="moderator",
+    )
+
+    service.activate_generation_preset("warm", actor="moderator")
+
+    assert service.provider_settings()["content_provider"] == "local"
+    assert service.provider_settings()["image_provider"] == "local"
+
+
+def test_a_locked_engine_does_not_require_its_api_key() -> None:
+    service = build_service(
+        tuning_settings(deepseek_api_key="", yandex_art_api_key="", yandex_art_folder_id="")
+    )
+    service.update_generation_profile(
+        {
+            "active_preset_id": "default",
+            "presets": [
+                preset_payload(
+                    content_provider="deepseek",
+                    image_provider="yandexart",
+                    apply_text=False,
+                    apply_image=False,
+                )
+            ],
+        },
+        actor="moderator",
+    )
+
+    result = service.activate_generation_preset("warm", actor="moderator")
+
+    assert result["active_preset_id"] == "warm"
+
+
+def test_a_locked_image_engine_keeps_the_configured_cover_style() -> None:
+    settings = tuning_settings()
+    profile = validate_profile_payload(
+        {
+            "active_preset_id": "warm",
+            "presets": [
+                preset_payload(
+                    apply_image=False,
+                    image_provider="yandexart",
+                    image_params={"image_style": "oil painting, heavy impasto"},
+                )
+            ],
+        },
+        settings,
+    )
+    generator = ContentGenerator(settings=settings)
+    generator.set_generation_profile(profile)
+
+    assert generator.image_style() == settings.yandex_art_style
+
+
+def test_structured_kinds_keep_standard_sampling_under_a_warm_preset() -> None:
+    settings = tuning_settings(deepseek_model="deepseek-v4-flash")
+    profile = validate_profile_payload(
+        {
+            "active_preset_id": "warm",
+            "presets": [
+                preset_payload(
+                    content_provider="deepseek",
+                    content_model="deepseek-v4-pro",
+                    text_params={
+                        "temperature": 0.9,
+                        "thinking": "enabled",
+                        "max_tokens": 64,
+                    },
+                )
+            ],
+        },
+        settings,
+    )
+
+    author = build_chat_payload(
+        settings, "deepseek", "system text", "user text", profile, "post_summary"
+    )
+    review = build_chat_payload(
+        settings, "deepseek", "system text", "user text", profile, "editorial_review"
+    )
+
+    assert author["temperature"] == 0.9
+    assert author["max_tokens"] == 64
+    assert author["thinking"] == {"type": "enabled"}
+    assert author["model"] == "deepseek-v4-pro"
+    assert review["temperature"] == 0.2
+    assert "max_tokens" not in review
+    assert "thinking" not in review
+    assert review["model"] == "deepseek-v4-pro"
+    assert uses_standard_sampling("editorial_review")
+    assert uses_standard_sampling("post_translation")
+    assert uses_standard_sampling("digest_translation")
+    assert not uses_standard_sampling("post_summary")
+    assert not uses_standard_sampling("editorial_revision")
+
+
+def test_thinking_lengthens_the_author_timeout_but_not_the_editor() -> None:
+    settings = tuning_settings()
+    profile = validate_profile_payload(
+        {
+            "active_preset_id": "warm",
+            "presets": [
+                preset_payload(
+                    content_provider="deepseek",
+                    text_params={"thinking": "enabled", "max_tokens": 64},
+                )
+            ],
+        },
+        settings,
+    )
+    preset = profile.active(settings)
+
+    assert chat_completion_timeout_seconds(
+        settings, preset, "post_summary"
+    ) == settings.yandex_art_request_timeout_seconds
+    assert chat_completion_timeout_seconds(settings, preset, "editorial_review") == 40
+
+
+def test_a_locked_text_engine_uses_the_configured_model_not_the_stored_one() -> None:
+    """A cover-only preset must not be credited with a text model it never sent."""
+    service = build_service(
+        tuning_settings(
+            content_provider="deepseek",
+            deepseek_api_key="k",
+            deepseek_model="deepseek-v4-flash",
+        )
+    )
+    service.update_provider_settings(
+        content_provider="deepseek", image_provider="local", actor="moderator"
+    )
+    service.update_generation_profile(
+        {
+            "active_preset_id": "warm",
+            "presets": [
+                preset_payload(
+                    content_provider="deepseek",
+                    content_model="deepseek-v4-pro",
+                    apply_text=False,
+                    apply_image=False,
+                    text_params={"temperature": 0.9},
+                )
+            ],
+        },
+        actor="moderator",
+    )
+
+    payload = build_chat_payload(
+        service.settings,
+        "deepseek",
+        "system text",
+        "user text",
+        service.generator.generation_profile,
+        "post_summary",
+    )
+
+    assert payload["model"] == "deepseek-v4-flash"
+    assert payload["temperature"] == 0.2
+    assert service.generator.active_model("deepseek") == "deepseek-v4-flash"
+    assert service.generation_profile()["effective_models"]["deepseek"] == "deepseek-v4-flash"
+
+
+def test_activating_without_the_applied_engine_key_is_a_conflict() -> None:
+    service = build_service(tuning_settings(deepseek_api_key=""))
+    service.update_generation_profile(
+        {
+            "active_preset_id": "default",
+            "presets": [
+                preset_payload(
+                    content_provider="deepseek",
+                    apply_text=True,
+                    apply_image=False,
+                )
+            ],
+        },
+        actor="moderator",
+    )
+    client = client_for(service)
+
+    response = client.post(
+        f"{PROFILE_URL}/activate", json={"preset_id": "warm"}, headers=AUTH_HEADERS
+    )
+
+    assert response.status_code == 409
+    assert "has no API key configured" in response.json()["detail"]
+
+
+def test_activating_a_locked_text_engine_without_its_key_is_accepted() -> None:
+    service = build_service(tuning_settings(deepseek_api_key=""))
+    service.update_generation_profile(
+        {
+            "active_preset_id": "default",
+            "presets": [
+                preset_payload(
+                    content_provider="deepseek",
+                    apply_text=False,
+                    apply_image=False,
+                )
+            ],
+        },
+        actor="moderator",
+    )
+    client = client_for(service)
+
+    response = client.post(
+        f"{PROFILE_URL}/activate", json={"preset_id": "warm"}, headers=AUTH_HEADERS
+    )
+
+    assert response.status_code == 200
+    assert response.json()["active_preset_id"] == "warm"
 
 
 def test_the_smoke_test_and_the_service_build_the_same_text_body() -> None:

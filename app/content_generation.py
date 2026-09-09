@@ -16,6 +16,8 @@ from app.generation_profile import (
     GenerationPreset,
     GenerationProfile,
     default_preset,
+    effective_image_preset,
+    effective_text_preset,
     resolve_image_value,
     resolve_text_params,
 )
@@ -103,6 +105,21 @@ IMAGE_PROVIDER_CHOICES = ("auto", "yandexart", "local")
 # name and access token differ; selection, prompts, quota, review, translation
 # and the image-prompt call are identical.
 LLM_TEXT_PROVIDERS = ("deepseek", "gigachat")
+
+# Chat calls that must not inherit a custom sampling profile. A warm preset with
+# thinking or a tiny max_tokens would otherwise break JSON the editor and the
+# translators have to return, or time out the author call and skip review.
+STRUCTURED_CHAT_KINDS = frozenset(
+    {
+        "editorial_review",
+        "editorial_fact_check",
+        "topic_selection",
+        "source_titles_translation",
+        "post_translation",
+        "digest_translation",
+    }
+)
+CHAT_COMPLETION_TIMEOUT_SECONDS = 40
 
 # Display names of the networks; they are shown in the public post subtitle.
 PROVIDER_LABELS = {
@@ -439,6 +456,30 @@ def provider_label(provider: str | None) -> str:
     return PROVIDER_LABELS.get(provider, provider)
 
 
+def uses_standard_sampling(kind: str) -> bool:
+    """True when `kind` must send the standard temperature body, not the preset."""
+    return kind in STRUCTURED_CHAT_KINDS
+
+
+def chat_completion_timeout_seconds(
+    settings: Settings,
+    preset: GenerationPreset,
+    kind: str,
+) -> int:
+    """How long a chat call may wait.
+
+    Structured kinds stay on the historic 40s budget. An author call with
+    DeepSeek thinking enabled is allowed the same budget as a cover, because
+    reasoning routinely overruns 40s and that used to abort the body -- and
+    with it the editorial review that never even started.
+    """
+    if uses_standard_sampling(kind):
+        return CHAT_COMPLETION_TIMEOUT_SECONDS
+    if str(preset.text_params.get("thinking") or "") == "enabled":
+        return int(settings.yandex_art_request_timeout_seconds)
+    return CHAT_COMPLETION_TIMEOUT_SECONDS
+
+
 def generated_by_label(content_provider: str | None, image_provider: str | None) -> str:
     """`DeepSeek/Alice AI ART` style credit line for a post or a digest."""
     parts = [
@@ -454,6 +495,7 @@ def build_chat_payload(
     system_prompt: str,
     user_prompt: str,
     profile: "GenerationProfile | None" = None,
+    kind: str = "",
 ) -> dict[str, object]:
     """Request body for an OpenAI-compatible chat completion.
 
@@ -467,17 +509,25 @@ def build_chat_payload(
     temperature that used to be a literal here, and the model id. Every other
     knob is absent until a moderator sets it, which is what makes turning the
     feature on a no-op.
+
+    `kind` chooses sampling, not the model. Structured kinds (editor, fact
+    check, translations, topic selection) always send the standard temperature
+    body so a warm authoring preset cannot break JSON the rest of the pipeline
+    has to parse. The model id still comes from the effective text preset.
     """
 
-    preset = profile.active(settings) if profile is not None else default_preset(settings)
+    text_preset = effective_text_preset(profile, settings)
+    params_preset = (
+        default_preset(settings) if uses_standard_sampling(kind) else text_preset
+    )
     payload: dict[str, object] = {
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
     }
-    payload.update(resolve_text_params(preset, provider))
-    model = preset.model_for(provider, settings)
+    payload.update(resolve_text_params(params_preset, provider))
+    model = text_preset.model_for(provider, settings)
     if model:
         payload["model"] = model
     return payload
@@ -500,7 +550,7 @@ def build_images_payload(
     very drift this helper exists to prevent.
     """
 
-    preset = profile.active(settings) if profile is not None else default_preset(settings)
+    preset = effective_image_preset(profile, settings)
     model = preset.model_for("yandexart", settings) or settings.yandex_art_model
     payload: dict[str, object] = {
         "model": f"art://{settings.yandex_art_folder_id}/{model}",
@@ -850,8 +900,20 @@ class ContentGenerator:
         return default_preset(self.settings)
 
     def active_model(self, provider: str) -> str:
-        """Model id the next call to `provider` will name."""
-        return self.active_preset().model_for(provider, self.settings)
+        """Model id the next call to `provider` will name.
+
+        A locked engine (`apply_text` / `apply_image` false) still stores a
+        model id on the preset, but the next request uses the standard one.
+        Provenance and the providers card have to name that same id, or a
+        cover-only preset would be credited with a text model it never sent.
+        """
+        if provider in LLM_TEXT_PROVIDERS:
+            preset = effective_text_preset(self.generation_profile, self.settings)
+        elif provider == "yandexart":
+            preset = effective_image_preset(self.generation_profile, self.settings)
+        else:
+            preset = self.active_preset()
+        return preset.model_for(provider, self.settings)
 
     def topic_label(self, topic: str, language: str = "ru") -> str:
         """Display name of `topic`: the moderator's, then the built-in, then the slug.
@@ -2240,11 +2302,16 @@ class ContentGenerator:
 
     def image_style(self) -> str:
         """Cover style in force: the preset's, else the configured one."""
-        return str(resolve_image_value(self.active_preset(), self.settings, "image_style") or "")
+        preset = effective_image_preset(self.generation_profile, self.settings)
+        return str(resolve_image_value(preset, self.settings, "image_style") or "")
 
     def _fit_yandex_prompt(self, prompt: str) -> str:
         limit = int(
-            resolve_image_value(self.active_preset(), self.settings, "image_prompt_max_chars")
+            resolve_image_value(
+                effective_image_preset(self.generation_profile, self.settings),
+                self.settings,
+                "image_prompt_max_chars",
+            )
             or self.settings.yandex_art_prompt_max_chars
         )
         style = " ".join(self.image_style().split()).strip(" .")
@@ -2509,6 +2576,12 @@ class ContentGenerator:
             system_prompt,
             user_prompt,
             self.generation_profile,
+            kind,
+        )
+        timeout = chat_completion_timeout_seconds(
+            self.settings,
+            effective_text_preset(self.generation_profile, self.settings),
+            kind,
         )
         if provider == "deepseek":
             if not self.settings.deepseek_api_key:
@@ -2519,7 +2592,7 @@ class ContentGenerator:
                 self.settings.deepseek_base_url,
                 payload,
                 headers={"Authorization": f"Bearer {self.settings.deepseek_api_key}"},
-                timeout=40,
+                timeout=timeout,
             )
         elif provider == "gigachat":
             access_token = self._gigachat_access_token()
@@ -2531,7 +2604,7 @@ class ContentGenerator:
                 self.settings.gigachat_base_url,
                 payload,
                 headers={"Authorization": f"Bearer {access_token}"},
-                timeout=40,
+                timeout=timeout,
                 allow_insecure_retry=True,
             )
         else:
