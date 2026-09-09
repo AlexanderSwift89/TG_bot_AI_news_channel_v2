@@ -264,6 +264,9 @@ The pytest command is a focused automated baseline (including offline demo / RSS
      curl -sS "$BASE_URL/api/moderation/$DRAFT_ID/images" -H "X-Moderator-Token: $MODERATOR_TOKEN" | python -m json.tool
      ```
   2. Press `Взять промпт` on an older cover and verify its prompt lands in the editing field.
+  2a. Press `Сделать обложкой` on an older cover. Verify the cover above the form and on the public card both change, the `Сейчас на посте` badge moves to that card, no provider call is made (the prompt log gains nothing), and the cover you replaced is still in the list. Press it back and verify the switch is reversible.
+  2b. Verify `metadata_json` now carries the chosen cover's `image_prompt`, `image_prompt_source` and `image_provider`, plus `image_selected_at` / `image_selected_by`, and that `image_generation_error` / `image_fallback` / `image_inherited_from` are gone. Verify the public subtitle credits the provider of the cover now in force.
+  2c. Post the id of *another* post's cover to `POST /api/moderation/$DRAFT_ID/select-image` and verify `404` with the cover unchanged; verify `image_id: 0` answers `422` and a repeated `request_id` does not switch a second time. Verify the switch appears in the decision history as `select_image` and that the **Weekly digest** tab offers no such button.
   3. Verify the covers of a *different* draft do not appear in this gallery, including when both drafts were given a byte-identical cover by the offline provider.
   4. Publish the post and verify its history is unchanged: a publication shares the draft's id and therefore its bindings.
   5. Build a Sunday digest and verify `GET /api/moderation/digests/{week_key}/images` returns its covers under `owner_kind=digest`. The digest card carries no gallery; the API is the only channel for it.

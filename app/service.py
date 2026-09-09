@@ -2770,16 +2770,40 @@ class AINewsService:
             provider=origin["provider"] if origin is not None else None,
         )
 
+    def current_cover_url(self, owner_kind: str, owner_id: str) -> str | None:
+        """The cover a material is wearing right now, as the stored reference."""
+
+        if owner_kind == IMAGE_OWNER_DIGEST:
+            row = self.db.conn.execute(
+                "SELECT image_url FROM weekly_summaries WHERE week_key = ?",
+                (owner_id,),
+            ).fetchone()
+        else:
+            row = self.db.conn.execute(
+                "SELECT image_url FROM post_drafts WHERE draft_id = ?",
+                (owner_id,),
+            ).fetchone()
+        if row is None or not row["image_url"]:
+            return None
+        return str(row["image_url"])
+
     def cover_history(self, owner_kind: str, owner_id: str) -> list[dict[str, object]]:
         """Every cover generated for one material, newest first.
 
-        The current cover is whichever `image_url` points at; this is everything
-        that was ever tried, with the prompt each attempt came from. A moderator
-        rejecting a cover reads it to see what the generator was actually asked
-        for, which is the difference between rewriting the prompt and rolling the
-        dice again.
+        This is everything that was ever tried, with the prompt each attempt came
+        from, and `is_current` marks the one the material is wearing. A moderator
+        rejecting a cover reads the prompt to see what the generator was actually
+        asked for -- the difference between rewriting the prompt and rolling the
+        dice again -- and picks a better one from the same list instead of
+        regenerating in the hope of getting the earlier one back.
+
+        `is_current` is decided here rather than by comparing URLs in the console,
+        because the console sees absolutised URLs and the rows store relative
+        ones; a comparison across that boundary would silently stop matching the
+        day `PUBLIC_API_BASE_URL` changes.
         """
 
+        current = self.current_cover_url(owner_kind, owner_id)
         return [
             {
                 "image_id": int(row["image_id"]),
@@ -2790,9 +2814,118 @@ class AINewsService:
                 "media_type": row["media_type"],
                 "byte_size": int(row["byte_size"] or 0),
                 "created_at": row["created_at"],
+                "is_current": f"/api/images/{int(row['image_id'])}" == current,
             }
             for row in self.db.images_for_owner(owner_kind, owner_id)
         ]
+
+    @synchronized
+    def select_draft_cover(
+        self,
+        draft_id: str,
+        image_id: int,
+        request_id: str,
+        actor: str,
+        comment_text: str | None = None,
+    ) -> dict[str, str]:
+        """Put a cover the post already has back in force.
+
+        Regenerating is destructive in the only way that matters to a moderator:
+        the previous cover stops being the one on the post, and the only way back
+        used to be to roll the dice until something as good came out. The bytes
+        never went anywhere -- `post_image_links` has kept every cover the post
+        was given -- so switching between them is a pointer move, not a
+        generation, and it costs no provider call.
+
+        Only a cover in *this* post's history can be chosen. The link is the
+        authorisation boundary: an id alone would otherwise let any image in the
+        database be pinned to any post.
+        """
+
+        existing = self._event_for_request(request_id)
+        if existing is not None:
+            row = self.db.conn.execute(
+                "SELECT state, image_url FROM post_drafts WHERE draft_id = ?",
+                (existing["draft_id"],),
+            ).fetchone()
+            if row is None:
+                raise ValueError("draft not found")
+            return {
+                "draft_id": existing["draft_id"],
+                "state": row["state"],
+                "image_url": row["image_url"] or "",
+            }
+
+        row = self.db.conn.execute(
+            "SELECT state, metadata_json FROM post_drafts WHERE draft_id = ?",
+            (draft_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("draft not found")
+        current = self.normalize_state(row["state"])
+        if "select_image" not in self.actions_for_state(current):
+            raise ValueError(f"action 'select_image' is unavailable for status '{current}'")
+
+        link = self.db.image_link_for_owner(image_id, IMAGE_OWNER_DRAFT, draft_id)
+        if link is None:
+            raise ValueError("image is not in this post's cover history")
+
+        try:
+            metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
+        except json.JSONDecodeError:
+            metadata = {}
+        if not isinstance(metadata, dict):
+            metadata = {}
+
+        image_url = f"/api/images/{image_id}"
+        # The prompt, its source and the provider describe the cover in force, and
+        # the provider also feeds the public credit line -- so all three follow the
+        # selection, or the byline would credit whoever made the cover that was
+        # just replaced. A backfilled row knows none of them; then the stored
+        # values stay, because an empty string is not a better answer than a stale
+        # one that at least came from a real generation.
+        if link["image_prompt"]:
+            metadata["image_prompt"] = str(link["image_prompt"])
+        if link["prompt_source"]:
+            metadata["image_prompt_source"] = str(link["prompt_source"])
+        if link["provider"]:
+            metadata["image_provider"] = str(link["provider"])
+        # A post with a cover its moderator chose has no outstanding image
+        # problem, and it is no longer wearing an automatic fallback -- even when
+        # the cover they chose is the one that was inherited, because choosing it
+        # is what the fallback marker denies happened.
+        metadata.pop("image_generation_error", None)
+        metadata.pop("image_fallback", None)
+        metadata.pop("image_inherited_from", None)
+        metadata["image_selected_at"] = utc_now_naive().isoformat()
+        metadata["image_selected_by"] = actor
+
+        self.db.conn.execute(
+            "UPDATE post_drafts SET image_url = ?, metadata_json = ? WHERE draft_id = ?",
+            (image_url, json.dumps(metadata, ensure_ascii=False), draft_id),
+        )
+        # A published post carries its own copy of the cover reference, so the
+        # site would otherwise keep showing the one the moderator just rejected.
+        self.db.conn.execute(
+            "UPDATE published_posts SET image_url = ? WHERE draft_id = ?",
+            (image_url, draft_id),
+        )
+        self.db.conn.execute(
+            """
+            INSERT INTO moderation_events(draft_id, request_id, action, actor, comment_text, created_at)
+            VALUES(?, ?, ?, ?, ?, ?)
+            """,
+            (
+                draft_id,
+                request_id,
+                "select_image",
+                actor,
+                comment_text,
+                utc_now_naive().isoformat(),
+            ),
+        )
+        self.db.conn.commit()
+        return {"draft_id": draft_id, "state": current, "image_url": image_url}
 
     @synchronized
     def unpublish(self, draft_id: str, request_id: str, actor: str) -> str:

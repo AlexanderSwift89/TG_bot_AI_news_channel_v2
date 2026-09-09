@@ -123,9 +123,10 @@ Canonical Stage 1 API:
 - `GET /api/moderation/pending`, `GET /api/moderation/publications` - moderator work/publication history with backend-provided `allowed_actions`. Both accept an optional `?date=YYYY-MM-DD` that narrows the answer to one calendar day and adds `date`/`timezone` to the payload; without it `pending` keeps its original contract of the newest 200 rows across every day. `422` for an unparsable date.
 - `GET /api/moderation/dates` - the editorial desk's date index: one entry per calendar day that carries material, newest first, with `total` and a per-state breakdown (`awaiting_moderation`, `approved`, `published`, `rejected`, `other`). The payload also carries `timezone` and `today`, both in the service `TIMEZONE`, so the console never decides from the browser clock which day is today.
 - `POST /api/moderation/generate` - create today's daily draft on demand instead of waiting for `PUBLISH_TIME`. Repeating the call is allowed: it writes a new version next to the previous one, returns its id in `previous_draft_id` and moves it to `superseded`. Body `{"allow_skipped_day": true}` also creates the draft on a day the calendar skips (Saturday). Returns `409` when the date carries no daily post and the flag was not sent, and `400` with the provider reason when generation fails.
-- `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/regenerate-image`, `/regenerate-translation`, `/review`, `/edit`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore` - reversible manual lifecycle. `regenerate-translation` rebuilds only `body_en` from the unchanged Russian text.
+- `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/regenerate-image`, `/select-image`, `/regenerate-translation`, `/review`, `/edit`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore` - reversible manual lifecycle. `regenerate-translation` rebuilds only `body_en` from the unchanged Russian text.
 - `POST /api/moderation/{draft_id}/edit` - moderator corrections in one save (see "Moderator corrections" below). Body accepts `body_ru`, `body_en`, `text_guidance`, `image_guidance`, `image_prompt`, `run_review`, `rounds` and `regenerate_image`. Answers `200` with `ok`, `body_changed`, the stored instructions, and `review_error` / `translation_error` / `image_error` when the text was saved but a generation step after it failed; `409` when the current status does not allow editing, `404` for an unknown draft, `422` for an oversized field.
-- `GET /api/moderation/{draft_id}/images`, `GET /api/moderation/digests/{week_key}/images` - every cover ever generated for that material, newest first, each with the prompt it came from, `prompt_source` (`llm` / `moderator` / `local` / `inherited`), the provider and an absolute `image_url`. The console draws the draft one as a gallery; the digest one is API-only.
+- `GET /api/moderation/{draft_id}/images`, `GET /api/moderation/digests/{week_key}/images` - every cover ever generated for that material, newest first, each with the prompt it came from, `prompt_source` (`llm` / `moderator` / `local` / `inherited`), the provider, an absolute `image_url` and `is_current`. The console draws the draft one as a gallery; the digest one is API-only.
+- `POST /api/moderation/{draft_id}/select-image` - put one of those covers back in force. Body `{"image_id": <id from that post's history>}`. Calls no provider, changes no text and leaves the replaced cover in the history, so the switch is reversible in the same click. `404` for an id the post has no claim on, `409` when the status does not allow it, `422` for a non-positive id.
 - `POST /api/moderation/{draft_id}/review` - extra editorial cycles over the stored text (see "Extra editorial cycles" below). Body `{"rounds": 1-5}`, defaulting to `1`; `422` outside that range, `409` when the review is switched off or the current provider has no editor. The response carries `rounds` actually spent, `verdict`, `ready`, `fact_check_ran`, `revisions_applied`, `body_changed` and the new `body_ru`.
 - `POST /api/moderation/{draft_id}/schedule`, `/unschedule` - moderator-chosen publication time for an approved post (see "Manual publication time" below). The body of `/schedule` is `{"publish_at": "2026-09-02T18:45", "request_id": "optional", "comment_text": "optional"}`, where `publish_at` is a local moment in the service `TIMEZONE`. Returns `409` when the post is not `approved`, `422` for an unparsable moment, one in the past, or one beyond 90 days. `/unschedule` returns `409` when nothing is scheduled.
 - `GET /api/moderation/digests`, `POST /api/moderation/digests/{week_key}/approve|publish|reject|unpublish|hide|restore|reopen|regenerate|regenerate-image|regenerate-translation|review` - Sunday digest workspace with the same reversible lifecycle as a daily post, `review` included.
@@ -226,7 +227,7 @@ whether the deployed console shows the Yandex button — is collected in
 10. Reversible moderator lifecycle with unlimited regenerate; historical regeneration uses only the stored corpus for the publication's service-timezone calendar date.
 11. Publication and audit persistence in SQLite. `unpublish` and `hide` retain the row; public APIs expose only `visibility=public`.
 12. A partial unique index enforces one public daily post per `post_date`; publishing/restoring a replacement automatically unpublishes the previous public version.
-13. Covers can be replaced on their own: `regenerate_image` reruns only the image flow over the unchanged `body_ru`, for both a daily draft and the Sunday digest. Every cover generated along the way is bound to the material it was made for in `post_image_links`, together with the prompt behind it, so the gallery survives the regeneration that replaces it.
+13. Covers can be replaced on their own: `regenerate_image` reruns only the image flow over the unchanged `body_ru`, for both a daily draft and the Sunday digest. Every cover generated along the way is bound to the material it was made for in `post_image_links`, together with the prompt behind it, so the gallery survives the regeneration that replaces it -- and `select_image` puts any of them back on the post without calling a provider.
 14. A moderator can correct the draft directly instead of asking the machine again: rewrite the text, leave a recommendation for the author or for the art director, or write the image prompt themselves (see "Moderator corrections").
 14. Every draft and digest records the networks that actually produced it (`metadata_json.content_provider`, `metadata_json.image_provider`); the public subtitle credits them as `ИИ: DeepSeek/Alice AI ART`.
 
@@ -470,6 +471,43 @@ generate byte-identical covers still get one binding each -- deduplication is a 
 decision, not an editorial one. Covers that predate the table are backfilled by
 migration `2` from the three `image_url` columns; their prompt is `NULL`, because it was
 never stored and inventing one would lie about what produced the bytes.
+
+### Switching between the covers a post already has
+
+Keeping the history is what makes it reversible. Every cover in the gallery except the
+one in force carries **Сделать обложкой**, and pressing it moves the post to that cover:
+
+- **Nothing is generated.** The bytes have been in `post_images` since the day they were
+  made; the switch is a pointer move, and it costs no provider call. That is the whole
+  point -- getting a rejected cover back used to mean regenerating and hoping, paying for
+  a call whose only purpose was to undo the previous one.
+- **Nothing is lost.** The cover being replaced stays in the history, so the switch is
+  reversible in the same click it was made.
+- **A post may only wear a cover from its own history.** `POST /select-image` looks the
+  id up in `post_image_links` scoped to that post, and the lookup *is* the authorisation:
+  without it an id in a request body would pin any image in the database to any post. An
+  id the post has no claim on answers `404` -- the same answer as an id that exists
+  nowhere, because a distinguishable one would confirm it belongs to somebody else's
+  material.
+- **The provenance follows the cover.** `image_prompt`, `image_prompt_source` and
+  `image_provider` are rewritten from the chosen cover's binding, because they describe
+  the cover in force -- and `image_provider` feeds the public `generated_by` byline, so
+  leaving it behind would credit the wrong network under the post. A backfilled row knows
+  none of the three, and then the stored values stay rather than being blanked.
+- **A choice supersedes an automatic decision.** `image_generation_error`,
+  `image_fallback` and `image_inherited_from` are cleared: a post whose cover a human
+  picked has no outstanding image problem, and calling the result a fallback would deny
+  that the choice happened -- even when the cover they picked is the inherited one.
+  `image_selected_at` and `image_selected_by` record who chose it.
+- **The publication follows too**, so a published post does not go on showing the cover
+  its moderator just rejected. The switch is written to the decision history as
+  `select_image`, and `is_current` in the history payload is decided server-side: the
+  rows store a relative reference while the console is handed an absolute one, and a
+  comparison across that boundary would quietly stop matching if `PUBLIC_API_BASE_URL`
+  ever changed.
+- **Availability** matches `regenerate_image` exactly: wherever a moderator may replace a
+  cover, they may also choose which of the existing ones to replace it with. Weekly
+  digests are excluded, like the correction form they sit under.
 
 A cover a material did not commission is bound too, with `prompt_source: "inherited"`.
 That is the `regenerate` fallback: when the image provider fails and the new draft keeps

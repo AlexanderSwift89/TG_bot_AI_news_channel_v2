@@ -616,6 +616,29 @@ the parent's text, not to this one.
 cover you dislike is a prompt you can read and fix, rather than a regenerate to press
 again.
 
+Every cover except the one in force also carries **Сделать обложкой**. Press it and the
+post switches to that cover:
+
+```bash
+curl -sS -X POST "$BASE_URL/api/moderation/$DRAFT_ID/select-image"   -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json"   -d '{"image_id":42}'
+```
+
+No provider is called -- the bytes have been stored since the day they were generated, so
+this is a pointer move. The cover being replaced stays in the list, so the switch is
+reversible in the same click. Verify that the cover above the form changes, that the
+badge `Сейчас на посте` moves to the card you picked, and that a published post shows the
+new cover on the public page without re-approval.
+
+Only a cover from *this* post's history can be chosen: the id is looked up in
+`post_image_links` scoped to the post, and that lookup is the authorisation. An id
+belonging to another post answers `404`, exactly as an id that exists nowhere does.
+
+The chosen cover's prompt, prompt source and provider are copied onto the post, because
+they describe the cover in force and the provider feeds the public `generated_by` byline.
+Any `image_generation_error`, `image_fallback` and `image_inherited_from` are cleared,
+and `image_selected_at` / `image_selected_by` are written -- a cover a human picked is not
+a fallback. The switch appears in the decision history as `select_image`.
+
 ```bash
 curl -sS "$BASE_URL/api/moderation/$DRAFT_ID/images"   -H "X-Moderator-Token: $MODERATOR_TOKEN" | python -m json.tool
 ```

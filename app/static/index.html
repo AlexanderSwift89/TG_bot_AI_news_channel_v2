@@ -1447,8 +1447,12 @@
       gap: 10px;
     }
 
+    /* A column rather than a grid so the action row can be pushed to the bottom:
+       the prompts differ in length, and buttons that float at three different
+       heights across a row of cards read as three unrelated controls. */
     .cover-history-item {
-      display: grid;
+      display: flex;
+      flex-direction: column;
       gap: 6px;
       padding: 8px;
       border: 1px solid var(--border);
@@ -1484,8 +1488,35 @@
       white-space: pre-wrap;
     }
 
-    .cover-history-use {
-      justify-self: start;
+    /* Two controls per card: switch to this cover, and lift its prompt. They wrap
+       rather than shrink, because a card is already only ~150px wide and a button
+       whose label is cut in half is worse than one on its own line. */
+    .cover-history-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-top: auto;
+      padding-top: 2px;
+    }
+
+    .cover-history-actions .btn {
+      padding: 6px 10px;
+      font-size: 11px;
+    }
+
+    /* The card the post is already wearing states that in words. A disabled
+       button would read as something temporarily unavailable instead. */
+    .cover-history-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 5px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--accent);
+      color: var(--accent);
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1;
     }
 
     .schedule-group {
@@ -3290,7 +3321,12 @@
         "edit.coverHistoryCount": "Обложек у поста: {count}. Верхняя — самая свежая.",
         "edit.coverHistoryFailed": "Не удалось загрузить историю обложек: {detail}",
         "edit.coverCurrent": "Сейчас на посте",
+        "edit.coverUse": "Сделать обложкой",
         "edit.coverUsePrompt": "Взять промпт",
+        "edit.coverSwitching": "Меняем обложку…",
+        "edit.coverSwitched": "Обложка поста заменена на выбранную. Ничего не генерировалось, прежняя осталась в списке.",
+        "edit.coverSwitchFailed": "Не удалось сменить обложку: {detail}",
+        "edit.coverHistoryCountNoCurrent": "Обложек у поста: {count}. Ни одна сейчас не стоит на посте — выберите любую.",
         "edit.coverPromptUnknown": "Промпт не сохранён (обложка сгенерирована до ведения истории).",
         "edit.coverPromptTaken": "Промпт перенесён в поле редактирования.",
         "edit.promptSource.llm": "промпт от модели",
@@ -3921,7 +3957,12 @@
         "edit.coverHistoryCount": "{count} cover(s). The first one is the newest.",
         "edit.coverHistoryFailed": "Could not load the cover history: {detail}",
         "edit.coverCurrent": "On the post now",
+        "edit.coverUse": "Use as cover",
         "edit.coverUsePrompt": "Take this prompt",
+        "edit.coverSwitching": "Switching the cover…",
+        "edit.coverSwitched": "The post now uses the cover you picked. Nothing was generated; the previous one is still in the list.",
+        "edit.coverSwitchFailed": "Could not switch the cover: {detail}",
+        "edit.coverHistoryCountNoCurrent": "{count} cover(s). None of them is on the post right now — pick one.",
         "edit.coverPromptUnknown": "Prompt not stored (the cover predates the history).",
         "edit.coverPromptTaken": "The prompt was copied into the editing field.",
         "edit.promptSource.llm": "model-written prompt",
@@ -4608,6 +4649,9 @@
     let editFormSnapshot = null;
     let editFormDraftId = null;
     let editInFlight = false;
+    // The gallery as last drawn, so a redraw after a cover switch does not have to
+    // refetch a list that has not changed -- only which entry is current has.
+    let coverHistoryItems = null;
     // The desk pages by calendar day. `deskDateIndex` is the day list the sidebar
     // draws, `deskSelectedDate` the single day currently loaded into the queue, and
     // `deskToday` the service's own today -- never the browser's, which may sit in
@@ -9052,15 +9096,18 @@
     function renderDraftEditor(draft) {
       const snapshot = editSnapshotOf(draft);
       const draftId = draft ? draft.draft_id : null;
+      const sameDraft = draftId !== null && draftId === editFormDraftId;
       // A different draft always reloads the form; the same draft only when the
       // reader has not started typing into it.
-      if (draftId !== editFormDraftId || !editFormIsDirty()) {
+      if (!sameDraft || !editFormIsDirty()) {
         applyEditSnapshot(snapshot);
         setEditStatus(t("edit.hint"));
       }
       editFormDraftId = draftId;
       editFormSnapshot = snapshot;
-      renderCoverHistory(null, draft);
+      // Redraw what is already known before the request goes out, so a refresh
+      // after a cover switch does not blank the gallery for a round trip.
+      renderCoverHistory(sameDraft ? coverHistoryItems : null, draft);
       void loadCoverHistory(draftId, draft);
     }
 
@@ -9071,24 +9118,27 @@
     }
 
     function renderCoverHistory(items, draft) {
+      coverHistoryItems = items;
       coverHistory.replaceChildren();
-      if (items === null) {
+      if (items === null || !items.length) {
         coverHistoryStatus.textContent = t("edit.coverHistoryEmpty");
         coverHistoryStatus.classList.remove("is-error");
         return;
       }
-      if (!items.length) {
-        coverHistoryStatus.textContent = t("edit.coverHistoryEmpty");
-        coverHistoryStatus.classList.remove("is-error");
-        return;
-      }
-      const currentUrl = String((draft && draft.image_url) || "");
+      // Whether the moderator may change the cover at all. The server decides;
+      // this only keeps a button off a card that would answer 409.
+      const actions = new Set(
+        draft && Array.isArray(draft.allowed_actions) ? draft.allowed_actions : [],
+      );
+      const canSelect = actions.has("select_image");
       items.forEach((item) => {
         const card = document.createElement("div");
         card.className = "cover-history-item";
-        if (currentUrl && currentUrl === item.image_url) {
-          card.classList.add("is-current");
-        }
+        // `is_current` comes from the server: the rows store a relative reference
+        // and the console is handed an absolute one, so comparing the two here
+        // would quietly stop matching if the API base URL ever changed.
+        if (item.is_current) card.classList.add("is-current");
+
         const image = document.createElement("img");
         image.src = item.image_url;
         image.loading = "lazy";
@@ -9100,7 +9150,6 @@
         const parts = [formatDate(item.created_at)];
         if (item.provider) parts.push(item.provider);
         if (item.prompt_source) parts.push(promptSourceLabel(item.prompt_source));
-        if (currentUrl && currentUrl === item.image_url) parts.push(t("edit.coverCurrent"));
         meta.textContent = parts.join(" · ");
         card.appendChild(meta);
 
@@ -9109,21 +9158,85 @@
         prompt.textContent = item.image_prompt || t("edit.coverPromptUnknown");
         card.appendChild(prompt);
 
+        const actionsRow = document.createElement("div");
+        actionsRow.className = "cover-history-actions";
+        if (item.is_current) {
+          // A badge rather than a disabled button: the card the post is already
+          // wearing has nothing to offer, and a greyed-out control would read as
+          // something temporarily unavailable.
+          const badge = document.createElement("span");
+          badge.className = "cover-history-badge";
+          badge.textContent = t("edit.coverCurrent");
+          actionsRow.appendChild(badge);
+        } else {
+          const pick = document.createElement("button");
+          pick.type = "button";
+          pick.className = "btn approve";
+          pick.textContent = t("edit.coverUse");
+          pick.disabled = !canSelect || actionInFlight;
+          pick.setAttribute("aria-disabled", String(pick.disabled));
+          pick.addEventListener("click", () => selectCover(item.image_id));
+          actionsRow.appendChild(pick);
+        }
         if (item.image_prompt) {
           const use = document.createElement("button");
           use.type = "button";
-          use.className = "btn cover-history-use";
+          use.className = "btn";
           use.textContent = t("edit.coverUsePrompt");
           use.addEventListener("click", () => {
             editImagePrompt.value = item.image_prompt;
             setEditStatus(t("edit.coverPromptTaken"));
           });
-          card.appendChild(use);
+          actionsRow.appendChild(use);
         }
+        card.appendChild(actionsRow);
         coverHistory.appendChild(card);
       });
-      coverHistoryStatus.textContent = t("edit.coverHistoryCount", { count: items.length });
+      const current = items.filter((item) => item.is_current).length;
+      coverHistoryStatus.textContent = t(
+        current ? "edit.coverHistoryCount" : "edit.coverHistoryCountNoCurrent",
+        { count: items.length },
+      );
       coverHistoryStatus.classList.remove("is-error");
+    }
+
+    async function selectCover(imageId) {
+      if (actionInFlight || editInFlight) return;
+      if (!selectedDraftId) {
+        showToast("Select a draft from the queue first.", "error");
+        return;
+      }
+      const draftId = selectedDraftId;
+      setActionBusy(true);
+      setEditStatus(t("edit.coverSwitching"));
+      try {
+        await apiFetch(`/api/moderation/${encodeURIComponent(draftId)}/select-image`, {
+          method: "POST",
+          body: JSON.stringify({
+            request_id: `web-select-image-${Date.now()}`,
+            image_id: imageId,
+            comment_text: commentInput.value.trim() || null,
+          }),
+        });
+        // Nothing was generated, so the history itself is unchanged -- only which
+        // entry is current. Move the flag locally and redraw, then refresh the
+        // queue so the cover above the form and the public card follow.
+        if (Array.isArray(coverHistoryItems)) {
+          coverHistoryItems = coverHistoryItems.map((item) => ({
+            ...item,
+            is_current: item.image_id === imageId,
+          }));
+        }
+        await loadPendingDrafts();
+        await loadPublicWeek(currentWeekKey);
+        setEditStatus(t("edit.coverSwitched"));
+        showToast(t("edit.coverSwitched"), "success");
+      } catch (error) {
+        setEditStatus(t("edit.coverSwitchFailed", { detail: error.message }), true);
+        showToast(t("edit.coverSwitchFailed", { detail: error.message }), "error");
+      } finally {
+        setActionBusy(false);
+      }
     }
 
     async function loadCoverHistory(draftId, draft) {

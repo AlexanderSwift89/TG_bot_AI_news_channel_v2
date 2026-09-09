@@ -43,7 +43,7 @@
 ## 3. Implemented MVP: фактический DDL и время
 
 - `draft_id` и `parent_draft_id` — UUID-строки (`TEXT`), а не integer FK.
-- `moderation_events` хранит `action` (`approve|reject|regenerate|regenerate_image|edit|reopen|publish|unpublish|hide|restore|schedule|unschedule` и digest-аналоги) и `actor`; действия дайджеста используют `draft_id=digest:<week_key>`.
+- `moderation_events` хранит `action` (`approve|reject|regenerate|regenerate_image|select_image|edit|reopen|publish|unpublish|hide|restore|schedule|unschedule` и digest-аналоги) и `actor`; действия дайджеста используют `draft_id=digest:<week_key>`.
 - Все timestamps записываются в legacy-совместимом формате naive ISO UTC.
   Offset-aware даты источников перед сохранением переводятся в UTC; naive
   входные даты трактуются как UTC. SQLite defaults для времени нет.
@@ -57,7 +57,10 @@
   `prompt_source` (`llm|moderator|local|inherited`) и провайдером. Отдельная таблица, а не колонка,
   потому что связей у одних байтов может быть несколько и потому что история обложек
   материала обязана пережить замену текущей. `owner_kind='draft'` адресует `draft_id`
-  (общий с публикацией), `owner_kind='digest'` — `week_key`.
+  (общий с публикацией), `owner_kind='digest'` — `week_key`. Эта же таблица делает
+  переключение между обложками возможным: `image_url` материала указывает на
+  действующую, а строки связи — на все, которые у него когда-либо были, поэтому
+  `select_image` возвращает любую из них перестановкой ссылки, без вызова провайдера.
 - `runtime_settings` хранит настройки, которые модератор меняет из кабинета без
   правки `.env` и передеплоя: ключи `content_provider` и `image_provider`.
   Значение — выбранный provider (`auto|deepseek|gigachat|local` и

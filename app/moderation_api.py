@@ -254,6 +254,17 @@ class ReviewAgainRequest(ModerationActionRequest):
     rounds: int = Field(default=1, ge=1, le=MAX_MANUAL_REVIEW_ROUNDS)
 
 
+class SelectCoverRequest(ModerationActionRequest):
+    """Which of the post's existing covers to put back in force.
+
+    `image_id` comes from that post's own cover history. It is checked against
+    the history rather than trusted, so this field cannot pin an arbitrary image
+    to a post -- see `Database.image_link_for_owner`.
+    """
+
+    image_id: int = Field(ge=1)
+
+
 class DraftEditRequest(ModerationActionRequest):
     """Moderator corrections to a draft, sent as one save.
 
@@ -901,6 +912,11 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         if detail.endswith("no public posts to build a digest from"):
             return status.HTTP_409_CONFLICT
         if detail in {"draft not found", "digest not found", "publication not found"}:
+            return status.HTTP_404_NOT_FOUND
+        # The post exists and the image may exist too, but this post has no claim
+        # on it. 404 is the honest answer *and* the discreet one: a 403 would
+        # confirm that the id belongs to somebody else's material.
+        if detail == "image is not in this post's cover history":
             return status.HTTP_404_NOT_FOUND
         return status.HTTP_400_BAD_REQUEST
 
@@ -3185,6 +3201,42 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             raise HTTPException(status_code=404, detail="digest not found")
         return cover_history_payload(IMAGE_OWNER_DIGEST, week_key)
 
+    @app.post("/api/moderation/{draft_id}/select-image")
+    def moderation_select_image(
+        draft_id: str,
+        payload: SelectCoverRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        """Switch the post to a cover it already has.
+
+        The cheap counterpart of `regenerate-image`: no provider is called, the
+        text is untouched, and the cover being replaced stays in the history, so
+        the switch is reversible in the same click it was made.
+        """
+
+        request_id = payload.request_id or f"web-select-image-{time_ns()}"
+        try:
+            result = service.select_draft_cover(
+                draft_id=draft_id,
+                image_id=payload.image_id,
+                request_id=request_id,
+                actor=auth.audit_actor,
+                comment_text=payload.comment_text,
+            )
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        return {
+            "draft_id": draft_id,
+            "request_id": request_id,
+            "action": "select_image",
+            "state": result["state"],
+            "image_id": payload.image_id,
+            "image_url": public_cover_url(result["image_url"]),
+            "effective_draft_id": draft_id,
+            "message": "cover switched to an existing one; nothing was generated",
+        }
+
     @app.post("/api/moderation/{draft_id}/edit")
     def moderation_edit_draft(
         draft_id: str,
@@ -3496,13 +3548,16 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                     digest["state"],
                     digest["visibility"],
                 )
-                # `edit` is a daily-post action: the edit form rewrites `body_ru`,
-                # stores instructions in the draft's metadata and drives the loop
-                # from them, and a weekly digest has no draft to carry any of that.
-                # Listing an action with no endpoint behind it would draw a button
+                # Both are daily-post actions. `edit` rewrites `body_ru` and
+                # stores instructions in the draft's metadata, and a weekly digest
+                # has no draft to carry any of that; `select_image` reads the
+                # gallery that only the post's correction form draws. Listing an
+                # action with no endpoint behind it would put a button on screen
                 # that answers 404, so the state machine's answer is filtered here
-                # rather than being made state-machine-wide.
-                if action != "edit"
+                # rather than being made state-machine-wide -- the digest shares
+                # that machine, and `select_image` has to track `regenerate_image`
+                # inside it.
+                if action not in {"edit", "select_image"}
             ]
         return {
             "week_key": week_key,

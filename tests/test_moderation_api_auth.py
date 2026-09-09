@@ -357,6 +357,7 @@ def test_api_exposes_allowed_actions_and_titled_sources(
         "reject",
         "regenerate",
         "regenerate_image",
+        "select_image",
         "regenerate_translation",
         "review",
         "edit",

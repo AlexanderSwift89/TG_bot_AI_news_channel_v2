@@ -29,6 +29,14 @@ FINAL_STATES: set[DraftState] = set()
 # availability, because a moderator judges a text worth another pass in exactly
 # the states where they may ask for a new one.
 #
+# `select_image` is the cheap counterpart of `regenerate_image`: it puts a cover
+# the post already has back in force instead of asking for a new one. Every cover
+# a post was ever given is kept in `post_image_links`, so the previous one is
+# still there after a regeneration -- switching between them is a pointer move
+# that spends no provider call. It is therefore available in exactly the states
+# `regenerate_image` is: wherever a moderator may replace a cover, they may also
+# choose which of the existing ones to replace it with.
+#
 # `edit` is the fourth: a moderator's own corrections to the stored material --
 # the text itself, a recommendation for the author, a recommendation for the art
 # director, or the image prompt outright. It sits beside `review` rather than
@@ -46,29 +54,32 @@ FINAL_STATES: set[DraftState] = set()
 ALLOWED_ACTIONS: dict[DraftState, tuple[str, ...]] = {
     "draft_created": (),
     "awaiting_moderation": (
-        "approve", "reject", "regenerate", "regenerate_image", "regenerate_translation",
-        "review", "edit",
+        "approve", "reject", "regenerate", "regenerate_image", "select_image",
+        "regenerate_translation", "review", "edit",
     ),
     "approved": (
         "publish", "schedule", "reopen", "reject", "regenerate", "regenerate_image",
-        "regenerate_translation", "review", "edit",
+        "select_image", "regenerate_translation", "review", "edit",
     ),
     "rejected": (
-        "reopen", "regenerate", "regenerate_image", "regenerate_translation", "review", "edit",
+        "reopen", "regenerate", "regenerate_image", "select_image", "regenerate_translation",
+        "review", "edit",
     ),
     "expired_sla": (
-        "approve", "reopen", "reject", "regenerate", "regenerate_image",
+        "approve", "reopen", "reject", "regenerate", "regenerate_image", "select_image",
         "regenerate_translation", "review", "edit",
     ),
     "superseded": (
-        "reopen", "regenerate", "regenerate_image", "regenerate_translation", "review", "edit",
-    ),
-    "published": (
-        "unpublish", "hide", "regenerate", "regenerate_image", "regenerate_translation",
+        "reopen", "regenerate", "regenerate_image", "select_image", "regenerate_translation",
         "review", "edit",
     ),
+    "published": (
+        "unpublish", "hide", "regenerate", "regenerate_image", "select_image",
+        "regenerate_translation", "review", "edit",
+    ),
     "skipped": (
-        "reopen", "regenerate", "regenerate_image", "regenerate_translation", "review", "edit",
+        "reopen", "regenerate", "regenerate_image", "select_image", "regenerate_translation",
+        "review", "edit",
     ),
 }
 
@@ -105,14 +116,14 @@ def allowed_publication_actions(
     actions = set(allowed_actions(state))
     if visibility == "hidden":
         actions = {
-            "restore", "regenerate", "regenerate_image", "regenerate_translation",
-            "review", "edit",
+            "restore", "regenerate", "regenerate_image", "select_image",
+            "regenerate_translation", "review", "edit",
         }
     elif visibility == "public":
         actions.update(
             {
-                "hide", "regenerate", "regenerate_image", "regenerate_translation",
-                "review", "edit", "unpublish",
+                "hide", "regenerate", "regenerate_image", "select_image",
+                "regenerate_translation", "review", "edit", "unpublish",
             }
         )
     elif visibility is not None:

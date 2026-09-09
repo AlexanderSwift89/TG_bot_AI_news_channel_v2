@@ -1319,6 +1319,27 @@ class Database:
                 (image_id,),
             ).fetchone()
 
+    def image_link_for_owner(self, image_id: int, owner_kind: str, owner_id: str):
+        """One material's claim on one cover, or `None` when it has none.
+
+        This is the authorisation boundary for putting a stored cover back on a
+        post: without it, an id in a request body would let any image in the
+        database be pinned to any material, including one generated for somebody
+        else's post. A material may only wear a cover its own history records,
+        and `None` here is what makes the caller answer "no such cover" rather
+        than confirming that the id exists somewhere.
+        """
+
+        with self.lock:
+            return self.conn.execute(
+                """
+                SELECT image_id, image_prompt, prompt_source, provider, created_at
+                FROM post_image_links
+                WHERE image_id = ? AND owner_kind = ? AND owner_id = ?
+                """,
+                (image_id, owner_kind, owner_id),
+            ).fetchone()
+
     def images_for_owner(self, owner_kind: str, owner_id: str) -> list[sqlite3.Row]:
         """Every cover generated for one material, newest first.
 
