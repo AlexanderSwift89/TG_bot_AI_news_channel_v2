@@ -359,6 +359,7 @@ def test_api_exposes_allowed_actions_and_titled_sources(
         "regenerate_image",
         "regenerate_translation",
         "review",
+        "edit",
     }
     assert 900 <= item["body_length"] <= 1400
     assert item["image_url"]

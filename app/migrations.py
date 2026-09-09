@@ -83,11 +83,54 @@ def _split_covers_from_rows(conn: sqlite3.Connection) -> None:
             )
 
 
+def _bind_existing_covers_to_their_material(conn: sqlite3.Connection) -> None:
+    """Give every cover already in the database the post it belongs to.
+
+    `post_images` is keyed by content hash and says nothing about ownership, so
+    until `post_image_links` existed the only trace of "which post is this cover
+    for" was the `image_url` of the row pointing at it. This walks those three
+    columns once and writes the link the generator now writes as it goes.
+
+    A publication is filed under the draft it came from -- they share the same
+    cover and the same `draft_id`, and the `UNIQUE` constraint collapses the two
+    into one row. The prompt is unknown for these: it was never stored. `NULL`
+    says so, where an invented prompt would lie about what produced the bytes.
+    """
+
+    for table, key, owner_kind, owner_column in (
+        ("post_drafts", "draft_id", "draft", "draft_id"),
+        ("published_posts", "id", "draft", "draft_id"),
+        ("weekly_summaries", "week_key", "digest", "week_key"),
+    ):
+        rows = conn.execute(
+            f"SELECT {owner_column} AS owner_id, image_url FROM {table} "
+            "WHERE image_url LIKE '/api/images/%'"
+        ).fetchall()
+        for row in rows:
+            owner_id = row["owner_id"]
+            if not owner_id:
+                continue
+            suffix = str(row["image_url"]).rsplit("/", 1)[-1]
+            if not suffix.isdigit():
+                continue
+            conn.execute(
+                "INSERT OR IGNORE INTO post_image_links("
+                "  image_id, owner_kind, owner_id, image_prompt, prompt_source, provider, created_at"
+                ") VALUES(?, ?, ?, NULL, NULL, NULL, datetime('now'))",
+                (int(suffix), owner_kind, str(owner_id)),
+            )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(
         version=1,
         name="covers out of the content tables",
         apply=_split_covers_from_rows,
+    ),
+    Migration(
+        version=2,
+        name="bind existing covers to their material",
+        apply=_bind_existing_covers_to_their_material,
     ),
 )
 

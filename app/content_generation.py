@@ -27,6 +27,7 @@ from app.editorial_review import (
     HEADLINE_MAX_CHARS,
     MAX_SEMANTIC_BLOCKS,
     MIN_SEMANTIC_BLOCKS,
+    MODERATOR_REVISION_SYSTEM_PROMPT,
     PARAGRAPH_MAX_CHARS,
     REVISION_SYSTEM_PROMPT,
     SUBHEADING_MAX_CHARS,
@@ -34,10 +35,12 @@ from app.editorial_review import (
     ReviewVerdict,
     build_editor_prompt,
     build_fact_check_prompt,
+    build_moderator_revision_prompt,
     build_revision_prompt,
     criteria_for,
     deterministic_checks,
     is_ready,
+    normalize_moderator_notes,
     normalize_structure,
     parse_fact_check,
     parse_review,
@@ -790,6 +793,13 @@ class ContentGenerator:
         # travels beside the provider, the way `last_translation_error` does.
         self.last_content_error: str | None = None
         self.last_image_provider: str | None = None
+        # The prompt the cover was actually generated from, and who wrote it:
+        # 'llm' for the art-director call, 'moderator' for a prompt typed in the
+        # console, 'local' for the offline SVG template. Persisted next to the
+        # bytes in `post_image_links`, so a moderator looking at a cover they do
+        # not like can read the prompt that produced it instead of guessing.
+        self.last_image_prompt: str | None = None
+        self.last_image_prompt_source: str | None = None
         self.last_translation_provider: str | None = None
         self.last_translation_error: str | None = None
         self.last_source_titles_error: str | None = None
@@ -1080,6 +1090,7 @@ class ContentGenerator:
         sources: list[str],
         digest: bool = False,
         max_rounds: int | None = None,
+        moderator_notes: str | None = None,
     ) -> str:
         """Author/editor round trips over a freshly generated body.
 
@@ -1088,6 +1099,15 @@ class ContentGenerator:
         so their number is not bound by the budget that governs unattended
         generation -- but `editorial_review_enabled` still gates the loop, because
         a service with the review switched off has no editor to call.
+
+        `moderator_notes` are recommendations a human wrote about this specific
+        text. They change the shape of the loop, not only its prompts: the author
+        writes first, before any editor reads the text. An editor-first loop can
+        answer "approve" on the very first round, and the recommendations would
+        then never reach the author at all -- which is the one outcome a
+        moderator who typed them cannot accept. After that opening pass the notes
+        travel in every editor and revision prompt, so an unfulfilled
+        recommendation comes back as an editorial issue rather than silence.
 
         Deliberately runs *before* `enforce_body_length()`: the editor has to see
         the real length, so a short piece is expanded with content the author
@@ -1119,6 +1139,8 @@ class ContentGenerator:
             "revisions_applied": 0,
             "fact_check_ran": False,
             "unreviewed_revision_dropped": False,
+            "moderator_notes": "",
+            "moderator_notes_applied": False,
             "error": "",
         }
         self.last_editorial_review = record
@@ -1142,8 +1164,41 @@ class ContentGenerator:
         max_chars = self.settings.post_body_max_chars
         min_score = self.settings.editorial_review_min_score
         label = self.topic_label(topic)
+        notes = normalize_moderator_notes(moderator_notes)
+        record["moderator_notes"] = notes
         candidates: list[ReviewCandidate] = []
         pending_revision = False
+
+        if notes:
+            improved = self._complete_text(
+                provider=author_provider,
+                kind="moderator_revision",
+                round=0,
+                system_prompt=MODERATOR_REVISION_SYSTEM_PROMPT,
+                user_prompt=build_moderator_revision_prompt(
+                    current,
+                    topic_label=label,
+                    sources=sources,
+                    notes=notes,
+                    criteria=criteria,
+                    min_chars=min_chars,
+                    max_chars=max_chars,
+                    digest=digest,
+                ),
+            )
+            improved_text = self.clean_editorial_text(improved or "")
+            if improved_text:
+                current = improved_text
+                record["moderator_notes_applied"] = True
+                record["revisions_applied"] = int(record["revisions_applied"]) + 1
+            else:
+                # The editor still reads the text below, and the notes still
+                # travel in its prompt, so the recommendations are not lost --
+                # only the pass that would have applied them in one go is.
+                record["error"] = (
+                    self._last_request_error
+                    or "author returned no revision for the moderator notes"
+                )
 
         for round_no in range(1, max_rounds + 1):
             checks = deterministic_checks(current, min_chars=min_chars, max_chars=max_chars)
@@ -1162,6 +1217,7 @@ class ContentGenerator:
                     max_chars=max_chars,
                     min_score=min_score,
                     digest=digest,
+                    moderator_notes=notes,
                 ),
             )
             verdict = parse_review(answer or "", criteria=criteria)
@@ -1208,6 +1264,7 @@ class ContentGenerator:
                     min_chars=min_chars,
                     max_chars=max_chars,
                     digest=digest,
+                    moderator_notes=notes,
                 ),
             )
             revised_text = self.clean_editorial_text(revised or "")
@@ -1744,13 +1801,46 @@ class ContentGenerator:
                 return {}
         return parsed if isinstance(parsed, dict) else {}
 
-    def generate_image(self, post_text: str, topic: str) -> str | None:
+    def generate_image(
+        self,
+        post_text: str,
+        topic: str,
+        *,
+        guidance: str | None = None,
+        prompt_override: str | None = None,
+    ) -> str | None:
+        """Cover for a post, optionally steered by the moderator.
+
+        `prompt_override` is a prompt a moderator typed in the console: it goes
+        to the image provider verbatim, without the art-director call, because
+        the point of typing one is to stop the LLM from rewriting it. It still
+        passes through `_fit_yandex_prompt`, which prepends the configured style
+        and enforces the provider's length limit -- a prompt over the limit is
+        rejected by the API, and a rejection is not what "use my prompt" means.
+
+        `guidance` is the softer form: a recommendation in free text handed to
+        the art director along with the article, so the prompt stays
+        machine-written but follows the instruction. An override wins over
+        guidance, since a moderator who wrote the whole prompt has already said
+        what they want.
+        """
+
         self.last_image_error = None
+        self.last_image_prompt = None
+        self.last_image_prompt_source = None
         provider = self.resolve_image_provider()
         self.last_image_provider = provider
+        override = " ".join((prompt_override or "").split())
         if provider == "yandexart":
             for _ in range(2):
-                image_prompt = self._generate_image_prompt_via_llm(post_text=post_text, topic=topic)
+                if override:
+                    image_prompt: str | None = override
+                    prompt_source = "moderator"
+                else:
+                    image_prompt = self._generate_image_prompt_via_llm(
+                        post_text=post_text, topic=topic, guidance=guidance
+                    )
+                    prompt_source = "llm"
                 if not image_prompt:
                     self.last_image_error = "text LLM did not return an image prompt"
                     continue
@@ -1760,14 +1850,22 @@ class ContentGenerator:
                     system_prompt=self.image_style(),
                     user_prompt=image_prompt,
                 )
+                self.last_image_prompt = image_prompt
+                self.last_image_prompt_source = prompt_source
                 image_url = self._generate_image_via_yandexart(image_prompt)
                 if image_url:
                     return image_url
+                if override:
+                    # A second attempt would resend the same prompt to the same
+                    # provider. Nothing about it can come out differently.
+                    break
             if not self.last_image_error:
                 label = PROVIDER_LABELS["yandexart"]
                 self.last_image_error = f"{label} did not return an image"
             return None
-        image_prompt = self._build_image_prompt(post_text=post_text, topic=topic)
+        image_prompt = override or self._build_image_prompt(
+            post_text=post_text, topic=topic, guidance=guidance
+        )
         if not image_prompt.strip():
             return None
         self._log_prompt(
@@ -1776,6 +1874,8 @@ class ContentGenerator:
             system_prompt="Локальная SVG-обложка без внешнего генератора.",
             user_prompt=image_prompt,
         )
+        self.last_image_prompt = image_prompt
+        self.last_image_prompt_source = "moderator" if override else "local"
         return self._generate_image_local(image_prompt)
 
     def _generate_post_local(self, items: list[NormalizedNewsItem], topic: str) -> tuple[str, list[SourceLink]]:
@@ -2010,10 +2110,23 @@ class ContentGenerator:
             user_prompt=prompt,
         )
 
-    def _generate_image_prompt_via_llm(self, post_text: str, topic: str) -> str | None:
+    def _generate_image_prompt_via_llm(
+        self,
+        post_text: str,
+        topic: str,
+        *,
+        guidance: str | None = None,
+    ) -> str | None:
         provider = self.resolve_content_provider()
         if provider not in LLM_TEXT_PROVIDERS:
             return None
+        note = " ".join((guidance or "").split())
+        # Stated after the article and marked as binding: a recommendation buried
+        # above several thousand characters of body is one the model reads first
+        # and forgets last.
+        guidance_block = (
+            f"\n\nОбязательные требования модератора к обложке:\n{note}" if note else ""
+        )
         return self._complete_text(
             provider=provider,
             kind="image_prompt",
@@ -2021,13 +2134,15 @@ class ContentGenerator:
                 "Ты арт-директор AI-издания. По готовому тексту статьи создай один "
                 "самодостаточный промпт для генератора изображения. Опиши сюжет, "
                 "композицию, настроение и визуальный стиль. Не добавляй текст, "
-                "буквы, логотипы или пояснения вне промпта. Ответ должен быть "
-                "короче 450 символов с пробелами."
+                "буквы, логотипы или пояснения вне промпта. Если модератор передал "
+                "требования к обложке, они важнее твоих предпочтений. Ответ должен "
+                "быть короче 450 символов с пробелами."
             ),
             user_prompt=(
                 f"Тема статьи: {topic}\n\n"
                 "Полный текст статьи:\n"
                 f"{post_text}"
+                f"{guidance_block}"
             ),
         )
 
@@ -2440,14 +2555,23 @@ class ContentGenerator:
             self._last_completion_error = "empty completion"
         return answer
 
-    def _build_image_prompt(self, post_text: str, topic: str) -> str:
+    def _build_image_prompt(
+        self,
+        post_text: str,
+        topic: str,
+        *,
+        guidance: str | None = None,
+    ) -> str:
         trimmed = post_text.strip()
         if len(trimmed) > 900:
             trimmed = f"{trimmed[:900]}..."
+        note = " ".join((guidance or "").split())
+        requirements = f"Требования модератора: {note}. " if note else ""
         return (
             f"Обложка для AI-новостей. Тема: {topic}. "
             "Стиль: современная editorial-иллюстрация, "
             "без текста и логотипов. "
+            f"{requirements}"
             f"Сюжет по сводке: {trimmed}"
         )
 

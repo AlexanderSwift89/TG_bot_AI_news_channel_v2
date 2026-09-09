@@ -1380,6 +1380,114 @@
       color: var(--danger);
     }
 
+    /* The moderator's own corrections. Shares the framing of `.review-group`
+       because it is the same kind of block -- work on the material rather than a
+       decision about it -- but it is a form with several fields, so the controls
+       stack instead of sitting on one line. */
+    .edit-group {
+      display: grid;
+      gap: 10px;
+      padding: 12px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface-2);
+    }
+
+    .edit-field {
+      display: grid;
+      gap: 6px;
+    }
+
+    .edit-field .label {
+      margin-bottom: 0;
+    }
+
+    .edit-field textarea {
+      min-height: 72px;
+    }
+
+    /* The body is the one field a moderator actually rewrites, so it opens tall
+       enough to see a paragraph in context rather than through a slot. */
+    .edit-field textarea.edit-body {
+      min-height: 220px;
+      font-size: 13px;
+    }
+
+    .edit-toggles {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .edit-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--ink-soft);
+    }
+
+    .edit-toggle input {
+      accent-color: var(--accent);
+    }
+
+    .edit-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    /* The covers this material has been given, newest first. A row of thumbnails
+       rather than a list: a moderator judging a cover is comparing pictures, and
+       the prompt underneath is what they read once one of them is wrong. */
+    .cover-history {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      gap: 10px;
+    }
+
+    .cover-history-item {
+      display: grid;
+      gap: 6px;
+      padding: 8px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface);
+    }
+
+    .cover-history-item.is-current {
+      border-color: var(--accent);
+    }
+
+    .cover-history-item img {
+      width: 100%;
+      aspect-ratio: 3 / 2;
+      object-fit: cover;
+      border-radius: calc(var(--radius) - 4px);
+      background: var(--surface-2);
+    }
+
+    .cover-history-meta {
+      font-size: 11px;
+      line-height: 1.4;
+      color: var(--ink-soft);
+      word-break: break-word;
+    }
+
+    .cover-history-prompt {
+      font-size: 11px;
+      line-height: 1.45;
+      color: var(--ink-soft);
+      max-height: 84px;
+      overflow: auto;
+      white-space: pre-wrap;
+    }
+
+    .cover-history-use {
+      justify-self: start;
+    }
+
     .schedule-group {
       display: grid;
       gap: 8px;
@@ -2109,6 +2217,57 @@
             <button class="btn" id="requestBtn" data-i18n="action.regenerate">Regenerate</button>
             <button class="btn" id="regenerateImageBtn" data-i18n="action.regenerateImage">Regenerate cover</button>
             <button class="btn" id="regenerateTranslationBtn" data-i18n="action.regenerateTranslation">Regenerate EN</button>
+          </div>
+          <div class="edit-group" role="group" data-i18n-aria="edit.group" aria-label="Draft corrections">
+            <div class="label" data-i18n="edit.title">Правки черновика</div>
+            <div class="edit-field">
+              <label class="label" for="editBodyRu" data-i18n="edit.bodyRu">Текст поста (RU)</label>
+              <textarea class="edit-body" id="editBodyRu" data-i18n-placeholder="edit.bodyRuPlaceholder"
+                        placeholder="Заголовок отдельной строкой, далее блоки через пустую строку."></textarea>
+            </div>
+            <div class="edit-field">
+              <label class="label" for="editBodyEn" data-i18n="edit.bodyEn">Текст поста (EN)</label>
+              <textarea class="edit-body" id="editBodyEn" data-i18n-placeholder="edit.bodyEnPlaceholder"
+                        placeholder="Оставьте пустым, чтобы пересобрать перевод автоматически."></textarea>
+            </div>
+            <div class="edit-field">
+              <label class="label" for="editTextGuidance" data-i18n="edit.textGuidance">Рекомендации по тексту</label>
+              <textarea id="editTextGuidance" data-i18n-placeholder="edit.textGuidancePlaceholder"
+                        placeholder="Например: убрать оценочные формулировки, добавить цифры по рынку РФ."></textarea>
+            </div>
+            <div class="edit-field">
+              <label class="label" for="editImageGuidance" data-i18n="edit.imageGuidance">Рекомендации по обложке</label>
+              <textarea id="editImageGuidance" data-i18n-placeholder="edit.imageGuidancePlaceholder"
+                        placeholder="Например: холодная палитра, крупный план, без людей."></textarea>
+            </div>
+            <div class="edit-field">
+              <label class="label" for="editImagePrompt" data-i18n="edit.imagePrompt">Промпт изображения</label>
+              <textarea id="editImagePrompt" data-i18n-placeholder="edit.imagePromptPlaceholder"
+                        placeholder="Пустое поле — промпт пишет арт-директор-модель."></textarea>
+            </div>
+            <div class="edit-toggles">
+              <label class="edit-toggle" for="editRunReview">
+                <input type="checkbox" id="editRunReview" />
+                <span data-i18n="edit.runReview">Прогнать по workflow: писатель → редактор → фактчекер</span>
+              </label>
+              <label class="edit-toggle" for="editRegenerateImage">
+                <input type="checkbox" id="editRegenerateImage" />
+                <span data-i18n="edit.regenerateImage">Пересобрать обложку</span>
+              </label>
+            </div>
+            <div class="edit-actions">
+              <button class="btn approve" id="editSaveBtn" type="button" data-i18n="edit.save">Сохранить правки</button>
+              <button class="btn" id="editRevertBtn" type="button" data-i18n="edit.revert">Вернуть сохранённое</button>
+            </div>
+            <p class="review-status" id="editStatus" role="status" data-i18n="edit.hint">
+              Правки сохраняются одним действием. Рекомендации и промпт сохраняются
+              на черновике и действуют при каждой следующей генерации.
+            </p>
+            <div class="label" data-i18n="edit.coverHistory">Обложки этого поста</div>
+            <div class="cover-history" id="coverHistory"></div>
+            <p class="review-status" id="coverHistoryStatus" role="status" data-i18n="edit.coverHistoryEmpty">
+              У этого поста ещё нет ни одной обложки.
+            </p>
           </div>
           <div class="review-group" role="group" data-i18n-aria="review.group" aria-label="Extra editorial cycles">
             <div class="label" data-i18n="reviewAgain.title">Дополнительные циклы</div>
@@ -3101,6 +3260,43 @@
         "action.regenerate": "Перегенерировать",
         "action.regenerateImage": "Обновить обложку",
         "action.regenerateTranslation": "Обновить EN",
+        "edit.group": "Правки черновика",
+        "edit.title": "Правки черновика",
+        "edit.bodyRu": "Текст поста (RU)",
+        "edit.bodyRuPlaceholder": "Заголовок отдельной строкой, далее блоки через пустую строку.",
+        "edit.bodyEn": "Текст поста (EN)",
+        "edit.bodyEnPlaceholder": "Оставьте пустым, чтобы пересобрать перевод автоматически.",
+        "edit.textGuidance": "Рекомендации по тексту",
+        "edit.textGuidancePlaceholder": "Например: убрать оценочные формулировки, добавить цифры по рынку РФ.",
+        "edit.imageGuidance": "Рекомендации по обложке",
+        "edit.imageGuidancePlaceholder": "Например: холодная палитра, крупный план, без людей.",
+        "edit.imagePrompt": "Промпт изображения",
+        "edit.imagePromptPlaceholder": "Пустое поле — промпт пишет арт-директор-модель.",
+        "edit.runReview": "Прогнать по workflow: писатель → редактор → фактчекер",
+        "edit.regenerateImage": "Пересобрать обложку",
+        "edit.save": "Сохранить правки",
+        "edit.revert": "Вернуть сохранённое",
+        "edit.hint": "Правки сохраняются одним действием. Рекомендации и промпт сохраняются на черновике и действуют при каждой следующей генерации.",
+        "edit.saving": "Сохраняем правки…",
+        "edit.savingWithReview": "Сохраняем правки и запускаем циклы редактуры: {rounds}. Это может занять несколько минут.",
+        "edit.saved": "Правки сохранены.",
+        "edit.savedNoChange": "Сохранено: текст не изменился.",
+        "edit.failed": "Не удалось сохранить правки: {detail}",
+        "edit.nothingToSave": "Нечего сохранять: поля совпадают с тем, что уже хранится.",
+        "edit.reverted": "Поля восстановлены по сохранённой версии.",
+        "edit.unavailable": "В текущем статусе правки недоступны.",
+        "edit.coverHistory": "Обложки этого поста",
+        "edit.coverHistoryEmpty": "У этого поста ещё нет ни одной обложки.",
+        "edit.coverHistoryCount": "Обложек у поста: {count}. Верхняя — самая свежая.",
+        "edit.coverHistoryFailed": "Не удалось загрузить историю обложек: {detail}",
+        "edit.coverCurrent": "Сейчас на посте",
+        "edit.coverUsePrompt": "Взять промпт",
+        "edit.coverPromptUnknown": "Промпт не сохранён (обложка сгенерирована до ведения истории).",
+        "edit.coverPromptTaken": "Промпт перенесён в поле редактирования.",
+        "edit.promptSource.llm": "промпт от модели",
+        "edit.promptSource.moderator": "промпт модератора",
+        "edit.promptSource.local": "локальный шаблон",
+        "edit.promptSource.inherited": "унаследована от предыдущей версии",
         "action.reviewAgain": "Прогнать ещё раз",
         "review.group": "Дополнительные циклы редактуры",
         "reviewAgain.title": "Дополнительные циклы",
@@ -3695,6 +3891,43 @@
         "action.regenerate": "Regenerate",
         "action.regenerateImage": "Regenerate cover",
         "action.regenerateTranslation": "Regenerate EN",
+        "edit.group": "Draft corrections",
+        "edit.title": "Draft corrections",
+        "edit.bodyRu": "Post text (RU)",
+        "edit.bodyRuPlaceholder": "Headline on its own line, then blocks separated by a blank line.",
+        "edit.bodyEn": "Post text (EN)",
+        "edit.bodyEnPlaceholder": "Leave empty to rebuild the translation automatically.",
+        "edit.textGuidance": "Recommendations for the text",
+        "edit.textGuidancePlaceholder": "For example: drop the evaluative wording, add figures for the Russian market.",
+        "edit.imageGuidance": "Recommendations for the cover",
+        "edit.imageGuidancePlaceholder": "For example: cold palette, close-up, no people.",
+        "edit.imagePrompt": "Image prompt",
+        "edit.imagePromptPlaceholder": "Leave empty and the art-director model writes the prompt.",
+        "edit.runReview": "Run the workflow: writer → editor → fact-checker",
+        "edit.regenerateImage": "Regenerate the cover",
+        "edit.save": "Save corrections",
+        "edit.revert": "Restore saved version",
+        "edit.hint": "Corrections are saved as one action. Recommendations and the prompt are kept on the draft and apply to every later generation.",
+        "edit.saving": "Saving the corrections…",
+        "edit.savingWithReview": "Saving the corrections and running {rounds} editorial cycle(s). This can take a few minutes.",
+        "edit.saved": "Corrections saved.",
+        "edit.savedNoChange": "Saved; the text is unchanged.",
+        "edit.failed": "Could not save the corrections: {detail}",
+        "edit.nothingToSave": "Nothing to save: the fields match what is already stored.",
+        "edit.reverted": "The fields were restored from the saved version.",
+        "edit.unavailable": "Corrections are unavailable in the current status.",
+        "edit.coverHistory": "Covers of this post",
+        "edit.coverHistoryEmpty": "This post has no cover yet.",
+        "edit.coverHistoryCount": "{count} cover(s). The first one is the newest.",
+        "edit.coverHistoryFailed": "Could not load the cover history: {detail}",
+        "edit.coverCurrent": "On the post now",
+        "edit.coverUsePrompt": "Take this prompt",
+        "edit.coverPromptUnknown": "Prompt not stored (the cover predates the history).",
+        "edit.coverPromptTaken": "The prompt was copied into the editing field.",
+        "edit.promptSource.llm": "model-written prompt",
+        "edit.promptSource.moderator": "moderator prompt",
+        "edit.promptSource.local": "local template",
+        "edit.promptSource.inherited": "inherited from the previous version",
         "action.reviewAgain": "Run another pass",
         "review.group": "Extra editorial cycles",
         "reviewAgain.title": "Extra editorial cycles",
@@ -4097,6 +4330,18 @@
     const draftImageWarning = document.getElementById("draftImageWarning");
     const draftTranslationWarning = document.getElementById("draftTranslationWarning");
     const regenerateTranslationBtn = document.getElementById("regenerateTranslationBtn");
+    const editBodyRu = document.getElementById("editBodyRu");
+    const editBodyEn = document.getElementById("editBodyEn");
+    const editTextGuidance = document.getElementById("editTextGuidance");
+    const editImageGuidance = document.getElementById("editImageGuidance");
+    const editImagePrompt = document.getElementById("editImagePrompt");
+    const editRunReview = document.getElementById("editRunReview");
+    const editRegenerateImage = document.getElementById("editRegenerateImage");
+    const editSaveBtn = document.getElementById("editSaveBtn");
+    const editRevertBtn = document.getElementById("editRevertBtn");
+    const editStatus = document.getElementById("editStatus");
+    const coverHistory = document.getElementById("coverHistory");
+    const coverHistoryStatus = document.getElementById("coverHistoryStatus");
     const reviewAgainBtn = document.getElementById("reviewAgainBtn");
     const reviewRoundsInput = document.getElementById("reviewRoundsInput");
     const reviewAgainStatus = document.getElementById("reviewAgainStatus");
@@ -4356,6 +4601,13 @@
     }
     let pendingDrafts = [];
     let selectedDraftId = null;
+    // What the edit form was last filled from, so a redraw can tell a field the
+    // moderator typed in from one that still holds the server's value. A poll or
+    // a sibling action refreshes the queue every few seconds; overwriting a
+    // half-written paragraph with the stored one would lose work silently.
+    let editFormSnapshot = null;
+    let editFormDraftId = null;
+    let editInFlight = false;
     // The desk pages by calendar day. `deskDateIndex` is the day list the sidebar
     // draws, `deskSelectedDate` the single day currently loaded into the queue, and
     // `deskToday` the service's own today -- never the browser's, which may sit in
@@ -4954,6 +5206,17 @@
       const reviewDisabled = actionInFlight || !actions.has("review");
       reviewRoundsInput.disabled = reviewDisabled;
       reviewRoundsInput.setAttribute("aria-disabled", String(reviewDisabled));
+      // The whole correction form follows one action. A read-only draft still
+      // shows its text and its cover history -- that is worth reading -- but
+      // nothing in the form can be typed into or sent.
+      const editDisabled = actionInFlight || !actions.has("edit");
+      [
+        editBodyRu, editBodyEn, editTextGuidance, editImageGuidance, editImagePrompt,
+        editRunReview, editRegenerateImage, editSaveBtn, editRevertBtn,
+      ].forEach((node) => {
+        node.disabled = editDisabled;
+        node.setAttribute("aria-disabled", String(editDisabled));
+      });
       const scheduleDisabled = actionInFlight || !actions.has("schedule");
       scheduleAtInput.disabled = scheduleDisabled;
       scheduleAtInput.setAttribute("aria-disabled", String(scheduleDisabled));
@@ -6069,6 +6332,7 @@
           t("desk.promptsEmpty"),
         );
         renderEditorialReview(editorialReviewBox, null);
+        renderDraftEditor(null);
         applyDaySummary(lastDaySummary);
         updateActionButtons(null);
         return;
@@ -6126,6 +6390,7 @@
         t("desk.promptsEmpty"),
       );
       renderEditorialReview(editorialReviewBox, draft.editorial_review);
+      renderDraftEditor(draft);
       updateActionButtons(draft);
     }
 
@@ -8717,6 +8982,246 @@
       }
     }
 
+    function setEditStatus(message, isError = false) {
+      editStatus.textContent = message;
+      editStatus.classList.toggle("is-error", Boolean(isError));
+    }
+
+    // What the server currently holds, in the shape of the form. Comparing the
+    // form against this is how the save decides which fields were touched, and
+    // how a redraw decides which fields it may overwrite.
+    function editSnapshotOf(draft) {
+      return {
+        bodyRu: String((draft && draft.body_ru) || ""),
+        bodyEn: String((draft && draft.body_en) || ""),
+        textGuidance: String((draft && draft.text_guidance) || ""),
+        imageGuidance: String((draft && draft.image_guidance) || ""),
+        // The field is for the prompt a moderator writes, so it shows their own
+        // override when there is one. Falling back to the model's prompt would
+        // turn a machine-written prompt into a moderator override the moment the
+        // form was saved -- silently pinning every later cover to it.
+        imagePrompt: String((draft && draft.image_prompt_override) || ""),
+      };
+    }
+
+    function currentEditForm() {
+      return {
+        bodyRu: editBodyRu.value,
+        bodyEn: editBodyEn.value,
+        textGuidance: editTextGuidance.value,
+        imageGuidance: editImageGuidance.value,
+        imagePrompt: editImagePrompt.value,
+      };
+    }
+
+    function applyEditSnapshot(snapshot) {
+      editBodyRu.value = snapshot.bodyRu;
+      editBodyEn.value = snapshot.bodyEn;
+      editTextGuidance.value = snapshot.textGuidance;
+      editImageGuidance.value = snapshot.imageGuidance;
+      editImagePrompt.value = snapshot.imagePrompt;
+    }
+
+    function editFormIsDirty() {
+      if (!editFormSnapshot) return false;
+      const current = currentEditForm();
+      return Object.keys(editFormSnapshot).some(
+        (key) => current[key] !== editFormSnapshot[key],
+      );
+    }
+
+    function renderDraftEditor(draft) {
+      const snapshot = editSnapshotOf(draft);
+      const draftId = draft ? draft.draft_id : null;
+      // A different draft always reloads the form; the same draft only when the
+      // reader has not started typing into it.
+      if (draftId !== editFormDraftId || !editFormIsDirty()) {
+        applyEditSnapshot(snapshot);
+        setEditStatus(t("edit.hint"));
+      }
+      editFormDraftId = draftId;
+      editFormSnapshot = snapshot;
+      renderCoverHistory(null, draft);
+      void loadCoverHistory(draftId, draft);
+    }
+
+    function promptSourceLabel(source) {
+      const key = `edit.promptSource.${source}`;
+      const label = t(key);
+      return label === key ? source : label;
+    }
+
+    function renderCoverHistory(items, draft) {
+      coverHistory.replaceChildren();
+      if (items === null) {
+        coverHistoryStatus.textContent = t("edit.coverHistoryEmpty");
+        coverHistoryStatus.classList.remove("is-error");
+        return;
+      }
+      if (!items.length) {
+        coverHistoryStatus.textContent = t("edit.coverHistoryEmpty");
+        coverHistoryStatus.classList.remove("is-error");
+        return;
+      }
+      const currentUrl = String((draft && draft.image_url) || "");
+      items.forEach((item) => {
+        const card = document.createElement("div");
+        card.className = "cover-history-item";
+        if (currentUrl && currentUrl === item.image_url) {
+          card.classList.add("is-current");
+        }
+        const image = document.createElement("img");
+        image.src = item.image_url;
+        image.loading = "lazy";
+        image.alt = t("edit.coverHistory");
+        card.appendChild(image);
+
+        const meta = document.createElement("div");
+        meta.className = "cover-history-meta";
+        const parts = [formatDate(item.created_at)];
+        if (item.provider) parts.push(item.provider);
+        if (item.prompt_source) parts.push(promptSourceLabel(item.prompt_source));
+        if (currentUrl && currentUrl === item.image_url) parts.push(t("edit.coverCurrent"));
+        meta.textContent = parts.join(" · ");
+        card.appendChild(meta);
+
+        const prompt = document.createElement("div");
+        prompt.className = "cover-history-prompt";
+        prompt.textContent = item.image_prompt || t("edit.coverPromptUnknown");
+        card.appendChild(prompt);
+
+        if (item.image_prompt) {
+          const use = document.createElement("button");
+          use.type = "button";
+          use.className = "btn cover-history-use";
+          use.textContent = t("edit.coverUsePrompt");
+          use.addEventListener("click", () => {
+            editImagePrompt.value = item.image_prompt;
+            setEditStatus(t("edit.coverPromptTaken"));
+          });
+          card.appendChild(use);
+        }
+        coverHistory.appendChild(card);
+      });
+      coverHistoryStatus.textContent = t("edit.coverHistoryCount", { count: items.length });
+      coverHistoryStatus.classList.remove("is-error");
+    }
+
+    async function loadCoverHistory(draftId, draft) {
+      if (!draftId) {
+        renderCoverHistory(null, null);
+        return;
+      }
+      try {
+        const data = await apiFetch(
+          `/api/moderation/${encodeURIComponent(draftId)}/images`,
+        );
+        // The selection may have moved on while the request was in flight; a late
+        // answer must not repaint the gallery of a draft nobody is looking at.
+        if (draftId !== selectedDraftId) return;
+        renderCoverHistory(Array.isArray(data.items) ? data.items : [], draft);
+      } catch (error) {
+        if (draftId !== selectedDraftId) return;
+        coverHistory.replaceChildren();
+        coverHistoryStatus.textContent = t("edit.coverHistoryFailed", {
+          detail: error.message,
+        });
+        coverHistoryStatus.classList.add("is-error");
+      }
+    }
+
+    // A body is never legitimately empty, so a blank field means "not editing
+    // this one"; a recommendation can be empty, and blank is how it is withdrawn.
+    // The two therefore travel differently: an untouched body is omitted, an
+    // emptied recommendation is sent as "".
+    function bodyFieldForSave(value, stored) {
+      const next = value.trim();
+      if (!next || next === stored.trim()) return null;
+      return next;
+    }
+
+    function noteFieldForSave(value, stored) {
+      const next = value.trim();
+      return next === stored.trim() ? null : next;
+    }
+
+    async function saveDraftEdits() {
+      if (actionInFlight || editInFlight) return;
+      if (!selectedDraftId) {
+        showToast("Select a draft from the queue first.", "error");
+        return;
+      }
+      const snapshot = editFormSnapshot || editSnapshotOf(null);
+      const form = currentEditForm();
+      const rounds = Number.parseInt(reviewRoundsInput.value, 10);
+      const runReview = editRunReview.checked;
+      if (runReview && (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_REVIEW_ROUNDS)) {
+        setEditStatus(t("reviewAgain.range", { max: MAX_REVIEW_ROUNDS }), true);
+        return;
+      }
+      const payload = {
+        request_id: `web-edit-${Date.now()}`,
+        comment_text: commentInput.value.trim() || null,
+        body_ru: bodyFieldForSave(form.bodyRu, snapshot.bodyRu),
+        body_en: bodyFieldForSave(form.bodyEn, snapshot.bodyEn),
+        text_guidance: noteFieldForSave(form.textGuidance, snapshot.textGuidance),
+        image_guidance: noteFieldForSave(form.imageGuidance, snapshot.imageGuidance),
+        image_prompt: noteFieldForSave(form.imagePrompt, snapshot.imagePrompt),
+        run_review: runReview,
+        rounds: Number.isInteger(rounds) ? rounds : 1,
+        regenerate_image: editRegenerateImage.checked,
+      };
+      const touched = [
+        payload.body_ru,
+        payload.body_en,
+        payload.text_guidance,
+        payload.image_guidance,
+        payload.image_prompt,
+      ].some((value) => value !== null);
+      if (!touched && !runReview && !payload.regenerate_image) {
+        setEditStatus(t("edit.nothingToSave"), true);
+        return;
+      }
+      editInFlight = true;
+      setActionBusy(true);
+      setEditStatus(
+        runReview ? t("edit.savingWithReview", { rounds: payload.rounds }) : t("edit.saving"),
+      );
+      try {
+        const data = await apiFetch(
+          `/api/moderation/${encodeURIComponent(selectedDraftId)}/edit`,
+          { method: "POST", body: JSON.stringify(payload) },
+        );
+        // The save is authoritative from here on, so the form is no longer dirty
+        // relative to it and the redraw below may refill every field.
+        editFormSnapshot = null;
+        commentInput.value = "";
+        editRunReview.checked = false;
+        editRegenerateImage.checked = false;
+        await loadDeskDates();
+        await loadPendingDrafts();
+        await loadPublicWeek(currentWeekKey);
+        await loadPipeline();
+        const failed = data.ok === false;
+        const summary = data.message
+          || t(data.body_changed ? "edit.saved" : "edit.savedNoChange");
+        setEditStatus(summary, failed);
+        showToast(summary, failed ? "error" : "success");
+      } catch (error) {
+        setEditStatus(t("edit.failed", { detail: error.message }), true);
+        showToast(t("edit.failed", { detail: error.message }), "error");
+      } finally {
+        editInFlight = false;
+        setActionBusy(false);
+      }
+    }
+
+    function revertDraftEdits() {
+      if (!editFormSnapshot) return;
+      applyEditSnapshot(editFormSnapshot);
+      setEditStatus(t("edit.reverted"));
+    }
+
     async function submitModeration(action, extras = null) {
       if (actionInFlight) return;
       if (!selectedDraftId) {
@@ -9648,6 +10153,8 @@
     document.getElementById("requestBtn").addEventListener("click", () => submitModeration("regenerate"));
     document.getElementById("regenerateImageBtn").addEventListener("click", () => submitModeration("regenerate_image"));
     regenerateTranslationBtn.addEventListener("click", () => submitModeration("regenerate_translation"));
+    editSaveBtn.addEventListener("click", () => saveDraftEdits());
+    editRevertBtn.addEventListener("click", () => revertDraftEdits());
     reviewAgainBtn.addEventListener("click", () => runExtraReviewCycles());
     reviewRoundsInput.addEventListener("input", () => setReviewStatus(t("reviewAgain.hint")));
     generateDraftBtn.addEventListener("click", () => generateDraftNow());

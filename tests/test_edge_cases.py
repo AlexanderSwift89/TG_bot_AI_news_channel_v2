@@ -413,7 +413,7 @@ def test_yandexart_failure_does_not_use_local_stub(monkeypatch) -> None:
     monkeypatch.setattr(
         generator,
         "_generate_image_prompt_via_llm",
-        lambda post_text, topic: "Точный промпт для YandexART",
+        lambda post_text, topic, **_kwargs: "Точный промпт для YandexART",
     )
     monkeypatch.setattr(generator, "_generate_image_via_yandexart", lambda prompt: None)
 
@@ -627,7 +627,7 @@ def test_images_api_failure_reports_the_error_and_never_falls_back_to_local(monk
     monkeypatch.setattr(
         generator,
         "_generate_image_prompt_via_llm",
-        lambda post_text, topic: "промпт",
+        lambda post_text, topic, **_kwargs: "промпт",
     )
     monkeypatch.setattr(
         generator,
@@ -673,6 +673,6 @@ def test_images_api_does_not_retry_a_rejected_request(monkeypatch) -> None:
 
 
 def test_ingest_requires_image_when_configured(monkeypatch, service: AINewsService, sample_raw_items) -> None:
-    monkeypatch.setattr(service.generator, "generate_image", lambda post_text, topic: None)
+    monkeypatch.setattr(service.generator, "generate_image", lambda post_text, topic, **_kwargs: None)
     with pytest.raises(ValueError, match="image generation failed"):
         service.ingest_and_prepare(sample_raw_items)

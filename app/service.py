@@ -149,6 +149,42 @@ MAX_MANUAL_SCHEDULE_DAYS = 90
 # for minutes.
 MAX_MANUAL_REVIEW_ROUNDS = 5
 
+# Ceiling for a body typed into the console. `post_body_max_chars` bounds what the
+# generator writes and is a quality target, not a limit on a human: a moderator
+# pasting a longer piece is making an editorial choice, and refusing it would make
+# the field useless. This is the safety net above that choice -- a paste accident
+# or a scripted client, not an editor.
+MAX_MANUAL_BODY_CHARS = 20_000
+
+# Ceiling for one free-text recommendation and for a hand-written image prompt.
+# The recommendation is repeated into every editor and author prompt of a review,
+# so an unbounded one multiplies across the whole loop; the image prompt is cut to
+# the provider's own limit anyway (`_fit_yandex_prompt`), and storing far more than
+# that would only hide the truncation.
+MAX_MODERATOR_NOTE_CHARS = 4_000
+
+# `metadata_json` keys holding the moderator's standing instructions for a material.
+# They outlive one action on purpose: a recommendation typed once applies to every
+# later review of that text, and an image prompt typed once applies to every later
+# cover, until the moderator clears it.
+TEXT_GUIDANCE_METADATA_KEY = "moderator_text_guidance"
+IMAGE_GUIDANCE_METADATA_KEY = "moderator_image_guidance"
+IMAGE_PROMPT_METADATA_KEY = "moderator_image_prompt"
+
+# `post_image_links.owner_kind` values. A daily post is owned by its draft -- the
+# publication shares the draft id, so both sides of one material resolve to the
+# same history -- and a weekly digest by its week key.
+IMAGE_OWNER_DRAFT = "draft"
+IMAGE_OWNER_DIGEST = "digest"
+
+# `post_image_links.prompt_source` for a cover a material did not commission.
+# A regeneration whose image provider failed keeps its parent's cover, and that
+# cover is genuinely the new draft's -- it is what readers will see under it --
+# but it was not generated from its text. The binding is written either way, so
+# the gallery can account for every cover a post displays; this value is what
+# stops it from claiming the post's own text produced one of them.
+IMAGE_PROMPT_SOURCE_INHERITED = "inherited"
+
 # The calendar day a material is filed under, as seen by the editorial desk. It is the
 # same rule `_publication_post_date()` applies when a post is published: a manual
 # publish moment moves *when* a material goes out, never *which day it counts for*.
@@ -980,6 +1016,12 @@ class AINewsService:
         moderator asked for a new cover for unchanged text: the previous cover is
         replaced only when the provider returns a new one, so a provider failure
         never leaves the draft without an image.
+
+        A moderator's recommendation for the cover and a hand-written image prompt
+        are read from the draft's own metadata rather than passed in, so every
+        route that regenerates a cover -- the button, an approval that repairs a
+        missing one, a save from the edit form -- obeys them without having to
+        remember to forward them.
         """
         row = self.db.conn.execute(
             """
@@ -1004,13 +1046,25 @@ class AINewsService:
 
         self.generator.drain_prompt_logs()
         image_url = self._persist_cover(
-            self.generator.generate_image(row["body_ru"], topic=topic)
+            self.generator.generate_image(
+                row["body_ru"],
+                topic=topic,
+                guidance=metadata.get(IMAGE_GUIDANCE_METADATA_KEY),
+                prompt_override=metadata.get(IMAGE_PROMPT_METADATA_KEY),
+            ),
+            owner_kind=IMAGE_OWNER_DRAFT,
+            owner_id=draft_id,
         )
         new_logs = self.generator.drain_prompt_logs()
         merge_prompt_logs(metadata, new_logs)
         metadata["image_provider"] = (
             self.generator.last_image_provider or self.generator.resolve_image_provider()
         )
+        # The prompt that produced the cover in force, so the console can show it
+        # beside the image without joining against the history table.
+        if self.generator.last_image_prompt:
+            metadata["image_prompt"] = self.generator.last_image_prompt
+            metadata["image_prompt_source"] = self.generator.last_image_prompt_source or ""
 
         if not image_url:
             detail = self.generator.last_image_error or "unknown provider error"
@@ -1200,6 +1254,10 @@ class AINewsService:
         revises text -- and the English edition is rebuilt afterwards, because Russian
         is the source of truth and a translation of the superseded text would
         contradict the post it sits under.
+
+        A recommendation the moderator stored on this draft is read from its own
+        metadata and carried into the loop, so it applies to this pass and to every
+        later one until it is cleared.
         """
         row = self.db.conn.execute(
             """
@@ -1244,6 +1302,7 @@ class AINewsService:
             topic=topic,
             sources=self.generator.source_digest_from_links(source_links),
             max_rounds=rounds,
+            moderator_notes=metadata.get(TEXT_GUIDANCE_METADATA_KEY),
         )
         review = self.generator.last_editorial_review
         new_logs = self.generator.drain_prompt_logs()
@@ -1302,6 +1361,252 @@ class AINewsService:
             "fact_check_ran": bool(review.get("fact_check_ran")),
             "revisions_applied": int(review.get("revisions_applied") or 0),
             "translation_error": translation_error,
+        }
+
+    @staticmethod
+    def _clean_moderator_note(value: str | None, *, field: str) -> str | None:
+        """One free-text field of the edit form, or `None` when it was not sent.
+
+        An empty string is not the same as an absent one and must not be folded
+        into it: absent means "leave the stored instruction alone", empty means
+        "withdraw it". Without that distinction a moderator could type a
+        recommendation but never take it back, and it would keep steering every
+        later review of the post.
+        """
+
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if len(cleaned) > MAX_MODERATOR_NOTE_CHARS:
+            raise ValueError(
+                f"{field} must be at most {MAX_MODERATOR_NOTE_CHARS} characters"
+            )
+        return cleaned
+
+    @staticmethod
+    def _apply_note_metadata(metadata: dict[str, str], key: str, value: str | None) -> None:
+        if value is None:
+            return
+        if value:
+            metadata[key] = value
+        else:
+            metadata.pop(key, None)
+
+    @synchronized
+    def edit_draft(
+        self,
+        draft_id: str,
+        request_id: str,
+        actor: str,
+        *,
+        body_ru: str | None = None,
+        body_en: str | None = None,
+        text_guidance: str | None = None,
+        image_guidance: str | None = None,
+        image_prompt: str | None = None,
+        run_review: bool = False,
+        rounds: int = 1,
+        regenerate_image: bool = False,
+        comment_text: str | None = None,
+    ) -> dict[str, object]:
+        """Moderator corrections to a draft, in one atomic save.
+
+        Four kinds of correction, deliberately in one call rather than four
+        endpoints: they are one editorial decision, and a moderator who rewrites
+        a paragraph *and* asks for a new cover means the cover to be generated
+        from the rewritten text. Split across calls, the order would be theirs to
+        get right, and getting it wrong would be silent.
+
+        - `body_ru` / `body_en` replace the text outright. A human wrote it, so it
+          is stored verbatim: no length enforcement, no structure repair, no
+          rewrite. `enforce_body_length()` pads a short body with a canned
+          paragraph, which is exactly what a moderator editing by hand does not
+          want done to their words.
+        - `text_guidance` is a recommendation for the author/editor/fact-check
+          loop, `image_guidance` one for the art director, and `image_prompt` a
+          finished prompt that replaces the art director entirely. All three are
+          stored on the draft and keep applying to later runs until cleared, so
+          `""` withdraws one and `None` leaves it as it is.
+        - `run_review` sends the result through the loop; `regenerate_image`
+          rebuilds the cover. Both read the instructions just saved.
+
+        The text is committed before either of those runs, and a failure in
+        either is reported rather than raised: the moderator's own words are
+        already saved, and losing them because a provider was down would be the
+        worse outcome. The caller sees `review_error` / `image_error` and can
+        retry the generation alone.
+        """
+
+        if rounds < 1 or rounds > MAX_MANUAL_REVIEW_ROUNDS:
+            raise ValueError(
+                f"review rounds must be between 1 and {MAX_MANUAL_REVIEW_ROUNDS}"
+            )
+
+        existing = self._event_for_request(request_id)
+        if existing is not None:
+            return self._draft_edit_result(existing["draft_id"])
+
+        row = self.db.conn.execute(
+            """
+            SELECT state, body_ru, body_en, metadata_json
+            FROM post_drafts
+            WHERE draft_id = ?
+            """,
+            (draft_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("draft not found")
+        current = self.normalize_state(row["state"])
+        if "edit" not in self.actions_for_state(current):
+            raise ValueError(f"action 'edit' is unavailable for status '{current}'")
+
+        try:
+            metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
+        except json.JSONDecodeError:
+            metadata = {}
+        if not isinstance(metadata, dict):
+            metadata = {}
+
+        text_guidance = self._clean_moderator_note(text_guidance, field="text_guidance")
+        image_guidance = self._clean_moderator_note(image_guidance, field="image_guidance")
+        image_prompt = self._clean_moderator_note(image_prompt, field="image_prompt")
+
+        stored_ru = str(row["body_ru"] or "")
+        stored_en = str(row["body_en"] or "")
+        # A body is never legitimately empty, so a blank field can only mean "I am
+        # not editing this one" -- unlike a recommendation, where blank is how a
+        # moderator takes one back.
+        new_ru = (body_ru or "").strip()
+        new_en = (body_en or "").strip()
+        for field, value in (("body_ru", new_ru), ("body_en", new_en)):
+            if len(value) > MAX_MANUAL_BODY_CHARS:
+                raise ValueError(f"{field} must be at most {MAX_MANUAL_BODY_CHARS} characters")
+
+        body_changed = bool(new_ru) and new_ru != stored_ru.strip()
+        translation_edited = bool(new_en) and new_en != stored_en.strip()
+
+        if body_changed:
+            metadata["manual_edit_at"] = utc_now_naive().isoformat()
+            metadata["manual_edit_by"] = actor
+            try:
+                edits = int(str(metadata.get("manual_edit_count") or 0))
+            except ValueError:
+                edits = 0
+            metadata["manual_edit_count"] = str(edits + 1)
+            # The stored verdict was passed on a text that no longer exists.
+            # Leaving it would show the moderator an approval of someone else's
+            # words next to their own.
+            for key in EDITORIAL_REVIEW_METADATA_KEYS:
+                metadata.pop(key, None)
+        if translation_edited:
+            metadata["translation_provider"] = "moderator"
+            metadata.pop("translation_error", None)
+            metadata.pop("translation_fallback", None)
+            metadata.pop("translation_inherited_from", None)
+
+        self._apply_note_metadata(metadata, TEXT_GUIDANCE_METADATA_KEY, text_guidance)
+        self._apply_note_metadata(metadata, IMAGE_GUIDANCE_METADATA_KEY, image_guidance)
+        self._apply_note_metadata(metadata, IMAGE_PROMPT_METADATA_KEY, image_prompt)
+
+        final_ru = new_ru if body_changed else stored_ru
+        final_en = new_en if translation_edited else (stored_en or None)
+        self.db.conn.execute(
+            """
+            UPDATE post_drafts
+            SET body_ru = ?, body_en = ?, metadata_json = ?
+            WHERE draft_id = ?
+            """,
+            (final_ru, final_en, json.dumps(metadata, ensure_ascii=False), draft_id),
+        )
+        # A published material carries a copy of the text, so an edit that does not
+        # follow it there would leave the site showing the version the moderator
+        # just replaced. Every other text-changing path in this service does the
+        # same.
+        self.db.conn.execute(
+            "UPDATE published_posts SET body_ru = ?, body_en = ? WHERE draft_id = ?",
+            (final_ru, final_en, draft_id),
+        )
+        self.db.conn.execute(
+            """
+            INSERT INTO moderation_events(draft_id, request_id, action, actor, comment_text, created_at)
+            VALUES(?, ?, ?, ?, ?, ?)
+            """,
+            (draft_id, request_id, "edit", actor, comment_text, utc_now_naive().isoformat()),
+        )
+        self.db.conn.commit()
+
+        review: dict[str, object] | None = None
+        review_error = ""
+        translation_error = ""
+        image_error = ""
+
+        if run_review:
+            try:
+                review = self._apply_draft_review(draft_id, rounds=rounds)
+                translation_error = str(review.get("translation_error") or "")
+            except ValueError as exc:
+                review_error = str(exc)
+        elif body_changed and not translation_edited:
+            # The English edition now translates a text that is gone. Rebuilding it
+            # is best effort: the Russian edition is the source of truth and is
+            # already saved, so a translation failure downgrades the post to
+            # "English is behind" rather than undoing the edit.
+            try:
+                self._apply_draft_translation(draft_id, force=True)
+            except ValueError as exc:
+                translation_error = str(exc)
+
+        if regenerate_image:
+            try:
+                self._apply_draft_cover(draft_id, force=True)
+            except ValueError as exc:
+                image_error = str(exc)
+
+        result = self._draft_edit_result(draft_id)
+        result.update(
+            {
+                "body_changed": body_changed or bool(review and review.get("body_changed")),
+                "review": review,
+                "review_error": review_error,
+                "translation_error": translation_error,
+                "image_error": image_error,
+            }
+        )
+        return result
+
+    def _draft_edit_result(self, draft_id: str) -> dict[str, object]:
+        """The draft as the edit form should redraw it after a save."""
+
+        row = self.db.conn.execute(
+            """
+            SELECT state, body_ru, body_en, image_url, metadata_json
+            FROM post_drafts
+            WHERE draft_id = ?
+            """,
+            (draft_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("draft not found")
+        try:
+            metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
+        except json.JSONDecodeError:
+            metadata = {}
+        if not isinstance(metadata, dict):
+            metadata = {}
+        return {
+            "draft_id": draft_id,
+            "state": self.normalize_state(row["state"]),
+            "body_ru": row["body_ru"] or "",
+            "body_en": row["body_en"] or "",
+            "image_url": row["image_url"] or "",
+            "text_guidance": str(metadata.get(TEXT_GUIDANCE_METADATA_KEY) or ""),
+            "image_guidance": str(metadata.get(IMAGE_GUIDANCE_METADATA_KEY) or ""),
+            "image_prompt": str(metadata.get(IMAGE_PROMPT_METADATA_KEY) or ""),
+            "body_changed": False,
+            "review": None,
+            "review_error": "",
+            "translation_error": "",
+            "image_error": "",
         }
 
     @synchronized
@@ -1538,8 +1843,14 @@ class AINewsService:
             # edition rather than losing the language entirely.
             body_en = fallback_body_en
             translation_inherited = True
+        # Minted before the cover rather than with the rest of the draft: a cover
+        # is bound to the material it was generated for, and the binding cannot
+        # name a draft that does not have an identity yet.
+        draft_id = str(uuid.uuid4())
         image_url = self._persist_cover(
-            self.generator.generate_image(body, topic=resolved_topic)
+            self.generator.generate_image(body, topic=resolved_topic),
+            owner_kind=IMAGE_OWNER_DRAFT,
+            owner_id=draft_id,
         )
         image_error = self.generator.last_image_error
         prompt_logs = self.generator.drain_prompt_logs()
@@ -1548,6 +1859,11 @@ class AINewsService:
             if fallback_image_url:
                 image_url = fallback_image_url
                 image_inherited = True
+                # The new draft did not commission this cover, but it is the cover
+                # it will be published with, so it belongs in its history.
+                self._link_inherited_cover(
+                    image_url, owner_kind=IMAGE_OWNER_DRAFT, owner_id=draft_id
+                )
             else:
                 detail = image_error or "image provider returned no cover"
                 raise ValueError(f"image generation failed: {detail}")
@@ -1581,6 +1897,8 @@ class AINewsService:
             or self.generator.resolve_content_provider(),
             "image_provider": self.generator.last_image_provider
             or self.generator.resolve_image_provider(),
+            "image_prompt": self.generator.last_image_prompt or "",
+            "image_prompt_source": self.generator.last_image_prompt_source or "",
             # Frozen for the same reason `topic_label` and `quota_ru_percent`
             # are: a preset gets renamed, retuned or deleted, and the record of
             # what actually produced this material must not move with it. The
@@ -1614,7 +1932,7 @@ class AINewsService:
             # A draft prepared ahead of PUBLISH_TIME must stay reviewable until publication.
             deadline = moderation_deadline_floor
         draft = Draft(
-            draft_id=str(uuid.uuid4()),
+            draft_id=draft_id,
             state="draft_created",
             body_ru=body,
             body_en=body_en,
@@ -2372,17 +2690,30 @@ class AINewsService:
             (request_id,),
         ).fetchone()
 
-    def _persist_cover(self, image_url: str | None) -> str | None:
-        """Turn a freshly generated `data:` cover into a reference to stored bytes.
+    def _persist_cover(
+        self,
+        image_url: str | None,
+        *,
+        owner_kind: str,
+        owner_id: str,
+    ) -> str | None:
+        """Store a freshly generated cover and bind it to the material it is for.
 
         The generator hands back a `data:` URI because that is what a provider
         returns and because it has no business knowing about the database. This
         is the one place that decides where those bytes live, so every path --
-        daily draft, digest, either regeneration -- stores them the same way.
+        daily draft, digest, either regeneration -- stores them the same way, and
+        it is therefore also the one place that can record *whose* cover this is.
+
+        `post_images` is keyed by content hash and deliberately anonymous; the
+        owner, the prompt and the provider go into `post_image_links`, which
+        keeps the full history of covers a material has had rather than only the
+        one its `image_url` currently points at.
 
         Anything that is not a `data:` URI passes through untouched: an already
         converted `/api/images/...` reference, an external URL, or `None` when
-        generation failed.
+        generation failed. None of those are bytes this service produced, so
+        none of them are linked.
         """
 
         if not image_url or not image_url.startswith("data:"):
@@ -2396,7 +2727,72 @@ class AINewsService:
             # keeps the existing failure path -- the caller still sees a string
             # and reports it -- rather than inventing a new one here.
             return image_url
-        return f"/api/images/{self.db.store_image(raw, media_type)}"
+        image_id = self.db.store_image(raw, media_type)
+        self.db.link_image(
+            image_id,
+            owner_kind=owner_kind,
+            owner_id=owner_id,
+            image_prompt=self.generator.last_image_prompt,
+            prompt_source=self.generator.last_image_prompt_source,
+            provider=self.generator.last_image_provider,
+        )
+        return f"/api/images/{image_id}"
+
+    def _link_inherited_cover(
+        self,
+        image_url: str | None,
+        *,
+        owner_kind: str,
+        owner_id: str,
+    ) -> None:
+        """Bind a cover a material inherited rather than generated.
+
+        Without this the gallery of a regenerated draft is empty while a cover is
+        on screen under it -- the one state in which "every cover is bound to its
+        post" stops being true. The prompt is copied from the binding those bytes
+        already have, because the prompt describes the bytes; `prompt_source`
+        says the draft inherited them rather than commissioning them.
+        """
+
+        if not image_url or not image_url.startswith("/api/images/"):
+            return
+        suffix = image_url.rsplit("/", 1)[-1]
+        if not suffix.isdigit():
+            return
+        image_id = int(suffix)
+        origin = self.db.image_origin(image_id)
+        self.db.link_image(
+            image_id,
+            owner_kind=owner_kind,
+            owner_id=owner_id,
+            image_prompt=origin["image_prompt"] if origin is not None else None,
+            prompt_source=IMAGE_PROMPT_SOURCE_INHERITED,
+            provider=origin["provider"] if origin is not None else None,
+        )
+
+    def cover_history(self, owner_kind: str, owner_id: str) -> list[dict[str, object]]:
+        """Every cover generated for one material, newest first.
+
+        The current cover is whichever `image_url` points at; this is everything
+        that was ever tried, with the prompt each attempt came from. A moderator
+        rejecting a cover reads it to see what the generator was actually asked
+        for, which is the difference between rewriting the prompt and rolling the
+        dice again.
+        """
+
+        return [
+            {
+                "image_id": int(row["image_id"]),
+                "image_url": f"/api/images/{int(row['image_id'])}",
+                "image_prompt": row["image_prompt"] or "",
+                "prompt_source": row["prompt_source"] or "",
+                "provider": row["provider"] or "",
+                "media_type": row["media_type"],
+                "byte_size": int(row["byte_size"] or 0),
+                "created_at": row["created_at"],
+            }
+            for row in self.db.images_for_owner(owner_kind, owner_id)
+        ]
 
     @synchronized
     def unpublish(self, draft_id: str, request_id: str, actor: str) -> str:
@@ -2634,7 +3030,14 @@ class AINewsService:
             raise ValueError(f"digest translation failed: {detail}")
         if force_image or not image_url:
             new_image = self._persist_cover(
-                self.generator.generate_image(body, topic=WEEKLY_DIGEST_TOPIC)
+                self.generator.generate_image(
+                    body,
+                    topic=WEEKLY_DIGEST_TOPIC,
+                    guidance=metadata.get(IMAGE_GUIDANCE_METADATA_KEY),
+                    prompt_override=metadata.get(IMAGE_PROMPT_METADATA_KEY),
+                ),
+                owner_kind=IMAGE_OWNER_DIGEST,
+                owner_id=week_key,
             )
             # Only a real attempt updates the recorded cover provider; a kept cover
             # keeps the provider that actually produced it.
@@ -2927,7 +3330,14 @@ class AINewsService:
         metadata = self._digest_metadata(row["metadata_json"])
         self.generator.drain_prompt_logs()
         image_url = self._persist_cover(
-            self.generator.generate_image(row["body_ru"], topic=WEEKLY_DIGEST_TOPIC)
+            self.generator.generate_image(
+                row["body_ru"],
+                topic=WEEKLY_DIGEST_TOPIC,
+                guidance=metadata.get(IMAGE_GUIDANCE_METADATA_KEY),
+                prompt_override=metadata.get(IMAGE_PROMPT_METADATA_KEY),
+            ),
+            owner_kind=IMAGE_OWNER_DIGEST,
+            owner_id=week_key,
         )
         merge_prompt_logs(metadata, self.generator.drain_prompt_logs())
         metadata["image_provider"] = (
@@ -3099,6 +3509,7 @@ class AINewsService:
             sources=[str(item["body_ru"])[:600] for item in source_rows],
             digest=True,
             max_rounds=rounds,
+            moderator_notes=metadata.get(TEXT_GUIDANCE_METADATA_KEY),
         )
         review = self.generator.last_editorial_review
         new_logs = self.generator.drain_prompt_logs()

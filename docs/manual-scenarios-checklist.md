@@ -125,6 +125,7 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   4. Repeat the call with the same `request_id` and verify the cover is not regenerated again.
   5. Simulate a provider failure and verify `400` with the provider reason, the previous cover still in place, and `metadata_json.image_generation_error` visible in the UI.
   6. For an already published draft, verify the public post shows the new cover without re-approval.
+  7. Verify the new cover is bound to this draft in `post_image_links` together with the prompt it came from, and that the cover it replaced is still in that history.
 
 - [ ] manual Saturday post
   1. On a Saturday, press **Generate today's draft**, confirm the off-schedule prompt, or call the API directly:
@@ -240,6 +241,37 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   7. Repeat a request with the same `request_id` and verify no further provider calls are made and the material is unchanged.
   8. Verify the run appears in the decision history as `review`, and that `metadata_json.editorial_review_manual_cycles` accumulates across runs.
   9. Repeat the flow on a week in **Weekly digest** and verify the digest is checked against the week's published posts.
+
+- [ ] moderator corrections to a draft
+  1. Open a draft in **Editorial desk** and find the `Правки черновика` card. Verify the five fields are prefilled from the draft, and that the prompt field shows the moderator override (empty on a fresh draft) rather than the model's own prompt.
+  2. Rewrite a paragraph in the Russian body, leave every other field alone, and press `Сохранить правки`. Verify `200`, the new text on the card above, the text stored verbatim (no padding to `POST_BODY_MIN_CHARS`, no structure repair), and that the English edition was rebuilt.
+     ```bash
+     curl -sS -X POST "$BASE_URL/api/moderation/$DRAFT_ID/edit" -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json" -d '{"request_id":"manual-edit-1","body_ru":"Технологии: свой заголовок\n\nСвой текст."}'
+     ```
+  3. Verify the stored `editorial_review_*` verdict was dropped, and that `metadata_json` gained `manual_edit_at`, `manual_edit_by` and `manual_edit_count=1`.
+  4. Type a recommendation into `Рекомендации по тексту`, tick `Прогнать по workflow`, and save. With `CONTENT_PROVIDER=deepseek|gigachat` verify the prompt log shows a `moderator_revision` entry **before** the first `editorial_review` one, and that both carry the recommendation text.
+  5. Type a recommendation into `Рекомендации по обложке`, tick `Пересобрать обложку`, and save. Verify the recommendation appears in the `image_prompt` entry of the prompt log and that a new cover is stored.
+  6. Type a prompt into `Промпт изображения`, save with `Пересобрать обложку`. Verify no `image_prompt` LLM call was made and that the prompt sent to the image provider is yours, cut only to the provider limit.
+  7. Clear a recommendation (empty field) and save. Verify the corresponding `moderator_*` key is gone from `metadata_json` and that the other two are untouched. Verify that leaving a *body* field empty does not empty the body.
+  8. Break the image provider, then save an edit with `Пересобрать обложку` ticked. Verify `200` with `ok:false` and `image_error`, and that the edited text is still stored.
+  9. Repeat a save with the same `request_id`. Verify the second body is not applied and `manual_edit_count` stays at its previous value.
+  10. Publish the post, edit it again, and verify the public post shows the new text without re-approval.
+  11. Verify each save appears in the decision history as `edit`, and that the **Weekly digest** tab offers no such card.
+
+- [ ] covers bound to the post they were generated for
+  1. Regenerate a draft's cover two or three times, then open the gallery under the correction form. Verify each cover appears newest first, with the prompt it came from, its source (`llm` / `moderator` / `local` / `inherited`) and provider, and the current one marked.
+     ```bash
+     curl -sS "$BASE_URL/api/moderation/$DRAFT_ID/images" -H "X-Moderator-Token: $MODERATOR_TOKEN" | python -m json.tool
+     ```
+  2. Press `Взять промпт` on an older cover and verify its prompt lands in the editing field.
+  3. Verify the covers of a *different* draft do not appear in this gallery, including when both drafts were given a byte-identical cover by the offline provider.
+  4. Publish the post and verify its history is unchanged: a publication shares the draft's id and therefore its bindings.
+  5. Build a Sunday digest and verify `GET /api/moderation/digests/{week_key}/images` returns its covers under `owner_kind=digest`. The digest card carries no gallery; the API is the only channel for it.
+  6. Break the image provider and press `Regenerate` on a draft that already has a cover. Verify the new draft inherits the parent's cover, that the gallery shows it rather than being empty, and that it is marked `inherited` while the parent's own entry keeps its original source.
+  7. Against a database created before this feature, verify migration `2` ran once (`PRAGMA user_version` is at least `2`) and that existing covers have bindings with a `NULL` prompt.
+     ```bash
+     python -c "import sqlite3;c=sqlite3.connect('data/service.sqlite3');print(c.execute('SELECT owner_kind, COUNT(*) FROM post_image_links GROUP BY owner_kind').fetchall());print('user_version', c.execute('PRAGMA user_version').fetchone()[0])"
+     ```
 
 - [ ] weekly topic plan owned by the moderator
   1. Sign in, open the **Тематики** tab, and read the current plan:

@@ -123,7 +123,9 @@ Canonical Stage 1 API:
 - `GET /api/moderation/pending`, `GET /api/moderation/publications` - moderator work/publication history with backend-provided `allowed_actions`. Both accept an optional `?date=YYYY-MM-DD` that narrows the answer to one calendar day and adds `date`/`timezone` to the payload; without it `pending` keeps its original contract of the newest 200 rows across every day. `422` for an unparsable date.
 - `GET /api/moderation/dates` - the editorial desk's date index: one entry per calendar day that carries material, newest first, with `total` and a per-state breakdown (`awaiting_moderation`, `approved`, `published`, `rejected`, `other`). The payload also carries `timezone` and `today`, both in the service `TIMEZONE`, so the console never decides from the browser clock which day is today.
 - `POST /api/moderation/generate` - create today's daily draft on demand instead of waiting for `PUBLISH_TIME`. Repeating the call is allowed: it writes a new version next to the previous one, returns its id in `previous_draft_id` and moves it to `superseded`. Body `{"allow_skipped_day": true}` also creates the draft on a day the calendar skips (Saturday). Returns `409` when the date carries no daily post and the flag was not sent, and `400` with the provider reason when generation fails.
-- `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/regenerate-image`, `/regenerate-translation`, `/review`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore` - reversible manual lifecycle. `regenerate-translation` rebuilds only `body_en` from the unchanged Russian text.
+- `POST /api/moderation/{draft_id}/approve`, `/reject`, `/regenerate`, `/regenerate-image`, `/regenerate-translation`, `/review`, `/edit`, `/reopen`, `/publish`, `/unpublish`, `/hide`, `/restore` - reversible manual lifecycle. `regenerate-translation` rebuilds only `body_en` from the unchanged Russian text.
+- `POST /api/moderation/{draft_id}/edit` - moderator corrections in one save (see "Moderator corrections" below). Body accepts `body_ru`, `body_en`, `text_guidance`, `image_guidance`, `image_prompt`, `run_review`, `rounds` and `regenerate_image`. Answers `200` with `ok`, `body_changed`, the stored instructions, and `review_error` / `translation_error` / `image_error` when the text was saved but a generation step after it failed; `409` when the current status does not allow editing, `404` for an unknown draft, `422` for an oversized field.
+- `GET /api/moderation/{draft_id}/images`, `GET /api/moderation/digests/{week_key}/images` - every cover ever generated for that material, newest first, each with the prompt it came from, `prompt_source` (`llm` / `moderator` / `local` / `inherited`), the provider and an absolute `image_url`. The console draws the draft one as a gallery; the digest one is API-only.
 - `POST /api/moderation/{draft_id}/review` - extra editorial cycles over the stored text (see "Extra editorial cycles" below). Body `{"rounds": 1-5}`, defaulting to `1`; `422` outside that range, `409` when the review is switched off or the current provider has no editor. The response carries `rounds` actually spent, `verdict`, `ready`, `fact_check_ran`, `revisions_applied`, `body_changed` and the new `body_ru`.
 - `POST /api/moderation/{draft_id}/schedule`, `/unschedule` - moderator-chosen publication time for an approved post (see "Manual publication time" below). The body of `/schedule` is `{"publish_at": "2026-09-02T18:45", "request_id": "optional", "comment_text": "optional"}`, where `publish_at` is a local moment in the service `TIMEZONE`. Returns `409` when the post is not `approved`, `422` for an unparsable moment, one in the past, or one beyond 90 days. `/unschedule` returns `409` when nothing is scheduled.
 - `GET /api/moderation/digests`, `POST /api/moderation/digests/{week_key}/approve|publish|reject|unpublish|hide|restore|reopen|regenerate|regenerate-image|regenerate-translation|review` - Sunday digest workspace with the same reversible lifecycle as a daily post, `review` included.
@@ -224,7 +226,8 @@ whether the deployed console shows the Yandex button — is collected in
 10. Reversible moderator lifecycle with unlimited regenerate; historical regeneration uses only the stored corpus for the publication's service-timezone calendar date.
 11. Publication and audit persistence in SQLite. `unpublish` and `hide` retain the row; public APIs expose only `visibility=public`.
 12. A partial unique index enforces one public daily post per `post_date`; publishing/restoring a replacement automatically unpublishes the previous public version.
-13. Covers can be replaced on their own: `regenerate_image` reruns only the image flow over the unchanged `body_ru`, for both a daily draft and the Sunday digest.
+13. Covers can be replaced on their own: `regenerate_image` reruns only the image flow over the unchanged `body_ru`, for both a daily draft and the Sunday digest. Every cover generated along the way is bound to the material it was made for in `post_image_links`, together with the prompt behind it, so the gallery survives the regeneration that replaces it.
+14. A moderator can correct the draft directly instead of asking the machine again: rewrite the text, leave a recommendation for the author or for the art director, or write the image prompt themselves (see "Moderator corrections").
 14. Every draft and digest records the networks that actually produced it (`metadata_json.content_provider`, `metadata_json.image_provider`); the public subtitle credits them as `ИИ: DeepSeek/Alice AI ART`.
 
 ## Post structure
@@ -394,6 +397,88 @@ lets them say how many cycles to spend.
 - **Weekly digests too.** The digest workspace carries the same control, checking the
   digest against the week's published posts it was built from.
 
+## Moderator corrections
+
+Everything above asks the machine to try again. **Editorial desk -> Правки черновика**
+is the other half: a moderator who already knows what is wrong says so, and the service
+does that instead of rolling the dice. Four kinds of correction travel in one
+`POST /api/moderation/{draft_id}/edit`, because they are one editorial decision -- a
+moderator who rewrites a paragraph *and* asks for a new cover means the cover to be
+generated from the rewritten text.
+
+- **The text itself** (`body_ru`, `body_en`). Stored verbatim: no length enforcement,
+  no structure repair, no rewrite. `enforce_body_length()` pads a short body with a
+  canned paragraph, which is right for a model's output and wrong for a human's. The
+  ceiling is `MAX_MANUAL_BODY_CHARS` (20 000), a paste accident rather than an editorial
+  limit. A published post's stored copy is updated in step.
+- **A recommendation for the text** (`text_guidance`). Free text, kept on the draft. With
+  `run_review: true` the author acts on it *first*, before any editor reads the result:
+  an editor-first loop can answer "approve" on round one, and the recommendation would
+  then never reach the author at all. After that opening pass it travels in every editor
+  and revision prompt, so a recommendation the text does not follow comes back as an
+  editorial issue rather than as silence.
+- **A recommendation for the cover** (`image_guidance`). Handed to the art-director model
+  along with the article, so the prompt stays machine-written but obeys the instruction.
+- **The image prompt itself** (`image_prompt`). Goes to the image provider verbatim,
+  without the art-director call -- the point of writing one is to stop the model from
+  rewriting it. It still passes through the provider's length limit, because a prompt
+  over that limit is rejected rather than honoured.
+
+Two meanings of "empty" live in this payload, and the difference is deliberate. A body
+is never legitimately empty, so a blank `body_ru`/`body_en` means "not editing this
+field" -- what a form with a prefilled textarea sends when nobody touched it. A
+recommendation *can* be empty, and blank is the only way to withdraw one; `null` leaves
+the stored instruction alone.
+
+- **The instructions outlive the request.** All three are stored in `metadata_json`
+  (`moderator_text_guidance`, `moderator_image_guidance`, `moderator_image_prompt`) and
+  keep applying to every later review or cover regeneration -- including the ones
+  triggered from the ordinary `review` and `regenerate-image` buttons -- until cleared.
+  They are exposed to the console as `text_guidance`, `image_guidance` and
+  `image_prompt_override`. They belong to one draft: `regenerate` builds a new draft
+  from the sources and does not carry them over.
+- **The text is committed before anything is generated from it.** If the review or the
+  cover then fails, the answer is still `200`, with `ok: false` and the reason in
+  `review_error` / `image_error`. Losing an editor's paragraph because a provider was
+  down would be the worse failure.
+- **Russian stays the source of truth.** A hand-edited `body_ru` without an explicit
+  `body_en` rebuilds the translation; a failure there leaves the English edition behind
+  and says so, rather than undoing the edit.
+- **The stale verdict goes.** A hand-edited body drops the stored
+  `editorial_review_*` keys: they described a text that no longer exists.
+- **Recorded.** Every save is written to `moderation_events` as `edit`, and
+  `metadata_json` keeps `manual_edit_at`, `manual_edit_by` and `manual_edit_count`.
+  Repeating a `request_id` returns the stored state instead of applying the edit twice.
+- **Availability.** The `edit` action is offered wherever `review` is, published and
+  hidden posts included. Weekly digests are excluded: the form drives its work from a
+  draft's metadata, and a digest has no draft to carry it.
+
+### Covers are bound to their post
+
+`post_images` is keyed by content hash and deliberately says nothing about ownership --
+that is what lets a draft and its publication reference the same bytes once. Ownership
+lives in `post_image_links`: one row per material per cover, carrying `owner_kind`
+(`draft`, keyed by `draft_id` and shared with the publication of that draft, or
+`digest`, keyed by `week_key`), the prompt the cover was generated from,
+`prompt_source`, and the provider.
+
+Because it is a table and not a column, it keeps *every* cover a material has had, not
+only the one `image_url` currently points at. The console renders that as a gallery
+under the correction form: a moderator who dislikes a cover reads the prompt that
+produced it and edits that, instead of pressing regenerate again. Two materials that
+generate byte-identical covers still get one binding each -- deduplication is a storage
+decision, not an editorial one. Covers that predate the table are backfilled by
+migration `2` from the three `image_url` columns; their prompt is `NULL`, because it was
+never stored and inventing one would lie about what produced the bytes.
+
+A cover a material did not commission is bound too, with `prompt_source: "inherited"`.
+That is the `regenerate` fallback: when the image provider fails and the new draft keeps
+its parent's cover, that cover is what readers will see under the new post, so leaving
+it unbound would be the one state where "every cover is bound to its post" is false --
+a gallery reporting nothing while a cover sits above it. The prompt travels with the
+bytes, because it describes them; the parent's own binding still records that it was the
+one that commissioned them.
+
 ## Bilingual RU/EN
 
 The service publishes one story in two language editions. Russian is the source
@@ -540,9 +625,9 @@ Stage 1 content behavior:
 - `SOURCE_PROVIDER=local` or `auto` with empty `RSS_URLS` and empty `GNEWS_API_KEY` uses the demo corpus. If `RSS_URLS` (or a GNews key) is set, the collector fetches current articles even under `local`/`auto`; `source_links` are unique article permalinks, not feed URLs. Duplicate canonical URLs and matching titles are dropped. `.env.example` ships the offline defaults.
 - For Alice AI ART, `ContentGenerator` performs a separate DeepSeek/GigaChat call over the complete `body_ru`, compacts the final positive prompt to the provider's 500-character limit, and passes it to the image provider. The call is a single synchronous `POST` to the OpenAI-compatible Images API (`YANDEX_ART_IMAGES_URL`, default `https://ai.api.cloud.yandex.net/v1/images/generations`) carrying `model`, `prompt`, `n`, `response_format` and `size`; the image comes back in the same response as `data[0].b64_json` and is stored as a data URI whose media type is read off the decoded bytes (Alice AI ART returns JPEG). A rate limit or gateway error is retried once inside the call. If a legacy draft has no image, approve/publish retries generation, persists the cover, and reports the provider error when recovery fails.
 - The fully local image provider keeps a deterministic inline SVG cover so the offline development/test path remains visible in the UI.
-- Cover bytes live in `post_images`, keyed by their own sha256, and rows carry a relative `/api/images/<id>`. Responses make it absolute with `PUBLIC_API_BASE_URL`, because the console is served from the static host while the API answers on another origin. `GET /api/images/{image_id}` is public and cached immutably -- the id addresses fixed content, so a regenerated cover is a different id.
+- Cover bytes live in `post_images`, keyed by their own sha256, and rows carry a relative `/api/images/<id>`. Responses make it absolute with `PUBLIC_API_BASE_URL`, because the console is served from the static host while the API answers on another origin. `GET /api/images/{image_id}` is public and cached immutably -- the id addresses fixed content, so a regenerated cover is a different id. Which post those bytes were generated for, and from what prompt, is recorded separately in `post_image_links` (see "Covers are bound to their post").
 
-`regenerate_image` is the narrow counterpart of `regenerate`: it keeps `draft_id`, `body_ru`, and `source_links` and only reruns the image flow (DeepSeek/GigaChat image prompt, then Alice AI ART) over the unchanged text. It is available for every state that allows `regenerate`, does not change the draft state, and appends its prompts to `metadata_json.prompt_logs_json`. A provider failure keeps the previous cover, records `image_generation_error`, and is not written to `moderation_events`. When the draft already has a publication, its stored cover is updated too, so the public post and the draft never diverge.
+`regenerate_image` is the narrow counterpart of `regenerate`: it keeps `draft_id`, `body_ru`, and `source_links` and only reruns the image flow (DeepSeek/GigaChat image prompt, then Alice AI ART) over the unchanged text. A moderator's stored `moderator_image_guidance` steers that image prompt, and a stored `moderator_image_prompt` replaces the art-director call outright. It is available for every state that allows `regenerate`, does not change the draft state, and appends its prompts to `metadata_json.prompt_logs_json`. A provider failure keeps the previous cover, records `image_generation_error`, and is not written to `moderation_events`. When the draft already has a publication, its stored cover is updated too, so the public post and the draft never diverge.
 
 `regenerate` creates a new content variant without an attempt limit. It reads `news_normalized` (or `news_raw` as fallback) for the original calendar date and never mixes in current live feeds. It requests a fresh cover; if the image provider temporarily fails and the parent already has a valid cover, the child safely inherits that cover and records `image_fallback`, `image_inherited_from`, and the provider error in metadata. Without either a generated or inherited cover, regeneration fails with the actual provider reason. An empty historical corpus is also a moderator-visible error. The parent becomes `superseded` only after the child is successfully created.
 

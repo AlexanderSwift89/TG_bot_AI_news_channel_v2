@@ -280,6 +280,21 @@ FACT_CHECK_SYSTEM_PROMPT = (
     "Отвечай только JSON без пояснений и без Markdown."
 )
 
+MODERATOR_REVISION_SYSTEM_PROMPT = (
+    "Ты автор аналитического материала AI-издания. Редакция прислала тебе "
+    "рекомендации по улучшению уже готового текста. Выпусти новую версию, "
+    "которая выполняет каждую рекомендацию, сохраняя всё, что рекомендации не "
+    "затрагивают. Рекомендация — это указание, а не тема для обсуждения: если "
+    "выполнить её нельзя без выдуманных фактов, оставь этот фрагмент как есть, "
+    "но не придумывай данные. "
+    "Новая версия обязана быть свёрстана по разметке из задания: заголовок "
+    "отдельной строкой, вводный абзац, блоки с подзаголовками на отдельных "
+    f"строках и финальный блок «{CONCLUSION_HEADING}», между блоками — пустая "
+    "строка. "
+    "Не отвечай редакции и не комментируй правки. "
+    "Отвечай только готовым текстом статьи."
+)
+
 REVISION_SYSTEM_PROMPT = (
     "Ты автор аналитического материала AI-издания. Редактор вернул твой текст со "
     "списком замечаний. Выпусти исправленную версию: устрани каждое замечание, "
@@ -845,6 +860,40 @@ def _render_sources(sources: list[str]) -> list[str]:
     return [f"{index}. {line}" for index, line in enumerate(sources, start=1)]
 
 
+def normalize_moderator_notes(notes: str | None) -> str:
+    """The moderator's recommendation as one clean block, or an empty string.
+
+    A note arrives from a textarea, so it carries the reader's own line breaks
+    and trailing whitespace. Blank lines are dropped and the rest is kept
+    line by line: a moderator who wrote three numbered requirements means three
+    requirements, and joining them into one paragraph is how the third stops
+    being read as a requirement at all.
+    """
+
+    lines = [" ".join(line.split()) for line in str(notes or "").splitlines()]
+    return "\n".join(line for line in lines if line)
+
+
+def render_moderator_notes(notes: str | None, *, binding: bool) -> list[str]:
+    """The moderator block for a prompt, or nothing when there is no note.
+
+    `binding` distinguishes the two readers. The author is told to carry the
+    recommendations out; the editor is told to check that they were, which is
+    what stops a round from approving a text that quietly ignored them.
+    """
+
+    normalized = normalize_moderator_notes(notes)
+    if not normalized:
+        return []
+    heading = (
+        "Рекомендации модератора, обязательные к выполнению:"
+        if binding
+        else "Рекомендации модератора (проверь, что текст их выполняет; "
+        "невыполненная рекомендация — замечание уровня major):"
+    )
+    return ["", heading, *[f"- {line}" for line in normalized.splitlines()]]
+
+
 def build_editor_prompt(
     body: str,
     *,
@@ -856,6 +905,7 @@ def build_editor_prompt(
     max_chars: int,
     min_score: int,
     digest: bool = False,
+    moderator_notes: str | None = None,
 ) -> str:
     subject = "недельный дайджест" if digest else "аналитический пост"
     score_shape = ", ".join(f'"{criterion.key}": 1-5' for criterion in criteria)
@@ -874,6 +924,7 @@ def build_editor_prompt(
             "",
             "Источники, на которых материал обязан быть основан:",
             *_render_sources(sources),
+            *render_moderator_notes(moderator_notes, binding=False),
             "",
             "Проверяемый текст:",
             body,
@@ -922,6 +973,7 @@ def build_revision_prompt(
     min_chars: int,
     max_chars: int,
     digest: bool = False,
+    moderator_notes: str | None = None,
 ) -> str:
     subject = "недельный дайджест" if digest else "аналитический пост"
     actionable = [issue for issue in issues if not issue.advisory]
@@ -946,10 +998,58 @@ def build_revision_prompt(
             "",
             "Источники (единственный допустимый источник фактов):",
             *_render_sources(sources),
+            *render_moderator_notes(moderator_notes, binding=True),
             "",
             "Текущая версия текста:",
             body,
             "",
             "Ответь только исправленным текстом статьи, без комментариев к правкам.",
+        ]
+    )
+
+
+def build_moderator_revision_prompt(
+    body: str,
+    *,
+    topic_label: str,
+    sources: list[str],
+    notes: str,
+    criteria: tuple[QualityCriterion, ...],
+    min_chars: int,
+    max_chars: int,
+    digest: bool = False,
+) -> str:
+    """The author's first pass, driven by the moderator instead of the editor.
+
+    `build_revision_prompt` answers an editor's list of defects; this one answers
+    a human's list of wishes, which is a different task: there is nothing wrong
+    with the text yet, and the author must not treat the absence of defects as
+    permission to leave it alone. Sharing one builder would have meant faking a
+    `ReviewIssue` per recommendation and losing the distinction in the process.
+    """
+
+    subject = "недельный дайджест" if digest else "аналитический пост"
+    normalized = normalize_moderator_notes(notes)
+    return "\n".join(
+        [
+            f"Улучши материал по рекомендациям редакции. Это {subject}. Тема: {topic_label}.",
+            "",
+            "Рекомендации, каждая из которых должна быть выполнена:",
+            *[f"- {line}" for line in normalized.splitlines()],
+            "",
+            "Требования, которые должны остаться выполненными:",
+            *_render_criteria(criteria),
+            f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
+            "- без мета-описаний процесса подготовки.",
+            "",
+            *render_structure_template(digest=digest),
+            "",
+            "Источники (единственный допустимый источник фактов):",
+            *_render_sources(sources),
+            "",
+            "Текущая версия текста:",
+            body,
+            "",
+            "Ответь только улучшенным текстом статьи, без комментариев к правкам.",
         ]
     )

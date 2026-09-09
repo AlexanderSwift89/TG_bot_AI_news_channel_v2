@@ -235,6 +235,7 @@ def test_allowed_actions_follow_publication_visibility(
     public_item = load_item()
     assert public_item["state"] == "published"
     assert set(public_item["allowed_actions"]) == {
+        "edit",
         "hide",
         "regenerate",
         "regenerate_image",
@@ -247,6 +248,7 @@ def test_allowed_actions_follow_publication_visibility(
     hidden_item = load_item()
     assert hidden_item["publication_visibility"] == "hidden"
     assert set(hidden_item["allowed_actions"]) == {
+        "edit",
         "regenerate",
         "regenerate_image",
         "regenerate_translation",
@@ -261,6 +263,7 @@ def test_allowed_actions_follow_publication_visibility(
     assert unpublished_item["publication_visibility"] == "unpublished"
     assert set(unpublished_item["allowed_actions"]) == {
         "approve",
+        "edit",
         "hide",
         "regenerate",
         "regenerate_image",

@@ -556,6 +556,86 @@ posts it was built from.
 
 ---
 
+### 7.9a Moderator corrections to a draft
+
+Everything in 7.9 asks the machine to try again. This card is the other half: the
+moderator already knows what is wrong and says so.
+
+1. Open **Editorial desk**, select a draft, and scroll to the `Правки черновика` card.
+   Five fields are prefilled from the draft: the Russian body, the English body, a
+   recommendation for the text, a recommendation for the cover, and the image prompt.
+   The prompt field shows *your* override, not the model's prompt -- see the gallery
+   below for what the model actually sent.
+2. Edit any of them. `Сохранить правки` sends only the fields you changed; a body you
+   did not touch is left alone, while a recommendation you cleared is withdrawn.
+   `Вернуть сохранённое` puts the fields back the way the server holds them.
+3. Tick `Прогнать по workflow: писатель -> редактор -> фактчекер` to send the saved text
+   through the loop; the cycle count comes from the `Дополнительные циклы` card above.
+   Tick `Пересобрать обложку` to rebuild the cover from the guidance and prompt you just
+   saved. Both run *after* the text is stored.
+4. Check the same thing through the API:
+
+```bash
+curl -sS -X POST "$BASE_URL/api/moderation/$DRAFT_ID/edit"   -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json"   -d '{"body_ru":"Технологии: свой заголовок\n\nСвой текст.","text_guidance":"убрать оценочные формулировки","run_review":true,"rounds":1}'
+```
+
+The answer is `200` even when a generation step after the save fails: `ok` is then
+`false` and the reason is in `review_error`, `translation_error` or `image_error`. The
+text you typed is already stored -- losing it because a provider was down would be the
+worse outcome. Retry the generation alone with `review` or `regenerate-image`.
+
+A hand-typed body is stored verbatim: no padding to `POST_BODY_MIN_CHARS`, no structure
+repair. The stored `editorial_review_*` verdict is dropped, because it described a text
+that no longer exists, and the English edition is rebuilt unless you supplied one.
+
+Recommendations and the prompt outlive the request. They sit in `metadata_json` as
+`moderator_text_guidance`, `moderator_image_guidance` and `moderator_image_prompt`, and
+steer every later `review` and `regenerate-image` on that draft -- including the ones
+launched from the ordinary buttons -- until you clear them with an empty field. Send
+`regenerate` and you get a new draft, without them.
+
+Verify what was stored:
+
+```bash
+python -c "import sqlite3,json;c=sqlite3.connect('data/service.sqlite3');c.row_factory=sqlite3.Row;r=c.execute('SELECT metadata_json FROM post_drafts ORDER BY created_at DESC LIMIT 1').fetchone();m=json.loads(r['metadata_json']);print({k:v for k,v in m.items() if k.startswith('moderator_') or k.startswith('manual_edit')})"
+```
+
+Every save appears in the decision history as `edit`. The action is offered wherever
+`review` is, published posts included; the weekly digest does not carry it.
+
+### 7.9b Covers generated for a post
+
+Under the correction form the console shows every cover this post has been given,
+newest first, each with the prompt it came from and whether that prompt was written by
+the model (`llm`), by a moderator (`moderator`) or by the offline template (`local`).
+A fourth value, `inherited`, marks a cover the post did not commission: when a
+`regenerate` cannot get a fresh cover it keeps the parent's, and that cover is bound to
+the new draft too, because it is what readers will see under it. Its prompt belongs to
+the parent's text, not to this one.
+`Взять промпт` copies one into the editing field, which is the point of the gallery: a
+cover you dislike is a prompt you can read and fix, rather than a regenerate to press
+again.
+
+```bash
+curl -sS "$BASE_URL/api/moderation/$DRAFT_ID/images"   -H "X-Moderator-Token: $MODERATOR_TOKEN" | python -m json.tool
+```
+
+The weekly digest keeps the same history, but only through the API
+(`GET /api/moderation/digests/{week_key}/images`) -- the digest card carries no gallery.
+
+The bindings live in `post_image_links`, separately from the cover bytes in
+`post_images` -- the bytes are shared by a draft and its publication and are stored
+once, while the binding is per material and survives the regeneration that replaces the
+cover. A database created before this table gets its bindings backfilled from the
+existing `image_url` columns by migration `2`; those rows carry no prompt, because none
+was ever stored.
+
+```bash
+python -c "import sqlite3;c=sqlite3.connect('data/service.sqlite3');print(c.execute('SELECT owner_kind, COUNT(*) FROM post_image_links GROUP BY owner_kind').fetchall());print('user_version', c.execute('PRAGMA user_version').fetchone()[0])"
+```
+
+---
+
 ### 7.10 Service-wide publication time
 
 1. Sign in and open **Release control**: the `Время публикации` card is at the top of the

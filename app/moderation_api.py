@@ -82,7 +82,11 @@ from app.generation_models import merged_catalogue
 from app.service import (
     DESK_DATE_SQL,
     DESK_STATES,
+    IMAGE_OWNER_DIGEST,
+    IMAGE_OWNER_DRAFT,
+    MAX_MANUAL_BODY_CHARS,
     MAX_MANUAL_REVIEW_ROUNDS,
+    MAX_MODERATOR_NOTE_CHARS,
     AINewsService,
 )
 from app.security_audit import (
@@ -248,6 +252,31 @@ class ReviewAgainRequest(ModerationActionRequest):
     """
 
     rounds: int = Field(default=1, ge=1, le=MAX_MANUAL_REVIEW_ROUNDS)
+
+
+class DraftEditRequest(ModerationActionRequest):
+    """Moderator corrections to a draft, sent as one save.
+
+    Two different meanings of "empty" live in this payload, and the difference is
+    deliberate. A body is never legitimately empty, so a blank `body_ru` or
+    `body_en` means "I am not editing this field" -- which is what a form with a
+    prefilled textarea sends when the reader did not touch it. A recommendation
+    *can* be empty, and blank is the only way to withdraw one; `null` leaves the
+    stored instruction alone.
+
+    `run_review` sends the saved text through the author/editor/fact-check loop,
+    and `regenerate_image` rebuilds the cover. Both run after the text is stored,
+    so both see the corrections and the instructions from this same request.
+    """
+
+    body_ru: str | None = Field(default=None, max_length=MAX_MANUAL_BODY_CHARS)
+    body_en: str | None = Field(default=None, max_length=MAX_MANUAL_BODY_CHARS)
+    text_guidance: str | None = Field(default=None, max_length=MAX_MODERATOR_NOTE_CHARS)
+    image_guidance: str | None = Field(default=None, max_length=MAX_MODERATOR_NOTE_CHARS)
+    image_prompt: str | None = Field(default=None, max_length=MAX_MODERATOR_NOTE_CHARS)
+    run_review: bool = False
+    rounds: int = Field(default=1, ge=1, le=MAX_MANUAL_REVIEW_ROUNDS)
+    regenerate_image: bool = False
 
 
 class PublicationScheduleRequest(BaseModel):
@@ -851,6 +880,11 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             return status.HTTP_409_CONFLICT
         if detail.startswith("review rounds must be"):
             return status.HTTP_422_UNPROCESSABLE_CONTENT
+        # Oversized field of the edit form. Pydantic rejects one that arrives over
+        # the wire, so this is the same limit reached from an internal caller --
+        # and it is a malformed request either way, not a state conflict.
+        if " must be at most " in detail and detail.endswith(" characters"):
+            return status.HTTP_422_UNPROCESSABLE_CONTENT
         if detail.startswith("publish time must") or detail.startswith("publish time has"):
             return status.HTTP_422_UNPROCESSABLE_CONTENT
         if detail.startswith("language quota must"):
@@ -936,6 +970,19 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "image_generation_error": metadata.get("image_generation_error"),
             "image_fallback": metadata.get("image_fallback"),
             "image_inherited_from": metadata.get("image_inherited_from"),
+            # The prompt behind the cover in force, and who wrote it. The console
+            # prefills the edit form from these, so a moderator adjusting a prompt
+            # starts from the one that produced what they are looking at.
+            "image_prompt": metadata.get("image_prompt"),
+            "image_prompt_source": metadata.get("image_prompt_source"),
+            # Standing moderator instructions. They survive the action that set
+            # them and steer every later review or cover regeneration.
+            "text_guidance": metadata.get("moderator_text_guidance"),
+            "image_guidance": metadata.get("moderator_image_guidance"),
+            "image_prompt_override": metadata.get("moderator_image_prompt"),
+            "manual_edit_at": metadata.get("manual_edit_at"),
+            "manual_edit_by": metadata.get("manual_edit_by"),
+            "manual_edit_count": metadata.get("manual_edit_count"),
             "manual_day_post": metadata.get("manual_day_post") == "true",
             "source_links": parse_source_links(row["source_links_json"]),
             "allowed_actions": list(actions),
@@ -3102,6 +3149,106 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "message": "English edition regenerated; the Russian text is unchanged",
         }
 
+    def cover_history_payload(owner_kind: str, owner_id: str) -> dict[str, object]:
+        """Every cover generated for one material, with the prompt behind each.
+
+        `image_url` is made absolute the same way a post's cover is: the console
+        assigns it straight to `img.src`, and in production it is served from a
+        different origin than the API.
+        """
+
+        items = []
+        for entry in service.cover_history(owner_kind, owner_id):
+            items.append({**entry, "image_url": public_cover_url(str(entry["image_url"]))})
+        return {"owner_kind": owner_kind, "owner_id": owner_id, "items": items}
+
+    @app.get("/api/moderation/{draft_id}/images", dependencies=[Depends(moderator_auth)])
+    def moderation_draft_images(draft_id: str) -> dict[str, object]:
+        row = service.db.conn.execute(
+            "SELECT draft_id FROM post_drafts WHERE draft_id = ?",
+            (draft_id,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="draft not found")
+        return cover_history_payload(IMAGE_OWNER_DRAFT, draft_id)
+
+    @app.get(
+        "/api/moderation/digests/{week_key}/images",
+        dependencies=[Depends(moderator_auth)],
+    )
+    def moderation_digest_images(week_key: str) -> dict[str, object]:
+        row = service.db.conn.execute(
+            "SELECT week_key FROM weekly_summaries WHERE week_key = ?",
+            (week_key,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="digest not found")
+        return cover_history_payload(IMAGE_OWNER_DIGEST, week_key)
+
+    @app.post("/api/moderation/{draft_id}/edit")
+    def moderation_edit_draft(
+        draft_id: str,
+        payload: DraftEditRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        """Save a moderator's corrections, then optionally act on them.
+
+        Answers 200 with `review_error` / `image_error` filled in when the text was
+        saved but a generation step that followed it failed. A 4xx here would say
+        the whole save failed, which would be untrue and would invite the moderator
+        to retype what is already stored.
+        """
+
+        request_id = payload.request_id or f"web-edit-{time_ns()}"
+        try:
+            result = service.edit_draft(
+                draft_id=draft_id,
+                request_id=request_id,
+                actor=auth.audit_actor,
+                body_ru=payload.body_ru,
+                body_en=payload.body_en,
+                text_guidance=payload.text_guidance,
+                image_guidance=payload.image_guidance,
+                image_prompt=payload.image_prompt,
+                run_review=payload.run_review,
+                rounds=payload.rounds,
+                regenerate_image=payload.regenerate_image,
+                comment_text=payload.comment_text,
+            )
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+
+        parts: list[str] = []
+        if result["body_changed"]:
+            parts.append("the text was updated")
+        else:
+            parts.append("the text is unchanged")
+        review = result.get("review")
+        if isinstance(review, dict):
+            parts.append(
+                f"editorial review ran {review.get('rounds')} round(s), "
+                f"verdict {review.get('verdict') or 'n/a'}"
+            )
+        if result["review_error"]:
+            parts.append(f"the review did not run: {result['review_error']}")
+        if result["translation_error"]:
+            parts.append(f"the English edition is behind: {result['translation_error']}")
+        if result["image_error"]:
+            parts.append(f"the cover was not regenerated: {result['image_error']}")
+        failed = bool(
+            result["review_error"] or result["translation_error"] or result["image_error"]
+        )
+        return {
+            **result,
+            "request_id": request_id,
+            "action": "edit",
+            "image_url": public_cover_url(str(result["image_url"])) or "",
+            "effective_draft_id": draft_id,
+            "ok": not failed,
+            "message": "; ".join(parts),
+        }
+
     @app.post("/api/moderation/{draft_id}/review")
     def moderation_review_again(
         draft_id: str,
@@ -3343,12 +3490,20 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         if post_rows:
             actions.append("regenerate")
         if digest is not None:
-            actions = list(
-                service.actions_for_publication(
+            actions = [
+                action
+                for action in service.actions_for_publication(
                     digest["state"],
                     digest["visibility"],
                 )
-            )
+                # `edit` is a daily-post action: the edit form rewrites `body_ru`,
+                # stores instructions in the draft's metadata and drives the loop
+                # from them, and a weekly digest has no draft to carry any of that.
+                # Listing an action with no endpoint behind it would draw a button
+                # that answers 404, so the state machine's answer is filtered here
+                # rather than being made state-machine-wide.
+                if action != "edit"
+            ]
         return {
             "week_key": week_key,
             "window_start": window[0],

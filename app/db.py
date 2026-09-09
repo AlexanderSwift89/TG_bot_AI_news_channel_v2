@@ -116,6 +116,38 @@ class Database:
               created_at TEXT NOT NULL
             );
 
+            -- Which material a cover was generated for, and from what prompt.
+            --
+            -- `post_images` answers "what are these bytes"; it deliberately says
+            -- nothing about ownership, because the same bytes are referenced by a
+            -- draft and by its publication, and two materials can in principle
+            -- hash to the same cover. Ownership is therefore a separate relation,
+            -- and making it a table rather than a column on `post_images` also
+            -- keeps every cover a material ever had, not only the current one:
+            -- `post_drafts.image_url` points at the cover in force, this table is
+            -- the history behind it.
+            --
+            -- `owner_kind` is 'draft' (owner_id = post_drafts.draft_id, shared by
+            -- the publication of that draft) or 'digest' (owner_id = week_key).
+            -- `image_prompt` is the text the generator actually sent, and
+            -- `prompt_source` says who wrote it: 'llm' for the art-director call,
+            -- 'moderator' for a prompt typed in the console, 'local' for the
+            -- offline SVG template, and 'inherited' for a cover this material did
+            -- not commission -- a regeneration whose provider failed keeps its
+            -- parent's cover, and that cover is bound here too, because it is what
+            -- readers will see under the new post.
+            CREATE TABLE IF NOT EXISTS post_image_links (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              image_id INTEGER NOT NULL,
+              owner_kind TEXT NOT NULL,
+              owner_id TEXT NOT NULL,
+              image_prompt TEXT,
+              prompt_source TEXT,
+              provider TEXT,
+              created_at TEXT NOT NULL,
+              UNIQUE(image_id, owner_kind, owner_id)
+            );
+
             CREATE TABLE IF NOT EXISTS runtime_settings (
               key TEXT PRIMARY KEY,
               value TEXT NOT NULL,
@@ -332,6 +364,12 @@ class Database:
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_published_posts_date_visibility "
             "ON published_posts(post_date, visibility)"
+        )
+        # The console asks "every cover ever generated for this material" on each
+        # draft it opens, which is a lookup by owner and nothing else.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_post_image_links_owner "
+            "ON post_image_links(owner_kind, owner_id, id)"
         )
         # A tick scans for due manual publications on every pass, so the lookup by
         # state plus scheduled moment must not degrade into a full table scan.
@@ -1226,6 +1264,83 @@ class Database:
             ).fetchone()
             self.conn.commit()
         return int(row["id"])
+
+    def link_image(
+        self,
+        image_id: int,
+        *,
+        owner_kind: str,
+        owner_id: str,
+        image_prompt: str | None = None,
+        prompt_source: str | None = None,
+        provider: str | None = None,
+    ) -> None:
+        """Record that `image_id` was generated for a given material.
+
+        Idempotent by `UNIQUE(image_id, owner_kind, owner_id)`: regenerating a
+        cover that comes back byte-identical -- the offline SVG provider does
+        exactly that for an unchanged prompt -- must not grow the history by a
+        row that says nothing new. The prompt of the first attempt is the one
+        kept, because it is the one those bytes actually came from.
+        """
+
+        if not owner_id:
+            return
+        with self.lock:
+            self.conn.execute(
+                "INSERT OR IGNORE INTO post_image_links("
+                "  image_id, owner_kind, owner_id, image_prompt, prompt_source, provider, created_at"
+                ") VALUES(?, ?, ?, ?, ?, ?, ?)",
+                (
+                    image_id,
+                    owner_kind,
+                    owner_id,
+                    image_prompt,
+                    prompt_source,
+                    provider,
+                    utc_now_naive().isoformat(),
+                ),
+            )
+            self.conn.commit()
+
+    def image_origin(self, image_id: int):
+        """How these bytes were first produced, whoever they were produced for.
+
+        The prompt is a fact about the bytes, not about the row pointing at them,
+        so a material that inherits a cover can honestly report the prompt it came
+        from. Which material *commissioned* it is a different question, and the
+        `prompt_source` written beside the inherited link is what answers it.
+        """
+
+        with self.lock:
+            return self.conn.execute(
+                "SELECT image_prompt, prompt_source, provider FROM post_image_links "
+                "WHERE image_id = ? ORDER BY id LIMIT 1",
+                (image_id,),
+            ).fetchone()
+
+    def images_for_owner(self, owner_kind: str, owner_id: str) -> list[sqlite3.Row]:
+        """Every cover generated for one material, newest first.
+
+        Returns the metadata only -- never the bytes. The console renders the
+        gallery through `/api/images/<id>`, which is cacheable; carrying a
+        megabyte of BLOB per entry into a JSON list is what the covers were
+        moved out of the content tables to avoid.
+        """
+
+        with self.lock:
+            return self.conn.execute(
+                """
+                SELECT l.id AS link_id, l.image_id, l.image_prompt, l.prompt_source,
+                       l.provider, l.created_at, i.media_type, i.sha256,
+                       LENGTH(i.bytes) AS byte_size
+                FROM post_image_links l
+                JOIN post_images i ON i.id = l.image_id
+                WHERE l.owner_kind = ? AND l.owner_id = ?
+                ORDER BY l.id DESC
+                """,
+                (owner_kind, owner_id),
+            ).fetchall()
 
     def load_image(self, image_id: int):
         with self.lock:

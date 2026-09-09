@@ -30,6 +30,8 @@
 - `moderation_events`
 - `published_posts`
 - `weekly_summaries`
+- `post_images`
+- `post_image_links`
 - `runtime_settings`
 - `moderator_accounts`
 - `moderator_sessions`
@@ -41,14 +43,21 @@
 ## 3. Implemented MVP: фактический DDL и время
 
 - `draft_id` и `parent_draft_id` — UUID-строки (`TEXT`), а не integer FK.
-- `moderation_events` хранит `action` (`approve|reject|regenerate|regenerate_image|reopen|publish|unpublish|hide|restore|schedule|unschedule` и digest-аналоги) и `actor`; действия дайджеста используют `draft_id=digest:<week_key>`.
+- `moderation_events` хранит `action` (`approve|reject|regenerate|regenerate_image|edit|reopen|publish|unpublish|hide|restore|schedule|unschedule` и digest-аналоги) и `actor`; действия дайджеста используют `draft_id=digest:<week_key>`.
 - Все timestamps записываются в legacy-совместимом формате naive ISO UTC.
   Offset-aware даты источников перед сохранением переводятся в UTC; naive
   входные даты трактуются как UTC. SQLite defaults для времени нет.
-- Foreign keys и CHECK constraints не создаются. Создаются индекс `(post_date, visibility)`, частичный unique index по `post_date WHERE visibility='public'` и индекс `idx_post_drafts_scheduled_publish` по `post_drafts(state, scheduled_publish_at)` — выборка одобренных черновиков с наступившим ручным моментом публикации выполняется на каждом scheduler tick.
-- Уникальности: `sources.source_name`, пара `news_normalized(canonical_url,dedup_signature)`, `moderation_events.request_id`, `published_posts.draft_id`, один public-пост на `published_posts.post_date`, `weekly_summaries.week_key`. Список `source_links_json` уникален на уровне приложения (canonical URL и нормализованный заголовок), отдельного DB-constraint нет.
+- Foreign keys и CHECK constraints не создаются. Создаются индекс `(post_date, visibility)`, частичный unique index по `post_date WHERE visibility='public'`, индекс `idx_post_drafts_scheduled_publish` по `post_drafts(state, scheduled_publish_at)` — выборка одобренных черновиков с наступившим ручным моментом публикации выполняется на каждом scheduler tick, — и `idx_post_image_links_owner` по `post_image_links(owner_kind, owner_id, id)`: консоль запрашивает историю обложек при открытии каждого черновика, и это выборка ровно по владельцу.
+- Уникальности: `sources.source_name`, пара `news_normalized(canonical_url,dedup_signature)`, `moderation_events.request_id`, `published_posts.draft_id`, один public-пост на `published_posts.post_date`, `weekly_summaries.week_key`, `post_images.sha256`, тройка `post_image_links(image_id, owner_kind, owner_id)`. Список `source_links_json` уникален на уровне приложения (canonical URL и нормализованный заголовок), отдельного DB-constraint нет.
 - `post_drafts.scheduled_publish_at` — момент публикации, назначенный модератором вручную, в том же naive ISO UTC. `NULL` означает публикацию по календарному правилу `publish_time`. Поле снимается публикацией и любым выходом черновика из статуса `approved`.
 - `init_schema()` также миграционно добавляет `post_drafts.scheduled_post_date`, `post_drafts.scheduled_publish_at`, `post_drafts.parent_draft_id`, `moderation_events.comment_text`, `published_posts.visibility`, `weekly_summaries.visibility` и `weekly_summaries.state`, если их нет. Legacy public-дайджест получает `state=published`; startup reconcile сохраняет строки, переводит более старые public-дубликаты daily-даты в `unpublished` и схлопывает повторы в `source_links_json`.
+- `post_images` хранит байты обложек по sha256 содержимого и ничего не знает о том, чьи
+  они: одни и те же байты по построению разделяют черновик и его публикация. Владелец
+  живёт в `post_image_links` — по строке на пару «материал + обложка», с промптом,
+  `prompt_source` (`llm|moderator|local|inherited`) и провайдером. Отдельная таблица, а не колонка,
+  потому что связей у одних байтов может быть несколько и потому что история обложек
+  материала обязана пережить замену текущей. `owner_kind='draft'` адресует `draft_id`
+  (общий с публикацией), `owner_kind='digest'` — `week_key`.
 - `runtime_settings` хранит настройки, которые модератор меняет из кабинета без
   правки `.env` и передеплоя: ключи `content_provider` и `image_provider`.
   Значение — выбранный provider (`auto|deepseek|gigachat|local` и
