@@ -1462,6 +1462,21 @@
 
     .cover-history-item.is-current {
       border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--accent);
+    }
+
+    .cover-history-item.is-pending {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft), 0 0 0 1px var(--accent);
+    }
+
+    .cover-history-item.is-selectable {
+      cursor: pointer;
+    }
+
+    .cover-history-item.is-selectable:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
     }
 
     .cover-history-item img {
@@ -1517,6 +1532,10 @@
       font-size: 11px;
       font-weight: 600;
       line-height: 1;
+    }
+
+    .cover-history-badge.is-pending {
+      background: var(--accent-soft);
     }
 
     .schedule-group {
@@ -2287,8 +2306,10 @@
               </label>
             </div>
             <div class="edit-actions">
-              <button class="btn approve" id="editSaveBtn" type="button" data-i18n="edit.save">Сохранить правки</button>
-              <button class="btn" id="editRevertBtn" type="button" data-i18n="edit.revert">Вернуть сохранённое</button>
+              <button class="btn approve" id="editSaveBtn" type="button" data-i18n="edit.save"
+                      disabled aria-disabled="true">Сохранить правки</button>
+              <button class="btn" id="editRevertBtn" type="button" data-i18n="edit.revert"
+                      disabled aria-disabled="true">Вернуть сохранённое</button>
             </div>
             <p class="review-status" id="editStatus" role="status" data-i18n="edit.hint">
               Правки сохраняются одним действием. Рекомендации и промпт сохраняются
@@ -3316,11 +3337,14 @@
         "edit.nothingToSave": "Нечего сохранять: поля совпадают с тем, что уже хранится.",
         "edit.reverted": "Поля восстановлены по сохранённой версии.",
         "edit.unavailable": "В текущем статусе правки недоступны.",
+        "edit.saveIdle": "Нет несохранённых правок.",
         "edit.coverHistory": "Обложки этого поста",
         "edit.coverHistoryEmpty": "У этого поста ещё нет ни одной обложки.",
         "edit.coverHistoryCount": "Обложек у поста: {count}. Верхняя — самая свежая.",
         "edit.coverHistoryFailed": "Не удалось загрузить историю обложек: {detail}",
         "edit.coverCurrent": "Сейчас на посте",
+        "edit.coverPending": "Выбрано — сохраните",
+        "edit.coverPreviewed": "Обложка выбрана. Нажмите «Сохранить правки», чтобы зафиксировать её на посте.",
         "edit.coverUse": "Сделать обложкой",
         "edit.coverUsePrompt": "Взять промпт",
         "edit.coverSwitching": "Меняем обложку…",
@@ -3952,11 +3976,14 @@
         "edit.nothingToSave": "Nothing to save: the fields match what is already stored.",
         "edit.reverted": "The fields were restored from the saved version.",
         "edit.unavailable": "Corrections are unavailable in the current status.",
+        "edit.saveIdle": "No unsaved corrections.",
         "edit.coverHistory": "Covers of this post",
         "edit.coverHistoryEmpty": "This post has no cover yet.",
         "edit.coverHistoryCount": "{count} cover(s). The first one is the newest.",
         "edit.coverHistoryFailed": "Could not load the cover history: {detail}",
         "edit.coverCurrent": "On the post now",
+        "edit.coverPending": "Selected — save to keep",
+        "edit.coverPreviewed": "Cover selected. Press Save corrections to put it on the post.",
         "edit.coverUse": "Use as cover",
         "edit.coverUsePrompt": "Take this prompt",
         "edit.coverSwitching": "Switching the cover…",
@@ -4652,6 +4679,10 @@
     // The gallery as last drawn, so a redraw after a cover switch does not have to
     // refetch a list that has not changed -- only which entry is current has.
     let coverHistoryItems = null;
+    // Saved = the cover the server last confirmed; pending = the one on screen.
+    // They differ after a gallery click and match again after Save or Revert.
+    let savedCoverImageId = null;
+    let pendingCoverImageId = null;
     // The desk pages by calendar day. `deskDateIndex` is the day list the sidebar
     // draws, `deskSelectedDate` the single day currently loaded into the queue, and
     // `deskToday` the service's own today -- never the browser's, which may sit in
@@ -4716,6 +4747,7 @@
       const response = await fetch(`${apiBaseUrl}${url}`, {
         credentials: "include",
         ...options,
+        cache: "no-store",
         headers: {
           "Content-Type": "application/json",
           ...(options.headers || {}),
@@ -5256,11 +5288,12 @@
       const editDisabled = actionInFlight || !actions.has("edit");
       [
         editBodyRu, editBodyEn, editTextGuidance, editImageGuidance, editImagePrompt,
-        editRunReview, editRegenerateImage, editSaveBtn, editRevertBtn,
+        editRunReview, editRegenerateImage,
       ].forEach((node) => {
         node.disabled = editDisabled;
         node.setAttribute("aria-disabled", String(editDisabled));
       });
+      syncEditSaveState(draft);
       const scheduleDisabled = actionInFlight || !actions.has("schedule");
       scheduleAtInput.disabled = scheduleDisabled;
       scheduleAtInput.setAttribute("aria-disabled", String(scheduleDisabled));
@@ -6340,9 +6373,30 @@
 
     function bindCoverFallback(cover) {
       cover.addEventListener("error", () => {
+        // A failed URL must not pin the node hidden: the next `applyDraftCover`
+        // assigns a different src, and that assignment has to be visible.
+        if (!cover.getAttribute("src")) return;
         cover.removeAttribute("src");
         cover.classList.add("hidden");
       });
+    }
+
+    function applyDraftCover(url, alt) {
+      const cover = document.getElementById("draftCover");
+      if (!url) {
+        cover.removeAttribute("src");
+        cover.classList.add("hidden");
+        return;
+      }
+      cover.classList.remove("hidden");
+      if (alt) cover.alt = alt;
+      // The hero is a single persistent <img>. Assigning a new src without
+      // clearing the previous one is what left the old cover on screen until
+      // the moderator switched drafts (a different URL forced a reload).
+      if (cover.getAttribute("src") !== url) {
+        cover.removeAttribute("src");
+        cover.src = url;
+      }
     }
 
     function renderDraftDetails(draft) {
@@ -6399,12 +6453,18 @@
         POST_LEAD_LINES,
       );
       renderTranslationNotice(draft);
-      const cover = document.getElementById("draftCover");
-      if (draft.image_url) {
-        cover.src = draft.image_url;
-        cover.alt = localizedTitle(draft, "desk.coverAlt");
-        cover.classList.remove("hidden");
-        if (draft.image_fallback === "inherited_parent_cover") {
+      const draftId = draft.draft_id;
+      if (draftId !== editFormDraftId) {
+        savedCoverImageId = null;
+        pendingCoverImageId = null;
+      }
+      const pendingItem = coverSelectionIsDirty() && Array.isArray(coverHistoryItems)
+        ? coverHistoryItems.find((item) => item.image_id === pendingCoverImageId)
+        : null;
+      const coverUrl = (pendingItem && pendingItem.image_url) || draft.image_url;
+      if (coverUrl) {
+        applyDraftCover(coverUrl, localizedTitle(draft, "desk.coverAlt"));
+        if (!coverSelectionIsDirty() && draft.image_fallback === "inherited_parent_cover") {
           const detail = draft.image_generation_error
             ? t("desk.coverInheritedReason", { reason: draft.image_generation_error })
             : "";
@@ -6415,8 +6475,7 @@
           draftImageWarning.textContent = "";
         }
       } else {
-        cover.removeAttribute("src");
-        cover.classList.add("hidden");
+        applyDraftCover("", "");
         const detail = draft.image_generation_error
           ? ` Last attempt: ${draft.image_generation_error}.`
           : "";
@@ -9085,12 +9144,40 @@
       editImagePrompt.value = snapshot.imagePrompt;
     }
 
+    function coverSelectionIsDirty() {
+      return pendingCoverImageId !== savedCoverImageId;
+    }
+
+    function coverItemById(imageId) {
+      if (!Array.isArray(coverHistoryItems) || imageId == null) return null;
+      return coverHistoryItems.find((item) => item.image_id === imageId) || null;
+    }
+
     function editFormIsDirty() {
+      if (coverSelectionIsDirty()) return true;
       if (!editFormSnapshot) return false;
       const current = currentEditForm();
-      return Object.keys(editFormSnapshot).some(
+      const fieldsDirty = Object.keys(editFormSnapshot).some(
         (key) => current[key] !== editFormSnapshot[key],
       );
+      const togglesDirty = editRunReview.checked || editRegenerateImage.checked;
+      return fieldsDirty || togglesDirty;
+    }
+
+    function syncEditSaveState(draft) {
+      const target = draft || pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null;
+      const actions = new Set(
+        target && Array.isArray(target.allowed_actions) ? target.allowed_actions : [],
+      );
+      const canEdit = !actionInFlight && !editInFlight && actions.has("edit");
+      const dirty = editFormIsDirty();
+      const saveDisabled = !canEdit || !dirty;
+      editSaveBtn.disabled = saveDisabled;
+      editSaveBtn.setAttribute("aria-disabled", String(saveDisabled));
+      editSaveBtn.setAttribute("aria-busy", String(editInFlight));
+      editSaveBtn.title = canEdit && !dirty ? t("edit.saveIdle") : "";
+      editRevertBtn.disabled = saveDisabled;
+      editRevertBtn.setAttribute("aria-disabled", String(saveDisabled));
     }
 
     function renderDraftEditor(draft) {
@@ -9099,6 +9186,12 @@
       const sameDraft = draftId !== null && draftId === editFormDraftId;
       // A different draft always reloads the form; the same draft only when the
       // reader has not started typing into it.
+      if (!sameDraft) {
+        savedCoverImageId = null;
+        pendingCoverImageId = null;
+        editRunReview.checked = false;
+        editRegenerateImage.checked = false;
+      }
       if (!sameDraft || !editFormIsDirty()) {
         applyEditSnapshot(snapshot);
         setEditStatus(t("edit.hint"));
@@ -9109,6 +9202,7 @@
       // after a cover switch does not blank the gallery for a round trip.
       renderCoverHistory(sameDraft ? coverHistoryItems : null, draft);
       void loadCoverHistory(draftId, draft);
+      syncEditSaveState(draft);
     }
 
     function promptSourceLabel(source) {
@@ -9123,21 +9217,27 @@
       if (items === null || !items.length) {
         coverHistoryStatus.textContent = t("edit.coverHistoryEmpty");
         coverHistoryStatus.classList.remove("is-error");
+        syncEditSaveState(draft);
         return;
       }
+      const currentItem = items.find((item) => item.is_current);
+      if (currentItem) savedCoverImageId = currentItem.image_id;
+      if (pendingCoverImageId == null) pendingCoverImageId = savedCoverImageId;
       // Whether the moderator may change the cover at all. The server decides;
       // this only keeps a button off a card that would answer 409.
       const actions = new Set(
         draft && Array.isArray(draft.allowed_actions) ? draft.allowed_actions : [],
       );
-      const canSelect = actions.has("select_image");
+      const canSelect = actions.has("select_image") && !actionInFlight && !editInFlight;
+      const pendingDirty = coverSelectionIsDirty();
       items.forEach((item) => {
         const card = document.createElement("div");
         card.className = "cover-history-item";
-        // `is_current` comes from the server: the rows store a relative reference
-        // and the console is handed an absolute one, so comparing the two here
-        // would quietly stop matching if the API base URL ever changed.
-        if (item.is_current) card.classList.add("is-current");
+        const isPending = item.image_id === pendingCoverImageId;
+        const isSaved = Boolean(item.is_current);
+        if (isSaved && !pendingDirty) card.classList.add("is-current");
+        if (isPending && pendingDirty) card.classList.add("is-pending");
+        if (canSelect) card.classList.add("is-selectable");
 
         const image = document.createElement("img");
         image.src = item.image_url;
@@ -9160,7 +9260,12 @@
 
         const actionsRow = document.createElement("div");
         actionsRow.className = "cover-history-actions";
-        if (item.is_current) {
+        if (isPending && pendingDirty) {
+          const badge = document.createElement("span");
+          badge.className = "cover-history-badge is-pending";
+          badge.textContent = t("edit.coverPending");
+          actionsRow.appendChild(badge);
+        } else if (isSaved && !pendingDirty) {
           // A badge rather than a disabled button: the card the post is already
           // wearing has nothing to offer, and a greyed-out control would read as
           // something temporarily unavailable.
@@ -9169,27 +9274,60 @@
           badge.textContent = t("edit.coverCurrent");
           actionsRow.appendChild(badge);
         } else {
+          if (isSaved) {
+            const badge = document.createElement("span");
+            badge.className = "cover-history-badge";
+            badge.textContent = t("edit.coverCurrent");
+            actionsRow.appendChild(badge);
+          }
           const pick = document.createElement("button");
           pick.type = "button";
           pick.className = "btn approve";
           pick.textContent = t("edit.coverUse");
-          pick.disabled = !canSelect || actionInFlight;
+          pick.disabled = !canSelect;
           pick.setAttribute("aria-disabled", String(pick.disabled));
-          pick.addEventListener("click", () => selectCover(item.image_id));
+          pick.addEventListener("click", (event) => {
+            event.stopPropagation();
+            previewCover(item.image_id);
+          });
           actionsRow.appendChild(pick);
         }
         if (item.image_prompt) {
           const use = document.createElement("button");
           use.type = "button";
           use.className = "btn";
+          use.dataset.coverPrompt = "true";
           use.textContent = t("edit.coverUsePrompt");
-          use.addEventListener("click", () => {
+          use.addEventListener("click", (event) => {
+            event.stopPropagation();
             editImagePrompt.value = item.image_prompt;
             setEditStatus(t("edit.coverPromptTaken"));
+            syncEditSaveState(draft);
           });
           actionsRow.appendChild(use);
         }
         card.appendChild(actionsRow);
+        if (canSelect) {
+          // The picture is clickable so a mouse user need not hunt for the
+          // button, but the card itself is not a second button: a nested
+          // control would steal the keyboard and read as two actions.
+          // Keyboard users activate «Сделать обложкой»; badge-only cards
+          // (saved / pending, no inner button) keep role=button.
+          card.addEventListener("click", (event) => {
+            if (event.target.closest("button")) return;
+            previewCover(item.image_id);
+          });
+          if (!actionsRow.querySelector("button")) {
+            card.setAttribute("role", "button");
+            card.tabIndex = 0;
+            card.addEventListener("keydown", (event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                previewCover(item.image_id);
+              }
+            });
+          }
+        }
         coverHistory.appendChild(card);
       });
       const current = items.filter((item) => item.is_current).length;
@@ -9198,45 +9336,57 @@
         { count: items.length },
       );
       coverHistoryStatus.classList.remove("is-error");
+      syncEditSaveState(draft);
     }
 
-    async function selectCover(imageId) {
+    function previewCover(imageId) {
       if (actionInFlight || editInFlight) return;
-      if (!selectedDraftId) {
-        showToast("Select a draft from the queue first.", "error");
-        return;
+      const draft = pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null;
+      const actions = new Set(
+        draft && Array.isArray(draft.allowed_actions) ? draft.allowed_actions : [],
+      );
+      if (!actions.has("select_image")) return;
+      const item = coverItemById(imageId);
+      if (!item) return;
+      pendingCoverImageId = imageId;
+      if (editRegenerateImage.checked) editRegenerateImage.checked = false;
+      applyDraftCover(item.image_url, localizedTitle(draft, "desk.coverAlt"));
+      if (draftImageWarning && coverSelectionIsDirty()) {
+        draftImageWarning.classList.add("hidden");
+        draftImageWarning.textContent = "";
       }
-      const draftId = selectedDraftId;
-      setActionBusy(true);
-      setEditStatus(t("edit.coverSwitching"));
-      try {
-        await apiFetch(`/api/moderation/${encodeURIComponent(draftId)}/select-image`, {
+      renderCoverHistory(coverHistoryItems, draft);
+      setEditStatus(
+        coverSelectionIsDirty() ? t("edit.coverPreviewed") : t("edit.hint"),
+      );
+    }
+
+    async function persistPendingCover() {
+      if (!coverSelectionIsDirty()) return true;
+      if (!selectedDraftId || pendingCoverImageId == null) return true;
+      const imageId = pendingCoverImageId;
+      const data = await apiFetch(
+        `/api/moderation/${encodeURIComponent(selectedDraftId)}/select-image`,
+        {
           method: "POST",
           body: JSON.stringify({
             request_id: `web-select-image-${Date.now()}`,
             image_id: imageId,
             comment_text: commentInput.value.trim() || null,
           }),
-        });
-        // Nothing was generated, so the history itself is unchanged -- only which
-        // entry is current. Move the flag locally and redraw, then refresh the
-        // queue so the cover above the form and the public card follow.
-        if (Array.isArray(coverHistoryItems)) {
-          coverHistoryItems = coverHistoryItems.map((item) => ({
-            ...item,
-            is_current: item.image_id === imageId,
-          }));
-        }
-        await loadPendingDrafts();
-        await loadPublicWeek(currentWeekKey);
-        setEditStatus(t("edit.coverSwitched"));
-        showToast(t("edit.coverSwitched"), "success");
-      } catch (error) {
-        setEditStatus(t("edit.coverSwitchFailed", { detail: error.message }), true);
-        showToast(t("edit.coverSwitchFailed", { detail: error.message }), "error");
-      } finally {
-        setActionBusy(false);
+        },
+      );
+      savedCoverImageId = imageId;
+      pendingCoverImageId = imageId;
+      if (Array.isArray(coverHistoryItems)) {
+        coverHistoryItems = coverHistoryItems.map((item) => ({
+          ...item,
+          is_current: item.image_id === imageId,
+        }));
       }
+      const selected = pendingDrafts.find((item) => item.draft_id === selectedDraftId);
+      if (selected && data.image_url) selected.image_url = data.image_url;
+      return true;
     }
 
     async function loadCoverHistory(draftId, draft) {
@@ -9283,6 +9433,10 @@
         showToast("Select a draft from the queue first.", "error");
         return;
       }
+      if (!editFormIsDirty()) {
+        setEditStatus(t("edit.nothingToSave"), true);
+        return;
+      }
       const snapshot = editFormSnapshot || editSnapshotOf(null);
       const form = currentEditForm();
       const rounds = Number.parseInt(reviewRoundsInput.value, 10);
@@ -9310,38 +9464,61 @@
         payload.image_guidance,
         payload.image_prompt,
       ].some((value) => value !== null);
-      if (!touched && !runReview && !payload.regenerate_image) {
+      const coverDirty = coverSelectionIsDirty();
+      if (!touched && !runReview && !payload.regenerate_image && !coverDirty) {
         setEditStatus(t("edit.nothingToSave"), true);
         return;
       }
+      const needsEdit = touched || runReview || payload.regenerate_image;
       editInFlight = true;
       setActionBusy(true);
       setEditStatus(
         runReview ? t("edit.savingWithReview", { rounds: payload.rounds }) : t("edit.saving"),
       );
       try {
-        const data = await apiFetch(
-          `/api/moderation/${encodeURIComponent(selectedDraftId)}/edit`,
-          { method: "POST", body: JSON.stringify(payload) },
-        );
+        if (coverDirty) {
+          setEditStatus(t("edit.coverSwitching"));
+          await persistPendingCover();
+        }
+        let data = { ok: true, body_changed: false };
+        if (needsEdit) {
+          data = await apiFetch(
+            `/api/moderation/${encodeURIComponent(selectedDraftId)}/edit`,
+            { method: "POST", body: JSON.stringify(payload) },
+          );
+        }
         // The save is authoritative from here on, so the form is no longer dirty
         // relative to it and the redraw below may refill every field.
         editFormSnapshot = null;
         commentInput.value = "";
         editRunReview.checked = false;
         editRegenerateImage.checked = false;
-        await loadDeskDates();
-        await loadPendingDrafts();
-        await loadPublicWeek(currentWeekKey);
-        await loadPipeline();
+        if (needsEdit) {
+          await loadDeskDates();
+          await loadPendingDrafts();
+          await loadPublicWeek(currentWeekKey);
+          await loadPipeline();
+        } else {
+          await loadPendingDrafts();
+          await loadPublicWeek(currentWeekKey);
+        }
         const failed = data.ok === false;
         const summary = data.message
-          || t(data.body_changed ? "edit.saved" : "edit.savedNoChange");
+          || (needsEdit
+            ? t(data.body_changed ? "edit.saved" : "edit.savedNoChange")
+            : t("edit.coverSwitched"));
         setEditStatus(summary, failed);
         showToast(summary, failed ? "error" : "success");
       } catch (error) {
-        setEditStatus(t("edit.failed", { detail: error.message }), true);
-        showToast(t("edit.failed", { detail: error.message }), "error");
+        const coverStillDirty = coverSelectionIsDirty();
+        const coverFailed = coverStillDirty && error && /cover|image|select/i.test(String(error.message || ""));
+        const message = coverStillDirty && !needsEdit
+          ? t("edit.coverSwitchFailed", { detail: error.message })
+          : (coverFailed
+            ? t("edit.coverSwitchFailed", { detail: error.message })
+            : t("edit.failed", { detail: error.message }));
+        setEditStatus(message, true);
+        showToast(message, "error");
       } finally {
         editInFlight = false;
         setActionBusy(false);
@@ -9349,9 +9526,29 @@
     }
 
     function revertDraftEdits() {
-      if (!editFormSnapshot) return;
-      applyEditSnapshot(editFormSnapshot);
+      if (!editFormSnapshot && !coverSelectionIsDirty()) return;
+      if (editFormSnapshot) applyEditSnapshot(editFormSnapshot);
+      editRunReview.checked = false;
+      editRegenerateImage.checked = false;
+      pendingCoverImageId = savedCoverImageId;
+      const draft = pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null;
+      const saved = coverItemById(savedCoverImageId);
+      if (saved) {
+        applyDraftCover(saved.image_url, localizedTitle(draft, "desk.coverAlt"));
+      } else if (draft) {
+        applyDraftCover(draft.image_url, localizedTitle(draft, "desk.coverAlt"));
+      }
+      renderCoverHistory(coverHistoryItems, draft);
       setEditStatus(t("edit.reverted"));
+      syncEditSaveState(draft);
+    }
+
+    async function flushPendingCoverForDecision() {
+      if (!coverSelectionIsDirty()) return;
+      setEditStatus(t("edit.coverSwitching"));
+      await persistPendingCover();
+      const draft = pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null;
+      renderCoverHistory(coverHistoryItems, draft);
     }
 
     async function submitModeration(action, extras = null) {
@@ -9367,6 +9564,14 @@
       };
       setActionBusy(true);
       try {
+        if (
+          action === "approve"
+          || action === "regenerate"
+          || action === "regenerate_image"
+          || action === "regenerate_translation"
+        ) {
+          await flushPendingCoverForDecision();
+        }
         const path = actionPaths[action] || action;
         const data = await apiFetch(`/api/moderation/${encodeURIComponent(selectedDraftId)}/${path}`, {
           method: "POST",
@@ -9459,6 +9664,7 @@
       }
       setActionBusy(true);
       try {
+        await flushPendingCoverForDecision();
         await apiFetch(`/api/moderation/${encodeURIComponent(selectedDraftId)}/publish`, {
           method: "POST",
           body: JSON.stringify({}),
@@ -10287,6 +10493,24 @@
     regenerateTranslationBtn.addEventListener("click", () => submitModeration("regenerate_translation"));
     editSaveBtn.addEventListener("click", () => saveDraftEdits());
     editRevertBtn.addEventListener("click", () => revertDraftEdits());
+    [
+      editBodyRu, editBodyEn, editTextGuidance, editImageGuidance, editImagePrompt,
+    ].forEach((node) => {
+      node.addEventListener("input", () => syncEditSaveState());
+    });
+    editRunReview.addEventListener("change", () => syncEditSaveState());
+    editRegenerateImage.addEventListener("change", () => {
+      if (editRegenerateImage.checked && coverSelectionIsDirty()) {
+        pendingCoverImageId = savedCoverImageId;
+        const draft = pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null;
+        const saved = coverItemById(savedCoverImageId);
+        if (saved) {
+          applyDraftCover(saved.image_url, localizedTitle(draft, "desk.coverAlt"));
+        }
+        renderCoverHistory(coverHistoryItems, draft);
+      }
+      syncEditSaveState();
+    });
     reviewAgainBtn.addEventListener("click", () => runExtraReviewCycles());
     reviewRoundsInput.addEventListener("input", () => setReviewStatus(t("reviewAgain.hint")));
     generateDraftBtn.addEventListener("click", () => generateDraftNow());

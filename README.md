@@ -475,7 +475,10 @@ never stored and inventing one would lie about what produced the bytes.
 ### Switching between the covers a post already has
 
 Keeping the history is what makes it reversible. Every cover in the gallery except the
-one in force carries **Сделать обложкой**, and pressing it moves the post to that cover:
+one in force carries **Сделать обложкой**. Clicking the card previews that cover on the
+same draft immediately; **Сохранить правки** becomes active and is what persists the
+choice (`POST /select-image`). The button is inactive when the form and the selected
+cover match the last saved snapshot.
 
 - **Nothing is generated.** The bytes have been in `post_images` since the day they were
   made; the switch is a pointer move, and it costs no provider call. That is the whole

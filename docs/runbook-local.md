@@ -566,9 +566,11 @@ moderator already knows what is wrong and says so.
    recommendation for the text, a recommendation for the cover, and the image prompt.
    The prompt field shows *your* override, not the model's prompt -- see the gallery
    below for what the model actually sent.
-2. Edit any of them. `Сохранить правки` sends only the fields you changed; a body you
-   did not touch is left alone, while a recommendation you cleared is withdrawn.
-   `Вернуть сохранённое` puts the fields back the way the server holds them.
+2. Edit any of them. `Сохранить правки` is inactive until a field, a checkbox or the
+   selected cover differs from the last saved snapshot; after a successful save with
+   nothing left to send it goes inactive again. It sends only the fields you changed; a
+   body you did not touch is left alone, while a recommendation you cleared is withdrawn.
+   `Вернуть сохранённое` puts the fields (and the cover) back the way the server holds them.
 3. Tick `Прогнать по workflow: писатель -> редактор -> фактчекер` to send the saved text
    through the loop; the cycle count comes from the `Дополнительные циклы` card above.
    Tick `Пересобрать обложку` to rebuild the cover from the guidance and prompt you just
@@ -616,8 +618,12 @@ the parent's text, not to this one.
 cover you dislike is a prompt you can read and fix, rather than a regenerate to press
 again.
 
-Every cover except the one in force also carries **Сделать обложкой**. Press it and the
-post switches to that cover:
+Every cover except the one in force also carries **Сделать обложкой**. Click the card
+(or the button): the preview above the form and the gallery badge change immediately,
+without reloading and without switching to another draft. **Сохранить правки** becomes
+active. The server is not called yet.
+
+Press **Сохранить правки** to persist the choice. That is when the console calls:
 
 ```bash
 curl -sS -X POST "$BASE_URL/api/moderation/$DRAFT_ID/select-image"   -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json"   -d '{"image_id":42}'
@@ -625,9 +631,16 @@ curl -sS -X POST "$BASE_URL/api/moderation/$DRAFT_ID/select-image"   -H "X-Moder
 
 No provider is called -- the bytes have been stored since the day they were generated, so
 this is a pointer move. The cover being replaced stays in the list, so the switch is
-reversible in the same click. Verify that the cover above the form changes, that the
-badge `Сейчас на посте` moves to the card you picked, and that a published post shows the
-new cover on the public page without re-approval.
+reversible in the same click. Verify that after Save the badge `Сейчас на посте` sits on
+the card you picked, that **Сохранить правки** is inactive until the next edit, and that
+a published post shows the new cover on the public page without re-approval. Approve /
+Publish / Regenerate on the same draft persist a pending cover first, so the decision
+applies to the picture on screen.
+
+**Сохранить правки** is inactive when the form, the selected cover and the extra-action
+checkboxes match the last saved snapshot. Changing text, taking a prompt, picking another
+cover, or ticking a checkbox turns it back on. **Вернуть сохранённое** restores both the
+fields and the saved cover.
 
 Only a cover from *this* post's history can be chosen: the id is looked up in
 `post_image_links` scoped to the post, and that lookup is the authorisation. An id

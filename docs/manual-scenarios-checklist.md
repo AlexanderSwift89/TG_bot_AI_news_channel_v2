@@ -244,7 +244,7 @@ The pytest command is a focused automated baseline (including offline demo / RSS
 
 - [ ] moderator corrections to a draft
   1. Open a draft in **Editorial desk** and find the `Правки черновика` card. Verify the five fields are prefilled from the draft, and that the prompt field shows the moderator override (empty on a fresh draft) rather than the model's own prompt.
-  2. Rewrite a paragraph in the Russian body, leave every other field alone, and press `Сохранить правки`. Verify `200`, the new text on the card above, the text stored verbatim (no padding to `POST_BODY_MIN_CHARS`, no structure repair), and that the English edition was rebuilt.
+  2. Rewrite a paragraph in the Russian body, leave every other field alone, and press `Сохранить правки`. Verify `200`, the new text on the card above, the text stored verbatim (no padding to `POST_BODY_MIN_CHARS`, no structure repair), that the English edition was rebuilt, and that `Сохранить правки` is inactive until the next edit.
      ```bash
      curl -sS -X POST "$BASE_URL/api/moderation/$DRAFT_ID/edit" -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json" -d '{"request_id":"manual-edit-1","body_ru":"Технологии: свой заголовок\n\nСвой текст."}'
      ```
@@ -264,7 +264,7 @@ The pytest command is a focused automated baseline (including offline demo / RSS
      curl -sS "$BASE_URL/api/moderation/$DRAFT_ID/images" -H "X-Moderator-Token: $MODERATOR_TOKEN" | python -m json.tool
      ```
   2. Press `Взять промпт` on an older cover and verify its prompt lands in the editing field.
-  2a. Press `Сделать обложкой` on an older cover. Verify the cover above the form and on the public card both change, the `Сейчас на посте` badge moves to that card, no provider call is made (the prompt log gains nothing), and the cover you replaced is still in the list. Press it back and verify the switch is reversible.
+  2a. Press `Сделать обложкой` on an older cover (or click the card). Verify the cover above the form and the gallery badge change immediately without reloading the page and without switching to another draft, that `Сохранить правки` becomes active, and that `POST .../select-image` has not been called yet. Press `Сохранить правки`. Verify `200`, the `Сейчас на посте` badge on that card, that `Сохранить правки` is inactive, the cover on the public card if the post is published, no provider call (the prompt log gains nothing), and that the cover you replaced is still in the list. Pick it back, save, and verify the switch is reversible. Verify that Approve / Publish on the same draft with a pending (unsaved) cover persists that cover first.
   2b. Verify `metadata_json` now carries the chosen cover's `image_prompt`, `image_prompt_source` and `image_provider`, plus `image_selected_at` / `image_selected_by`, and that `image_generation_error` / `image_fallback` / `image_inherited_from` are gone. Verify the public subtitle credits the provider of the cover now in force.
   2c. Post the id of *another* post's cover to `POST /api/moderation/$DRAFT_ID/select-image` and verify `404` with the cover unchanged; verify `image_id: 0` answers `422` and a repeated `request_id` does not switch a second time. Verify the switch appears in the decision history as `select_image` and that the **Weekly digest** tab offers no such button.
   3. Verify the covers of a *different* draft do not appear in this gallery, including when both drafts were given a byte-identical cover by the offline provider.
