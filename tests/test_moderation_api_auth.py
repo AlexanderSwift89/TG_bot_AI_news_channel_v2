@@ -68,7 +68,7 @@ def test_web_ui_has_accessible_editorial_controls(settings, service) -> None:
     assert "alert(" not in response.text
     assert 'rel="icon"' in response.text
     assert 'href="/icon-192.png"' in response.text
-    assert 'sizes="256x256"' in response.text
+    assert 'sizes="192x192"' in response.text
 
 
 def test_brand_assets_are_served(settings, service) -> None:

@@ -340,8 +340,8 @@ CI загружает:
 
 - `dist/frontend/index.html`;
 - `dist/frontend/runtime-config.js`;
-- favicon-набор: `favicon.ico` (слои 32×32 и 256×256), `apple-touch-icon.png`,
-  `icon-192.png` (PNG 256×256, `rel="icon"` для выдачи), `icon-512.png`,
+- favicon-набор: `favicon.ico` (слой 32×32), `apple-touch-icon.png` (180×180),
+  `icon-192.png` (PNG 192×192, `rel="icon"` для выдачи), `icon-512.png` (512×512),
   `site.webmanifest`;
 - `dist/frontend/robots.txt`;
 - `dist/frontend/sitemap.xml`.
@@ -498,7 +498,7 @@ Smoke, среди прочего, читает `https://ainewsdesk.ru/runtime-co
 11. `https://ainewsdesk.ru/robots.txt` и
     `https://ainewsdesk.ru/sitemap.xml` возвращают `200 OK`.
 12. `https://ainewsdesk.ru/icon-192.png` и `https://ainewsdesk.ru/favicon.ico`
-    возвращают `200 OK`; главная содержит `rel="icon"` на PNG 256×256.
+    возвращают `200 OK`; главная содержит `rel="icon"` на PNG 192×192.
 13. `https://api.ainewsdesk.ru/robots.txt` запрещает обход API, а ответы API
     содержат `X-Robots-Tag: noindex, nofollow`.
 
@@ -522,7 +522,7 @@ findmnt /opt/signal-desk/data
 робот скачает `icon-192.png` / `favicon.ico` (обычно до двух недель; после
 переобхода Яндекс обещает около трёх дней). Google Search не берёт SVG —
 для сниппета нужен PNG ≥ 48×48, который главная отдаёт первым `rel="icon"`
-как `/icon-192.png` (256×256).
+как `/icon-192.png` (192×192).
 Если доступен `www.ainewsdesk.ru`, настройте постоянный редирект на канонический
 домен без `www`.
 

@@ -131,7 +131,7 @@ SSH-сессия. Сам по себе `ssh-keyscan` подлинность се
      `Caddyfile` и скриптов деплоя на ВМ;
    - *Deploy backend to Yandex Cloud* — бэкап SQLite, запуск нового образа,
      health-check, авто-откат при неудаче;
-   - *Build REG.RU frontend artifact* — генерация `index.html`, `runtime-config.js`, favicon, `robots.txt` и `sitemap.xml`;
+   - *Build REG.RU frontend artifact* — сборка `index.html`, `runtime-config.js`, копирование favicon-набора из `app/static/`, `robots.txt` и `sitemap.xml`;
    - *Deploy frontend to REG.RU over SFTP* — загрузка статики сайта;
    - *Verify public deployment* — публичный smoke-тест API и сайта, включая
      `runtime-config.js` (`apiBaseUrl`, нет `demoLoginEnabled`,

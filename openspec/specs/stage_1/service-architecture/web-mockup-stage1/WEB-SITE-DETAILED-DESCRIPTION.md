@@ -293,18 +293,23 @@ Pipeline limitation: backend не хранит runs. И `/latest`, и `/{run_id}
 
 В `app/static/` и в production-артефакте REG.RU только канонические файлы:
 
-- `icon-192.png` — 256×256, первый `rel="icon"` для Google Search / Яндекса;
-- `favicon.ico` — слои 32×32 и 256×256;
-- `icon-512.png`, `apple-touch-icon.png` — тот же 256×256 растр;
-- `site.webmanifest`;
+- `icon-192.png` — 192×192, первый `rel="icon"` для Google Search / Яндекса
+  (сторона кратна 48);
+- `favicon.ico` — слой 32×32;
+- `icon-512.png` — 512×512, PWA и Open Graph;
+- `apple-touch-icon.png` — 180×180, непрозрачный растр для домашнего экрана iOS;
+- `site.webmanifest` (`sizes` совпадают с PNG);
 - `robots.txt`, разрешающий обход frontend и указывающий sitemap;
 - `sitemap.xml` с канонической главной `https://ainewsdesk.ru/`;
 - `theme-color: #f4f1ea`.
 
-SVG и промежуточные `*_new` файлы в каталоге не хранятся. Пересборка копий:
-`python scripts/generate_favicons.py`. После деплоя иконка в выдаче появляется
-только после обхода: Яндекс Вебмастер → Переобход страниц; Google Search Console
-→ проверка URL главной. До обхода в сниппете может быть глобус.
+Исходник знака — `scripts/favicon-source.png`. Белая кайма по скруглению
+срезается, затем растры собираются по ролям:
+`python scripts/generate_favicons.py`. Деплой копирует уже записанные файлы
+из `app/static/` и скрипт заново не запускает. После деплоя иконка в выдаче
+появляется только после обхода: Яндекс Вебмастер → Переобход страниц;
+Google Search Console → проверка URL главной. До обхода в сниппете может быть
+глобус.
 
 ### Брейкпоинты
 

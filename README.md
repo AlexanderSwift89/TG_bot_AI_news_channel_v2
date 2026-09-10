@@ -57,10 +57,11 @@ durable single scheduler/worker.
 
 The REG.RU artifact includes `robots.txt`, `sitemap.xml`, canonical/Open Graph
 metadata, Schema.org `WebSite` markup, and a PNG favicon (`/icon-192.png`,
-256×256, linked as `rel="icon"`) for `https://ainewsdesk.ru/`. Google Search
-does not accept SVG favicons in results; the 256×256 PNG and a 256×256 ICO
-layer are the assets crawlers can show instead of the generic globe. The
-deployment smoke test verifies the SEO files and the search favicon URLs.
+192×192, linked as `rel="icon"`) for `https://ainewsdesk.ru/`. Google Search
+does not accept SVG favicons in results; a PNG whose side is a multiple of 48
+(here 192) is the asset crawlers can show instead of the generic globe. The
+tab fallback is `/favicon.ico` (32×32). The deployment smoke test verifies the
+SEO files and the search favicon URLs.
 Caddy returns a restrictive `robots.txt` and `X-Robots-Tag: noindex, nofollow`
 for `https://api.ainewsdesk.ru`, so only the public frontend is indexable.
 

@@ -266,7 +266,7 @@ Compatibility/ops-маршруты: `GET /feed`, `GET /moderation/drafts`, `GET 
 curl -i http://127.0.0.1:8000/
 ```
 
-Ожидаемо: `200 OK` и HTML с брендом **AI News Desk**, диалогом `authDialog` и без полей логина в шапке. Favicon: `/icon-192.png` (PNG 256×256 для поисковой выдачи), `/favicon.ico`.
+Ожидаемо: `200 OK` и HTML с брендом **AI News Desk**, диалогом `authDialog` и без полей логина в шапке. Favicon: `/icon-192.png` (PNG 192×192 для поисковой выдачи), `/favicon.ico` (32×32).
 
 ### 6.1 Базовая доступность
 
