@@ -552,8 +552,6 @@
 
     .archive-item:last-child { padding-bottom: 0; border-bottom: 0; }
     .archive-item .title {
-      width: 100%;
-      max-width: none;
       font-size: clamp(26px, 3.4vw, 44px);
     }
 
@@ -646,6 +644,18 @@
       line-height: 1.02;
       letter-spacing: -0.035em;
       text-wrap: balance;
+    }
+
+    /* Post headlines share `.title` with cabinet section headings. The 22ch
+       magazine cap is for those short labels; material titles on the feed,
+       the desk and the digest preview span the card, including after a
+       moderator rewrite. The exception follows the general rule so a later
+       equally specific `.title` declaration cannot recapture them. */
+    .archive-item .title,
+    #draftTitle,
+    #digestTitle {
+      width: 100%;
+      max-width: none;
     }
 
     .meta {

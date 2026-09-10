@@ -6,6 +6,7 @@ than a rendered page: what the file does not contain, no browser can draw.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,6 +63,24 @@ def _i18n_block(html: str, language: str) -> str:
     start = html.index(f"{language}: {{", html.index("const I18N"))
     end = html.index("\n      },", start)
     return html[start:end]
+
+
+def test_desk_headline_spans_the_card_like_archive_posts() -> None:
+    """The magazine 22ch cap on `.title` must not apply to the post preview.
+
+    Archive cards already override it; the desk and digest preview share the
+    same class and otherwise stack a rewritten headline into a left column.
+    The exception must follow the general cap so cascade order, not only
+    selector weight, keeps a later `.title` rule from recapturing them.
+    """
+
+    html = _index_html()
+    match = re.search(
+        r"\.archive-item \.title,\s*#draftTitle,\s*#digestTitle\s*\{[^}]*max-width:\s*none",
+        html,
+    )
+    assert match is not None
+    assert html.index("max-width: 22ch") < match.start()
 
 
 def test_the_desk_carries_a_correction_form_with_all_four_kinds_of_edit() -> None:

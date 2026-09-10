@@ -571,6 +571,8 @@ moderator already knows what is wrong and says so.
    nothing left to send it goes inactive again. It sends only the fields you changed; a
    body you did not touch is left alone, while a recommendation you cleared is withdrawn.
    `Вернуть сохранённое` puts the fields (and the cover) back the way the server holds them.
+   After the save the headline above the cover spans the card, as on **Public feed**,
+   and does not collapse into a narrow left-hand column.
 3. Tick `Прогнать по workflow: писатель -> редактор -> фактчекер` to send the saved text
    through the loop; the cycle count comes from the `Дополнительные циклы` card above.
    Tick `Пересобрать обложку` to rebuild the cover from the guidance and prompt you just

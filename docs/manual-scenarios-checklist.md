@@ -244,7 +244,7 @@ The pytest command is a focused automated baseline (including offline demo / RSS
 
 - [ ] moderator corrections to a draft
   1. Open a draft in **Editorial desk** and find the `Правки черновика` card. Verify the five fields are prefilled from the draft, and that the prompt field shows the moderator override (empty on a fresh draft) rather than the model's own prompt.
-  2. Rewrite a paragraph in the Russian body, leave every other field alone, and press `Сохранить правки`. Verify `200`, the new text on the card above, the text stored verbatim (no padding to `POST_BODY_MIN_CHARS`, no structure repair), that the English edition was rebuilt, and that `Сохранить правки` is inactive until the next edit.
+  2. Rewrite a paragraph in the Russian body, leave every other field alone, and press `Сохранить правки`. Verify `200`, the new text on the card above, the text stored verbatim (no padding to `POST_BODY_MIN_CHARS`, no structure repair), that the English edition was rebuilt, that `Сохранить правки` is inactive until the next edit, and that the headline above the form still spans the card like a public post rather than stacking into a narrow left-hand column.
      ```bash
      curl -sS -X POST "$BASE_URL/api/moderation/$DRAFT_ID/edit" -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json" -d '{"request_id":"manual-edit-1","body_ru":"Технологии: свой заголовок\n\nСвой текст."}'
      ```
