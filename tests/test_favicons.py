@@ -14,6 +14,7 @@ from scripts.generate_favicons import (
     decode_png,
     encode_png,
     ico_layer_sizes,
+    ico_png_layers,
     png_dimensions,
     trim_white_matte,
     write_ico,
@@ -95,9 +96,17 @@ def test_assemble_canonical_favicons_writes_role_sizes(tmp_path: Path) -> None:
     assemble_canonical_favicons(tmp_path)
     for filename, size in ICON_ROLES.items():
         generated = (tmp_path / filename).read_bytes()
-        assert generated == (STATIC_DIR / filename).read_bytes()
+        committed = (STATIC_DIR / filename).read_bytes()
         assert png_dimensions(generated) == (size, size)
-    assert ico_layer_sizes((tmp_path / "favicon.ico").read_bytes()) == [ICO_SIZE]
+        # zlib 1.2 (CI Python 3.11) and zlib-ng (newer CPython) emit different
+        # IDAT bytes for the same pixels; compare the decoded raster.
+        assert decode_png(generated) == decode_png(committed)
+    generated_ico = (tmp_path / "favicon.ico").read_bytes()
+    committed_ico = (STATIC_DIR / "favicon.ico").read_bytes()
+    assert ico_layer_sizes(generated_ico) == [ICO_SIZE]
+    generated_layers = dict(ico_png_layers(generated_ico))
+    committed_layers = dict(ico_png_layers(committed_ico))
+    assert decode_png(generated_layers[ICO_SIZE]) == decode_png(committed_layers[ICO_SIZE])
 
 
 def test_trimmed_source_has_no_white_edge_matte() -> None:

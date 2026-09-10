@@ -3,7 +3,8 @@
 Source artwork is `scripts/favicon-source.png` (256×256 brand mark).
 White matte along the rounded edge is punched to transparency, then the mark
 is scaled to each role. Deploy copies the committed rasters from `app/static/`;
-it does not rerun this script.
+it does not rerun this script. IDAT bytes can differ across Python/zlib builds
+(CI is 3.11, some workstations use zlib-ng); the raster pixels are the contract.
 
 - `icon-192.png` — 192×192 search / PWA PNG (`rel="icon"`, multiple of 48)
 - `icon-512.png` — 512×512 PWA / Open Graph PNG
