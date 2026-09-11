@@ -51,9 +51,11 @@ workflow автор → редактор → фактчекер, выбирае�
 - **Схема.** Новых таблиц нет. Инструкции пишутся в уже существующий
   `weekly_summaries.metadata_json`. Обложки по-прежнему в `post_images` /
   `post_image_links`.
-- **API.** Два новых POST под `moderator_auth`. Сериализация дайджеста отдаёт
-  guidance-поля. Существующие `review` / `regenerate-image` не меняют контракт:
-  они уже читают эти ключи.
+- **API.** Два новых POST под `moderator_auth`
+  (`/digests/{week_key}/edit` и `/digests/{week_key}/select-image`). Снимок
+  `tests/test_auth_matrix.py` учитывает их в ведре editorial-маршрутов.
+  Сериализация дайджеста отдаёт guidance-поля. Существующие `review` /
+  `regenerate-image` не меняют контракт: они уже читают эти ключи.
 - **Кабинет.** Вкладка Weekly digest; i18n ключи `edit.*` переиспользуются.
 - **Расписание / квота / модерационный gate.** Не затрагиваются.
 - **Стоимость.** `run_review` и `regenerate_image` — те же провайдерные вызовы,

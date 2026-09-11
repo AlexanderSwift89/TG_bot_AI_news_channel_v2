@@ -23,8 +23,8 @@ hypothetical: `admin_auth`'s own docstring claims it is built on
 suite did not notice.
 
 The matrix asserts behaviour on samples; `test_the_gate_inventory_matches_the_recorded_shape`
-and `test_the_admin_gate_always_carries_its_base_gate` assert structure on all 98
-routes. Both halves are needed: the first catches a route behind the wrong gate,
+and `test_the_admin_gate_always_carries_its_base_gate` assert structure on every
+registered route. Both halves are needed: the first catches a route behind the wrong gate,
 the second catches a gate that is still declared but no longer reachable.
 """
 
@@ -301,15 +301,16 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     for gates in _gate_map(app).values():
         counts[gates] = counts.get(gates, 0) + 1
 
-    # 67 = 50, plus the eight publication-surface routes, plus the five
-    # generation-tuning ones, plus the four for moderator corrections: the edit
-    # form, the two cover histories it reads, and the switch between covers.
+    # 69 = 50, plus the eight publication-surface routes, plus the five
+    # generation-tuning ones, plus the six for moderator corrections: the daily
+    # and digest edit forms, the two cover histories they read, and the two
+    # switches between covers.
     # Publishing to a surface is editorial work and sits with the Publish button
     # it stands next to; choosing the model and its parameters sits with the
     # provider selector, which has always been moderator-level rather than
-    # admin-level. Editing a draft is the most editorial act there is, so it sits
-    # with them.
-    assert counts[frozenset({"moderator_auth"})] == 67
+    # admin-level. Editing a draft or a digest is the most editorial act there
+    # is, so it sits with them.
+    assert counts[frozenset({"moderator_auth"})] == 69
     # 31 ungated: the public feed, the health probes, the static assets,
     # `/api/images/{image_id}` -- which serves cover bytes and is deliberately
     # open, the cover being part of every published post -- and the three added

@@ -54,7 +54,7 @@
 
 ## 5. Верификация
 
-- [x] 5.1 Прогнать `pytest tests/test_digest_editing.py tests/test_digest_cover_selection.py tests/test_digest_editing_ui.py tests/test_draft_editing_ui.py tests/test_weekly_digest_regeneration.py tests/test_weekly_digest_ui.py tests/test_cover_binding.py tests/test_cover_selection.py`.
+- [x] 5.1 Прогнать `pytest tests/test_digest_editing.py tests/test_digest_cover_selection.py tests/test_digest_editing_ui.py tests/test_draft_editing_ui.py tests/test_weekly_digest_regeneration.py tests/test_weekly_digest_ui.py tests/test_cover_binding.py tests/test_cover_selection.py tests/test_auth_matrix.py`.
 - [x] 5.2 Убедиться, что change не трогает SLA, RU/EN-квоту, анти-дубли
       `source_links` и календарное правило будни/суббота/воскресенье.
       GitHub Actions подхватывает pytest; отдельный workflow и деплой в
