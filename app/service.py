@@ -74,6 +74,7 @@ from app.generation_profile import (
     default_preset,
     effective_image_preset,
     effective_text_preset,
+    hydrate_preset_for_editor,
     image_parameter_specs,
     parse_profile,
     serialize_profile,
@@ -650,9 +651,12 @@ class AINewsService:
             # so the range it enforces and the range the server enforces are the
             # same table read twice rather than two tables kept in step by hand.
             "parameter_specs": {
-                "text": [spec.as_dict() for spec in text_parameter_specs()],
-                "image": [spec.as_dict() for spec in image_parameter_specs()],
+                "text": [spec.as_dict(self.settings) for spec in text_parameter_specs()],
+                "image": [spec.as_dict(self.settings) for spec in image_parameter_specs()],
             },
+            "editor_preset": hydrate_preset_for_editor(
+                default_preset(self.settings), self.settings
+            ).as_dict(),
             "model_options": {
                 provider: [dict(model) for model in builtin_models(provider)]
                 for provider in ("deepseek", "gigachat", "yandexart")
@@ -694,7 +698,7 @@ class AINewsService:
         and a partial write could leave the active preset pointing at something
         the same request deleted.
         """
-        profile = validate_profile_payload(payload, self.settings)
+        profile = validate_profile_payload(payload, self.settings, hydrate=True)
         self.db.write_runtime_setting(
             GENERATION_PROFILE_SETTING_KEY, serialize_profile(profile), actor
         )

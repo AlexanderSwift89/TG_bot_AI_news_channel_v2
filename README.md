@@ -629,11 +629,13 @@ call and the cover independently; editorial review, topic selection and translat
 standard sampling so a warm authoring profile cannot break JSON the rest of the pipeline has
 to parse.
 
-- **Model subtype** is a seeded dropdown plus a free-text field. The seed lists what this release
-  knows about (`deepseek-v4-flash`/`-pro`/`-flash-vision-exp`, the `GigaChat-2-*` family,
-  `aliceai-image-art-3.0`); a saved value is validated by *shape*, never against that list, so a
-  model the provider ships later needs no release. **Обновить список моделей** asks each provider's
-  `GET /models` what it actually serves right now, and stores nothing.
+- **Model subtype** is a seeded dropdown plus a free-text field, always showing a concrete
+  id (the configured model or a catalogue entry) rather than a blank “as configured” option.
+  The seed lists what this release knows about (`deepseek-v4-flash`/`-pro`/`-flash-vision-exp`,
+  the `GigaChat-2-*` family, `aliceai-image-art-3.0`); a saved value is validated by *shape*,
+  never against that list, so a model the provider ships later needs no release.
+  **Обновить список моделей** asks each provider's `GET /models` what it actually serves
+  right now, and stores nothing.
 - **Parameters**, per network: `temperature`, `top_p`, `max_tokens`, DeepSeek's `thinking` /
   `reasoning_effort`, GigaChat's `repetition_penalty`, and for the cover the size, the style and the
   prompt length. `presence_penalty` and `frequency_penalty` are deliberately absent -- DeepSeek
@@ -641,6 +643,10 @@ to parse.
 - **Bounds live in one table.** The API returns the parameter specs and the console builds its
   `min`/`max`/`step` from them, so the range it enforces and the range the server enforces cannot
   drift apart. An out-of-range value is refused with a moderator-readable Russian `detail`.
+  Visible fields in the dialog are filled with editor defaults (`temperature` 0.2, `top_p` 1.0,
+  `max_tokens` 16384, DeepSeek `thinking` enabled / `reasoning_effort` high, cover knobs from
+  `.env`). Saving a custom preset writes those values. The computed standard preset still omits
+  optional fields on the wire until it is copied.
 - **Presets:** up to 25, named by the moderator, stored in `runtime_settings` and shared by every
   moderator. `Стандартный` is *computed* from `.env` rather than stored, which is why it cannot be
   edited or deleted and why **Вернуть стандартные** always has something to return to. Tune the
@@ -655,14 +661,15 @@ to parse.
   translations (post, digest, source titles) always send temperature 0.2 and, on DeepSeek,
   `thinking: disabled` so V4 cannot think by default on JSON-shaped calls. The authoring
   call (`post_summary`, digest, revisions, image prompt) keeps the custom preset. DeepSeek
-  V4 keeps thinking on until the preset sets `disabled` — omitting the field is not off.
-  Authoring then waits the cover budget (120s by default); a 40s cut-off returns
-  `TimeoutError` and skips editorial review. Reasoning tokens count against the same
-  `max_tokens` as the visible answer: a low cap with thinking on returns HTTP 200, empty
-  `content` and skips editorial review. The service lifts an authoring cap below 16384 when
-  thinking is on (including V4's default); leaving `max_tokens` unset uses the provider
-  default. `reasoning_effort` is a top-level request field, not nested inside `thinking`.
-  Prefer `deepseek-v4-flash` or `-pro` for post text; `-flash-vision-exp` is a vision model.
+  V4 keeps thinking on unless the preset sets `disabled`. The dialog defaults the control to
+  `enabled` rather than leaving it blank. Authoring then waits the cover budget (120s by
+  default); a 40s cut-off returns `TimeoutError` and skips editorial review. Reasoning tokens
+  count against the same `max_tokens` as the visible answer: a low cap with thinking on
+  returns HTTP 200, empty `content` and skips editorial review. The service lifts an
+  authoring cap below 16384 when thinking is on (including V4's default); a newly saved
+  preset stores 16384 so the field is never empty. `reasoning_effort` is a top-level request
+  field, not nested inside `thinking`. Prefer `deepseek-v4-flash` or `-pro` for post text;
+  `-flash-vision-exp` is a vision model.
 - **Nothing changes until something is saved.** With no stored preset the request body is
   byte-for-byte the one the service sent before this feature existed -- the two messages, the 0.2
   temperature that used to be hardcoded, and the model id. Pinned by

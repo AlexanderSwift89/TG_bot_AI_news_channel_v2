@@ -33,6 +33,7 @@ from app.generation_profile import (
     builtin_models,
     default_preset,
     effective_text_preset,
+    hydrate_preset_for_editor,
     parse_profile,
     resolve_text_params,
     thinking_on_for_call,
@@ -461,6 +462,16 @@ def test_the_response_carries_the_bounds_the_console_renders_from() -> None:
     assert specs["temperature"]["minimum"] == 0.0
     assert specs["temperature"]["maximum"] == 2.0
     assert specs["temperature"]["default"] == 0.2
+    assert specs["temperature"]["editor_default"] == 0.2
+    assert specs["top_p"]["editor_default"] == 1.0
+    assert specs["max_tokens"]["editor_default"] == THINKING_SAFE_MAX_TOKENS
+    assert specs["thinking"]["editor_default"] == "enabled"
+    assert specs["reasoning_effort"]["editor_default"] == "high"
+    assert specs["repetition_penalty"]["editor_default"] == 1.0
+    image_specs = {spec["name"]: spec for spec in payload["parameter_specs"]["image"]}
+    assert image_specs["image_size"]["editor_default"] == "1024x1024"
+    assert image_specs["image_style"]["editor_default"] == "digital illustration"
+    assert image_specs["image_prompt_max_chars"]["editor_default"] == 500
     assert specs["temperature"]["minimum_by_provider"]["gigachat"] == 0.01
     assert specs["max_tokens"]["maximum"] == MAX_TOKENS_LIMIT
     assert payload["limits"]["max_presets"] == MAX_PRESETS
@@ -468,6 +479,114 @@ def test_the_response_carries_the_bounds_the_console_renders_from() -> None:
     assert "deepseek-v4-flash" in {
         model["id"] for model in payload["model_options"]["deepseek"]
     }
+
+
+def test_editor_preset_is_hydrated_and_default_preset_stays_empty() -> None:
+    """The console needs filled fields; the generator must not start sending them."""
+    service = build_service(
+        tuning_settings(content_provider="deepseek", deepseek_model="deepseek-v4-flash")
+    )
+
+    payload = service.generation_profile()
+    default = payload["default_preset"]
+    editor = payload["editor_preset"]
+
+    assert default["text_params"] == {}
+    assert default["content_model"] == ""
+    assert editor["content_model"] == "deepseek-v4-flash"
+    assert editor["text_params"]["temperature"] == 0.2
+    assert editor["text_params"]["top_p"] == 1.0
+    assert editor["text_params"]["max_tokens"] == THINKING_SAFE_MAX_TOKENS
+    assert editor["text_params"]["thinking"] == "enabled"
+    assert editor["text_params"]["reasoning_effort"] == "high"
+    assert "repetition_penalty" not in editor["text_params"]
+
+
+def test_saving_a_sparse_preset_materializes_editor_defaults() -> None:
+    service = build_service(
+        tuning_settings(content_provider="deepseek", deepseek_model="deepseek-v4-pro")
+    )
+
+    result = service.update_generation_profile(
+        {"presets": [preset_payload(content_provider="deepseek")]},
+        actor="moderator",
+    )
+    saved = result["presets"][0]
+
+    assert saved["content_model"] == "deepseek-v4-pro"
+    assert saved["text_params"]["thinking"] == "enabled"
+    assert saved["text_params"]["max_tokens"] == THINKING_SAFE_MAX_TOKENS
+    assert saved["id"] == "warm"
+
+
+def test_gigachat_editor_preset_fills_its_own_knobs() -> None:
+    service = build_service(tuning_settings(content_provider="gigachat"))
+    editor = service.generation_profile()["editor_preset"]
+
+    assert editor["text_params"]["repetition_penalty"] == 1.0
+    assert editor["text_params"]["temperature"] == 0.2
+    assert "thinking" not in editor["text_params"]
+
+
+def test_saving_an_image_preset_fills_cover_knobs() -> None:
+    service = build_service(tuning_settings(image_provider="yandexart"))
+
+    saved = service.update_generation_profile(
+        {"presets": [preset_payload(image_provider="yandexart")]},
+        actor="moderator",
+    )["presets"][0]
+
+    assert saved["image_model"] == "aliceai-image-art-3.0"
+    assert saved["image_params"]["image_size"] == "1024x1024"
+    assert saved["image_params"]["image_style"] == "digital illustration"
+    assert saved["image_params"]["image_prompt_max_chars"] == 500
+
+
+def test_parsing_a_sparse_preset_does_not_hydrate_generation() -> None:
+    """Old documents stay sparse on the wire until the moderator saves them."""
+    settings = tuning_settings(
+        content_provider="deepseek", deepseek_model="deepseek-v4-flash"
+    )
+    stored = json.dumps(
+        {
+            "active_preset_id": "warm",
+            "presets": [
+                preset_payload(
+                    content_provider="deepseek",
+                    text_params={"temperature": 0.7},
+                )
+            ],
+        },
+        ensure_ascii=False,
+    )
+
+    preset = parse_profile(stored, settings).presets[0]
+    resolved = resolve_text_params(preset, "deepseek")
+
+    assert preset.text_params == {"temperature": 0.7}
+    assert resolved == {"temperature": 0.7}
+    assert "top_p" not in resolved
+    assert "max_tokens" not in resolved
+
+
+def test_hydrate_clamps_gigachat_temperature_off_the_floor() -> None:
+    settings = tuning_settings()
+    preset = GenerationPreset(
+        id="p",
+        name="P",
+        content_provider="gigachat",
+        content_model="",
+        image_provider="local",
+        image_model="",
+        text_params={"temperature": 0.0},
+        image_params={},
+    )
+
+    filled = hydrate_preset_for_editor(preset, settings)
+
+    assert filled.text_params["temperature"] == 0.01
+    assert filled.name == "P"
+    assert filled.id == "p"
 
 
 def test_an_invalid_profile_is_refused_with_422_and_the_russian_reason() -> None:

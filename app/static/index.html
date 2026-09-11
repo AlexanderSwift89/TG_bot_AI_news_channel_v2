@@ -3498,13 +3498,13 @@
         "tuning.sectionImage": "Изображение",
         "tuning.network": "Нейросеть",
         "tuning.model": "Подтип модели",
-        "tuning.modelInherit": "Как в конфигурации",
         "tuning.modelCustom": "Указать вручную",
         "tuning.modelCustomLabel": "Идентификатор модели",
         "tuning.onlyFor": "только {provider}",
         "tuning.rangeNumber": "от {min} до {max}",
         "tuning.rangeDefault": "по умолчанию {value}",
-        "tuning.rangeUnset": "не отправляется, пока не задано",
+        "tuning.localNoParams": "У Local нет параметров запроса и подтипа модели.",
+        "tuning.sparseSaveHint": "Первое сохранение запишет все видимые поля, даже если старый пресет был неполным.",
         "tuning.standardName": "Стандартный",
         "tuning.standardHint": "Стандартный пресет вычисляется из конфигурации: его нельзя изменить или удалить, но к нему всегда можно вернуться. Измените параметры и укажите название, чтобы сохранить их отдельным пресетом.",
         "tuning.customHint": "Активен пресет «{name}». Настройки применяются к следующей генерации.",
@@ -3516,8 +3516,7 @@
         "tuning.bothLockedHint": "Пресет «{name}» не меняет ни текст, ни обложку — оба движка остаются стандартными.",
         "tuning.localReviewHint": "Провайдер текста — Local: редакторская проверка выполняться не будет.",
         "tuning.thinkingBudgetHint": "При включённом рассуждении сервис поднимет max_tokens минимум до {min}: иначе модель потратит бюджет на thinking и редакторский цикл не стартует.",
-        "tuning.thinkingUnset": "как у провайдера (у V4 включено)",
-        "tuning.thinkingDefaultOn": "У DeepSeek V4 рассуждение включено, пока не выбрано disabled. Авторский вызов ждёт до бюджета обложки, иначе сеть обрывается по таймауту и проверка не стартует.",
+        "tuning.thinkingDefaultOn": "У DeepSeek V4 рассуждение включено по умолчанию. Авторский вызов ждёт до бюджета обложки, иначе сеть обрывается по таймауту и проверка не стартует.",
         "tuning.loadFailed": "Не удалось загрузить пресеты.",
         "tuning.authRequired": "Требуется вход модератора.",
         "tuning.saved": "Пресеты сохранены.",
@@ -4150,13 +4149,13 @@
         "tuning.sectionImage": "Image",
         "tuning.network": "Network",
         "tuning.model": "Model subtype",
-        "tuning.modelInherit": "As configured",
         "tuning.modelCustom": "Enter manually",
         "tuning.modelCustomLabel": "Model identifier",
         "tuning.onlyFor": "{provider} only",
         "tuning.rangeNumber": "from {min} to {max}",
         "tuning.rangeDefault": "default {value}",
-        "tuning.rangeUnset": "not sent until set",
+        "tuning.localNoParams": "Local has no request parameters and no model subtype.",
+        "tuning.sparseSaveHint": "The first save writes every visible field, even if the old preset was sparse.",
         "tuning.standardName": "Standard",
         "tuning.standardHint": "The standard preset is computed from the configuration: it cannot be edited or deleted, and you can always come back to it. Change the parameters and give it a name to save them as a preset of your own.",
         "tuning.customHint": "Preset {name} is active. The settings apply to the next generation.",
@@ -4168,8 +4167,7 @@
         "tuning.bothLockedHint": "Preset {name} changes neither text nor cover — both engines stay standard.",
         "tuning.localReviewHint": "The text provider is Local: editorial review will not run.",
         "tuning.thinkingBudgetHint": "With reasoning on, the service raises max_tokens to at least {min}: otherwise the model spends the budget on thinking and editorial review never starts.",
-        "tuning.thinkingUnset": "provider default (on for V4)",
-        "tuning.thinkingDefaultOn": "DeepSeek V4 keeps thinking on until you choose disabled. The authoring call waits up to the cover timeout; a 40s cut-off returns TimeoutError and skips review.",
+        "tuning.thinkingDefaultOn": "DeepSeek V4 keeps thinking on by default. The authoring call waits up to the cover timeout; a 40s cut-off returns TimeoutError and skips review.",
         "tuning.loadFailed": "Could not load the presets.",
         "tuning.authRequired": "Moderator sign-in required.",
         "tuning.saved": "Presets saved.",
@@ -8170,6 +8168,67 @@
       };
     }
 
+    function tuningKnobProvider(named, side) {
+      if (named && named !== "auto") return named;
+      if (!providerSettings) return named || "";
+      return side === "text"
+        ? (providerSettings.effective_content_provider || named || "")
+        : (providerSettings.effective_image_provider || named || "");
+    }
+
+    function tuningEditorDefault(spec) {
+      if (spec.editor_default !== null && spec.editor_default !== undefined && spec.editor_default !== "") {
+        return spec.editor_default;
+      }
+      if (spec.default !== null && spec.default !== undefined) return spec.default;
+      return null;
+    }
+
+    function tuningCoerceParam(spec, raw) {
+      if (spec.kind === "int") return parseInt(raw, 10);
+      if (spec.kind === "float") return parseFloat(raw);
+      return raw;
+    }
+
+    function hydrateTuningDraft(draft) {
+      if (!draft || !tuningProfile) return draft;
+      const specs = tuningSpecs();
+      const textProvider = tuningKnobProvider(draft.content_provider, "text");
+      const imageProvider = tuningKnobProvider(draft.image_provider, "image");
+      const models = tuningProfile.effective_models || {};
+      if (!draft.content_model && textProvider && textProvider !== "local") {
+        draft.content_model = models[textProvider] || "";
+      }
+      if (!draft.image_model && imageProvider && imageProvider !== "local") {
+        draft.image_model = models[imageProvider] || "";
+      }
+      const fill = (specList, params, provider) => {
+        (specList || []).forEach((spec) => {
+          if (!provider || provider === "local") return;
+          if (spec.providers && spec.providers.length && spec.providers.indexOf(provider) < 0) {
+            return;
+          }
+          const current = params[spec.name];
+          if (current === undefined || current === null || current === "") {
+            const fallback = tuningEditorDefault(spec);
+            if (fallback !== null && fallback !== undefined && fallback !== "") {
+              params[spec.name] = tuningCoerceParam(spec, fallback);
+            }
+            return;
+          }
+          if (spec.kind === "float" || spec.kind === "int") {
+            const min = tuningEffectiveMinimum(spec, provider);
+            if (min !== null && min !== undefined && Number(params[spec.name]) < min) {
+              params[spec.name] = spec.kind === "int" ? parseInt(min, 10) : Number(min);
+            }
+          }
+        });
+      };
+      fill(specs.text, draft.text_params, textProvider);
+      fill(specs.image, draft.image_params, imageProvider);
+      return draft;
+    }
+
     // A preset id has to satisfy `^[a-z0-9_]{2,40}$`, and the name is Cyrillic
     // far more often than not, so the id is derived the way a topic slug is
     // rather than asked for a second time.
@@ -8207,14 +8266,33 @@
       if (min !== null && spec.maximum !== null) {
         parts.push(t("tuning.rangeNumber", { min, max: spec.maximum }));
       }
-      parts.push(
-        spec.default === null || spec.default === undefined
-          ? (spec.name === "thinking" ? t("tuning.thinkingUnset") : t("tuning.rangeUnset"))
-          : t("tuning.rangeDefault", { value: spec.default }),
-      );
+      const shown = tuningEditorDefault(spec);
+      if (shown !== null && shown !== undefined && shown !== "") {
+        parts.push(t("tuning.rangeDefault", { value: shown }));
+      }
       const hint = currentLanguage === "en" ? spec.hint_en : spec.hint_ru;
       if (hint) parts.push(hint);
       return parts.join(" · ");
+    }
+
+    function assignTuningParam(spec, params, provider, input) {
+      const raw = input.value.trim();
+      if (!raw) {
+        const fallback = tuningEditorDefault(spec);
+        if (fallback === null || fallback === undefined || fallback === "") return;
+        params[spec.name] = tuningCoerceParam(spec, fallback);
+        const min = tuningEffectiveMinimum(spec, provider);
+        if ((spec.kind === "float" || spec.kind === "int") && min !== null && min !== undefined && Number(params[spec.name]) < min) {
+          params[spec.name] = spec.kind === "int" ? parseInt(min, 10) : Number(min);
+        }
+        input.value = String(params[spec.name]);
+        return;
+      }
+      if (spec.kind === "float" || spec.kind === "int") {
+        params[spec.name] = spec.kind === "int" ? parseInt(raw, 10) : parseFloat(raw);
+      } else {
+        params[spec.name] = raw;
+      }
     }
 
     function buildTuningParamField(spec, params, provider, enabled) {
@@ -8229,12 +8307,6 @@
       let input;
       if (spec.kind === "enum") {
         input = document.createElement("select");
-        const blank = document.createElement("option");
-        blank.value = "";
-        blank.textContent = spec.name === "thinking"
-          ? t("tuning.thinkingUnset")
-          : t("tuning.rangeUnset");
-        input.appendChild(blank);
         (spec.choices || []).forEach((choice) => {
           const option = document.createElement("option");
           option.value = choice;
@@ -8268,21 +8340,40 @@
       input.id = id;
       input.disabled = !enabled;
       const stored = params[spec.name];
-      input.value = stored === undefined || stored === null ? "" : String(stored);
+      const fallback = tuningEditorDefault(spec);
+      const allowed = spec.kind === "enum" ? (spec.choices || []) : null;
+      const usable = stored === undefined || stored === null || stored === ""
+        || (allowed && allowed.indexOf(String(stored)) < 0)
+        ? fallback
+        : stored;
+      input.value = usable === null || usable === undefined || usable === ""
+        ? ""
+        : String(usable);
+      if (
+        (stored === undefined || stored === null || stored === "" || (allowed && allowed.indexOf(String(stored)) < 0))
+        && usable !== null && usable !== undefined && usable !== ""
+      ) {
+        params[spec.name] = spec.kind === "enum" ? usable : tuningCoerceParam(spec, usable);
+      }
 
       const range = document.createElement("p");
       range.className = "tuning-range";
       range.textContent = tuningRangeText(spec, provider);
 
       input.addEventListener("input", () => {
-        const raw = input.value.trim();
-        if (!raw) {
-          delete params[spec.name];
-        } else if (spec.kind === "float" || spec.kind === "int") {
-          params[spec.name] = spec.kind === "int" ? parseInt(raw, 10) : parseFloat(raw);
-        } else {
-          params[spec.name] = raw;
+        if (!input.value.trim()) {
+          validateTuningDraft();
+          return;
         }
+        assignTuningParam(spec, params, provider, input);
+        validateTuningDraft();
+      });
+      input.addEventListener("blur", () => {
+        assignTuningParam(spec, params, provider, input);
+        validateTuningDraft();
+      });
+      input.addEventListener("change", () => {
+        assignTuningParam(spec, params, provider, input);
         validateTuningDraft();
       });
 
@@ -8303,11 +8394,6 @@
       select.className = "auth-input";
       select.id = id;
       select.disabled = !enabled;
-
-      const inherit = document.createElement("option");
-      inherit.value = "";
-      inherit.textContent = t("tuning.modelInherit");
-      select.appendChild(inherit);
 
       const known = tuningModelsFor(provider);
       known.forEach((model) => {
@@ -8331,14 +8417,20 @@
       manual.placeholder = t("tuning.modelCustomLabel");
       manual.disabled = !enabled;
 
-      const listed = known.some((model) => model.id === current);
-      const isCustom = Boolean(current) && !listed;
-      select.value = isCustom ? "__custom__" : current || "";
-      manual.value = isCustom ? current : "";
+      const models = (tuningProfile && tuningProfile.effective_models) || {};
+      const resolved = current || models[provider] || (known[0] && known[0].id) || "";
+      const listed = known.some((model) => model.id === resolved);
+      const isCustom = Boolean(resolved) && !listed;
+      select.value = isCustom ? "__custom__" : resolved;
+      manual.value = isCustom ? resolved : "";
       manual.hidden = !isCustom;
+      if (!current && resolved) onInput(resolved);
 
       select.addEventListener("change", () => {
         if (select.value === "__custom__") {
+          if (!manual.value.trim()) {
+            manual.value = resolved || current || "";
+          }
           manual.hidden = false;
           onInput(manual.value.trim());
         } else {
@@ -8349,6 +8441,13 @@
       });
       manual.addEventListener("input", () => {
         onInput(manual.value.trim());
+        validateTuningDraft();
+      });
+      manual.addEventListener("blur", () => {
+        if (!manual.value.trim() && resolved) {
+          manual.value = resolved;
+          onInput(resolved);
+        }
         validateTuningDraft();
       });
 
@@ -8409,12 +8508,27 @@
       tuningSections.replaceChildren();
       if (!tuningProfile || !tuningDraft) return;
       const specs = tuningSpecs();
+      const editor = tuningProfile.editor_preset || tuningProfile.default_preset || {};
       const textEnabled = tuningEditable() && !tuningSectionLocked("text");
       const imageEnabled = tuningEditable() && !tuningSectionLocked("image");
+      const textLocked = tuningSectionLocked("text");
+      const imageLocked = tuningSectionLocked("image");
+      const shownTextProvider = textLocked
+        ? (editor.content_provider || tuningDraft.content_provider)
+        : tuningDraft.content_provider;
+      const shownImageProvider = imageLocked
+        ? (editor.image_provider || tuningDraft.image_provider)
+        : tuningDraft.image_provider;
+      const textKnob = tuningKnobProvider(shownTextProvider, "text");
+      const imageKnob = tuningKnobProvider(shownImageProvider, "image");
+      const textParamsSource = textLocked ? { ...(editor.text_params || {}) } : tuningDraft.text_params;
+      const imageParamsSource = imageLocked ? { ...(editor.image_params || {}) } : tuningDraft.image_params;
+      const textModel = textLocked ? (editor.content_model || "") : tuningDraft.content_model;
+      const imageModel = imageLocked ? (editor.image_model || "") : tuningDraft.image_model;
 
       const text = document.createElement("div");
       text.className = "tuning-section";
-      if (tuningSectionLocked("text")) text.classList.add("is-locked");
+      if (textLocked) text.classList.add("is-locked");
       const textHead = document.createElement("div");
       textHead.className = "tuning-section-head";
       const textTitle = document.createElement("h3");
@@ -8422,7 +8536,7 @@
       textTitle.textContent = t("tuning.sectionText");
       textHead.append(textTitle, buildTuningLockToggle("text"));
       text.appendChild(textHead);
-      if (tuningSectionLocked("text")) {
+      if (textLocked) {
         const locked = document.createElement("p");
         locked.className = "tuning-range";
         locked.textContent = t("tuning.lockActive");
@@ -8430,41 +8544,45 @@
       }
       text.appendChild(
         buildTuningProviderField(
-          tuningDraft.content_provider,
+          shownTextProvider,
           providerSettings ? providerSettings.content_options : [],
           (value) => {
             tuningDraft.content_provider = value;
+            hydrateTuningDraft(tuningDraft);
           },
           textEnabled,
         ),
       );
-      text.appendChild(
-        buildTuningModelField(
-          tuningDraft.content_provider,
-          tuningDraft.content_model,
-          (value) => {
-            tuningDraft.content_model = value;
-          },
-          textEnabled,
-        ),
-      );
-      const textParams = document.createElement("div");
-      textParams.className = "tuning-params";
-      (specs.text || []).forEach((spec) => {
-        textParams.appendChild(
-          buildTuningParamField(
-            spec,
-            tuningDraft.text_params,
-            tuningDraft.content_provider,
+      if (!textKnob || textKnob === "local") {
+        const note = document.createElement("p");
+        note.className = "tuning-range";
+        note.textContent = t("tuning.localNoParams");
+        text.appendChild(note);
+      } else {
+        text.appendChild(
+          buildTuningModelField(
+            textKnob,
+            textModel,
+            (value) => {
+              if (!textLocked) tuningDraft.content_model = value;
+            },
             textEnabled,
           ),
         );
-      });
-      text.appendChild(textParams);
+        const textParams = document.createElement("div");
+        textParams.className = "tuning-params";
+        (specs.text || []).forEach((spec) => {
+          if (!spec.providers || spec.providers.indexOf(textKnob) < 0) return;
+          textParams.appendChild(
+            buildTuningParamField(spec, textParamsSource, textKnob, textEnabled),
+          );
+        });
+        text.appendChild(textParams);
+      }
 
       const image = document.createElement("div");
       image.className = "tuning-section";
-      if (tuningSectionLocked("image")) image.classList.add("is-locked");
+      if (imageLocked) image.classList.add("is-locked");
       const imageHead = document.createElement("div");
       imageHead.className = "tuning-section-head";
       const imageTitle = document.createElement("h3");
@@ -8472,7 +8590,7 @@
       imageTitle.textContent = t("tuning.sectionImage");
       imageHead.append(imageTitle, buildTuningLockToggle("image"));
       image.appendChild(imageHead);
-      if (tuningSectionLocked("image")) {
+      if (imageLocked) {
         const locked = document.createElement("p");
         locked.className = "tuning-range";
         locked.textContent = t("tuning.lockActive");
@@ -8480,37 +8598,41 @@
       }
       image.appendChild(
         buildTuningProviderField(
-          tuningDraft.image_provider,
+          shownImageProvider,
           providerSettings ? providerSettings.image_options : [],
           (value) => {
             tuningDraft.image_provider = value;
+            hydrateTuningDraft(tuningDraft);
           },
           imageEnabled,
         ),
       );
-      image.appendChild(
-        buildTuningModelField(
-          tuningDraft.image_provider,
-          tuningDraft.image_model,
-          (value) => {
-            tuningDraft.image_model = value;
-          },
-          imageEnabled,
-        ),
-      );
-      const imageParams = document.createElement("div");
-      imageParams.className = "tuning-params";
-      (specs.image || []).forEach((spec) => {
-        imageParams.appendChild(
-          buildTuningParamField(
-            spec,
-            tuningDraft.image_params,
-            tuningDraft.image_provider,
+      if (!imageKnob || imageKnob === "local") {
+        const note = document.createElement("p");
+        note.className = "tuning-range";
+        note.textContent = t("tuning.localNoParams");
+        image.appendChild(note);
+      } else {
+        image.appendChild(
+          buildTuningModelField(
+            imageKnob,
+            imageModel,
+            (value) => {
+              if (!imageLocked) tuningDraft.image_model = value;
+            },
             imageEnabled,
           ),
         );
-      });
-      image.appendChild(imageParams);
+        const imageParams = document.createElement("div");
+        imageParams.className = "tuning-params";
+        (specs.image || []).forEach((spec) => {
+          if (!spec.providers || spec.providers.indexOf(imageKnob) < 0) return;
+          imageParams.appendChild(
+            buildTuningParamField(spec, imageParamsSource, imageKnob, imageEnabled),
+          );
+        });
+        image.appendChild(imageParams);
+      }
 
       tuningSections.append(text, image);
       validateTuningDraft();
@@ -8544,8 +8666,16 @@
         if (range) range.classList.toggle("is-error", bad);
         if (bad) ok = false;
       };
-      (specs.text || []).forEach((spec) => check(spec, tuningDraft.text_params, tuningDraft.content_provider));
-      (specs.image || []).forEach((spec) => check(spec, tuningDraft.image_params, tuningDraft.image_provider));
+      (specs.text || []).forEach((spec) => check(
+        spec,
+        tuningDraft.text_params,
+        tuningKnobProvider(tuningDraft.content_provider, "text"),
+      ));
+      (specs.image || []).forEach((spec) => check(
+        spec,
+        tuningDraft.image_params,
+        tuningKnobProvider(tuningDraft.image_provider, "image"),
+      ));
       const named = Boolean(tuningNameInput.value.trim());
       tuningSaveBtn.disabled = !tuningEditable() || tuningDraft.is_default || !ok || !named;
       tuningSaveAsBtn.disabled = !tuningEditable() || !ok || !named;
@@ -8576,13 +8706,38 @@
       if (tuningDraft.apply_text && tuningDraft.content_provider === "local") {
         hint = `${hint} ${t("tuning.localReviewHint")}`;
       }
+      if (tuningStoredIsSparse(tuningDraft)) {
+        hint = `${hint} ${t("tuning.sparseSaveHint")}`;
+      }
       tuningHint.textContent = `${hint}${tuningThinkingBudgetNote()}${tuningThinkingDefaultNote()}`;
+    }
+
+    function tuningStoredIsSparse(draft) {
+      if (!tuningProfile || !draft || draft.is_default) return false;
+      const stored = (tuningProfile.presets || []).find((preset) => preset.id === draft.id);
+      if (!stored) return false;
+      const specs = tuningSpecs();
+      const textProvider = tuningKnobProvider(stored.content_provider, "text");
+      const imageProvider = tuningKnobProvider(stored.image_provider, "image");
+      if (textProvider && textProvider !== "local" && !stored.content_model) return true;
+      if (imageProvider && imageProvider !== "local" && !stored.image_model) return true;
+      const missing = (specList, params, provider) =>
+        (specList || []).some((spec) => {
+          if (!provider || provider === "local") return false;
+          if (spec.providers && spec.providers.indexOf(provider) < 0) return false;
+          const value = params && params[spec.name];
+          return value === undefined || value === null || value === "";
+        });
+      return (
+        missing(specs.text, stored.text_params, textProvider)
+        || missing(specs.image, stored.image_params, imageProvider)
+      );
     }
 
     function tuningThinkingIsOn() {
       if (!tuningDraft) return false;
       if (tuningDraft.apply_text === false) return false;
-      if (String(tuningDraft.content_provider || "") !== "deepseek") return false;
+      if (tuningKnobProvider(tuningDraft.content_provider, "text") !== "deepseek") return false;
       return String((tuningDraft.text_params && tuningDraft.text_params.thinking) || "") !== "disabled";
     }
 
@@ -8598,10 +8753,7 @@
     }
 
     function tuningThinkingDefaultNote() {
-      if (!tuningDraft || !tuningProfile) return "";
       if (!tuningThinkingIsOn()) return "";
-      const thinking = String((tuningDraft.text_params && tuningDraft.text_params.thinking) || "");
-      if (thinking) return "";
       return ` ${t("tuning.thinkingDefaultOn")}`;
     }
 
@@ -8663,12 +8815,14 @@
 
     function selectTuningPreset(presetId) {
       if (!tuningProfile) return;
-      const found =
-        presetId === "default"
-          ? tuningProfile.default_preset
-          : tuningProfile.presets.find((preset) => preset.id === presetId);
-      tuningDraft = clonePreset(found || tuningProfile.default_preset);
-      tuningDraft.is_default = tuningDraft.id === "default";
+      const isDefault = !presetId || presetId === "default";
+      const found = isDefault
+        ? (tuningProfile.editor_preset || tuningProfile.default_preset)
+        : tuningProfile.presets.find((preset) => preset.id === presetId);
+      tuningDraft = hydrateTuningDraft(
+        clonePreset(found || tuningProfile.editor_preset || tuningProfile.default_preset),
+      );
+      tuningDraft.is_default = isDefault || tuningDraft.id === "default";
       renderTuningDialog();
     }
 
@@ -8735,6 +8889,7 @@
 
     async function saveTuningPreset(asNew) {
       if (!tuningProfile || !tuningDraft) return;
+      hydrateTuningDraft(tuningDraft);
       if (!validateTuningDraft()) {
         showToast(t("tuning.fixErrors"), "error");
         return;

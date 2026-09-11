@@ -88,6 +88,10 @@ class ParameterSpec:
     maximum: float | None = None
     step: float | None = None
     default: float | int | str | None = None
+    # Shown in the console and written into a saved custom preset. Distinct from
+    # `default`, which `resolve_text_params()` puts on the wire: filling that
+    # for every knob would make the standard preset send fields it used to omit.
+    editor_default: float | int | str | None = None
     # Per-provider floor for a knob whose usable range differs between them.
     minimum_by_provider: dict[str, float] = field(default_factory=dict)
     # Suggestions, not a closed set: rendered as a datalist so a value the
@@ -110,8 +114,13 @@ class ParameterSpec:
     def applies_to(self, provider: str) -> bool:
         return provider in self.providers
 
-    def as_dict(self) -> dict[str, Any]:
+    def as_dict(self, settings: "Settings | None" = None) -> dict[str, Any]:
         """The row the API hands the console, so the client hardcodes no bounds."""
+        editor_default = self.editor_default
+        if settings is not None and self.settings_attr:
+            live = getattr(settings, self.settings_attr, editor_default)
+            if live not in (None, ""):
+                editor_default = live
         return {
             "name": self.name,
             "api_field": self.api_field,
@@ -125,6 +134,7 @@ class ParameterSpec:
             "maximum": self.maximum,
             "step": self.step,
             "default": self.default,
+            "editor_default": editor_default,
             "minimum_by_provider": dict(self.minimum_by_provider),
             "choices": list(self.choices),
             "pattern": self.pattern,
@@ -162,6 +172,7 @@ TEXT_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
         maximum=2.0,
         step=0.05,
         default=0.2,
+        editor_default=0.2,
         # GigaChat rejects an exact zero; DeepSeek accepts it. The floor is per
         # provider rather than a shared 0.01, so DeepSeek keeps the deterministic
         # setting it has always allowed.
@@ -179,6 +190,7 @@ TEXT_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
         minimum=0.01,
         maximum=1.0,
         step=0.01,
+        editor_default=1.0,
     ),
     ParameterSpec(
         name="max_tokens",
@@ -187,11 +199,12 @@ TEXT_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
         kind="int",
         label_ru="Максимум токенов в ответе",
         label_en="Maximum response tokens",
-        hint_ru="Потолок длины ответа, включая токены рассуждения DeepSeek. Слишком низкий при включённом reasoning вернёт пустой текст и не запустит редактуру. Пустое поле — потолок провайдера, так надёжнее.",
-        hint_en="Ceiling on the answer length, including DeepSeek reasoning tokens. Too low with thinking on returns empty text and skips editorial review. Leave empty to use the provider default, which is safer.",
+        hint_ru="Потолок длины ответа, включая токены рассуждения DeepSeek. Слишком низкий при включённом reasoning вернёт пустой текст и не запустит редактуру. В форме по умолчанию безопасный пол 16384; стандартный пресет на проводе поле не шлёт.",
+        hint_en="Ceiling on the answer length, including DeepSeek reasoning tokens. Too low with thinking on returns empty text and skips editorial review. The form defaults to the safe floor of 16384; the standard preset still omits the field on the wire.",
         minimum=64,
         maximum=MAX_TOKENS_LIMIT,
         step=1,
+        editor_default=THINKING_SAFE_MAX_TOKENS,
     ),
     # `presence_penalty` and `frequency_penalty` are deliberately absent. DeepSeek
     # documents both as no longer supported -- passed to the V4 API they are
@@ -205,9 +218,10 @@ TEXT_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
         kind="enum",
         label_ru="Режим рассуждения",
         label_en="Reasoning mode",
-        hint_ru="Пустое значение у DeepSeek V4 — рассуждение включено, как у провайдера. Выберите disabled, чтобы ускорить и удешевить вызов. Включённый режим удлиняет авторский таймаут до бюджета обложки; редактура и переводы его не получают.",
-        hint_en="Left empty, DeepSeek V4 keeps thinking on — that is the provider default. Choose disabled to make the call cheaper and faster. When on, the authoring timeout matches the cover budget; editorial review and translations do not inherit it.",
+        hint_ru="По умолчанию включено — так у DeepSeek V4. Выберите disabled, чтобы ускорить и удешевить вызов. Включённый режим удлиняет авторский таймаут до бюджета обложки; редактура и переводы его не получают.",
+        hint_en="On by default — that is how DeepSeek V4 behaves. Choose disabled to make the call cheaper and faster. When on, the authoring timeout matches the cover budget; editorial review and translations do not inherit it.",
         choices=("enabled", "disabled"),
+        editor_default="enabled",
     ),
     ParameterSpec(
         name="reasoning_effort",
@@ -219,6 +233,7 @@ TEXT_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
         hint_ru="Действует только при включённом режиме рассуждения. В запросе это отдельное поле, не внутри thinking.",
         hint_en="Only has an effect while the reasoning mode is on. The request sends this as a top-level field, not inside thinking.",
         choices=("low", "high", "max"),
+        editor_default="high",
     ),
     ParameterSpec(
         name="repetition_penalty",
@@ -232,6 +247,7 @@ TEXT_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
         minimum=1.0,
         maximum=2.0,
         step=0.05,
+        editor_default=1.0,
     ),
 )
 
@@ -249,12 +265,13 @@ IMAGE_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
         kind="text",
         label_ru="Размер изображения",
         label_en="Image size",
-        hint_ru="Формат «ширинаxвысота». Пустое значение — размер выбирает модель.",
-        hint_en="Width-by-height format. Empty means the model picks the size.",
+        hint_ru="Формат «ширинаxвысота». В форме по умолчанию значение из конфигурации.",
+        hint_en="Width-by-height format. The form defaults to the configured size.",
         choices=("1024x1024",),
         pattern=IMAGE_SIZE_PATTERN.pattern,
         max_chars=9,
         settings_attr="yandex_art_image_size",
+        editor_default="1024x1024",
     ),
     ParameterSpec(
         name="image_style",
@@ -267,6 +284,7 @@ IMAGE_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
         hint_en="Prepended to the prompt, ahead of the scene description.",
         max_chars=200,
         settings_attr="yandex_art_style",
+        editor_default="digital illustration",
     ),
     ParameterSpec(
         name="image_prompt_max_chars",
@@ -281,6 +299,7 @@ IMAGE_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
         maximum=500,
         step=1,
         settings_attr="yandex_art_prompt_max_chars",
+        editor_default=500,
     ),
 )
 
@@ -481,6 +500,123 @@ def default_profile(settings: "Settings") -> GenerationProfile:
     return GenerationProfile(active_preset_id=DEFAULT_PRESET_ID, presets=[])
 
 
+def editor_knob_providers(
+    named: str, settings: "Settings", *, kind: str
+) -> tuple[str, ...]:
+    """Networks whose knobs the editor fills for the preset's named provider.
+
+    `auto` follows `.env`. If that is still `auto`, the union of the real
+    networks is used so the form is not empty. `local` has no request knobs.
+    """
+    resolved = named
+    if named == "auto":
+        resolved = (
+            settings.content_provider if kind == "text" else settings.image_provider
+        )
+    if resolved in ("", "auto"):
+        return ("deepseek", "gigachat") if kind == "text" else ("yandexart",)
+    if resolved == "local":
+        return ()
+    return (resolved,)
+
+
+def editor_value_for(
+    spec: ParameterSpec, settings: "Settings", provider: str
+) -> float | int | str | None:
+    """The value the console shows when the preset has not set `spec`."""
+    raw: Any = spec.editor_default
+    if spec.settings_attr:
+        live = getattr(settings, spec.settings_attr, spec.editor_default)
+        if live not in (None, ""):
+            raw = live
+    if raw is None or raw == "":
+        return None
+    if spec.kind == "int":
+        number = int(raw)
+        low = spec.minimum_for(provider)
+        if low is not None and number < low:
+            number = int(low)
+        return number
+    if spec.kind == "float":
+        number = float(raw)
+        low = spec.minimum_for(provider)
+        if low is not None and number < low:
+            number = float(low)
+        return number
+    return str(raw)
+
+
+def _fill_editor_params(
+    stored: dict[str, Any],
+    specs: tuple[ParameterSpec, ...],
+    settings: "Settings",
+    providers: tuple[str, ...],
+) -> dict[str, Any]:
+    filled = dict(stored)
+    for spec in specs:
+        provider = next((item for item in providers if spec.applies_to(item)), None)
+        if provider is None:
+            continue
+        current = filled.get(spec.name)
+        missing = current is None or current == ""
+        if missing:
+            value = editor_value_for(spec, settings, provider)
+            if value is not None:
+                filled[spec.name] = value
+            continue
+        if spec.kind in ("float", "int"):
+            low = spec.minimum_for(provider)
+            if low is not None and float(current) < low:
+                filled[spec.name] = int(low) if spec.kind == "int" else float(low)
+    return filled
+
+
+def hydrate_preset_for_editor(
+    preset: GenerationPreset, settings: "Settings"
+) -> GenerationPreset:
+    """Fill empty models and applicable knobs for the console and for a save.
+
+    Does not touch id, name or apply flags. The computed standard preset used
+    for generation is a different object: this copy is what the form shows.
+    """
+    text_providers = editor_knob_providers(
+        preset.content_provider, settings, kind="text"
+    )
+    image_providers = editor_knob_providers(
+        preset.image_provider, settings, kind="image"
+    )
+    content_model = preset.content_model.strip()
+    if not content_model:
+        for provider in text_providers:
+            content_model = env_model(settings, provider)
+            if content_model:
+                break
+    image_model = preset.image_model.strip()
+    if not image_model:
+        for provider in image_providers:
+            image_model = env_model(settings, provider)
+            if image_model:
+                break
+    return GenerationPreset(
+        id=preset.id,
+        name=preset.name,
+        content_provider=preset.content_provider,
+        content_model=content_model,
+        image_provider=preset.image_provider,
+        image_model=image_model,
+        text_params=_fill_editor_params(
+            preset.text_params, TEXT_PARAMETER_SPECS, settings, text_providers
+        ),
+        image_params=_fill_editor_params(
+            preset.image_params, IMAGE_PARAMETER_SPECS, settings, image_providers
+        ),
+        apply_text=preset.apply_text,
+        apply_image=preset.apply_image,
+        created_at=preset.created_at,
+        updated_at=preset.updated_at,
+    )
+
+
 def serialize_profile(profile: GenerationProfile) -> str:
     return json.dumps(profile.as_dict(), ensure_ascii=False)
 
@@ -632,11 +768,17 @@ def _clean_params(
     return cleaned
 
 
-def validate_profile_payload(payload: Any, settings: "Settings") -> GenerationProfile:
+def validate_profile_payload(
+    payload: Any, settings: "Settings", *, hydrate: bool = False
+) -> GenerationProfile:
     """Turn a moderator-submitted document into a profile, or say what is wrong.
 
     Every message is written for the console, because `ValueError` from here is
     surfaced to the moderator verbatim as the HTTP `detail`.
+
+    `hydrate` is only for a write: a sparse document saved through the API must
+    not stay hollow. `parse_profile()` leaves stored documents as they are, so
+    generation of an old preset does not change until the moderator saves it.
     """
     if not isinstance(payload, dict):
         raise ValueError("профиль генерации должен быть объектом")
@@ -702,48 +844,49 @@ def validate_profile_payload(payload: Any, settings: "Settings") -> GenerationPr
                 f"допустимы: {', '.join(image_choices)}"
             )
 
-        presets.append(
-            GenerationPreset(
-                id=preset_id,
+        preset = GenerationPreset(
+            id=preset_id,
+            name=name,
+            content_provider=content_provider,
+            content_model=_clean_model(
+                entry.get("content_model"), name=name, field_name="подтип модели текста"
+            ),
+            image_provider=image_provider,
+            image_model=_clean_model(
+                entry.get("image_model"), name=name, field_name="подтип модели изображения"
+            ),
+            text_params=_clean_params(
+                entry.get("text_params"),
+                TEXT_PARAMETER_SPECS,
                 name=name,
-                content_provider=content_provider,
-                content_model=_clean_model(
-                    entry.get("content_model"), name=name, field_name="подтип модели текста"
-                ),
-                image_provider=image_provider,
-                image_model=_clean_model(
-                    entry.get("image_model"), name=name, field_name="подтип модели изображения"
-                ),
-                text_params=_clean_params(
-                    entry.get("text_params"),
-                    TEXT_PARAMETER_SPECS,
-                    name=name,
-                    field_name="параметры текста",
-                    provider=content_provider,
-                ),
-                image_params=_clean_params(
-                    entry.get("image_params"),
-                    IMAGE_PARAMETER_SPECS,
-                    name=name,
-                    field_name="параметры изображения",
-                    provider=image_provider,
-                ),
-                apply_text=_as_bool(
-                    entry.get("apply_text"),
-                    default=True,
-                    name=name,
-                    field_name="apply_text",
-                ),
-                apply_image=_as_bool(
-                    entry.get("apply_image"),
-                    default=True,
-                    name=name,
-                    field_name="apply_image",
-                ),
-                created_at=str(entry.get("created_at") or ""),
-                updated_at=str(entry.get("updated_at") or ""),
-            )
+                field_name="параметры текста",
+                provider=content_provider,
+            ),
+            image_params=_clean_params(
+                entry.get("image_params"),
+                IMAGE_PARAMETER_SPECS,
+                name=name,
+                field_name="параметры изображения",
+                provider=image_provider,
+            ),
+            apply_text=_as_bool(
+                entry.get("apply_text"),
+                default=True,
+                name=name,
+                field_name="apply_text",
+            ),
+            apply_image=_as_bool(
+                entry.get("apply_image"),
+                default=True,
+                name=name,
+                field_name="apply_image",
+            ),
+            created_at=str(entry.get("created_at") or ""),
+            updated_at=str(entry.get("updated_at") or ""),
         )
+        if hydrate:
+            preset = hydrate_preset_for_editor(preset, settings)
+        presets.append(preset)
 
     raw_active = payload.get("active_preset_id")
     active = raw_active.strip().lower() if isinstance(raw_active, str) else DEFAULT_PRESET_ID

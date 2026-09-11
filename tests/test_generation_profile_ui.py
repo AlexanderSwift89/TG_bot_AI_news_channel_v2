@@ -124,6 +124,15 @@ def test_a_model_id_can_always_be_typed_in(html: str) -> None:
 
     assert '"__custom__"' in body
     assert 'manual.type = "text"' in body
+    assert 't("tuning.modelInherit")' not in body
+    assert "if (!manual.value.trim())" in body
+    assert "manual.value = resolved || current || \"\"" in body
+    assert "function hydrateTuningDraft(" in html
+    assert "tuningProfile.editor_preset" in html
+    assert "function tuningStoredIsSparse(" in html
+
+    save = html[html.index("async function saveTuningPreset(") : html.index("async function deleteTuningPreset(")]
+    assert "hydrateTuningDraft(tuningDraft)" in save
 
 
 def test_the_standard_preset_cannot_be_overwritten_or_deleted(html: str) -> None:
@@ -188,15 +197,26 @@ def test_the_console_warns_when_thinking_budget_is_tight(html: str) -> None:
     assert "16384" not in body
 
 
-def test_the_thinking_blank_option_does_not_read_as_off(html: str) -> None:
+def test_the_form_fills_editor_defaults_and_has_no_blank_rest_state(html: str) -> None:
+    """Empty used to mean 'omit'. The form now always shows an effective value."""
     start = html.index("function buildTuningParamField(")
     body = html[start : html.index("function buildTuningModelField(", start)]
     range_start = html.index("function tuningRangeText(")
-    range_body = html[range_start : html.index("function buildTuningParamField(", range_start)]
+    range_body = html[range_start : html.index("function assignTuningParam(", range_start)]
 
-    assert 't("tuning.thinkingUnset")' in body
-    assert 't("tuning.thinkingUnset")' in range_body
-    assert '"tuning.thinkingUnset":' in html
+    assert "function hydrateTuningDraft(" in html
+    assert "function tuningEditorDefault(" in html
+    assert "input.addEventListener(\"blur\"" in body
+    assert "delete params[spec.name]" not in body
+    assert "allowed.indexOf(String(stored))" in body
+    assert 't("tuning.thinkingUnset")' not in body
+    assert 't("tuning.rangeUnset")' not in range_body
+    assert 't("tuning.rangeDefault"' in range_body
+
+    render_start = html.index("function renderTuningSections(")
+    render = html[render_start : html.index("function validateTuningDraft(", render_start)]
+    assert "spec.providers.indexOf(textKnob)" in render
+    assert 't("tuning.localNoParams")' in render
 
 
 def test_every_tuning_label_is_translated(html: str) -> None:
