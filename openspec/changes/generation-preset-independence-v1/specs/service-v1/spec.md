@@ -60,7 +60,7 @@
 #### Scenario: Тёплый пресет не ломает JSON редактора
 
 - **WHEN** активен пресет с `thinking=enabled` и `max_tokens=64`
-- **THEN** запрос kind `post_summary` содержит эти поля
+- **THEN** запрос kind `post_summary` содержит `thinking.type=enabled` и `max_tokens` не ниже безопасного пола рассуждения
 - **AND** запрос kind `editorial_review` содержит temperature 0.2 и не содержит `thinking`
   и `max_tokens`
 

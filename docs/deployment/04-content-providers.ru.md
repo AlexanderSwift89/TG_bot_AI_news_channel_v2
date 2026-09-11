@@ -158,7 +158,17 @@ python scripts/check_sources.py
   заголовки источников) всегда уходят со стандартным sampling (temperature 0.2,
   без `thinking`). Авторский вызов поста, правки и промпт обложки остаются на
   пресете. При `thinking=enabled` авторский таймаут равен бюджету обложки
-  (`YANDEX_ART_REQUEST_TIMEOUT_SECONDS`).
+  (`YANDEX_ART_REQUEST_TIMEOUT_SECONDS`). У DeepSeek V4 рассуждение включено
+  по умолчанию, и его токены входят в тот же `max_tokens`, что и видимый ответ:
+  слишком низкий потолок (например 4096 при `high`) даёт HTTP 200 с пустым
+  `content`, `finish_reason=length`, офлайн-шаблон и пропуск редакторской
+  проверки. Не задавайте `max_tokens` вместе с thinking, либо держите его не
+  ниже безопасного пола сервиса (16384); пустое поле оставляет потолок
+  провайдера. `reasoning_effort` уходит отдельным полем запроса, не внутри
+  `thinking`. Для текста поста используйте `deepseek-v4-flash` или
+  `deepseek-v4-pro`; `deepseek-v4-flash-vision-exp` — vision-модель, не
+  авторский текст. Если сеть вернула empty completion, в **Промптах генерации**
+  смотрите `finish_reason` и `reasoning_tokens`.
 - Адреса каталогов моделей задаются настройками `DEEPSEEK_MODELS_URL` и
   `GIGACHAT_MODELS_URL`; значения по умолчанию менять не нужно.
 

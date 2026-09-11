@@ -655,7 +655,12 @@ to parse.
   translations (post, digest, source titles) always send temperature 0.2 without `thinking` /
   a custom `max_tokens`. The authoring call (`post_summary`, digest, revisions, image prompt)
   keeps the custom preset. DeepSeek `thinking=enabled` lengthens only that authoring timeout
-  (the cover budget, 120s by default).
+  (the cover budget, 120s by default). Reasoning tokens count against the same `max_tokens`
+  as the visible answer: a low cap with thinking on returns HTTP 200, empty `content` and
+  skips editorial review. The service lifts an authoring cap below 16384 when thinking is
+  on; leaving `max_tokens` unset uses the provider default. `reasoning_effort` is a
+  top-level request field, not nested inside `thinking`. Prefer `deepseek-v4-flash` or
+  `-pro` for post text; `-flash-vision-exp` is a vision model.
 - **Nothing changes until something is saved.** With no stored preset the request body is
   byte-for-byte the one the service sent before this feature existed -- the two messages, the 0.2
   temperature that used to be hardcoded, and the model id. Pinned by

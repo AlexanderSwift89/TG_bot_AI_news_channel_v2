@@ -96,9 +96,11 @@ class ParameterSpec:
     pattern: str = ""
     max_chars: int | None = None
     settings_attr: str = ""
-    # Object this field nests inside in the request body. DeepSeek's reasoning
-    # controls live under `thinking`, so `api_parent="thinking"` puts them there
-    # instead of at the top level, where the API would ignore them.
+    # Object this field nests inside in the request body. DeepSeek's thinking
+    # toggle is `thinking.type`, so `api_parent="thinking"` puts that field
+    # there. `reasoning_effort` is a sibling of `thinking` on Chat Completions,
+    # not a child — nesting it is how the console's high/max dial used to be
+    # ignored.
     api_parent: str = ""
 
     def minimum_for(self, provider: str) -> float | None:
@@ -135,6 +137,14 @@ class ParameterSpec:
 # reliably: a field one of them rejects turns every generation into a 400, and a
 # knob nobody can explain is worse than a knob nobody has.
 #
+# DeepSeek V4 thinking tokens share `max_tokens` with the visible answer. A
+# value that looks ample for a 1400-character post (4096) is often spent entirely
+# on reasoning, which comes back as HTTP 200 with empty `content` and skips
+# editorial review. Authoring calls therefore lift a set cap to this floor;
+# omitting the field still means "provider default", which is the large one.
+THINKING_SAFE_MAX_TOKENS = 16384
+MAX_TOKENS_LIMIT = 32768
+
 # `temperature` is the only one with a default, and that default is the 0.2 that
 # was hardcoded in `_complete_text()`. Every other entry defaults to "not sent",
 # which is what keeps the standard preset byte-identical to the old behaviour.
@@ -146,8 +156,8 @@ TEXT_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
         kind="float",
         label_ru="Температура",
         label_en="Temperature",
-        hint_ru="Разброс формулировок: ниже — суше и предсказуемее, выше — свободнее.",
-        hint_en="Spread of wording: lower is drier and more predictable, higher is freer.",
+        hint_ru="Разброс формулировок: ниже — суше и предсказуемее, выше — свободнее. В режиме рассуждения DeepSeek параметр не влияет на генерацию.",
+        hint_en="Spread of wording: lower is drier and more predictable, higher is freer. In DeepSeek thinking mode this parameter has no effect.",
         minimum=0.0,
         maximum=2.0,
         step=0.05,
@@ -164,8 +174,8 @@ TEXT_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
         kind="float",
         label_ru="Top-p (ядерная выборка)",
         label_en="Top-p (nucleus sampling)",
-        hint_ru="Доля наиболее вероятных продолжений, из которых выбирается слово.",
-        hint_en="Share of the likeliest continuations a word is drawn from.",
+        hint_ru="Доля наиболее вероятных продолжений, из которых выбирается слово. В режиме рассуждения DeepSeek параметр не влияет на генерацию.",
+        hint_en="Share of the likeliest continuations a word is drawn from. In DeepSeek thinking mode this parameter has no effect.",
         minimum=0.01,
         maximum=1.0,
         step=0.01,
@@ -177,10 +187,10 @@ TEXT_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
         kind="int",
         label_ru="Максимум токенов в ответе",
         label_en="Maximum response tokens",
-        hint_ru="Потолок длины ответа. Слишком низкий обрежет пост на середине фразы.",
-        hint_en="Ceiling on the answer length. Too low truncates the post mid-sentence.",
+        hint_ru="Потолок длины ответа, включая токены рассуждения DeepSeek. Слишком низкий при включённом reasoning вернёт пустой текст и не запустит редактуру. Пустое поле — потолок провайдера, так надёжнее.",
+        hint_en="Ceiling on the answer length, including DeepSeek reasoning tokens. Too low with thinking on returns empty text and skips editorial review. Leave empty to use the provider default, which is safer.",
         minimum=64,
-        maximum=8192,
+        maximum=MAX_TOKENS_LIMIT,
         step=1,
     ),
     # `presence_penalty` and `frequency_penalty` are deliberately absent. DeepSeek
@@ -195,20 +205,19 @@ TEXT_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
         kind="enum",
         label_ru="Режим рассуждения",
         label_en="Reasoning mode",
-        hint_ru="Отключение заметно удешевляет и ускоряет генерацию. Включённый режим удлиняет авторский вызов — редактура и переводы его не получают.",
-        hint_en="Turning it off makes generation markedly cheaper and faster. When on, the author call waits longer; editorial review and translations do not inherit it.",
+        hint_ru="Отключение заметно удешевляет и ускоряет генерацию. Включённый режим удлиняет авторский вызов и тратит max_tokens на рассуждение — редактура и переводы его не получают.",
+        hint_en="Turning it off makes generation markedly cheaper and faster. When on, the author call waits longer and spends max_tokens on reasoning; editorial review and translations do not inherit it.",
         choices=("enabled", "disabled"),
     ),
     ParameterSpec(
         name="reasoning_effort",
         api_field="reasoning_effort",
-        api_parent="thinking",
         providers=("deepseek",),
         kind="enum",
         label_ru="Глубина рассуждения",
         label_en="Reasoning effort",
-        hint_ru="Действует только при включённом режиме рассуждения.",
-        hint_en="Only has an effect while the reasoning mode is on.",
+        hint_ru="Действует только при включённом режиме рассуждения. В запросе это отдельное поле, не внутри thinking.",
+        hint_en="Only has an effect while the reasoning mode is on. The request sends this as a top-level field, not inside thinking.",
         choices=("low", "high", "max"),
     ),
     ParameterSpec(
@@ -307,7 +316,10 @@ BUILTIN_MODELS: dict[str, tuple[dict[str, str], ...]] = {
     "deepseek": (
         {"id": "deepseek-v4-flash", "label": "DeepSeek V4 Flash"},
         {"id": "deepseek-v4-pro", "label": "DeepSeek V4 Pro"},
-        {"id": "deepseek-v4-flash-vision-exp", "label": "DeepSeek V4 Flash Vision (exp)"},
+        {
+            "id": "deepseek-v4-flash-vision-exp",
+            "label": "DeepSeek V4 Flash Vision (exp; vision, not text posts)",
+        },
     ),
     "gigachat": (
         {"id": "GigaChat-2", "label": "GigaChat 2 Lite"},
@@ -795,6 +807,30 @@ def resolve_text_params(preset: GenerationPreset, provider: str) -> dict[str, fl
                 parent[spec.api_field] = value
             continue
         payload[spec.api_field] = value
+    return payload
+
+
+def apply_thinking_token_floor(payload: dict[str, Any]) -> dict[str, Any]:
+    """Lift a too-small `max_tokens` when DeepSeek thinking is on.
+
+    A preset that stores 4096 is valid to save — it is a legal cap — but sending
+    it unchanged with `thinking.type=enabled` is how authoring came back empty
+    and skipped editorial review. The stored value is left alone; only the
+    request body is raised. An omitted `max_tokens` stays omitted: that is the
+    provider's large default, which is what the standard preset already sends.
+    """
+    thinking = payload.get("thinking")
+    if not isinstance(thinking, dict) or thinking.get("type") != "enabled":
+        return payload
+    current = payload.get("max_tokens")
+    if current is None:
+        return payload
+    try:
+        current_int = int(current)
+    except (TypeError, ValueError):
+        return payload
+    if current_int < THINKING_SAFE_MAX_TOKENS:
+        payload["max_tokens"] = THINKING_SAFE_MAX_TOKENS
     return payload
 
 

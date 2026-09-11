@@ -19,13 +19,17 @@ from app.content_generation import (
     build_chat_payload,
     build_images_payload,
     chat_completion_timeout_seconds,
+    extract_chat_completion,
     uses_standard_sampling,
 )
 from app.db import Database
 from app.generation_profile import (
     DEFAULT_PRESET_ID,
     MAX_PRESETS,
+    MAX_TOKENS_LIMIT,
+    THINKING_SAFE_MAX_TOKENS,
     GenerationPreset,
+    apply_thinking_token_floor,
     builtin_models,
     default_preset,
     effective_text_preset,
@@ -457,7 +461,9 @@ def test_the_response_carries_the_bounds_the_console_renders_from() -> None:
     assert specs["temperature"]["maximum"] == 2.0
     assert specs["temperature"]["default"] == 0.2
     assert specs["temperature"]["minimum_by_provider"]["gigachat"] == 0.01
+    assert specs["max_tokens"]["maximum"] == MAX_TOKENS_LIMIT
     assert payload["limits"]["max_presets"] == MAX_PRESETS
+    assert payload["limits"]["thinking_safe_max_tokens"] == THINKING_SAFE_MAX_TOKENS
     assert "deepseek-v4-flash" in {
         model["id"] for model in payload["model_options"]["deepseek"]
     }
@@ -696,7 +702,7 @@ def test_structured_kinds_keep_standard_sampling_under_a_warm_preset() -> None:
     )
 
     assert author["temperature"] == 0.9
-    assert author["max_tokens"] == 64
+    assert author["max_tokens"] == THINKING_SAFE_MAX_TOKENS
     assert author["thinking"] == {"type": "enabled"}
     assert author["model"] == "deepseek-v4-pro"
     assert review["temperature"] == 0.2
@@ -832,3 +838,174 @@ def test_the_smoke_test_and_the_service_build_the_same_text_body() -> None:
     ).read_text(encoding="utf-8")
 
     assert "build_chat_payload" in source
+
+
+def test_reasoning_effort_is_a_sibling_of_thinking_not_a_child() -> None:
+    """Chat Completions takes top-level reasoning_effort; nesting it was ignored."""
+    settings = tuning_settings()
+    profile = validate_profile_payload(
+        {
+            "active_preset_id": "warm",
+            "presets": [
+                preset_payload(
+                    content_provider="deepseek",
+                    text_params={
+                        "thinking": "enabled",
+                        "reasoning_effort": "max",
+                        "max_tokens": 4096,
+                    },
+                )
+            ],
+        },
+        settings,
+    )
+
+    payload = build_chat_payload(
+        settings, "deepseek", "system text", "user text", profile, "post_summary"
+    )
+
+    assert payload["thinking"] == {"type": "enabled"}
+    assert payload["reasoning_effort"] == "max"
+    assert "reasoning_effort" not in payload["thinking"]
+    assert payload["max_tokens"] == THINKING_SAFE_MAX_TOKENS
+
+
+def test_thinking_does_not_raise_an_omitted_or_already_safe_max_tokens() -> None:
+    payload = apply_thinking_token_floor({"thinking": {"type": "enabled"}, "temperature": 0.2})
+    assert "max_tokens" not in payload
+
+    payload = apply_thinking_token_floor(
+        {"thinking": {"type": "enabled"}, "max_tokens": THINKING_SAFE_MAX_TOKENS}
+    )
+    assert payload["max_tokens"] == THINKING_SAFE_MAX_TOKENS
+
+    payload = apply_thinking_token_floor({"thinking": {"type": "disabled"}, "max_tokens": 64})
+    assert payload["max_tokens"] == 64
+
+
+def test_extract_chat_completion_ignores_reasoning_and_survives_null_content() -> None:
+    filled = extract_chat_completion(
+        {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {
+                        "content": "The post body.",
+                        "reasoning_content": "I will write a post...",
+                    },
+                }
+            ]
+        }
+    )
+    assert filled.text == "The post body."
+
+    empty = extract_chat_completion(
+        {
+            "choices": [
+                {
+                    "finish_reason": "length",
+                    "message": {"content": None, "reasoning_content": "thinking..."},
+                }
+            ],
+            "usage": {"completion_tokens_details": {"reasoning_tokens": 4096}},
+        },
+        max_tokens=4096,
+    )
+    assert empty.text is None
+    assert empty.finish_reason == "length"
+    assert empty.reasoning_tokens == 4096
+    assert "finish_reason=length" in empty.empty_detail
+    assert "reasoning_tokens=4096" in empty.empty_detail
+    assert "max_tokens=4096" in empty.empty_detail
+
+    parts = extract_chat_completion(
+        {"choices": [{"message": {"content": [{"type": "text", "text": " Hello "}]}}]}
+    )
+    assert parts.text == "Hello"
+
+
+def test_length_finish_retries_without_max_tokens_and_keeps_the_answer() -> None:
+    settings = tuning_settings(
+        content_provider="deepseek",
+        deepseek_api_key="k",
+        deepseek_model="deepseek-v4-flash",
+    )
+    profile = validate_profile_payload(
+        {
+            "active_preset_id": "warm",
+            "presets": [
+                preset_payload(
+                    content_provider="deepseek",
+                    text_params={"thinking": "enabled", "max_tokens": 4096},
+                )
+            ],
+        },
+        settings,
+    )
+    generator = ContentGenerator(settings=settings)
+    generator.set_generation_profile(profile)
+    calls: list[dict[str, object]] = []
+
+    def fake_post(url, payload, **kwargs):
+        calls.append(dict(payload))
+        if "max_tokens" in payload:
+            return {
+                "choices": [
+                    {
+                        "finish_reason": "length",
+                        "message": {"content": "", "reasoning_content": "…"},
+                    }
+                ],
+                "usage": {"completion_tokens_details": {"reasoning_tokens": 16384}},
+            }
+        return {"choices": [{"finish_reason": "stop", "message": {"content": "Готовый пост."}}]}
+
+    generator._post_json = fake_post  # type: ignore[method-assign]
+
+    answer = generator._complete_text(
+        "deepseek", "system", "user", kind="post_summary"
+    )
+
+    assert answer == "Готовый пост."
+    assert generator._last_completion_error is None
+    assert len(calls) == 2
+    assert calls[0]["max_tokens"] == THINKING_SAFE_MAX_TOKENS
+    assert "max_tokens" not in calls[1]
+
+
+def test_empty_length_completion_names_the_budget_in_the_error() -> None:
+    settings = tuning_settings(
+        content_provider="deepseek",
+        deepseek_api_key="k",
+        deepseek_model="deepseek-v4-flash",
+    )
+    generator = ContentGenerator(settings=settings)
+
+    def fake_post(url, payload, **kwargs):
+        return {
+            "choices": [
+                {
+                    "finish_reason": "length",
+                    "message": {"content": "", "reasoning_content": "…"},
+                }
+            ],
+            "usage": {"completion_tokens_details": {"reasoning_tokens": 512}},
+        }
+
+    generator._post_json = fake_post  # type: ignore[method-assign]
+
+    assert generator._complete_text("deepseek", "system", "user") is None
+    assert "finish_reason=length" in (generator._last_completion_error or "")
+    assert "reasoning_tokens=512" in (generator._last_completion_error or "")
+    logs = generator.drain_prompt_logs()
+    assert logs[-1]["response"].startswith("(no answer: empty completion")
+
+
+def test_the_vision_catalogue_entry_is_not_offered_as_plain_text() -> None:
+    vision = next(
+        model
+        for model in builtin_models("deepseek")
+        if model["id"] == "deepseek-v4-flash-vision-exp"
+    )
+    assert "vision" in vision["label"].lower()
+    assert "text" in vision["label"].lower()

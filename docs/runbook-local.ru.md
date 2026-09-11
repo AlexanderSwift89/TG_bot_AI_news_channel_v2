@@ -864,7 +864,12 @@ curl -s -H "X-Moderator-Token: change-me-token" http://127.0.0.1:8000/api/modera
 - Пустая **история решений** у нового черновика — это не провал проверки: автоцикл
   пишет протокол в `metadata_json` и в промпты, а не в `moderation_events`. Если
   текстовая сеть не ответила, тело собирает офлайн-шаблон, проверка не стартует,
-  а причина видна в панели и в `content_generation_error`.
+  а причина видна в панели и в `content_generation_error`. Типичный случай на
+  DeepSeek V4: пресет с `thinking=enabled` и низким `max_tokens` — сеть отвечает
+  200, но `content` пустой (`finish_reason=length`), потому что бюджет ушёл в
+  рассуждение. В карточке `post_summary` тогда будет
+  `empty completion (finish_reason=length, reasoning_tokens=…)` без текста
+  цепочки мыслей.
 - `EDITORIAL_REVIEW_MAX_ROUNDS=0` полностью отключает цикл. Это аварийный
   выключатель, если генерация стала слишком долгой: каждый раунд добавляет 1–2
   вызова модели, а генерация синхронна.

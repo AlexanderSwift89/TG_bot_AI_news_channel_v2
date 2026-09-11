@@ -68,6 +68,7 @@ from app.generation_profile import (
     DEFAULT_PRESET_ID,
     MAX_NAME_CHARS,
     MAX_PRESETS,
+    THINKING_SAFE_MAX_TOKENS,
     GenerationProfile,
     builtin_models,
     default_preset,
@@ -670,6 +671,7 @@ class AINewsService:
             "limits": {
                 "max_presets": MAX_PRESETS,
                 "max_name_chars": MAX_NAME_CHARS,
+                "thinking_safe_max_tokens": THINKING_SAFE_MAX_TOKENS,
             },
             "is_custom": row is not None,
             "updated_at": str(row["updated_at"]) if row is not None else None,

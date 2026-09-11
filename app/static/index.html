@@ -3515,6 +3515,7 @@
         "tuning.hintImageOnly": "Пресет «{name}»: текст стандартный, обложка из пресета.",
         "tuning.bothLockedHint": "Пресет «{name}» не меняет ни текст, ни обложку — оба движка остаются стандартными.",
         "tuning.localReviewHint": "Провайдер текста — Local: редакторская проверка выполняться не будет.",
+        "tuning.thinkingBudgetHint": "При включённом рассуждении сервис поднимет max_tokens минимум до {min}: иначе модель потратит бюджет на thinking и редакторский цикл не стартует.",
         "tuning.loadFailed": "Не удалось загрузить пресеты.",
         "tuning.authRequired": "Требуется вход модератора.",
         "tuning.saved": "Пресеты сохранены.",
@@ -4164,6 +4165,7 @@
         "tuning.hintImageOnly": "Preset {name}: text stays standard; the cover comes from the preset.",
         "tuning.bothLockedHint": "Preset {name} changes neither text nor cover — both engines stay standard.",
         "tuning.localReviewHint": "The text provider is Local: editorial review will not run.",
+        "tuning.thinkingBudgetHint": "With reasoning on, the service raises max_tokens to at least {min}: otherwise the model spends the budget on thinking and editorial review never starts.",
         "tuning.loadFailed": "Could not load the presets.",
         "tuning.authRequired": "Moderator sign-in required.",
         "tuning.saved": "Presets saved.",
@@ -8541,6 +8543,7 @@
       const named = Boolean(tuningNameInput.value.trim());
       tuningSaveBtn.disabled = !tuningEditable() || tuningDraft.is_default || !ok || !named;
       tuningSaveAsBtn.disabled = !tuningEditable() || !ok || !named;
+      writeTuningHint();
       return ok;
     }
 
@@ -8551,8 +8554,12 @@
           : t("tuning.authRequired");
         return;
       }
-      if (!tuningDraft || tuningDraft.is_default) {
+      if (!tuningDraft) {
         tuningHint.textContent = t("tuning.standardHint");
+        return;
+      }
+      if (tuningDraft.is_default) {
+        tuningHint.textContent = `${t("tuning.standardHint")}${tuningThinkingBudgetNote()}`;
         return;
       }
       if (!tuningDraft.apply_text && !tuningDraft.apply_image) {
@@ -8563,7 +8570,20 @@
       if (tuningDraft.apply_text && tuningDraft.content_provider === "local") {
         hint = `${hint} ${t("tuning.localReviewHint")}`;
       }
-      tuningHint.textContent = hint;
+      tuningHint.textContent = `${hint}${tuningThinkingBudgetNote()}`;
+    }
+
+    function tuningThinkingBudgetNote() {
+      if (!tuningDraft || !tuningProfile) return "";
+      if (tuningDraft.apply_text === false) return "";
+      const thinkingOn =
+        String((tuningDraft.text_params && tuningDraft.text_params.thinking) || "") === "enabled";
+      const maxTokens = Number(tuningDraft.text_params && tuningDraft.text_params.max_tokens);
+      const floor = tuningProfile.limits && tuningProfile.limits.thinking_safe_max_tokens;
+      if (thinkingOn && floor && Number.isFinite(maxTokens) && maxTokens > 0 && maxTokens < floor) {
+        return ` ${t("tuning.thinkingBudgetHint", { min: floor })}`;
+      }
+      return "";
     }
 
     function activePresetSideHint() {

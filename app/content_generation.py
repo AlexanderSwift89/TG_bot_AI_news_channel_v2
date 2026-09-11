@@ -7,7 +7,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 
 from app.config import Settings
@@ -15,6 +15,7 @@ from app.dedup import source_link_language, unique_news_items, unique_source_lin
 from app.generation_profile import (
     GenerationPreset,
     GenerationProfile,
+    apply_thinking_token_floor,
     default_preset,
     effective_image_preset,
     effective_text_preset,
@@ -461,6 +462,99 @@ def uses_standard_sampling(kind: str) -> bool:
     return kind in STRUCTURED_CHAT_KINDS
 
 
+def _as_int(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value)
+
+
+def _message_text(content: Any) -> str:
+    """Visible assistant text. `reasoning_content` is never the answer."""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str) and item.strip():
+                parts.append(item.strip())
+            elif isinstance(item, dict):
+                text = item.get("text")
+                if isinstance(text, str) and text.strip():
+                    parts.append(text.strip())
+        return "\n".join(parts).strip()
+    return str(content).strip()
+
+
+@dataclass(frozen=True, slots=True)
+class ChatCompletionExtract:
+    """The user-facing answer plus why a 200 can still be empty."""
+
+    text: str | None
+    finish_reason: str = ""
+    reasoning_tokens: int | None = None
+    empty_detail: str = ""
+
+
+def extract_chat_completion(
+    response: dict[str, Any] | None,
+    *,
+    max_tokens: int | None = None,
+) -> ChatCompletionExtract:
+    """Read `message.content` without treating reasoning as the post body.
+
+    DeepSeek thinking returns HTTP 200 with `content` null or blank when
+    `max_tokens` was spent on `reasoning_content`. `.strip()` on a null field
+    used to crash; a bare "empty completion" hid `finish_reason=length`.
+    """
+    if not isinstance(response, dict):
+        return ChatCompletionExtract(text=None, empty_detail="empty completion")
+    choices = response.get("choices")
+    choice = choices[0] if isinstance(choices, list) and choices else {}
+    if not isinstance(choice, dict):
+        choice = {}
+    message = choice.get("message")
+    if not isinstance(message, dict):
+        message = {}
+    text = _message_text(message.get("content")) or None
+    finish_reason = str(choice.get("finish_reason") or "")
+    usage = response.get("usage")
+    reasoning_tokens: int | None = None
+    if isinstance(usage, dict):
+        details = usage.get("completion_tokens_details")
+        if isinstance(details, dict):
+            reasoning_tokens = _as_int(details.get("reasoning_tokens"))
+        if reasoning_tokens is None:
+            reasoning_tokens = _as_int(usage.get("reasoning_tokens"))
+    if text:
+        return ChatCompletionExtract(
+            text=text,
+            finish_reason=finish_reason,
+            reasoning_tokens=reasoning_tokens,
+        )
+    extras: list[str] = []
+    if finish_reason:
+        extras.append(f"finish_reason={finish_reason}")
+    if reasoning_tokens is not None:
+        extras.append(f"reasoning_tokens={reasoning_tokens}")
+    if max_tokens is not None:
+        extras.append(f"max_tokens={max_tokens}")
+    detail = "empty completion"
+    if extras:
+        detail = f"{detail} ({', '.join(extras)})"
+    return ChatCompletionExtract(
+        text=None,
+        finish_reason=finish_reason,
+        reasoning_tokens=reasoning_tokens,
+        empty_detail=detail,
+    )
+
+
+def _payload_max_tokens(payload: dict[str, object]) -> int | None:
+    return _as_int(payload.get("max_tokens"))
+
+
 def chat_completion_timeout_seconds(
     settings: Settings,
     preset: GenerationPreset,
@@ -527,6 +621,8 @@ def build_chat_payload(
         ],
     }
     payload.update(resolve_text_params(params_preset, provider))
+    if not uses_standard_sampling(kind):
+        apply_thinking_token_floor(payload)
     model = text_preset.model_for(provider, settings)
     if model:
         payload["model"] = model
@@ -2588,45 +2684,41 @@ class ContentGenerator:
                 entry.response = "(not called: no DeepSeek API key configured)"
                 self._last_completion_error = "no DeepSeek API key configured"
                 return None
-            response = self._post_json(
-                self.settings.deepseek_base_url,
-                payload,
-                headers={"Authorization": f"Bearer {self.settings.deepseek_api_key}"},
-                timeout=timeout,
-            )
         elif provider == "gigachat":
-            access_token = self._gigachat_access_token()
-            if not access_token:
+            if not self._gigachat_access_token():
                 entry.response = "(not called: no GigaChat access token)"
                 self._last_completion_error = "no GigaChat access token"
                 return None
-            response = self._post_json(
-                self.settings.gigachat_base_url,
-                payload,
-                headers={"Authorization": f"Bearer {access_token}"},
-                timeout=timeout,
-                allow_insecure_retry=True,
-            )
         else:
             entry.response = f"(not called: unknown provider {provider!r})"
             self._last_completion_error = f"unknown provider {provider!r}"
             return None
+        response = self._post_chat(provider, payload, timeout)
         if not response:
             detail = self._last_request_error or "provider returned nothing"
             entry.response = f"(no answer: {detail})"
             self._last_completion_error = detail
             return None
-        answer = (
-            response.get("choices", [{}])[0]
-            .get("message", {})
-            .get("content", "")
-            .strip()
-            or None
-        )
-        entry.response = answer or "(no answer: empty completion)"
-        if answer is None:
-            self._last_completion_error = "empty completion"
-        return answer
+        requested_max = _payload_max_tokens(payload)
+        extract = extract_chat_completion(response, max_tokens=requested_max)
+        if (
+            extract.text is None
+            and extract.finish_reason == "length"
+            and requested_max is not None
+            and not uses_standard_sampling(kind)
+        ):
+            retry_payload = dict(payload)
+            retry_payload.pop("max_tokens", None)
+            retry_response = self._post_chat(provider, retry_payload, timeout)
+            if retry_response:
+                extract = extract_chat_completion(retry_response, max_tokens=None)
+        if extract.text:
+            entry.response = extract.text
+            return extract.text
+        detail = extract.empty_detail or "empty completion"
+        entry.response = f"(no answer: {detail})"
+        self._last_completion_error = detail
+        return None
 
     def _build_image_prompt(
         self,
@@ -2671,6 +2763,35 @@ class ContentGenerator:
         if snippet and snippet.lower() not in title.lower():
             return f"{title}: {snippet}"
         return f"{title}."
+
+    def _post_chat(
+        self,
+        provider: str,
+        payload: dict[str, object],
+        timeout: int,
+    ) -> dict[str, object] | None:
+        """One chat HTTP call. Credentials are checked by `_complete_text`."""
+        if provider == "deepseek":
+            return self._post_json(
+                self.settings.deepseek_base_url,
+                payload,
+                headers={"Authorization": f"Bearer {self.settings.deepseek_api_key}"},
+                timeout=timeout,
+            )
+        if provider == "gigachat":
+            access_token = self._gigachat_access_token()
+            if not access_token:
+                self._last_completion_error = "no GigaChat access token"
+                return None
+            return self._post_json(
+                self.settings.gigachat_base_url,
+                payload,
+                headers={"Authorization": f"Bearer {access_token}"},
+                timeout=timeout,
+                allow_insecure_retry=True,
+            )
+        self._last_completion_error = f"unknown provider {provider!r}"
+        return None
 
     def _post_json(
         self,

@@ -861,6 +861,16 @@ Notes:
   verdict and an empty revision all end it and keep the text that entered it; the
   reason lands in `metadata_json.editorial_review_error` and the panel reports
   that no review ran.
+- An empty **decision history** on a new draft is not a failed review: the auto
+  cycle writes its protocol to `metadata_json` and the prompt log, not to
+  `moderation_events`. If the text network returned no body, the offline
+  template writes the post, review does not start, and the reason is in the
+  panel and in `content_generation_error`. The usual DeepSeek V4 case is a
+  preset with `thinking=enabled` and a tight `max_tokens`: HTTP 200, empty
+  `content`, `finish_reason=length`, because the budget was spent on reasoning.
+  The `post_summary` card then shows
+  `empty completion (finish_reason=length, reasoning_tokens=…)` without the
+  chain-of-thought text.
 - `EDITORIAL_REVIEW_MAX_ROUNDS=0` disables the loop entirely. It is the kill
   switch when generation gets too slow: each round costs 1-2 extra model calls
   and generation is synchronous.

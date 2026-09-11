@@ -176,6 +176,16 @@ def test_the_dialog_carries_independent_engine_locks(html: str) -> None:
     assert "writeProviderHint()" in save
 
 
+def test_the_console_warns_when_thinking_budget_is_tight(html: str) -> None:
+    start = html.index("function writeTuningHint(")
+    body = html[start : html.index("function activePresetSideHint(", start)]
+
+    assert "function tuningThinkingBudgetNote(" in body
+    assert "thinking_safe_max_tokens" in body
+    assert 't("tuning.thinkingBudgetHint"' in body
+    assert "16384" not in body
+
+
 def test_every_tuning_label_is_translated(html: str) -> None:
     """Both dictionaries carry every `tuning.` key the document uses.
 
