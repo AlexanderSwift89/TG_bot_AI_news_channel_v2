@@ -652,15 +652,17 @@ to parse.
   checks credentials only for that engine, so a cover-only preset can be switched on without an
   LLM key. The card **Нейросети генерации** still chooses the network.
 - **Structured sampling stays standard.** Editorial review, fact-check, topic selection and
-  translations (post, digest, source titles) always send temperature 0.2 without `thinking` /
-  a custom `max_tokens`. The authoring call (`post_summary`, digest, revisions, image prompt)
-  keeps the custom preset. DeepSeek `thinking=enabled` lengthens only that authoring timeout
-  (the cover budget, 120s by default). Reasoning tokens count against the same `max_tokens`
-  as the visible answer: a low cap with thinking on returns HTTP 200, empty `content` and
-  skips editorial review. The service lifts an authoring cap below 16384 when thinking is
-  on; leaving `max_tokens` unset uses the provider default. `reasoning_effort` is a
-  top-level request field, not nested inside `thinking`. Prefer `deepseek-v4-flash` or
-  `-pro` for post text; `-flash-vision-exp` is a vision model.
+  translations (post, digest, source titles) always send temperature 0.2 and, on DeepSeek,
+  `thinking: disabled` so V4 cannot think by default on JSON-shaped calls. The authoring
+  call (`post_summary`, digest, revisions, image prompt) keeps the custom preset. DeepSeek
+  V4 keeps thinking on until the preset sets `disabled` — omitting the field is not off.
+  Authoring then waits the cover budget (120s by default); a 40s cut-off returns
+  `TimeoutError` and skips editorial review. Reasoning tokens count against the same
+  `max_tokens` as the visible answer: a low cap with thinking on returns HTTP 200, empty
+  `content` and skips editorial review. The service lifts an authoring cap below 16384 when
+  thinking is on (including V4's default); leaving `max_tokens` unset uses the provider
+  default. `reasoning_effort` is a top-level request field, not nested inside `thinking`.
+  Prefer `deepseek-v4-flash` or `-pro` for post text; `-flash-vision-exp` is a vision model.
 - **Nothing changes until something is saved.** With no stored preset the request body is
   byte-for-byte the one the service sent before this feature existed -- the two messages, the 0.2
   temperature that used to be hardcoded, and the model id. Pinned by

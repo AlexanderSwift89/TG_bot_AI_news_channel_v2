@@ -61,8 +61,8 @@
 
 - **WHEN** активен пресет с `thinking=enabled` и `max_tokens=64`
 - **THEN** запрос kind `post_summary` содержит `thinking.type=enabled` и `max_tokens` не ниже безопасного пола рассуждения
-- **AND** запрос kind `editorial_review` содержит temperature 0.2 и не содержит `thinking`
-  и `max_tokens`
+- **AND** запрос kind `editorial_review` содержит temperature 0.2 и
+  `thinking.type=disabled` и не содержит `max_tokens`
 
 #### Scenario: Успешная генерация с кастомным пресетом запускает проверку
 
@@ -102,10 +102,23 @@ SHALL показывать в блоке «Редакторская провер
 ### Requirement: Авторский вызов с рассуждением ждёт дольше
 
 Система SHALL увеличивать таймаут chat-запроса для авторских kind, когда активный
-текстовый пресет включает режим рассуждения.
+текстовый пресет на DeepSeek не выключает режим рассуждения. Пустое значение
+считается включённым: так устроен DeepSeek V4.
 
 #### Scenario: Thinking на авторском вызове
 
 - **WHEN** kind `post_summary` уходит с `thinking.type=enabled`
 - **THEN** таймаут запроса равен бюджету генерации обложки
 - **AND** kind `editorial_review` остаётся на стандартном таймауте chat
+
+#### Scenario: Пустой thinking у DeepSeek V4
+
+- **WHEN** активный текстовый пресет DeepSeek не задаёт `thinking`
+- **THEN** таймаут kind `post_summary` равен бюджету генерации обложки
+- **AND** kind `editorial_review` остаётся на стандартном таймауте chat
+- **AND** тело `editorial_review` содержит `thinking.type=disabled`
+
+#### Scenario: Явно выключенное рассуждение
+
+- **WHEN** активный текстовый пресет задаёт `thinking=disabled`
+- **THEN** таймаут kind `post_summary` остаётся стандартным таймаутом chat

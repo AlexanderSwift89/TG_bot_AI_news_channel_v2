@@ -866,11 +866,14 @@ Notes:
   `moderation_events`. If the text network returned no body, the offline
   template writes the post, review does not start, and the reason is in the
   panel and in `content_generation_error`. The usual DeepSeek V4 case is a
-  preset with `thinking=enabled` and a tight `max_tokens`: HTTP 200, empty
-  `content`, `finish_reason=length`, because the budget was spent on reasoning.
-  The `post_summary` card then shows
+  typical DeepSeek V4 cases. Blank thinking (V4 keeps reasoning on by default)
+  plus the historic 40s cut-off returns `TimeoutError`, the offline template and
+  no review. A preset with `thinking=enabled` and a tight `max_tokens` returns
+  HTTP 200, empty `content`, `finish_reason=length`, because the budget was spent
+  on reasoning. The `post_summary` card then shows
   `empty completion (finish_reason=length, reasoning_tokens=…)` without the
-  chain-of-thought text.
+  chain-of-thought text. To turn reasoning off, set `disabled` in fine-tuning;
+  leaving the field empty is not off.
 - `EDITORIAL_REVIEW_MAX_ROUNDS=0` disables the loop entirely. It is the kill
   switch when generation gets too slow: each round costs 1-2 extra model calls
   and generation is synchronous.

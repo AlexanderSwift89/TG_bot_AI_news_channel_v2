@@ -3516,6 +3516,8 @@
         "tuning.bothLockedHint": "Пресет «{name}» не меняет ни текст, ни обложку — оба движка остаются стандартными.",
         "tuning.localReviewHint": "Провайдер текста — Local: редакторская проверка выполняться не будет.",
         "tuning.thinkingBudgetHint": "При включённом рассуждении сервис поднимет max_tokens минимум до {min}: иначе модель потратит бюджет на thinking и редакторский цикл не стартует.",
+        "tuning.thinkingUnset": "как у провайдера (у V4 включено)",
+        "tuning.thinkingDefaultOn": "У DeepSeek V4 рассуждение включено, пока не выбрано disabled. Авторский вызов ждёт до бюджета обложки, иначе сеть обрывается по таймауту и проверка не стартует.",
         "tuning.loadFailed": "Не удалось загрузить пресеты.",
         "tuning.authRequired": "Требуется вход модератора.",
         "tuning.saved": "Пресеты сохранены.",
@@ -4166,6 +4168,8 @@
         "tuning.bothLockedHint": "Preset {name} changes neither text nor cover — both engines stay standard.",
         "tuning.localReviewHint": "The text provider is Local: editorial review will not run.",
         "tuning.thinkingBudgetHint": "With reasoning on, the service raises max_tokens to at least {min}: otherwise the model spends the budget on thinking and editorial review never starts.",
+        "tuning.thinkingUnset": "provider default (on for V4)",
+        "tuning.thinkingDefaultOn": "DeepSeek V4 keeps thinking on until you choose disabled. The authoring call waits up to the cover timeout; a 40s cut-off returns TimeoutError and skips review.",
         "tuning.loadFailed": "Could not load the presets.",
         "tuning.authRequired": "Moderator sign-in required.",
         "tuning.saved": "Presets saved.",
@@ -8205,7 +8209,7 @@
       }
       parts.push(
         spec.default === null || spec.default === undefined
-          ? t("tuning.rangeUnset")
+          ? (spec.name === "thinking" ? t("tuning.thinkingUnset") : t("tuning.rangeUnset"))
           : t("tuning.rangeDefault", { value: spec.default }),
       );
       const hint = currentLanguage === "en" ? spec.hint_en : spec.hint_ru;
@@ -8227,7 +8231,9 @@
         input = document.createElement("select");
         const blank = document.createElement("option");
         blank.value = "";
-        blank.textContent = t("tuning.rangeUnset");
+        blank.textContent = spec.name === "thinking"
+          ? t("tuning.thinkingUnset")
+          : t("tuning.rangeUnset");
         input.appendChild(blank);
         (spec.choices || []).forEach((choice) => {
           const option = document.createElement("option");
@@ -8559,7 +8565,7 @@
         return;
       }
       if (tuningDraft.is_default) {
-        tuningHint.textContent = `${t("tuning.standardHint")}${tuningThinkingBudgetNote()}`;
+        tuningHint.textContent = `${t("tuning.standardHint")}${tuningThinkingBudgetNote()}${tuningThinkingDefaultNote()}`;
         return;
       }
       if (!tuningDraft.apply_text && !tuningDraft.apply_image) {
@@ -8570,20 +8576,33 @@
       if (tuningDraft.apply_text && tuningDraft.content_provider === "local") {
         hint = `${hint} ${t("tuning.localReviewHint")}`;
       }
-      tuningHint.textContent = `${hint}${tuningThinkingBudgetNote()}`;
+      tuningHint.textContent = `${hint}${tuningThinkingBudgetNote()}${tuningThinkingDefaultNote()}`;
+    }
+
+    function tuningThinkingIsOn() {
+      if (!tuningDraft) return false;
+      if (tuningDraft.apply_text === false) return false;
+      if (String(tuningDraft.content_provider || "") !== "deepseek") return false;
+      return String((tuningDraft.text_params && tuningDraft.text_params.thinking) || "") !== "disabled";
     }
 
     function tuningThinkingBudgetNote() {
       if (!tuningDraft || !tuningProfile) return "";
-      if (tuningDraft.apply_text === false) return "";
-      const thinkingOn =
-        String((tuningDraft.text_params && tuningDraft.text_params.thinking) || "") === "enabled";
+      if (!tuningThinkingIsOn()) return "";
       const maxTokens = Number(tuningDraft.text_params && tuningDraft.text_params.max_tokens);
       const floor = tuningProfile.limits && tuningProfile.limits.thinking_safe_max_tokens;
-      if (thinkingOn && floor && Number.isFinite(maxTokens) && maxTokens > 0 && maxTokens < floor) {
+      if (floor && Number.isFinite(maxTokens) && maxTokens > 0 && maxTokens < floor) {
         return ` ${t("tuning.thinkingBudgetHint", { min: floor })}`;
       }
       return "";
+    }
+
+    function tuningThinkingDefaultNote() {
+      if (!tuningDraft || !tuningProfile) return "";
+      if (!tuningThinkingIsOn()) return "";
+      const thinking = String((tuningDraft.text_params && tuningDraft.text_params.thinking) || "");
+      if (thinking) return "";
+      return ` ${t("tuning.thinkingDefaultOn")}`;
     }
 
     function activePresetSideHint() {

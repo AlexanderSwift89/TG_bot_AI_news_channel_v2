@@ -205,8 +205,8 @@ TEXT_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
         kind="enum",
         label_ru="Режим рассуждения",
         label_en="Reasoning mode",
-        hint_ru="Отключение заметно удешевляет и ускоряет генерацию. Включённый режим удлиняет авторский вызов и тратит max_tokens на рассуждение — редактура и переводы его не получают.",
-        hint_en="Turning it off makes generation markedly cheaper and faster. When on, the author call waits longer and spends max_tokens on reasoning; editorial review and translations do not inherit it.",
+        hint_ru="Пустое значение у DeepSeek V4 — рассуждение включено, как у провайдера. Выберите disabled, чтобы ускорить и удешевить вызов. Включённый режим удлиняет авторский таймаут до бюджета обложки; редактура и переводы его не получают.",
+        hint_en="Left empty, DeepSeek V4 keeps thinking on — that is the provider default. Choose disabled to make the call cheaper and faster. When on, the authoring timeout matches the cover budget; editorial review and translations do not inherit it.",
         choices=("enabled", "disabled"),
     ),
     ParameterSpec(
@@ -810,17 +810,40 @@ def resolve_text_params(preset: GenerationPreset, provider: str) -> dict[str, fl
     return payload
 
 
-def apply_thinking_token_floor(payload: dict[str, Any]) -> dict[str, Any]:
+def thinking_on_for_call(preset: GenerationPreset, provider: str) -> bool:
+    """Whether DeepSeek will actually think on this call.
+
+    V4 treats an omitted `thinking` field as enabled. A preset that never
+    touched the knob — including the standard one — therefore thinks, and a
+    40-second authoring timeout aborts it with TimeoutError. That skipped
+    editorial review after the moderator cleared the explicit `enabled` value
+    expecting "unset" to mean "off". GigaChat has no thinking mode.
+    """
+    if provider != "deepseek":
+        return False
+    return str(preset.text_params.get("thinking") or "") != "disabled"
+
+
+def apply_thinking_token_floor(
+    payload: dict[str, Any],
+    *,
+    thinking_on: bool | None = None,
+) -> dict[str, Any]:
     """Lift a too-small `max_tokens` when DeepSeek thinking is on.
 
     A preset that stores 4096 is valid to save — it is a legal cap — but sending
-    it unchanged with `thinking.type=enabled` is how authoring came back empty
-    and skipped editorial review. The stored value is left alone; only the
-    request body is raised. An omitted `max_tokens` stays omitted: that is the
-    provider's large default, which is what the standard preset already sends.
+    it unchanged with thinking on is how authoring came back empty and skipped
+    editorial review. The stored value is left alone; only the request body is
+    raised. An omitted `max_tokens` stays omitted: that is the provider's large
+    default, which is what the standard preset already sends.
+
+    `thinking_on` covers V4's default: the field may be absent from the body
+    and the model still thinks.
     """
-    thinking = payload.get("thinking")
-    if not isinstance(thinking, dict) or thinking.get("type") != "enabled":
+    if thinking_on is None:
+        thinking = payload.get("thinking")
+        thinking_on = isinstance(thinking, dict) and thinking.get("type") == "enabled"
+    if not thinking_on:
         return payload
     current = payload.get("max_tokens")
     if current is None:

@@ -181,9 +181,22 @@ def test_the_console_warns_when_thinking_budget_is_tight(html: str) -> None:
     body = html[start : html.index("function activePresetSideHint(", start)]
 
     assert "function tuningThinkingBudgetNote(" in body
+    assert "function tuningThinkingDefaultNote(" in body
     assert "thinking_safe_max_tokens" in body
     assert 't("tuning.thinkingBudgetHint"' in body
+    assert 't("tuning.thinkingDefaultOn"' in body
     assert "16384" not in body
+
+
+def test_the_thinking_blank_option_does_not_read_as_off(html: str) -> None:
+    start = html.index("function buildTuningParamField(")
+    body = html[start : html.index("function buildTuningModelField(", start)]
+    range_start = html.index("function tuningRangeText(")
+    range_body = html[range_start : html.index("function buildTuningParamField(", range_start)]
+
+    assert 't("tuning.thinkingUnset")' in body
+    assert 't("tuning.thinkingUnset")' in range_body
+    assert '"tuning.thinkingUnset":' in html
 
 
 def test_every_tuning_label_is_translated(html: str) -> None:

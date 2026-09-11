@@ -35,6 +35,7 @@ from app.generation_profile import (
     effective_text_preset,
     parse_profile,
     resolve_text_params,
+    thinking_on_for_call,
     validate_profile_payload,
 )
 from app.moderation_api import build_app
@@ -707,7 +708,8 @@ def test_structured_kinds_keep_standard_sampling_under_a_warm_preset() -> None:
     assert author["model"] == "deepseek-v4-pro"
     assert review["temperature"] == 0.2
     assert "max_tokens" not in review
-    assert "thinking" not in review
+    assert review["thinking"] == {"type": "disabled"}
+    assert "reasoning_effort" not in review
     assert review["model"] == "deepseek-v4-pro"
     assert uses_standard_sampling("editorial_review")
     assert uses_standard_sampling("post_translation")
@@ -736,6 +738,71 @@ def test_thinking_lengthens_the_author_timeout_but_not_the_editor() -> None:
         settings, preset, "post_summary"
     ) == settings.yandex_art_request_timeout_seconds
     assert chat_completion_timeout_seconds(settings, preset, "editorial_review") == 40
+
+
+def test_omitted_deepseek_thinking_still_lengthens_the_author_timeout() -> None:
+    """V4 thinks when the knob is blank; 40s is the TimeoutError that skipped review."""
+    settings = tuning_settings()
+    profile = validate_profile_payload(
+        {
+            "active_preset_id": "warm",
+            "presets": [preset_payload(content_provider="deepseek", text_params={})],
+        },
+        settings,
+    )
+    preset = profile.active(settings)
+
+    assert thinking_on_for_call(preset, "deepseek") is True
+    assert chat_completion_timeout_seconds(
+        settings, preset, "post_summary", "deepseek"
+    ) == settings.yandex_art_request_timeout_seconds
+    assert chat_completion_timeout_seconds(
+        settings, preset, "editorial_review", "deepseek"
+    ) == 40
+
+
+def test_disabled_thinking_keeps_the_short_author_timeout() -> None:
+    settings = tuning_settings()
+    profile = validate_profile_payload(
+        {
+            "active_preset_id": "warm",
+            "presets": [
+                preset_payload(
+                    content_provider="deepseek",
+                    text_params={"thinking": "disabled"},
+                )
+            ],
+        },
+        settings,
+    )
+    preset = profile.active(settings)
+
+    assert thinking_on_for_call(preset, "deepseek") is False
+    assert chat_completion_timeout_seconds(
+        settings, preset, "post_summary", "deepseek"
+    ) == 40
+
+
+def test_gigachat_does_not_inherit_a_deepseek_thinking_timeout() -> None:
+    settings = tuning_settings()
+    profile = validate_profile_payload(
+        {
+            "active_preset_id": "warm",
+            "presets": [
+                preset_payload(
+                    content_provider="gigachat",
+                    text_params={"thinking": "enabled"},
+                )
+            ],
+        },
+        settings,
+    )
+    preset = profile.active(settings)
+
+    assert thinking_on_for_call(preset, "gigachat") is False
+    assert chat_completion_timeout_seconds(
+        settings, preset, "post_summary", "gigachat"
+    ) == 40
 
 
 def test_a_locked_text_engine_uses_the_configured_model_not_the_stored_one() -> None:
@@ -881,6 +948,33 @@ def test_thinking_does_not_raise_an_omitted_or_already_safe_max_tokens() -> None
 
     payload = apply_thinking_token_floor({"thinking": {"type": "disabled"}, "max_tokens": 64})
     assert payload["max_tokens"] == 64
+
+    payload = apply_thinking_token_floor({"max_tokens": 4096}, thinking_on=True)
+    assert payload["max_tokens"] == THINKING_SAFE_MAX_TOKENS
+
+
+def test_unset_thinking_still_lifts_a_tight_authoring_cap() -> None:
+    """Blank thinking on V4 is still thinking; a 4096 cap would empty the body."""
+    settings = tuning_settings()
+    profile = validate_profile_payload(
+        {
+            "active_preset_id": "warm",
+            "presets": [
+                preset_payload(
+                    content_provider="deepseek",
+                    text_params={"max_tokens": 4096},
+                )
+            ],
+        },
+        settings,
+    )
+
+    payload = build_chat_payload(
+        settings, "deepseek", "system text", "user text", profile, "post_summary"
+    )
+
+    assert "thinking" not in payload
+    assert payload["max_tokens"] == THINKING_SAFE_MAX_TOKENS
 
 
 def test_extract_chat_completion_ignores_reasoning_and_survives_null_content() -> None:

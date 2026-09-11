@@ -21,6 +21,7 @@ from app.generation_profile import (
     effective_text_preset,
     resolve_image_value,
     resolve_text_params,
+    thinking_on_for_call,
 )
 from app.editorial_review import (
     CONCLUSION_HEADING,
@@ -559,17 +560,21 @@ def chat_completion_timeout_seconds(
     settings: Settings,
     preset: GenerationPreset,
     kind: str,
+    provider: str = "",
 ) -> int:
     """How long a chat call may wait.
 
-    Structured kinds stay on the historic 40s budget. An author call with
-    DeepSeek thinking enabled is allowed the same budget as a cover, because
-    reasoning routinely overruns 40s and that used to abort the body -- and
-    with it the editorial review that never even started.
+    Structured kinds stay on the historic 40s budget and send thinking off, so
+    the editor does not inherit V4's default reasoning. An authoring call that
+    will actually think — including DeepSeek V4 with the knob left unset — is
+    allowed the same budget as a cover. Checking only an explicit
+    `thinking=enabled` left the default-on case on 40s, which aborted the body
+    and skipped editorial review.
     """
     if uses_standard_sampling(kind):
         return CHAT_COMPLETION_TIMEOUT_SECONDS
-    if str(preset.text_params.get("thinking") or "") == "enabled":
+    network = provider or preset.content_provider
+    if thinking_on_for_call(preset, network):
         return int(settings.yandex_art_request_timeout_seconds)
     return CHAT_COMPLETION_TIMEOUT_SECONDS
 
@@ -621,8 +626,18 @@ def build_chat_payload(
         ],
     }
     payload.update(resolve_text_params(params_preset, provider))
-    if not uses_standard_sampling(kind):
-        apply_thinking_token_floor(payload)
+    if uses_standard_sampling(kind):
+        if provider == "deepseek":
+            # V4 thinks when the field is omitted. Structured kinds exist so
+            # that a warm authoring preset cannot break JSON; they have to
+            # disable thinking, not merely omit it.
+            payload["thinking"] = {"type": "disabled"}
+            payload.pop("reasoning_effort", None)
+    else:
+        apply_thinking_token_floor(
+            payload,
+            thinking_on=thinking_on_for_call(params_preset, provider),
+        )
     model = text_preset.model_for(provider, settings)
     if model:
         payload["model"] = model
@@ -2678,6 +2693,7 @@ class ContentGenerator:
             self.settings,
             effective_text_preset(self.generation_profile, self.settings),
             kind,
+            provider,
         )
         if provider == "deepseek":
             if not self.settings.deepseek_api_key:
