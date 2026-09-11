@@ -3,7 +3,7 @@
 Telegram has no idempotency key, so the only thing standing between a crash and
 a second copy of a post in a public channel is the rule that an interrupted
 dispatch is never retried automatically. That rule, and the backoff around it,
-is what this file pins.
+is what this file pins. MAX has the same gap: no idempotency key either.
 """
 
 from __future__ import annotations
@@ -176,7 +176,7 @@ def test_retries_stop_at_the_configured_ceiling(
 def test_an_interrupted_dispatch_stops_and_asks_for_a_human(
     surface_service: AINewsService, telegram_surface: str, approved_draft, scripted
 ) -> None:
-    """The rule that exists because Telegram has no idempotency key.
+    """The rule that exists because Telegram and MAX have no idempotency key.
 
     A row left in `claimed` means the process died around the send, and nothing
     on our side can tell "never sent" from "sent, reply lost". Retrying resolves

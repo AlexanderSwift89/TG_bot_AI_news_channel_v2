@@ -373,6 +373,14 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   7. Make the window tall enough for the whole column to fit and verify no scrollbar appears and nothing shifts sideways.
   8. Verify the same on the **Weekly digest** tab, whose sidebar shares the rule.
 
+- [ ] publication surfaces: Telegram, Dzen and MAX
+  Setup is operator work, not this checklist: `docs/deployment/07-surfaces.ru.md` and, for MAX only, `docs/deployment/08-max-surface-manual.ru.md`. Capture screenshots of the console, the channels, and the API responses.
+  1. As **admin**, save Telegram, Dzen and MAX credentials in **Контроль выпуска**. MAX refuses `@name` on save (`chat_id` must be an integer). **Проверить связь** names each bot/channel (Dzen shows the feed URL).
+  2. As **moderator**, open an approved daily post. Each surface row has its own version, time and state. The website Publish/Hide buttons are not part of this list.
+  3. Edit or adapt the MAX version independently, **Опубликовать** only MAX, confirm the channel, then **Снять публикацию** within 24 hours and confirm the message is gone.
+  4. **Опубликовать везде** (or **Запланировать везде**) on the same post: Telegram and MAX leave immediately; Dzen becomes eligible and is collected on its poll. A failure on one surface does not roll back the others.
+  5. Confirm a moderator cannot open or overwrite the credential form; an admin can, and the token is never shown back (hint of four characters only).
+
 Evidence to capture per scenario:
 
 - API request/response payloads.

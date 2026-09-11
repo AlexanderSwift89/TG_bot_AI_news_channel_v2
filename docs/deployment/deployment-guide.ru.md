@@ -13,7 +13,9 @@
 [REG.RU](03-reg-ru.ru.md) ·
 [провайдеры контента](04-content-providers.ru.md) ·
 [настройка доступа](06-access-manual-setup.ru.md) ·
-[приемка в UI](05-acceptance-ui.ru.md).
+[приемка в UI](05-acceptance-ui.ru.md) ·
+[внешние каналы](07-surfaces.ru.md) ·
+[MAX](08-max-surface-manual.ru.md).
 Навигация по каталогу — в [README.md](README.md).
 
 ## 1. Итоговая архитектура
@@ -283,7 +285,15 @@ CONTENT_PROVIDER=auto
 IMAGE_PROVIDER=auto
 ```
 
-Заполните provider keys и весь business config из `.env.production.example`. Установите права:
+Заполните provider keys и весь business config из `.env.production.example`.
+Если нужны внешние каналы (Telegram, Дзен, MAX): `SURFACES_ENABLED=true`,
+`SURFACE_SECRET_KEY` из `python -m app.surface_secrets` (не копируйте
+`SESSION_SECRET`), `PUBLIC_API_BASE_URL` уже https. Токены ботов и `chat_id` в
+`.env` не кладут — их вводит администратор в кабинете.
+Пошагово: [07-surfaces.ru.md](07-surfaces.ru.md), отдельно MAX:
+[08-max-surface-manual.ru.md](08-max-surface-manual.ru.md).
+
+Установите права:
 
 ```bash
 chmod 600 /opt/signal-desk/.env
@@ -640,7 +650,7 @@ docker compose --env-file .release.env -f compose.production.yml up -d --force-r
 
 5. Выполните smoke и moderator login.
 
-При ротации `SESSION_SECRET` все текущие browser-сессии станут недействительными. При ротации `MODERATOR_PASSWORD_HASH` изменится пароль модератора.
+При ротации `SESSION_SECRET` все текущие browser-сессии станут недействительными. При ротации `MODERATOR_PASSWORD_HASH` изменится пароль модератора. При ротации `SURFACE_SECRET_KEY` сохранённые токены Telegram, Дзена и MAX станут нечитаемыми — их нужно ввести в кабинете заново.
 
 ## 14. Диагностика
 
@@ -724,6 +734,7 @@ sudo chown -R 10001:10001 /opt/signal-desk/data
 - [ ] Production deployment и публичный smoke прошли.
 - [ ] Moderator E2E прошёл с REG.RU frontend.
 - [ ] Persistence после restart проверена.
+- [ ] Если публикация во внешние каналы нужна: `SURFACES_ENABLED=true`, `SURFACE_SECRET_KEY` задан, учётные данные введены администратором в кабинете ([07](07-surfaces.ru.md) / [08](08-max-surface-manual.ru.md)).
 - [ ] Cloud Backup или расписание снимков data disk настроено; SQLite backup и тест восстановления запланированы.
 - [ ] Rollback на предыдущий SHA проверен.
 

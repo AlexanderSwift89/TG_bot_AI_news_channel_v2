@@ -302,7 +302,7 @@ class AINewsService:
         self.db = db
         self.generator = generator
         self.sources = SourceClient(settings)
-        # Publication to Telegram and Dzen. A collaborator rather than more
+        # Publication to Telegram, Dzen and MAX. A collaborator rather than more
         # methods here: this class is already the largest in the service, and
         # surface publication shares nothing with draft generation but the
         # database handle.

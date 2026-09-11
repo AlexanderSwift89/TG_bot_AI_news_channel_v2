@@ -799,13 +799,16 @@ Execution needs a tick: either `SCHEDULER_ENABLED=true` or an external
 `POST /ops/scheduler/tick`. With the scheduler off the plan is stored and runs on the
 next tick, whenever it comes.
 
-## Publication surfaces: Telegram and Dzen
+## Publication surfaces: Telegram, Dzen and MAX
 
 The website is not the only place a post can go. A service with
-`SURFACES_ENABLED=true` also publishes to a Telegram channel and to a Dzen channel --
-either together at one moment, or each on its own schedule with its own version of the
-text. Manual setup is documented in
-[docs/deployment/07-surfaces.ru.md](docs/deployment/07-surfaces.ru.md).
+`SURFACES_ENABLED=true` also publishes to a Telegram channel, a Dzen channel
+and a MAX channel -- either together at one moment, or each on its own schedule
+with its own version of the text. Manual setup is documented in
+[docs/deployment/07-surfaces.ru.md](docs/deployment/07-surfaces.ru.md)
+(Telegram, Dzen and MAX) and
+[docs/deployment/08-max-surface-manual.ru.md](docs/deployment/08-max-surface-manual.ru.md)
+(MAX only).
 
 **The website is not one of these surfaces.** Its publication is
 `published_posts.visibility`, written by the path that has always written it, and it
@@ -840,7 +843,7 @@ buttons remain the site's own.
   (surface, material) with its own state and `scheduled_at`. **Опубликовать везде** and
   **Запланировать везде** are the same route with a wider `surface_ids`: one intent and
   one moment, but delivery stays per surface, so a Telegram failure cannot stop a Dzen
-  publication of the same post.
+  or MAX publication of the same post.
 
 ### Telegram
 
@@ -851,6 +854,29 @@ are handled explicitly: it counts the text *after* entity parsing, so `<b>` and
 `<a href>` cost nothing, and it counts UTF-16 code units, so an astral emoji costs two.
 A caption over the limit is **refused rather than truncated**: a caption cut at 1024
 characters ends mid-sentence in a public channel, and the moderator can fix the text.
+
+### MAX
+
+MAX Bot API is the Telegram-shaped destination: a bot token in the `Authorization`
+header, a numeric channel id, `POST /messages` with optional image attachment.
+The text limit is **4000 characters of the whole message**, so a 900-1400 post
+usually fits without adaptation -- **Адаптировать** remains a button, not a
+requirement. Markup does not count toward the limit; unlike Telegram, the cap is
+characters rather than UTF-16 code units. A body over 4000 is **refused rather
+than truncated**.
+
+The cover is attached as `payload.url` (the documented alternative to `/uploads`),
+so it must be reachable over HTTPS -- the same `PUBLIC_API_BASE_URL` rule Telegram
+already needs. `chat_id` is an integer only; `@name` is not accepted, and listing
+chats via `GET /chats` was withdrawn in June 2026. How to obtain the id is in
+[docs/deployment/08-max-surface-manual.ru.md](docs/deployment/08-max-surface-manual.ru.md).
+Retraction is `DELETE /messages` inside a 24-hour window.
+
+`platform-api2.max.ru` presents a Минцифры certificate chain that CPython's
+default CA store usually lacks. Calls from this adapter retry once without
+verification -- the same opt-in GigaChat already uses -- and nowhere else.
+There is no MAX proxy setting; `MAX_API_BASE_URL` exists for a host of your own
+and production requires it to be https because the bot token terminates there.
 
 ### Dzen
 
@@ -906,11 +932,12 @@ deliver (outside it), record (under it again) -- the same split
 - A transient failure (429, 502, a dropped connection) is retried up to
   `SURFACE_MAX_ATTEMPTS` with an exponential delay. A permanent one (a bad token, a
   missing channel) is not retried at all.
-- **An interrupted dispatch is never retried automatically.** Telegram has no
-  idempotency key, so a row left `claimed` past `SURFACE_CLAIM_LEASE_SECONDS` means the
-  process died somewhere around the send, and nothing here can tell "never sent" from
-  "sent, reply lost". Retrying resolves that by guessing, and half the guesses put a
-  second copy of a post in a public channel. It stops and asks a human to look.
+- **An interrupted dispatch is never retried automatically.** Telegram and MAX
+  have no idempotency key, so a row left `claimed` past `SURFACE_CLAIM_LEASE_SECONDS`
+  means the process died somewhere around the send, and nothing here can tell
+  "never sent" from "sent, reply lost". Retrying resolves that by guessing, and
+  half the guesses put a second copy of a post in a public channel. It stops and
+  asks a human to look.
 - `POST /ops/surfaces/dispatch` drives the same pass from outside, alongside
   `/ops/scheduler/tick`.
 

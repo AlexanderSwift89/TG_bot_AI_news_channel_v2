@@ -218,10 +218,10 @@ class Settings(BaseSettings):
     frontend_base_url: str = ""
     sqlite_path: str = "data/service.sqlite3"
 
-    # Publication surfaces -- Telegram and Dzen. Off by default: an installation
-    # that has not configured a surface must behave exactly as it did before
-    # they existed, and the scheduler must not spend a pass looking for work
-    # that cannot exist.
+    # Publication surfaces -- Telegram, Dzen and MAX. Off by default: an
+    # installation that has not configured a surface must behave exactly as it
+    # did before they existed, and the scheduler must not spend a pass looking
+    # for work that cannot exist.
     surfaces_enabled: bool = False
     # Base64 of 32 random bytes; seals surface credentials in SQLite. Kept apart
     # from `session_secret` because the two have opposite rotation costs:
@@ -234,6 +234,8 @@ class Settings(BaseSettings):
     surface_claim_lease_seconds: int = Field(default=300, ge=30, le=3600)
     surface_max_attempts: int = Field(default=3, ge=1, le=10)
     surface_retry_base_seconds: int = Field(default=60, ge=10, le=3600)
+    # Outbound wait for Telegram and MAX. Dzen is pull: there is no publisher
+    # round-trip at dispatch time, so this setting does not apply to it.
     surface_request_timeout_seconds: int = Field(default=30, ge=5, le=120)
     # Reaching Telegram from a network that blocks it. Both are empty by default
     # and change nothing; either one on its own is enough, and they are scoped to
@@ -254,6 +256,12 @@ class Settings(BaseSettings):
     # downgrade: urllib issues a CONNECT and the TLS session is negotiated end to
     # end with Telegram, so the bot token is never exposed to the proxy.
     telegram_proxy_url: str = ""
+    # Host of the MAX Bot API. Default is the documented production origin.
+    # TLS terminates there, so production requires https -- the bot token is
+    # sent to it in the Authorization header. There is no MAX proxy setting:
+    # unlike Telegram, MAX is reachable from the networks this service runs on,
+    # and a shared HTTPS_PROXY would still be the wrong tool.
+    max_api_base_url: str = "https://platform-api2.max.ru"
     # Dzen reads the whole feed on every poll and gives up after 10 seconds and
     # 10 MB, so the window is bounded by item count rather than by history.
     dzen_feed_max_items: int = Field(default=50, ge=1, le=500)
@@ -444,8 +452,8 @@ class Settings(BaseSettings):
                     raise ValueError(
                         f"surface_secret_key must decode to {SURFACE_KEY_BYTES} bytes"
                     )
-                # Telegram fetches a cover by URL and Dzen requires an absolute
-                # `link`; both are unreachable without a public origin.
+                # Telegram and MAX fetch a cover by URL and Dzen requires an
+                # absolute `link`; all three are unreachable without a public origin.
                 if not self.public_api_base_url.startswith("https://"):
                     raise ValueError(
                         "public_api_base_url must be an https origin when surfaces_enabled is true"
@@ -457,6 +465,11 @@ class Settings(BaseSettings):
                 if not self.telegram_api_base_url.startswith("https://"):
                     raise ValueError(
                         "telegram_api_base_url must be an https origin: the bot token "
+                        "is sent to it"
+                    )
+                if not self.max_api_base_url.startswith("https://"):
+                    raise ValueError(
+                        "max_api_base_url must be an https origin: the bot token "
                         "is sent to it"
                     )
         return self

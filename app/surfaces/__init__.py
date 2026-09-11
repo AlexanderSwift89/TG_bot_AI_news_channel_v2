@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from app.surfaces.base import (
     DZEN_SPEC,
+    MAX_SPEC,
     SITE_SURFACE_ID,
     SURFACE_KINDS,
     TELEGRAM_SPEC,
@@ -27,16 +28,19 @@ from app.surfaces.base import (
 )
 from app.surfaces.dzen import DzenPublisher
 from app.surfaces.local import LocalPublisher
+from app.surfaces.max import MaxPublisher
 from app.surfaces.telegram import TelegramPublisher
 
 __all__ = [
     "DZEN_SPEC",
+    "MAX_SPEC",
     "SITE_SURFACE_ID",
     "SURFACE_KINDS",
     "TELEGRAM_SPEC",
     "CredentialCheck",
     "DzenPublisher",
     "LocalPublisher",
+    "MaxPublisher",
     "PublicationReceipt",
     "RenderedPost",
     "SurfaceError",
@@ -69,6 +73,8 @@ def build_publisher(
         return TelegramPublisher(secrets=secrets, config=config)
     if kind == "dzen":
         return DzenPublisher(secrets=secrets, config=config)
+    if kind == "max":
+        return MaxPublisher(secrets=secrets, config=config)
     if kind == "local":
         return LocalPublisher(secrets=secrets, config=config)
     raise SurfaceError(f"unknown surface kind: {kind}")

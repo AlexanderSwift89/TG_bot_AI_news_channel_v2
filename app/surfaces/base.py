@@ -9,7 +9,7 @@ The per-kind facts a caller needs *before* it has an adapter -- which fields the
 credential form shows, how long a body may be, whether the surface is pushed to
 or pulled from -- live in `SURFACE_KINDS` as data. The console renders its form
 from it, the service validates against it, and the adapter reads its own limits
-from it, so the three cannot disagree about what a Telegram account is.
+from it, so the three cannot disagree about what a Telegram, Dzen or MAX account is.
 """
 
 from __future__ import annotations
@@ -147,9 +147,45 @@ DZEN_SPEC = SurfaceKindSpec(
     retract_window_hours=24 * 7,
 )
 
+MAX_SPEC = SurfaceKindSpec(
+    kind="max",
+    title_ru="MAX",
+    title_en="MAX",
+    # Bot API caps the whole message at 4000 characters of parsed text, not a
+    # 1024-character photo caption. A 900-1400 post therefore usually fits, and
+    # adaptation is a button rather than a requirement.
+    body_limit=4000,
+    adapt_budget=3600,
+    title_limit=120,
+    secret_fields=(
+        SurfaceField(
+            name="bot_token",
+            label_ru="Токен бота",
+            label_en="Bot token",
+            secret=True,
+            placeholder="токен из MAX для бизнеса",
+        ),
+    ),
+    config_fields=(
+        SurfaceField(
+            name="chat_id",
+            label_ru="ID канала (число)",
+            label_en="Channel ID (number)",
+            placeholder="-12345678901234",
+        ),
+    ),
+    delivery="push",
+    supports_retract=True,
+    # Official DELETE does not name a window; community SDKs say 24 hours.
+    # A narrower local window refuses honestly; a wider one promises a
+    # retraction the API will not honour.
+    retract_window_hours=24,
+)
+
 SURFACE_KINDS: dict[str, SurfaceKindSpec] = {
     TELEGRAM_SPEC.kind: TELEGRAM_SPEC,
     DZEN_SPEC.kind: DZEN_SPEC,
+    MAX_SPEC.kind: MAX_SPEC,
 }
 
 

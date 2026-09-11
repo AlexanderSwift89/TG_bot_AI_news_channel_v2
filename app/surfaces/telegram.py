@@ -75,6 +75,12 @@ class TelegramPublisher:
         self._token = (secrets.get("bot_token") or "").strip()
         self._chat_id = (config.get("chat_id") or "").strip()
         self._timeout = timeout
+        raw_timeout = (config.get("request_timeout") or "").strip()
+        if raw_timeout:
+            try:
+                self._timeout = int(raw_timeout)
+            except ValueError:
+                self._timeout = timeout
         # Both come from the service, not from the credential form: reaching
         # Telegram from a network that blocks it is an infrastructure decision
         # made once for the installation, not per channel -- and a proxy URL may

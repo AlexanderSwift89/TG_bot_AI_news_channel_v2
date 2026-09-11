@@ -216,6 +216,18 @@ def post_bytes(
         return decode_payload(resp.read(), getattr(resp, "headers", None))
 
 
+def delete_bytes(
+    url: str,
+    headers: dict[str, str] | None = None,
+    timeout: int = 30,
+    allow_insecure_retry: bool = False,
+    proxy: str = "",
+) -> bytes:
+    req = Request(url, method="DELETE", headers=_merge_headers(headers))
+    with _urlopen(req, timeout, allow_insecure_retry, proxy) as resp:
+        return decode_payload(resp.read(), getattr(resp, "headers", None))
+
+
 def get_json(
     url: str,
     headers: dict[str, str] | None = None,
@@ -253,6 +265,28 @@ def post_json(
         allow_insecure_retry=allow_insecure_retry,
         proxy=proxy,
     )
+    parsed = json.loads(raw.decode("utf-8"))
+    if not isinstance(parsed, dict):
+        raise ValueError("JSON object expected")
+    return parsed
+
+
+def delete_json(
+    url: str,
+    headers: dict[str, str] | None = None,
+    timeout: int = 30,
+    allow_insecure_retry: bool = False,
+    proxy: str = "",
+) -> dict[str, object]:
+    raw = delete_bytes(
+        url,
+        headers=headers,
+        timeout=timeout,
+        allow_insecure_retry=allow_insecure_retry,
+        proxy=proxy,
+    )
+    if not raw.strip():
+        return {}
     parsed = json.loads(raw.decode("utf-8"))
     if not isinstance(parsed, dict):
         raise ValueError("JSON object expected")

@@ -7,14 +7,14 @@ this service already learned:
 reason and `tests/test_lock_contention.py` pins the result; a surface dispatch
 sends more outbound requests than a publication ever did, so it follows the same
 claim / call / record shape -- take the lock to claim, drop it to talk to
-Telegram, take it again to write down what happened.
+Telegram or MAX, take it again to write down what happened.
 
-**An interrupted dispatch is never retried on its own.** Telegram has no
-idempotency key. A row stuck in `claimed` means the process died somewhere
-around the send, and nothing on our side can tell "never sent" from "sent, and
-the reply was lost". Retrying resolves that ambiguity by guessing, and half the
-guesses put a second copy of a post in a public channel. So it stops and asks a
-human, who can look at the channel in two seconds.
+**An interrupted dispatch is never retried on its own.** Telegram and MAX have
+no idempotency key. A row stuck in `claimed` means the process died somewhere
+  around the send, and nothing on our side can tell "never sent" from "sent, and
+  the reply was lost". Retrying resolves that ambiguity by guessing, and half the
+  guesses put a second copy of a post in a public channel. So it stops and asks a
+  human, who can look at the channel in two seconds.
 
 **The website is not one of these surfaces.** Its publication is
 `published_posts.visibility`, written by the path that has always written it.
@@ -112,7 +112,7 @@ def publication_slug(post_date: str, key: str) -> str:
 
 
 class SurfaceService:
-    """Everything about publishing to Telegram and Dzen.
+    """Everything about publishing to Telegram, Dzen and MAX.
 
     Constructed by `AINewsService`, which exposes it as `service.surfaces`. Holds
     no state of its own beyond its collaborators: the database is the truth.
@@ -246,6 +246,7 @@ class SurfaceService:
 
     def _publisher(self, row: Any):
         config = self._config(row)
+        timeout = str(self.settings.surface_request_timeout_seconds)
         if row["kind"] == "telegram":
             # Network route, not editorial configuration: it comes from `.env`,
             # so an operator changes how the service reaches Telegram without
@@ -254,6 +255,15 @@ class SurfaceService:
                 **config,
                 "api_base_url": self.settings.telegram_api_base_url,
                 "proxy_url": self.settings.telegram_proxy_url,
+                "request_timeout": timeout,
+            }
+        if row["kind"] == "max":
+            # Same split as Telegram: the API host is an installation decision,
+            # not a per-channel field, and it must not land in `config_json`.
+            config = {
+                **config,
+                "api_base_url": self.settings.max_api_base_url,
+                "request_timeout": timeout,
             }
         if row["kind"] == "dzen":
             # The feed address is derived, not stored: it depends on the secret
@@ -328,6 +338,13 @@ class SurfaceService:
         for field in spec.config_fields:
             if field.required and not (config.get(field.name) or "").strip():
                 raise ValueError(f"'{field.label_ru}' is required for {spec.title_ru}")
+        if kind == "max":
+            # MAX rejects `@name` at the API. Catch it at save so the form
+            # does not store a value that every later check and publish will
+            # refuse without leaving the process.
+            from app.surfaces.max import parse_chat_id
+
+            config = {**config, "chat_id": str(parse_chat_id(config.get("chat_id") or ""))}
 
         now = utc_now_naive().isoformat()
         existing = self.account(surface_id) if surface_id else None
@@ -683,8 +700,9 @@ class SurfaceService:
         """The fan-out: one moment, several surfaces, one transaction.
 
         This is "синхронно" in the request. Delivery is still per surface -- a
-        Telegram failure must not stop a Dzen publication of the same post -- so
-        what is shared here is the intent and the moment, not the outcome.
+        Telegram failure must not stop a Dzen or MAX publication of the same
+        post -- so what is shared here is the intent and the moment, not the
+        outcome.
         """
 
         return [

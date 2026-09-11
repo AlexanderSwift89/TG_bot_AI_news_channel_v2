@@ -918,6 +918,20 @@ class ContentGenerator:
         "без списков. Ответь только текстом статьи."
     )
 
+    MAX_ADAPT_SYSTEM_PROMPT = (
+        "Ты — редактор канала MAX об искусственном интеллекте. Тебе дают "
+        "готовый пост с сайта, и ты делаешь из него версию для канала. "
+        "Сохрани заголовок первой строкой, все факты, цифры, названия продуктов "
+        "и итоговый вывод. Убери длинные подводки и повторы: в канале читают "
+        "с телефона и по диагонали. Подзаголовки не нужны — вместо них короткие "
+        "абзацы по одной мысли, разделённые пустой строкой. "
+        "Ответ должен уместиться в {limit} знаков, включая пробелы; это жёсткий "
+        "предел, а не пожелание. "
+        "Пиши обычным текстом: без Markdown, без **, __, #, обратных кавычек, "
+        "без маркированных и нумерованных списков, без эмодзи и без ссылок — "
+        "ссылки добавит сервис. Ответь только текстом поста."
+    )
+
     SOURCE_TITLES_SYSTEM_PROMPT = (
         "You translate news headlines into English for the English edition of an "
         "AI publication. Translate the meaning, not the words: the result must "
@@ -1628,6 +1642,7 @@ class ContentGenerator:
         prompts = {
             "telegram": self.TELEGRAM_ADAPT_SYSTEM_PROMPT,
             "dzen": self.DZEN_ADAPT_SYSTEM_PROMPT,
+            "max": self.MAX_ADAPT_SYSTEM_PROMPT,
         }
         if surface_kind not in prompts:
             raise ValueError(f"нет правил адаптации для поверхности '{surface_kind}'")

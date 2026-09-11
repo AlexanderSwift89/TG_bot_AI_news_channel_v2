@@ -140,7 +140,7 @@ def test_the_credential_form_is_described_by_the_api(
     kinds = client.get("/api/surfaces", headers=_token(surface_service.settings)).json()["kinds"]
     by_kind = {entry["kind"]: entry for entry in kinds}
 
-    assert set(by_kind) == {"telegram", "dzen"}
+    assert set(by_kind) == {"telegram", "dzen", "max"}
     assert by_kind["telegram"]["delivery"] == "push"
     assert by_kind["telegram"]["body_limit"] == 1024
     assert [f["name"] for f in by_kind["telegram"]["secret_fields"]] == ["bot_token"]
@@ -148,6 +148,11 @@ def test_the_credential_form_is_described_by_the_api(
     # A pull surface has to be labelled as one: the console shows a different
     # promise about when the material actually appears.
     assert by_kind["dzen"]["delivery"] == "pull"
+    assert by_kind["max"]["delivery"] == "push"
+    assert by_kind["max"]["body_limit"] == 4000
+    assert by_kind["max"]["adapt_budget"] == 3600
+    assert [f["name"] for f in by_kind["max"]["secret_fields"]] == ["bot_token"]
+    assert [f["name"] for f in by_kind["max"]["config_fields"]] == ["chat_id"]
 
 
 def test_a_bad_kind_is_refused(admin: TestClient) -> None:
@@ -169,6 +174,22 @@ def test_a_missing_required_field_is_refused(admin: TestClient) -> None:
     )
     assert response.status_code == 400
     assert "Канал" in response.text
+
+
+def test_max_rejects_a_named_chat_id_on_save(admin: TestClient) -> None:
+    """MAX has no `@name`; the form must refuse it before a token is stored."""
+
+    response = admin.post(
+        "/api/surfaces",
+        json={
+            "kind": "max",
+            "title": "MAX",
+            "config": {"chat_id": "@channel"},
+            "secrets": {"bot_token": "tok"},
+        },
+    )
+    assert response.status_code == 400
+    assert "целым числом" in response.text
 
 
 def test_publishing_reports_each_surface_separately(
