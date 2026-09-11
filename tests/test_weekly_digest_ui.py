@@ -36,6 +36,7 @@ def test_weekly_digest_ui_exposes_full_daily_lifecycle() -> None:
         "reopen",
         "regenerate",
         "regenerate_image",
+        "edit",
     ):
         assert f'"{action}"' in function_body
 
@@ -51,3 +52,7 @@ def test_weekly_digest_actions_use_allowed_actions_and_canonical_endpoints() -> 
     assert "/api/moderation/digests/${encodeURIComponent(selectedDigestKey)}/${path}" in submit_body
     assert "comment_text: digestComment.value || null" in submit_body
     assert "loadDigestEvents(selectedDigestKey)" in html
+    assert 'id="digestEditBodyRu"' in html
+    assert 'id="digestCoverHistory"' in html
+    assert "digestEditor.flushPendingCoverForDecision" in submit_body
+    assert 'actions.has("edit")' in html[html.index("function updateDigestButtons") : html.index("function setDigestBusy")]

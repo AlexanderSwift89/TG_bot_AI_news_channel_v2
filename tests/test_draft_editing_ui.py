@@ -132,8 +132,8 @@ def test_save_and_revert_follow_dirty_state_not_only_the_edit_action() -> None:
     body = html[start : html.index("function renderDraftEditor", start)]
 
     assert "editFormIsDirty()" in body
-    assert "editSaveBtn" in body
-    assert "editRevertBtn" in body
+    assert "fields.saveBtn" in body
+    assert "fields.revertBtn" in body
     assert 't("edit.saveIdle")' in body
 
 
@@ -242,7 +242,7 @@ def test_picking_a_cover_previews_locally_without_select_image() -> None:
     start = html.index("function previewCover")
     body = html[start : html.index("async function persistPendingCover", start)]
 
-    assert "applyDraftCover" in body
+    assert "config.applyHero" in body
     assert "pendingCoverImageId" in body
     assert "loadPendingDrafts()" not in body
     assert "select-image" not in body
@@ -291,7 +291,7 @@ def test_edit_fields_notify_dirty_state_on_input() -> None:
     html = _index_html()
     assert 'editBodyRu, editBodyEn, editTextGuidance, editImageGuidance, editImagePrompt' in html
     assert 'node.addEventListener("input", () => syncEditSaveState())' in html
-    assert "editRegenerateImage.addEventListener" in html
+    assert "fields.regenerateImage.addEventListener" in html
 
 
 def test_an_untouched_body_is_omitted_while_an_emptied_note_is_sent() -> None:

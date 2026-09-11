@@ -335,12 +335,14 @@ def test_digest_moderation_api_lists_and_regenerates(
     assert built.json()["item"]["visibility"] == "unpublished"
     assert set(built.json()["item"]["allowed_actions"]) == {
         "approve",
+        "edit",
         "hide",
         "regenerate",
         "regenerate_image",
         "regenerate_translation",
-        "review",
         "reject",
+        "review",
+        "select_image",
     }
     assert built.json()["item"]["prompt_logs"]
 
@@ -396,12 +398,14 @@ def test_digest_moderation_lifecycle_matches_daily_post_actions(
     rejected = act("reject", "digest-lifecycle-reject")
     assert rejected["state"] == "rejected"
     assert set(rejected["allowed_actions"]) == {
+        "edit",
         "hide",
         "regenerate",
         "regenerate_image",
         "regenerate_translation",
-        "review",
         "reopen",
+        "review",
+        "select_image",
     }
 
     reopened = act("reopen", "digest-lifecycle-reopen")
@@ -414,11 +418,13 @@ def test_digest_moderation_lifecycle_matches_daily_post_actions(
     assert published["state"] == "published"
     assert published["visibility"] == "public"
     assert set(published["allowed_actions"]) == {
+        "edit",
         "hide",
         "regenerate",
         "regenerate_image",
         "regenerate_translation",
         "review",
+        "select_image",
         "unpublish",
     }
     assert client.get(f"/api/public/digest/{WEEK_KEY}").status_code == 200
@@ -426,11 +432,13 @@ def test_digest_moderation_lifecycle_matches_daily_post_actions(
     hidden = act("hide", "digest-lifecycle-hide")
     assert hidden["visibility"] == "hidden"
     assert set(hidden["allowed_actions"]) == {
+        "edit",
         "regenerate",
         "regenerate_image",
         "regenerate_translation",
-        "review",
         "restore",
+        "review",
+        "select_image",
     }
     assert client.get(f"/api/public/digest/{WEEK_KEY}").status_code == 404
 

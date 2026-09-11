@@ -3467,26 +3467,24 @@ class AINewsService:
         self._record_digest_event(week_key, request_id, "regenerate_digest", actor, comment_text)
         return self._digest_result(week_key)
 
-    @synchronized
-    def regenerate_weekly_digest_image(
-        self,
-        week_key: str,
-        request_id: str,
-        actor: str,
-        comment_text: str | None = None,
-    ) -> dict[str, str]:
-        """Replace only the digest cover; the digest text stays untouched."""
-        existing_event = self._digest_event(request_id)
-        if existing_event is not None:
-            return self._digest_result(week_key)
-        self._validate_digest_week_key(week_key)
-        self._ensure_digest_action(week_key, "regenerate_image")
+    def _apply_digest_cover(self, week_key: str, *, force: bool) -> str:
+        """Generate a cover from the stored digest text and persist it.
+
+        Same contract as `_apply_draft_cover`: `force=False` keeps an existing
+        cover, `force=True` asks the provider for a new one and only replaces the
+        stored URL when it answers. Standing image guidance and a hand-written
+        prompt are read from this week's metadata so every cover path -- the
+        regenerate-image button, a save from the edit form -- obeys them.
+        """
         row = self.db.conn.execute(
             "SELECT body_ru, image_url, metadata_json FROM weekly_summaries WHERE week_key = ?",
             (week_key,),
         ).fetchone()
         if row is None:
             raise ValueError("digest not found")
+        if row["image_url"] and not force:
+            return str(row["image_url"])
+
         metadata = self._digest_metadata(row["metadata_json"])
         self.generator.drain_prompt_logs()
         image_url = self._persist_cover(
@@ -3503,6 +3501,9 @@ class AINewsService:
         metadata["image_provider"] = (
             self.generator.last_image_provider or self.generator.resolve_image_provider()
         )
+        if self.generator.last_image_prompt:
+            metadata["image_prompt"] = self.generator.last_image_prompt
+            metadata["image_prompt_source"] = self.generator.last_image_prompt_source or ""
         if not image_url:
             detail = self.generator.last_image_error or "image provider returned no cover"
             metadata["image_generation_error"] = detail
@@ -3517,6 +3518,24 @@ class AINewsService:
             "UPDATE weekly_summaries SET image_url = ?, metadata_json = ? WHERE week_key = ?",
             (image_url, json.dumps(metadata, ensure_ascii=False), week_key),
         )
+        self.db.conn.commit()
+        return image_url
+
+    @synchronized
+    def regenerate_weekly_digest_image(
+        self,
+        week_key: str,
+        request_id: str,
+        actor: str,
+        comment_text: str | None = None,
+    ) -> dict[str, str]:
+        """Replace only the digest cover; the digest text stays untouched."""
+        existing_event = self._digest_event(request_id)
+        if existing_event is not None:
+            return self._digest_result(week_key)
+        self._validate_digest_week_key(week_key)
+        self._ensure_digest_action(week_key, "regenerate_image")
+        self._apply_digest_cover(week_key, force=True)
         self._record_digest_event(
             week_key, request_id, "regenerate_digest_image", actor, comment_text
         )
@@ -3605,30 +3624,14 @@ class AINewsService:
         self.db.conn.commit()
         return body_en
 
-    @synchronized
-    def review_weekly_digest_again(
-        self,
-        week_key: str,
-        request_id: str,
-        actor: str,
-        rounds: int,
-        comment_text: str | None = None,
-    ) -> dict[str, str]:
-        """Extra editorial cycles on the stored digest, the counterpart of `review`.
+    def _apply_digest_review(self, week_key: str, *, rounds: int) -> dict[str, object]:
+        """Send the stored digest through `rounds` more author/editor cycles.
 
-        The digest is checked against the week's published posts, exactly as it was
-        when it was written: those posts are its sources.
+        Sources are the week's published posts, the same evidence the digest was
+        written from. No event is recorded here: `review_weekly_digest_again`
+        writes `review_digest`, and `edit_weekly_digest` already wrote `edit`.
         """
-        if rounds < 1 or rounds > MAX_MANUAL_REVIEW_ROUNDS:
-            raise ValueError(
-                f"review rounds must be between 1 and {MAX_MANUAL_REVIEW_ROUNDS}"
-            )
-        existing_event = self._digest_event(request_id)
-        if existing_event is not None:
-            return self._digest_result(week_key)
         sunday = self._validate_digest_week_key(week_key)
-        self._ensure_digest_action(week_key, "review")
-
         row = self.db.conn.execute(
             "SELECT body_ru, metadata_json FROM weekly_summaries WHERE week_key = ?",
             (week_key,),
@@ -3672,9 +3675,7 @@ class AINewsService:
             moderator_notes=metadata.get(TEXT_GUIDANCE_METADATA_KEY),
         )
         review = self.generator.last_editorial_review
-        new_logs = self.generator.drain_prompt_logs()
-
-        merge_prompt_logs(metadata, new_logs)
+        merge_prompt_logs(metadata, self.generator.drain_prompt_logs())
 
         if not review.get("enabled"):
             detail = str(review.get("error") or "the editor returned no readable verdict")
@@ -3714,18 +3715,261 @@ class AINewsService:
             try:
                 self._apply_digest_translation(week_key)
             except ValueError as exc:
-                # The reviewed Russian edition stands; the English one is behind and
-                # the moderator can rebuild it from the digest workspace. Silence
-                # used to hide that divergence: the moderator would publish a digest
-                # whose English edition matched the pre-review Russian text with no
-                # signal at all. Report it the way `_apply_draft_review` does.
                 translation_error = str(exc)
 
+        return {
+            "week_key": week_key,
+            "body_ru": new_body,
+            "body_changed": body_changed,
+            "rounds": int(review.get("rounds") or 0),
+            "verdict": str(review.get("verdict") or ""),
+            "ready": bool(review.get("ready")),
+            "fact_check_ran": bool(review.get("fact_check_ran")),
+            "revisions_applied": int(review.get("revisions_applied") or 0),
+            "translation_error": translation_error,
+        }
+
+    @synchronized
+    def review_weekly_digest_again(
+        self,
+        week_key: str,
+        request_id: str,
+        actor: str,
+        rounds: int,
+        comment_text: str | None = None,
+    ) -> dict[str, str]:
+        """Extra editorial cycles on the stored digest, the counterpart of `review`.
+
+        The digest is checked against the week's published posts, exactly as it was
+        when it was written: those posts are its sources.
+        """
+        if rounds < 1 or rounds > MAX_MANUAL_REVIEW_ROUNDS:
+            raise ValueError(
+                f"review rounds must be between 1 and {MAX_MANUAL_REVIEW_ROUNDS}"
+            )
+        existing_event = self._digest_event(request_id)
+        if existing_event is not None:
+            return self._digest_result(week_key)
+        self._validate_digest_week_key(week_key)
+        self._ensure_digest_action(week_key, "review")
+        review = self._apply_digest_review(week_key, rounds=rounds)
         self._record_digest_event(week_key, request_id, "review_digest", actor, comment_text)
         self.db.conn.commit()
         result = self._digest_result(week_key)
-        result["translation_error"] = translation_error
+        result["translation_error"] = str(review.get("translation_error") or "")
         return result
+
+    @synchronized
+    @synchronized
+    def edit_weekly_digest(
+        self,
+        week_key: str,
+        request_id: str,
+        actor: str,
+        *,
+        body_ru: str | None = None,
+        body_en: str | None = None,
+        text_guidance: str | None = None,
+        image_guidance: str | None = None,
+        image_prompt: str | None = None,
+        run_review: bool = False,
+        rounds: int = 1,
+        regenerate_image: bool = False,
+        comment_text: str | None = None,
+    ) -> dict[str, object]:
+        """Moderator corrections to a weekly digest, the counterpart of `edit_draft`.
+
+        The digest has no `post_drafts` row: instructions live on
+        `weekly_summaries.metadata_json` under the same keys a daily post uses.
+        Public APIs read that same row, so a published digest shows the edit
+        without a second table to keep in step.
+        """
+        if rounds < 1 or rounds > MAX_MANUAL_REVIEW_ROUNDS:
+            raise ValueError(
+                f"review rounds must be between 1 and {MAX_MANUAL_REVIEW_ROUNDS}"
+            )
+
+        existing = self._digest_event(request_id)
+        if existing is not None:
+            return self._digest_edit_result(week_key)
+
+        self._validate_digest_week_key(week_key)
+        self._ensure_digest_action(week_key, "edit")
+        row = self.db.conn.execute(
+            """
+            SELECT body_ru, body_en, metadata_json
+            FROM weekly_summaries
+            WHERE week_key = ?
+            """,
+            (week_key,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("digest not found")
+
+        metadata = self._digest_metadata(row["metadata_json"])
+        text_guidance = self._clean_moderator_note(text_guidance, field="text_guidance")
+        image_guidance = self._clean_moderator_note(image_guidance, field="image_guidance")
+        image_prompt = self._clean_moderator_note(image_prompt, field="image_prompt")
+
+        stored_ru = str(row["body_ru"] or "")
+        stored_en = str(row["body_en"] or "")
+        new_ru = (body_ru or "").strip()
+        new_en = (body_en or "").strip()
+        for field, value in (("body_ru", new_ru), ("body_en", new_en)):
+            if len(value) > MAX_MANUAL_BODY_CHARS:
+                raise ValueError(f"{field} must be at most {MAX_MANUAL_BODY_CHARS} characters")
+
+        body_changed = bool(new_ru) and new_ru != stored_ru.strip()
+        translation_edited = bool(new_en) and new_en != stored_en.strip()
+
+        if body_changed:
+            metadata["manual_edit_at"] = utc_now_naive().isoformat()
+            metadata["manual_edit_by"] = actor
+            try:
+                edits = int(str(metadata.get("manual_edit_count") or 0))
+            except ValueError:
+                edits = 0
+            metadata["manual_edit_count"] = str(edits + 1)
+            for key in EDITORIAL_REVIEW_METADATA_KEYS:
+                metadata.pop(key, None)
+        if translation_edited:
+            metadata["translation_provider"] = "moderator"
+            metadata.pop("translation_error", None)
+            metadata.pop("translation_fallback", None)
+            metadata.pop("translation_inherited_from", None)
+
+        self._apply_note_metadata(metadata, TEXT_GUIDANCE_METADATA_KEY, text_guidance)
+        self._apply_note_metadata(metadata, IMAGE_GUIDANCE_METADATA_KEY, image_guidance)
+        self._apply_note_metadata(metadata, IMAGE_PROMPT_METADATA_KEY, image_prompt)
+
+        final_ru = new_ru if body_changed else stored_ru
+        final_en = new_en if translation_edited else (stored_en or None)
+        self.db.conn.execute(
+            """
+            UPDATE weekly_summaries
+            SET body_ru = ?, body_en = ?, metadata_json = ?
+            WHERE week_key = ?
+            """,
+            (final_ru, final_en, json.dumps(metadata, ensure_ascii=False), week_key),
+        )
+        self._record_digest_event(week_key, request_id, "edit", actor, comment_text)
+
+        review: dict[str, object] | None = None
+        review_error = ""
+        translation_error = ""
+        image_error = ""
+
+        if run_review:
+            try:
+                review = self._apply_digest_review(week_key, rounds=rounds)
+                translation_error = str(review.get("translation_error") or "")
+            except ValueError as exc:
+                review_error = str(exc)
+        elif body_changed and not translation_edited:
+            try:
+                self._apply_digest_translation(week_key)
+            except ValueError as exc:
+                translation_error = str(exc)
+
+        if regenerate_image:
+            try:
+                self._apply_digest_cover(week_key, force=True)
+            except ValueError as exc:
+                image_error = str(exc)
+
+        result = self._digest_edit_result(week_key)
+        result.update(
+            {
+                "body_changed": body_changed or bool(review and review.get("body_changed")),
+                "review": review,
+                "review_error": review_error,
+                "translation_error": translation_error,
+                "image_error": image_error,
+            }
+        )
+        return result
+
+    def _digest_edit_result(self, week_key: str) -> dict[str, object]:
+        """The digest as the edit form should redraw it after a save."""
+
+        row = self.db.conn.execute(
+            """
+            SELECT state, body_ru, body_en, image_url, metadata_json
+            FROM weekly_summaries
+            WHERE week_key = ?
+            """,
+            (week_key,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("digest not found")
+        metadata = self._digest_metadata(row["metadata_json"])
+        return {
+            "week_key": week_key,
+            "state": self.normalize_state(row["state"]),
+            "body_ru": row["body_ru"] or "",
+            "body_en": row["body_en"] or "",
+            "image_url": row["image_url"] or "",
+            "text_guidance": str(metadata.get(TEXT_GUIDANCE_METADATA_KEY) or ""),
+            "image_guidance": str(metadata.get(IMAGE_GUIDANCE_METADATA_KEY) or ""),
+            "image_prompt": str(metadata.get(IMAGE_PROMPT_METADATA_KEY) or ""),
+            "body_changed": False,
+            "review": None,
+            "review_error": "",
+            "translation_error": "",
+            "image_error": "",
+        }
+
+    @synchronized
+    def select_digest_cover(
+        self,
+        week_key: str,
+        image_id: int,
+        request_id: str,
+        actor: str,
+        comment_text: str | None = None,
+    ) -> dict[str, str]:
+        """Put a cover this week's digest already has back in force."""
+
+        existing = self._digest_event(request_id)
+        if existing is not None:
+            return self._digest_result(week_key)
+
+        self._validate_digest_week_key(week_key)
+        row = self._ensure_digest_action(week_key, "select_image")
+        link = self.db.image_link_for_owner(image_id, IMAGE_OWNER_DIGEST, week_key)
+        if link is None:
+            raise ValueError("image is not in this digest's cover history")
+
+        metadata = self._digest_metadata(
+            self.db.conn.execute(
+                "SELECT metadata_json FROM weekly_summaries WHERE week_key = ?",
+                (week_key,),
+            ).fetchone()["metadata_json"]
+        )
+        image_url = f"/api/images/{image_id}"
+        if link["image_prompt"]:
+            metadata["image_prompt"] = str(link["image_prompt"])
+        if link["prompt_source"]:
+            metadata["image_prompt_source"] = str(link["prompt_source"])
+        if link["provider"]:
+            metadata["image_provider"] = str(link["provider"])
+        metadata.pop("image_generation_error", None)
+        metadata.pop("image_fallback", None)
+        metadata.pop("image_inherited_from", None)
+        metadata["image_selected_at"] = utc_now_naive().isoformat()
+        metadata["image_selected_by"] = actor
+
+        self.db.conn.execute(
+            "UPDATE weekly_summaries SET image_url = ?, metadata_json = ? WHERE week_key = ?",
+            (image_url, json.dumps(metadata, ensure_ascii=False), week_key),
+        )
+        self._record_digest_event(week_key, request_id, "select_image", actor, comment_text)
+        self.db.conn.commit()
+        return {
+            "week_key": week_key,
+            "state": self.normalize_state(row["state"]),
+            "image_url": image_url,
+        }
 
     def _digest_event(self, request_id: str) -> str | None:
         row = self._event_for_request(request_id)

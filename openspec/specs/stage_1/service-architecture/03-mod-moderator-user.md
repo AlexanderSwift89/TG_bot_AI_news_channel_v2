@@ -135,8 +135,10 @@
 `regenerate` и `regenerate_image` отвечают на «попробуй снова»; это действие отвечает на
 «я знаю, что не так».
 
-Канал: карточка `Правки черновика` в `Editorial desk`.
-API: `POST /api/moderation/{draft_id}/edit` с телом
+Канал: карточка `Правки черновика` в `Editorial desk` и та же карточка на вкладке
+`Weekly digest` (отдельные поля формы, те же ключи `edit.*` плюс заголовки дайджеста).
+API: `POST /api/moderation/{draft_id}/edit` и
+`POST /api/moderation/digests/{week_key}/edit` с телом
 `{"body_ru":"...","body_en":"...","text_guidance":"...","image_guidance":"...","image_prompt":"...","run_review":true,"rounds":1,"regenerate_image":false,"request_id":"optional","comment_text":"optional"}`.
 
 Четыре вида правки, едущие одним запросом, потому что это одно редакционное решение:
@@ -171,14 +173,16 @@ API: `POST /api/moderation/{draft_id}/edit` с телом
 - у опубликованного материала обновляется и сохранённая публикация;
 - повтор того же `request_id` возвращает сохранённое состояние и не применяет правку дважды.
 
-Доступность та же, что у `review`; у недельного дайджеста действия нет.
+Доступность та же, что у `review`, включая опубликованный и скрытый материал.
+Недельный дайджест несёт тот же контракт: инструкции живут в
+`weekly_summaries.metadata_json`, публичная карточка читает ту же строку.
 
 ### A5b. `История обложек`
 
 Назначение: увидеть все изображения, сгенерированные для этого поста, и промпт каждого.
 
-Канал: галерея под карточкой правок — у ежедневного поста. У дайджеста галереи в
-консоли нет, его история доступна только через API.
+Канал: галерея под карточкой правок — у ежедневного поста и на вкладке
+`Weekly digest`.
 API: `GET /api/moderation/{draft_id}/images`, для дайджеста —
 `GET /api/moderation/digests/{week_key}/images`.
 
@@ -205,8 +209,10 @@ API: `GET /api/moderation/{draft_id}/images`, для дайджеста —
 перезагрузки и без смены черновика. Карточка не является второй кнопкой, если внутри
 уже есть `Сделать обложкой` или `Взять промпт` — иначе получились бы вложенные
 интерактивные элементы. На сервер выбор уходит по `Сохранить правки`, либо перед
-Approve / Publish / Regenerate на том же черновике.
-API: `POST /api/moderation/{draft_id}/select-image` с телом
+Approve / Publish / Regenerate на том же черновике. На вкладке `Weekly digest`
+превью — `#digestCover`, persist — та же кнопка либо решение на той же неделе.
+API: `POST /api/moderation/{draft_id}/select-image` и
+`POST /api/moderation/digests/{week_key}/select-image` с телом
 `{"image_id": 42, "request_id": "optional", "comment_text": "optional"}`.
 
 Результат:
@@ -229,7 +235,8 @@ API: `POST /api/moderation/{draft_id}/select-image` с телом
   автоматического решения, даже если выбрана именно унаследованная обложка;
 - опубликованная запись обновляется вместе с черновиком;
 - фиксируется `action='select_image'`; повтор того же `request_id` ничего не меняет;
-- действие доступно ровно там же, где `regenerate_image`. У дайджеста его нет;
+- действие доступно ровно там же, где `regenerate_image`, в том числе у дайджеста
+  (`owner_kind=digest` этой недели; чужой `image_id` → `404`);
 - кнопка `Сохранить правки` неактивна, когда форма, обложка и чекбоксы совпадают с
   последним сохранённым снимком.
 
@@ -303,7 +310,7 @@ API: `POST /api/moderation/{draft_id}/schedule` с телом
 - Повторное действие текущего статуса отключено в UI и получает понятный `409` при прямом API-вызове.
 - После publish модератор может выполнить unpublish, hide, regenerate и повторную публикацию; hidden-публикацию можно restore.
 - `unpublish` и `hide` не удаляют строку `published_posts`. Они исключают её из всех публичных API и делают прямой ID недоступным (`404`).
-- Вкладка **Weekly digest** предоставляет тот же набор действий: Approve, Publish, Reject, Unpublish, Hide from site, Restore, Reopen, Regenerate и Regenerate cover. Дайджест хранит state/visibility в `weekly_summaries` и доступен public API только при `visibility=public`.
+- Вкладка **Weekly digest** предоставляет тот же набор действий: Approve, Publish, Reject, Unpublish, Hide from site, Restore, Reopen, Regenerate, Regenerate cover, правки текста/рекомендаций/промпта и выбор обложки из галереи недели. Дайджест хранит state/visibility в `weekly_summaries` и доступен public API только при `visibility=public`.
 - Publish/restore автоматически переводит другой public-пост той же даты в `unpublished`. Это правило действует и для публикации по назначенному моменту.
 - Назначенный момент публикации задаётся только для daily-поста. Недельный дайджест публикуется решением `Publish` без собственного расписания.
 - Запрос без валидной cookie-сессии или корректного `X-Moderator-Token` возвращает `401`

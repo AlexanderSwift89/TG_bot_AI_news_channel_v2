@@ -918,7 +918,10 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         # The post exists and the image may exist too, but this post has no claim
         # on it. 404 is the honest answer *and* the discreet one: a 403 would
         # confirm that the id belongs to somebody else's material.
-        if detail == "image is not in this post's cover history":
+        if detail in {
+            "image is not in this post's cover history",
+            "image is not in this digest's cover history",
+        }:
             return status.HTTP_404_NOT_FOUND
         return status.HTTP_400_BAD_REQUEST
 
@@ -3545,23 +3548,12 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         if post_rows:
             actions.append("regenerate")
         if digest is not None:
-            actions = [
-                action
-                for action in service.actions_for_publication(
+            actions = list(
+                service.actions_for_publication(
                     digest["state"],
                     digest["visibility"],
                 )
-                # Both are daily-post actions. `edit` rewrites `body_ru` and
-                # stores instructions in the draft's metadata, and a weekly digest
-                # has no draft to carry any of that; `select_image` reads the
-                # gallery that only the post's correction form draws. Listing an
-                # action with no endpoint behind it would put a button on screen
-                # that answers 404, so the state machine's answer is filtered here
-                # rather than being made state-machine-wide -- the digest shares
-                # that machine, and `select_image` has to track `regenerate_image`
-                # inside it.
-                if action not in {"edit", "select_image"}
-            ]
+            )
         return {
             "week_key": week_key,
             "window_start": window[0],
@@ -3578,6 +3570,14 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "generated_by": generated_by_label(
                 metadata.get("content_provider"), metadata.get("image_provider")
             ),
+            "image_prompt": metadata.get("image_prompt"),
+            "image_prompt_source": metadata.get("image_prompt_source"),
+            "text_guidance": metadata.get("moderator_text_guidance"),
+            "image_guidance": metadata.get("moderator_image_guidance"),
+            "image_prompt_override": metadata.get("moderator_image_prompt"),
+            "manual_edit_at": metadata.get("manual_edit_at"),
+            "manual_edit_by": metadata.get("manual_edit_by"),
+            "manual_edit_count": metadata.get("manual_edit_count"),
             "image_generation_error": metadata.get("image_generation_error"),
             "content_generation_error": metadata.get("content_generation_error"),
             "translation_error": metadata.get("translation_error"),
@@ -3916,6 +3916,95 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         return {
             "message": "topic plan reset to configuration defaults",
             **service.reset_topic_plan(),
+        }
+
+    @app.post("/api/moderation/digests/{week_key}/select-image")
+    def moderation_digest_select_image(
+        week_key: str,
+        payload: SelectCoverRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        """Switch the digest to a cover it already has."""
+
+        request_id = payload.request_id or f"web-digest-select-image-{time_ns()}"
+        try:
+            result = service.select_digest_cover(
+                week_key=week_key,
+                image_id=payload.image_id,
+                request_id=request_id,
+                actor=auth.audit_actor,
+                comment_text=payload.comment_text,
+            )
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        return {
+            "week_key": week_key,
+            "request_id": request_id,
+            "action": "select_image",
+            "state": result["state"],
+            "image_id": payload.image_id,
+            "image_url": public_cover_url(result["image_url"]),
+            "message": "cover switched to an existing one; nothing was generated",
+            "item": serialize_moderation_digest(week_key),
+        }
+
+    @app.post("/api/moderation/digests/{week_key}/edit")
+    def moderation_digest_edit(
+        week_key: str,
+        payload: DraftEditRequest,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        """Save a moderator's corrections to the Sunday digest."""
+
+        request_id = payload.request_id or f"web-digest-edit-{time_ns()}"
+        try:
+            result = service.edit_weekly_digest(
+                week_key=week_key,
+                request_id=request_id,
+                actor=auth.audit_actor,
+                body_ru=payload.body_ru,
+                body_en=payload.body_en,
+                text_guidance=payload.text_guidance,
+                image_guidance=payload.image_guidance,
+                image_prompt=payload.image_prompt,
+                run_review=payload.run_review,
+                rounds=payload.rounds,
+                regenerate_image=payload.regenerate_image,
+                comment_text=payload.comment_text,
+            )
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+
+        parts: list[str] = []
+        if result["body_changed"]:
+            parts.append("the text was updated")
+        else:
+            parts.append("the text is unchanged")
+        review = result.get("review")
+        if isinstance(review, dict):
+            parts.append(
+                f"editorial review ran {review.get('rounds')} round(s), "
+                f"verdict {review.get('verdict') or 'n/a'}"
+            )
+        if result["review_error"]:
+            parts.append(f"the review did not run: {result['review_error']}")
+        if result["translation_error"]:
+            parts.append(f"the English edition is behind: {result['translation_error']}")
+        if result["image_error"]:
+            parts.append(f"the cover was not regenerated: {result['image_error']}")
+        failed = bool(
+            result["review_error"] or result["translation_error"] or result["image_error"]
+        )
+        return {
+            **result,
+            "request_id": request_id,
+            "action": "edit",
+            "image_url": public_cover_url(str(result["image_url"])) or "",
+            "ok": not failed,
+            "message": "; ".join(parts),
+            "item": serialize_moderation_digest(week_key),
         }
 
     @app.post("/api/moderation/digests/{week_key}/review")

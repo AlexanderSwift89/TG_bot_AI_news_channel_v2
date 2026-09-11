@@ -605,7 +605,10 @@ python -c "import sqlite3,json;c=sqlite3.connect('data/service.sqlite3');c.row_f
 ```
 
 Every save appears in the decision history as `edit`. The action is offered wherever
-`review` is, published posts included; the weekly digest does not carry it.
+`review` is, published posts included. The **Weekly digest** tab carries the same card:
+the five fields and the cover gallery sit between generation and extra cycles, and
+saves go to `POST /api/moderation/digests/{week_key}/edit` with instructions stored in
+`weekly_summaries.metadata_json`.
 
 ### 7.9b Covers generated for a post
 
@@ -658,8 +661,10 @@ a fallback. The switch appears in the decision history as `select_image`.
 curl -sS "$BASE_URL/api/moderation/$DRAFT_ID/images"   -H "X-Moderator-Token: $MODERATOR_TOKEN" | python -m json.tool
 ```
 
-The weekly digest keeps the same history, but only through the API
-(`GET /api/moderation/digests/{week_key}/images`) -- the digest card carries no gallery.
+The weekly digest keeps the same history and the same gallery on its card
+(`GET /api/moderation/digests/{week_key}/images`, `POST .../select-image`). A click
+previews locally; persist waits for **Сохранить правки**. An id belonging to a daily
+post or another week answers `404`.
 
 The bindings live in `post_image_links`, separately from the cover bytes in
 `post_images` -- the bytes are shared by a draft and its publication and are stored
@@ -670,6 +675,28 @@ was ever stored.
 
 ```bash
 python -c "import sqlite3;c=sqlite3.connect('data/service.sqlite3');print(c.execute('SELECT owner_kind, COUNT(*) FROM post_image_links GROUP BY owner_kind').fetchall());print('user_version', c.execute('PRAGMA user_version').fetchone()[0])"
+```
+
+---
+
+### 7.9c Moderator corrections on the weekly digest
+
+The **Weekly digest** tab repeats 7.9a and 7.9b on the selected week, with separate
+fields (`digestEditBodyRu` … `digestCoverHistory`) so the desk and the digest do not
+share one form.
+
+1. Open a week that already has a digest and at least two covers. Rewrite a sentence in
+   the Russian body and click an older cover. The preview `#digestCover` and the gallery
+   badge move immediately; the week in the list does not change; `POST .../select-image`
+   is not sent yet; **Сохранить правки** becomes active.
+2. Press **Сохранить правки**. Verify the new text in `#digestBody` (the card title is
+   still the first line), the `Сейчас на посте` badge on the chosen cover, and that
+   **Сохранить правки** is inactive until the next edit. Tick `Прогнать по workflow` and
+   save again to run author → editor → fact-checker against the week's public posts.
+3. Switching week in the list drops an unsaved cover choice without a confirm dialog.
+
+```bash
+curl -sS -X POST "$BASE_URL/api/moderation/digests/$WEEK_KEY/edit"   -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json"   -d '{"request_id":"manual-digest-edit-1","body_ru":"Недельный дайджест: свой заголовок\n\nСвой обзор."}'
 ```
 
 ---

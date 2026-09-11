@@ -2489,6 +2489,59 @@
             <button class="btn" id="digestRegenerateImageBtn" data-i18n="action.regenerateImage">Regenerate cover</button>
             <button class="btn" id="digestRegenerateTranslationBtn" data-i18n="action.regenerateTranslation">Regenerate EN</button>
           </div>
+          <div class="edit-group" role="group" data-i18n-aria="digest.editGroup" aria-label="Digest corrections">
+            <div class="label" data-i18n="digest.editTitle">Правки дайджеста</div>
+            <div class="edit-field">
+              <label class="label" for="digestEditBodyRu" data-i18n="digest.bodyRu">Текст дайджеста (RU)</label>
+              <textarea class="edit-body" id="digestEditBodyRu" data-i18n-placeholder="edit.bodyRuPlaceholder"
+                        placeholder="Заголовок отдельной строкой, далее блоки через пустую строку."></textarea>
+            </div>
+            <div class="edit-field">
+              <label class="label" for="digestEditBodyEn" data-i18n="digest.bodyEn">Текст дайджеста (EN)</label>
+              <textarea class="edit-body" id="digestEditBodyEn" data-i18n-placeholder="edit.bodyEnPlaceholder"
+                        placeholder="Оставьте пустым, чтобы пересобрать перевод автоматически."></textarea>
+            </div>
+            <div class="edit-field">
+              <label class="label" for="digestEditTextGuidance" data-i18n="edit.textGuidance">Рекомендации по тексту</label>
+              <textarea id="digestEditTextGuidance" data-i18n-placeholder="edit.textGuidancePlaceholder"
+                        placeholder="Например: убрать оценочные формулировки, добавить цифры по рынку РФ."></textarea>
+            </div>
+            <div class="edit-field">
+              <label class="label" for="digestEditImageGuidance" data-i18n="edit.imageGuidance">Рекомендации по обложке</label>
+              <textarea id="digestEditImageGuidance" data-i18n-placeholder="edit.imageGuidancePlaceholder"
+                        placeholder="Например: холодная палитра, крупный план, без людей."></textarea>
+            </div>
+            <div class="edit-field">
+              <label class="label" for="digestEditImagePrompt" data-i18n="edit.imagePrompt">Промпт изображения</label>
+              <textarea id="digestEditImagePrompt" data-i18n-placeholder="edit.imagePromptPlaceholder"
+                        placeholder="Пустое поле — промпт пишет арт-директор-модель."></textarea>
+            </div>
+            <div class="edit-toggles">
+              <label class="edit-toggle" for="digestEditRunReview">
+                <input type="checkbox" id="digestEditRunReview" />
+                <span data-i18n="edit.runReview">Прогнать по workflow: писатель → редактор → фактчекер</span>
+              </label>
+              <label class="edit-toggle" for="digestEditRegenerateImage">
+                <input type="checkbox" id="digestEditRegenerateImage" />
+                <span data-i18n="edit.regenerateImage">Пересобрать обложку</span>
+              </label>
+            </div>
+            <div class="edit-actions">
+              <button class="btn approve" id="digestEditSaveBtn" type="button" data-i18n="edit.save"
+                      disabled aria-disabled="true">Сохранить правки</button>
+              <button class="btn" id="digestEditRevertBtn" type="button" data-i18n="edit.revert"
+                      disabled aria-disabled="true">Вернуть сохранённое</button>
+            </div>
+            <p class="review-status" id="digestEditStatus" role="status" data-i18n="digest.editHint">
+              Правки сохраняются одним действием. Рекомендации и промпт сохраняются
+              на дайджесте и действуют при каждой следующей генерации.
+            </p>
+            <div class="label" data-i18n="digest.coverHistory">Обложки этой недели</div>
+            <div class="cover-history" id="digestCoverHistory"></div>
+            <p class="review-status" id="digestCoverHistoryStatus" role="status" data-i18n="digest.coverHistoryEmpty">
+              У этой недели ещё нет ни одной обложки.
+            </p>
+          </div>
           <div class="review-group" role="group" data-i18n-aria="review.group" aria-label="Extra editorial cycles">
             <div class="label" data-i18n="reviewAgain.title">Дополнительные циклы</div>
             <div class="review-controls">
@@ -3462,7 +3515,14 @@
         "digest.weeksAria": "Недели дайджестов",
         "digest.weeksLoading": "Загружаем недели…",
         "digest.weeksEmpty": "Недель с публикациями пока нет.",
-        "digest.hint": "Дайджест собирается из публичных постов недели и проходит тот же цикл модерации, публикации и видимости, что и daily-пост.",
+        "digest.hint": "Дайджест собирается из публичных постов недели и проходит тот же цикл модерации, публикации и видимости, что и daily-пост. Текст и обложку можно править на карточке ниже.",
+        "digest.editGroup": "Правки дайджеста",
+        "digest.editTitle": "Правки дайджеста",
+        "digest.bodyRu": "Текст дайджеста (RU)",
+        "digest.bodyEn": "Текст дайджеста (EN)",
+        "digest.editHint": "Правки сохраняются одним действием. Рекомендации и промпт сохраняются на дайджесте и действуют при каждой следующей генерации.",
+        "digest.coverHistory": "Обложки этой недели",
+        "digest.coverHistoryEmpty": "У этой недели ещё нет ни одной обложки.",
         "digest.notBuilt": "Дайджест ещё не собран. Нажмите «Перегенерировать», чтобы собрать его из публикаций недели.",
         "digest.noPosts": "На этой неделе нет публичных публикаций, из которых можно собрать дайджест.",
         "digest.week": "Неделя {start} — {end}",
@@ -4113,7 +4173,14 @@
         "digest.weeksAria": "Digest weeks",
         "digest.weeksLoading": "Loading weeks…",
         "digest.weeksEmpty": "No weeks with publications yet.",
-        "digest.hint": "The digest is assembled from the public posts of the week and goes through the same moderation, publication and visibility cycle as a daily post.",
+        "digest.hint": "The digest is assembled from the public posts of the week and goes through the same moderation, publication and visibility cycle as a daily post. Text and cover can be corrected on the card below.",
+        "digest.editGroup": "Digest corrections",
+        "digest.editTitle": "Digest corrections",
+        "digest.bodyRu": "Digest text (RU)",
+        "digest.bodyEn": "Digest text (EN)",
+        "digest.editHint": "Corrections are saved as one action. Recommendations and the prompt are kept on the digest and apply to every later generation.",
+        "digest.coverHistory": "Covers of this week",
+        "digest.coverHistoryEmpty": "This week has no cover yet.",
         "digest.notBuilt": "The digest has not been assembled yet. Use Regenerate to build it from the publications of the week.",
         "digest.noPosts": "This week has no public publications to build a digest from.",
         "digest.week": "Week of {start} — {end}",
@@ -4487,6 +4554,18 @@
     const digestReviewAgainBtn = document.getElementById("digestReviewAgainBtn");
     const digestReviewRoundsInput = document.getElementById("digestReviewRoundsInput");
     const digestReviewAgainStatus = document.getElementById("digestReviewAgainStatus");
+    const digestEditBodyRu = document.getElementById("digestEditBodyRu");
+    const digestEditBodyEn = document.getElementById("digestEditBodyEn");
+    const digestEditTextGuidance = document.getElementById("digestEditTextGuidance");
+    const digestEditImageGuidance = document.getElementById("digestEditImageGuidance");
+    const digestEditImagePrompt = document.getElementById("digestEditImagePrompt");
+    const digestEditRunReview = document.getElementById("digestEditRunReview");
+    const digestEditRegenerateImage = document.getElementById("digestEditRegenerateImage");
+    const digestEditSaveBtn = document.getElementById("digestEditSaveBtn");
+    const digestEditRevertBtn = document.getElementById("digestEditRevertBtn");
+    const digestEditStatus = document.getElementById("digestEditStatus");
+    const digestCoverHistory = document.getElementById("digestCoverHistory");
+    const digestCoverHistoryStatus = document.getElementById("digestCoverHistoryStatus");
     const contentProviderSelect = document.getElementById("contentProviderSelect");
     const imageProviderSelect = document.getElementById("imageProviderSelect");
     const saveProvidersBtn = document.getElementById("saveProvidersBtn");
@@ -4715,20 +4794,6 @@
     }
     let pendingDrafts = [];
     let selectedDraftId = null;
-    // What the edit form was last filled from, so a redraw can tell a field the
-    // moderator typed in from one that still holds the server's value. A poll or
-    // a sibling action refreshes the queue every few seconds; overwriting a
-    // half-written paragraph with the stored one would lose work silently.
-    let editFormSnapshot = null;
-    let editFormDraftId = null;
-    let editInFlight = false;
-    // The gallery as last drawn, so a redraw after a cover switch does not have to
-    // refetch a list that has not changed -- only which entry is current has.
-    let coverHistoryItems = null;
-    // Saved = the cover the server last confirmed; pending = the one on screen.
-    // They differ after a gallery click and match again after Save or Revert.
-    let savedCoverImageId = null;
-    let pendingCoverImageId = null;
     // The desk pages by calendar day. `deskDateIndex` is the day list the sidebar
     // draws, `deskSelectedDate` the single day currently loaded into the queue, and
     // `deskToday` the service's own today -- never the browser's, which may sit in
@@ -4749,6 +4814,8 @@
     let digestWeeks = [];
     let selectedDigestKey = null;
     let digestActionInFlight = false;
+    let draftEditor = null;
+    let digestEditor = null;
     let providerSettings = null;
     let publishTimeSettings = null;
     let publishTimeSaveInFlight = false;
@@ -6454,6 +6521,21 @@
       }
     }
 
+    function applyDigestCover(url, alt) {
+      const cover = document.getElementById("digestCover");
+      if (!url) {
+        cover.removeAttribute("src");
+        cover.classList.add("hidden");
+        return;
+      }
+      cover.classList.remove("hidden");
+      if (alt) cover.alt = alt;
+      if (cover.getAttribute("src") !== url) {
+        cover.removeAttribute("src");
+        cover.src = url;
+      }
+    }
+
     function renderDraftDetails(draft) {
       // Surfaces follow the selection. Fire-and-forget because this function is
       // synchronous and the surface rows render on their own once they arrive;
@@ -6508,18 +6590,11 @@
         POST_LEAD_LINES,
       );
       renderTranslationNotice(draft);
-      const draftId = draft.draft_id;
-      if (draftId !== editFormDraftId) {
-        savedCoverImageId = null;
-        pendingCoverImageId = null;
-      }
-      const pendingItem = coverSelectionIsDirty() && Array.isArray(coverHistoryItems)
-        ? coverHistoryItems.find((item) => item.image_id === pendingCoverImageId)
-        : null;
-      const coverUrl = (pendingItem && pendingItem.image_url) || draft.image_url;
+      if (draftEditor) draftEditor.ownerChanged(draft.draft_id);
+      const coverUrl = draftEditor ? draftEditor.heroCoverUrl(draft) : draft.image_url;
       if (coverUrl) {
         applyDraftCover(coverUrl, localizedTitle(draft, "desk.coverAlt"));
-        if (!coverSelectionIsDirty() && draft.image_fallback === "inherited_parent_cover") {
+        if (!(draftEditor && draftEditor.coverSelectionIsDirty()) && draft.image_fallback === "inherited_parent_cover") {
           const detail = draft.image_generation_error
             ? t("desk.coverInheritedReason", { reason: draft.image_generation_error })
             : "";
@@ -9475,450 +9550,550 @@
     }
 
     function setEditStatus(message, isError = false) {
-      editStatus.textContent = message;
-      editStatus.classList.toggle("is-error", Boolean(isError));
-    }
-
-    // What the server currently holds, in the shape of the form. Comparing the
-    // form against this is how the save decides which fields were touched, and
-    // how a redraw decides which fields it may overwrite.
-    function editSnapshotOf(draft) {
-      return {
-        bodyRu: String((draft && draft.body_ru) || ""),
-        bodyEn: String((draft && draft.body_en) || ""),
-        textGuidance: String((draft && draft.text_guidance) || ""),
-        imageGuidance: String((draft && draft.image_guidance) || ""),
-        // The field is for the prompt a moderator writes, so it shows their own
-        // override when there is one. Falling back to the model's prompt would
-        // turn a machine-written prompt into a moderator override the moment the
-        // form was saved -- silently pinning every later cover to it.
-        imagePrompt: String((draft && draft.image_prompt_override) || ""),
-      };
-    }
-
-    function currentEditForm() {
-      return {
-        bodyRu: editBodyRu.value,
-        bodyEn: editBodyEn.value,
-        textGuidance: editTextGuidance.value,
-        imageGuidance: editImageGuidance.value,
-        imagePrompt: editImagePrompt.value,
-      };
-    }
-
-    function applyEditSnapshot(snapshot) {
-      editBodyRu.value = snapshot.bodyRu;
-      editBodyEn.value = snapshot.bodyEn;
-      editTextGuidance.value = snapshot.textGuidance;
-      editImageGuidance.value = snapshot.imageGuidance;
-      editImagePrompt.value = snapshot.imagePrompt;
-    }
-
-    function coverSelectionIsDirty() {
-      return pendingCoverImageId !== savedCoverImageId;
-    }
-
-    function coverItemById(imageId) {
-      if (!Array.isArray(coverHistoryItems) || imageId == null) return null;
-      return coverHistoryItems.find((item) => item.image_id === imageId) || null;
-    }
-
-    function editFormIsDirty() {
-      if (coverSelectionIsDirty()) return true;
-      if (!editFormSnapshot) return false;
-      const current = currentEditForm();
-      const fieldsDirty = Object.keys(editFormSnapshot).some(
-        (key) => current[key] !== editFormSnapshot[key],
-      );
-      const togglesDirty = editRunReview.checked || editRegenerateImage.checked;
-      return fieldsDirty || togglesDirty;
-    }
-
-    function syncEditSaveState(draft) {
-      const target = draft || pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null;
-      const actions = new Set(
-        target && Array.isArray(target.allowed_actions) ? target.allowed_actions : [],
-      );
-      const canEdit = !actionInFlight && !editInFlight && actions.has("edit");
-      const dirty = editFormIsDirty();
-      const saveDisabled = !canEdit || !dirty;
-      editSaveBtn.disabled = saveDisabled;
-      editSaveBtn.setAttribute("aria-disabled", String(saveDisabled));
-      editSaveBtn.setAttribute("aria-busy", String(editInFlight));
-      editSaveBtn.title = canEdit && !dirty ? t("edit.saveIdle") : "";
-      editRevertBtn.disabled = saveDisabled;
-      editRevertBtn.setAttribute("aria-disabled", String(saveDisabled));
-    }
-
-    function renderDraftEditor(draft) {
-      const snapshot = editSnapshotOf(draft);
-      const draftId = draft ? draft.draft_id : null;
-      const sameDraft = draftId !== null && draftId === editFormDraftId;
-      // A different draft always reloads the form; the same draft only when the
-      // reader has not started typing into it.
-      if (!sameDraft) {
-        savedCoverImageId = null;
-        pendingCoverImageId = null;
-        editRunReview.checked = false;
-        editRegenerateImage.checked = false;
+      if (draftEditor) draftEditor.setStatus(message, isError);
+      else if (editStatus) {
+        editStatus.textContent = message;
+        editStatus.classList.toggle("is-error", Boolean(isError));
       }
-      if (!sameDraft || !editFormIsDirty()) {
-        applyEditSnapshot(snapshot);
-        setEditStatus(t("edit.hint"));
+    }
+
+    function createCorrectionEditor(config) {
+      const fields = config.fields;
+      const hintKey = config.hintKey || "edit.hint";
+      const coverHistoryKey = config.coverHistoryKey || "edit.coverHistory";
+      const coverHistoryEmptyKey = config.coverHistoryEmptyKey || "edit.coverHistoryEmpty";
+      let editFormSnapshot = null;
+      let editFormDraftId = null;
+      let editInFlight = false;
+      let coverHistoryItems = null;
+      let savedCoverImageId = null;
+      let pendingCoverImageId = null;
+
+      function setStatus(message, isError = false) {
+        fields.status.textContent = message;
+        fields.status.classList.toggle("is-error", Boolean(isError));
       }
-      editFormDraftId = draftId;
-      editFormSnapshot = snapshot;
-      // Redraw what is already known before the request goes out, so a refresh
-      // after a cover switch does not blank the gallery for a round trip.
-      renderCoverHistory(sameDraft ? coverHistoryItems : null, draft);
-      void loadCoverHistory(draftId, draft);
-      syncEditSaveState(draft);
-    }
 
-    function promptSourceLabel(source) {
-      const key = `edit.promptSource.${source}`;
-      const label = t(key);
-      return label === key ? source : label;
-    }
+      function editSnapshotOf(draft) {
+        return {
+          bodyRu: String((draft && draft.body_ru) || ""),
+          bodyEn: String((draft && draft.body_en) || ""),
+          textGuidance: String((draft && draft.text_guidance) || ""),
+          imageGuidance: String((draft && draft.image_guidance) || ""),
+          // The field is for the prompt a moderator writes, so it shows their own
+          // override when there is one. Falling back to the model's prompt would
+          // turn a machine-written prompt into a moderator override the moment the
+          // form was saved -- silently pinning every later cover to it.
+          imagePrompt: String((draft && draft.image_prompt_override) || ""),
+        };
+      }
 
-    function renderCoverHistory(items, draft) {
-      coverHistoryItems = items;
-      coverHistory.replaceChildren();
-      if (items === null || !items.length) {
-        coverHistoryStatus.textContent = t("edit.coverHistoryEmpty");
-        coverHistoryStatus.classList.remove("is-error");
+      function currentEditForm() {
+        return {
+          bodyRu: fields.bodyRu.value,
+          bodyEn: fields.bodyEn.value,
+          textGuidance: fields.textGuidance.value,
+          imageGuidance: fields.imageGuidance.value,
+          imagePrompt: fields.imagePrompt.value,
+        };
+      }
+
+      function applyEditSnapshot(snapshot) {
+        fields.bodyRu.value = snapshot.bodyRu;
+        fields.bodyEn.value = snapshot.bodyEn;
+        fields.textGuidance.value = snapshot.textGuidance;
+        fields.imageGuidance.value = snapshot.imageGuidance;
+        fields.imagePrompt.value = snapshot.imagePrompt;
+      }
+
+      function coverSelectionIsDirty() {
+        return pendingCoverImageId !== savedCoverImageId;
+      }
+
+      function coverItemById(imageId) {
+        if (!Array.isArray(coverHistoryItems) || imageId == null) return null;
+        return coverHistoryItems.find((item) => item.image_id === imageId) || null;
+      }
+
+      function editFormIsDirty() {
+        if (coverSelectionIsDirty()) return true;
+        if (!editFormSnapshot) return false;
+        const current = currentEditForm();
+        const fieldsDirty = Object.keys(editFormSnapshot).some(
+          (key) => current[key] !== editFormSnapshot[key],
+        );
+        const togglesDirty = fields.runReview.checked || fields.regenerateImage.checked;
+        return fieldsDirty || togglesDirty;
+      }
+
+      function syncEditSaveState(draft) {
+        const target = draft || config.getMaterial();
+        const actions = new Set(
+          target && Array.isArray(target.allowed_actions) ? target.allowed_actions : [],
+        );
+        const canEdit = !config.isBusy() && !editInFlight && actions.has("edit");
+        const dirty = editFormIsDirty();
+        const saveDisabled = !canEdit || !dirty;
+        fields.saveBtn.disabled = saveDisabled;
+        fields.saveBtn.setAttribute("aria-disabled", String(saveDisabled));
+        fields.saveBtn.setAttribute("aria-busy", String(editInFlight));
+        fields.saveBtn.title = canEdit && !dirty ? t("edit.saveIdle") : "";
+        fields.revertBtn.disabled = saveDisabled;
+        fields.revertBtn.setAttribute("aria-disabled", String(saveDisabled));
+      }
+
+      function renderDraftEditor(draft) {
+        const snapshot = editSnapshotOf(draft);
+        const draftId = draft ? config.ownerIdOf(draft) : null;
+        const sameDraft = draftId !== null && draftId === editFormDraftId;
+        // A different draft always reloads the form; the same draft only when the
+        // reader has not started typing into it.
+        if (!sameDraft) {
+          savedCoverImageId = null;
+          pendingCoverImageId = null;
+          fields.runReview.checked = false;
+          fields.regenerateImage.checked = false;
+        }
+        if (!sameDraft || !editFormIsDirty()) {
+          applyEditSnapshot(snapshot);
+          setStatus(t(hintKey));
+        }
+        editFormDraftId = draftId;
+        editFormSnapshot = snapshot;
+        // Redraw what is already known before the request goes out, so a refresh
+        // after a cover switch does not blank the gallery for a round trip.
+        renderCoverHistory(sameDraft ? coverHistoryItems : null, draft);
+        void loadCoverHistory(draftId, draft);
         syncEditSaveState(draft);
-        return;
       }
-      const currentItem = items.find((item) => item.is_current);
-      if (currentItem) savedCoverImageId = currentItem.image_id;
-      if (pendingCoverImageId == null) pendingCoverImageId = savedCoverImageId;
-      // Whether the moderator may change the cover at all. The server decides;
-      // this only keeps a button off a card that would answer 409.
-      const actions = new Set(
-        draft && Array.isArray(draft.allowed_actions) ? draft.allowed_actions : [],
-      );
-      const canSelect = actions.has("select_image") && !actionInFlight && !editInFlight;
-      const pendingDirty = coverSelectionIsDirty();
-      items.forEach((item) => {
-        const card = document.createElement("div");
-        card.className = "cover-history-item";
-        const isPending = item.image_id === pendingCoverImageId;
-        const isSaved = Boolean(item.is_current);
-        if (isSaved && !pendingDirty) card.classList.add("is-current");
-        if (isPending && pendingDirty) card.classList.add("is-pending");
-        if (canSelect) card.classList.add("is-selectable");
 
-        const image = document.createElement("img");
-        image.src = item.image_url;
-        image.loading = "lazy";
-        image.alt = t("edit.coverHistory");
-        card.appendChild(image);
+      function promptSourceLabel(source) {
+        const key = `edit.promptSource.${source}`;
+        const label = t(key);
+        return label === key ? source : source;
+      }
 
-        const meta = document.createElement("div");
-        meta.className = "cover-history-meta";
-        const parts = [formatDate(item.created_at)];
-        if (item.provider) parts.push(item.provider);
-        if (item.prompt_source) parts.push(promptSourceLabel(item.prompt_source));
-        meta.textContent = parts.join(" · ");
-        card.appendChild(meta);
+      function renderCoverHistory(items, draft) {
+        coverHistoryItems = items;
+        fields.gallery.replaceChildren();
+        if (items === null || !items.length) {
+          fields.galleryStatus.textContent = t(coverHistoryEmptyKey);
+          fields.galleryStatus.classList.remove("is-error");
+          syncEditSaveState(draft);
+          return;
+        }
+        const currentItem = items.find((item) => item.is_current);
+        if (currentItem) savedCoverImageId = currentItem.image_id;
+        if (pendingCoverImageId == null) pendingCoverImageId = savedCoverImageId;
+        // Whether the moderator may change the cover at all. The server decides;
+        // this only keeps a button off a card that would answer 409.
+        const actions = new Set(
+          draft && Array.isArray(draft.allowed_actions) ? draft.allowed_actions : [],
+        );
+        const canSelect = actions.has("select_image") && !config.isBusy() && !editInFlight;
+        const pendingDirty = coverSelectionIsDirty();
+        items.forEach((item) => {
+          const card = document.createElement("div");
+          card.className = "cover-history-item";
+          const isPending = item.image_id === pendingCoverImageId;
+          const isSaved = Boolean(item.is_current);
+          if (isSaved && !pendingDirty) card.classList.add("is-current");
+          if (isPending && pendingDirty) card.classList.add("is-pending");
+          if (canSelect) card.classList.add("is-selectable");
 
-        const prompt = document.createElement("div");
-        prompt.className = "cover-history-prompt";
-        prompt.textContent = item.image_prompt || t("edit.coverPromptUnknown");
-        card.appendChild(prompt);
+          const image = document.createElement("img");
+          image.src = item.image_url;
+          image.loading = "lazy";
+          image.alt = t(coverHistoryKey);
+          card.appendChild(image);
 
-        const actionsRow = document.createElement("div");
-        actionsRow.className = "cover-history-actions";
-        if (isPending && pendingDirty) {
-          const badge = document.createElement("span");
-          badge.className = "cover-history-badge is-pending";
-          badge.textContent = t("edit.coverPending");
-          actionsRow.appendChild(badge);
-        } else if (isSaved && !pendingDirty) {
-          // A badge rather than a disabled button: the card the post is already
-          // wearing has nothing to offer, and a greyed-out control would read as
-          // something temporarily unavailable.
-          const badge = document.createElement("span");
-          badge.className = "cover-history-badge";
-          badge.textContent = t("edit.coverCurrent");
-          actionsRow.appendChild(badge);
-        } else {
-          if (isSaved) {
+          const meta = document.createElement("div");
+          meta.className = "cover-history-meta";
+          const parts = [formatDate(item.created_at)];
+          if (item.provider) parts.push(item.provider);
+          if (item.prompt_source) parts.push(promptSourceLabel(item.prompt_source));
+          meta.textContent = parts.join(" · ");
+          card.appendChild(meta);
+
+          const prompt = document.createElement("div");
+          prompt.className = "cover-history-prompt";
+          prompt.textContent = item.image_prompt || t("edit.coverPromptUnknown");
+          card.appendChild(prompt);
+
+          const actionsRow = document.createElement("div");
+          actionsRow.className = "cover-history-actions";
+          if (isPending && pendingDirty) {
+            const badge = document.createElement("span");
+            badge.className = "cover-history-badge is-pending";
+            badge.textContent = t("edit.coverPending");
+            actionsRow.appendChild(badge);
+          } else if (isSaved && !pendingDirty) {
+            // A badge rather than a disabled button: the card the post is already
+            // wearing has nothing to offer, and a greyed-out control would read as
+            // something temporarily unavailable.
             const badge = document.createElement("span");
             badge.className = "cover-history-badge";
             badge.textContent = t("edit.coverCurrent");
             actionsRow.appendChild(badge);
-          }
-          const pick = document.createElement("button");
-          pick.type = "button";
-          pick.className = "btn approve";
-          pick.textContent = t("edit.coverUse");
-          pick.disabled = !canSelect;
-          pick.setAttribute("aria-disabled", String(pick.disabled));
-          pick.addEventListener("click", (event) => {
-            event.stopPropagation();
-            previewCover(item.image_id);
-          });
-          actionsRow.appendChild(pick);
-        }
-        if (item.image_prompt) {
-          const use = document.createElement("button");
-          use.type = "button";
-          use.className = "btn";
-          use.dataset.coverPrompt = "true";
-          use.textContent = t("edit.coverUsePrompt");
-          use.addEventListener("click", (event) => {
-            event.stopPropagation();
-            editImagePrompt.value = item.image_prompt;
-            setEditStatus(t("edit.coverPromptTaken"));
-            syncEditSaveState(draft);
-          });
-          actionsRow.appendChild(use);
-        }
-        card.appendChild(actionsRow);
-        if (canSelect) {
-          // The picture is clickable so a mouse user need not hunt for the
-          // button, but the card itself is not a second button: a nested
-          // control would steal the keyboard and read as two actions.
-          // Keyboard users activate «Сделать обложкой»; badge-only cards
-          // (saved / pending, no inner button) keep role=button.
-          card.addEventListener("click", (event) => {
-            if (event.target.closest("button")) return;
-            previewCover(item.image_id);
-          });
-          if (!actionsRow.querySelector("button")) {
-            card.setAttribute("role", "button");
-            card.tabIndex = 0;
-            card.addEventListener("keydown", (event) => {
-              if (event.key === "Enter" || event.key === " ") {
-                event.preventDefault();
-                previewCover(item.image_id);
-              }
+          } else {
+            if (isSaved) {
+              const badge = document.createElement("span");
+              badge.className = "cover-history-badge";
+              badge.textContent = t("edit.coverCurrent");
+              actionsRow.appendChild(badge);
+            }
+            const pick = document.createElement("button");
+            pick.type = "button";
+            pick.className = "btn approve";
+            pick.textContent = t("edit.coverUse");
+            pick.disabled = !canSelect;
+            pick.setAttribute("aria-disabled", String(pick.disabled));
+            pick.addEventListener("click", (event) => {
+              event.stopPropagation();
+              previewCover(item.image_id);
             });
+            actionsRow.appendChild(pick);
           }
-        }
-        coverHistory.appendChild(card);
-      });
-      const current = items.filter((item) => item.is_current).length;
-      coverHistoryStatus.textContent = t(
-        current ? "edit.coverHistoryCount" : "edit.coverHistoryCountNoCurrent",
-        { count: items.length },
-      );
-      coverHistoryStatus.classList.remove("is-error");
-      syncEditSaveState(draft);
-    }
-
-    function previewCover(imageId) {
-      if (actionInFlight || editInFlight) return;
-      const draft = pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null;
-      const actions = new Set(
-        draft && Array.isArray(draft.allowed_actions) ? draft.allowed_actions : [],
-      );
-      if (!actions.has("select_image")) return;
-      const item = coverItemById(imageId);
-      if (!item) return;
-      pendingCoverImageId = imageId;
-      if (editRegenerateImage.checked) editRegenerateImage.checked = false;
-      applyDraftCover(item.image_url, localizedTitle(draft, "desk.coverAlt"));
-      if (draftImageWarning && coverSelectionIsDirty()) {
-        draftImageWarning.classList.add("hidden");
-        draftImageWarning.textContent = "";
-      }
-      renderCoverHistory(coverHistoryItems, draft);
-      setEditStatus(
-        coverSelectionIsDirty() ? t("edit.coverPreviewed") : t("edit.hint"),
-      );
-    }
-
-    async function persistPendingCover() {
-      if (!coverSelectionIsDirty()) return true;
-      if (!selectedDraftId || pendingCoverImageId == null) return true;
-      const imageId = pendingCoverImageId;
-      const data = await apiFetch(
-        `/api/moderation/${encodeURIComponent(selectedDraftId)}/select-image`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            request_id: `web-select-image-${Date.now()}`,
-            image_id: imageId,
-            comment_text: commentInput.value.trim() || null,
-          }),
-        },
-      );
-      savedCoverImageId = imageId;
-      pendingCoverImageId = imageId;
-      if (Array.isArray(coverHistoryItems)) {
-        coverHistoryItems = coverHistoryItems.map((item) => ({
-          ...item,
-          is_current: item.image_id === imageId,
-        }));
-      }
-      const selected = pendingDrafts.find((item) => item.draft_id === selectedDraftId);
-      if (selected && data.image_url) selected.image_url = data.image_url;
-      return true;
-    }
-
-    async function loadCoverHistory(draftId, draft) {
-      if (!draftId) {
-        renderCoverHistory(null, null);
-        return;
-      }
-      try {
-        const data = await apiFetch(
-          `/api/moderation/${encodeURIComponent(draftId)}/images`,
-        );
-        // The selection may have moved on while the request was in flight; a late
-        // answer must not repaint the gallery of a draft nobody is looking at.
-        if (draftId !== selectedDraftId) return;
-        renderCoverHistory(Array.isArray(data.items) ? data.items : [], draft);
-      } catch (error) {
-        if (draftId !== selectedDraftId) return;
-        coverHistory.replaceChildren();
-        coverHistoryStatus.textContent = t("edit.coverHistoryFailed", {
-          detail: error.message,
+          if (item.image_prompt) {
+            const use = document.createElement("button");
+            use.type = "button";
+            use.className = "btn";
+            use.dataset.coverPrompt = "true";
+            use.textContent = t("edit.coverUsePrompt");
+            use.addEventListener("click", (event) => {
+              event.stopPropagation();
+              fields.imagePrompt.value = item.image_prompt;
+              setStatus(t("edit.coverPromptTaken"));
+              syncEditSaveState(draft);
+            });
+            actionsRow.appendChild(use);
+          }
+          card.appendChild(actionsRow);
+          if (canSelect) {
+            // The picture is clickable so a mouse user need not hunt for the
+            // button, but the card itself is not a second button: a nested
+            // control would steal the keyboard and read as two actions.
+            // Keyboard users activate «Сделать обложкой»; badge-only cards
+            // (saved / pending, no inner button) keep role=button.
+            card.addEventListener("click", (event) => {
+              if (event.target.closest("button")) return;
+              previewCover(item.image_id);
+            });
+            if (!actionsRow.querySelector("button")) {
+              card.setAttribute("role", "button");
+              card.tabIndex = 0;
+              card.addEventListener("keydown", (event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  previewCover(item.image_id);
+                }
+              });
+            }
+          }
+          fields.gallery.appendChild(card);
         });
-        coverHistoryStatus.classList.add("is-error");
+        const current = items.filter((item) => item.is_current).length;
+        fields.galleryStatus.textContent = t(
+          current ? "edit.coverHistoryCount" : "edit.coverHistoryCountNoCurrent",
+          { count: items.length },
+        );
+        fields.galleryStatus.classList.remove("is-error");
+        syncEditSaveState(draft);
       }
-    }
 
-    // A body is never legitimately empty, so a blank field means "not editing
-    // this one"; a recommendation can be empty, and blank is how it is withdrawn.
-    // The two therefore travel differently: an untouched body is omitted, an
-    // emptied recommendation is sent as "".
-    function bodyFieldForSave(value, stored) {
-      const next = value.trim();
-      if (!next || next === stored.trim()) return null;
-      return next;
-    }
-
-    function noteFieldForSave(value, stored) {
-      const next = value.trim();
-      return next === stored.trim() ? null : next;
-    }
-
-    async function saveDraftEdits() {
-      if (actionInFlight || editInFlight) return;
-      if (!selectedDraftId) {
-        showToast("Select a draft from the queue first.", "error");
-        return;
-      }
-      if (!editFormIsDirty()) {
-        setEditStatus(t("edit.nothingToSave"), true);
-        return;
-      }
-      const snapshot = editFormSnapshot || editSnapshotOf(null);
-      const form = currentEditForm();
-      const rounds = Number.parseInt(reviewRoundsInput.value, 10);
-      const runReview = editRunReview.checked;
-      if (runReview && (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_REVIEW_ROUNDS)) {
-        setEditStatus(t("reviewAgain.range", { max: MAX_REVIEW_ROUNDS }), true);
-        return;
-      }
-      const payload = {
-        request_id: `web-edit-${Date.now()}`,
-        comment_text: commentInput.value.trim() || null,
-        body_ru: bodyFieldForSave(form.bodyRu, snapshot.bodyRu),
-        body_en: bodyFieldForSave(form.bodyEn, snapshot.bodyEn),
-        text_guidance: noteFieldForSave(form.textGuidance, snapshot.textGuidance),
-        image_guidance: noteFieldForSave(form.imageGuidance, snapshot.imageGuidance),
-        image_prompt: noteFieldForSave(form.imagePrompt, snapshot.imagePrompt),
-        run_review: runReview,
-        rounds: Number.isInteger(rounds) ? rounds : 1,
-        regenerate_image: editRegenerateImage.checked,
-      };
-      const touched = [
-        payload.body_ru,
-        payload.body_en,
-        payload.text_guidance,
-        payload.image_guidance,
-        payload.image_prompt,
-      ].some((value) => value !== null);
-      const coverDirty = coverSelectionIsDirty();
-      if (!touched && !runReview && !payload.regenerate_image && !coverDirty) {
-        setEditStatus(t("edit.nothingToSave"), true);
-        return;
-      }
-      const needsEdit = touched || runReview || payload.regenerate_image;
-      editInFlight = true;
-      setActionBusy(true);
-      setEditStatus(
-        runReview ? t("edit.savingWithReview", { rounds: payload.rounds }) : t("edit.saving"),
-      );
-      try {
-        if (coverDirty) {
-          setEditStatus(t("edit.coverSwitching"));
-          await persistPendingCover();
+      function previewCover(imageId) {
+        if (config.isBusy() || editInFlight) return;
+        const draft = config.getMaterial();
+        const actions = new Set(
+          draft && Array.isArray(draft.allowed_actions) ? draft.allowed_actions : [],
+        );
+        if (!actions.has("select_image")) return;
+        const item = coverItemById(imageId);
+        if (!item) return;
+        pendingCoverImageId = imageId;
+        if (fields.regenerateImage.checked) fields.regenerateImage.checked = false;
+        config.applyHero(item.image_url, config.coverAlt(draft));
+        if (config.warningEl && coverSelectionIsDirty()) {
+          config.warningEl.classList.add("hidden");
+          config.warningEl.textContent = "";
         }
-        let data = { ok: true, body_changed: false };
-        if (needsEdit) {
-          data = await apiFetch(
-            `/api/moderation/${encodeURIComponent(selectedDraftId)}/edit`,
-            { method: "POST", body: JSON.stringify(payload) },
+        renderCoverHistory(coverHistoryItems, draft);
+        setStatus(
+          coverSelectionIsDirty() ? t("edit.coverPreviewed") : t(hintKey),
+        );
+      }
+
+      async function persistPendingCover() {
+        if (!coverSelectionIsDirty()) return true;
+        const selectedDraftId = config.getSelectedId();
+        if (!selectedDraftId || pendingCoverImageId == null) return true;
+        const imageId = pendingCoverImageId;
+        const data = await apiFetch(
+          `${config.apiRoot}/${encodeURIComponent(selectedDraftId)}/select-image`,
+          {
+            method: "POST",
+            body: JSON.stringify({
+              request_id: `${config.selectRequestPrefix}-${Date.now()}`,
+              image_id: imageId,
+              comment_text: config.commentValue(),
+            }),
+          },
+        );
+        savedCoverImageId = imageId;
+        pendingCoverImageId = imageId;
+        if (Array.isArray(coverHistoryItems)) {
+          coverHistoryItems = coverHistoryItems.map((item) => ({
+            ...item,
+            is_current: item.image_id === imageId,
+          }));
+        }
+        const selected = config.getMaterial();
+        if (selected && data.image_url) selected.image_url = data.image_url;
+        return true;
+      }
+
+      async function loadCoverHistory(draftId, draft) {
+        if (!draftId) {
+          renderCoverHistory(null, null);
+          return;
+        }
+        try {
+          const data = await apiFetch(
+            `${config.apiRoot}/${encodeURIComponent(draftId)}/images`,
           );
+          // The selection may have moved on while the request was in flight; a late
+          // answer must not repaint the gallery of a draft nobody is looking at.
+          const selectedDraftId = config.getSelectedId();
+          if (draftId !== selectedDraftId) return;
+          renderCoverHistory(Array.isArray(data.items) ? data.items : [], draft);
+        } catch (error) {
+          const selectedDraftId = config.getSelectedId();
+          if (draftId !== selectedDraftId) return;
+          fields.gallery.replaceChildren();
+          fields.galleryStatus.textContent = t("edit.coverHistoryFailed", {
+            detail: error.message,
+          });
+          fields.galleryStatus.classList.add("is-error");
         }
-        // The save is authoritative from here on, so the form is no longer dirty
-        // relative to it and the redraw below may refill every field.
-        editFormSnapshot = null;
-        commentInput.value = "";
-        editRunReview.checked = false;
-        editRegenerateImage.checked = false;
-        if (needsEdit) {
-          await loadDeskDates();
-          await loadPendingDrafts();
-          await loadPublicWeek(currentWeekKey);
-          await loadPipeline();
-        } else {
-          await loadPendingDrafts();
-          await loadPublicWeek(currentWeekKey);
-        }
-        const failed = data.ok === false;
-        const summary = data.message
-          || (needsEdit
-            ? t(data.body_changed ? "edit.saved" : "edit.savedNoChange")
-            : t("edit.coverSwitched"));
-        setEditStatus(summary, failed);
-        showToast(summary, failed ? "error" : "success");
-      } catch (error) {
-        const coverStillDirty = coverSelectionIsDirty();
-        const coverFailed = coverStillDirty && error && /cover|image|select/i.test(String(error.message || ""));
-        const message = coverStillDirty && !needsEdit
-          ? t("edit.coverSwitchFailed", { detail: error.message })
-          : (coverFailed
-            ? t("edit.coverSwitchFailed", { detail: error.message })
-            : t("edit.failed", { detail: error.message }));
-        setEditStatus(message, true);
-        showToast(message, "error");
-      } finally {
-        editInFlight = false;
-        setActionBusy(false);
       }
+
+      // A body is never legitimately empty, so a blank field means "not editing
+      // this one"; a recommendation can be empty, and blank is how it is withdrawn.
+      // The two therefore travel differently: an untouched body is omitted, an
+      // emptied recommendation is sent as "".
+      function bodyFieldForSave(value, stored) {
+        const next = value.trim();
+        if (!next || next === stored.trim()) return null;
+        return next;
+      }
+
+      function noteFieldForSave(value, stored) {
+        const next = value.trim();
+        return next === stored.trim() ? null : next;
+      }
+
+      async function saveDraftEdits() {
+        if (config.isBusy() || editInFlight) return;
+        if (!config.getSelectedId()) {
+          showToast(config.selectFirstMessage, "error");
+          return;
+        }
+        if (!editFormIsDirty()) {
+          setStatus(t("edit.nothingToSave"), true);
+          return;
+        }
+        const snapshot = editFormSnapshot || editSnapshotOf(null);
+        const form = currentEditForm();
+        const rounds = Number.parseInt(config.roundsValue(), 10);
+        const runReview = fields.runReview.checked;
+        if (runReview && (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_REVIEW_ROUNDS)) {
+          setStatus(t("reviewAgain.range", { max: MAX_REVIEW_ROUNDS }), true);
+          return;
+        }
+        const payload = {
+          request_id: `${config.editRequestPrefix}-${Date.now()}`,
+          comment_text: config.commentValue(),
+          body_ru: bodyFieldForSave(form.bodyRu, snapshot.bodyRu),
+          body_en: bodyFieldForSave(form.bodyEn, snapshot.bodyEn),
+          text_guidance: noteFieldForSave(form.textGuidance, snapshot.textGuidance),
+          image_guidance: noteFieldForSave(form.imageGuidance, snapshot.imageGuidance),
+          image_prompt: noteFieldForSave(form.imagePrompt, snapshot.imagePrompt),
+          run_review: runReview,
+          rounds: Number.isInteger(rounds) ? rounds : 1,
+          regenerate_image: fields.regenerateImage.checked,
+        };
+        const touched = [
+          payload.body_ru,
+          payload.body_en,
+          payload.text_guidance,
+          payload.image_guidance,
+          payload.image_prompt,
+        ].some((value) => value !== null);
+        const coverDirty = coverSelectionIsDirty();
+        if (!touched && !runReview && !payload.regenerate_image && !coverDirty) {
+          setStatus(t("edit.nothingToSave"), true);
+          return;
+        }
+        const needsEdit = touched || runReview || payload.regenerate_image;
+        editInFlight = true;
+        config.setBusy(true);
+        setStatus(
+          runReview ? t("edit.savingWithReview", { rounds: payload.rounds }) : t("edit.saving"),
+        );
+        try {
+          if (coverDirty) {
+            setStatus(t("edit.coverSwitching"));
+            await persistPendingCover();
+          }
+          let data = { ok: true, body_changed: false };
+          if (needsEdit) {
+            data = await apiFetch(
+              `${config.apiRoot}/${encodeURIComponent(config.getSelectedId())}/edit`,
+              { method: "POST", body: JSON.stringify(payload) },
+            );
+          }
+          // The save is authoritative from here on, so the form is no longer dirty
+          // relative to it and the redraw below may refill every field.
+          editFormSnapshot = null;
+          config.clearComment();
+          fields.runReview.checked = false;
+          fields.regenerateImage.checked = false;
+          await config.onSaved(data, { needsEdit });
+          const failed = data.ok === false;
+          const summary = data.message
+            || (needsEdit
+              ? t(data.body_changed ? "edit.saved" : "edit.savedNoChange")
+              : t("edit.coverSwitched"));
+          setStatus(summary, failed);
+          showToast(summary, failed ? "error" : "success");
+        } catch (error) {
+          const coverStillDirty = coverSelectionIsDirty();
+          const coverFailed = coverStillDirty && error && /cover|image|select/i.test(String(error.message || ""));
+          const message = coverStillDirty && !needsEdit
+            ? t("edit.coverSwitchFailed", { detail: error.message })
+            : (coverFailed
+              ? t("edit.coverSwitchFailed", { detail: error.message })
+              : t("edit.failed", { detail: error.message }));
+          setStatus(message, true);
+          showToast(message, "error");
+        } finally {
+          editInFlight = false;
+          config.setBusy(false);
+        }
+      }
+
+      function revertDraftEdits() {
+        if (!editFormSnapshot && !coverSelectionIsDirty()) return;
+        if (editFormSnapshot) applyEditSnapshot(editFormSnapshot);
+        fields.runReview.checked = false;
+        fields.regenerateImage.checked = false;
+        pendingCoverImageId = savedCoverImageId;
+        const draft = config.getMaterial();
+        const saved = coverItemById(savedCoverImageId);
+        if (saved) {
+          config.applyHero(saved.image_url, config.coverAlt(draft));
+        } else if (draft) {
+          config.applyHero(draft.image_url, config.coverAlt(draft));
+        }
+        renderCoverHistory(coverHistoryItems, draft);
+        setStatus(t("edit.reverted"));
+        syncEditSaveState(draft);
+      }
+
+      async function flushPendingCoverForDecision() {
+        if (!coverSelectionIsDirty()) return;
+        setStatus(t("edit.coverSwitching"));
+        await persistPendingCover();
+        const draft = config.getMaterial();
+        renderCoverHistory(coverHistoryItems, draft);
+      }
+
+      function disableForm(disabled) {
+        [
+          fields.bodyRu, fields.bodyEn, fields.textGuidance, fields.imageGuidance,
+          fields.imagePrompt, fields.runReview, fields.regenerateImage,
+        ].forEach((node) => {
+          node.disabled = disabled;
+          node.setAttribute("aria-disabled", String(disabled));
+        });
+      }
+
+      function bind() {
+        fields.saveBtn.addEventListener("click", () => saveDraftEdits());
+        fields.revertBtn.addEventListener("click", () => revertDraftEdits());
+        [
+          fields.bodyRu, fields.bodyEn, fields.textGuidance, fields.imageGuidance, fields.imagePrompt,
+        ].forEach((node) => {
+          node.addEventListener("input", () => syncEditSaveState());
+        });
+        fields.runReview.addEventListener("change", () => syncEditSaveState());
+        fields.regenerateImage.addEventListener("change", () => {
+          if (fields.regenerateImage.checked && coverSelectionIsDirty()) {
+            pendingCoverImageId = savedCoverImageId;
+            const draft = config.getMaterial();
+            const saved = coverItemById(savedCoverImageId);
+            if (saved) {
+              config.applyHero(saved.image_url, config.coverAlt(draft));
+            }
+            renderCoverHistory(coverHistoryItems, draft);
+          }
+          syncEditSaveState();
+        });
+      }
+
+      function heroCoverUrl(draft) {
+        const pendingItem = coverSelectionIsDirty() && Array.isArray(coverHistoryItems)
+          ? coverHistoryItems.find((item) => item.image_id === pendingCoverImageId)
+          : null;
+        return (pendingItem && pendingItem.image_url) || (draft && draft.image_url) || "";
+      }
+
+      function ownerChanged(draftId) {
+        if (draftId !== editFormDraftId) {
+          savedCoverImageId = null;
+          pendingCoverImageId = null;
+        }
+      }
+
+      return {
+        setStatus,
+        syncSaveState: syncEditSaveState,
+        render: renderDraftEditor,
+        save: saveDraftEdits,
+        revert: revertDraftEdits,
+        persistPendingCover,
+        flushPendingCoverForDecision,
+        coverSelectionIsDirty,
+        disableForm,
+        bind,
+        heroCoverUrl,
+        ownerChanged,
+        isInFlight: () => editInFlight,
+      };
     }
 
-    function revertDraftEdits() {
-      if (!editFormSnapshot && !coverSelectionIsDirty()) return;
-      if (editFormSnapshot) applyEditSnapshot(editFormSnapshot);
-      editRunReview.checked = false;
-      editRegenerateImage.checked = false;
-      pendingCoverImageId = savedCoverImageId;
-      const draft = pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null;
-      const saved = coverItemById(savedCoverImageId);
-      if (saved) {
-        applyDraftCover(saved.image_url, localizedTitle(draft, "desk.coverAlt"));
-      } else if (draft) {
-        applyDraftCover(draft.image_url, localizedTitle(draft, "desk.coverAlt"));
-      }
-      renderCoverHistory(coverHistoryItems, draft);
-      setEditStatus(t("edit.reverted"));
-      syncEditSaveState(draft);
+    function syncEditSaveState(draft) {
+      if (draftEditor) draftEditor.syncSaveState(draft);
+    }
+
+    function renderDraftEditor(draft) {
+      if (draftEditor) draftEditor.render(draft);
     }
 
     async function flushPendingCoverForDecision() {
-      if (!coverSelectionIsDirty()) return;
-      setEditStatus(t("edit.coverSwitching"));
-      await persistPendingCover();
-      const draft = pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null;
-      renderCoverHistory(coverHistoryItems, draft);
+      if (draftEditor) await draftEditor.flushPendingCoverForDecision();
+    }
+
+    async function saveDraftEdits() {
+      if (draftEditor) await draftEditor.save();
+    }
+
+    function revertDraftEdits() {
+      if (draftEditor) draftEditor.revert();
+    }
+
+    function coverSelectionIsDirty() {
+      return Boolean(draftEditor && draftEditor.coverSelectionIsDirty());
     }
 
     async function submitModeration(action, extras = null) {
@@ -9939,6 +10114,7 @@
           || action === "regenerate"
           || action === "regenerate_image"
           || action === "regenerate_translation"
+          || action === "review"
         ) {
           await flushPendingCoverForDecision();
         }
@@ -10145,6 +10321,11 @@
         button.setAttribute("aria-disabled", String(disabled));
         button.setAttribute("aria-busy", String(digestActionInFlight));
       });
+      const editDisabled = digestActionInFlight || !actions.has("edit");
+      if (digestEditor) {
+        digestEditor.disableForm(editDisabled);
+        digestEditor.syncSaveState(digest);
+      }
     }
 
     function setDigestBusy(busy) {
@@ -10153,7 +10334,6 @@
     }
 
     function renderDigestDetails(digest) {
-      const cover = document.getElementById("digestCover");
       const label = document.getElementById("digestLabel");
       const title = document.getElementById("digestTitle");
       const meta = document.getElementById("digestMeta");
@@ -10161,8 +10341,7 @@
         label.textContent = t("digest.none");
         title.textContent = t("digest.title");
         meta.textContent = "week: n/a";
-        cover.removeAttribute("src");
-        cover.classList.add("hidden");
+        applyDigestCover("", "");
         digestImageWarning.classList.add("hidden");
         digestImageWarning.textContent = "";
         renderEditorialText(
@@ -10181,6 +10360,7 @@
         );
         renderEditorialReview(digestEditorialReview, null);
         digestHistoryBox.textContent = t("common.historyEmpty");
+        if (digestEditor) digestEditor.render(null);
         updateDigestButtons(null);
         return;
       }
@@ -10192,15 +10372,13 @@
       meta.textContent = `${digest.window_start} — ${digest.window_end} · ${state} · `
         + `${digest.post_count} public posts · `
         + `${digest.generated_by || digest.image_provider || "n/a"}`;
-      if (digest.image_url) {
-        cover.src = digest.image_url;
-        cover.alt = localizedTitle(digest, "digest.coverAlt");
-        cover.classList.remove("hidden");
-      } else {
-        cover.removeAttribute("src");
-        cover.classList.add("hidden");
-      }
-      if (digest.image_generation_error) {
+      if (digestEditor) digestEditor.ownerChanged(digest.week_key);
+      const coverUrl = digestEditor ? digestEditor.heroCoverUrl(digest) : digest.image_url;
+      applyDigestCover(coverUrl, localizedTitle(digest, "digest.coverAlt"));
+      if (digestEditor && digestEditor.coverSelectionIsDirty()) {
+        digestImageWarning.classList.add("hidden");
+        digestImageWarning.textContent = "";
+      } else if (digest.image_generation_error) {
         digestImageWarning.textContent = t("digest.coverFailed", { reason: digest.image_generation_error });
         digestImageWarning.classList.remove("hidden");
       } else {
@@ -10228,6 +10406,7 @@
         content_generation_error: digest.content_generation_error,
         content_provider: digest.content_provider,
       });
+      if (digestEditor) digestEditor.render(digest);
       updateDigestButtons(digest);
     }
 
@@ -10325,6 +10504,16 @@
         showToast("Rebuilding the digest. This can take several minutes.", "info");
       }
       try {
+        if (
+          action === "approve"
+          || action === "publish"
+          || action === "regenerate"
+          || action === "regenerate_image"
+          || action === "regenerate_translation"
+          || action === "review"
+        ) {
+          if (digestEditor) await digestEditor.flushPendingCoverForDecision();
+        }
         await apiFetch(
           `/api/moderation/digests/${encodeURIComponent(selectedDigestKey)}/${path}`,
           {
@@ -10864,26 +11053,6 @@
     document.getElementById("requestBtn").addEventListener("click", () => submitModeration("regenerate"));
     document.getElementById("regenerateImageBtn").addEventListener("click", () => submitModeration("regenerate_image"));
     regenerateTranslationBtn.addEventListener("click", () => submitModeration("regenerate_translation"));
-    editSaveBtn.addEventListener("click", () => saveDraftEdits());
-    editRevertBtn.addEventListener("click", () => revertDraftEdits());
-    [
-      editBodyRu, editBodyEn, editTextGuidance, editImageGuidance, editImagePrompt,
-    ].forEach((node) => {
-      node.addEventListener("input", () => syncEditSaveState());
-    });
-    editRunReview.addEventListener("change", () => syncEditSaveState());
-    editRegenerateImage.addEventListener("change", () => {
-      if (editRegenerateImage.checked && coverSelectionIsDirty()) {
-        pendingCoverImageId = savedCoverImageId;
-        const draft = pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null;
-        const saved = coverItemById(savedCoverImageId);
-        if (saved) {
-          applyDraftCover(saved.image_url, localizedTitle(draft, "desk.coverAlt"));
-        }
-        renderCoverHistory(coverHistoryItems, draft);
-      }
-      syncEditSaveState();
-    });
     reviewAgainBtn.addEventListener("click", () => runExtraReviewCycles());
     reviewRoundsInput.addEventListener("input", () => setReviewStatus(t("reviewAgain.hint")));
     generateDraftBtn.addEventListener("click", () => generateDraftNow());
@@ -10926,6 +11095,87 @@
     document.querySelectorAll(".lang-btn").forEach((button) => {
       button.addEventListener("click", () => setLanguage(button.dataset.lang));
     });
+
+    draftEditor = createCorrectionEditor({
+      fields: {
+        bodyRu: editBodyRu,
+        bodyEn: editBodyEn,
+        textGuidance: editTextGuidance,
+        imageGuidance: editImageGuidance,
+        imagePrompt: editImagePrompt,
+        runReview: editRunReview,
+        regenerateImage: editRegenerateImage,
+        saveBtn: editSaveBtn,
+        revertBtn: editRevertBtn,
+        status: editStatus,
+        gallery: coverHistory,
+        galleryStatus: coverHistoryStatus,
+      },
+      apiRoot: "/api/moderation",
+      getMaterial: () => pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null,
+      getSelectedId: () => selectedDraftId,
+      ownerIdOf: (draft) => (draft ? draft.draft_id : null),
+      isBusy: () => actionInFlight,
+      setBusy: (busy) => setActionBusy(busy),
+      applyHero: applyDraftCover,
+      coverAlt: (draft) => localizedTitle(draft, "desk.coverAlt"),
+      warningEl: draftImageWarning,
+      commentValue: () => commentInput.value.trim() || null,
+      clearComment: () => { commentInput.value = ""; },
+      roundsValue: () => reviewRoundsInput.value,
+      selectFirstMessage: "Select a draft from the queue first.",
+      editRequestPrefix: "web-edit",
+      selectRequestPrefix: "web-select-cover",
+      async onSaved() {
+        await loadDeskDates();
+        await loadPendingDrafts();
+        await loadPublicWeek(currentWeekKey);
+        await loadPipeline();
+        if (selectedDraftId) await loadDraftEvents(selectedDraftId);
+      },
+    });
+    draftEditor.bind();
+
+    digestEditor = createCorrectionEditor({
+      fields: {
+        bodyRu: digestEditBodyRu,
+        bodyEn: digestEditBodyEn,
+        textGuidance: digestEditTextGuidance,
+        imageGuidance: digestEditImageGuidance,
+        imagePrompt: digestEditImagePrompt,
+        runReview: digestEditRunReview,
+        regenerateImage: digestEditRegenerateImage,
+        saveBtn: digestEditSaveBtn,
+        revertBtn: digestEditRevertBtn,
+        status: digestEditStatus,
+        gallery: digestCoverHistory,
+        galleryStatus: digestCoverHistoryStatus,
+      },
+      apiRoot: "/api/moderation/digests",
+      hintKey: "digest.editHint",
+      coverHistoryKey: "digest.coverHistory",
+      coverHistoryEmptyKey: "digest.coverHistoryEmpty",
+      getMaterial: () => digestWeeks.find((item) => item.week_key === selectedDigestKey) || null,
+      getSelectedId: () => selectedDigestKey,
+      ownerIdOf: (digest) => (digest ? digest.week_key : null),
+      isBusy: () => digestActionInFlight,
+      setBusy: (busy) => setDigestBusy(busy),
+      applyHero: applyDigestCover,
+      coverAlt: (digest) => localizedTitle(digest, "digest.coverAlt"),
+      warningEl: digestImageWarning,
+      commentValue: () => (digestComment.value || "").trim() || null,
+      clearComment: () => { digestComment.value = ""; },
+      roundsValue: () => digestReviewRoundsInput.value,
+      selectFirstMessage: "Select a week first.",
+      editRequestPrefix: "web-digest-edit",
+      selectRequestPrefix: "web-digest-select-cover",
+      async onSaved() {
+        await loadDigests();
+        await loadPublicWeek(currentWeekKey);
+        if (selectedDigestKey) await loadDigestEvents(selectedDigestKey);
+      },
+    });
+    digestEditor.bind();
 
     updateActionButtons(null);
     updateDigestButtons(null);

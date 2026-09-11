@@ -610,7 +610,10 @@ python -c "import sqlite3,json;c=sqlite3.connect('data/service.sqlite3');c.row_f
 ```
 
 Каждое сохранение попадает в историю решений как `edit`. Действие доступно там же, где
-`review`, включая опубликованный пост; у недельного дайджеста его нет.
+`review`, включая опубликованный пост. Та же карточка есть во вкладке **Недельный дайджест**:
+пять полей и галерея обложек стоят между generation и дополнительными циклами, сохранения
+идут в `POST /api/moderation/digests/{week_key}/edit`, инструкции живут в
+`weekly_summaries.metadata_json`.
 
 ### 7.9b Обложки, сгенерированные для поста
 
@@ -662,8 +665,10 @@ Publish / Regenerate на том же черновике сначала сохр
 curl -sS "$BASE_URL/api/moderation/$DRAFT_ID/images"   -H "X-Moderator-Token: $MODERATOR_TOKEN" | python -m json.tool
 ```
 
-У недельного дайджеста история та же, но доступна только через API
-(`GET /api/moderation/digests/{week_key}/images`): галереи в карточке дайджеста нет.
+У недельного дайджеста история та же, и галерея стоит на карточке недели
+(`GET /api/moderation/digests/{week_key}/images`, `POST .../select-image`). Клик по кадру
+меняет превью локально; persist — по **Сохранить правки**. Идентификатор daily-поста или
+другой недели отвечает `404`.
 
 Связи лежат в `post_image_links` отдельно от байтов обложек в `post_images`: байты общие
 у черновика и его публикации и хранятся один раз, а связь своя у каждого материала и
@@ -673,6 +678,28 @@ curl -sS "$BASE_URL/api/moderation/$DRAFT_ID/images"   -H "X-Moderator-Token: $M
 
 ```bash
 python -c "import sqlite3;c=sqlite3.connect('data/service.sqlite3');print(c.execute('SELECT owner_kind, COUNT(*) FROM post_image_links GROUP BY owner_kind').fetchall());print('user_version', c.execute('PRAGMA user_version').fetchone()[0])"
+```
+
+---
+
+### 7.9c Правки модератора на недельном дайджесте
+
+Вкладка **Недельный дайджест** повторяет 7.9a и 7.9b для выбранной недели, со своими
+полями (`digestEditBodyRu` … `digestCoverHistory`), чтобы стол редакции и дайджест не
+делили одну форму.
+
+1. Откройте неделю, у которой уже есть дайджест и хотя бы две обложки. Перепишите
+   предложение в русском тексте и кликните старый кадр. Превью `#digestCover` и бейдж в
+   галерее меняются сразу; неделя в списке не переключается; `POST .../select-image` ещё
+   не уходит; **Сохранить правки** становится активной.
+2. Нажмите **Сохранить правки**. Проверьте новый текст в `#digestBody` (заголовок карточки
+   по-прежнему первая строка), значок `Сейчас на посте` на выбранном кадре и что
+   **Сохранить правки** неактивна до следующей правки. Включите `Прогнать по workflow` и
+   сохраните ещё раз — цикл автор → редактор → фактчекер идёт по публичным постам недели.
+3. Смена недели в списке сбрасывает несохранённый кадр без диалога подтверждения.
+
+```bash
+curl -sS -X POST "$BASE_URL/api/moderation/digests/$WEEK_KEY/edit"   -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json"   -d '{"request_id":"manual-digest-edit-1","body_ru":"Недельный дайджест: свой заголовок\n\nСвой обзор."}'
 ```
 
 ---

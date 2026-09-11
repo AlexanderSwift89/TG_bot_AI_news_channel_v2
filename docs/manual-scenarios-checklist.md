@@ -256,7 +256,7 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   8. Break the image provider, then save an edit with `Пересобрать обложку` ticked. Verify `200` with `ok:false` and `image_error`, and that the edited text is still stored.
   9. Repeat a save with the same `request_id`. Verify the second body is not applied and `manual_edit_count` stays at its previous value.
   10. Publish the post, edit it again, and verify the public post shows the new text without re-approval.
-  11. Verify each save appears in the decision history as `edit`, and that the **Weekly digest** tab offers no such card.
+  11. Verify each save appears in the decision history as `edit`. Repeat the same card on the **Weekly digest** tab (`POST /api/moderation/digests/{week_key}/edit`): the public digest updates immediately when the week is already published.
 
 - [ ] covers bound to the post they were generated for
   1. Regenerate a draft's cover two or three times, then open the gallery under the correction form. Verify each cover appears newest first, with the prompt it came from, its source (`llm` / `moderator` / `local` / `inherited`) and provider, and the current one marked.
@@ -266,15 +266,22 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   2. Press `Взять промпт` on an older cover and verify its prompt lands in the editing field.
   2a. Press `Сделать обложкой` on an older cover (or click the card). Verify the cover above the form and the gallery badge change immediately without reloading the page and without switching to another draft, that `Сохранить правки` becomes active, and that `POST .../select-image` has not been called yet. Press `Сохранить правки`. Verify `200`, the `Сейчас на посте` badge on that card, that `Сохранить правки` is inactive, the cover on the public card if the post is published, no provider call (the prompt log gains nothing), and that the cover you replaced is still in the list. Pick it back, save, and verify the switch is reversible. Verify that Approve / Publish on the same draft with a pending (unsaved) cover persists that cover first.
   2b. Verify `metadata_json` now carries the chosen cover's `image_prompt`, `image_prompt_source` and `image_provider`, plus `image_selected_at` / `image_selected_by`, and that `image_generation_error` / `image_fallback` / `image_inherited_from` are gone. Verify the public subtitle credits the provider of the cover now in force.
-  2c. Post the id of *another* post's cover to `POST /api/moderation/$DRAFT_ID/select-image` and verify `404` with the cover unchanged; verify `image_id: 0` answers `422` and a repeated `request_id` does not switch a second time. Verify the switch appears in the decision history as `select_image` and that the **Weekly digest** tab offers no such button.
+  2c. Post the id of *another* post's cover to `POST /api/moderation/$DRAFT_ID/select-image` and verify `404` with the cover unchanged; verify `image_id: 0` answers `422` and a repeated `request_id` does not switch a second time. Verify the switch appears in the decision history as `select_image`. Repeat 2a–2c on the **Weekly digest** tab (`POST /api/moderation/digests/{week_key}/select-image`): a daily-post `image_id` or another week's cover answers `404`.
   3. Verify the covers of a *different* draft do not appear in this gallery, including when both drafts were given a byte-identical cover by the offline provider.
   4. Publish the post and verify its history is unchanged: a publication shares the draft's id and therefore its bindings.
-  5. Build a Sunday digest and verify `GET /api/moderation/digests/{week_key}/images` returns its covers under `owner_kind=digest`. The digest card carries no gallery; the API is the only channel for it.
+  5. Build a Sunday digest and verify `GET /api/moderation/digests/{week_key}/images` returns its covers under `owner_kind=digest`. Open the week on **Weekly digest** and verify the gallery under the correction form shows those covers; picking an older one previews locally, and **Сохранить правки** persists `select-image`.
   6. Break the image provider and press `Regenerate` on a draft that already has a cover. Verify the new draft inherits the parent's cover, that the gallery shows it rather than being empty, and that it is marked `inherited` while the parent's own entry keeps its original source.
   7. Against a database created before this feature, verify migration `2` ran once (`PRAGMA user_version` is at least `2`) and that existing covers have bindings with a `NULL` prompt.
      ```bash
      python -c "import sqlite3;c=sqlite3.connect('data/service.sqlite3');print(c.execute('SELECT owner_kind, COUNT(*) FROM post_image_links GROUP BY owner_kind').fetchall());print('user_version', c.execute('PRAGMA user_version').fetchone()[0])"
      ```
+
+- [ ] moderator corrections to a weekly digest
+  1. Open a built week on **Weekly digest**. Verify the correction form sits between generation and extra cycles, Save starts inactive, and the gallery lists this week's covers.
+  2. Rewrite a sentence in the Russian body, click an older cover, and verify the preview and badge change without reload and without switching week, that Save becomes active, and that `select-image` is not posted yet.
+  3. Press **Сохранить правки**. Verify the body preview updates, Save goes inactive, and the decision history records `edit` (and `select_image` if the cover changed) with `draft_id=digest:{week_key}`.
+  4. Tick `Прогнать по workflow` and save. Verify the digest is checked against the week's published posts.
+  5. Switch to another week in the list with a pending unsaved cover and verify the pending choice is dropped without a confirm dialog.
 
 - [ ] weekly topic plan owned by the moderator
   1. Sign in, open the **Тематики** tab, and read the current plan:
