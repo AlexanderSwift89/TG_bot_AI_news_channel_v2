@@ -533,11 +533,14 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             allow_origins=settings.cors_allow_origins,
             allow_credentials=True,
             # PATCH and DELETE are here because the surface credential routes
-            # are the first in the service to use them. A method missing from
-            # this list fails its CORS preflight, and a failed preflight reaches
-            # the console as `TypeError: Failed to fetch` -- no status, no body,
-            # nothing in the server log, because the request never arrives.
-            allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+            # are the first in the service to use them, and PUT because saving
+            # a per-surface version of a post is the console's only PUT. A
+            # method missing from this list fails its CORS preflight, and a
+            # failed preflight reaches the console as `TypeError: Failed to
+            # fetch` -- no status, no body, nothing in the server log, because
+            # the request never arrives. That is exactly how "the version does
+            # not save" looked in production before PUT was listed here.
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
             allow_headers=["Content-Type", "X-Moderator-Token"],
         )
 
@@ -4281,6 +4284,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     ) -> dict[str, object]:
         _verify_browser_origin(request)
         try:
+            service.surfaces.ensure_own_version(surface_id)
             # An empty body is a request to inherit again, not a request to
             # publish nothing -- which is why it clears the row instead of
             # storing "".

@@ -150,7 +150,10 @@ def test_the_credential_form_is_described_by_the_api(
     assert by_kind["dzen"]["delivery"] == "pull"
     assert by_kind["max"]["delivery"] == "push"
     assert by_kind["max"]["body_limit"] == 4000
-    assert by_kind["max"]["adapt_budget"] == 3600
+    # One messenger budget: a MAX post is the Telegram post, so both kinds ask
+    # the model for the same 700 characters whatever their platform caps are.
+    assert by_kind["max"]["adapt_budget"] == 700
+    assert by_kind["telegram"]["adapt_budget"] == 700
     assert [f["name"] for f in by_kind["max"]["secret_fields"]] == ["bot_token"]
     assert [f["name"] for f in by_kind["max"]["config_fields"]] == ["chat_id"]
 
@@ -284,3 +287,36 @@ def test_the_dispatch_ops_route_exists_for_an_external_scheduler(
 
     assert response.status_code == 200
     assert response.json() == {"dispatched": []}
+
+
+def test_a_shared_version_is_edited_where_it_lives(
+    client: TestClient, surface_service: AINewsService,
+    telegram_surface: str, max_surface: str, approved_draft,
+) -> None:
+    """MAX carries the Telegram version; a version written to MAX would never go out."""
+
+    response = client.put(
+        f"/api/moderation/{approved_draft.draft_id}/surfaces/{max_surface}/content",
+        json={"entity_kind": "post", "body": "Своя версия MAX."},
+        headers=_token(surface_service.settings),
+    )
+    assert response.status_code == 400
+    assert "общая с Telegram" in response.json()["detail"]
+
+    response = client.post(
+        f"/api/moderation/{approved_draft.draft_id}/surfaces/{max_surface}/adapt",
+        json={"entity_kind": "post"},
+        headers=_token(surface_service.settings),
+    )
+    assert response.status_code == 400
+
+    listed = client.get(
+        f"/api/moderation/{approved_draft.draft_id}/surfaces?entity_kind=post",
+        headers=_token(surface_service.settings),
+    ).json()["surfaces"]
+    by_kind = {entry["kind"]: entry for entry in listed}
+    assert by_kind["max"]["shared_from"]["surface_id"] == telegram_surface
+    assert by_kind["max"]["kind_title_ru"] == "MAX"
+    assert "edit" not in by_kind["max"]["actions"]
+    assert "edit" in by_kind["telegram"]["actions"]
+    assert by_kind["telegram"]["effective_body"] == approved_draft.body_ru

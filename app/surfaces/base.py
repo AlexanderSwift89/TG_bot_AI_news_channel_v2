@@ -68,7 +68,19 @@ class SurfaceKindSpec:
     delivery: Literal["push", "pull"]
     supports_retract: bool
     retract_window_hours: int = 0
+    # The kind whose version this one publishes verbatim. MAX names Telegram:
+    # the two are messengers with one reader habit, and the editorial rule is
+    # that a post reads the same in both. When an enabled surface of that kind
+    # exists, this kind has no version of its own -- the service resolves the
+    # shared one, and the console offers no "adapt" or "edit" for it.
+    shares_version_with: str | None = None
 
+
+# One text for every messenger: a headline, a handful of emoji-led theses and a
+# link to the site, all inside 700 visible characters. The source list is not
+# in this budget because it is not in this message -- it follows as a reply of
+# its own, where every source keeps its full title.
+MESSENGER_BODY_LIMIT = 700
 
 TELEGRAM_SPEC = SurfaceKindSpec(
     kind="telegram",
@@ -76,9 +88,10 @@ TELEGRAM_SPEC = SurfaceKindSpec(
     title_en="Telegram",
     # Bot API caps a photo caption at 1024 characters of parsed text. Markup does
     # not count toward it, which is why every measurement in this package is
-    # taken on the visible text and never on the HTML.
+    # taken on the visible text and never on the HTML. The editorial budget is
+    # tighter than the platform one: see MESSENGER_BODY_LIMIT.
     body_limit=1024,
-    adapt_budget=900,
+    adapt_budget=MESSENGER_BODY_LIMIT,
     title_limit=120,
     secret_fields=(
         SurfaceField(
@@ -152,10 +165,10 @@ MAX_SPEC = SurfaceKindSpec(
     title_ru="MAX",
     title_en="MAX",
     # Bot API caps the whole message at 4000 characters of parsed text, not a
-    # 1024-character photo caption. A 900-1400 post therefore usually fits, and
-    # adaptation is a button rather than a requirement.
+    # 1024-character photo caption. The budget is nevertheless the messenger
+    # one: a MAX post is the Telegram post, not a longer cousin of it.
     body_limit=4000,
-    adapt_budget=3600,
+    adapt_budget=MESSENGER_BODY_LIMIT,
     title_limit=120,
     secret_fields=(
         SurfaceField(
@@ -180,6 +193,7 @@ MAX_SPEC = SurfaceKindSpec(
     # A narrower local window refuses honestly; a wider one promises a
     # retraction the API will not honour.
     retract_window_hours=24,
+    shares_version_with="telegram",
 )
 
 SURFACE_KINDS: dict[str, SurfaceKindSpec] = {
@@ -218,6 +232,9 @@ class SurfacePayload:
     topic_label: str
     credit: str
     published_at: str
+    # The bare host of the public site ("ainewsdesk.ru"), for the "read on ..."
+    # link text. Empty when the site has no public address configured.
+    site_host: str = ""
 
 
 @dataclass(slots=True)
@@ -227,6 +244,10 @@ class RenderedPost:
     `visible_length` is carried rather than recomputed because only the renderer
     knows which of its own characters are markup, and the caller has to be able
     to report "1120 of 1024" without parsing HTML a second time.
+
+    `followups` are messages sent right after `text`, as replies to it: the
+    messenger surfaces put the source list there. Each is already cut to the
+    surface's per-message limit by the renderer.
     """
 
     text: str
@@ -234,6 +255,7 @@ class RenderedPost:
     limit: int
     image_url: str | None = None
     extra: dict[str, str] = field(default_factory=dict)
+    followups: tuple[str, ...] = ()
 
     @property
     def over_budget(self) -> bool:
@@ -257,6 +279,14 @@ class PublicationReceipt:
     # hours for a Telegram message, seven days for a Dzen item -- and the
     # adapter is the only place that knows its own window.
     published_at: str = ""
+    # Identifiers of the follow-up messages (the source list), so a retraction
+    # removes the whole publication and not just its first message.
+    followup_ids: tuple[str, ...] = ()
+    # Set when the main message reached the surface but a follow-up did not.
+    # The publication is still a publication -- the post is in the channel --
+    # so this is reported next to it rather than turned into a retry, which
+    # would post the main message a second time.
+    warning: str = ""
 
 
 def ensure_retract_window(published_at: str, *, hours: int, surface: str) -> None:

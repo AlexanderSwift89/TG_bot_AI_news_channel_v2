@@ -63,7 +63,8 @@ def test_the_headline_becomes_bold_and_is_not_repeated(publisher: MaxPublisher) 
 
     assert rendered.text.startswith("<b>Тема: Заголовок дня</b>")
     assert rendered.text.count("Заголовок дня") == 1
-    assert rendered.limit == 4000
+    # The editorial budget, not the platform cap: a MAX post is the Telegram post.
+    assert rendered.limit == 700
 
 
 def test_special_characters_are_escaped(publisher: MaxPublisher) -> None:
@@ -74,7 +75,7 @@ def test_special_characters_are_escaped(publisher: MaxPublisher) -> None:
     assert "<script>" not in rendered.text
 
 
-def test_sources_are_numbered_to_spend_the_budget_on_the_post(
+def test_sources_follow_as_a_reply_with_their_full_titles(
     publisher: MaxPublisher,
 ) -> None:
     rendered = publisher.render(
@@ -87,9 +88,9 @@ def test_sources_are_numbered_to_spend_the_budget_on_the_post(
         )
     )
 
-    assert "Источники: " in rendered.text
-    assert "Очень длинное название" not in rendered.text
-    assert '<a href="https://a.test/1">1</a>' in rendered.text
+    assert "Источники" not in rendered.text
+    assert rendered.followups[0].startswith("Источники:\n")
+    assert '2. <a href="https://b.test/2">И ещё одно длинное название</a>' in rendered.followups[0]
 
 
 def test_a_cover_is_carried_on_the_rendered_post(publisher: MaxPublisher) -> None:
@@ -106,9 +107,9 @@ def test_an_over_long_body_is_refused_rather_than_truncated(
         "app.surfaces.max.post_json",
         lambda url, payload, **kwargs: calls.append(url) or {},
     )
-    rendered = publisher.render(_payload("Заголовок\n\n" + ("очень длинный текст. " * 250)))
+    rendered = publisher.render(_payload("Заголовок\n\n" + ("очень длинный текст. " * 40)))
     assert rendered.over_budget
-    assert rendered.visible_length > 4000
+    assert rendered.visible_length > 700
 
     with pytest.raises(SurfaceError, match="длиннее лимита"):
         publisher.publish(rendered, idempotency_key="k")
@@ -141,9 +142,17 @@ def test_adaptation_rules_exist_for_max(surface_settings: Settings) -> None:
     text = generator.adapt_for_surface(
         "Заголовок\n\nКороткий текст для канала MAX.",
         surface_kind="max",
-        limit_chars=3600,
+        limit_chars=700,
     )
     assert "Заголовок" in text
+
+
+def test_max_and_telegram_share_one_adaptation_prompt() -> None:
+    """One prompt, one budget: the two messengers cannot be asked for different posts."""
+
+    assert ContentGenerator.MESSENGER_ADAPT_SYSTEM_PROMPT
+    assert not hasattr(ContentGenerator, "MAX_ADAPT_SYSTEM_PROMPT")
+    assert not hasattr(ContentGenerator, "TELEGRAM_ADAPT_SYSTEM_PROMPT")
 
 
 def test_an_unknown_surface_still_has_no_adaptation_rules(surface_settings: Settings) -> None:

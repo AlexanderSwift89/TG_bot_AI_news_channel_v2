@@ -78,7 +78,8 @@ def test_publish_sends_html_with_the_cover_url(monkeypatch) -> None:
     publisher = _publisher()
     receipt = publisher.publish(publisher.render(_payload()), idempotency_key="k")
 
-    assert len(seen) == 1
+    # The post, then the source list as a reply to it.
+    assert len(seen) == 2
     call = seen[0]
     assert f"chat_id={CHAT_ID}" in call["url"]
     assert "disable_link_preview=true" in call["url"]
@@ -92,6 +93,47 @@ def test_publish_sends_html_with_the_cover_url(monkeypatch) -> None:
     assert call["payload"]["attachments"][0]["payload"]["url"] == "https://api.test/api/images/1"
     assert receipt.external_id == "mid-42"
     assert receipt.external_url == "https://max.ru/c/post/42"
+    assert receipt.followup_ids == ("mid-42",)
+
+
+def test_the_source_list_is_a_reply_to_the_post(monkeypatch) -> None:
+    seen: list[dict] = []
+
+    def _post(url, payload, **kwargs):
+        seen.append(payload)
+        return _ok_message(body={"mid": f"mid-{len(seen)}"})
+
+    monkeypatch.setattr("app.surfaces.max.post_json", _post)
+    publisher = _publisher()
+
+    receipt = publisher.publish(publisher.render(_payload()), idempotency_key="k")
+
+    reply = seen[1]
+    assert reply["link"] == {"type": "reply", "mid": "mid-1"}
+    assert reply["format"] == "html"
+    assert reply["notify"] is False
+    assert reply["text"].startswith("Источники:\n1. ")
+    assert "attachments" not in reply
+    assert receipt.external_id == "mid-1"
+    assert receipt.followup_ids == ("mid-2",)
+
+
+def test_a_failed_source_reply_is_a_warning_not_a_second_post(monkeypatch) -> None:
+    seen: list[dict] = []
+
+    def _post(url, payload, **kwargs):
+        seen.append(payload)
+        if len(seen) > 1:
+            return {"code": "message.too_long", "message": "text too long"}
+        return _ok_message()
+
+    monkeypatch.setattr("app.surfaces.max.post_json", _post)
+
+    receipt = _publisher().publish(_publisher().render(_payload()), idempotency_key="k")
+
+    assert receipt.external_id == "mid-42"
+    assert receipt.followup_ids == ()
+    assert "text too long" in receipt.warning
 
 
 def test_a_post_without_a_cover_has_no_image_attachment(monkeypatch) -> None:
@@ -185,6 +227,23 @@ def test_retract_deletes_the_message(monkeypatch) -> None:
     assert TOKEN not in seen[0]["url"]
     assert seen[0]["headers"]["Authorization"] == TOKEN
     assert seen[0]["allow_insecure_retry"] is True
+
+
+def test_retract_deletes_the_replies_before_the_post(monkeypatch) -> None:
+    seen: list[str] = []
+    monkeypatch.setattr(
+        "app.surfaces.max.delete_json",
+        lambda url, **kwargs: seen.append(url) or {"success": True},
+    )
+    _publisher().retract(
+        PublicationReceipt(
+            external_id="mid-42",
+            followup_ids=("mid-43", "mid-44"),
+            published_at=utc_now_naive().isoformat(),
+        )
+    )
+
+    assert [url.rsplit("=", 1)[1] for url in seen] == ["mid-43", "mid-44", "mid-42"]
 
 
 def test_retract_past_the_window_does_not_call_the_api(monkeypatch) -> None:

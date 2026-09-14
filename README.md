@@ -835,35 +835,63 @@ buttons remain the site's own.
   database -- the SQLite file is backed up fourteen times over and copied off the
   machine by hand. The API returns only the last four characters. An empty secret field
   in the form means "keep the stored one", because the form can never show it back.
-- **Each surface carries its own version.** `surface_content` holds a per-surface title,
-  body and cover; `NULL` means inherit the canonical material, so a version tracks later
-  edits until someone deliberately overrides it. **Адаптировать** rewrites the canonical
-  text for the surface with the content model, and the result stays editable by hand.
+- **Each surface carries its own version -- except that MAX carries Telegram's.**
+  `surface_content` holds a per-surface title, body and cover; `NULL` means inherit
+  the canonical material, so a version tracks later edits until someone deliberately
+  overrides it. **Адаптировать** rewrites the canonical text for the surface with the
+  content model, and the result stays editable by hand. `MAX_SPEC.shares_version_with
+  = "telegram"`: while an enabled Telegram surface exists, `SurfaceService._resolve_body`
+  hands MAX the Telegram version verbatim, the console shows "текст общий с Telegram"
+  on the MAX card without adapt/edit buttons, and a write to the MAX version is
+  refused with a 400 that says where to edit instead.
+- **Every card names its surface.** A kind chip (`TELEGRAM`, `MAX`, `ДЗЕН`) precedes the
+  channel name, and every button, status line, confirmation and the editor title carry
+  "Telegram · <channel>" -- two channels an administrator named alike are told apart
+  by the chip. The Sunday digest has the same panel on its own tab
+  (`entity_kind=digest`).
 - **Each surface carries its own moment.** `surface_publications` holds one row per
   (surface, material) with its own state and `scheduled_at`. **Опубликовать везде** and
   **Запланировать везде** are the same route with a wider `surface_ids`: one intent and
   one moment, but delivery stays per surface, so a Telegram failure cannot stop a Dzen
   or MAX publication of the same post.
 
+### The messenger post (Telegram and MAX)
+
+`app/surfaces/messenger.py` composes one shape for both messengers, so the two
+channels cannot drift apart:
+
+1. **The post**, under its cover: a bold headline, three to five short theses each
+   led by an emoji (the adaptation prompt asks the model for exactly that), a link
+   "Читать на ainewsdesk.ru" (host from `PUBLIC_SITE_BASE_URL`) and the credit line.
+   Headline plus theses must fit `MESSENGER_BODY_LIMIT = 700` visible characters -- an
+   editorial budget well under either platform cap. The site link and the credit are
+   the service's own lines and are not counted.
+2. **The source list**, sent as a reply to the post: `Источники:` and numbered lines
+   whose link text is the source's full title, exactly as the site shows it. It costs
+   nothing against the post's budget; a digest with fifty sources gets several replies,
+   each cut to the surface's per-message limit (4096 Telegram, 4000 MAX).
+
+A body over 700 is **refused rather than truncated** -- a post cut mid-sentence in a
+public channel is worse than no post. A reply that fails after the post went out is
+recorded as a **warning on a successful publication** (`surface_publications.last_error`),
+never as a retry: a retry would post the main message twice. Retraction deletes the
+replies (`followup_ids_json`) and then the post.
+
 ### Telegram
 
-Bot API allows 1024 characters of photo caption and a post here is 900-1400, so a
-Telegram publication always carries an adapted, shorter version -- the adaptation budget
-is 900, leaving room for the source links and the credit line. Two details of that limit
-are handled explicitly: it counts the text *after* entity parsing, so `<b>` and
-`<a href>` cost nothing, and it counts UTF-16 code units, so an astral emoji costs two.
-A caption over the limit is **refused rather than truncated**: a caption cut at 1024
-characters ends mid-sentence in a public channel, and the moderator can fix the text.
+Two details of the Bot API limit are handled explicitly: it counts the text *after*
+entity parsing, so `<b>` and `<a href>` cost nothing, and it counts UTF-16 code units,
+so an astral emoji costs two. The post goes out as a photo caption (`sendPhoto`) or a
+message; the source replies as `sendMessage` with `reply_parameters`.
 
 ### MAX
 
 MAX Bot API is the Telegram-shaped destination: a bot token in the `Authorization`
-header, a numeric channel id, `POST /messages` with optional image attachment.
-The text limit is **4000 characters of the whole message**, so a 900-1400 post
-usually fits without adaptation -- **Адаптировать** remains a button, not a
-requirement. Markup does not count toward the limit; unlike Telegram, the cap is
-characters rather than UTF-16 code units. A body over 4000 is **refused rather
-than truncated**.
+header, a numeric channel id, `POST /messages` with optional image attachment; the
+source replies carry `link: {type: "reply", mid}`. The platform cap is 4000
+characters of the whole message, counted in characters rather than UTF-16 code
+units; the editorial budget is the shared 700 all the same, because a MAX post is
+the Telegram post.
 
 The cover is attached as `payload.url` (the documented alternative to `/uploads`),
 so it must be reachable over HTTPS -- the same `PUBLIC_API_BASE_URL` rule Telegram

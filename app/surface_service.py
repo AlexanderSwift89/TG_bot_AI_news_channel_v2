@@ -31,6 +31,7 @@ import uuid
 from datetime import datetime, timedelta
 from functools import wraps
 from typing import Any, Callable, TypeVar, cast
+from urllib.parse import urlsplit
 
 from app.config import Settings
 from app.content_generation import generated_by_label
@@ -465,21 +466,85 @@ class SurfaceService:
             (surface_id, entity_kind, entity_key),
         ).fetchone()
 
+    def ensure_own_version(self, surface_id: str) -> None:
+        """Refuse to write a version for a surface that publishes another's.
+
+        The console does not offer the buttons, but the route exists, and a
+        version written here would be silently ignored at dispatch. Saying so
+        is better than storing text nobody will ever read.
+        """
+
+        row = self.account(surface_id)
+        if row is None:
+            raise ValueError("surface not found")
+        holder = self._version_holder(row)
+        if holder is not None:
+            raise ValueError(
+                f"версия общая с {spec_for(str(holder['kind'])).title_ru} "
+                f"«{holder['title']}» — адаптируйте и правьте её там"
+            )
+
+    def _version_holder(self, row: Any) -> Any:
+        """The enabled surface whose version this one publishes, if any.
+
+        `MAX_SPEC.shares_version_with = "telegram"`: while an enabled Telegram
+        surface exists, MAX carries the Telegram version and has none of its
+        own. The first by title is chosen so two Telegram channels resolve the
+        same way every time. Without such a surface the kind stands alone.
+        """
+
+        spec = SURFACE_KINDS.get(str(row["kind"]))
+        if spec is None or not spec.shares_version_with:
+            return None
+        return self.db.conn.execute(
+            "SELECT * FROM surface_accounts WHERE kind = ? AND enabled = 1 ORDER BY title, surface_id",
+            (spec.shares_version_with,),
+        ).fetchone()
+
+    def _resolve_body(
+        self, row: Any, entity_kind: str, entity_key: str, entity: Any
+    ) -> tuple[str, Any, dict[str, str] | None]:
+        """The text this surface will publish, and where it came from.
+
+        Returns `(body, override_row, shared_from)`. `override_row` is the
+        `surface_content` row the body was read from (this surface's own, or
+        the holder's when the version is shared) so the caller can take the
+        title and cover from the same row; `shared_from` names the holder
+        surface when the text is inherited from it, else `None`.
+        """
+
+        holder = self._version_holder(row)
+        if holder is not None:
+            holder_spec = spec_for(str(holder["kind"]))
+            shared = {
+                "kind": str(holder["kind"]),
+                "kind_title_ru": holder_spec.title_ru,
+                "kind_title_en": holder_spec.title_en,
+                "surface_id": str(holder["surface_id"]),
+                "title": str(holder["title"]),
+            }
+            override = self._override(str(holder["surface_id"]), entity_kind, entity_key)
+            body = (override["body_override"] if override is not None else None) or entity["body_ru"]
+            return str(body or ""), override, shared
+        override = self._override(str(row["surface_id"]), entity_kind, entity_key)
+        body = (override["body_override"] if override is not None else None) or entity["body_ru"]
+        return str(body or ""), override, None
+
     def build_payload(self, row: Any, entity_kind: str, entity_key: str) -> SurfacePayload:
         """Resolve canonical content plus overrides into one payload.
 
         Inheritance is applied here and nowhere else: by the time an adapter sees
-        a payload, a `NULL` override has already become the canonical value. That
-        is what lets `TelegramPublisher.render` stay ignorant of the fact that
-        per-surface versions exist at all.
+        a payload, a `NULL` override has already become the canonical value, and
+        a surface that shares another's version has already been handed that
+        version. That is what lets `TelegramPublisher.render` stay ignorant of
+        the fact that per-surface versions exist at all.
         """
 
         entity = self._entity_row(entity_kind, entity_key)
         if entity is None:
             raise ValueError("material not found")
-        override = self._override(str(row["surface_id"]), entity_kind, entity_key)
+        body, override, _shared = self._resolve_body(row, entity_kind, entity_key, entity)
 
-        body = (override["body_override"] if override is not None else None) or entity["body_ru"]
         image_url = (
             (override["image_url_override"] if override is not None else None)
             or entity["image_url"]
@@ -526,7 +591,13 @@ class SurfaceService:
                 (published["created_at"] if published is not None else None)
                 or utc_now_naive().isoformat()
             ),
+            site_host=self.site_host(),
         )
+
+    def site_host(self) -> str:
+        """The bare host of the public site, for "Читать на ainewsdesk.ru"."""
+
+        return (urlsplit(self._public_base()).hostname or "") if self._public_base() else ""
 
     @synchronized
     def save_override(
@@ -573,9 +644,8 @@ class SurfaceService:
         """
 
         with self.db.lock:
+            self.ensure_own_version(surface_id)
             row = self.account(surface_id)
-            if row is None:
-                raise ValueError("surface not found")
             spec = spec_for(str(row["kind"]))
             payload = self.build_payload(row, entity_kind, entity_key)
             entity = self._entity_row(entity_kind, entity_key)
@@ -620,21 +690,40 @@ class SurfaceService:
         if account is None:
             raise ValueError("surface not found")
         record = self._record(surface_id, entity_kind, entity_key)
-        override = self._override(surface_id, entity_kind, entity_key)
         state = str(record["state"]) if record is not None else STATE_IDLE
         spec = SURFACE_KINDS.get(str(account["kind"]))
+
+        # The same resolution the dispatcher will do, so the console shows the
+        # text that will actually go out -- and, for a surface that shares
+        # another's version, whose text that is. Such a surface gets no "adapt"
+        # or "edit": the version is edited where it lives.
+        entity = self._entity_row(entity_kind, entity_key)
+        if entity is not None:
+            effective_body, override, shared_from = self._resolve_body(
+                account, entity_kind, entity_key, entity
+            )
+        else:
+            effective_body, override, shared_from = "", None, None
+        actions = [
+            action for action in SURFACE_ACTIONS.get(state, ())
+            if shared_from is None or action not in ("adapt", "edit")
+        ]
 
         scheduled_at = record["scheduled_at"] if record is not None else None
         return {
             "surface_id": surface_id,
             "kind": str(account["kind"]),
+            "kind_title_ru": spec.title_ru if spec else str(account["kind"]),
+            "kind_title_en": spec.title_en if spec else str(account["kind"]),
             "title": str(account["title"]),
             "enabled": bool(account["enabled"]),
             "delivery": spec.delivery if spec else "push",
             "body_limit": spec.body_limit if spec else 0,
             "adapt_budget": spec.adapt_budget if spec else 0,
             "state": state,
-            "actions": list(SURFACE_ACTIONS.get(state, ())),
+            "actions": actions,
+            "shared_from": shared_from,
+            "effective_body": effective_body,
             "scheduled_at": str(scheduled_at or ""),
             "scheduled_at_local": format_local_datetime(
                 datetime.fromisoformat(scheduled_at) if scheduled_at else None,
@@ -653,8 +742,12 @@ class SurfaceService:
 
     @synchronized
     def describe_all(self, entity_kind: str, entity_key: str) -> list[dict[str, Any]]:
+        # The surface that holds the shared version comes before the ones that
+        # follow it, so the console reads top-down: Telegram, then MAX which
+        # says "same text as Telegram", then the rest.
         rows = self.db.conn.execute(
-            "SELECT surface_id FROM surface_accounts WHERE enabled = 1 ORDER BY kind, title"
+            "SELECT surface_id FROM surface_accounts WHERE enabled = 1 "
+            "ORDER BY CASE kind WHEN 'telegram' THEN 0 WHEN 'max' THEN 1 ELSE 2 END, kind, title"
         ).fetchall()
         return [self.describe(str(row["surface_id"]), entity_kind, entity_key) for row in rows]
 
@@ -796,17 +889,21 @@ class SurfaceService:
     @synchronized
     def _record_success(self, record_id: int, receipt: PublicationReceipt, content_hash: str, actor: str) -> None:
         now = utc_now_naive().isoformat()
+        # A warning is a publication with a caveat -- the post is in the channel,
+        # a follow-up is not -- so it is kept in `last_error` for the console to
+        # show, without turning the state into a retry that would post twice.
         self.db.conn.execute(
             "UPDATE surface_publications SET state = ?, published_at = ?, external_id = ?, "
-            "external_url = ?, last_error = NULL, next_attempt_at = NULL, claimed_at = NULL, "
-            "content_hash = ?, updated_at = ? WHERE id = ?",
+            "external_url = ?, last_error = ?, next_attempt_at = NULL, claimed_at = NULL, "
+            "content_hash = ?, followup_ids_json = ?, updated_at = ? WHERE id = ?",
             (STATE_PUBLISHED, now, receipt.external_id, receipt.external_url or "",
-             content_hash, now, record_id),
+             receipt.warning or None, content_hash,
+             json.dumps(list(receipt.followup_ids)), now, record_id),
         )
         self.db.conn.commit()
         record_event(
             self.db, EVENT_SURFACE_PUBLISHED, OUTCOME_SUCCESS, account_id=actor,
-            reason=receipt.detail[:200], payload={"record_id": record_id},
+            reason=(receipt.warning or receipt.detail)[:200], payload={"record_id": record_id},
         )
 
     @synchronized
@@ -904,10 +1001,15 @@ class SurfaceService:
             if str(record["state"]) != STATE_PUBLISHED:
                 raise ValueError("surface publication is not published")
             publisher = self._publisher(account)
+            try:
+                followup_ids = json.loads(record["followup_ids_json"] or "[]")
+            except json.JSONDecodeError:
+                followup_ids = []
             receipt = PublicationReceipt(
                 external_id=str(record["external_id"] or ""),
                 external_url=str(record["external_url"] or "") or None,
                 published_at=str(record["published_at"] or ""),
+                followup_ids=tuple(str(item) for item in followup_ids if item),
             )
 
         publisher.retract(receipt)

@@ -1,12 +1,13 @@
 """Publication to a MAX channel through the Bot API.
 
 MAX is the Telegram-shaped destination: a bot token, a channel, an outbound
-post that may carry a cover. The differences that matter here are three. The
-text limit is 4000 characters of the whole message rather than 1024 of a photo
-caption, so a canonical post usually fits and adaptation is optional. The
-channel is identified by an integer `chat_id` only -- there is no `@name`.
-And the token travels in the `Authorization` header; putting it in the URL is
-no longer accepted.
+post that may carry a cover, and -- by editorial rule -- the very same post
+Telegram gets, composed once in `app.surfaces.messenger`. The differences that
+matter here are three. The text limit is 4000 characters of the whole message
+rather than 1024 of a photo caption, and it is counted in characters rather
+than UTF-16 units. The channel is identified by an integer `chat_id` only --
+there is no `@name`. And the token travels in the `Authorization` header;
+putting it in the URL is no longer accepted.
 
 The cover is attached as `payload.url`, the documented alternative to the
 two-step `/uploads` flow. That keeps the same public-HTTPS constraint Telegram
@@ -45,8 +46,12 @@ from app.surfaces.base import (
     TransientSurfaceError,
     ensure_retract_window,
 )
+from app.surfaces.messenger import render_messenger
 
 API_BASE_URL = "https://platform-api2.max.ru"
+# One message, cover or not, may carry this many visible characters. The
+# source-list replies are cut to it.
+MESSAGE_LIMIT = MAX_SPEC.body_limit
 
 _TAG_RE = re.compile(r"<[^>]+>")
 _CHAT_ID_RE = re.compile(r"-?\d+")
@@ -76,10 +81,6 @@ def parse_chat_id(raw: str) -> int:
             "Как узнать идентификатор — в руководстве настройки поверхностей."
         )
     return int(value)
-
-
-def _escape(value: str) -> str:
-    return html.escape(value or "", quote=True)
 
 
 def _api_error(exc: BaseException) -> SurfaceError:
@@ -242,43 +243,10 @@ class MaxPublisher:
     # -- rendering -----------------------------------------------------------
 
     def render(self, payload: SurfacePayload) -> RenderedPost:
-        """Compose the message: bold headline, body, sources, credit.
+        """The messenger shape, measured the way MAX measures."""
 
-        The body's first line is the headline the editorial pipeline already
-        put there (`ensure_prefixed_headline`), so it is promoted to bold rather
-        than repeated from `payload.title`. Numbered source links spend one
-        character each against the budget, the same choice Telegram made.
-        """
-
-        lines = [line.strip() for line in (payload.body or "").splitlines() if line.strip()]
-        if not lines:
-            raise SurfaceError("MAX: пустой текст публикации")
-        headline, rest = lines[0], lines[1:]
-
-        parts: list[str] = [f"<b>{_escape(headline)}</b>"]
-        if rest:
-            parts.append("")
-            parts.append("\n\n".join(_escape(line) for line in rest))
-
-        links = [
-            f'<a href="{_escape(link["url"])}">{index}</a>'
-            for index, link in enumerate(payload.source_links or [], start=1)
-            if link.get("url")
-        ]
-        if links:
-            parts.append("")
-            parts.append("Источники: " + " · ".join(links))
-        if payload.public_url:
-            parts.append(f'<a href="{_escape(payload.public_url)}">Читать на сайте</a>')
-        if payload.credit:
-            parts.append(f"<i>{_escape(payload.credit)}</i>")
-
-        text = "\n".join(parts)
-        return RenderedPost(
-            text=text,
-            visible_length=visible_length(text),
-            limit=MAX_SPEC.body_limit,
-            image_url=payload.image_absolute_url,
+        return render_messenger(
+            payload, surface="MAX", measure=visible_length, message_limit=MESSAGE_LIMIT
         )
 
     # -- delivery ------------------------------------------------------------
@@ -287,7 +255,7 @@ class MaxPublisher:
         if rendered.over_budget:
             raise SurfaceError(
                 f"MAX: текст длиннее лимита — {rendered.visible_length} из {rendered.limit} "
-                "знаков. Сократите версию для MAX."
+                "знаков. Сократите версию для мессенджеров."
             )
 
         body: dict[str, object] = {
@@ -308,11 +276,36 @@ class MaxPublisher:
         external_id = _message_id(message)
         url = message.get("url")
         external_url = str(url) if isinstance(url, str) and url.strip() else None
-        return PublicationReceipt(
+        receipt = PublicationReceipt(
             external_id=external_id,
             external_url=external_url,
             detail="отправлено в канал",
         )
+
+        # The source list follows as replies (`link.type = reply`). A failure
+        # here is reported on the publication, not raised: the post is already
+        # in the channel, and a retry would post it a second time.
+        followup_ids: list[str] = []
+        for index, text in enumerate(rendered.followups, start=1):
+            try:
+                reply = self._post(
+                    f"/messages?chat_id={self._chat_id}&disable_link_preview=true",
+                    {
+                        "text": text,
+                        "format": "html",
+                        "notify": False,
+                        "link": {"type": "reply", "mid": external_id},
+                    },
+                )
+                followup_ids.append(_message_id(_message_object(reply)))
+            except SurfaceError as exc:
+                receipt.warning = (
+                    f"пост отправлен, но список источников ({index} из "
+                    f"{len(rendered.followups)}) не доставлен: {exc}"
+                )
+                break
+        receipt.followup_ids = tuple(followup_ids)
+        return receipt
 
     def retract(self, receipt: PublicationReceipt) -> None:
         if not receipt.external_id:
@@ -322,4 +315,12 @@ class MaxPublisher:
             hours=MAX_SPEC.retract_window_hours,
             surface="MAX",
         )
+        # Replies first: if the post itself refuses to go, the channel is not
+        # left with a dangling "Источники" under nothing. A reply that is
+        # already gone (deleted by hand) must not keep the post in the channel.
+        for followup_id in receipt.followup_ids:
+            try:
+                self._delete(f"/messages?message_id={quote(str(followup_id), safe='')}")
+            except SurfaceError:
+                continue
         self._delete(f"/messages?message_id={quote(str(receipt.external_id), safe='')}")

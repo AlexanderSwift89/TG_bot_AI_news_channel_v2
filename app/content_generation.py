@@ -885,21 +885,25 @@ class ContentGenerator:
 
     # Adaptation for a publication surface. Not a translation and not a rewrite:
     # the facts, the conclusion and the voice stay, the shape changes to fit
-    # somewhere the canonical post does not. Telegram is the case that forces
-    # this to exist -- a photo caption holds 1024 characters and a post is up to
-    # 1400 -- so the instruction is about compression before anything else.
-    TELEGRAM_ADAPT_SYSTEM_PROMPT = (
-        "Ты — редактор Telegram-канала об искусственном интеллекте. Тебе дают "
-        "готовый пост с сайта, и ты делаешь из него версию для канала. "
-        "Сохрани заголовок первой строкой, все факты, цифры, названия продуктов "
-        "и итоговый вывод. Убери длинные подводки и повторы: в канале читают "
-        "с телефона и по диагонали. Подзаголовки не нужны — вместо них короткие "
-        "абзацы по одной мысли, разделённые пустой строкой. "
-        "Ответ должен уместиться в {limit} знаков, включая пробелы; это жёсткий "
-        "предел, а не пожелание. "
+    # somewhere the canonical post does not. The messengers -- Telegram and MAX
+    # -- share one prompt because they share one post: a headline, a few
+    # emoji-led theses and a link to the site, inside 700 characters. The
+    # source list is not the model's concern; the service sends it as a
+    # separate message with the full titles.
+    MESSENGER_ADAPT_SYSTEM_PROMPT = (
+        "Ты — редактор канала об искусственном интеллекте в мессенджере "
+        "(Telegram и MAX получают один и тот же пост). Тебе дают готовый пост "
+        "с сайта, и ты делаешь из него короткую версию для канала. "
+        "Первой строкой оставь заголовок. Дальше — от трёх до пяти главных "
+        "тезисов, каждый с новой строки, каждый начинается с одного уместного "
+        "по смыслу эмодзи и пробела, затем одно-два предложения. Сохрани "
+        "факты, цифры, названия продуктов и итоговый вывод; убери подводки и "
+        "повторы: в канале читают с телефона и по диагонали. "
+        "Весь ответ должен уместиться в {limit} знаков, включая пробелы и "
+        "переводы строк; это жёсткий предел, а не пожелание. "
         "Пиши обычным текстом: без Markdown, без **, __, #, обратных кавычек, "
-        "без маркированных и нумерованных списков, без эмодзи и без ссылок — "
-        "ссылки добавит сервис. Ответь только текстом поста."
+        "без маркеров и нумерации, без ссылок и без списка источников — "
+        "ссылку на сайт и источники добавит сервис. Ответь только текстом поста."
     )
 
     # Dzen is the opposite pressure: the reader arrived to read, the format
@@ -918,19 +922,7 @@ class ContentGenerator:
         "без списков. Ответь только текстом статьи."
     )
 
-    MAX_ADAPT_SYSTEM_PROMPT = (
-        "Ты — редактор канала MAX об искусственном интеллекте. Тебе дают "
-        "готовый пост с сайта, и ты делаешь из него версию для канала. "
-        "Сохрани заголовок первой строкой, все факты, цифры, названия продуктов "
-        "и итоговый вывод. Убери длинные подводки и повторы: в канале читают "
-        "с телефона и по диагонали. Подзаголовки не нужны — вместо них короткие "
-        "абзацы по одной мысли, разделённые пустой строкой. "
-        "Ответ должен уместиться в {limit} знаков, включая пробелы; это жёсткий "
-        "предел, а не пожелание. "
-        "Пиши обычным текстом: без Markdown, без **, __, #, обратных кавычек, "
-        "без маркированных и нумерованных списков, без эмодзи и без ссылок — "
-        "ссылки добавит сервис. Ответь только текстом поста."
-    )
+
 
     SOURCE_TITLES_SYSTEM_PROMPT = (
         "You translate news headlines into English for the English edition of an "
@@ -1640,9 +1632,9 @@ class ContentGenerator:
             raise ValueError("нечего адаптировать: исходный текст пуст")
 
         prompts = {
-            "telegram": self.TELEGRAM_ADAPT_SYSTEM_PROMPT,
+            "telegram": self.MESSENGER_ADAPT_SYSTEM_PROMPT,
+            "max": self.MESSENGER_ADAPT_SYSTEM_PROMPT,
             "dzen": self.DZEN_ADAPT_SYSTEM_PROMPT,
-            "max": self.MAX_ADAPT_SYSTEM_PROMPT,
         }
         if surface_kind not in prompts:
             raise ValueError(f"нет правил адаптации для поверхности '{surface_kind}'")

@@ -128,11 +128,22 @@ def test_a_configured_service_reports_storage_as_ready(cors_settings, monkeypatc
     assert payload["storage_problem"] == ""
 
 
-@pytest.mark.parametrize("method", ["POST", "PATCH", "DELETE"])
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", "/api/surfaces"),
+        ("PATCH", "/api/surfaces/abc"),
+        ("DELETE", "/api/surfaces/abc"),
+        # Saving a per-surface version is the console's only PUT. It was
+        # missing from `allow_methods` and "Править версию" silently did
+        # nothing in production -- the request never left the browser.
+        ("PUT", "/api/moderation/draft-1/surfaces/abc/content"),
+    ],
+)
 def test_every_method_the_surface_routes_use_survives_preflight(
-    cors_settings, monkeypatch, method: str
+    cors_settings, monkeypatch, method: str, path: str
 ) -> None:
-    """`PATCH` and `DELETE` are used by the credential routes and nowhere else.
+    """Every method the surface routes use, on the path that uses it.
 
     A method absent from `allow_methods` fails its preflight, and the request is
     never sent -- so the server log stays empty and the console shows only
@@ -142,7 +153,7 @@ def test_every_method_the_surface_routes_use_survives_preflight(
     client, _ = _build(cors_settings, monkeypatch)
 
     response = client.options(
-        "/api/surfaces",
+        path,
         headers={
             "Origin": ORIGIN,
             "Access-Control-Request-Method": method,
@@ -151,6 +162,7 @@ def test_every_method_the_surface_routes_use_survives_preflight(
     )
 
     assert response.status_code == 200, f"{method} preflight refused: {response.text}"
+    assert method in response.headers.get("access-control-allow-methods", "")
 
 
 def test_an_unhandled_error_still_reaches_the_browser_readable(

@@ -150,6 +150,22 @@ def telegram_surface(surface_service: AINewsService) -> str:
 
 
 @pytest.fixture()
+def max_surface(surface_service: AINewsService) -> str:
+    """An enabled MAX surface with a stored token. Returns its id."""
+
+    account = surface_service.surfaces.save_account(
+        surface_id=None,
+        kind="max",
+        title="Канал в MAX",
+        enabled=True,
+        config={"chat_id": "-70123456789012"},
+        secrets={"bot_token": "max-test-token"},
+        actor="tester",
+    )
+    return account["surface_id"]
+
+
+@pytest.fixture()
 def approved_draft(surface_service: AINewsService, sample_raw_items):
     """A draft that has cleared moderation and is ready to go out."""
 

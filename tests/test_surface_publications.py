@@ -217,3 +217,227 @@ def test_editing_a_surface_without_sending_secrets_keeps_the_stored_token(
 
     row = surface_service.surfaces.account(telegram_surface)
     assert surface_service.surfaces._secrets(row) == {"bot_token": "123456789:TESTTOKEN"}
+
+
+# -- one version for both messengers -----------------------------------------
+
+
+def test_max_publishes_the_telegram_version_verbatim(
+    surface_service: AINewsService, telegram_surface: str, max_surface: str, approved_draft
+) -> None:
+    """A MAX post is the Telegram post: adapt or edit Telegram, and MAX follows."""
+
+    max_account = surface_service.surfaces.account(max_surface)
+
+    before = surface_service.surfaces.build_payload(max_account, "post", approved_draft.draft_id)
+    assert before.body == approved_draft.body_ru
+
+    surface_service.surfaces.save_override(
+        surface_id=telegram_surface, entity_kind="post", entity_key=approved_draft.draft_id,
+        title=None, body="Заголовок\n\n🚀 Версия для мессенджеров.", image_url=None,
+        adapted_by="manual", actor="moderator",
+    )
+
+    after = surface_service.surfaces.build_payload(max_account, "post", approved_draft.draft_id)
+    assert after.body == "Заголовок\n\n🚀 Версия для мессенджеров."
+    described = surface_service.surfaces.describe(max_surface, "post", approved_draft.draft_id)
+    assert described["shared_from"] == {
+        "kind": "telegram", "kind_title_ru": "Telegram", "kind_title_en": "Telegram",
+        "surface_id": telegram_surface, "title": "@test_channel",
+    }
+    assert described["effective_body"] == "Заголовок\n\n🚀 Версия для мессенджеров."
+    # The version is edited where it lives; MAX offers neither button.
+    assert "adapt" not in described["actions"]
+    assert "edit" not in described["actions"]
+    assert "publish" in described["actions"]
+
+
+def test_a_max_only_version_is_ignored_while_telegram_holds_the_shared_one(
+    surface_service: AINewsService, telegram_surface: str, max_surface: str, approved_draft
+) -> None:
+    surface_service.surfaces.save_override(
+        surface_id=max_surface, entity_kind="post", entity_key=approved_draft.draft_id,
+        title=None, body="Своя версия MAX.", image_url=None,
+        adapted_by="manual", actor="moderator",
+    )
+    max_account = surface_service.surfaces.account(max_surface)
+
+    payload = surface_service.surfaces.build_payload(max_account, "post", approved_draft.draft_id)
+
+    assert payload.body == approved_draft.body_ru
+
+
+def test_max_stands_alone_without_an_enabled_telegram_surface(
+    surface_service: AINewsService, telegram_surface: str, max_surface: str, approved_draft
+) -> None:
+    telegram = surface_service.surfaces.account(telegram_surface)
+    surface_service.surfaces.save_account(
+        surface_id=telegram_surface, kind="telegram", title=str(telegram["title"]),
+        enabled=False, config={"chat_id": "@test_channel"}, secrets=None, actor="tester",
+    )
+    surface_service.surfaces.save_override(
+        surface_id=max_surface, entity_kind="post", entity_key=approved_draft.draft_id,
+        title=None, body="Своя версия MAX.", image_url=None,
+        adapted_by="manual", actor="moderator",
+    )
+    max_account = surface_service.surfaces.account(max_surface)
+
+    payload = surface_service.surfaces.build_payload(max_account, "post", approved_draft.draft_id)
+    described = surface_service.surfaces.describe(max_surface, "post", approved_draft.draft_id)
+
+    assert payload.body == "Своя версия MAX."
+    assert described["shared_from"] is None
+    assert {"adapt", "edit"} <= set(described["actions"])
+
+
+def test_the_console_is_told_what_kind_a_surface_is(
+    surface_service: AINewsService, telegram_surface: str, approved_draft
+) -> None:
+    described = surface_service.surfaces.describe(telegram_surface, "post", approved_draft.draft_id)
+
+    assert described["kind_title_ru"] == "Telegram"
+    assert described["kind_title_en"] == "Telegram"
+    assert described["effective_body"] == approved_draft.body_ru
+
+
+def test_the_site_host_reaches_the_renderer(
+    surface_service: AINewsService, telegram_surface: str, approved_draft
+) -> None:
+    account = surface_service.surfaces.account(telegram_surface)
+
+    payload = surface_service.surfaces.build_payload(account, "post", approved_draft.draft_id)
+
+    assert payload.site_host == "site.test"
+
+
+def test_a_partial_delivery_is_published_with_a_warning_and_its_reply_ids(
+    surface_service: AINewsService, telegram_surface: str, approved_draft, monkeypatch
+) -> None:
+    """The post reached the channel; the replies did not. That is not a retry."""
+
+    from app.surfaces.base import PublicationReceipt
+
+    class _Partial(LocalPublisher):
+        def publish(self, rendered, *, idempotency_key):
+            return PublicationReceipt(
+                external_id="main-1", followup_ids=("reply-1",),
+                warning="пост отправлен, но список источников (2 из 2) не доставлен: flood",
+            )
+
+    monkeypatch.setattr(
+        "app.surface_service.build_publisher",
+        lambda kind, *, secrets, config: _Partial(secrets=secrets, config=config),
+    )
+
+    result = surface_service.surfaces.publish_now(
+        surface_id=telegram_surface, entity_kind="post",
+        entity_key=approved_draft.draft_id, actor="moderator",
+    )
+
+    assert result["state"] == STATE_PUBLISHED
+    assert "не доставлен" in result["last_error"]
+    record = surface_service.db.conn.execute(
+        "SELECT followup_ids_json FROM surface_publications WHERE surface_id = ?",
+        (telegram_surface,),
+    ).fetchone()
+    assert record["followup_ids_json"] == '["reply-1"]'
+
+
+def test_retract_hands_the_reply_ids_back_to_the_publisher(
+    surface_service: AINewsService, telegram_surface: str, approved_draft, monkeypatch
+) -> None:
+    from app.surfaces.base import PublicationReceipt
+
+    seen: list[PublicationReceipt] = []
+
+    class _Recording(LocalPublisher):
+        def publish(self, rendered, *, idempotency_key):
+            return PublicationReceipt(external_id="main-1", followup_ids=("reply-1", "reply-2"))
+
+        def retract(self, receipt):
+            seen.append(receipt)
+
+    monkeypatch.setattr(
+        "app.surface_service.build_publisher",
+        lambda kind, *, secrets, config: _Recording(secrets=secrets, config=config),
+    )
+    surface_service.surfaces.publish_now(
+        surface_id=telegram_surface, entity_kind="post",
+        entity_key=approved_draft.draft_id, actor="moderator",
+    )
+
+    surface_service.surfaces.retract(
+        surface_id=telegram_surface, entity_kind="post",
+        entity_key=approved_draft.draft_id, actor="moderator",
+    )
+
+    assert seen[0].external_id == "main-1"
+    assert seen[0].followup_ids == ("reply-1", "reply-2")
+
+
+# -- the weekly digest goes the same way ------------------------------------
+
+
+def _digest_row(service: AINewsService, week_key: str = "2026-08-09") -> str:
+    service.db.conn.execute(
+        """
+        INSERT INTO weekly_summaries(
+          week_key, state, body_ru, body_en, image_url, source_links_json, created_at,
+          visibility, metadata_json
+        ) VALUES(?, 'published', ?, NULL, NULL, ?, ?, 'public', '{}')
+        """,
+        (
+            week_key,
+            "Дайджест недели\n\nПервый вывод.\n\nВторой вывод.",
+            '[{"title": "Первый источник", "url": "https://a.test/1"},'
+            ' {"title": "Второй источник", "url": "https://b.test/2"}]',
+            utc_now_naive().isoformat(),
+        ),
+    )
+    service.db.conn.commit()
+    return week_key
+
+
+def test_a_digest_is_published_to_a_messenger_like_a_post(
+    surface_service: AINewsService, telegram_surface: str, max_surface: str
+) -> None:
+    """Same two messages, addressed at the digest page rather than a post page."""
+
+    from app.surfaces.telegram import TelegramPublisher
+
+    week_key = _digest_row(surface_service)
+    account = surface_service.surfaces.account(telegram_surface)
+
+    payload = surface_service.surfaces.build_payload(account, "digest", week_key)
+    rendered = TelegramPublisher(
+        secrets={"bot_token": "1:AA"}, config={"chat_id": "@channel"}
+    ).render(payload)
+
+    assert payload.public_url == "https://site.test/digest/2026-08-09"
+    assert rendered.text.startswith("<b>Дайджест недели</b>")
+    assert "Читать на site.test" in rendered.text
+    assert rendered.followups[0].startswith("Источники:\n1. ")
+    assert '2. <a href="https://b.test/2">Второй источник</a>' in rendered.followups[0]
+
+    described = surface_service.surfaces.describe_all("digest", week_key)
+    # The holder of the shared version first, then the surface that follows it.
+    assert [entry["kind"] for entry in described] == ["telegram", "max"]
+    assert described[1]["shared_from"]["surface_id"] == telegram_surface
+    assert described[0]["effective_body"].startswith("Дайджест недели")
+
+
+def test_a_digest_version_lives_apart_from_the_post_version(
+    surface_service: AINewsService, telegram_surface: str, approved_draft
+) -> None:
+    week_key = _digest_row(surface_service)
+    surface_service.surfaces.save_override(
+        surface_id=telegram_surface, entity_kind="digest", entity_key=week_key,
+        title=None, body="Дайджест\n\n📰 Коротко о неделе.", image_url=None,
+        adapted_by="manual", actor="moderator",
+    )
+
+    digest = surface_service.surfaces.describe(telegram_surface, "digest", week_key)
+    post = surface_service.surfaces.describe(telegram_surface, "post", approved_draft.draft_id)
+
+    assert digest["has_override"] is True
+    assert post["has_override"] is False

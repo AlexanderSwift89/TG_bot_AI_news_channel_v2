@@ -218,6 +218,9 @@ class Database:
               last_error TEXT,
               idempotency_key TEXT,
               content_hash TEXT,
+              -- JSON list of the follow-up message ids (the source list sent
+              -- as replies to the post), so a retraction removes all of them.
+              followup_ids_json TEXT,
               created_at TEXT NOT NULL,
               updated_at TEXT NOT NULL,
               UNIQUE(surface_id, entity_kind, entity_key)
@@ -356,6 +359,7 @@ class Database:
         self._ensure_column("weekly_summaries", "image_url", "TEXT")
         self._ensure_column("weekly_summaries", "metadata_json", "TEXT NOT NULL DEFAULT '{}'")
         self._ensure_column("runtime_settings", "updated_by", "TEXT")
+        self._ensure_column("surface_publications", "followup_ids_json", "TEXT")
         # Заявка на права живёт колонками учётной записи, а не отдельной таблицей:
         # заявка всегда одна на человека, у неё нет истории состояний, и админ
         # смотрит её в том же списке, где меняет роль.

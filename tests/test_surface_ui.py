@@ -226,3 +226,51 @@ def test_the_pull_surface_caveat_is_shown_rather_than_assumed(document: str) -> 
 
     assert "surfaces.pullNote" in document
     assert 'entry.delivery === "pull"' in document
+
+
+def test_every_action_names_the_surface_it_acts_on(document: str) -> None:
+    """Two rows named alike by an administrator were told apart by nothing.
+
+    The kind chip in front of the name, the tooltip on every button, the status
+    line and the dialog title all carry "Telegram · <channel>" so a moderator
+    never has to guess which surface "Адаптировать" is about to adapt.
+    """
+
+    assert 'kind.className = "surface-kind";' in document
+    assert "function surfaceLabel(entry)" in document
+    assert 'button.setAttribute("aria-label", bound);' in document
+    assert 't("surfaces.editTitleFor", { surface })' in document
+    for key in ("surfaces.adaptingFor", "surfaces.workingFor", "surfaces.savedFor"):
+        assert f'"{key}"' in document, key
+
+
+def test_the_editor_opens_on_the_text_that_will_go_out(document: str) -> None:
+    """An empty box read as "my version was lost"; the effective text does not."""
+
+    assert "entry.override_body || entry.effective_body" in document
+
+
+def test_a_refused_save_is_visible_beyond_the_counter(document: str) -> None:
+    assert 'surfaceEditCounter.classList.add("is-error");' in document
+    assert "surface-counter.is-error" in document
+
+
+def test_the_digest_tab_carries_its_own_surface_panel(document: str) -> None:
+    """The Sunday digest goes to the same messengers, from its own tab."""
+
+    for marker in (
+        'id="digestSurfaceList"',
+        'id="digestSurfacePublishAllBtn"',
+        'id="digestSurfaceScheduleAllBtn"',
+        'id="digestSurfaceBulkAt"',
+        'id="digestSurfaceStatus"',
+    ):
+        assert marker in document, marker
+    assert 'createSurfacePanel("digest"' in document
+    assert "loadDigestSurfaces(digest.body_ru ? digest.week_key : null)" in document
+
+
+def test_a_shared_version_says_where_it_is_edited(document: str) -> None:
+    assert "entry.shared_from" in document
+    assert '"surfaces.sharedWith"' in document
+    assert '"surfaces.editLedeShared"' in document

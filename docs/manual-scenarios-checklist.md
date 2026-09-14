@@ -376,10 +376,12 @@ The pytest command is a focused automated baseline (including offline demo / RSS
 - [ ] publication surfaces: Telegram, Dzen and MAX
   Setup is operator work, not this checklist: `docs/deployment/07-surfaces.ru.md` and, for MAX only, `docs/deployment/08-max-surface-manual.ru.md`. Capture screenshots of the console, the channels, and the API responses.
   1. As **admin**, save Telegram, Dzen and MAX credentials in **Контроль выпуска**. MAX refuses `@name` on save (`chat_id` must be an integer). **Проверить связь** names each bot/channel (Dzen shows the feed URL).
-  2. As **moderator**, open an approved daily post. Each surface row has its own version, time and state. The website Publish/Hide buttons are not part of this list.
-  3. Edit or adapt the MAX version independently, **Опубликовать** only MAX, confirm the channel, then **Снять публикацию** within 24 hours and confirm the message is gone.
-  4. **Опубликовать везде** (or **Запланировать везде**) on the same post: Telegram and MAX leave immediately; Dzen becomes eligible and is collected on its poll. A failure on one surface does not roll back the others.
-  5. Confirm a moderator cannot open or overwrite the credential form; an admin can, and the token is never shown back (hint of four characters only).
+  2. As **moderator**, open an approved daily post. Each surface card starts with a kind chip (`TELEGRAM` / `MAX` / `ДЗЕН`) and has its own time and state; every button tooltip, status line and the editor title name the surface. The website Publish/Hide buttons are not part of this list.
+  3. On the **Telegram** card press **Адаптировать**: the version is at most 700 characters, a headline and emoji-led theses. Press **Править версию**: the editor opens on the text that will go out, titled "Версия для Telegram · <channel>"; change it, save, reopen and confirm the change persisted. The **MAX** card says "текст общий с Telegram" and offers no adapt/edit buttons.
+  4. **Опубликовать** only MAX, confirm the channel shows the post (headline, theses, "Читать на ainewsdesk.ru", credit) and, as a reply to it, "Источники:" with full source titles as links. Then **Снять публикацию** within 24 hours and confirm both messages are gone.
+  5. Open **Недельный дайджест**: the same surfaces block is there; adapt, publish to Telegram and MAX, confirm the week's sources arrive as several replies.
+  6. **Опубликовать везде** (or **Запланировать везде**) on the same post: Telegram and MAX leave immediately with the identical post; Dzen becomes eligible and is collected on its poll. A failure on one surface does not roll back the others.
+  7. Confirm a moderator cannot open or overwrite the credential form; an admin can, and the token is never shown back (hint of four characters only).
 
 Evidence to capture per scenario:
 

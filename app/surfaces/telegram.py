@@ -1,16 +1,15 @@
 """Publication to a Telegram channel through the Bot API.
 
-The shape of a post here is decided by one number: Bot API allows 1024
-characters of caption on a photo, and a post in this service is 900-1400
-characters of body. A full post therefore never fits under its own cover, which
-is why a Telegram publication always carries an adapted, shorter version rather
-than the canonical text.
+The shape of a post is not decided here: `app.surfaces.messenger` composes the
+same two messages for every messenger surface -- the post under its cover, and
+the source list as a reply to it. What this module decides is how Telegram
+measures text and how it is delivered.
 
-Two details about that limit are easy to get wrong and are handled explicitly
-below. It counts the text *after* entity parsing, so `<b>` and `<a href>` cost
-nothing; and it counts UTF-16 code units, so an emoji outside the BMP costs two.
-Measuring `len(html_string)` would be wrong twice over -- too strict on markup,
-too lenient on emoji.
+Two details about the limit are easy to get wrong and are handled explicitly
+below. Bot API counts the text *after* entity parsing, so `<b>` and `<a href>`
+cost nothing; and it counts UTF-16 code units, so an emoji outside the BMP
+costs two. Measuring `len(html_string)` would be wrong twice over -- too strict
+on markup, too lenient on emoji.
 
 `post_json` and `get_json` are imported as module attributes on purpose: tests
 replace `app.surfaces.telegram.post_json`, the same seam the content providers
@@ -24,7 +23,6 @@ import re
 
 from app.http_client import get_json, is_transient_error, post_json, short_error
 from app.surfaces.base import (
-    TELEGRAM_SPEC,
     CredentialCheck,
     PublicationReceipt,
     RenderedPost,
@@ -32,8 +30,12 @@ from app.surfaces.base import (
     SurfacePayload,
     TransientSurfaceError,
 )
+from app.surfaces.messenger import render_messenger
 
 API_BASE_URL = "https://api.telegram.org"
+# A text message (as opposed to a photo caption) may carry this many visible
+# characters. The source-list replies are cut to it.
+MESSAGE_LIMIT = 4096
 
 _TAG_RE = re.compile(r"<[^>]+>")
 
@@ -48,10 +50,6 @@ def visible_length(markup: str) -> int:
 
     text = html.unescape(_TAG_RE.sub("", markup))
     return len(text.encode("utf-16-le")) // 2
-
-
-def _escape(value: str) -> str:
-    return html.escape(value or "", quote=True)
 
 
 def _api_error(exc: BaseException) -> SurfaceError:
@@ -150,56 +148,22 @@ class TelegramPublisher:
     # -- rendering -----------------------------------------------------------
 
     def render(self, payload: SurfacePayload) -> RenderedPost:
-        """Compose the caption: bold headline, body, sources, credit.
+        """The messenger shape, measured the way Telegram measures."""
 
-        The body's first line is the headline the editorial pipeline already
-        put there (`ensure_prefixed_headline`), so it is promoted to bold rather
-        than repeated from `payload.title`.
-        """
-
-        lines = [line.strip() for line in (payload.body or "").splitlines() if line.strip()]
-        if not lines:
-            raise SurfaceError("Telegram: пустой текст публикации")
-        headline, rest = lines[0], lines[1:]
-
-        parts: list[str] = [f"<b>{_escape(headline)}</b>"]
-        if rest:
-            parts.append("")
-            parts.append("\n\n".join(_escape(line) for line in rest))
-
-        links = [
-            f'<a href="{_escape(link["url"])}">{index}</a>'
-            for index, link in enumerate(payload.source_links or [], start=1)
-            if link.get("url")
-        ]
-        if links:
-            parts.append("")
-            # Numbered rather than titled: a title costs its full length against
-            # the caption budget, a digit costs one character.
-            parts.append("Источники: " + " · ".join(links))
-        if payload.public_url:
-            parts.append(f'<a href="{_escape(payload.public_url)}">Читать на сайте</a>')
-        if payload.credit:
-            parts.append(f"<i>{_escape(payload.credit)}</i>")
-
-        text = "\n".join(parts)
-        return RenderedPost(
-            text=text,
-            visible_length=visible_length(text),
-            limit=TELEGRAM_SPEC.body_limit,
-            image_url=payload.image_absolute_url,
+        return render_messenger(
+            payload, surface="Telegram", measure=visible_length, message_limit=MESSAGE_LIMIT
         )
 
     # -- delivery ------------------------------------------------------------
 
     def publish(self, rendered: RenderedPost, *, idempotency_key: str) -> PublicationReceipt:
         if rendered.over_budget:
-            # Refused rather than truncated: a caption cut at 1024 characters
-            # ends mid-sentence in a public channel, and the moderator can fix
-            # the text in the console in a way this code cannot.
+            # Refused rather than truncated: a post cut mid-sentence in a public
+            # channel is worse than no post, and the moderator can shorten the
+            # version in the console in a way this code cannot.
             raise SurfaceError(
-                f"Telegram: подпись длиннее лимита — {rendered.visible_length} из {rendered.limit} "
-                "знаков. Сократите версию для Telegram."
+                f"Telegram: текст длиннее лимита — {rendered.visible_length} из {rendered.limit} "
+                "знаков. Сократите версию для мессенджеров."
             )
 
         if rendered.image_url:
@@ -229,15 +193,54 @@ class TelegramPublisher:
         chat = result.get("chat") if isinstance(result.get("chat"), dict) else {}
         username = str(chat.get("username") or "").lstrip("@")
         external_url = f"https://t.me/{username}/{message_id}" if username else None
-        return PublicationReceipt(
+        receipt = PublicationReceipt(
             external_id=str(message_id),
             external_url=external_url,
             detail="отправлено в канал",
         )
 
+        # The source list follows as replies. A failure here is reported on the
+        # publication, not raised: the post is already in the channel, and a
+        # retry would post it a second time.
+        followup_ids: list[str] = []
+        for index, text in enumerate(rendered.followups, start=1):
+            try:
+                reply = self._call(
+                    "sendMessage",
+                    {
+                        "chat_id": self._chat_id,
+                        "text": text,
+                        "parse_mode": "HTML",
+                        "link_preview_options": {"is_disabled": True},
+                        "reply_parameters": {"message_id": int(message_id)},
+                    },
+                )
+            except SurfaceError as exc:
+                receipt.warning = (
+                    f"пост отправлен, но список источников ({index} из "
+                    f"{len(rendered.followups)}) не доставлен: {exc}"
+                )
+                break
+            reply_id = reply.get("message_id")
+            if reply_id is not None:
+                followup_ids.append(str(reply_id))
+        receipt.followup_ids = tuple(followup_ids)
+        return receipt
+
     def retract(self, receipt: PublicationReceipt) -> None:
         if not receipt.external_id:
             raise SurfaceError("Telegram: нечего удалять — нет идентификатора сообщения")
+        # Replies first: if the post itself refuses to go, the channel is not
+        # left with a dangling "Источники" under nothing. A reply that is
+        # already gone (deleted by hand) must not keep the post in the channel.
+        for followup_id in receipt.followup_ids:
+            try:
+                self._call(
+                    "deleteMessage",
+                    {"chat_id": self._chat_id, "message_id": int(followup_id)},
+                )
+            except SurfaceError:
+                continue
         self._call(
             "deleteMessage",
             {"chat_id": self._chat_id, "message_id": int(receipt.external_id)},
