@@ -10,3 +10,8 @@
 - [x] T8. `render_messenger`: `followups=()`; удалить `render_sources`; retract по старым `followup_ids` оставить.
 - [x] T9. Диалог версии: вердикт, «Дополнительные циклы», копирайт без «сервис добавит источники».
 - [x] T10. Тесты рендера, диспатча, цикла, API и UI; документация поверхностей и README.
+- [x] T11. `messenger_blockers` (длина, Markdown, URL, заголовок, число тезисов, эмодзи) как блокеры поверх вердикта
+      редактора; `trim_messenger_to_limit` вместо посимвольной обрезки; скелет вёрстки в промпте автора;
+      перенос строки тезиса не считается тезисом без эмодзи; «Прогнать ещё раз» сохраняет правки из поля.
+      Проверка: `tests/test_messenger_editorial.py` (раздел «what Python decides on its own»),
+      `tests/test_surface_ui.py::test_extra_cycles_save_what_is_in_the_field_first`.

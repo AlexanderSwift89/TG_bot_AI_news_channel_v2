@@ -442,3 +442,149 @@ def test_surface_review_api_refuses_local_and_missing_override(
         headers=headers,
     )
     assert too_many.status_code == 422
+
+
+# -- what Python decides on its own ------------------------------------------
+
+
+def test_a_wrapped_thesis_line_is_joined_to_its_thesis() -> None:
+    """A model wraps a long thesis; the wrap is not a thesis without an emoji."""
+
+    from app.editorial_review import parse_messenger_theses
+
+    headline, theses = parse_messenger_theses(
+        "Тема: Заголовок\n🚀 Первый тезис начинается здесь\nи продолжается на второй строке.\n📊 Второй."
+    )
+    assert headline == "Тема: Заголовок"
+    assert theses == [
+        "🚀 Первый тезис начинается здесь и продолжается на второй строке.",
+        "📊 Второй.",
+    ]
+
+
+def test_plain_prose_without_emoji_keeps_its_lines_apart() -> None:
+    from app.editorial_review import parse_messenger_theses
+
+    _, theses = parse_messenger_theses("Заголовок\nПервый абзац.\nВторой абзац.")
+    assert theses == ["Первый абзац.", "Второй абзац."]
+
+
+def test_python_blockers_name_length_layout_and_markup() -> None:
+    from app.editorial_review import messenger_blockers
+
+    issues = messenger_blockers("Заголовок\n\n**Один** тезис без эмодзи. https://x.test", limit_chars=20)
+    problems = {issue.criterion: issue.problem for issue in issues}
+    assert all(issue.severity == "blocker" for issue in issues)
+    assert "лимите 20" in problems["format"] or any("лимите" in i.problem for i in issues)
+    assert any("Markdown" in i.problem for i in issues)
+    assert any("URL" in i.problem for i in issues)
+    assert any("тезисов 1" in i.problem for i in issues)
+    assert any("без эмодзи" in i.problem for i in issues)
+    assert messenger_blockers(_messenger_body(), limit_chars=700) == []
+
+
+def test_an_editor_approval_of_an_over_long_text_is_not_an_approval(settings: Settings) -> None:
+    """The editor says approve, Python says 780 > 700: the author gets another round."""
+
+    configured = settings.model_copy(
+        update={"content_provider": "deepseek", "deepseek_api_key": "k"}
+    )
+    generator = ContentGenerator(settings=configured)
+    long_body = _messenger_body().replace(
+        "🚀 Команды", "🚀 " + "Очень длинная подводка, которую редактор не заметил. " * 12 + "Команды"
+    )
+    assert len(long_body) > 700
+
+    def answer(*, kind: str, round: int) -> str:
+        if kind.startswith("surface_adapt"):
+            return long_body
+        if kind == "messenger_editorial_revision":
+            return _messenger_body()
+        return _approval()
+
+    calls = _stub_complete(generator, answer)
+    result = generator.adapt_for_surface(
+        "Канон.\n\nВывод.", surface_kind="telegram", limit_chars=700, topic_label="LLM и агенты",
+    )
+
+    kinds = [kind for kind, _ in calls]
+    assert kinds.count("messenger_editorial_revision") == 1
+    assert kinds.count("messenger_editorial_review") == 2
+    assert result == _messenger_body()
+    assert generator.last_editorial_review["ready"] is True
+    assert generator.last_editorial_review["revisions_applied"] == 1
+
+
+def test_the_revision_prompt_carries_the_python_blockers(settings: Settings) -> None:
+    configured = settings.model_copy(
+        update={"content_provider": "deepseek", "deepseek_api_key": "k"}
+    )
+    generator = ContentGenerator(settings=configured)
+    no_emoji = "Тема: Заголовок\n\nПервый тезис.\n\nВторой тезис.\n\nТретий тезис."
+    prompts: list[str] = []
+
+    def answer(*, kind: str, round: int) -> str:
+        if kind.startswith("surface_adapt"):
+            return no_emoji
+        if kind == "messenger_editorial_revision":
+            return _messenger_body()
+        return _approval()
+
+    _stub_complete(generator, answer)
+    original = generator._complete_text
+
+    def spy(**kwargs):
+        if kwargs.get("kind") == "messenger_editorial_revision":
+            prompts.append(kwargs["user_prompt"])
+        return original(**kwargs)
+
+    generator._complete_text = spy  # type: ignore[method-assign]
+    generator.adapt_for_surface(
+        "Канон.\n\nВывод.", surface_kind="telegram", limit_chars=700, topic_label="LLM и агенты",
+    )
+    assert prompts and "[blocker] structure: тезисы без эмодзи в начале: №1, №2, №3" in prompts[0]
+
+
+def test_the_author_prompt_carries_the_layout_skeleton(settings: Settings) -> None:
+    configured = settings.model_copy(
+        update={"content_provider": "deepseek", "deepseek_api_key": "k"}
+    )
+    generator = ContentGenerator(settings=configured)
+    seen: list[str] = []
+
+    def answer(*, kind: str, round: int) -> str:
+        return _messenger_body() if kind.startswith("surface_adapt") else _approval()
+
+    _stub_complete(generator, answer)
+    original = generator._complete_text
+
+    def spy(**kwargs):
+        if str(kwargs.get("kind", "")).startswith("surface_adapt"):
+            seen.append(kwargs["user_prompt"])
+        return original(**kwargs)
+
+    generator._complete_text = spy  # type: ignore[method-assign]
+    generator.adapt_for_surface(
+        "Канон.\n\nВывод.", surface_kind="max", limit_chars=700, topic_label="LLM и агенты",
+    )
+    assert "Обязательная разметка короткой версии" in seen[0]
+    assert "Исходный пост:" in seen[0]
+
+
+def test_the_final_trim_drops_whole_theses_rather_than_cutting_one() -> None:
+    from app.editorial_review import trim_messenger_to_limit
+
+    body = _messenger_body()
+    limit = len(body) - 5
+
+    trimmed = trim_messenger_to_limit(body, limit)
+
+    assert trimmed == (
+        "LLM и агенты: Оркестраторы вышли из лабораторий\n\n"
+        "🚀 Команды ставят агентов в прод и сравнивают стоимость сопровождения.\n\n"
+        "📊 Разница видна на скорости проверки гипотез и на числе инцидентов."
+    )
+    assert trim_messenger_to_limit(body, 700) == body
+    # Even one thesis too long for the budget ends at a sentence, not mid-word.
+    single = "Заголовок\n\n🚀 Первое предложение. Второе предложение очень длинное и не влезает."
+    assert trim_messenger_to_limit(single, 40) == "Заголовок\n\n🚀 Первое предложение."

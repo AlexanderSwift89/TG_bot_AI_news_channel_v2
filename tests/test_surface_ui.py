@@ -303,3 +303,11 @@ def test_the_version_dialog_offers_extra_cycles_and_does_not_promise_sources(
     assert 'setAttribute("aria-busy", "true")' in document
     assert "сервис добавит источники" not in document
     assert "Ссылку на сайт сервис добавит сам" in document
+
+
+def test_extra_cycles_save_what_is_in_the_field_first(document: str) -> None:
+    """The cycles run over the saved version; an unsaved edit must not be lost to them."""
+
+    handler = document.split('surfaceReviewAgainBtn.addEventListener("click"', 1)[1].split("finally")[0]
+    assert "typed !== (context.entry.override_body || \"\")" in handler
+    assert 'method: "PUT"' in handler

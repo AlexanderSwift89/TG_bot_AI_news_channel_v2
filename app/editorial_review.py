@@ -1204,14 +1204,25 @@ def _split_inline_theses(line: str) -> list[str]:
 
 
 def parse_messenger_theses(body: str) -> tuple[str, list[str]]:
-    """Headline and theses of a messenger version, ignoring blank lines."""
+    """Headline and theses of a messenger version, ignoring blank lines.
+
+    A line that does not open with an emoji continues the emoji-led thesis
+    before it: models wrap a long thesis onto a second line often enough that
+    treating the wrap as a thesis of its own would send the text back to the
+    author for nothing. A line with no emoji-led thesis before it -- plain
+    prose, the offline fallback -- stays a thesis of its own.
+    """
 
     lines = [line.strip() for line in (body or "").splitlines() if line.strip()]
     if not lines:
         return "", []
     theses: list[str] = []
     for line in lines[1:]:
-        theses.extend(_split_inline_theses(line))
+        for part in _split_inline_theses(line):
+            if theses and _starts_with_emoji(theses[-1]) and not _starts_with_emoji(part):
+                theses[-1] = f"{theses[-1]} {part}"
+            else:
+                theses.append(part)
     return lines[0], theses
 
 
@@ -1276,6 +1287,95 @@ def messenger_structure_checks(body: str) -> list[str]:
     elif theses:
         checks.append("между тезисами есть пустая строка")
     return checks
+
+
+def messenger_blockers(body: str, *, limit_chars: int) -> list[ReviewIssue]:
+    """What Python can refuse on its own, as blockers the editor cannot waive.
+
+    The editor is told these facts and asked not to dispute them, but a model
+    still approves a 780-character text now and then. Readiness is decided
+    here as well: a candidate with one of these is never ready, the revision
+    prompt carries the issue like any editor's remark, and `pick_best` counts
+    it as the blocker it is -- so the loop keeps working on the text instead
+    of handing the trim function something to cut mid-sentence.
+    """
+
+    text = body or ""
+    issues: list[ReviewIssue] = []
+    length = len(text)
+    if length > limit_chars:
+        issues.append(ReviewIssue(
+            criterion="format", severity="blocker",
+            problem=f"длина {length} знаков при лимите {limit_chars}",
+            fix=f"сократить на {length - limit_chars} знаков: убрать подводки, "
+                "укоротить самый длинный тезис или снять наименее важный",
+        ))
+    found = [marker for marker, pattern in _MARKDOWN_PATTERNS if pattern.search(text)]
+    if found:
+        issues.append(ReviewIssue(
+            criterion="format", severity="blocker",
+            problem="в тексте Markdown-маркеры: " + ", ".join(found),
+            fix="убрать разметку, оставить обычный текст",
+        ))
+    if _URL_PATTERN.search(text):
+        issues.append(ReviewIssue(
+            criterion="format", severity="blocker",
+            problem="в тексте есть URL",
+            fix="убрать адреса — ссылку на сайт добавит сервис",
+        ))
+
+    headline, theses = parse_messenger_theses(text)
+    if not headline:
+        issues.append(ReviewIssue(
+            criterion="structure", severity="blocker",
+            problem="нет заголовка отдельной первой строкой",
+            fix="вынести заголовок первой строкой",
+        ))
+    count = len(theses)
+    if count < MESSENGER_MIN_THESES or count > MESSENGER_MAX_THESES:
+        issues.append(ReviewIssue(
+            criterion="structure", severity="blocker",
+            problem=f"тезисов {count} при норме {MESSENGER_MIN_THESES}–{MESSENGER_MAX_THESES}",
+            fix=(
+                "добавить тезис из канона" if count < MESSENGER_MIN_THESES
+                else "объединить или снять лишние тезисы"
+            ),
+        ))
+    missing = [index for index, thesis in enumerate(theses, start=1) if not _starts_with_emoji(thesis)]
+    if missing:
+        issues.append(ReviewIssue(
+            criterion="structure", severity="blocker",
+            problem="тезисы без эмодзи в начале: " + ", ".join(f"№{index}" for index in missing),
+            fix="начать каждый тезис с одного уместного эмодзи и пробела",
+        ))
+    return issues
+
+
+def trim_messenger_to_limit(text: str, limit_chars: int) -> str:
+    """Fit a messenger version into the limit by dropping whole theses.
+
+    The last resort after the loop, not a substitute for it. A thesis is a
+    unit the reader sees; cutting inside one leaves half a sentence in a
+    public channel, so trailing theses go first. Only when the headline and a
+    single thesis still do not fit is the text cut at a sentence boundary.
+    """
+
+    if len(text) <= limit_chars:
+        return text
+    headline, theses = parse_messenger_theses(text)
+    while len(theses) > 1:
+        theses.pop()
+        candidate = normalize_messenger_layout(headline + "\n\n" + "\n\n".join(theses))
+        if len(candidate) <= limit_chars:
+            return candidate
+    remaining = normalize_messenger_layout(headline + "\n\n" + "\n\n".join(theses))
+    if len(remaining) <= limit_chars:
+        return remaining
+    cut = remaining[:limit_chars].rstrip()
+    boundary = max(cut.rfind(". "), cut.rfind(".\n"), cut.rfind("!"), cut.rfind("?"))
+    if boundary > len(headline):
+        return cut[: boundary + 1].rstrip()
+    return cut.rstrip(" ,;:—-") + "…"
 
 
 def messenger_deterministic_checks(body: str, *, limit_chars: int) -> list[str]:

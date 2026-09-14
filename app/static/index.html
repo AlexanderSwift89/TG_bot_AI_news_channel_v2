@@ -3784,7 +3784,7 @@
         "surfaces.workingFor": "Выполняем для {surface}…",
         "surfaces.reviewTitle": "Дополнительные циклы",
         "surfaces.reviewRounds": "Циклов, не больше",
-        "surfaces.reviewHint": "Автор адаптации и редактор канала пройдут по тексту заново. Цикл останавливается раньше, если редактор одобрил текст.",
+        "surfaces.reviewHint": "Автор адаптации и редактор канала пройдут по тексту заново; правки в поле сохранятся перед этим. Цикл останавливается раньше, если редактор одобрил текст.",
         "surfaces.reviewRange": "Укажите от 1 до {max} циклов.",
         "surfaces.reviewRunning": "Идут циклы редактуры: {rounds}. Это может занять несколько минут.",
         "surfaces.reviewRevised": "Циклов пройдено: {rounds}. Текст переписан, вердикт редактора: {verdict}.",
@@ -4460,7 +4460,7 @@
         "surfaces.workingFor": "Working on {surface}…",
         "surfaces.reviewTitle": "Extra editorial cycles",
         "surfaces.reviewRounds": "Cycles, at most",
-        "surfaces.reviewHint": "The adaptation author and the channel editor go over the text again. The loop stops early once the editor approves.",
+        "surfaces.reviewHint": "The adaptation author and the channel editor go over the text again; edits in the field are saved first. The loop stops early once the editor approves.",
         "surfaces.reviewRange": "Choose between 1 and {max} cycles.",
         "surfaces.reviewRunning": "Running {rounds} editorial cycle(s). This can take a few minutes.",
         "surfaces.reviewRevised": "{rounds} cycle(s) done. The text was revised; the editor verdict is {verdict}.",
@@ -6297,6 +6297,20 @@
           surfaceReviewAgainBtn.setAttribute("aria-busy", "true");
           if (surfaceReviewRoundsInput) surfaceReviewRoundsInput.disabled = true;
           try {
+            // The cycles run over the saved version. What is in the field is
+            // what the moderator means, so an unsaved edit is saved first
+            // rather than silently replaced by a review of the older text.
+            const typed = surfaceEditBody.value;
+            if (typed.trim() && typed !== (context.entry.override_body || "")) {
+              await apiFetch(
+                "/api/moderation/" + encodeURIComponent(context.panel.entityKey)
+                  + "/surfaces/" + encodeURIComponent(context.entry.surface_id) + "/content",
+                {
+                  method: "PUT",
+                  body: JSON.stringify({ entity_kind: context.panel.entityKind, body: typed }),
+                },
+              );
+            }
             const result = await apiFetch(path, {
               method: "POST",
               body: JSON.stringify({

@@ -805,7 +805,7 @@ class SurfaceService:
             limit_chars=spec.adapt_budget,
             max_rounds=rounds,
         )
-        reviewed = self.generator._trim_to_limit(reviewed, spec.adapt_budget)
+        reviewed = self.generator.fit_messenger_limit(reviewed, spec.adapt_budget)
         protocol = dict(self.generator.last_editorial_review)
         metadata = _review_metadata(protocol)
         logs = self.generator.drain_prompt_logs()

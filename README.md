@@ -892,8 +892,15 @@ transient or final on the same rule as the image provider):
    `Источники:`.
 
 **Адаптировать** is an author/editor loop for Telegram and MAX (`MESSENGER_EDITORIAL_REVIEW_MAX_ROUNDS`,
-default 3). Dzen stays a single rewrite. Extra cycles (1–5 per request) run from the
-version dialog against the saved override.
+default 3). The author is shown the same layout skeleton the editor holds the text to,
+so the first draft usually has the shape and the rounds go to substance. Length and
+layout are decided by the service, not by the model: `messenger_blockers` (over 700,
+a thesis without an emoji, fewer than three or more than five theses, Markdown, a URL)
+make a candidate not ready whatever the editor said, and travel to the author in the
+revision prompt. If the rounds run out over budget, `trim_messenger_to_limit` drops
+whole theses from the end rather than cutting inside one. Dzen stays a single rewrite.
+Extra cycles (1–5 per request) run from the version dialog against the saved override;
+an edit typed into the field is saved first.
 
 A body over 700 is **refused rather than truncated** -- a post cut mid-sentence in a
 public channel is worse than no post. Retraction deletes leftover replies from older

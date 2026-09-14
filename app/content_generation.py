@@ -49,8 +49,11 @@ from app.editorial_review import (
     criteria_for,
     deterministic_checks,
     is_ready,
+    messenger_blockers,
     messenger_deterministic_checks,
     normalize_messenger_layout,
+    render_messenger_structure_template,
+    trim_messenger_to_limit,
     normalize_moderator_notes,
     normalize_structure,
     parse_fact_check,
@@ -1658,15 +1661,18 @@ class ContentGenerator:
             # The offline stub cannot compress prose. Trimming the canonical body
             # at a sentence boundary is not an adaptation, but it is honest about
             # what it is and it keeps a keyless environment usable.
-            cleaned = (
-                self.clean_messenger_text(source)
-                if messenger
-                else self.clean_editorial_text(source)
-            )
-            return self._trim_to_limit(cleaned, limit_chars)
+            if messenger:
+                return trim_messenger_to_limit(self.clean_messenger_text(source), limit_chars)
+            return self._trim_to_limit(self.clean_editorial_text(source), limit_chars)
 
         rubric_line = f"Рубрика: {topic_label}\n\n" if topic_label else ""
-        user_prompt = f"{rubric_line}Исходный пост:\n\n{source}"
+        # The author sees the same skeleton the editor will hold the text to,
+        # so the first draft already has the layout and the loop spends its
+        # rounds on substance rather than on blank lines and emoji.
+        layout = (
+            "\n".join(render_messenger_structure_template()) + "\n\n" if messenger else ""
+        )
+        user_prompt = f"{rubric_line}{layout}Исходный пост:\n\n{source}"
         text = ""
         cleaned = ""
 
@@ -1703,7 +1709,14 @@ class ContentGenerator:
                 topic_label=topic_label,
                 limit_chars=limit_chars,
             )
+            return self.fit_messenger_limit(cleaned, limit_chars)
         return self._trim_to_limit(cleaned, limit_chars)
+
+    @staticmethod
+    def fit_messenger_limit(text: str, limit_chars: int) -> str:
+        """Last resort after the loop: drop whole theses, never cut inside one."""
+
+        return trim_messenger_to_limit(text, limit_chars)
 
     def run_messenger_editorial_review(
         self,
@@ -1787,6 +1800,11 @@ class ContentGenerator:
                     self._last_request_error or "editor returned no readable verdict"
                 )
                 break
+            # Python's own verdict on length and layout outranks the model's:
+            # an approval of a 780-character text or of theses without emoji
+            # is not an approval. The blockers travel with the editor's issues,
+            # so the author sees them in the revision prompt too.
+            verdict.issues.extend(messenger_blockers(current, limit_chars=limit_chars))
 
             record["rounds"] = round_no
             if (
