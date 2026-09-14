@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import re
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
@@ -70,6 +72,14 @@ from app.http_client import (
 )
 from app.models import NormalizedNewsItem, SourceLink
 from app.time_utils import utc_now_naive
+from app.usage_tracking import (
+    UsageRecord,
+    chat_usage_record,
+    image_usage_record,
+    new_call_id,
+    normalize_image_model,
+    stamp_scope,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only; `topic_plan` imports this module
     from app.topic_plan import TopicPlan
@@ -788,6 +798,9 @@ class DraftContent:
     body_en: str | None = None
 
 
+logger = logging.getLogger(__name__)
+
+
 @dataclass(slots=True)
 class PromptLogEntry:
     """One model call in the audit trail shown under "Generation prompts".
@@ -796,6 +809,11 @@ class PromptLogEntry:
     author agent and an editor agent is unreadable without the answers, and the
     round number is what tells a reader which exchange they are looking at.
     Single-shot calls leave `round` at 0 and render without it.
+
+    `call_id` is shared with the rows this call leaves in the spend ledger, so
+    a bill can be traced back to the prompt that ran it up. The prompt log
+    never carries money: costs are repriced in the ledger, and a number here
+    would go stale in `metadata_json`.
     """
 
     kind: str
@@ -805,6 +823,7 @@ class PromptLogEntry:
     response: str = ""
     round: int = 0
     created_at: str = field(default_factory=lambda: utc_now_naive().isoformat())
+    call_id: str = field(default_factory=new_call_id)
 
     def as_dict(self) -> dict[str, str]:
         return {
@@ -815,6 +834,7 @@ class PromptLogEntry:
             "response": self.response,
             "round": str(self.round) if self.round else "",
             "created_at": self.created_at,
+            "call_id": self.call_id,
         }
 
 
@@ -951,6 +971,16 @@ class ContentGenerator:
         self._gigachat_token: str | None = None
         self._gigachat_token_exp_ms: int = 0
         self._prompt_logs: list[PromptLogEntry] = []
+        # Spend ledger. The service installs a sink that writes straight to the
+        # database; without one (tests, scripts) records collect in memory and
+        # `drain_usage_records()` hands them over. Written at the moment a
+        # response arrives, not when a draft is saved: a draft that fails
+        # validation after the model answered is still a bill.
+        self.usage_sink: Callable[[UsageRecord], None] | None = None
+        self._usage_records: list[UsageRecord] = []
+        # The `image_generation` prompt-log entry whose call the Images API is
+        # currently serving, so its ledger rows share the entry's `call_id`.
+        self._active_image_call: PromptLogEntry | None = None
         self.last_image_error: str | None = None
         self._last_request_error: str | None = None
         # Set by `_complete_text()` on every path that returns no text, so a
@@ -1086,6 +1116,26 @@ class ContentGenerator:
         logs = [entry.as_dict() for entry in self._prompt_logs]
         self._prompt_logs.clear()
         return logs
+
+    def drain_usage_records(self) -> list[UsageRecord]:
+        """Records collected while no sink was installed."""
+        records = list(self._usage_records)
+        self._usage_records.clear()
+        return records
+
+    def _record_usage(self, record: UsageRecord) -> None:
+        """Hand one ledger row to the sink. A ledger failure must not cost a post."""
+        stamp_scope(record)
+        if self.usage_sink is None:
+            self._usage_records.append(record)
+            return
+        try:
+            self.usage_sink(record)
+        except Exception:  # noqa: BLE001 - the ledger is an observer, not a gate
+            logger.exception(
+                "usage record dropped: provider=%s kind=%s actor=%s",
+                record.provider, record.kind, record.actor,
+            )
 
     def _log_prompt(
         self,
@@ -2235,7 +2285,7 @@ class ContentGenerator:
                 if not image_prompt:
                     self.last_image_error = "text LLM did not return an image prompt"
                     continue
-                self._log_prompt(
+                self._active_image_call = self._log_prompt(
                     kind="image_generation",
                     provider="yandexart",
                     system_prompt=self.image_style(),
@@ -2609,6 +2659,9 @@ class ContentGenerator:
         # where the async contract used to absorb it inside the poll loop. One
         # cheap retry here is worth more than another turn of the outer loop in
         # `generate_image`, which would pay for a fresh text-LLM prompt first.
+        active = self._active_image_call
+        call_id = active.call_id if active is not None else new_call_id()
+        model = normalize_image_model(payload.get("model"))
         for attempt in range(2):
             data = self._post_json(
                 self.settings.yandex_art_images_url,
@@ -2620,9 +2673,25 @@ class ContentGenerator:
                 image = self._extract_image_from_payload(data)
                 if not image:
                     self.last_image_error = f"{label} response has no image"
+                usage = data.get("usage") if isinstance(data, dict) else None
+                self._record_usage(
+                    image_usage_record(
+                        call_id=call_id,
+                        model=model,
+                        attempt=attempt + 1,
+                        succeeded=bool(image),
+                        error=None,
+                        raw_usage=usage if isinstance(usage, dict) else None,
+                    )
+                )
                 return image
             error = self._last_request_error or f"{label} request failed"
             self.last_image_error = error
+            self._record_usage(
+                image_usage_record(
+                    call_id=call_id, model=model, attempt=attempt + 1, succeeded=None, error=error
+                )
+            )
             if attempt == 0 and _is_transient_error(error):
                 time.sleep(_IMAGES_RETRY_DELAY_SECONDS)
                 continue
@@ -2930,11 +2999,13 @@ class ContentGenerator:
         response = self._post_chat(provider, payload, timeout)
         if not response:
             detail = self._last_request_error or "provider returned nothing"
+            self._record_chat_usage(entry, payload, None, attempt=1, error=detail)
             entry.response = f"(no answer: {detail})"
             self._last_completion_error = detail
             return None
         requested_max = _payload_max_tokens(payload)
         extract = extract_chat_completion(response, max_tokens=requested_max)
+        self._record_chat_usage(entry, payload, response, attempt=1, has_text=bool(extract.text))
         if (
             extract.text is None
             and extract.finish_reason == "length"
@@ -2946,6 +3017,13 @@ class ContentGenerator:
             retry_response = self._post_chat(provider, retry_payload, timeout)
             if retry_response:
                 extract = extract_chat_completion(retry_response, max_tokens=None)
+                self._record_chat_usage(
+                    entry, retry_payload, retry_response, attempt=2, has_text=bool(extract.text)
+                )
+            else:
+                self._record_chat_usage(
+                    entry, retry_payload, None, attempt=2, error=self._last_request_error
+                )
         if extract.text:
             entry.response = extract.text
             return extract.text
@@ -2997,6 +3075,41 @@ class ContentGenerator:
         if snippet and snippet.lower() not in title.lower():
             return f"{title}: {snippet}"
         return f"{title}."
+
+    def _record_chat_usage(
+        self,
+        entry: PromptLogEntry,
+        payload: dict[str, object],
+        response: dict[str, Any] | None,
+        *,
+        attempt: int,
+        has_text: bool = False,
+        error: str | None = None,
+    ) -> None:
+        """One ledger row per HTTP request, including the retry without `max_tokens`.
+
+        The first, empty answer of a retried call carries the reasoning tokens
+        that exhausted the budget and is usually the dearer of the two; a ledger
+        that only saw the retry would halve the price of every such post.
+        """
+        model = ""
+        if isinstance(response, dict):
+            model = str(response.get("model") or "")
+        if not model:
+            model = str(payload.get("model") or "")
+        self._record_usage(
+            chat_usage_record(
+                call_id=entry.call_id,
+                kind=entry.kind,
+                provider=entry.provider,
+                model=model,
+                attempt=attempt,
+                round=entry.round,
+                response=response,
+                error=error,
+                has_text=has_text,
+            )
+        )
 
     def _post_chat(
         self,

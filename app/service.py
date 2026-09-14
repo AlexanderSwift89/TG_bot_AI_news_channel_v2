@@ -64,6 +64,13 @@ from app.time_utils import (
     parse_local_datetime,
     utc_now_naive,
 )
+from app.usage_tracking import (
+    ACTOR_SCHEDULER,
+    UsageRecord,
+    usage_owned,
+    usage_owner,
+    usage_scoped,
+)
 from app.generation_profile import (
     DEFAULT_PRESET_ID,
     MAX_NAME_CHARS,
@@ -314,6 +321,11 @@ class AINewsService:
         self._topic_plan: TopicPlan
         self.db.init_schema()
         self.db.register_local_date(settings.timezone)
+        self.db.seed_usage_rates()
+        # Every paid request goes to the ledger as it completes. The lock is a
+        # RLock, so the sink is safe both under `@synchronized` and from the
+        # surface service, which calls the model outside the lock.
+        self.generator.usage_sink = self._store_usage
         self._reconcile_persisted_data()
         self._apply_stored_provider_settings()
         self._apply_stored_generation_profile()
@@ -321,6 +333,10 @@ class AINewsService:
         self._apply_stored_publish_time()
         self._apply_stored_language_quota()
         self._bootstrap_moderator_account()
+
+    def _store_usage(self, record: UsageRecord) -> None:
+        with self.db.lock:
+            self.db.insert_usage(record)
 
     # --- Moderator accounts -----------------------------------------------
 
@@ -1036,6 +1052,7 @@ class AINewsService:
         """Generate and persist a missing cover before approval or publication."""
         return self._apply_draft_cover(draft_id, force=False)
 
+    @usage_owned(IMAGE_OWNER_DRAFT, "draft_id")
     def _apply_draft_cover(self, draft_id: str, *, force: bool) -> str:
         """Generate a cover from the stored `body_ru` and persist it on the draft.
 
@@ -1123,6 +1140,7 @@ class AINewsService:
         self.db.conn.commit()
         return image_url
 
+    @usage_scoped("regenerate_image")
     @synchronized
     def regenerate_draft_image(
         self,
@@ -1193,6 +1211,7 @@ class AINewsService:
         """Translate a draft that has no English text yet, before publication."""
         return self._apply_draft_translation(draft_id, force=False)
 
+    @usage_owned(IMAGE_OWNER_DRAFT, "draft_id")
     def _apply_draft_translation(self, draft_id: str, *, force: bool) -> str:
         """Translate the stored `body_ru` and persist it as `body_en`.
 
@@ -1273,6 +1292,7 @@ class AINewsService:
         self.db.conn.commit()
         return body_en
 
+    @usage_owned(IMAGE_OWNER_DRAFT, "draft_id")
     def _apply_draft_review(self, draft_id: str, *, rounds: int) -> dict[str, object]:
         """Send the stored `body_ru` through `rounds` more author/editor cycles.
 
@@ -1419,6 +1439,7 @@ class AINewsService:
         else:
             metadata.pop(key, None)
 
+    @usage_scoped("edit")
     @synchronized
     def edit_draft(
         self,
@@ -1636,6 +1657,7 @@ class AINewsService:
             "image_error": "",
         }
 
+    @usage_scoped("review")
     @synchronized
     def review_draft_again(
         self,
@@ -1704,6 +1726,7 @@ class AINewsService:
         self.db.conn.commit()
         return {**result, "state": current}
 
+    @usage_scoped("regenerate_translation")
     @synchronized
     def regenerate_draft_translation(
         self,
@@ -1822,63 +1845,64 @@ class AINewsService:
         normalized = unique_news_items(normalize_items(raw_items), by_title=True)
         if persist_raw_items:
             self.db.insert_normalized_news(normalized)
-        self.generator.drain_prompt_logs()
-        # Semantic selection ranks; it does not close the pool. A short LLM cut
-        # (typical of GigaChat) used to become the only input to the language
-        # quota, so a bilingual day still produced four Russian links.
-        pool_limit = max(
-            self.settings.items_per_post * 3,
-            self.settings.topic_selection_min_items,
-        )
-        thematic_candidates, thematic_reason = self.generator.select_items_for_topic(
-            normalized,
-            topic=resolved_topic,
-            limit=pool_limit,
-        )
-        candidate_pool, expand_reason = self.generator.expand_topic_pool(
-            thematic_candidates,
-            normalized,
-            resolved_topic,
-            target_size=pool_limit,
-            ru_ratio=self.ru_ratio,
-            minimum=self.settings.topic_selection_min_items,
-        )
-        if expand_reason:
-            thematic_reason = (
-                f"{thematic_reason}; {expand_reason}" if thematic_reason else expand_reason
-            )
-        selected, fallback_reason = select_items_with_ratio(
-            candidate_pool,
-            items_per_post=self.settings.items_per_post,
-            ru_ratio=self.ru_ratio,
-        )
-
-        rss_count = sum(1 for item in raw_items if item.source_name != "gnews")
-        gnews_count = sum(1 for item in raw_items if item.source_name == "gnews")
-        body, source_links = self.generator.generate_post(selected, topic=resolved_topic)
-        editorial_review = self.generator.last_editorial_review
-        source_links = self.generator.translate_source_titles(source_links)
-        body_en = self.generator.translate_to_en(
-            body,
-            topic_label=self.generator.topic_label(resolved_topic),
-            topic_label_en=self.generator.topic_label(resolved_topic, "en"),
-        )
-        translation_error = self.generator.last_translation_error
-        translation_inherited = False
-        if not body_en and fallback_body_en:
-            # A regeneration whose translation failed keeps the parent's English
-            # edition rather than losing the language entirely.
-            body_en = fallback_body_en
-            translation_inherited = True
-        # Minted before the cover rather than with the rest of the draft: a cover
-        # is bound to the material it was generated for, and the binding cannot
-        # name a draft that does not have an identity yet.
+        # Minted before any model call, not just before the cover: the spend
+        # ledger names every request after the draft it is for, and a draft
+        # that fails validation after the model answered is still a bill.
         draft_id = str(uuid.uuid4())
-        image_url = self._persist_cover(
-            self.generator.generate_image(body, topic=resolved_topic),
-            owner_kind=IMAGE_OWNER_DRAFT,
-            owner_id=draft_id,
-        )
+        with usage_owner(IMAGE_OWNER_DRAFT, draft_id):
+            self.generator.drain_prompt_logs()
+            # Semantic selection ranks; it does not close the pool. A short LLM cut
+            # (typical of GigaChat) used to become the only input to the language
+            # quota, so a bilingual day still produced four Russian links.
+            pool_limit = max(
+                self.settings.items_per_post * 3,
+                self.settings.topic_selection_min_items,
+            )
+            thematic_candidates, thematic_reason = self.generator.select_items_for_topic(
+                normalized,
+                topic=resolved_topic,
+                limit=pool_limit,
+            )
+            candidate_pool, expand_reason = self.generator.expand_topic_pool(
+                thematic_candidates,
+                normalized,
+                resolved_topic,
+                target_size=pool_limit,
+                ru_ratio=self.ru_ratio,
+                minimum=self.settings.topic_selection_min_items,
+            )
+            if expand_reason:
+                thematic_reason = (
+                    f"{thematic_reason}; {expand_reason}" if thematic_reason else expand_reason
+                )
+            selected, fallback_reason = select_items_with_ratio(
+                candidate_pool,
+                items_per_post=self.settings.items_per_post,
+                ru_ratio=self.ru_ratio,
+            )
+
+            rss_count = sum(1 for item in raw_items if item.source_name != "gnews")
+            gnews_count = sum(1 for item in raw_items if item.source_name == "gnews")
+            body, source_links = self.generator.generate_post(selected, topic=resolved_topic)
+            editorial_review = self.generator.last_editorial_review
+            source_links = self.generator.translate_source_titles(source_links)
+            body_en = self.generator.translate_to_en(
+                body,
+                topic_label=self.generator.topic_label(resolved_topic),
+                topic_label_en=self.generator.topic_label(resolved_topic, "en"),
+            )
+            translation_error = self.generator.last_translation_error
+            translation_inherited = False
+            if not body_en and fallback_body_en:
+                # A regeneration whose translation failed keeps the parent's English
+                # edition rather than losing the language entirely.
+                body_en = fallback_body_en
+                translation_inherited = True
+            image_url = self._persist_cover(
+                self.generator.generate_image(body, topic=resolved_topic),
+                owner_kind=IMAGE_OWNER_DRAFT,
+                owner_id=draft_id,
+            )
         image_error = self.generator.last_image_error
         prompt_logs = self.generator.drain_prompt_logs()
         image_inherited = False
@@ -1976,6 +2000,7 @@ class AINewsService:
         self._save_draft(draft)
         return draft
 
+    @usage_scoped("", actor=ACTOR_SCHEDULER)
     @synchronized
     def run_scheduler_tick(self, now: datetime | None = None) -> dict[str, str]:
         now_local = self._resolve_local_now(now)
@@ -2091,12 +2116,14 @@ class AINewsService:
 
         return result
 
+    @usage_scoped("generate_now")
     @synchronized
     def generate_daily_draft_now(
         self,
         now: datetime | None = None,
         *,
         allow_skipped_day: bool = False,
+        actor: str | None = None,
     ) -> dict[str, str]:
         """Create the daily draft on moderator demand, without waiting for PUBLISH_TIME.
 
@@ -2169,6 +2196,7 @@ class AINewsService:
                 due.append((row["draft_id"], remaining_minutes))
         return due
 
+    @usage_scoped("moderate")
     @synchronized
     def moderate(
         self,
@@ -2187,6 +2215,7 @@ class AINewsService:
         )
         return result["state"]
 
+    @usage_scoped("moderate")
     @synchronized
     def moderate_with_result(
         self,
@@ -2530,6 +2559,7 @@ class AINewsService:
         ).fetchall()
         return [str(row["draft_id"]) for row in rows]
 
+    @usage_scoped("publish")
     @synchronized
     def publish_due_scheduled(self, now: datetime | None = None) -> list[dict[str, str]]:
         """Publish every draft whose manual moment has arrived, earliest plan first.
@@ -2563,6 +2593,7 @@ class AINewsService:
             published.append({"draft_id": draft_id, "post_date": post_date, "state": state})
         return published
 
+    @usage_scoped("publish")
     def publish_if_approved(self, draft_id: str, post_date: str) -> str:
         """Publish an approved draft, generating what it is still missing.
 
@@ -2954,6 +2985,7 @@ class AINewsService:
         self.db.conn.commit()
         return {"draft_id": draft_id, "state": current, "image_url": image_url}
 
+    @usage_scoped("publication_state")
     @synchronized
     def unpublish(self, draft_id: str, request_id: str, actor: str) -> str:
         existing = self._event_for_request(request_id)
@@ -3006,6 +3038,7 @@ class AINewsService:
         self._refresh_digest_for_date(row["post_date"])
         return next_state
 
+    @usage_scoped("publication_state")
     @synchronized
     def hide(self, draft_id: str, request_id: str, actor: str) -> str:
         existing = self._event_for_request(request_id)
@@ -3034,6 +3067,7 @@ class AINewsService:
         self._refresh_digest_for_date(row["post_date"])
         return "hidden"
 
+    @usage_scoped("publication_state")
     @synchronized
     def restore(self, draft_id: str, request_id: str, actor: str) -> str:
         existing = self._event_for_request(request_id)
@@ -3101,6 +3135,8 @@ class AINewsService:
             (draft_id, request_id, action, actor, comment_text, utc_now_naive().isoformat()),
         )
 
+    @usage_scoped("digest")
+    @usage_owned(IMAGE_OWNER_DIGEST, "week_key")
     @synchronized
     def build_weekly_digest(
         self,
@@ -3433,6 +3469,7 @@ class AINewsService:
         self._record_digest_event(week_key, request_id, "restore", actor)
         return self._digest_result(week_key)
 
+    @usage_scoped("regenerate_digest")
     @synchronized
     def regenerate_weekly_digest(
         self,
@@ -3467,6 +3504,7 @@ class AINewsService:
         self._record_digest_event(week_key, request_id, "regenerate_digest", actor, comment_text)
         return self._digest_result(week_key)
 
+    @usage_owned(IMAGE_OWNER_DIGEST, "week_key")
     def _apply_digest_cover(self, week_key: str, *, force: bool) -> str:
         """Generate a cover from the stored digest text and persist it.
 
@@ -3521,6 +3559,7 @@ class AINewsService:
         self.db.conn.commit()
         return image_url
 
+    @usage_scoped("regenerate_digest_image")
     @synchronized
     def regenerate_weekly_digest_image(
         self,
@@ -3542,6 +3581,7 @@ class AINewsService:
         self.db.conn.commit()
         return self._digest_result(week_key)
 
+    @usage_scoped("regenerate_digest_translation")
     @synchronized
     def regenerate_weekly_digest_translation(
         self,
@@ -3563,6 +3603,7 @@ class AINewsService:
         self.db.conn.commit()
         return self._digest_result(week_key)
 
+    @usage_owned(IMAGE_OWNER_DIGEST, "week_key")
     def _apply_digest_translation(self, week_key: str) -> str:
         """Rebuild the English digest edition from the stored Russian one.
 
@@ -3624,6 +3665,7 @@ class AINewsService:
         self.db.conn.commit()
         return body_en
 
+    @usage_owned(IMAGE_OWNER_DIGEST, "week_key")
     def _apply_digest_review(self, week_key: str, *, rounds: int) -> dict[str, object]:
         """Send the stored digest through `rounds` more author/editor cycles.
 
@@ -3729,6 +3771,7 @@ class AINewsService:
             "translation_error": translation_error,
         }
 
+    @usage_scoped("digest_review")
     @synchronized
     def review_weekly_digest_again(
         self,
@@ -3759,6 +3802,7 @@ class AINewsService:
         result["translation_error"] = str(review.get("translation_error") or "")
         return result
 
+    @usage_scoped("digest_edit")
     @synchronized
     def edit_weekly_digest(
         self,
@@ -4181,6 +4225,7 @@ class AINewsService:
         self._set_state(draft_id, "superseded")
         return "superseded"
 
+    @usage_scoped("scheduled")
     def _create_daily_draft(
         self,
         post_date: str,

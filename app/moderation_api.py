@@ -92,6 +92,7 @@ from app.service import (
 from app.security_audit import (
     EVENT_ACCESS_DECLINED,
     EVENT_ACCESS_DENIED,
+    EVENT_USAGE_REPRICED,
     EVENT_ACCESS_GRANTED,
     EVENT_ACCESS_REQUESTED,
     EVENT_ACCOUNT_CREATED,
@@ -132,6 +133,7 @@ from app.security_audit import (
 )
 from app.surface_secrets import SurfaceSecretError
 from app.surfaces.base import SURFACE_KINDS, SurfaceError
+from app import usage_reports
 from app.time_utils import (
     as_utc_naive,
     format_local_datetime,
@@ -141,6 +143,10 @@ from app.time_utils import (
 )
 
 logger = logging.getLogger(__name__)
+
+# No ledger row can predate the feature; an anchor before this is a typo, not a
+# request for history, and a bound keeps a period query from spanning decades.
+USAGE_EARLIEST_DAY = date(2024, 1, 1)
 
 # What a surface route may raise and still be answering a caller rather than
 # failing. `SurfaceSecretError` is in the list because it is *not* a
@@ -165,6 +171,13 @@ class LoginRequest(BaseModel):
 class ModerationActionRequest(BaseModel):
     request_id: str | None = None
     comment_text: str | None = None
+
+
+class UsageRepriceRequest(BaseModel):
+    """Day range to recompute spend for, after a late price-list change."""
+
+    from_day: str = Field(alias="from", min_length=10, max_length=10)
+    to_day: str = Field(alias="to", min_length=10, max_length=10)
 
 
 class GenerateDraftRequest(BaseModel):
@@ -3076,13 +3089,16 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "items": parse_prompt_logs(parse_metadata(row["metadata_json"])),
         }
 
-    @app.post("/api/moderation/generate", dependencies=[Depends(moderator_auth)])
+    @app.post("/api/moderation/generate")
     def moderation_generate_now(
         payload: GenerateDraftRequest | None = None,
+        auth: AuthContext = Depends(moderator_auth),
     ) -> dict[str, object]:
         request = payload or GenerateDraftRequest()
         try:
-            result = service.generate_daily_draft_now(allow_skipped_day=request.allow_skipped_day)
+            result = service.generate_daily_draft_now(
+                allow_skipped_day=request.allow_skipped_day, actor=auth.audit_actor
+            )
         except ValueError as exc:
             detail = str(exc)
             raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
@@ -3898,6 +3914,104 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "model_options": catalogue,
             "errors": errors,
         }
+
+    # --- Spend ---------------------------------------------------------------
+    #
+    # Money is the owner's data. Both gates below are named-account gates: the
+    # shared operations token, which passes `moderator_auth` everywhere else,
+    # cannot read a budget or trigger a repricing. A moderator sees only the
+    # calls they started by hand; the filter comes from the session, and the
+    # `actor` query parameter is honoured for administrators alone.
+
+    def _usage_actor_filter(auth: AuthContext, requested: str | None) -> str | None:
+        if has_permission(auth.role, ROLE_ADMIN):
+            return (requested or "").strip() or None
+        return auth.audit_actor
+
+    def _usage_anchor(value: str | None) -> date:
+        text = (value or "").strip()
+        if not text:
+            return date.fromisoformat(desk_today())
+        try:
+            anchor = date.fromisoformat(text)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="anchor must be in YYYY-MM-DD format",
+            ) from exc
+        today = date.fromisoformat(desk_today())
+        if anchor < USAGE_EARLIEST_DAY or anchor > today + timedelta(days=1):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"anchor must be between {USAGE_EARLIEST_DAY.isoformat()} and tomorrow",
+            )
+        return anchor
+
+    @app.get("/api/moderation/usage/overview")
+    def moderation_usage_overview(
+        auth: AuthContext = Depends(moderator_account_auth),
+    ) -> dict[str, object]:
+        with service.db.lock:
+            return usage_reports.overview(
+                service.db,
+                date.fromisoformat(desk_today()),
+                _usage_actor_filter(auth, None),
+            )
+
+    @app.get("/api/moderation/usage/summary")
+    def moderation_usage_summary(
+        granularity: str = Query(default="month"),
+        anchor: str | None = Query(default=None, max_length=10),
+        actor: str | None = Query(default=None, max_length=128),
+        auth: AuthContext = Depends(moderator_account_auth),
+    ) -> dict[str, object]:
+        if granularity not in usage_reports.GRANULARITIES:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="granularity must be one of day, week, month, year",
+            )
+        period = usage_reports.period_for(granularity, _usage_anchor(anchor))
+        is_admin = has_permission(auth.role, ROLE_ADMIN)
+        with service.db.lock:
+            return usage_reports.summary(
+                service.db,
+                period,
+                actor=_usage_actor_filter(auth, actor),
+                today=date.fromisoformat(desk_today()),
+                include_actors=is_admin and not (actor or "").strip(),
+            )
+
+    @app.get("/api/moderation/usage/rates", dependencies=[Depends(moderator_account_auth)])
+    def moderation_usage_rates() -> dict[str, object]:
+        with service.db.lock:
+            return {"rates": usage_reports.rates_payload(service.db.list_usage_rates())}
+
+    @app.post("/api/moderation/usage/reprice")
+    def moderation_usage_reprice(
+        payload: UsageRepriceRequest,
+        request: Request,
+        auth: AuthContext = Depends(admin_auth),
+    ) -> dict[str, object]:
+        from_day = _usage_anchor(payload.from_day)
+        to_day = _usage_anchor(payload.to_day)
+        if to_day < from_day or (to_day - from_day).days > 366:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="the range must run forward and cover at most a year",
+            )
+        with service.db.lock:
+            changed = service.db.reprice_usage(from_day.isoformat(), to_day.isoformat())
+        record_event(
+            service.db,
+            EVENT_USAGE_REPRICED,
+            OUTCOME_SUCCESS,
+            account_id=auth.account_id,
+            session_id=auth.session_id,
+            ip=_client_ip(request),
+            user_agent=_user_agent(request),
+            payload={"from": from_day.isoformat(), "to": to_day.isoformat(), "changed": changed},
+        )
+        return {"message": "usage repriced", "changed": changed}
 
     @app.get("/api/moderation/topics", dependencies=[Depends(moderator_auth)])
     def moderation_topics() -> dict[str, object]:

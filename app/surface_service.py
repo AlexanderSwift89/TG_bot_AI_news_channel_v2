@@ -67,8 +67,13 @@ from app.surfaces.base import (
     TransientSurfaceError,
 )
 from app.time_utils import format_local_datetime, utc_now_naive
+from app.usage_tracking import usage_owned, usage_scoped
 
 logger = logging.getLogger(__name__)
+
+
+def _surface_owner(arguments: dict[str, Any]) -> str:
+    return f"{arguments.get('surface_id')}:{arguments.get('entity_kind')}:{arguments.get('entity_key')}"
 
 ServiceMethod = TypeVar("ServiceMethod", bound=Callable[..., Any])
 
@@ -788,6 +793,8 @@ class SurfaceService:
         self.db.conn.commit()
         return self.describe(surface_id, entity_kind, entity_key)
 
+    @usage_scoped("surface_adapt")
+    @usage_owned("surface", _surface_owner)
     def adapt(self, *, surface_id: str, entity_kind: str, entity_key: str, actor: str) -> dict[str, Any]:
         """Rewrite the canonical text to this surface's shape, with the model.
 
@@ -822,6 +829,8 @@ class SurfaceService:
             metadata=metadata, merge_metadata=False, strip_review=False,
         )
 
+    @usage_scoped("surface_review")
+    @usage_owned("surface", _surface_owner)
     def review(
         self, *, surface_id: str, entity_kind: str, entity_key: str,
         actor: str, rounds: int, request_id: str,

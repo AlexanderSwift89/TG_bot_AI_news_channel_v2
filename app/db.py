@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 import threading
 from datetime import datetime
@@ -10,6 +11,8 @@ from typing import Iterable
 from app.migrations import apply_pending
 from app.models import NormalizedNewsItem
 from app.time_utils import as_utc_naive, local_date_from_utc, utc_now_naive
+from app.usage_pricing import BUILTIN_RATES, Rate, cost_for, select_rates
+from app.usage_tracking import UsageRecord
 
 
 class Database:
@@ -20,6 +23,7 @@ class Database:
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA busy_timeout = 5000")
+        self._timezone = "UTC"
         if path != ":memory:":
             self._conn.execute("PRAGMA journal_mode = WAL")
 
@@ -341,6 +345,60 @@ class Database:
               reason TEXT,
               payload_json TEXT NOT NULL DEFAULT '{}'
             );
+
+            -- Spend ledger: one row per paid HTTP request to a model provider.
+            --
+            -- Tokens are stored as the provider reported them and are the source
+            -- of truth; `cost_micros` is a snapshot priced by the rates in force
+            -- at insert time and is recomputed by `reprice_usage` when a rate
+            -- arrives late. Prompts and answers are deliberately absent -- the
+            -- prompt log has them, and a bill needs numbers, not text.
+            -- `owner_kind`/`owner_id` name the material for a future per-post
+            -- view; nothing reads them yet.
+            CREATE TABLE IF NOT EXISTS generation_usage (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              call_id TEXT NOT NULL,
+              attempt INTEGER NOT NULL DEFAULT 1,
+              created_at TEXT NOT NULL,
+              local_day TEXT NOT NULL,
+              actor TEXT NOT NULL,
+              trigger TEXT NOT NULL DEFAULT '',
+              owner_kind TEXT NOT NULL DEFAULT 'none',
+              owner_id TEXT NOT NULL DEFAULT '',
+              kind TEXT NOT NULL,
+              category TEXT NOT NULL,
+              round INTEGER NOT NULL DEFAULT 0,
+              provider TEXT NOT NULL,
+              model TEXT NOT NULL DEFAULT '',
+              status TEXT NOT NULL,
+              input_tokens INTEGER,
+              input_cached_tokens INTEGER,
+              output_tokens INTEGER,
+              reasoning_tokens INTEGER,
+              units INTEGER NOT NULL DEFAULT 0,
+              currency TEXT,
+              cost_micros INTEGER,
+              rate_ids_json TEXT NOT NULL DEFAULT '[]',
+              raw_usage_json TEXT NOT NULL DEFAULT '{}',
+              error TEXT
+            );
+
+            -- Append-only price list. A new price is a new row with a later
+            -- `effective_from`; the latest row not after a call prices it.
+            CREATE TABLE IF NOT EXISTS usage_rates (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              provider TEXT NOT NULL,
+              model TEXT NOT NULL,
+              unit TEXT NOT NULL,
+              window TEXT NOT NULL DEFAULT 'any',
+              currency TEXT NOT NULL,
+              price_micros INTEGER NOT NULL,
+              effective_from TEXT NOT NULL,
+              source TEXT NOT NULL,
+              note TEXT,
+              created_at TEXT NOT NULL,
+              UNIQUE(provider, model, unit, window, effective_from)
+            );
             """
         )
         # `body_en` is nullable on purpose: legacy rows created before the
@@ -461,6 +519,20 @@ class Database:
             "CREATE INDEX IF NOT EXISTS idx_surface_content_entity "
             "ON surface_content(entity_kind, entity_key)"
         )
+        # The spend tab aggregates a calendar period, optionally for one actor;
+        # both reads walk the ledger by day.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_generation_usage_day "
+            "ON generation_usage(local_day, provider)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_generation_usage_actor "
+            "ON generation_usage(actor, local_day)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_generation_usage_owner "
+            "ON generation_usage(owner_kind, owner_id, id)"
+        )
         self.conn.commit()
 
         # Everything above is idempotent and describes the current shape of the
@@ -484,6 +556,9 @@ class Database:
             lambda value: local_date_from_utc(value, timezone),
             deterministic=True,
         )
+        # The ledger stamps `local_day` at insert time with the same conversion,
+        # so a period query is an indexed range rather than a function scan.
+        self._timezone = timezone
 
     def read_runtime_setting(self, key: str) -> str | None:
         row = self.conn.execute(
@@ -1417,6 +1492,176 @@ class Database:
                 continue
         self.conn.commit()
         return inserted
+
+    # --- Spend ledger --------------------------------------------------------
+
+    def seed_usage_rates(self, rates: Iterable[Rate] = BUILTIN_RATES) -> int:
+        """Write the built-in price list, once per (provider, model, unit, window, date).
+
+        Idempotent through the UNIQUE constraint: a restart adds nothing, a
+        release with a new price adds one row and leaves the old one in place.
+        """
+
+        inserted = 0
+        now = utc_now_naive().isoformat()
+        for rate in rates:
+            cursor = self.conn.execute(
+                """
+                INSERT OR IGNORE INTO usage_rates(
+                  provider, model, unit, window, currency, price_micros, effective_from,
+                  source, note, created_at
+                )
+                VALUES(?, ?, ?, ?, ?, ?, ?, 'builtin', ?, ?)
+                """,
+                (
+                    rate.provider, rate.model, rate.unit, rate.window, rate.currency,
+                    rate.price_micros, rate.effective_from, rate.note, now,
+                ),
+            )
+            inserted += cursor.rowcount if cursor.rowcount > 0 else 0
+        self.conn.commit()
+        return inserted
+
+    def list_usage_rates(self, provider: str | None = None) -> list[Rate]:
+        query = "SELECT * FROM usage_rates"
+        params: tuple[object, ...] = ()
+        if provider:
+            query += " WHERE provider = ?"
+            params = (provider,)
+        query += " ORDER BY provider, model, unit, window, effective_from"
+        return [
+            Rate(
+                provider=row["provider"], model=row["model"], unit=row["unit"],
+                currency=row["currency"], price_micros=int(row["price_micros"]),
+                effective_from=row["effective_from"], window=row["window"],
+                note=str(row["note"] or ""), rate_id=int(row["id"]),
+            )
+            for row in self.conn.execute(query, params).fetchall()
+        ]
+
+    def insert_usage(self, record: UsageRecord) -> int:
+        """Store one paid request, priced by the rates in force at its moment."""
+
+        rates = select_rates(
+            self.list_usage_rates(record.provider), record.provider, record.model, record.created_at
+        )
+        currency, cost_micros, rate_ids = cost_for(record, rates)
+        local_day = local_date_from_utc(record.created_at, self._timezone) or record.created_at[:10]
+        cursor = self.conn.execute(
+            """
+            INSERT INTO generation_usage(
+              call_id, attempt, created_at, local_day, actor, trigger, owner_kind, owner_id,
+              kind, category, round, provider, model, status,
+              input_tokens, input_cached_tokens, output_tokens, reasoning_tokens, units,
+              currency, cost_micros, rate_ids_json, raw_usage_json, error
+            )
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                record.call_id, record.attempt, record.created_at, local_day,
+                record.actor, record.trigger, record.owner_kind, record.owner_id,
+                record.kind, record.category, record.round, record.provider, record.model,
+                record.status, record.input_tokens, record.input_cached_tokens,
+                record.output_tokens, record.reasoning_tokens, record.units,
+                currency, cost_micros, json.dumps(rate_ids),
+                json.dumps(record.raw_usage, ensure_ascii=False, default=str), record.error,
+            ),
+        )
+        self.conn.commit()
+        return int(cursor.lastrowid or 0)
+
+    def reprice_usage(self, from_day: str, to_day: str) -> int:
+        """Recompute cost from stored tokens for every row in the day range."""
+
+        rows = self.conn.execute(
+            """
+            SELECT id, call_id, attempt, created_at, kind, provider, model, status, round,
+                   input_tokens, input_cached_tokens, output_tokens, reasoning_tokens, units
+            FROM generation_usage
+            WHERE local_day BETWEEN ? AND ?
+            """,
+            (from_day, to_day),
+        ).fetchall()
+        rates_by_provider: dict[str, list[Rate]] = {}
+        changed = 0
+        for row in rows:
+            provider = row["provider"]
+            if provider not in rates_by_provider:
+                rates_by_provider[provider] = self.list_usage_rates(provider)
+            record = UsageRecord(
+                call_id=row["call_id"], kind=row["kind"], provider=provider, model=row["model"],
+                status=row["status"], attempt=int(row["attempt"]), round=int(row["round"]),
+                input_tokens=row["input_tokens"], input_cached_tokens=row["input_cached_tokens"],
+                output_tokens=row["output_tokens"], reasoning_tokens=row["reasoning_tokens"],
+                units=int(row["units"]), created_at=row["created_at"],
+            )
+            rates = select_rates(rates_by_provider[provider], provider, record.model, record.created_at)
+            currency, cost_micros, rate_ids = cost_for(record, rates)
+            cursor = self.conn.execute(
+                """
+                UPDATE generation_usage
+                SET currency = ?, cost_micros = ?, rate_ids_json = ?
+                WHERE id = ? AND (currency IS NOT ? OR cost_micros IS NOT ?)
+                """,
+                (currency, cost_micros, json.dumps(rate_ids), row["id"], currency, cost_micros),
+            )
+            changed += cursor.rowcount if cursor.rowcount > 0 else 0
+        self.conn.commit()
+        return changed
+
+    def usage_tracking_since(self) -> str | None:
+        row = self.conn.execute("SELECT MIN(local_day) AS first FROM generation_usage").fetchone()
+        return str(row["first"]) if row is not None and row["first"] else None
+
+    def usage_breakdown(
+        self, from_day: str, to_day: str, actor: str | None = None
+    ) -> list[sqlite3.Row]:
+        """Sums per (category, provider, model, currency, status) for a day range."""
+
+        query = """
+            SELECT category, provider, model, currency, status,
+                   COUNT(*) AS calls,
+                   SUM(COALESCE(cost_micros, 0)) AS cost_micros,
+                   SUM(cost_micros IS NULL AND status IN ('ok', 'empty')) AS unpriced,
+                   SUM(COALESCE(input_tokens, 0)) AS input_tokens,
+                   SUM(COALESCE(input_cached_tokens, 0)) AS input_cached_tokens,
+                   SUM(COALESCE(output_tokens, 0)) AS output_tokens,
+                   SUM(units) AS images
+            FROM generation_usage
+            WHERE local_day BETWEEN ? AND ?
+        """
+        params: list[object] = [from_day, to_day]
+        if actor is not None:
+            query += " AND actor = ?"
+            params.append(actor)
+        query += " GROUP BY category, provider, model, currency, status"
+        return self.conn.execute(query, params).fetchall()
+
+    def usage_by_actor(self, from_day: str, to_day: str) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            """
+            SELECT actor, currency, COUNT(*) AS calls,
+                   SUM(COALESCE(cost_micros, 0)) AS cost_micros
+            FROM generation_usage
+            WHERE local_day BETWEEN ? AND ?
+            GROUP BY actor, currency
+            ORDER BY actor
+            """,
+            (from_day, to_day),
+        ).fetchall()
+
+    def usage_totals(self, from_day: str, to_day: str, actor: str | None = None) -> list[sqlite3.Row]:
+        query = """
+            SELECT currency, COUNT(*) AS calls, SUM(COALESCE(cost_micros, 0)) AS cost_micros
+            FROM generation_usage
+            WHERE local_day BETWEEN ? AND ?
+        """
+        params: list[object] = [from_day, to_day]
+        if actor is not None:
+            query += " AND actor = ?"
+            params.append(actor)
+        query += " GROUP BY currency"
+        return self.conn.execute(query, params).fetchall()
 
     def _ensure_column(self, table: str, column: str, column_ddl: str) -> None:
         rows = self.conn.execute(f"PRAGMA table_info({table})").fetchall()
