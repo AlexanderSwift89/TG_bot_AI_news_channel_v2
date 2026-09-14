@@ -3721,11 +3721,14 @@
         "surfaces.pullNote": "Дзен забирает материал из ленты сам, в течение 2–5 минут после назначенного времени.",
         "surfaces.inherited": "наследует общий текст",
         "surfaces.overridden": "своя версия ({source})",
-        "surfaces.sharedWith": "текст общий с {surface} — адаптируйте и правьте его там",
+        "surfaces.sharedWith": "текст общий с {surface} — «Адаптировать» и «Править версию» здесь меняют эту общую версию",
         "surfaces.sourceManual": "вручную",
         "surfaces.actionFor": "{action} — {surface}",
+        "surfaces.actionForShared": "{action} — общая версия {holder}, уйдёт и в {surface}",
+        "surfaces.republish": "Опубликовать заново",
         "surfaces.confirmPublish": "Опубликовать материал на поверхности «{title}»? Это увидят подписчики.",
-        "surfaces.confirmPublishAll": "Опубликовать материал на всех поверхностях ({count}: {surfaces})? Это увидят подписчики.",
+        "surfaces.confirmRepublish": "Материал уже опубликован на поверхности «{title}». Заменить его текущей версией? Прежнее сообщение будет удалено из канала, подписчики увидят новое.",
+        "surfaces.confirmPublishAll": "Опубликовать материал на всех поверхностях ({count}: {surfaces})? Это увидят подписчики; уже опубликованное будет заменено текущей версией.",
         "surfaces.confirmRetract": "Снять публикацию с поверхности «{title}»?",
         "surfaces.confirmDelete": "Удалить поверхность «{title}» вместе с её публикациями и версиями?",
         "surfaces.editTitle": "Версия для поверхности",
@@ -4386,11 +4389,14 @@
         "surfaces.pullNote": "Dzen collects the material from the feed itself, within 2-5 minutes of the scheduled time.",
         "surfaces.inherited": "inherits the shared text",
         "surfaces.overridden": "own version ({source})",
-        "surfaces.sharedWith": "same text as {surface} — adapt and edit it there",
+        "surfaces.sharedWith": "same text as {surface} — Adapt and Edit version here change that shared version",
         "surfaces.sourceManual": "manual",
         "surfaces.actionFor": "{action} — {surface}",
+        "surfaces.actionForShared": "{action} — the shared version of {holder}, also sent to {surface}",
+        "surfaces.republish": "Publish again",
         "surfaces.confirmPublish": "Publish this material to «{title}»? Subscribers will see it.",
-        "surfaces.confirmPublishAll": "Publish this material to all {count} surfaces ({surfaces})? Subscribers will see it.",
+        "surfaces.confirmRepublish": "This material is already published to «{title}». Replace it with the current version? The previous message is deleted from the channel and subscribers see the new one.",
+        "surfaces.confirmPublishAll": "Publish this material to all {count} surfaces ({surfaces})? Subscribers will see it; anything already published is replaced with the current version.",
         "surfaces.confirmRetract": "Retract the publication from «{title}»?",
         "surfaces.confirmDelete": "Delete the surface «{title}» along with its publications and versions?",
         "surfaces.editTitle": "Version for this surface",
@@ -5747,10 +5753,24 @@
             const button = document.createElement("button");
             button.type = "button";
             button.className = action === "publish" ? "btn approve" : "btn";
-            button.textContent = t(pair[1]);
+            // On a published row "publish" replaces the message in the channel,
+            // and the label says so before the confirmation does.
+            const labelKey = action === "publish" && entry.state === "published"
+              ? "surfaces.republish"
+              : pair[1];
+            button.textContent = t(labelKey);
             // The visible text stays short; the surface the button acts on is
-            // in the tooltip and in what a screen reader announces.
-            const bound = t("surfaces.actionFor", { action: t(pair[1]), surface: surfaceLabel(entry) });
+            // in the tooltip and in what a screen reader announces. Adapting
+            // or editing a surface that carries another's version changes that
+            // shared version, and the tooltip names both ends.
+            const shared = entry.shared_from && (action === "adapt" || action === "edit");
+            const bound = shared
+              ? t("surfaces.actionForShared", {
+                  action: t(labelKey),
+                  holder: surfaceLabel(entry.shared_from),
+                  surface: surfaceLabel(entry),
+                })
+              : t("surfaces.actionFor", { action: t(labelKey), surface: surfaceLabel(entry) });
             button.title = bound;
             button.setAttribute("aria-label", bound);
             button.addEventListener("click", () => run(entry, action));
@@ -5782,20 +5802,32 @@
         }
       }
 
+      // The row whose version this row publishes: itself, unless the version
+      // is shared -- then the holder, which is where adapting and editing go.
+      function versionHolder(entry) {
+        if (!entry.shared_from) return entry;
+        return panel.entries.find((other) => other.surface_id === entry.shared_from.surface_id) || entry;
+      }
+
       async function run(entry, action) {
         if (!panel.entityKey) return;
         const base = "/api/moderation/" + encodeURIComponent(panel.entityKey) + "/surfaces";
         const surface = surfaceLabel(entry);
 
         if (action === "edit") {
-          openSurfaceEditor(panel, entry);
+          openSurfaceEditor(panel, versionHolder(entry));
           return;
         }
         // Publishing reaches subscribers and a retraction is bounded by the
         // surface's own window, so both ask first. The generation buttons do not:
-        // they change a draft nobody outside the desk has seen.
+        // they change a draft nobody outside the desk has seen. A republication
+        // is a publication with one more consequence -- the old message goes --
+        // and the question says that too.
         if (action === "publish"
-          && !window.confirm(t("surfaces.confirmPublish", { title: surface }))) {
+          && !window.confirm(t(
+            entry.state === "published" ? "surfaces.confirmRepublish" : "surfaces.confirmPublish",
+            { title: surface },
+          ))) {
           return;
         }
         if (action === "retract"
@@ -5803,10 +5835,13 @@
           return;
         }
 
-        setStatus(t(action === "adapt" ? "surfaces.adaptingFor" : "surfaces.workingFor", { surface }));
+        const holder = action === "adapt" ? versionHolder(entry) : entry;
+        setStatus(t(action === "adapt" ? "surfaces.adaptingFor" : "surfaces.workingFor", {
+          surface: surfaceLabel(holder),
+        }));
         try {
           if (action === "adapt") {
-            await apiFetch(base + "/" + encodeURIComponent(entry.surface_id) + "/adapt", {
+            await apiFetch(base + "/" + encodeURIComponent(holder.surface_id) + "/adapt", {
               method: "POST",
               body: JSON.stringify({ entity_kind: entityKind }),
             });

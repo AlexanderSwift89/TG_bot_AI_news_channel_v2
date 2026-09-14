@@ -24,7 +24,7 @@
 ## Общая версия
 
 - [x] T6. `_version_holder` / `_resolve_body` / `ensure_own_version`; `describe()` с `kind_title_ru/en`,
-      `shared_from`, `effective_body`, `actions` без `adapt`/`edit` у последователя; `describe_all`
+      `shared_from`, `effective_body`; `describe_all`
       держатель раньше последователя; `site_host()`.
       Проверка: `tests/test_surface_publications.py` (раздел «one version for both messengers»),
       `tests/test_surface_api.py::test_a_shared_version_is_edited_where_it_lives`.

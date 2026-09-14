@@ -97,7 +97,7 @@ Change не отменяет ни одного требования `publication
 - **WHEN** у Telegram сохранена версия «Заголовок\n\n🚀 Тезис»
 - **THEN** `build_payload` для MAX возвращает тот же текст
 - **AND** `describe(max)["shared_from"]` называет вид, идентификатор и название поверхности Telegram
-- **AND** `describe(max)["actions"]` не содержит `adapt` и `edit`
+- **AND** `describe(max)["actions"]` содержит `adapt`, `edit` и `publish` — кабинет направляет первые два на версию Telegram
 
 #### Scenario: Собственная версия MAX игнорируется
 - **WHEN** у MAX сохранён override, а поверхность Telegram включена
@@ -110,7 +110,7 @@ Change не отменяет ни одного требования `publication
 #### Scenario: MAX без Telegram самостоятелен
 - **WHEN** поверхности Telegram нет или она выключена
 - **THEN** MAX публикует собственный override или общий текст
-- **AND** `shared_from` равен `null`, `actions` содержит `adapt` и `edit`
+- **AND** `shared_from` равен `null`
 
 #### Scenario: Бюджет адаптации
 - **WHEN** запрашивается `GET /api/surfaces`

@@ -38,8 +38,10 @@
   предупреждением в `last_error`, без ретрая (ретрай дублирует пост).
 - **Одна версия для Telegram и MAX.** `SurfaceKindSpec.shares_version_with`;
   `MAX_SPEC.shares_version_with = "telegram"`. При включённой поверхности
-  Telegram MAX публикует её версию, карточка MAX не предлагает «Адаптировать»
-  и «Править версию», запись версии для MAX отклоняется с 400. Бюджет
+  Telegram MAX публикует её версию; «Адаптировать» и «Править версию» на
+  карточке MAX кабинет направляет на эту общую версию (см.
+  `surface-actions-after-publication-v1`), прямая запись версии для MAX через
+  API отклоняется с 400. Бюджет
   адаптации обоих видов — 700; один промпт `MESSENGER_ADAPT_SYSTEM_PROMPT`
   просит заголовок и 3–5 тезисов с эмодзи.
 - **Явная привязка действий.** `describe()` отдаёт `kind_title_ru/en`,
@@ -70,8 +72,8 @@
   (`_ensure_column`, обратно совместимо).
 - **API.** Новых маршрутов нет; инвентарь гейтов `tests/test_auth_matrix.py`
   не сдвигается. `describe()` расширен полями `kind_title_ru`, `kind_title_en`,
-  `shared_from`, `effective_body`; у поверхности с общей версией `actions` без
-  `adapt`/`edit`. `PUT …/content` и `POST …/adapt` для такой поверхности — 400.
+  `shared_from`, `effective_body`. `PUT …/content` и `POST …/adapt` для
+  поверхности с общей версией — 400 (кабинет направляет её кнопки держателю).
 - **Спецификации видов.** `adapt_budget` Telegram и MAX = 700 (было 900 /
   3600); `body_limit` площадок не меняется.
 - **Промпты.** `TELEGRAM_ADAPT_SYSTEM_PROMPT` и `MAX_ADAPT_SYSTEM_PROMPT`

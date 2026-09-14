@@ -841,9 +841,11 @@ buttons remain the site's own.
   overrides it. **Адаптировать** rewrites the canonical text for the surface with the
   content model, and the result stays editable by hand. `MAX_SPEC.shares_version_with
   = "telegram"`: while an enabled Telegram surface exists, `SurfaceService._resolve_body`
-  hands MAX the Telegram version verbatim, the console shows "текст общий с Telegram"
-  on the MAX card without adapt/edit buttons, and a write to the MAX version is
-  refused with a 400 that says where to edit instead.
+  hands MAX the Telegram version verbatim and the console shows "текст общий с Telegram"
+  on the MAX card. The card keeps its **Адаптировать** / **Править версию** buttons --
+  the console routes them to the holder of the version, and the tooltip names both
+  ends -- while a direct write to the MAX version through the API is refused with a
+  400 that says where to edit instead.
 - **Every card names its surface.** A kind chip (`TELEGRAM`, `MAX`, `ДЗЕН`) precedes the
   channel name, and every button, status line, confirmation and the editor title carry
   "Telegram · <channel>" -- two channels an administrator named alike are told apart
@@ -854,6 +856,16 @@ buttons remain the site's own.
   **Запланировать везде** are the same route with a wider `surface_ids`: one intent and
   one moment, but delivery stays per surface, so a Telegram failure cannot stop a Dzen
   or MAX publication of the same post.
+- **Publishing is not the end of editing.** `SURFACE_ACTIONS` keeps `adapt`, `edit` and
+  `publish` in every settled state -- idle, scheduled, published, failed, retracted --
+  so a mistake noticed after the post went out is fixed on the same card. On a
+  published row **Опубликовать заново** is a *republication*: `dispatch_one` takes the
+  previous message (and its source replies, `followup_ids_json`) down before sending
+  the current version, so the channel never shows two versions of one post. Past the
+  surface's retract window the old message cannot be removed by the bot; the new one
+  still goes out and the publication carries a warning asking for the old one to be
+  removed by hand. A retraction forgets the message ids, so the next publication of
+  that row has nothing to take down.
 
 ### The messenger post (Telegram and MAX)
 

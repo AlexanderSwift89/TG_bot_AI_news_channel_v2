@@ -70,7 +70,9 @@
 **Решение.** `SurfaceKindSpec.shares_version_with = "telegram"` у `MAX_SPEC`.
 `SurfaceService._resolve_body` при включённой поверхности Telegram отдаёт её
 override (первая по названию), собственный override MAX не читает;
-`describe()` возвращает `shared_from` и убирает `adapt`/`edit` из `actions`;
+`describe()` возвращает `shared_from` (кнопки «Адаптировать»/«Править версию»
+на карточке последователя кабинет направляет держателю —
+`surface-actions-after-publication-v1`);
 `ensure_own_version` отклоняет запись версии для MAX с 400. Без включённого
 Telegram MAX самостоятелен.
 

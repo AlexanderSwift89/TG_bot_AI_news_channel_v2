@@ -317,6 +317,7 @@ def test_a_shared_version_is_edited_where_it_lives(
     by_kind = {entry["kind"]: entry for entry in listed}
     assert by_kind["max"]["shared_from"]["surface_id"] == telegram_surface
     assert by_kind["max"]["kind_title_ru"] == "MAX"
-    assert "edit" not in by_kind["max"]["actions"]
+    # Both cards offer the buttons; the console sends MAX's to the holder.
+    assert "edit" in by_kind["max"]["actions"]
     assert "edit" in by_kind["telegram"]["actions"]
     assert by_kind["telegram"]["effective_body"] == approved_draft.body_ru

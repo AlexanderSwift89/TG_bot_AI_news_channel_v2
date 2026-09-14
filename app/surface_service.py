@@ -81,11 +81,16 @@ STATE_RETRACTED = "retracted"
 # What a moderator may do to a surface publication in each state. Mirrors the
 # shape of `app/state_machine.py` for drafts: the console asks rather than
 # deciding for itself, so one table answers both sides.
+# "publish" on a published row is a republication: the message already in the
+# channel is taken down and the current version goes out in its place (see
+# `dispatch_one`). Adapting and editing never stop being available -- a
+# moderator who spots a mistake after the post went out fixes the version and
+# republishes, in any state but the seconds a dispatch is in flight.
 SURFACE_ACTIONS: dict[str, tuple[str, ...]] = {
     STATE_IDLE: ("publish", "schedule", "adapt", "edit"),
     STATE_SCHEDULED: ("unschedule", "publish", "adapt", "edit"),
     STATE_CLAIMED: (),
-    STATE_PUBLISHED: ("retract", "adapt", "edit"),
+    STATE_PUBLISHED: ("publish", "retract", "adapt", "edit"),
     STATE_FAILED: ("publish", "schedule", "retry", "adapt", "edit"),
     STATE_RETRACTED: ("publish", "schedule", "adapt", "edit"),
 }
@@ -695,8 +700,10 @@ class SurfaceService:
 
         # The same resolution the dispatcher will do, so the console shows the
         # text that will actually go out -- and, for a surface that shares
-        # another's version, whose text that is. Such a surface gets no "adapt"
-        # or "edit": the version is edited where it lives.
+        # another's version, whose text that is. Such a surface keeps "adapt"
+        # and "edit" in its actions: the console routes them to the holder of
+        # the version (`shared_from`), so the buttons stay where the moderator
+        # is looking while the text stays one.
         entity = self._entity_row(entity_kind, entity_key)
         if entity is not None:
             effective_body, override, shared_from = self._resolve_body(
@@ -704,10 +711,7 @@ class SurfaceService:
             )
         else:
             effective_body, override, shared_from = "", None, None
-        actions = [
-            action for action in SURFACE_ACTIONS.get(state, ())
-            if shared_from is None or action not in ("adapt", "edit")
-        ]
+        actions = list(SURFACE_ACTIONS.get(state, ()))
 
         scheduled_at = record["scheduled_at"] if record is not None else None
         return {
@@ -878,6 +882,33 @@ class SurfaceService:
         return [int(row["id"]) for row in rows]
 
     @synchronized
+    def _previous_receipt(self, record: Any) -> PublicationReceipt | None:
+        """The message a republication has to take down first, if there is one."""
+
+        if not record["external_id"]:
+            return None
+        try:
+            followup_ids = json.loads(record["followup_ids_json"] or "[]")
+        except json.JSONDecodeError:
+            followup_ids = []
+        return PublicationReceipt(
+            external_id=str(record["external_id"]),
+            external_url=str(record["external_url"] or "") or None,
+            published_at=str(record["published_at"] or ""),
+            followup_ids=tuple(str(item) for item in followup_ids if item),
+        )
+
+    @synchronized
+    def _forget_message(self, record_id: int) -> None:
+        """The channel no longer has this message; stop pointing at it."""
+
+        self.db.conn.execute(
+            "UPDATE surface_publications SET external_id = NULL, external_url = NULL, "
+            "followup_ids_json = NULL, updated_at = ? WHERE id = ?",
+            (utc_now_naive().isoformat(), record_id),
+        )
+        self.db.conn.commit()
+
     def _prepare_dispatch(self, record: Any) -> tuple[Any, Any, Any]:
         account = self.account(str(record["surface_id"]))
         if account is None:
@@ -942,10 +973,26 @@ class SurfaceService:
         try:
             _account, publisher, payload = self._prepare_dispatch(record)
             rendered = publisher.render(payload)
+            # A republication replaces the message already in the channel: the
+            # old one is taken down before the new one goes out, so the channel
+            # never shows two versions of one post. Past the surface's window
+            # the old message cannot be removed by the bot; the new one still
+            # goes out -- that is what the moderator asked for -- and the
+            # publication says so, so someone removes the old one by hand.
+            warning = ""
+            previous = self._previous_receipt(record)
+            if previous is not None:
+                try:
+                    publisher.retract(previous)
+                except SurfaceError as exc:
+                    warning = f"прежнее сообщение не удалено ({exc}) — удалите его в канале вручную"
+                self._forget_message(int(record["id"]))
             receipt = publisher.publish(
                 rendered, idempotency_key=str(record["idempotency_key"] or "")
             )
             receipt.published_at = utc_now_naive().isoformat()
+            if warning:
+                receipt.warning = "; ".join(part for part in (warning, receipt.warning) if part)
         except TransientSurfaceError as exc:
             self._record_failure(record_id, str(exc), retryable=True, actor=actor)
             return {"record_id": record_id, "state": STATE_FAILED, "error": str(exc)}
@@ -1015,8 +1062,11 @@ class SurfaceService:
         publisher.retract(receipt)
 
         with self.db.lock:
+            # The identifiers go with the message: a later publication of this
+            # row must not try to take down what is already gone.
             self.db.conn.execute(
-                "UPDATE surface_publications SET state = ?, updated_at = ? WHERE id = ?",
+                "UPDATE surface_publications SET state = ?, external_id = NULL, external_url = NULL, "
+                "followup_ids_json = NULL, updated_at = ? WHERE id = ?",
                 (STATE_RETRACTED, utc_now_naive().isoformat(), int(record["id"])),
             )
             self.db.conn.commit()

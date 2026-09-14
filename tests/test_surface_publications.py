@@ -246,10 +246,8 @@ def test_max_publishes_the_telegram_version_verbatim(
         "surface_id": telegram_surface, "title": "@test_channel",
     }
     assert described["effective_body"] == "Заголовок\n\n🚀 Версия для мессенджеров."
-    # The version is edited where it lives; MAX offers neither button.
-    assert "adapt" not in described["actions"]
-    assert "edit" not in described["actions"]
-    assert "publish" in described["actions"]
+    # The buttons stay on the MAX card; the console routes them to the holder.
+    assert {"adapt", "edit", "publish"} <= set(described["actions"])
 
 
 def test_a_max_only_version_is_ignored_while_telegram_holds_the_shared_one(
@@ -287,7 +285,6 @@ def test_max_stands_alone_without_an_enabled_telegram_surface(
 
     assert payload.body == "Своя версия MAX."
     assert described["shared_from"] is None
-    assert {"adapt", "edit"} <= set(described["actions"])
 
 
 def test_the_console_is_told_what_kind_a_surface_is(
@@ -441,3 +438,137 @@ def test_a_digest_version_lives_apart_from_the_post_version(
 
     assert digest["has_override"] is True
     assert post["has_override"] is False
+
+
+# -- after publication, the work is not over -----------------------------------
+
+
+def test_every_settled_state_keeps_adapt_edit_and_publish() -> None:
+    """A mistake noticed after the post went out is fixed and republished, not lived with."""
+
+    from app.surface_service import STATE_FAILED, STATE_RETRACTED, SURFACE_ACTIONS
+
+    for state in (STATE_IDLE, STATE_SCHEDULED, STATE_PUBLISHED, STATE_FAILED, STATE_RETRACTED):
+        assert {"adapt", "edit", "publish"} <= set(SURFACE_ACTIONS[state]), state
+
+
+def test_republishing_takes_the_old_message_down_first(
+    surface_service: AINewsService, telegram_surface: str, approved_draft, monkeypatch
+) -> None:
+    from app.surfaces.base import PublicationReceipt
+
+    log: list[tuple[str, str]] = []
+
+    class _Channel(LocalPublisher):
+        counter = 0
+
+        def publish(self, rendered, *, idempotency_key):
+            _Channel.counter += 1
+            log.append(("publish", rendered.text[:20]))
+            return PublicationReceipt(external_id=f"msg-{_Channel.counter}", followup_ids=(f"reply-{_Channel.counter}",))
+
+        def retract(self, receipt):
+            log.append(("retract", receipt.external_id + "+" + ",".join(receipt.followup_ids)))
+
+    monkeypatch.setattr(
+        "app.surface_service.build_publisher",
+        lambda kind, *, secrets, config: _Channel(secrets=secrets, config=config),
+    )
+    first = surface_service.surfaces.publish_now(
+        surface_id=telegram_surface, entity_kind="post",
+        entity_key=approved_draft.draft_id, actor="moderator",
+    )
+    assert first["state"] == STATE_PUBLISHED
+    surface_service.surfaces.save_override(
+        surface_id=telegram_surface, entity_kind="post", entity_key=approved_draft.draft_id,
+        title=None, body="Исправленный заголовок\n\n🚀 Тезис.", image_url=None,
+        adapted_by="manual", actor="moderator",
+    )
+
+    second = surface_service.surfaces.publish_now(
+        surface_id=telegram_surface, entity_kind="post",
+        entity_key=approved_draft.draft_id, actor="moderator",
+    )
+
+    assert second["state"] == STATE_PUBLISHED
+    assert second["external_id"] == "msg-2"
+    assert second["last_error"] == ""
+    assert [kind for kind, _ in log] == ["publish", "retract", "publish"]
+    assert log[1] == ("retract", "msg-1+reply-1")
+    assert log[2][1].startswith("Исправленный")
+
+
+def test_a_republication_past_the_retract_window_still_goes_out_with_a_warning(
+    surface_service: AINewsService, telegram_surface: str, approved_draft, monkeypatch
+) -> None:
+    from app.surfaces.base import PublicationReceipt, SurfaceError
+
+    class _Strict(LocalPublisher):
+        counter = 0
+
+        def publish(self, rendered, *, idempotency_key):
+            _Strict.counter += 1
+            return PublicationReceipt(external_id=f"msg-{_Strict.counter}")
+
+        def retract(self, receipt):
+            raise SurfaceError("Telegram: срок отзыва истёк")
+
+    monkeypatch.setattr(
+        "app.surface_service.build_publisher",
+        lambda kind, *, secrets, config: _Strict(secrets=secrets, config=config),
+    )
+    surface_service.surfaces.publish_now(
+        surface_id=telegram_surface, entity_kind="post",
+        entity_key=approved_draft.draft_id, actor="moderator",
+    )
+
+    again = surface_service.surfaces.publish_now(
+        surface_id=telegram_surface, entity_kind="post",
+        entity_key=approved_draft.draft_id, actor="moderator",
+    )
+
+    assert again["state"] == STATE_PUBLISHED
+    assert again["external_id"] == "msg-2"
+    assert "прежнее сообщение не удалено" in again["last_error"]
+    assert "срок отзыва истёк" in again["last_error"]
+
+
+def test_a_retracted_row_forgets_its_message_so_the_next_publication_is_clean(
+    surface_service: AINewsService, telegram_surface: str, approved_draft, monkeypatch
+) -> None:
+    from app.surfaces.base import PublicationReceipt
+
+    retracted: list[str] = []
+
+    class _Channel(LocalPublisher):
+        counter = 0
+
+        def publish(self, rendered, *, idempotency_key):
+            _Channel.counter += 1
+            return PublicationReceipt(external_id=f"msg-{_Channel.counter}", external_url="https://t.me/c/1")
+
+        def retract(self, receipt):
+            retracted.append(receipt.external_id)
+
+    monkeypatch.setattr(
+        "app.surface_service.build_publisher",
+        lambda kind, *, secrets, config: _Channel(secrets=secrets, config=config),
+    )
+    surface_service.surfaces.publish_now(
+        surface_id=telegram_surface, entity_kind="post",
+        entity_key=approved_draft.draft_id, actor="moderator",
+    )
+    gone = surface_service.surfaces.retract(
+        surface_id=telegram_surface, entity_kind="post",
+        entity_key=approved_draft.draft_id, actor="moderator",
+    )
+    assert gone["external_id"] == "" and gone["external_url"] == ""
+    assert {"adapt", "edit", "publish"} <= set(gone["actions"])
+
+    surface_service.surfaces.publish_now(
+        surface_id=telegram_surface, entity_kind="post",
+        entity_key=approved_draft.draft_id, actor="moderator",
+    )
+
+    # Only the retraction the moderator asked for; the republication had nothing to take down.
+    assert retracted == ["msg-1"]

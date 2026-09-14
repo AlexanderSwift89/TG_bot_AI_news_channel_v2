@@ -216,9 +216,24 @@ def test_the_blocked_message_is_localized_and_says_what_to_do(document: str) -> 
 def test_publishing_and_retracting_ask_before_acting(document: str) -> None:
     """Both reach an audience; the UX review flagged that nothing else here does."""
 
-    assert 'window.confirm(t("surfaces.confirmPublish"' in document
+    assert 'entry.state === "published" ? "surfaces.confirmRepublish" : "surfaces.confirmPublish"' in document
     assert 'window.confirm(t("surfaces.confirmRetract"' in document
     assert "surfaces.confirmPublishAll" in document
+
+
+def test_a_published_row_still_offers_adapt_edit_and_a_republish(document: str) -> None:
+    """A mistake seen after the post went out is fixed on the same card.
+
+    The republish button says what it does ("Опубликовать заново"), and on a
+    card that carries another surface's version the adapt/edit buttons stay
+    where the moderator is looking while acting on the shared version.
+    """
+
+    assert '"surfaces.republish"' in document
+    assert '"surfaces.confirmRepublish"' in document
+    assert "function versionHolder(entry)" in document
+    assert "openSurfaceEditor(panel, versionHolder(entry));" in document
+    assert '"surfaces.actionForShared"' in document
 
 
 def test_the_pull_surface_caveat_is_shown_rather_than_assumed(document: str) -> None:
