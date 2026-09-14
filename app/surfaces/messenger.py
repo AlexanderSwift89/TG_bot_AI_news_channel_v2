@@ -6,10 +6,11 @@ decided once, here, and the two adapters differ only in how they measure a
 character and how long one message may be.
 
 The shape is one message: a bold headline, a handful of short theses (each
-led by an emoji, each separated by a blank line), a link to the site where
-the sources live, and the credit line. Its body -- headline and theses --
-must fit `MESSENGER_BODY_LIMIT`, an editorial budget well under either
-platform's cap.
+led by an emoji, each separated by a blank line), a link to the public
+archive card (`/?week=` plus `#post-{id}` / `#digest`, never a Dzen
+`/news/{date}-{id prefix}` slug), and the credit line. Its body -- headline
+and theses -- must fit `MESSENGER_BODY_LIMIT`, an editorial budget well under
+either platform's cap.
 
 The small things the two adapters would otherwise each keep a copy of --
 stripping markup before measuring, reading the request timeout the service

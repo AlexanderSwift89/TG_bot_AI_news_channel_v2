@@ -154,6 +154,7 @@ Change не отменяет `publication-surfaces-v1`, `max-surface-v1`,
 - **THEN** `RenderedPost.text` не содержит «Источники»
 - **AND** ни одно follow-up сообщение не формируется
 - **AND** ссылка «Читать на {host}» присутствует, если задан `public_url`
+- **AND** `href` для Telegram и MAX — архивная карточка `/?week={week_key}#post-{id}` (дайджест — `#digest`), не slug Дзена
 
 ### Requirement: Доставка ответов и их снятие (из messenger-post-format-v1)
 Новые публикации SHALL не отправлять ответы. Система SHALL по-прежнему
@@ -175,6 +176,6 @@ Change не отменяет `publication-surfaces-v1`, `max-surface-v1`,
 ответами.
 
 #### Scenario: Дайджест рендерится как пост
-- **WHEN** `build_payload` вызывается для `entity_kind=digest`
-- **THEN** `public_url` указывает на `/digest/{week_key}`
+- **WHEN** `build_payload` вызывается для `entity_kind=digest` на поверхности Telegram или MAX
+- **THEN** `public_url` указывает на `/?week={week_key}#digest`
 - **AND** `followups` пуст

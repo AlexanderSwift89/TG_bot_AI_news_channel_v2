@@ -27,7 +27,7 @@ def _payload(body: str, **overrides) -> SurfacePayload:
             {"title": "Google & DeepMind <обновили> Gemini", "url": "https://b.test/2"},
             {"title": "", "url": "https://c.test/3"},
         ],
-        public_url="https://ainewsdesk.ru/news/2026-09-07-abcdef12",
+        public_url="https://ainewsdesk.ru/?week=2026-09-13#post-42",
         topic="llm_and_agents",
         topic_label="LLM и агенты",
         credit="DeepSeek/Alice AI ART",
@@ -56,7 +56,10 @@ def test_the_post_is_headline_theses_and_a_link_to_the_site(telegram: TelegramPu
 
     assert rendered.text.startswith("<b>Тема: Заголовок дня</b>")
     assert "🚀 Первый тезис." in rendered.text
-    assert '<a href="https://ainewsdesk.ru/news/2026-09-07-abcdef12">Читать на ainewsdesk.ru</a>' in rendered.text
+    assert (
+        '<a href="https://ainewsdesk.ru/?week=2026-09-13#post-42">Читать на ainewsdesk.ru</a>'
+        in rendered.text
+    )
     assert rendered.text.endswith("<i>DeepSeek/Alice AI ART</i>")
 
 

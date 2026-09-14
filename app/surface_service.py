@@ -28,11 +28,12 @@ import hashlib
 import json
 import logging
 import uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from functools import wraps
 from typing import Any, Callable, TypeVar, cast
 from urllib.parse import urlsplit
 
+from app.calendar_logic import week_key_for_date
 from app.config import Settings
 from app.content_generation import LLM_TEXT_PROVIDERS, generated_by_label
 from app.db import Database
@@ -56,7 +57,9 @@ from app.surface_secrets import (
 )
 from app.surfaces import build_publisher, spec_for
 from app.surfaces.base import (
+    MAX_SPEC,
     SURFACE_KINDS,
+    TELEGRAM_SPEC,
     CredentialCheck,
     PublicationReceipt,
     SurfaceError,
@@ -71,6 +74,9 @@ ServiceMethod = TypeVar("ServiceMethod", bound=Callable[..., Any])
 
 ENTITY_POST = "post"
 ENTITY_DIGEST = "digest"
+# Messengers send a reader to the SPA archive. Dzen needs a resolvable
+# `/news/{slug}` page of its own, so it does not share this set.
+MESSENGER_KINDS = frozenset({TELEGRAM_SPEC.kind, MAX_SPEC.kind})
 
 STATE_IDLE = "idle"
 STATE_SCHEDULED = "scheduled"
@@ -173,6 +179,36 @@ def publication_slug(post_date: str, key: str) -> str:
     return f"{post_date}-{key[:8]}" if post_date else key[:8]
 
 
+def archive_week_key(post_date: str) -> str:
+    """Sunday ISO date of the week that contains `post_date`, or empty if it is not a day."""
+
+    if not post_date:
+        return ""
+    try:
+        return week_key_for_date(date.fromisoformat(post_date)).isoformat()
+    except ValueError:
+        return ""
+
+
+def reader_archive_url(
+    origin: str, *, week_key: str = "", fragment: str = ""
+) -> str:
+    """The shareable SPA address of a card on the public weekly archive.
+
+    The static REG.RU document only routes `/` and `/en/`. Query `week` plus a
+    `#post-{id}` / `#digest` hash is the same URL the «Поделиться» button copies.
+    A Dzen slug (`/news/{date}-{draft_id[:8]}`) is not a page on that site.
+    """
+
+    base = (origin or "").rstrip("/")
+    if not base:
+        return ""
+    if not week_key:
+        return f"{base}/"
+    url = f"{base}/?week={week_key}"
+    return f"{url}#{fragment}" if fragment else url
+
+
 class SurfaceService:
     """Everything about publishing to Telegram, Dzen and MAX.
 
@@ -208,6 +244,33 @@ class SurfaceService:
         if not base:
             return ""
         return f"{base}/digest/{week_key}"
+
+    def reader_origin(self) -> str:
+        """Origin of the public SPA — the site a messenger reader is sent to.
+
+        `FRONTEND_BASE_URL` is the REG.RU document (`ainewsdesk.ru`). Dzen may
+        address `/news/{slug}` on the API origin when that domain is the one
+        verified with it; a messenger post still names the brand site.
+        """
+
+        return (self.settings.frontend_base_url or self._public_base() or "").rstrip("/")
+
+    def reader_post_url(self, post_date: str, post_id: int | None) -> str:
+        week = archive_week_key(post_date)
+        fragment = f"post-{int(post_id)}" if post_id is not None else ""
+        return reader_archive_url(self.reader_origin(), week_key=week, fragment=fragment)
+
+    def reader_digest_url(self, week_key: str) -> str:
+        try:
+            parsed = date.fromisoformat(week_key)
+        except ValueError:
+            parsed = None
+        safe = parsed.isoformat() if parsed is not None and parsed.isoformat() == week_key else ""
+        return reader_archive_url(
+            self.reader_origin(),
+            week_key=safe,
+            fragment="digest" if safe else "",
+        )
 
     @synchronized
     def publication_by_slug(self, slug: str) -> Any:
@@ -621,16 +684,29 @@ class SurfaceService:
         headline = (body or "").strip().splitlines()[0] if (body or "").strip() else ""
         title = (override["title_override"] if override is not None else None) or headline
 
-        if entity_kind == ENTITY_DIGEST:
-            public_url = self.public_digest_url(entity_key)
-            post_date = str(metadata.get("week_key") or entity_key)
-        else:
-            post_date = str(entity["scheduled_post_date"] or "")
-            public_url = self.public_post_url(post_date, entity_key)
-
         published = self.db.conn.execute(
-            "SELECT created_at FROM published_posts WHERE draft_id = ?", (entity_key,)
+            "SELECT id, created_at, post_date FROM published_posts WHERE draft_id = ?",
+            (entity_key,),
         ).fetchone() if entity_kind == ENTITY_POST else None
+
+        for_messenger = str(row["kind"]) in MESSENGER_KINDS
+        if entity_kind == ENTITY_DIGEST:
+            public_url = (
+                self.reader_digest_url(entity_key)
+                if for_messenger
+                else self.public_digest_url(entity_key)
+            )
+        else:
+            post_date = str(
+                (published["post_date"] if published is not None else None)
+                or entity["scheduled_post_date"]
+                or ""
+            )
+            if for_messenger:
+                post_id = int(published["id"]) if published is not None else None
+                public_url = self.reader_post_url(post_date, post_id)
+            else:
+                public_url = self.public_post_url(post_date, entity_key)
 
         return SurfacePayload(
             entity_kind=entity_kind,
@@ -657,7 +733,8 @@ class SurfaceService:
     def site_host(self) -> str:
         """The bare host of the public site, for "Читать на ainewsdesk.ru"."""
 
-        return (urlsplit(self._public_base()).hostname or "") if self._public_base() else ""
+        origin = self.reader_origin()
+        return (urlsplit(origin).hostname or "") if origin else ""
 
     @synchronized
     def save_override(

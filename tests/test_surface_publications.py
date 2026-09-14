@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 
 from app.service import AINewsService
+from app.calendar_logic import week_key_for_date
 from app.surface_service import (
     STATE_IDLE,
     STATE_PUBLISHED,
@@ -18,7 +19,7 @@ from app.surface_service import (
 )
 from app.surfaces.local import LocalPublisher
 from app.time_utils import utc_now_naive
-from datetime import timedelta
+from datetime import date, timedelta
 
 
 @pytest.fixture()
@@ -307,6 +308,54 @@ def test_the_site_host_reaches_the_renderer(
     assert payload.site_host == "site.test"
 
 
+def _published_id(service: AINewsService, draft_id: str) -> int:
+    row = service.db.conn.execute(
+        "SELECT id FROM published_posts WHERE draft_id = ?", (draft_id,)
+    ).fetchone()
+    assert row is not None
+    return int(row["id"])
+
+
+def test_a_messenger_links_to_the_archive_card_not_the_dzen_slug(
+    surface_service: AINewsService, telegram_surface: str, max_surface: str, approved_draft
+) -> None:
+    """«Читать на …» opens the SPA card, never `/news/{date}-{draft prefix}`."""
+
+    post_date = "2026-09-07"
+    surface_service.publish_if_approved(approved_draft.draft_id, post_date)
+    post_id = _published_id(surface_service, approved_draft.draft_id)
+    week = week_key_for_date(date.fromisoformat(post_date)).isoformat()
+    expected = f"https://site.test/?week={week}#post-{post_id}"
+
+    telegram = surface_service.surfaces.build_payload(
+        surface_service.surfaces.account(telegram_surface), "post", approved_draft.draft_id
+    )
+    max_payload = surface_service.surfaces.build_payload(
+        surface_service.surfaces.account(max_surface), "post", approved_draft.draft_id
+    )
+
+    assert telegram.public_url == expected
+    assert max_payload.public_url == expected
+    assert "/news/" not in telegram.public_url
+    assert approved_draft.draft_id[:8] not in telegram.public_url
+    assert telegram.site_host == "site.test"
+
+
+def test_dzen_still_addresses_the_resolvable_slug_page(
+    surface_service: AINewsService, approved_draft
+) -> None:
+    post_date = "2026-09-07"
+    surface_service.publish_if_approved(approved_draft.draft_id, post_date)
+    dzen = _dzen_surface(surface_service)
+    payload = surface_service.surfaces.build_payload(
+        surface_service.surfaces.account(dzen), "post", approved_draft.draft_id
+    )
+    slug = publication_slug(post_date, approved_draft.draft_id)
+
+    assert payload.public_url == f"https://site.test/news/{slug}"
+    assert slug.endswith(approved_draft.draft_id[:8])
+
+
 def test_a_partial_delivery_is_published_with_a_warning_and_its_reply_ids(
     surface_service: AINewsService, telegram_surface: str, approved_draft, monkeypatch
 ) -> None:
@@ -398,7 +447,7 @@ def _digest_row(service: AINewsService, week_key: str = "2026-08-09") -> str:
 def test_a_digest_is_published_to_a_messenger_like_a_post(
     surface_service: AINewsService, telegram_surface: str, max_surface: str
 ) -> None:
-    """The same one message, addressed at the digest page rather than a post page."""
+    """The same one message, addressed at the archive digest card rather than a Dzen path."""
 
     from app.surfaces.telegram import TelegramPublisher
 
@@ -410,7 +459,7 @@ def test_a_digest_is_published_to_a_messenger_like_a_post(
         secrets={"bot_token": "1:AA"}, config={"chat_id": "@channel"}
     ).render(payload)
 
-    assert payload.public_url == "https://site.test/digest/2026-08-09"
+    assert payload.public_url == "https://site.test/?week=2026-08-09#digest"
     assert rendered.text.startswith("<b>Дайджест недели</b>")
     assert "Читать на site.test" in rendered.text
     assert rendered.followups == ()

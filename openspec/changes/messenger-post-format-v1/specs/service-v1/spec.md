@@ -33,6 +33,7 @@ Change не отменяет ни одного требования `publication
 - **WHEN** заголовок и тезисы занимают ровно 700 видимых знаков
 - **THEN** `RenderedPost.visible_length` равен 700 и `over_budget` ложен
 - **AND** текст содержит `<a href="{public_url}">Читать на {host}</a>` и `<i>{credit}</i>`
+- **AND** `public_url` для Telegram и MAX — адрес архивной карточки `/?week={week_key}#post-{id}` (дайджест — `#digest`), а не slug Дзена `/news/{date}-{prefix}`
 
 #### Scenario: Текст длиннее 700 отклоняется без обрезки
 - **WHEN** заголовок и тезисы занимают 701 видимый знак
@@ -150,8 +151,8 @@ Change не отменяет ни одного требования `publication
 дайджест» и публиковать дайджест теми же адаптерами с `entity_kind=digest`.
 
 #### Scenario: Дайджест рендерится как пост
-- **WHEN** `build_payload` вызывается для `entity_kind=digest`
-- **THEN** `public_url` указывает на страницу дайджеста `/digest/{week_key}`
+- **WHEN** `build_payload` вызывается для `entity_kind=digest` на поверхности Telegram или MAX
+- **THEN** `public_url` указывает на карточку архива `/?week={week_key}#digest`
 - **AND** источники недели уходят ответами по тем же правилам
 
 #### Scenario: Версия дайджеста отдельна от версии поста

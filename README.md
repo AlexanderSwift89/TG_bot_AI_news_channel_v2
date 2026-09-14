@@ -883,12 +883,16 @@ transient or final on the same rule as the image provider):
 
 1. **The post**, under its cover: a bold headline, three to five short theses each
    led by an emoji and separated by a blank line, a link "Читать на ainewsdesk.ru"
-   (host from `PUBLIC_SITE_BASE_URL`) and the credit line. Headline plus theses must
-   fit `MESSENGER_BODY_LIMIT = 700` visible characters -- an editorial budget well
-   under either platform cap. The site link and the credit are the service's own
-   lines and are not counted.
-2. **Sources stay on the site.** The reading link opens the canonical material, which
-   already lists them. The channel gets one message; there is no reply titled
+   (host from `FRONTEND_BASE_URL`, then `PUBLIC_SITE_BASE_URL`) and the credit line.
+   The `href` is the same address the archive **Share** button copies:
+   `https://ainewsdesk.ru/?week={week_key}#post-{id}` (Sunday digest — `#digest`).
+   It is not the Dzen slug `/news/{date}-{draft_id prefix}`: that path is a
+   server-rendered page for the feed, not a route on the static site. Headline plus
+   theses must fit `MESSENGER_BODY_LIMIT = 700` visible characters -- an editorial
+   budget well under either platform cap. The site link and the credit are the
+   service's own lines and are not counted.
+2. **Sources stay on the site.** The reading link opens the weekly-archive card,
+   which already lists them. The channel gets one message; there is no reply titled
    `Источники:`.
 
 **Адаптировать** is an author/editor loop for Telegram and MAX (`MESSENGER_EDITORIAL_REVIEW_MAX_ROUNDS`,

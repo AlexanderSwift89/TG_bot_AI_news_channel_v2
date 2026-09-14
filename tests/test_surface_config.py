@@ -107,6 +107,35 @@ def test_publications_stay_addressable_without_a_reader_domain() -> None:
     assert link.startswith("https://api.ainewsdesk.example/news/")
 
 
+def test_a_messenger_reader_url_prefers_the_frontend_origin() -> None:
+    """Dzen may live on the API domain; the channel still points at the SPA."""
+
+    from app.content_generation import ContentGenerator
+    from app.db import Database
+    from app.service import AINewsService
+
+    settings = _with_surfaces(
+        public_site_base_url="",
+        frontend_base_url="https://ainewsdesk.example",
+        content_provider="local",
+        image_provider="local",
+        source_provider="local",
+    )
+    service = AINewsService(
+        settings, Database(":memory:"), ContentGenerator(settings=settings)
+    )
+
+    dzen_link = service.surfaces.public_post_url("2026-09-08", "abcdef1234")
+    reader = service.surfaces.reader_post_url("2026-09-08", 42)
+
+    assert dzen_link.startswith("https://api.ainewsdesk.example/news/")
+    assert reader == "https://ainewsdesk.example/?week=2026-09-13#post-42"
+    assert service.surfaces.site_host() == "ainewsdesk.example"
+    assert service.surfaces.reader_digest_url("2026-08-09") == (
+        "https://ainewsdesk.example/?week=2026-08-09#digest"
+    )
+
+
 def test_production_refuses_only_when_no_origin_exists_at_all() -> None:
     """The condition the warning should have carried.
 

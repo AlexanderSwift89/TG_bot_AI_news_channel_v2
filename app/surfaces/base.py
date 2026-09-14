@@ -225,6 +225,8 @@ class SurfacePayload:
     image_url: str | None
     image_absolute_url: str | None
     source_links: list[dict[str, str]]
+    # Messengers: SPA archive `/?week={week_key}#post-{id}` (digest — `#digest`).
+    # Dzen: the resolvable `/news/{slug}` page the feed item points at.
     public_url: str
     topic: str
     topic_label: str

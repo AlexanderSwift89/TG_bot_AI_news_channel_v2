@@ -40,7 +40,7 @@ def _payload() -> SurfacePayload:
         image_url="/api/images/1",
         image_absolute_url="https://api.test/api/images/1",
         source_links=[{"title": "Источник", "url": "https://example.com/a"}],
-        public_url="https://site.test/news/2026-09-07-abcdef12",
+        public_url="https://site.test/?week=2026-09-13#post-42",
         topic="llm_and_agents",
         topic_label="LLM и агенты",
         credit="DeepSeek/Alice AI ART",
