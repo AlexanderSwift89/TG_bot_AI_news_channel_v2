@@ -865,12 +865,19 @@ buttons remain the site's own.
   surface's retract window the old message cannot be removed by the bot; the new one
   still goes out and the publication carries a warning asking for the old one to be
   removed by hand. A retraction forgets the message ids, so the next publication of
-  that row has nothing to take down.
+  that row has nothing to take down. **Запланировать везде** on a published row arms
+  the same replacement for later; cancelling that plan (`unschedule`) returns the row
+  to `published`, not `idle` -- the message is still in the channel, and the card
+  keeps offering **Снять публикацию** for it.
 
 ### The messenger post (Telegram and MAX)
 
 `app/surfaces/messenger.py` composes one shape for both messengers, so the two
-channels cannot drift apart:
+channels cannot drift apart -- and holds the small helpers both adapters would
+otherwise each keep a copy of: `plain_text` (markup stripped, entities unescaped,
+before either measure is taken), `request_timeout` (the per-call timeout the
+service hands over in `config`) and `api_error` (a transport failure classified as
+transient or final on the same rule as the image provider):
 
 1. **The post**, under its cover: a bold headline, three to five short theses each
    led by an emoji (the adaptation prompt asks the model for exactly that), a link
@@ -894,7 +901,10 @@ replies (`followup_ids_json`) and then the post.
 Two details of the Bot API limit are handled explicitly: it counts the text *after*
 entity parsing, so `<b>` and `<a href>` cost nothing, and it counts UTF-16 code units,
 so an astral emoji costs two. The post goes out as a photo caption (`sendPhoto`) or a
-message; the source replies as `sendMessage` with `reply_parameters`.
+message; the source replies as `sendMessage` with `reply_parameters`. Retraction is
+`deleteMessage` inside the 48-hour window the Bot API allows; the adapter checks the
+window itself (`ensure_retract_window`, as MAX and Dzen already did) so the console
+says «срок отзыва истёк» instead of relaying `MESSAGE_DELETE_FORBIDDEN`.
 
 ### MAX
 

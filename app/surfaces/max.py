@@ -25,17 +25,10 @@ client still fails closed.
 
 from __future__ import annotations
 
-import html
 import re
 from urllib.parse import quote
 
-from app.http_client import (
-    delete_json,
-    get_json,
-    is_transient_error,
-    post_json,
-    short_error,
-)
+from app.http_client import delete_json, get_json, post_json
 from app.surfaces.base import (
     MAX_SPEC,
     CredentialCheck,
@@ -43,30 +36,31 @@ from app.surfaces.base import (
     RenderedPost,
     SurfaceError,
     SurfacePayload,
-    TransientSurfaceError,
     ensure_retract_window,
 )
-from app.surfaces.messenger import render_messenger
+from app.surfaces.messenger import (
+    api_error,
+    plain_text,
+    render_messenger,
+    request_timeout,
+)
 
 API_BASE_URL = "https://platform-api2.max.ru"
 # One message, cover or not, may carry this many visible characters. The
 # source-list replies are cut to it.
 MESSAGE_LIMIT = MAX_SPEC.body_limit
 
-_TAG_RE = re.compile(r"<[^>]+>")
 _CHAT_ID_RE = re.compile(r"-?\d+")
 
 
 def visible_length(markup: str) -> int:
     """The length MAX will measure: visible characters, not UTF-16 code units.
 
-    Tags are removed because the API counts parsed text; entities are unescaped
-    because `&amp;` reaches the reader as one character. Unlike Telegram, the
-    4000-character cap is expressed in characters, so an astral emoji costs one.
+    Unlike Telegram, the 4000-character cap is expressed in characters, so an
+    astral emoji costs one.
     """
 
-    text = html.unescape(_TAG_RE.sub("", markup))
-    return len(text)
+    return len(plain_text(markup))
 
 
 def parse_chat_id(raw: str) -> int:
@@ -81,20 +75,6 @@ def parse_chat_id(raw: str) -> int:
             "Как узнать идентификатор — в руководстве настройки поверхностей."
         )
     return int(value)
-
-
-def _api_error(exc: BaseException) -> SurfaceError:
-    """Turn a transport failure into the right kind of surface error.
-
-    The classification is shared with Telegram and the image provider
-    (`is_transient_error`), so a 429 from MAX and a 429 from Telegram are
-    retried on the same rule rather than on two lists that drift apart.
-    """
-
-    message = short_error(exc)
-    if is_transient_error(message):
-        return TransientSurfaceError(message)
-    return SurfaceError(message)
 
 
 def _error_from_body(answer: dict[str, object]) -> str | None:
@@ -131,13 +111,7 @@ class MaxPublisher:
 
     def __init__(self, *, secrets: dict[str, str], config: dict[str, str], timeout: int = 30) -> None:
         self._token = (secrets.get("bot_token") or "").strip()
-        self._timeout = timeout
-        raw_timeout = (config.get("request_timeout") or "").strip()
-        if raw_timeout:
-            try:
-                self._timeout = int(raw_timeout)
-            except ValueError:
-                self._timeout = timeout
+        self._timeout = request_timeout(config, timeout)
         self._api_base_url = (config.get("api_base_url") or API_BASE_URL).rstrip("/")
         # Минцифры chain; see module docstring. Exposed so egress tests can pin
         # that the retry is on this adapter and nowhere else.
@@ -161,7 +135,7 @@ class MaxPublisher:
                 allow_insecure_retry=self._allow_insecure_retry,
             )
         except Exception as exc:  # noqa: BLE001 - reported as text, like every provider here
-            raise _api_error(exc) from exc
+            raise api_error(exc) from exc
 
     def _post(self, path: str, payload: dict[str, object]) -> dict[str, object]:
         try:
@@ -173,7 +147,7 @@ class MaxPublisher:
                 allow_insecure_retry=self._allow_insecure_retry,
             )
         except Exception as exc:  # noqa: BLE001
-            raise _api_error(exc) from exc
+            raise api_error(exc) from exc
         error = _error_from_body(answer)
         if error:
             raise SurfaceError(f"MAX: {error}")
@@ -188,7 +162,7 @@ class MaxPublisher:
                 allow_insecure_retry=self._allow_insecure_retry,
             )
         except Exception as exc:  # noqa: BLE001
-            raise _api_error(exc) from exc
+            raise api_error(exc) from exc
         error = _error_from_body(answer)
         if error:
             raise SurfaceError(f"MAX: {error}")

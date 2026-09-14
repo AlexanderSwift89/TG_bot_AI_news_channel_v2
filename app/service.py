@@ -3760,7 +3760,6 @@ class AINewsService:
         return result
 
     @synchronized
-    @synchronized
     def edit_weekly_digest(
         self,
         week_key: str,

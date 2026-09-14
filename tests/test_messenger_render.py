@@ -157,3 +157,42 @@ def test_a_split_respects_the_visible_limit_not_the_markup() -> None:
     for reply in replies:
         visible = html.unescape(re.sub(r"<[^>]+>", "", reply))
         assert len(visible) <= 1000
+
+
+# -- the helpers both adapters share -------------------------------------------
+
+
+def test_plain_text_strips_markup_and_unescapes_entities() -> None:
+    from app.surfaces.messenger import plain_text
+
+    assert plain_text('<b>Заголовок</b>\n<a href="https://x">A &amp; B</a>') == "Заголовок\nA & B"
+
+
+def test_the_two_measures_differ_only_in_the_unit() -> None:
+    """One astral emoji: two UTF-16 units for Telegram, one character for MAX."""
+
+    from app.surfaces import max as max_surface
+    from app.surfaces import telegram as telegram_surface
+
+    markup = "<b>🚀</b> &amp; x"
+    assert telegram_surface.visible_length(markup) == 6
+    assert max_surface.visible_length(markup) == 5
+
+
+def test_request_timeout_reads_the_service_value_and_survives_garbage() -> None:
+    from app.surfaces.messenger import request_timeout
+
+    assert request_timeout({"request_timeout": "45"}, 30) == 45
+    assert request_timeout({"request_timeout": ""}, 30) == 30
+    assert request_timeout({"request_timeout": "soon"}, 30) == 30
+    assert request_timeout({}, 30) == 30
+
+
+def test_api_error_classifies_transient_failures_the_same_for_both_messengers() -> None:
+    from app.surfaces.base import SurfaceError, TransientSurfaceError
+    from app.surfaces.messenger import api_error
+
+    transient = api_error(RuntimeError("HTTP 429: Too Many Requests"))
+    assert isinstance(transient, TransientSurfaceError)
+    final = api_error(RuntimeError("HTTP 400: chat not found"))
+    assert isinstance(final, SurfaceError) and not isinstance(final, TransientSurfaceError)

@@ -13,26 +13,78 @@ either platform's cap. The second is the source list, sent as a reply to the
 first, where every source keeps its full title exactly as the site shows it.
 Titles cost nothing against the post's budget because they are not in the
 post, and a digest with fifty sources simply gets more than one reply.
+
+The small things the two adapters would otherwise each keep a copy of --
+stripping markup before measuring, reading the request timeout the service
+hands over, turning a transport failure into the right kind of surface error
+-- live here too, so a fix in one messenger cannot miss the other.
 """
 
 from __future__ import annotations
 
 import html
+import re
 from typing import Callable
 
+from app.http_client import is_transient_error, short_error
 from app.surfaces.base import (
     MESSENGER_BODY_LIMIT,
     RenderedPost,
     SurfaceError,
     SurfacePayload,
+    TransientSurfaceError,
 )
 
 SOURCES_HEADING = "Источники:"
 SOURCES_CONTINUED_HEADING = "Источники (продолжение):"
 
+_TAG_RE = re.compile(r"<[^>]+>")
+
 
 def escape(value: str) -> str:
     return html.escape(value or "", quote=True)
+
+
+def plain_text(markup: str) -> str:
+    """The text a reader sees: tags removed, entities unescaped.
+
+    Both Bot APIs count the text *after* entity parsing, so `<b>` and `<a
+    href>` cost nothing and `&amp;` reaches the reader as one character. What
+    differs between them is the unit -- UTF-16 code units for Telegram,
+    characters for MAX -- and that stays with each adapter's `visible_length`.
+    """
+
+    return html.unescape(_TAG_RE.sub("", markup))
+
+
+def request_timeout(config: dict[str, str], default: int) -> int:
+    """The per-call timeout the service passes in `config["request_timeout"]`.
+
+    It arrives as a string because everything in `config` does; a value that
+    is not a number falls back to the default rather than refusing the surface.
+    """
+
+    raw = (config.get("request_timeout") or "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def api_error(exc: BaseException) -> SurfaceError:
+    """Turn a transport failure into the right kind of surface error.
+
+    The classification is shared with the image provider (`is_transient_error`),
+    so a 429 from Telegram, from MAX and from the image API are retried on the
+    same rule rather than on lists that drift apart.
+    """
+
+    message = short_error(exc)
+    if is_transient_error(message):
+        return TransientSurfaceError(message)
+    return SurfaceError(message)
 
 
 def render_messenger(

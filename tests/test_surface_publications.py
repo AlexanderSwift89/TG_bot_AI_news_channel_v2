@@ -572,3 +572,50 @@ def test_a_retracted_row_forgets_its_message_so_the_next_publication_is_clean(
 
     # Only the retraction the moderator asked for; the republication had nothing to take down.
     assert retracted == ["msg-1"]
+
+
+def test_cancelling_a_scheduled_republication_returns_the_row_to_published(
+    surface_service: AINewsService, telegram_surface: str, approved_draft, fake_transport
+) -> None:
+    """The channel still has the message, so the state must say so -- and offer «Снять»."""
+
+    from app.surface_service import SURFACE_ACTIONS
+
+    assert "schedule" in SURFACE_ACTIONS[STATE_PUBLISHED]
+    published = surface_service.surfaces.publish_now(
+        surface_id=telegram_surface, entity_kind="post",
+        entity_key=approved_draft.draft_id, actor="moderator",
+    )
+    assert published["state"] == STATE_PUBLISHED and published["external_id"]
+
+    armed = surface_service.surfaces.schedule(
+        surface_id=telegram_surface, entity_kind="post",
+        entity_key=approved_draft.draft_id, publish_at=utc_now_naive() + timedelta(hours=3),
+    )
+    assert armed["state"] == STATE_SCHEDULED
+    assert armed["external_id"] == published["external_id"]
+
+    back = surface_service.surfaces.unschedule(
+        surface_id=telegram_surface, entity_kind="post", entity_key=approved_draft.draft_id,
+    )
+
+    assert back["state"] == STATE_PUBLISHED
+    assert back["external_id"] == published["external_id"]
+    assert "retract" in back["actions"]
+    assert back["scheduled_at"] == ""
+
+
+def test_cancelling_a_schedule_that_never_went_out_returns_to_idle(
+    surface_service: AINewsService, telegram_surface: str, approved_draft, fake_transport
+) -> None:
+    surface_service.surfaces.schedule(
+        surface_id=telegram_surface, entity_kind="post",
+        entity_key=approved_draft.draft_id, publish_at=utc_now_naive() + timedelta(hours=3),
+    )
+
+    back = surface_service.surfaces.unschedule(
+        surface_id=telegram_surface, entity_kind="post", entity_key=approved_draft.draft_id,
+    )
+
+    assert back["state"] == STATE_IDLE
+    assert "retract" not in back["actions"]

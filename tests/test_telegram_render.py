@@ -257,3 +257,43 @@ def test_a_reply_already_deleted_by_hand_does_not_block_the_retraction(
     publisher.retract(PublicationReceipt(external_id="7", followup_ids=("8", "9")))
 
     assert deleted == [9, 7]
+
+
+def test_retract_past_48_hours_is_refused_before_the_api_is_called(
+    publisher: TelegramPublisher, monkeypatch
+) -> None:
+    """The console promises «срок отзыва истёк», not MESSAGE_DELETE_FORBIDDEN."""
+
+    from datetime import timedelta
+
+    from app.surfaces.base import PublicationReceipt
+    from app.time_utils import utc_now_naive
+
+    monkeypatch.setattr(
+        "app.surfaces.telegram.post_json",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("must not call Telegram")),
+    )
+    old = (utc_now_naive() - timedelta(hours=49)).isoformat()
+
+    with pytest.raises(SurfaceError, match="срок отзыва истёк.*48 ч"):
+        publisher.retract(PublicationReceipt(external_id="7", published_at=old))
+
+
+def test_retract_inside_48_hours_still_goes_to_the_api(
+    publisher: TelegramPublisher, monkeypatch
+) -> None:
+    from datetime import timedelta
+
+    from app.surfaces.base import PublicationReceipt
+    from app.time_utils import utc_now_naive
+
+    deleted: list[int] = []
+    monkeypatch.setattr(
+        "app.surfaces.telegram.post_json",
+        lambda url, payload, **kwargs: deleted.append(payload["message_id"]) or {"ok": True, "result": True},
+    )
+    recent = (utc_now_naive() - timedelta(hours=47)).isoformat()
+
+    publisher.retract(PublicationReceipt(external_id="7", published_at=recent))
+
+    assert deleted == [7]

@@ -7,9 +7,10 @@ measures text and how it is delivered.
 
 Two details about the limit are easy to get wrong and are handled explicitly
 below. Bot API counts the text *after* entity parsing, so `<b>` and `<a href>`
-cost nothing; and it counts UTF-16 code units, so an emoji outside the BMP
-costs two. Measuring `len(html_string)` would be wrong twice over -- too strict
-on markup, too lenient on emoji.
+cost nothing (`messenger.plain_text` strips them for both messengers); and it
+counts UTF-16 code units, so an emoji outside the BMP costs two. Measuring
+`len(html_string)` would be wrong twice over -- too strict on markup, too
+lenient on emoji.
 
 `post_json` and `get_json` are imported as module attributes on purpose: tests
 replace `app.surfaces.telegram.post_json`, the same seam the content providers
@@ -19,51 +20,38 @@ already use.
 from __future__ import annotations
 
 import html
-import re
 
-from app.http_client import get_json, is_transient_error, post_json, short_error
+from app.http_client import get_json, post_json, short_error
 from app.surfaces.base import (
+    TELEGRAM_SPEC,
     CredentialCheck,
     PublicationReceipt,
     RenderedPost,
     SurfaceError,
     SurfacePayload,
-    TransientSurfaceError,
+    ensure_retract_window,
 )
-from app.surfaces.messenger import render_messenger
+from app.surfaces.messenger import (
+    api_error,
+    plain_text,
+    render_messenger,
+    request_timeout,
+)
 
 API_BASE_URL = "https://api.telegram.org"
 # A text message (as opposed to a photo caption) may carry this many visible
 # characters. The source-list replies are cut to it.
 MESSAGE_LIMIT = 4096
 
-_TAG_RE = re.compile(r"<[^>]+>")
-
 
 def visible_length(markup: str) -> int:
     """The length Telegram will measure, in the units Telegram measures it in.
 
-    Tags are removed because the API counts parsed text; entities are unescaped
-    because `&amp;` reaches the reader as one character; and the count is taken
-    in UTF-16 code units because that is what the Bot API limit is expressed in.
+    The count is taken in UTF-16 code units because that is what the Bot API
+    limit is expressed in: an emoji outside the BMP costs two.
     """
 
-    text = html.unescape(_TAG_RE.sub("", markup))
-    return len(text.encode("utf-16-le")) // 2
-
-
-def _api_error(exc: BaseException) -> SurfaceError:
-    """Turn a transport failure into the right kind of surface error.
-
-    The classification is shared with the image provider (`is_transient_error`),
-    so a 429 from Telegram and a 429 from the image API are retried on the same
-    rule rather than on two lists that drift apart.
-    """
-
-    message = short_error(exc)
-    if is_transient_error(message):
-        return TransientSurfaceError(message)
-    return SurfaceError(message)
+    return len(plain_text(markup).encode("utf-16-le")) // 2
 
 
 class TelegramPublisher:
@@ -72,13 +60,7 @@ class TelegramPublisher:
     def __init__(self, *, secrets: dict[str, str], config: dict[str, str], timeout: int = 30) -> None:
         self._token = (secrets.get("bot_token") or "").strip()
         self._chat_id = (config.get("chat_id") or "").strip()
-        self._timeout = timeout
-        raw_timeout = (config.get("request_timeout") or "").strip()
-        if raw_timeout:
-            try:
-                self._timeout = int(raw_timeout)
-            except ValueError:
-                self._timeout = timeout
+        self._timeout = request_timeout(config, timeout)
         # Both come from the service, not from the credential form: reaching
         # Telegram from a network that blocks it is an infrastructure decision
         # made once for the installation, not per channel -- and a proxy URL may
@@ -100,7 +82,7 @@ class TelegramPublisher:
                 self._url(method), payload, timeout=self._timeout, proxy=self._proxy
             )
         except Exception as exc:  # noqa: BLE001 - reported as text, like every provider here
-            raise _api_error(exc) from exc
+            raise api_error(exc) from exc
         if not answer.get("ok"):
             raise SurfaceError(f"Telegram: {answer.get('description') or 'запрос отклонён'}")
         result = answer.get("result")
@@ -230,6 +212,14 @@ class TelegramPublisher:
     def retract(self, receipt: PublicationReceipt) -> None:
         if not receipt.external_id:
             raise SurfaceError("Telegram: нечего удалять — нет идентификатора сообщения")
+        # Past 48 hours `deleteMessage` answers MESSAGE_DELETE_FORBIDDEN; the
+        # console promises "срок отзыва истёк" instead, the same as MAX and
+        # Dzen say, so the window is checked here before the call is made.
+        ensure_retract_window(
+            receipt.published_at,
+            hours=TELEGRAM_SPEC.retract_window_hours,
+            surface="Telegram",
+        )
         # Replies first: if the post itself refuses to go, the channel is not
         # left with a dangling "Источники" under nothing. A reply that is
         # already gone (deleted by hand) must not keep the post in the channel.

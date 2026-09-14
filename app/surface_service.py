@@ -57,6 +57,7 @@ from app.surface_secrets import (
 from app.surfaces import build_publisher, spec_for
 from app.surfaces.base import (
     SURFACE_KINDS,
+    CredentialCheck,
     PublicationReceipt,
     SurfaceError,
     SurfacePayload,
@@ -83,14 +84,16 @@ STATE_RETRACTED = "retracted"
 # deciding for itself, so one table answers both sides.
 # "publish" on a published row is a republication: the message already in the
 # channel is taken down and the current version goes out in its place (see
-# `dispatch_one`). Adapting and editing never stop being available -- a
-# moderator who spots a mistake after the post went out fixes the version and
-# republishes, in any state but the seconds a dispatch is in flight.
+# `dispatch_one`); "schedule" is the same replacement at a later moment, which
+# is what "запланировать везде" asks of a surface that already went out.
+# Adapting and editing never stop being available -- a moderator who spots a
+# mistake after the post went out fixes the version and republishes, in any
+# state but the seconds a dispatch is in flight.
 SURFACE_ACTIONS: dict[str, tuple[str, ...]] = {
     STATE_IDLE: ("publish", "schedule", "adapt", "edit"),
     STATE_SCHEDULED: ("unschedule", "publish", "adapt", "edit"),
     STATE_CLAIMED: (),
-    STATE_PUBLISHED: ("publish", "retract", "adapt", "edit"),
+    STATE_PUBLISHED: ("publish", "schedule", "retract", "adapt", "edit"),
     STATE_FAILED: ("publish", "schedule", "retry", "adapt", "edit"),
     STATE_RETRACTED: ("publish", "schedule", "adapt", "edit"),
 }
@@ -436,7 +439,7 @@ class SurfaceService:
         try:
             verdict = publisher.check()
         except SurfaceError as exc:
-            verdict = type("V", (), {"ok": False, "detail": str(exc), "account_label": ""})()
+            verdict = CredentialCheck(ok=False, detail=str(exc))
 
         with self.db.lock:
             self.db.conn.execute(
@@ -519,6 +522,7 @@ class SurfaceService:
         """
 
         holder = self._version_holder(row)
+        shared: dict[str, str] | None = None
         if holder is not None:
             holder_spec = spec_for(str(holder["kind"]))
             shared = {
@@ -528,12 +532,10 @@ class SurfaceService:
                 "surface_id": str(holder["surface_id"]),
                 "title": str(holder["title"]),
             }
-            override = self._override(str(holder["surface_id"]), entity_kind, entity_key)
-            body = (override["body_override"] if override is not None else None) or entity["body_ru"]
-            return str(body or ""), override, shared
-        override = self._override(str(row["surface_id"]), entity_kind, entity_key)
+        source = holder if holder is not None else row
+        override = self._override(str(source["surface_id"]), entity_kind, entity_key)
         body = (override["body_override"] if override is not None else None) or entity["body_ru"]
-        return str(body or ""), override, None
+        return str(body or ""), override, shared
 
     def build_payload(self, row: Any, entity_kind: str, entity_key: str) -> SurfacePayload:
         """Resolve canonical content plus overrides into one payload.
@@ -778,13 +780,22 @@ class SurfaceService:
 
     @synchronized
     def unschedule(self, *, surface_id: str, entity_kind: str, entity_key: str) -> dict[str, Any]:
+        """Disarm the moment. The state goes back to what the channel shows.
+
+        A scheduled republication still has its message in the channel, so
+        cancelling it returns the row to `published` -- with "retract" on
+        offer -- rather than to `idle`, which would hide a live message behind
+        a state that says nothing was ever sent.
+        """
+
         row = self._record(surface_id, entity_kind, entity_key)
         if row is None or str(row["state"]) != STATE_SCHEDULED:
             raise ValueError("surface publication is not scheduled")
+        restored = STATE_PUBLISHED if row["external_id"] else STATE_IDLE
         self.db.conn.execute(
             "UPDATE surface_publications SET state = ?, scheduled_at = NULL, updated_at = ? "
             "WHERE surface_id = ? AND entity_kind = ? AND entity_key = ?",
-            (STATE_IDLE, utc_now_naive().isoformat(), surface_id, entity_kind, entity_key),
+            (restored, utc_now_naive().isoformat(), surface_id, entity_kind, entity_key),
         )
         self.db.conn.commit()
         return self.describe(surface_id, entity_kind, entity_key)
@@ -1048,16 +1059,7 @@ class SurfaceService:
             if str(record["state"]) != STATE_PUBLISHED:
                 raise ValueError("surface publication is not published")
             publisher = self._publisher(account)
-            try:
-                followup_ids = json.loads(record["followup_ids_json"] or "[]")
-            except json.JSONDecodeError:
-                followup_ids = []
-            receipt = PublicationReceipt(
-                external_id=str(record["external_id"] or ""),
-                external_url=str(record["external_url"] or "") or None,
-                published_at=str(record["published_at"] or ""),
-                followup_ids=tuple(str(item) for item in followup_ids if item),
-            )
+            receipt = self._previous_receipt(record) or PublicationReceipt(external_id="")
 
         publisher.retract(receipt)
 
