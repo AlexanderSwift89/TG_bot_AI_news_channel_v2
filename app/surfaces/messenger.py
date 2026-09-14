@@ -5,14 +5,11 @@ and the editorial rule is that a post reads the same in both. So the shape is
 decided once, here, and the two adapters differ only in how they measure a
 character and how long one message may be.
 
-The shape is two messages. The first is the post: a bold headline, a handful
-of short theses (the adaptation prompt asks the model to lead each with an
-emoji), a link to the site and the credit line. Its body -- headline and
-theses -- must fit `MESSENGER_BODY_LIMIT`, an editorial budget well under
-either platform's cap. The second is the source list, sent as a reply to the
-first, where every source keeps its full title exactly as the site shows it.
-Titles cost nothing against the post's budget because they are not in the
-post, and a digest with fifty sources simply gets more than one reply.
+The shape is one message: a bold headline, a handful of short theses (each
+led by an emoji, each separated by a blank line), a link to the site where
+the sources live, and the credit line. Its body -- headline and theses --
+must fit `MESSENGER_BODY_LIMIT`, an editorial budget well under either
+platform's cap.
 
 The small things the two adapters would otherwise each keep a copy of --
 stripping markup before measuring, reading the request timeout the service
@@ -34,9 +31,6 @@ from app.surfaces.base import (
     SurfacePayload,
     TransientSurfaceError,
 )
-
-SOURCES_HEADING = "Источники:"
-SOURCES_CONTINUED_HEADING = "Источники (продолжение):"
 
 _TAG_RE = re.compile(r"<[^>]+>")
 
@@ -94,13 +88,15 @@ def render_messenger(
     measure: Callable[[str], int],
     message_limit: int,
 ) -> RenderedPost:
-    """Compose the post and its source-list replies.
+    """Compose the post. Sources stay on the site behind the reading link.
 
     `measure` is the surface's own notion of visible length (UTF-16 units for
-    Telegram, characters for MAX) and `message_limit` is what one message of
-    that surface may hold; both are applied to visible text, never to markup.
+    Telegram, characters for MAX). `message_limit` is unused: there is no
+    follow-up to pack, but both adapters still pass it so their `render`
+    signatures stay aligned.
     """
 
+    del message_limit
     lines = [line.strip() for line in (payload.body or "").splitlines() if line.strip()]
     if not lines:
         raise SurfaceError(f"{surface}: пустой текст публикации")
@@ -128,44 +124,5 @@ def render_messenger(
         visible_length=measure(body_markup),
         limit=MESSENGER_BODY_LIMIT,
         image_url=payload.image_absolute_url,
-        followups=tuple(
-            render_sources(payload.source_links or [], measure=measure, message_limit=message_limit)
-        ),
+        followups=(),
     )
-
-
-def render_sources(
-    source_links: list[dict[str, str]],
-    *,
-    measure: Callable[[str], int],
-    message_limit: int,
-) -> list[str]:
-    """The source list as one or more messages, each within `message_limit`.
-
-    Every source is a numbered line whose link text is its title -- the same
-    title the site shows -- or its address when the title is missing. The
-    numbering runs across messages, so a reader of the second reply knows it
-    continues the first.
-    """
-
-    items = [
-        f'{index}. <a href="{escape(link["url"])}">{escape(link.get("title") or link["url"])}</a>'
-        for index, link in enumerate(
-            [link for link in source_links if isinstance(link, dict) and link.get("url")],
-            start=1,
-        )
-    ]
-    if not items:
-        return []
-
-    messages: list[str] = []
-    current: list[str] = [SOURCES_HEADING]
-    for item in items:
-        candidate = "\n".join([*current, item])
-        if len(current) > 1 and measure(candidate) > message_limit:
-            messages.append("\n".join(current))
-            current = [SOURCES_CONTINUED_HEADING, item]
-        else:
-            current.append(item)
-    messages.append("\n".join(current))
-    return messages

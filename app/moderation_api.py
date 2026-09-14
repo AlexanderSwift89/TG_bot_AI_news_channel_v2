@@ -230,6 +230,14 @@ class SurfaceContentRequest(BaseModel):
     image_url: str | None = None
 
 
+class SurfaceReviewRequest(BaseModel):
+    """Extra messenger editorial cycles on a saved Telegram/MAX version."""
+
+    entity_kind: str = Field(default="post", pattern="^(post|digest)$")
+    rounds: int = Field(default=1, ge=1, le=MAX_MANUAL_REVIEW_ROUNDS)
+    request_id: str | None = None
+
+
 class SurfacePublishRequest(BaseModel):
     """Publish or schedule on one or more surfaces.
 
@@ -912,6 +920,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         if detail in {
             "draft has no Russian text to review",
             "digest has no Russian text to review",
+            "surface version has no text to review",
         }:
             return status.HTTP_409_CONFLICT
         if detail.endswith("no public posts to build a digest from"):
@@ -4318,6 +4327,42 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             )
         except SURFACE_ERRORS as exc:
             raise _surface_error(exc) from exc
+
+    @app.post("/api/moderation/{entity_key}/surfaces/{surface_id}/review")
+    def review_surface_content(
+        entity_key: str,
+        surface_id: str,
+        payload: SurfaceReviewRequest,
+        request: Request,
+        auth: AuthContext = Depends(moderator_auth),
+    ) -> dict[str, object]:
+        _verify_browser_origin(request)
+        request_id = payload.request_id or f"web-surface-review-{time_ns()}"
+        try:
+            result = service.surfaces.review(
+                surface_id=surface_id,
+                entity_kind=payload.entity_kind,
+                entity_key=entity_key,
+                actor=auth.audit_actor,
+                rounds=payload.rounds,
+                request_id=request_id,
+            )
+        except SURFACE_ERRORS as exc:
+            raise _surface_error(exc) from exc
+        if result.get("body_changed"):
+            message = (
+                f"editorial review ran {result['rounds']} round(s); the version was revised"
+            )
+        else:
+            message = (
+                f"editorial review ran {result['rounds']} round(s); the editor left the text as it was"
+            )
+        return {
+            **result,
+            "request_id": request_id,
+            "action": "review",
+            "message": message,
+        }
 
     @app.post("/api/moderation/{entity_key}/surfaces/publish")
     def publish_to_surfaces(

@@ -318,7 +318,7 @@ def test_a_partial_delivery_is_published_with_a_warning_and_its_reply_ids(
         def publish(self, rendered, *, idempotency_key):
             return PublicationReceipt(
                 external_id="main-1", followup_ids=("reply-1",),
-                warning="пост отправлен, но список источников (2 из 2) не доставлен: flood",
+                warning="пост отправлен, но ответ (2 из 2) не доставлен: flood",
             )
 
     monkeypatch.setattr(
@@ -398,7 +398,7 @@ def _digest_row(service: AINewsService, week_key: str = "2026-08-09") -> str:
 def test_a_digest_is_published_to_a_messenger_like_a_post(
     surface_service: AINewsService, telegram_surface: str, max_surface: str
 ) -> None:
-    """Same two messages, addressed at the digest page rather than a post page."""
+    """The same one message, addressed at the digest page rather than a post page."""
 
     from app.surfaces.telegram import TelegramPublisher
 
@@ -413,8 +413,7 @@ def test_a_digest_is_published_to_a_messenger_like_a_post(
     assert payload.public_url == "https://site.test/digest/2026-08-09"
     assert rendered.text.startswith("<b>Дайджест недели</b>")
     assert "Читать на site.test" in rendered.text
-    assert rendered.followups[0].startswith("Источники:\n1. ")
-    assert '2. <a href="https://b.test/2">Второй источник</a>' in rendered.followups[0]
+    assert rendered.followups == ()
 
     described = surface_service.surfaces.describe_all("digest", week_key)
     # The holder of the shared version first, then the surface that follows it.

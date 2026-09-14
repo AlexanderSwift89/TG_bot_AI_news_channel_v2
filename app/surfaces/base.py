@@ -55,7 +55,7 @@ class SurfaceKindSpec:
     # How many *visible* characters the rendered body may occupy on this surface.
     body_limit: int
     # What the adaptation prompt is asked to hit. Below `body_limit` because the
-    # credit line and the source links are added after the model is done.
+    # credit line is added after the model is done.
     adapt_budget: int
     title_limit: int
     secret_fields: tuple[SurfaceField, ...]
@@ -77,9 +77,7 @@ class SurfaceKindSpec:
 
 
 # One text for every messenger: a headline, a handful of emoji-led theses and a
-# link to the site, all inside 700 visible characters. The source list is not
-# in this budget because it is not in this message -- it follows as a reply of
-# its own, where every source keeps its full title.
+# link to the site, all inside 700 visible characters. Sources stay on the site.
 MESSENGER_BODY_LIMIT = 700
 
 TELEGRAM_SPEC = SurfaceKindSpec(
@@ -245,9 +243,9 @@ class RenderedPost:
     knows which of its own characters are markup, and the caller has to be able
     to report "1120 of 1024" without parsing HTML a second time.
 
-    `followups` are messages sent right after `text`, as replies to it: the
-    messenger surfaces put the source list there. Each is already cut to the
-    surface's per-message limit by the renderer.
+    `followups` are messages sent right after `text`, as replies to it.
+    Current messenger posts send none; the field remains so retract can still
+    delete leftover replies from older publications.
     """
 
     text: str

@@ -273,6 +273,7 @@ IMAGE_REQUIRED=true
 ```dotenv
 EDITORIAL_REVIEW_ENABLED=true
 EDITORIAL_REVIEW_MAX_ROUNDS=2
+MESSENGER_EDITORIAL_REVIEW_MAX_ROUNDS=3
 EDITORIAL_REVIEW_MIN_SCORE=4
 EDITORIAL_REVIEW_PROVIDER=same
 EDITORIAL_FACT_CHECK_ENABLED=true
@@ -285,6 +286,11 @@ EDITORIAL_FACT_CHECK_ENABLED=true
 приходит на первом или втором раунде. Аварийный выключатель —
 `EDITORIAL_REVIEW_MAX_ROUNDS=0`: цикл отключается полностью, поведение
 возвращается к прежнему.
+
+Адаптация Telegram/MAX после авторского rewrite проходит **свой** цикл
+редактора канала (`MESSENGER_EDITORIAL_REVIEW_MAX_ROUNDS`, по умолчанию 3,
+потолок 3). Это не меняет бюджет сайтной генерации. Дзен остаётся одним
+вызовом. Дополнительные циклы версии — кнопка в диалоге, 1–5 за запрос.
 
 **Кросс-модель.** `EDITORIAL_REVIEW_PROVIDER=deepseek|gigachat` назначает
 редактором другую модель — разные модели ловят разные ошибки. Для этого нужен

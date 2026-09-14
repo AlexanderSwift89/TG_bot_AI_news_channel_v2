@@ -61,6 +61,10 @@ class Settings(BaseSettings):
     # it needs that provider's credentials, so it stays opt-in.
     editorial_review_provider: Literal["same", "deepseek", "gigachat"] = "same"
     editorial_fact_check_enabled: bool = True
+    # Unattended editorial budget for a Telegram/MAX adaptation. Independent of
+    # the site post's `editorial_review_max_rounds`: a channel version is shorter
+    # and needs a dedicated round count. `0` restores the single-shot rewrite.
+    messenger_editorial_review_max_rounds: int = Field(default=3, ge=0, le=3)
     daily_topics: list[str] = Field(
         default_factory=lambda: [
             "llm_and_agents",

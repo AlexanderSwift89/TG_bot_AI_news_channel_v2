@@ -78,8 +78,8 @@ def test_publish_sends_html_with_the_cover_url(monkeypatch) -> None:
     publisher = _publisher()
     receipt = publisher.publish(publisher.render(_payload()), idempotency_key="k")
 
-    # The post, then the source list as a reply to it.
-    assert len(seen) == 2
+    # One message: the post under its cover. Sources stay on the site.
+    assert len(seen) == 1
     call = seen[0]
     assert f"chat_id={CHAT_ID}" in call["url"]
     assert "disable_link_preview=true" in call["url"]
@@ -93,10 +93,10 @@ def test_publish_sends_html_with_the_cover_url(monkeypatch) -> None:
     assert call["payload"]["attachments"][0]["payload"]["url"] == "https://api.test/api/images/1"
     assert receipt.external_id == "mid-42"
     assert receipt.external_url == "https://max.ru/c/post/42"
-    assert receipt.followup_ids == ("mid-42",)
+    assert receipt.followup_ids == ()
 
 
-def test_the_source_list_is_a_reply_to_the_post(monkeypatch) -> None:
+def test_publish_does_not_send_a_source_followup(monkeypatch) -> None:
     seen: list[dict] = []
 
     def _post(url, payload, **kwargs):
@@ -108,14 +108,10 @@ def test_the_source_list_is_a_reply_to_the_post(monkeypatch) -> None:
 
     receipt = publisher.publish(publisher.render(_payload()), idempotency_key="k")
 
-    reply = seen[1]
-    assert reply["link"] == {"type": "reply", "mid": "mid-1"}
-    assert reply["format"] == "html"
-    assert reply["notify"] is False
-    assert reply["text"].startswith("Источники:\n1. ")
-    assert "attachments" not in reply
+    assert len(seen) == 1
+    assert "link" not in seen[0]
     assert receipt.external_id == "mid-1"
-    assert receipt.followup_ids == ("mid-2",)
+    assert receipt.followup_ids == ()
 
 
 def test_a_failed_source_reply_is_a_warning_not_a_second_post(monkeypatch) -> None:
@@ -123,8 +119,6 @@ def test_a_failed_source_reply_is_a_warning_not_a_second_post(monkeypatch) -> No
 
     def _post(url, payload, **kwargs):
         seen.append(payload)
-        if len(seen) > 1:
-            return {"code": "message.too_long", "message": "text too long"}
         return _ok_message()
 
     monkeypatch.setattr("app.surfaces.max.post_json", _post)
@@ -133,7 +127,8 @@ def test_a_failed_source_reply_is_a_warning_not_a_second_post(monkeypatch) -> No
 
     assert receipt.external_id == "mid-42"
     assert receipt.followup_ids == ()
-    assert "text too long" in receipt.warning
+    assert receipt.warning == ""
+    assert len(seen) == 1
 
 
 def test_a_post_without_a_cover_has_no_image_attachment(monkeypatch) -> None:

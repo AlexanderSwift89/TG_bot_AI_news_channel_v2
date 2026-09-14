@@ -1,7 +1,7 @@
 """Publication to a MAX channel through the Bot API.
 
 MAX is the Telegram-shaped destination: a bot token, a channel, an outbound
-post that may carry a cover, and -- by editorial rule -- the very same post
+post that may carry a cover, and -- by editorial rule -- the very same message
 Telegram gets, composed once in `app.surfaces.messenger`. The differences that
 matter here are three. The text limit is 4000 characters of the whole message
 rather than 1024 of a photo caption, and it is counted in characters rather
@@ -46,8 +46,7 @@ from app.surfaces.messenger import (
 )
 
 API_BASE_URL = "https://platform-api2.max.ru"
-# One message, cover or not, may carry this many visible characters. The
-# source-list replies are cut to it.
+# One message, cover or not, may carry this many visible characters.
 MESSAGE_LIMIT = MAX_SPEC.body_limit
 
 _CHAT_ID_RE = re.compile(r"-?\d+")
@@ -256,9 +255,7 @@ class MaxPublisher:
             detail="отправлено в канал",
         )
 
-        # The source list follows as replies (`link.type = reply`). A failure
-        # here is reported on the publication, not raised: the post is already
-        # in the channel, and a retry would post it a second time.
+        # Legacy publications may still have follow-up ids. New posts send none.
         followup_ids: list[str] = []
         for index, text in enumerate(rendered.followups, start=1):
             try:
@@ -274,7 +271,7 @@ class MaxPublisher:
                 followup_ids.append(_message_id(_message_object(reply)))
             except SurfaceError as exc:
                 receipt.warning = (
-                    f"пост отправлен, но список источников ({index} из "
+                    f"пост отправлен, но ответ ({index} из "
                     f"{len(rendered.followups)}) не доставлен: {exc}"
                 )
                 break
@@ -289,9 +286,9 @@ class MaxPublisher:
             hours=MAX_SPEC.retract_window_hours,
             surface="MAX",
         )
-        # Replies first: if the post itself refuses to go, the channel is not
-        # left with a dangling "Источники" under nothing. A reply that is
-        # already gone (deleted by hand) must not keep the post in the channel.
+        # Replies first: a publication from before this change may still have
+        # a source-list reply in the channel. A reply that is already gone
+        # (deleted by hand) must not keep the post in the channel.
         for followup_id in receipt.followup_ids:
             try:
                 self._delete(f"/messages?message_id={quote(str(followup_id), safe='')}")

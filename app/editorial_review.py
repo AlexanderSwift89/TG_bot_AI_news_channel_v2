@@ -47,6 +47,9 @@ PARAGRAPH_MAX_CHARS = 700
 MIN_SEMANTIC_BLOCKS = 2
 MAX_SEMANTIC_BLOCKS = 4
 
+MESSENGER_MIN_THESES = 3
+MESSENGER_MAX_THESES = 5
+
 
 @dataclass(frozen=True, slots=True)
 class QualityCriterion:
@@ -171,6 +174,90 @@ DIGEST_QUALITY_CRITERIA: tuple[QualityCriterion, ...] = (
 )
 
 CRITERION_KEYS = frozenset(criterion.key for criterion in QUALITY_CRITERIA)
+
+_MESSENGER_GROUNDING = QualityCriterion(
+    key="grounding",
+    title="Опора на канон",
+    rule=(
+        "каждый факт, цифра, дата, название компании или продукта прослеживается "
+        "до канонического текста с сайта, переданного ниже"
+    ),
+    blocker="в короткой версии есть число, дата или событие, которых нет в каноне",
+)
+
+_MESSENGER_TOPIC = QualityCriterion(
+    key="topic_relevance",
+    title="Соответствие теме",
+    rule="короткая версия раскрывает ту же тему, что канонический пост, а не соседнюю",
+    blocker="текст не о заявленной теме",
+)
+
+_MESSENGER_STRUCTURE = QualityCriterion(
+    key="structure",
+    title="Структура канала",
+    rule=(
+        "заголовок отдельной первой строкой; дальше "
+        f"{MESSENGER_MIN_THESES}–{MESSENGER_MAX_THESES} тезисов; каждый тезис "
+        "с новой строки, начинается с одного уместного эмодзи и пробела, "
+        "между тезисами ровно одна пустая строка"
+    ),
+    blocker=(
+        "нет заголовка отдельной строкой, тезисов меньше трёх или больше пяти, "
+        "тезис без эмодзи в начале, тезисы склеены в одну строку или нет пустой "
+        "строки между ними"
+    ),
+)
+
+_MESSENGER_SPECIFICITY = QualityCriterion(
+    key="specificity",
+    title="Конкретность",
+    rule=(
+        "названы компании, продукты, цифры; каждый тезис сообщает то, чего "
+        "читатель не знал, без подводок и повторов"
+    ),
+    blocker="текст состоит из общих утверждений вроде «ИИ меняет отрасль»",
+)
+
+_MESSENGER_NO_META = QualityCriterion(
+    key="no_meta",
+    title="Без мета-описаний",
+    rule=(
+        "нет фраз о процессе сборки, нет списка источников, нет призыва "
+        "«читайте полностью» — ссылку на сайт добавит сервис"
+    ),
+    blocker="в тексте описан процесс подготовки или перечислены источники",
+)
+
+_MESSENGER_FORMAT = QualityCriterion(
+    key="format",
+    title="Формат",
+    rule=(
+        "обычный текст без Markdown-маркеров (**, __, #, обратные кавычки), "
+        "без URL, длина не больше заданного лимита знаков"
+    ),
+    blocker="расхождение с автоматическими проверками ниже",
+)
+
+_MESSENGER_LANGUAGE = QualityCriterion(
+    key="language",
+    title="Язык",
+    rule="живая русская редакторская речь без кальки с английского, тезисы читаются с телефона",
+    blocker="текст читается как машинный перевод",
+)
+
+MESSENGER_QUALITY_CRITERIA: tuple[QualityCriterion, ...] = (
+    _MESSENGER_GROUNDING,
+    _MESSENGER_TOPIC,
+    _MESSENGER_STRUCTURE,
+    _MESSENGER_SPECIFICITY,
+    _MESSENGER_NO_META,
+    _MESSENGER_FORMAT,
+    _MESSENGER_LANGUAGE,
+)
+
+MESSENGER_CRITERION_KEYS = frozenset(
+    criterion.key for criterion in MESSENGER_QUALITY_CRITERIA
+)
 
 
 def criteria_for(*, digest: bool) -> tuple[QualityCriterion, ...]:
@@ -306,6 +393,34 @@ REVISION_SYSTEM_PROMPT = (
     "пустая строка. "
     "Не отвечай редактору и не комментируй правки. "
     "Отвечай только готовым текстом статьи."
+)
+
+MESSENGER_EDITOR_SYSTEM_PROMPT = (
+    "Ты требовательный выпускающий редактор канала об искусственном интеллекте "
+    "в мессенджере (Telegram и MAX получают один и тот же пост). Тебе присылают "
+    "короткую версию готового материала с сайта, и ты решаешь, можно ли её "
+    "публиковать в канале. Ты не переписываешь текст: ты ставишь оценку по "
+    "каждому критерию и формулируешь замечания так, чтобы автор мог их "
+    "исправить за один заход. Замечание без конкретной цитаты и без "
+    "предложенного исправления бесполезно. Не придирайся к стилю ради "
+    "придирки: если материал готов, так и скажи. "
+    "Вёрстку проверяй так же строго, как факты: нет заголовка отдельной "
+    "строкой, тезисы склеены без пустой строки, тезис без эмодзи в начале или "
+    "их не три–пять — это замечание уровня blocker по критерию structure. "
+    "Отвечай только JSON без пояснений и без Markdown."
+)
+
+MESSENGER_REVISION_SYSTEM_PROMPT = (
+    "Ты автор короткой версии поста для канала об искусственном интеллекте "
+    "(Telegram и MAX получают один и тот же текст). Редактор вернул твой текст "
+    "со списком замечаний. Выпусти исправленную версию: устрани каждое "
+    "замечание, сохрани факты и вывод, не переписывай материал с нуля. "
+    "Не выдумывай новых фактов — работай только с каноническим текстом с сайта. "
+    "Исправленная версия: заголовок первой строкой, затем три–пять тезисов, "
+    "каждый с новой строки с эмодзи и пробела в начале, между тезисами ровно "
+    "одна пустая строка. Без Markdown, без URL, без списка источников. "
+    "Не отвечай редактору и не комментируй правки. "
+    "Ответь только текстом поста."
 )
 
 
@@ -1053,3 +1168,244 @@ def build_moderator_revision_prompt(
             "Ответь только улучшенным текстом статьи, без комментариев к правкам.",
         ]
     )
+
+
+# Pictographic / dingbat / flag sequences that typically open a messenger thesis.
+_EMOJI_CHAR = (
+    r"[\U0001F1E6-\U0001F1FF\U0001F300-\U0001FAFF\U00002700-\U000027BF"
+    r"\U00002600-\U000026FF\U0000FE00-\U0000FE0F\U0001F3FB-\U0001F3FF"
+    r"\U0000200D\U000020E3]"
+)
+_THESIS_START = re.compile(rf"(?:(?<=\s)|(?<=^))({_EMOJI_CHAR}+)\s+")
+
+
+def _split_inline_theses(line: str) -> list[str]:
+    """Cut a line that packed several emoji-led theses into separate items."""
+
+    stripped = (line or "").strip()
+    if not stripped:
+        return []
+    starts = [match.start() for match in _THESIS_START.finditer(stripped)]
+    if len(starts) <= 1:
+        return [stripped]
+    parts: list[str] = []
+    for index, start in enumerate(starts):
+        end = starts[index + 1] if index + 1 < len(starts) else len(stripped)
+        chunk = stripped[start:end].strip()
+        if chunk:
+            parts.append(chunk)
+    prefix = stripped[: starts[0]].strip()
+    if prefix:
+        if parts:
+            parts[0] = f"{prefix} {parts[0]}"
+        else:
+            parts = [prefix]
+    return parts
+
+
+def parse_messenger_theses(body: str) -> tuple[str, list[str]]:
+    """Headline and theses of a messenger version, ignoring blank lines."""
+
+    lines = [line.strip() for line in (body or "").splitlines() if line.strip()]
+    if not lines:
+        return "", []
+    theses: list[str] = []
+    for line in lines[1:]:
+        theses.extend(_split_inline_theses(line))
+    return lines[0], theses
+
+
+def normalize_messenger_layout(text: str) -> str:
+    """Headline, then theses separated by a blank line.
+
+    The site `normalize_structure()` joins neighbouring lines into one paragraph,
+    which is the opposite of what a channel post needs. This rebuilds the
+    messenger skeleton without inventing or dropping words.
+    """
+
+    headline, theses = parse_messenger_theses(text)
+    if not headline:
+        return ""
+    if not theses:
+        return headline
+    return headline + "\n\n" + "\n\n".join(theses)
+
+
+def _starts_with_emoji(line: str) -> bool:
+    return bool(_THESIS_START.match((line or "").lstrip()))
+
+
+def messenger_structure_checks(body: str) -> list[str]:
+    """Layout facts for the messenger editor, measured in Python."""
+
+    headline, theses = parse_messenger_theses(body)
+    checks: list[str] = []
+    if headline:
+        checks.append(f"заголовок: отдельная строка, {len(headline)} символов")
+    else:
+        checks.append("ЗАГОЛОВКА НЕТ отдельной строкой")
+
+    count = len(theses)
+    if MESSENGER_MIN_THESES <= count <= MESSENGER_MAX_THESES:
+        checks.append(f"тезисов: {count} — в норме {MESSENGER_MIN_THESES}–{MESSENGER_MAX_THESES}")
+    else:
+        checks.append(
+            f"тезисов: {count} — вне нормы {MESSENGER_MIN_THESES}–{MESSENGER_MAX_THESES}"
+        )
+
+    missing_emoji = [
+        index for index, thesis in enumerate(theses, start=1) if not _starts_with_emoji(thesis)
+    ]
+    if missing_emoji:
+        checks.append(
+            "тезисы без эмодзи в начале: " + ", ".join(f"№{index}" for index in missing_emoji)
+        )
+    elif theses:
+        checks.append("каждый тезис начинается с эмодзи")
+
+    raw_lines = [line for line in (body or "").splitlines()]
+    nonempty = [index for index, line in enumerate(raw_lines) if line.strip()]
+    glued = 0
+    for left, right in zip(nonempty, nonempty[1:]):
+        if right == left + 1:
+            glued += 1
+    if glued:
+        checks.append(
+            f"между соседними непустыми строками нет пустой строки ({glued} стык.)"
+        )
+    elif theses:
+        checks.append("между тезисами есть пустая строка")
+    return checks
+
+
+def messenger_deterministic_checks(body: str, *, limit_chars: int) -> list[str]:
+    """Mechanical facts about a messenger version, measured in Python."""
+
+    text = body or ""
+    length = len(text)
+    checks: list[str] = []
+    if length > limit_chars:
+        checks.append(
+            f"длина {length} символов — ПРЕВЫШЕНИЕ {length - limit_chars} "
+            f"над лимитом {limit_chars}"
+        )
+    else:
+        checks.append(f"длина {length} символов — в пределах {limit_chars}")
+
+    found = [marker for marker, pattern in _MARKDOWN_PATTERNS if pattern.search(text)]
+    if found:
+        checks.append("обнаружены Markdown-маркеры: " + ", ".join(found))
+
+    urls = _URL_PATTERN.findall(text)
+    if urls:
+        checks.append(f"в тексте есть URL ({len(urls)} шт.) — их быть не должно")
+
+    checks.extend(messenger_structure_checks(text))
+    return checks
+
+
+def render_messenger_structure_template() -> list[str]:
+    """Skeleton the author, reviser and editor copy for a channel post."""
+
+    return [
+        "Обязательная разметка короткой версии — строго в этом порядке:",
+        "",
+        "<Название рубрики>: <факт или вопрос>",
+        "",
+        "🚀 Первый тезис. Одно-два предложения.",
+        "",
+        "📊 Второй тезис. Одно-два предложения.",
+        "",
+        "💡 Третий тезис. Одно-два предложения.",
+        "",
+        "Правила разметки:",
+        "- заголовок — первая строка, без точки в конце;",
+        f"- тезисов {MESSENGER_MIN_THESES}–{MESSENGER_MAX_THESES};",
+        "- каждый тезис с новой строки, начинается с одного эмодзи и пробела;",
+        "- между заголовком и первым тезисом и между тезисами — ровно одна пустая строка;",
+        "- никаких URL, списка источников, Markdown-маркеров и нумерации.",
+    ]
+
+
+def build_messenger_editor_prompt(
+    body: str,
+    *,
+    topic_label: str,
+    canonical: str,
+    checks: list[str],
+    limit_chars: int,
+    min_score: int,
+) -> str:
+    score_shape = ", ".join(
+        f'"{criterion.key}": 1-5' for criterion in MESSENGER_QUALITY_CRITERIA
+    )
+    return "\n".join(
+        [
+            "Оцени готовность короткой версии к публикации в канале "
+            f"(Telegram и MAX). Тема: {topic_label}.",
+            f"Жёсткий лимит: не больше {limit_chars} символов, включая пробелы и переводы строк.",
+            "",
+            "Критерии (оценка от 1 до 5 по каждому):",
+            *_render_criteria(MESSENGER_QUALITY_CRITERIA),
+            "",
+            *render_messenger_structure_template(),
+            "",
+            "Автоматические проверки (считаны программой, они верны — не оспаривай их):",
+            *[f"- {check}" for check in checks],
+            "",
+            "Канонический текст с сайта — единственный допустимый источник фактов:",
+            canonical or "(канон не передан — считай непроверяемым всё, что требует опоры)",
+            "",
+            "Проверяемый текст:",
+            body,
+            "",
+            "Формат ответа — только JSON:",
+            '{"verdict": "approve" | "revise",',
+            f' "scores": {{{score_shape}}},',
+            ' "issues": [{"criterion": "<ключ критерия>", "severity": "blocker|major|minor",'
+            ' "problem": "<что именно не так, с цитатой>", "fix": "<что сделать автору>"}],',
+            ' "summary": "<одно предложение об общем состоянии короткой версии>"}',
+            "",
+            f"Ставь verdict=approve только если ни по одному критерию оценка не ниже {min_score} "
+            "и нет замечаний уровня blocker или major.",
+        ]
+    )
+
+
+def build_messenger_revision_prompt(
+    body: str,
+    *,
+    topic_label: str,
+    canonical: str,
+    issues: list[ReviewIssue],
+    limit_chars: int,
+) -> str:
+    actionable = [issue for issue in issues if not issue.advisory]
+    issue_lines = [
+        f"- [{issue.severity}] {issue.criterion}: {issue.problem}"
+        + (f" → {issue.fix}" if issue.fix else "")
+        for issue in actionable
+    ] or ["- (замечаний нет, доведи текст до требований ниже)"]
+    return "\n".join(
+        [
+            f"Выпусти исправленную короткую версию для канала. Тема: {topic_label}.",
+            f"Весь ответ должен уместиться в {limit_chars} знаков.",
+            "",
+            "Замечания редактора, которые нужно устранить:",
+            *issue_lines,
+            "",
+            "Требования, которые должны остаться выполненными:",
+            *_render_criteria(MESSENGER_QUALITY_CRITERIA),
+            "",
+            *render_messenger_structure_template(),
+            "",
+            "Канонический текст с сайта (единственный допустимый источник фактов):",
+            canonical or "(канон не передан)",
+            "",
+            "Текущая версия текста:",
+            body,
+            "",
+            "Ответь только исправленным текстом поста, без комментариев к правкам.",
+        ]
+    )
+

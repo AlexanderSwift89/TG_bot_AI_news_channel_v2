@@ -839,7 +839,9 @@ buttons remain the site's own.
   `surface_content` holds a per-surface title, body and cover; `NULL` means inherit
   the canonical material, so a version tracks later edits until someone deliberately
   overrides it. **Адаптировать** rewrites the canonical text for the surface with the
-  content model, and the result stays editable by hand. `MAX_SPEC.shares_version_with
+  content model. Telegram and MAX then run a messenger author/editor loop
+  (`MESSENGER_EDITORIAL_REVIEW_MAX_ROUNDS`, default 3); extra cycles (1–5) are
+  available in the version dialog. The result stays editable by hand. `MAX_SPEC.shares_version_with
   = "telegram"`: while an enabled Telegram surface exists, `SurfaceService._resolve_body`
   hands MAX the Telegram version verbatim and the console shows "текст общий с Telegram"
   on the MAX card. The card keeps its **Адаптировать** / **Править версию** buttons --
@@ -860,7 +862,7 @@ buttons remain the site's own.
   `publish` in every settled state -- idle, scheduled, published, failed, retracted --
   so a mistake noticed after the post went out is fixed on the same card. On a
   published row **Опубликовать заново** is a *republication*: `dispatch_one` takes the
-  previous message (and its source replies, `followup_ids_json`) down before sending
+  previous message (and any leftover replies in `followup_ids_json`) down before sending
   the current version, so the channel never shows two versions of one post. Past the
   surface's retract window the old message cannot be removed by the bot; the new one
   still goes out and the publication carries a warning asking for the old one to be
@@ -880,37 +882,38 @@ service hands over in `config`) and `api_error` (a transport failure classified 
 transient or final on the same rule as the image provider):
 
 1. **The post**, under its cover: a bold headline, three to five short theses each
-   led by an emoji (the adaptation prompt asks the model for exactly that), a link
-   "Читать на ainewsdesk.ru" (host from `PUBLIC_SITE_BASE_URL`) and the credit line.
-   Headline plus theses must fit `MESSENGER_BODY_LIMIT = 700` visible characters -- an
-   editorial budget well under either platform cap. The site link and the credit are
-   the service's own lines and are not counted.
-2. **The source list**, sent as a reply to the post: `Источники:` and numbered lines
-   whose link text is the source's full title, exactly as the site shows it. It costs
-   nothing against the post's budget; a digest with fifty sources gets several replies,
-   each cut to the surface's per-message limit (4096 Telegram, 4000 MAX).
+   led by an emoji and separated by a blank line, a link "Читать на ainewsdesk.ru"
+   (host from `PUBLIC_SITE_BASE_URL`) and the credit line. Headline plus theses must
+   fit `MESSENGER_BODY_LIMIT = 700` visible characters -- an editorial budget well
+   under either platform cap. The site link and the credit are the service's own
+   lines and are not counted.
+2. **Sources stay on the site.** The reading link opens the canonical material, which
+   already lists them. The channel gets one message; there is no reply titled
+   `Источники:`.
+
+**Адаптировать** is an author/editor loop for Telegram and MAX (`MESSENGER_EDITORIAL_REVIEW_MAX_ROUNDS`,
+default 3). Dzen stays a single rewrite. Extra cycles (1–5 per request) run from the
+version dialog against the saved override.
 
 A body over 700 is **refused rather than truncated** -- a post cut mid-sentence in a
-public channel is worse than no post. A reply that fails after the post went out is
-recorded as a **warning on a successful publication** (`surface_publications.last_error`),
-never as a retry: a retry would post the main message twice. Retraction deletes the
-replies (`followup_ids_json`) and then the post.
+public channel is worse than no post. Retraction deletes leftover replies from older
+posts (`followup_ids_json`) and then the post.
 
 ### Telegram
 
 Two details of the Bot API limit are handled explicitly: it counts the text *after*
 entity parsing, so `<b>` and `<a href>` cost nothing, and it counts UTF-16 code units,
 so an astral emoji costs two. The post goes out as a photo caption (`sendPhoto`) or a
-message; the source replies as `sendMessage` with `reply_parameters`. Retraction is
-`deleteMessage` inside the 48-hour window the Bot API allows; the adapter checks the
-window itself (`ensure_retract_window`, as MAX and Dzen already did) so the console
+message. Retraction is `deleteMessage` inside the 48-hour window the Bot API allows;
+older posts may still have reply ids, and those are deleted first. The adapter checks
+the window itself (`ensure_retract_window`, as MAX and Dzen already did) so the console
 says «срок отзыва истёк» instead of relaying `MESSAGE_DELETE_FORBIDDEN`.
 
 ### MAX
 
 MAX Bot API is the Telegram-shaped destination: a bot token in the `Authorization`
-header, a numeric channel id, `POST /messages` with optional image attachment; the
-source replies carry `link: {type: "reply", mid}`. The platform cap is 4000
+header, a numeric channel id, `POST /messages` with optional image attachment.
+The platform cap is 4000
 characters of the whole message, counted in characters rather than UTF-16 code
 units; the editorial budget is the shared 700 all the same, because a MAX post is
 the Telegram post.

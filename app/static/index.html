@@ -1726,6 +1726,8 @@
        the console's dialogs use. */
     .auth-dialog-wide {
       width: min(680px, calc(100vw - 32px));
+      max-height: calc(100vh - 32px);
+      overflow: auto;
     }
 
     #surfaceEditBody {
@@ -2948,6 +2950,21 @@
         <textarea id="surfaceEditBody" rows="14" aria-describedby="surfaceEditCounter"></textarea>
       </div>
       <p class="surface-counter" id="surfaceEditCounter" role="status"></p>
+      <div id="surfaceEditReview"></div>
+      <div class="review-group" id="surfaceEditReviewGroup" role="group" data-i18n-aria="surfaces.reviewTitle" aria-label="Дополнительные циклы">
+        <div class="label" data-i18n="surfaces.reviewTitle">Дополнительные циклы</div>
+        <div class="review-controls">
+          <div class="review-field">
+            <label class="label" for="surfaceReviewRoundsInput" data-i18n="surfaces.reviewRounds">Циклов, не больше</label>
+            <input class="auth-input" id="surfaceReviewRoundsInput" type="number" min="1" max="5" step="1"
+                   value="1" inputmode="numeric" aria-describedby="surfaceReviewStatus" />
+          </div>
+          <button class="btn" id="surfaceReviewAgainBtn" type="button" data-i18n="action.reviewAgain">Прогнать ещё раз</button>
+        </div>
+        <p class="review-status" id="surfaceReviewStatus" role="status" data-i18n="surfaces.reviewHint">
+          Автор адаптации и редактор канала пройдут по тексту заново. Цикл останавливается раньше, если редактор одобрил текст.
+        </p>
+      </div>
       <div class="auth-actions">
         <button class="btn approve" id="surfaceEditSaveBtn" type="button" data-i18n="surfaces.editSave">Сохранить версию</button>
         <button class="btn" id="surfaceEditAdaptBtn" type="button" data-i18n="surfaces.adapt">Адаптировать</button>
@@ -3700,7 +3717,7 @@
         "surfaces.loading": "Загружаем поверхности…",
         "surfaces.none": "Ни одна внешняя поверхность не настроена. Администратор добавляет их в разделе «Контроль выпуска».",
         "surfaces.off": "Публикация на внешние поверхности выключена в конфигурации сервиса (SURFACES_ENABLED).",
-        "surfaces.hint": "Каждая поверхность публикуется в своё время. Telegram и MAX получают один и тот же пост: до 700 знаков, а список источников — отдельным сообщением.",
+        "surfaces.hint": "Каждая поверхность публикуется в своё время. Telegram и MAX получают один и тот же пост: до 700 знаков, заголовок и тезисы; источники — на сайте по ссылке в посте.",
         "surfaces.at": "Дата и время",
         "surfaces.atZone": "Дата и время ({timezone})",
         "surfaces.publishAll": "Опубликовать везде",
@@ -3733,8 +3750,8 @@
         "surfaces.confirmDelete": "Удалить поверхность «{title}» вместе с её публикациями и версиями?",
         "surfaces.editTitle": "Версия для поверхности",
         "surfaces.editTitleFor": "Версия для {surface}",
-        "surfaces.editLede": "Не больше {limit} знаков: заголовок первой строкой, дальше тезисы. Ссылку на сайт и список источников сервис добавит сам.",
-        "surfaces.editLedeShared": "Не больше {limit} знаков: заголовок первой строкой, дальше тезисы. Ссылку на сайт и список источников сервис добавит сам. Этот же текст уйдёт в {surfaces}.",
+        "surfaces.editLede": "Не больше {limit} знаков: заголовок первой строкой, дальше тезисы через пустую строку. Ссылку на сайт сервис добавит сам.",
+        "surfaces.editLedeShared": "Не больше {limit} знаков: заголовок первой строкой, дальше тезисы через пустую строку. Ссылку на сайт сервис добавит сам. Этот же текст уйдёт в {surfaces}.",
         "surfaces.savedFor": "Версия для {surface} сохранена.",
         "surfaces.editBody": "Текст публикации",
         "surfaces.editSave": "Сохранить версию",
@@ -3765,6 +3782,14 @@
         "surfaces.adaptingFor": "Адаптируем текст для {surface}…",
         "surfaces.working": "Выполняем…",
         "surfaces.workingFor": "Выполняем для {surface}…",
+        "surfaces.reviewTitle": "Дополнительные циклы",
+        "surfaces.reviewRounds": "Циклов, не больше",
+        "surfaces.reviewHint": "Автор адаптации и редактор канала пройдут по тексту заново. Цикл останавливается раньше, если редактор одобрил текст.",
+        "surfaces.reviewRange": "Укажите от 1 до {max} циклов.",
+        "surfaces.reviewRunning": "Идут циклы редактуры: {rounds}. Это может занять несколько минут.",
+        "surfaces.reviewRevised": "Циклов пройдено: {rounds}. Текст переписан, вердикт редактора: {verdict}.",
+        "surfaces.reviewUnchanged": "Циклов пройдено: {rounds}. Редактор оставил текст как есть, вердикт: {verdict}.",
+        "surfaces.reviewFailed": "Не удалось прогнать цикл: {detail}",
         "footer.tagline": "AI News Desk — обзор новостей об искусственном интеллекте.",
         "footer.signIn": "Вход для редакции",
       },
@@ -4368,7 +4393,7 @@
         "surfaces.loading": "Loading surfaces…",
         "surfaces.none": "No external surface is configured. An administrator adds them under Release control.",
         "surfaces.off": "Publishing to external surfaces is switched off in the service configuration (SURFACES_ENABLED).",
-        "surfaces.hint": "Every surface publishes at its own time. Telegram and MAX get the same post: up to 700 characters, with the source list as a separate message.",
+        "surfaces.hint": "Every surface publishes at its own time. Telegram and MAX get the same post: up to 700 characters, headline and theses; sources live on the site behind the link in the post.",
         "surfaces.at": "Date and time",
         "surfaces.atZone": "Date and time ({timezone})",
         "surfaces.publishAll": "Publish everywhere",
@@ -4401,8 +4426,8 @@
         "surfaces.confirmDelete": "Delete the surface «{title}» along with its publications and versions?",
         "surfaces.editTitle": "Version for this surface",
         "surfaces.editTitleFor": "Version for {surface}",
-        "surfaces.editLede": "At most {limit} characters: the headline on the first line, then the theses. The service adds the site link and the source list itself.",
-        "surfaces.editLedeShared": "At most {limit} characters: the headline on the first line, then the theses. The service adds the site link and the source list itself. The same text goes to {surfaces}.",
+        "surfaces.editLede": "At most {limit} characters: the headline on the first line, then theses separated by a blank line. The service adds the site link itself.",
+        "surfaces.editLedeShared": "At most {limit} characters: the headline on the first line, then theses separated by a blank line. The service adds the site link itself. The same text goes to {surfaces}.",
         "surfaces.savedFor": "The version for {surface} is saved.",
         "surfaces.editBody": "Publication text",
         "surfaces.editSave": "Save version",
@@ -4433,6 +4458,14 @@
         "surfaces.adaptingFor": "Adapting the text for {surface}…",
         "surfaces.working": "Working…",
         "surfaces.workingFor": "Working on {surface}…",
+        "surfaces.reviewTitle": "Extra editorial cycles",
+        "surfaces.reviewRounds": "Cycles, at most",
+        "surfaces.reviewHint": "The adaptation author and the channel editor go over the text again. The loop stops early once the editor approves.",
+        "surfaces.reviewRange": "Choose between 1 and {max} cycles.",
+        "surfaces.reviewRunning": "Running {rounds} editorial cycle(s). This can take a few minutes.",
+        "surfaces.reviewRevised": "{rounds} cycle(s) done. The text was revised; the editor verdict is {verdict}.",
+        "surfaces.reviewUnchanged": "{rounds} cycle(s) done. The editor left the text as it was; verdict {verdict}.",
+        "surfaces.reviewFailed": "Could not run the cycle: {detail}",
         "footer.tagline": "AI News Desk — a review of artificial intelligence news.",
         "footer.signIn": "Editorial sign-in",
       },
@@ -5610,6 +5643,11 @@
     const surfaceEditCounter = document.getElementById("surfaceEditCounter");
     const surfaceEditLede = document.getElementById("surfaceEditLede");
     const surfaceEditTitle = document.getElementById("surfaceEditTitle");
+    const surfaceEditReview = document.getElementById("surfaceEditReview");
+    const surfaceEditReviewGroup = document.getElementById("surfaceEditReviewGroup");
+    const surfaceReviewRoundsInput = document.getElementById("surfaceReviewRoundsInput");
+    const surfaceReviewAgainBtn = document.getElementById("surfaceReviewAgainBtn");
+    const surfaceReviewStatus = document.getElementById("surfaceReviewStatus");
     const surfaceAccountDialog = document.getElementById("surfaceAccountDialog");
     const surfaceAccountFields = document.getElementById("surfaceAccountFields");
     const surfaceAccountHint = document.getElementById("surfaceAccountHint");
@@ -5942,23 +5980,34 @@
       surfaceEditCounter.classList.remove("is-error");
     }
 
-    function openSurfaceEditor(panel, entry) {
-      surfaceEditContext = { panel: panel, entry: entry };
+    function fillSurfaceEditor(entry) {
       const surface = surfaceLabel(entry);
       surfaceEditTitle.textContent = t("surfaces.editTitleFor", { surface });
-      // Which other surfaces publish this very version -- MAX carries the
-      // Telegram text -- so a moderator knows the edit reaches both channels.
+      const panel = surfaceEditContext.panel;
       const followers = panel.entries
         .filter((other) => other.shared_from && other.shared_from.surface_id === entry.surface_id)
         .map(surfaceLabel);
       surfaceEditLede.textContent = followers.length
         ? t("surfaces.editLedeShared", { limit: entry.adapt_budget || entry.body_limit, surfaces: followers.join(", ") })
         : t("surfaces.editLede", { limit: entry.adapt_budget || entry.body_limit });
-      // The text that will actually go out, not an empty box: without a version
-      // of its own the surface publishes the shared text, and that is what a
-      // moderator expects to be editing.
       surfaceEditBody.value = entry.override_body || entry.effective_body || "";
+      const messenger = entry.kind === "telegram" || entry.kind === "max";
+      const canReview = messenger && Boolean(entry.has_override);
+      if (surfaceEditReviewGroup) surfaceEditReviewGroup.classList.toggle("hidden", !canReview);
+      if (surfaceEditReview) {
+        if (canReview) {
+          renderEditorialReview(surfaceEditReview, entry.editorial_review, {});
+        } else {
+          surfaceEditReview.replaceChildren();
+        }
+      }
+      if (surfaceReviewStatus) surfaceReviewStatus.textContent = t("surfaces.reviewHint");
       updateSurfaceCounter();
+    }
+
+    function openSurfaceEditor(panel, entry) {
+      surfaceEditContext = { panel: panel, entry: entry };
+      fillSurfaceEditor(entry);
       surfaceEditDialog.showModal();
     }
 
@@ -6222,9 +6271,64 @@
           );
           if (refreshed) {
             surfaceEditContext = { panel: context.panel, entry: refreshed };
-            surfaceEditBody.value = refreshed.override_body || refreshed.effective_body || "";
+            fillSurfaceEditor(refreshed);
           }
           updateSurfaceCounter();
+        });
+      }
+
+      if (surfaceReviewAgainBtn) {
+        surfaceReviewAgainBtn.addEventListener("click", async () => {
+          if (!surfaceEditContext) return;
+          const context = surfaceEditContext;
+          const rounds = Number(surfaceReviewRoundsInput && surfaceReviewRoundsInput.value);
+          if (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_REVIEW_ROUNDS) {
+            if (surfaceReviewStatus) {
+              surfaceReviewStatus.textContent = t("surfaces.reviewRange", { max: MAX_REVIEW_ROUNDS });
+            }
+            return;
+          }
+          if (surfaceReviewStatus) {
+            surfaceReviewStatus.textContent = t("surfaces.reviewRunning", { rounds: rounds });
+          }
+          const path = "/api/moderation/" + encodeURIComponent(context.panel.entityKey)
+            + "/surfaces/" + encodeURIComponent(context.entry.surface_id) + "/review";
+          surfaceReviewAgainBtn.disabled = true;
+          surfaceReviewAgainBtn.setAttribute("aria-busy", "true");
+          if (surfaceReviewRoundsInput) surfaceReviewRoundsInput.disabled = true;
+          try {
+            const result = await apiFetch(path, {
+              method: "POST",
+              body: JSON.stringify({
+                entity_kind: context.panel.entityKind,
+                rounds: rounds,
+                request_id: "web-surface-review-" + Date.now(),
+              }),
+            });
+            await context.panel.load(context.panel.entityKey);
+            const refreshed = context.panel.entries.find(
+              (entry) => entry.surface_id === context.entry.surface_id,
+            );
+            if (refreshed) {
+              surfaceEditContext = { panel: context.panel, entry: refreshed };
+              fillSurfaceEditor(refreshed);
+            }
+            const key = result.body_changed ? "surfaces.reviewRevised" : "surfaces.reviewUnchanged";
+            if (surfaceReviewStatus) {
+              surfaceReviewStatus.textContent = t(key, {
+                rounds: result.rounds || rounds,
+                verdict: result.verdict || "",
+              });
+            }
+          } catch (error) {
+            if (surfaceReviewStatus) {
+              surfaceReviewStatus.textContent = t("surfaces.reviewFailed", { detail: error.message });
+            }
+          } finally {
+            surfaceReviewAgainBtn.disabled = false;
+            surfaceReviewAgainBtn.removeAttribute("aria-busy");
+            if (surfaceReviewRoundsInput) surfaceReviewRoundsInput.disabled = false;
+          }
         });
       }
 

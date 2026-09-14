@@ -1,9 +1,9 @@
 """Publication to a Telegram channel through the Bot API.
 
 The shape of a post is not decided here: `app.surfaces.messenger` composes the
-same two messages for every messenger surface -- the post under its cover, and
-the source list as a reply to it. What this module decides is how Telegram
-measures text and how it is delivered.
+same message for every messenger surface -- the post under its cover, with a
+link to the site where the sources live. What this module decides is how
+Telegram measures text and how it is delivered.
 
 Two details about the limit are easy to get wrong and are handled explicitly
 below. Bot API counts the text *after* entity parsing, so `<b>` and `<a href>`
@@ -40,7 +40,7 @@ from app.surfaces.messenger import (
 
 API_BASE_URL = "https://api.telegram.org"
 # A text message (as opposed to a photo caption) may carry this many visible
-# characters. The source-list replies are cut to it.
+# characters. Kept so a future follow-up still has a place to cut.
 MESSAGE_LIMIT = 4096
 
 
@@ -181,9 +181,9 @@ class TelegramPublisher:
             detail="отправлено в канал",
         )
 
-        # The source list follows as replies. A failure here is reported on the
-        # publication, not raised: the post is already in the channel, and a
-        # retry would post it a second time.
+        # Legacy publications may still have follow-up ids (the old source
+        # list). New posts send none. A failure here is reported on the
+        # publication, not raised: the post is already in the channel.
         followup_ids: list[str] = []
         for index, text in enumerate(rendered.followups, start=1):
             try:
@@ -199,7 +199,7 @@ class TelegramPublisher:
                 )
             except SurfaceError as exc:
                 receipt.warning = (
-                    f"пост отправлен, но список источников ({index} из "
+                    f"пост отправлен, но ответ ({index} из "
                     f"{len(rendered.followups)}) не доставлен: {exc}"
                 )
                 break
@@ -220,9 +220,9 @@ class TelegramPublisher:
             hours=TELEGRAM_SPEC.retract_window_hours,
             surface="Telegram",
         )
-        # Replies first: if the post itself refuses to go, the channel is not
-        # left with a dangling "Источники" under nothing. A reply that is
-        # already gone (deleted by hand) must not keep the post in the channel.
+        # Replies first: a publication from before this change may still have
+        # a source-list reply in the channel. A reply that is already gone
+        # (deleted by hand) must not keep the post in the channel.
         for followup_id in receipt.followup_ids:
             try:
                 self._call(

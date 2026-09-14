@@ -831,10 +831,13 @@ def test_structured_kinds_keep_standard_sampling_under_a_warm_preset() -> None:
     assert "reasoning_effort" not in review
     assert review["model"] == "deepseek-v4-pro"
     assert uses_standard_sampling("editorial_review")
+    assert uses_standard_sampling("messenger_editorial_review")
+    assert uses_standard_sampling("messenger_editorial_fact_check")
     assert uses_standard_sampling("post_translation")
     assert uses_standard_sampling("digest_translation")
     assert not uses_standard_sampling("post_summary")
     assert not uses_standard_sampling("editorial_revision")
+    assert not uses_standard_sampling("messenger_editorial_revision")
 
 
 def test_thinking_lengthens_the_author_timeout_but_not_the_editor() -> None:

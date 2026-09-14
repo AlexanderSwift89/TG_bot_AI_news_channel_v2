@@ -34,7 +34,7 @@ from typing import Any, Callable, TypeVar, cast
 from urllib.parse import urlsplit
 
 from app.config import Settings
-from app.content_generation import generated_by_label
+from app.content_generation import LLM_TEXT_PROVIDERS, generated_by_label
 from app.db import Database
 from app.security_audit import (
     EVENT_SURFACE_CHECKED,
@@ -78,6 +78,59 @@ STATE_CLAIMED = "claimed"
 STATE_PUBLISHED = "published"
 STATE_FAILED = "failed"
 STATE_RETRACTED = "retracted"
+
+EDITORIAL_REVIEW_METADATA_KEYS = (
+    "editorial_review_json",
+    "editorial_review_verdict",
+    "editorial_review_rounds",
+    "editorial_review_ready",
+    "editorial_review_error",
+    "editorial_review_manual_cycles",
+    "editorial_review_request_id",
+)
+
+
+def _content_metadata(row: Any) -> dict[str, str]:
+    if row is None:
+        return {}
+    try:
+        parsed = json.loads(row["metadata_json"] or "{}")
+    except (TypeError, json.JSONDecodeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _review_metadata(review: dict[str, object] | None) -> dict[str, str]:
+    if not review or not review.get("enabled"):
+        return {}
+    return {
+        "editorial_review_json": json.dumps(review, ensure_ascii=False),
+        "editorial_review_verdict": str(review.get("verdict") or ""),
+        "editorial_review_rounds": str(review.get("rounds") or 0),
+        "editorial_review_ready": "true" if review.get("ready") else "false",
+        "editorial_review_error": str(review.get("error") or ""),
+    }
+
+
+def _parse_editorial_review(metadata: dict[str, str]) -> dict[str, object] | None:
+    raw = metadata.get("editorial_review_json")
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _merge_prompt_logs(metadata: dict[str, str], new_logs: list[object]) -> None:
+    try:
+        previous = json.loads(str(metadata.get("prompt_logs_json") or "[]"))
+    except json.JSONDecodeError:
+        previous = []
+    if not isinstance(previous, list):
+        previous = []
+    metadata["prompt_logs_json"] = json.dumps([*previous, *new_logs], ensure_ascii=False)
 
 # What a moderator may do to a surface publication in each state. Mirrors the
 # shape of `app/state_machine.py` for drafts: the console asks rather than
@@ -611,25 +664,40 @@ class SurfaceService:
         self, *, surface_id: str, entity_kind: str, entity_key: str,
         title: str | None, body: str | None, image_url: str | None,
         adapted_by: str, actor: str,
+        metadata: dict[str, str] | None = None,
+        merge_metadata: bool = True,
+        strip_review: bool | None = None,
     ) -> dict[str, Any]:
         now = utc_now_naive().isoformat()
+        existing = self._override(surface_id, entity_kind, entity_key)
+        stored = _content_metadata(existing) if merge_metadata else {}
+        if metadata:
+            stored.update(metadata)
+        if strip_review is None:
+            strip_review = adapted_by == "manual"
+        if strip_review:
+            for key in EDITORIAL_REVIEW_METADATA_KEYS:
+                stored.pop(key, None)
+        payload = json.dumps(stored, ensure_ascii=False)
         self.db.conn.execute(
             """
             INSERT INTO surface_content(
               surface_id, entity_kind, entity_key, title_override, body_override,
-              image_url_override, adapted_by, adapted_at, updated_at, updated_by
-            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              image_url_override, adapted_by, adapted_at, metadata_json,
+              updated_at, updated_by
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(surface_id, entity_kind, entity_key) DO UPDATE SET
               title_override = excluded.title_override,
               body_override = excluded.body_override,
               image_url_override = excluded.image_url_override,
               adapted_by = excluded.adapted_by,
               adapted_at = excluded.adapted_at,
+              metadata_json = excluded.metadata_json,
               updated_at = excluded.updated_at,
               updated_by = excluded.updated_by
             """,
             (surface_id, entity_kind, entity_key, title, body, image_url,
-             adapted_by, now, now, actor),
+             adapted_by, now, payload, now, actor),
         )
         self.db.conn.commit()
         return self.describe(surface_id, entity_kind, entity_key)
@@ -647,7 +715,8 @@ class SurfaceService:
         """Rewrite the canonical text to this surface's shape, with the model.
 
         Outside the lock, like every other provider call: adaptation is an LLM
-        round trip with the same budget as generation.
+        round trip with the same budget as generation. Telegram/MAX then run the
+        messenger editorial loop; the protocol is stored on the version.
         """
 
         with self.db.lock:
@@ -658,17 +727,106 @@ class SurfaceService:
             entity = self._entity_row(entity_kind, entity_key)
             canonical = str(entity["body_ru"])
 
+        self.generator.drain_prompt_logs()
         adapted = self.generator.adapt_for_surface(
             canonical,
             surface_kind=spec.kind,
             limit_chars=spec.adapt_budget,
             topic_label=payload.topic_label,
         )
+        metadata = _review_metadata(self.generator.last_editorial_review)
+        logs = self.generator.drain_prompt_logs()
+        if logs:
+            metadata["prompt_logs_json"] = json.dumps(logs, ensure_ascii=False)
         return self.save_override(
             surface_id=surface_id, entity_kind=entity_kind, entity_key=entity_key,
             title=None, body=adapted, image_url=None,
             adapted_by=spec.kind, actor=actor,
+            metadata=metadata, merge_metadata=False, strip_review=False,
         )
+
+    def review(
+        self, *, surface_id: str, entity_kind: str, entity_key: str,
+        actor: str, rounds: int, request_id: str,
+    ) -> dict[str, Any]:
+        """Extra messenger editorial cycles on a saved surface version."""
+
+        from app.service import MAX_MANUAL_REVIEW_ROUNDS
+
+        if rounds < 1 or rounds > MAX_MANUAL_REVIEW_ROUNDS:
+            raise ValueError(
+                f"review rounds must be between 1 and {MAX_MANUAL_REVIEW_ROUNDS}"
+            )
+
+        with self.db.lock:
+            self.ensure_own_version(surface_id)
+            row = self.account(surface_id)
+            spec = spec_for(str(row["kind"]))
+            if spec.kind not in {"telegram", "max"}:
+                raise ValueError("editorial review is only for messenger surfaces")
+            override = self._override(surface_id, entity_kind, entity_key)
+            stored = _content_metadata(override)
+            if (
+                request_id
+                and stored.get("editorial_review_request_id") == request_id
+            ):
+                described = self.describe(surface_id, entity_kind, entity_key)
+                described["body_changed"] = False
+                described["rounds"] = int(str(stored.get("editorial_review_rounds") or 0) or 0)
+                described["verdict"] = str(stored.get("editorial_review_verdict") or "")
+                described["ready"] = str(stored.get("editorial_review_ready") or "") == "true"
+                described["fact_check_ran"] = False
+                described["revisions_applied"] = 0
+                return described
+            body = str((override["body_override"] if override is not None else "") or "")
+            if not body.strip():
+                raise ValueError("surface version has no text to review")
+            if not self.settings.editorial_review_enabled:
+                raise ValueError(
+                    "editorial review is disabled: set EDITORIAL_REVIEW_ENABLED=true to run extra cycles"
+                )
+            provider = self.generator.resolve_review_provider()
+            if provider not in LLM_TEXT_PROVIDERS:
+                raise ValueError(
+                    f"editorial review needs a DeepSeek or GigaChat provider; current is '{provider}'"
+                )
+            entity = self._entity_row(entity_kind, entity_key)
+            if entity is None:
+                raise ValueError("material not found")
+            canonical = str(entity["body_ru"] or "")
+            payload = self.build_payload(row, entity_kind, entity_key)
+            previous_cycles = int(str(stored.get("editorial_review_manual_cycles") or 0) or 0)
+
+        self.generator.drain_prompt_logs()
+        reviewed = self.generator.run_messenger_editorial_review(
+            body,
+            canonical=canonical,
+            topic_label=payload.topic_label,
+            limit_chars=spec.adapt_budget,
+            max_rounds=rounds,
+        )
+        reviewed = self.generator._trim_to_limit(reviewed, spec.adapt_budget)
+        protocol = dict(self.generator.last_editorial_review)
+        metadata = _review_metadata(protocol)
+        logs = self.generator.drain_prompt_logs()
+        if logs:
+            _merge_prompt_logs(stored, logs)
+            metadata["prompt_logs_json"] = stored["prompt_logs_json"]
+        metadata["editorial_review_manual_cycles"] = str(previous_cycles + 1)
+        metadata["editorial_review_request_id"] = request_id
+        described = self.save_override(
+            surface_id=surface_id, entity_kind=entity_kind, entity_key=entity_key,
+            title=None, body=reviewed, image_url=None,
+            adapted_by=spec.kind, actor=actor,
+            metadata=metadata, merge_metadata=True, strip_review=False,
+        )
+        described["body_changed"] = reviewed != body
+        described["rounds"] = int(protocol.get("rounds") or 0)
+        described["verdict"] = str(protocol.get("verdict") or "")
+        described["ready"] = bool(protocol.get("ready"))
+        described["fact_check_ran"] = bool(protocol.get("fact_check_ran"))
+        described["revisions_applied"] = int(protocol.get("revisions_applied") or 0)
+        return described
 
     # -- publication records -------------------------------------------------
 
@@ -744,6 +902,7 @@ class SurfaceService:
             "override_body": str((override["body_override"] if override is not None else "") or ""),
             "override_title": str((override["title_override"] if override is not None else "") or ""),
             "adapted_by": str((override["adapted_by"] if override is not None else "") or ""),
+            "editorial_review": _parse_editorial_review(_content_metadata(override)),
         }
 
     @synchronized

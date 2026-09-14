@@ -912,6 +912,10 @@ Notes:
 - With `CONTENT_PROVIDER=local` no review runs and not a single prompt is logged:
   there is no offline critic, and a stub pretending to be one would mislead. A
   local draft carries no `editorial_review_*` metadata at all.
+- Telegram/MAX adaptation has a **separate** loop, capped by
+  `MESSENGER_EDITORIAL_REVIEW_MAX_ROUNDS` (default 3, ceiling 3). Extra cycles
+  (1–5 per request) run from the version dialog against the saved override.
+  Dzen stays a single rewrite and does not use this budget.
 
 ## 8) Local test suite (recommended before commits)
 

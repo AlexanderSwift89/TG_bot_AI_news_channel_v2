@@ -75,7 +75,7 @@ def test_special_characters_are_escaped(publisher: MaxPublisher) -> None:
     assert "<script>" not in rendered.text
 
 
-def test_sources_follow_as_a_reply_with_their_full_titles(
+def test_sources_stay_off_the_post(
     publisher: MaxPublisher,
 ) -> None:
     rendered = publisher.render(
@@ -89,8 +89,7 @@ def test_sources_follow_as_a_reply_with_their_full_titles(
     )
 
     assert "Источники" not in rendered.text
-    assert rendered.followups[0].startswith("Источники:\n")
-    assert '2. <a href="https://b.test/2">И ещё одно длинное название</a>' in rendered.followups[0]
+    assert rendered.followups == ()
 
 
 def test_a_cover_is_carried_on_the_rendered_post(publisher: MaxPublisher) -> None:

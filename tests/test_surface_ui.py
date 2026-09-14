@@ -37,6 +37,8 @@ def test_the_desk_carries_the_surface_controls(document: str) -> None:
         'id="surfaceScheduleAllBtn"',
         'id="surfaceBulkAt"',
         'id="surfaceEditDialog"',
+        'id="surfaceEditReview"',
+        'id="surfaceReviewAgainBtn"',
         'id="surfaceAccountDialog"',
     ):
         assert marker in document, marker
@@ -289,3 +291,15 @@ def test_a_shared_version_says_where_it_is_edited(document: str) -> None:
     assert "entry.shared_from" in document
     assert '"surfaces.sharedWith"' in document
     assert '"surfaces.editLedeShared"' in document
+
+
+def test_the_version_dialog_offers_extra_cycles_and_does_not_promise_sources(
+    document: str,
+) -> None:
+    assert "function renderEditorialReview" in document
+    assert "surfaceReviewAgainBtn" in document
+    assert '"surfaces.reviewTitle"' in document
+    assert "entry.has_override" in document
+    assert 'setAttribute("aria-busy", "true")' in document
+    assert "сервис добавит источники" not in document
+    assert "Ссылку на сайт сервис добавит сам" in document

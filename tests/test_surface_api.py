@@ -8,10 +8,13 @@ holding the key to the channel is not the same job.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
 from app.config import Settings
+from app.editorial_review import MESSENGER_QUALITY_CRITERIA
 from app.moderation_api import build_app
 from app.service import AINewsService
 from app.surfaces.local import LocalPublisher
@@ -321,3 +324,73 @@ def test_a_shared_version_is_edited_where_it_lives(
     assert "edit" in by_kind["max"]["actions"]
     assert "edit" in by_kind["telegram"]["actions"]
     assert by_kind["telegram"]["effective_body"] == approved_draft.body_ru
+
+
+def _messenger_override() -> str:
+    return (
+        "LLM и агенты: Оркестраторы вышли из лабораторий\n\n"
+        "🚀 Команды ставят агентов в прод и сравнивают стоимость сопровождения.\n\n"
+        "📊 Разница видна на скорости проверки гипотез и на числе инцидентов.\n\n"
+        "💡 Вывод: оркестрация стала рабочей практикой, а не демо."
+    )
+
+
+def test_extra_messenger_review_cycles_are_idempotent(
+    client: TestClient,
+    surface_service: AINewsService,
+    telegram_surface: str,
+    approved_draft,
+) -> None:
+    configured = surface_service.settings.model_copy(
+        update={"content_provider": "deepseek", "deepseek_api_key": "k"}
+    )
+    surface_service.settings = configured
+    surface_service.generator.settings = configured
+    surface_service.surfaces.settings = configured
+    surface_service.surfaces.save_override(
+        surface_id=telegram_surface,
+        entity_kind="post",
+        entity_key=approved_draft.draft_id,
+        title=None,
+        body=_messenger_override(),
+        image_url=None,
+        adapted_by="telegram",
+        actor="moderator",
+        strip_review=False,
+    )
+
+    calls: list[str] = []
+    scores = {criterion.key: 5 for criterion in MESSENGER_QUALITY_CRITERIA}
+    approval = json.dumps(
+        {"verdict": "approve", "scores": scores, "issues": [], "summary": "готово"},
+        ensure_ascii=False,
+    )
+
+    def complete(*, kind: str, **kwargs: object) -> str:
+        calls.append(kind)
+        return approval
+
+    surface_service.generator._complete_text = complete  # type: ignore[method-assign]
+    headers = _token(surface_service.settings)
+    first = client.post(
+        f"/api/moderation/{approved_draft.draft_id}/surfaces/{telegram_surface}/review",
+        json={"entity_kind": "post", "rounds": 2, "request_id": "surface-review-1"},
+        headers=headers,
+    )
+    assert first.status_code == 200, first.text
+    payload = first.json()
+    assert payload["rounds"] == 1
+    assert payload["ready"] is True
+    assert payload["body_changed"] is False
+    assert payload["request_id"] == "surface-review-1"
+    assert "messenger_editorial_review" in calls
+
+    before = list(calls)
+    second = client.post(
+        f"/api/moderation/{approved_draft.draft_id}/surfaces/{telegram_surface}/review",
+        json={"entity_kind": "post", "rounds": 2, "request_id": "surface-review-1"},
+        headers=headers,
+    )
+    assert second.status_code == 200, second.text
+    assert second.json()["request_id"] == "surface-review-1"
+    assert calls == before

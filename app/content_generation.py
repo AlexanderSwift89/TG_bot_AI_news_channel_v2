@@ -37,13 +37,20 @@ from app.editorial_review import (
     SUBHEADING_MAX_CHARS,
     ReviewCandidate,
     ReviewVerdict,
+    MESSENGER_EDITOR_SYSTEM_PROMPT,
+    MESSENGER_QUALITY_CRITERIA,
+    MESSENGER_REVISION_SYSTEM_PROMPT,
     build_editor_prompt,
     build_fact_check_prompt,
+    build_messenger_editor_prompt,
+    build_messenger_revision_prompt,
     build_moderator_revision_prompt,
     build_revision_prompt,
     criteria_for,
     deterministic_checks,
     is_ready,
+    messenger_deterministic_checks,
+    normalize_messenger_layout,
     normalize_moderator_notes,
     normalize_structure,
     parse_fact_check,
@@ -115,6 +122,8 @@ STRUCTURED_CHAT_KINDS = frozenset(
     {
         "editorial_review",
         "editorial_fact_check",
+        "messenger_editorial_review",
+        "messenger_editorial_fact_check",
         "topic_selection",
         "source_titles_translation",
         "post_translation",
@@ -888,22 +897,23 @@ class ContentGenerator:
     # somewhere the canonical post does not. The messengers -- Telegram and MAX
     # -- share one prompt because they share one post: a headline, a few
     # emoji-led theses and a link to the site, inside 700 characters. The
-    # source list is not the model's concern; the service sends it as a
-    # separate message with the full titles.
+    # source list is not the model's concern; the service adds only the site
+    # link, and the titles stay on the site.
     MESSENGER_ADAPT_SYSTEM_PROMPT = (
-        "Ты — редактор канала об искусственном интеллекте в мессенджере "
+        "Ты — автор короткой версии поста для канала об искусственном интеллекте "
         "(Telegram и MAX получают один и тот же пост). Тебе дают готовый пост "
         "с сайта, и ты делаешь из него короткую версию для канала. "
         "Первой строкой оставь заголовок. Дальше — от трёх до пяти главных "
-        "тезисов, каждый с новой строки, каждый начинается с одного уместного "
-        "по смыслу эмодзи и пробела, затем одно-два предложения. Сохрани "
-        "факты, цифры, названия продуктов и итоговый вывод; убери подводки и "
-        "повторы: в канале читают с телефона и по диагонали. "
+        "тезисов: каждый с новой строки, каждый начинается с одного уместного "
+        "по смыслу эмодзи и пробела, затем одно-два предложения; между тезисами "
+        "ровно одна пустая строка. Сохрани факты, цифры, названия продуктов и "
+        "итоговый вывод; убери подводки и повторы: в канале читают с телефона "
+        "и по диагонали. "
         "Весь ответ должен уместиться в {limit} знаков, включая пробелы и "
         "переводы строк; это жёсткий предел, а не пожелание. "
         "Пиши обычным текстом: без Markdown, без **, __, #, обратных кавычек, "
         "без маркеров и нумерации, без ссылок и без списка источников — "
-        "ссылку на сайт и источники добавит сервис. Ответь только текстом поста."
+        "ссылку на сайт добавит сервис. Ответь только текстом поста."
     )
 
     # Dzen is the opposite pressure: the reader arrived to read, the format
@@ -1479,6 +1489,7 @@ class ContentGenerator:
         sources: list[str],
         provider: str,
         round_no: int,
+        kind: str = "editorial_fact_check",
     ) -> None:
         """Focused grounding pass, run only when the editor doubts the sourcing.
 
@@ -1489,7 +1500,7 @@ class ContentGenerator:
         """
         answer = self._complete_text(
             provider=provider,
-            kind="editorial_fact_check",
+            kind=kind,
             round=round_no,
             system_prompt=FACT_CHECK_SYSTEM_PROMPT,
             user_prompt=build_fact_check_prompt(body, sources=sources),
@@ -1624,7 +1635,8 @@ class ContentGenerator:
 
         The length ceiling is enforced here as well as asked for in the prompt:
         models treat a character budget as advice, and the surface treats it as
-        a rule.
+        a rule. Telegram and MAX then go through the messenger editorial loop;
+        Dzen stays a single rewrite.
         """
 
         source = (body_ru or "").strip()
@@ -1639,16 +1651,24 @@ class ContentGenerator:
         if surface_kind not in prompts:
             raise ValueError(f"нет правил адаптации для поверхности '{surface_kind}'")
         system_prompt = prompts[surface_kind].format(limit=limit_chars)
+        messenger = surface_kind in {"telegram", "max"}
 
         provider = self.resolve_content_provider()
         if provider not in LLM_TEXT_PROVIDERS:
             # The offline stub cannot compress prose. Trimming the canonical body
             # at a sentence boundary is not an adaptation, but it is honest about
             # what it is and it keeps a keyless environment usable.
-            return self._trim_to_limit(self.clean_editorial_text(source), limit_chars)
+            cleaned = (
+                self.clean_messenger_text(source)
+                if messenger
+                else self.clean_editorial_text(source)
+            )
+            return self._trim_to_limit(cleaned, limit_chars)
 
         rubric_line = f"Рубрика: {topic_label}\n\n" if topic_label else ""
         user_prompt = f"{rubric_line}Исходный пост:\n\n{source}"
+        text = ""
+        cleaned = ""
 
         for _ in range(2):
             text = self._complete_text(
@@ -1656,22 +1676,195 @@ class ContentGenerator:
                 kind=f"surface_adapt_{surface_kind}",
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
-            )
+            ) or ""
             if not text:
                 continue
-            cleaned = self.clean_editorial_text(text)
+            cleaned = (
+                self.clean_messenger_text(text)
+                if messenger
+                else self.clean_editorial_text(text)
+            )
             if len(cleaned) <= limit_chars:
-                return cleaned
-            # One retry, because a model that overshot once often lands on a
-            # second pass; then the deterministic trim, because a moderator
-            # waiting on a publication is better served by a slightly blunt
-            # ending than by an error.
+                break
             user_prompt = (
                 f"{user_prompt}\n\nПредыдущий вариант был длиннее {limit_chars} знаков "
                 f"({len(cleaned)}). Сократи его, сохранив факты и вывод."
             )
-        last = self.clean_editorial_text(text) if text else source
-        return self._trim_to_limit(last, limit_chars)
+        if not cleaned:
+            cleaned = (
+                self.clean_messenger_text(text or source)
+                if messenger
+                else self.clean_editorial_text(text or source)
+            )
+        if messenger:
+            cleaned = self.run_messenger_editorial_review(
+                cleaned,
+                canonical=source,
+                topic_label=topic_label,
+                limit_chars=limit_chars,
+            )
+        return self._trim_to_limit(cleaned, limit_chars)
+
+    def run_messenger_editorial_review(
+        self,
+        body: str,
+        *,
+        canonical: str,
+        topic_label: str,
+        limit_chars: int,
+        max_rounds: int | None = None,
+    ) -> str:
+        """Author/editor round trips over a messenger adaptation.
+
+        Same readiness and pick_best rules as the site loop, a different rubric:
+        emoji theses, 700 characters, grounding against the canonical site body.
+        A refused provider, an unreadable verdict or an empty revision all end
+        the loop and return the text that entered. The protocol lands in
+        `last_editorial_review`.
+        """
+
+        max_rounds = (
+            self.settings.messenger_editorial_review_max_rounds
+            if max_rounds is None
+            else max_rounds
+        )
+        record: dict[str, object] = {
+            "enabled": False,
+            "provider": "",
+            "rounds": 0,
+            "max_rounds": max_rounds,
+            "verdict": "",
+            "ready": False,
+            "summary": "",
+            "scores": {},
+            "unresolved_issues": [],
+            "advisory_notes": [],
+            "revisions_applied": 0,
+            "fact_check_ran": False,
+            "unreviewed_revision_dropped": False,
+            "moderator_notes": "",
+            "moderator_notes_applied": False,
+            "error": "",
+        }
+        self.last_editorial_review = record
+
+        current = self.clean_messenger_text(body)
+        if not current or not self.settings.editorial_review_enabled or max_rounds <= 0:
+            return current
+
+        provider = self.resolve_review_provider()
+        author_provider = self.resolve_content_provider()
+        if provider not in LLM_TEXT_PROVIDERS:
+            return current
+
+        record["enabled"] = True
+        record["provider"] = provider
+        min_score = self.settings.editorial_review_min_score
+        label = topic_label or ""
+        canon = (canonical or "").strip()
+        candidates: list[ReviewCandidate] = []
+        pending_revision = False
+
+        for round_no in range(1, max_rounds + 1):
+            checks = messenger_deterministic_checks(current, limit_chars=limit_chars)
+            answer = self._complete_text(
+                provider=provider,
+                kind="messenger_editorial_review",
+                round=round_no,
+                system_prompt=MESSENGER_EDITOR_SYSTEM_PROMPT,
+                user_prompt=build_messenger_editor_prompt(
+                    current,
+                    topic_label=label,
+                    canonical=canon,
+                    checks=checks,
+                    limit_chars=limit_chars,
+                    min_score=min_score,
+                ),
+            )
+            verdict = parse_review(answer or "", criteria=MESSENGER_QUALITY_CRITERIA)
+            if verdict is None:
+                record["error"] = (
+                    self._last_request_error or "editor returned no readable verdict"
+                )
+                break
+
+            record["rounds"] = round_no
+            if (
+                round_no == 1
+                and self.settings.editorial_fact_check_enabled
+                and verdict.touches("grounding")
+            ):
+                self._apply_fact_check(
+                    verdict,
+                    body=current,
+                    sources=[canon] if canon else [],
+                    provider=provider,
+                    round_no=round_no,
+                    kind="messenger_editorial_fact_check",
+                )
+                record["fact_check_ran"] = True
+
+            ready = is_ready(verdict, min_score=min_score)
+            candidates.append(
+                ReviewCandidate(round=round_no, body=current, verdict=verdict, ready=ready)
+            )
+            pending_revision = False
+            if ready or round_no == max_rounds:
+                break
+
+            revised = self._complete_text(
+                provider=author_provider,
+                kind="messenger_editorial_revision",
+                round=round_no,
+                system_prompt=MESSENGER_REVISION_SYSTEM_PROMPT,
+                user_prompt=build_messenger_revision_prompt(
+                    current,
+                    topic_label=label,
+                    canonical=canon,
+                    issues=verdict.issues,
+                    limit_chars=limit_chars,
+                ),
+            )
+            revised_text = self.clean_messenger_text(revised or "")
+            if not revised_text:
+                record["error"] = str(record["error"]) or (
+                    self._last_request_error or "author returned no revision"
+                )
+                break
+            current = revised_text
+            pending_revision = True
+            record["revisions_applied"] = int(record["revisions_applied"]) + 1
+
+        if not candidates:
+            return current
+
+        best = pick_best(candidates)
+        verdict = best.verdict
+        record["ready"] = best.ready
+        record["unreviewed_revision_dropped"] = pending_revision
+        if verdict is not None:
+            record["verdict"] = verdict.verdict
+            record["summary"] = verdict.summary
+            record["scores"] = dict(verdict.scores)
+            record["unresolved_issues"] = [issue.as_dict() for issue in verdict.issues]
+            record["advisory_notes"] = list(verdict.advisory_notes)
+        return best.body
+
+    @staticmethod
+    def clean_messenger_text(body: str) -> str:
+        """Strip model formatting artifacts, then restore the thesis layout."""
+
+        text = body.replace("\r\n", "\n").replace("\r", "\n").strip()
+        text = re.sub(r"```(?:\w+)?\s*", "", text)
+        text = text.replace("```", "").replace("`", "")
+        text = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", text)
+        text = re.sub(r"\*\*(.+?)\*\*", r"\1", text, flags=re.DOTALL)
+        text = re.sub(r"__(.+?)__", r"\1", text, flags=re.DOTALL)
+        text = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"\1", text)
+        text = re.sub(r"(?<!_)_([^_\n]+)_(?!_)", r"\1", text)
+        text = re.sub(r"[ \t]+\n", "\n", text)
+        text = re.sub(r"\n{3,}", "\n\n", text)
+        return normalize_messenger_layout(text)
 
     @staticmethod
     def _trim_to_limit(text: str, limit_chars: int) -> str:

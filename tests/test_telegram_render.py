@@ -71,11 +71,9 @@ def test_special_characters_are_escaped(publisher: TelegramPublisher) -> None:
     assert "<script>" not in rendered.text
 
 
-def test_sources_leave_the_caption_for_a_reply_with_their_titles(
+def test_sources_stay_off_the_caption(
     publisher: TelegramPublisher,
 ) -> None:
-    """A title no longer costs against the post: the list is its own message."""
-
     rendered = publisher.render(
         _payload(
             "Заголовок\n\nТекст.",
@@ -87,8 +85,7 @@ def test_sources_leave_the_caption_for_a_reply_with_their_titles(
     )
 
     assert "Источники" not in rendered.text
-    assert rendered.followups[0].startswith("Источники:\n")
-    assert '2. <a href="https://b.test/2">И ещё одно длинное название</a>' in rendered.followups[0]
+    assert rendered.followups == ()
 
 
 def test_an_over_long_caption_is_refused_rather_than_truncated(
@@ -133,43 +130,17 @@ def test_a_post_with_a_cover_goes_out_as_a_photo(
     assert calls[0][1]["photo"] == "https://api.test/api/images/1"
     assert receipt.external_id == "42"
     assert receipt.external_url == "https://t.me/channel/42"
+    assert receipt.followup_ids == ()
+    assert len(calls) == 1
 
 
-def test_the_source_list_follows_as_a_reply_to_the_post(
+def test_publish_does_not_send_a_source_followup(
     publisher: TelegramPublisher, monkeypatch
 ) -> None:
-    calls: list[tuple[str, dict]] = []
-
-    def _post_json(url, payload, **kwargs):
-        calls.append((url, payload))
-        return {"ok": True, "result": {"message_id": 42 + len(calls), "chat": {"username": "channel"}}}
-
-    monkeypatch.setattr("app.surfaces.telegram.post_json", _post_json)
-    rendered = publisher.render(_payload("Заголовок\n\nКороткий текст."))
-
-    receipt = publisher.publish(rendered, idempotency_key="k")
-
-    assert [url.rsplit("/", 1)[1] for url, _ in calls] == ["sendPhoto", "sendMessage"]
-    reply = calls[1][1]
-    assert reply["reply_parameters"] == {"message_id": 43}
-    assert reply["link_preview_options"] == {"is_disabled": True}
-    assert reply["text"].startswith("Источники:\n1. ")
-    assert receipt.external_id == "43"
-    assert receipt.followup_ids == ("44",)
-    assert receipt.warning == ""
-
-
-def test_a_failed_source_reply_is_a_warning_not_a_second_post(
-    publisher: TelegramPublisher, monkeypatch
-) -> None:
-    """The post is in the channel; raising here would make the service retry it."""
-
     calls: list[str] = []
 
     def _post_json(url, payload, **kwargs):
         calls.append(url)
-        if url.endswith("/sendMessage"):
-            return {"ok": False, "description": "message is too long"}
         return {"ok": True, "result": {"message_id": 7}}
 
     monkeypatch.setattr("app.surfaces.telegram.post_json", _post_json)
@@ -179,8 +150,8 @@ def test_a_failed_source_reply_is_a_warning_not_a_second_post(
 
     assert receipt.external_id == "7"
     assert receipt.followup_ids == ()
-    assert "источников" in receipt.warning
-    assert "message is too long" in receipt.warning
+    assert receipt.warning == ""
+    assert all(not url.endswith("/sendMessage") for url in calls)
 
 
 def test_retract_removes_the_replies_and_then_the_post(
