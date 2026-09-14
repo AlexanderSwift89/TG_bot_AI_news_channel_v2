@@ -2173,6 +2173,193 @@
       .button-group { grid-template-columns: 1fr; }
     }
 
+    /* --- Spend tab --------------------------------------------------------- */
+
+    .usage-tiles {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 22px;
+    }
+
+    .usage-tile {
+      display: grid;
+      gap: 4px;
+      align-content: start;
+      min-width: 0;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface-2);
+      color: var(--ink);
+      font: inherit;
+      text-align: left;
+      padding: 12px 14px;
+      cursor: pointer;
+    }
+
+    .usage-tile:hover { border-color: var(--border-strong); }
+    .usage-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    .usage-tile.is-active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+    }
+
+    /* The list below has been moved off the current period: keep the tile
+       marked as the chosen granularity, but without claiming "this month". */
+    .usage-tile.is-active.is-shifted {
+      background: transparent;
+    }
+
+    .usage-tile .label { margin-bottom: 4px; }
+
+    .usage-tile-main {
+      font-family: "Source Serif 4", Georgia, serif;
+      font-size: 22px;
+      font-weight: 600;
+      line-height: 1.15;
+      font-variant-numeric: tabular-nums;
+      overflow-wrap: anywhere;
+    }
+
+    .usage-tile-second {
+      color: var(--ink-soft);
+      font-size: 14px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .usage-tile-meta {
+      color: var(--ink-soft);
+      font-size: 12px;
+    }
+
+    .usage-period-nav {
+      margin-bottom: 18px;
+      padding-bottom: 14px;
+    }
+
+    .usage-period-nav .btn { min-width: 44px; }
+
+    .usage-period-label {
+      font-size: 22px;
+    }
+
+    .usage-current-btn {
+      margin-top: 8px;
+      min-width: 0;
+      padding: 5px 12px;
+      font-size: 12px;
+    }
+
+    .usage-current-btn.hidden { display: none; }
+
+    .usage-notice {
+      margin-bottom: 16px;
+      border-color: #e3bd70;
+      background: var(--warn-soft);
+      color: var(--warn);
+    }
+
+    .usage-group { margin-bottom: 18px; }
+    .usage-group:last-child { margin-bottom: 0; }
+
+    .usage-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 4px 16px;
+      align-items: baseline;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .usage-row:last-child { border-bottom: 0; }
+
+    .usage-row-name {
+      font-size: 14px;
+      font-weight: 600;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .usage-row-money {
+      font-size: 14px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    .usage-row-meta {
+      grid-column: 1 / -1;
+      color: var(--ink-soft);
+      font-size: 12px;
+      line-height: 1.5;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .usage-badge {
+      display: inline-block;
+      margin-left: 6px;
+      border-radius: 999px;
+      padding: 1px 8px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      border: 1px solid #e3bd70;
+      background: var(--warn-soft);
+      color: var(--warn);
+      vertical-align: middle;
+    }
+
+    .usage-rates { display: grid; gap: 10px; }
+
+    .usage-rate {
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+      line-height: 1.55;
+    }
+
+    .usage-rate:last-child { border-bottom: 0; padding-bottom: 0; }
+
+    .usage-rate-model {
+      font-weight: 700;
+      overflow-wrap: anywhere;
+    }
+
+    .usage-rate-lines {
+      color: var(--ink-soft);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .usage-rate-note {
+      color: var(--warn);
+      font-size: 11px;
+    }
+
+    .usage-how {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--ink-soft);
+      font-size: 12px;
+      line-height: 1.6;
+    }
+
+    .usage-how li { margin: 4px 0; }
+
+    @media (max-width: 720px) {
+      .usage-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .usage-tile-main { font-size: 19px; }
+      .usage-period-label { font-size: 18px; }
+    }
+
+    @media (max-width: 390px) {
+      .usage-row { grid-template-columns: 1fr; }
+      .usage-row-money { text-align: left; }
+    }
+
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
         scroll-behavior: auto !important;
@@ -2212,6 +2399,7 @@
       <button class="tab restricted hidden" id="tab-moderation" data-tab="moderation" role="tab" aria-controls="moderation" aria-selected="false" tabindex="-1" data-i18n="nav.tabDesk">Editorial desk</button>
       <button class="tab restricted hidden" id="tab-digest" data-tab="digest" role="tab" aria-controls="digest" aria-selected="false" tabindex="-1" data-i18n="nav.tabDigest">Weekly digest</button>
       <button class="tab restricted hidden" id="tab-ops" data-tab="ops" role="tab" aria-controls="ops" aria-selected="false" tabindex="-1" data-i18n="nav.tabOps">Release control</button>
+      <button class="tab restricted hidden" id="tab-usage" data-tab="usage" role="tab" aria-controls="usage" aria-selected="false" tabindex="-1" data-i18n="nav.tabUsage">Spend</button>
       <button class="tab restricted hidden" id="tab-topics" data-tab="topics" role="tab" aria-controls="topics" aria-selected="false" tabindex="-1" data-i18n="nav.tabTopics">Topics</button>
       <button class="tab account-tab hidden" id="tab-security" data-tab="security" role="tab" aria-controls="security" aria-selected="false" tabindex="-1" data-i18n="nav.tabSecurity">Access</button>
     </nav>
@@ -2694,6 +2882,46 @@
         <div class="prompt-logs" id="pipelinePromptLogs">
           <div class="notice" data-i18n="ops.promptsLoading">Loading prompt logs…</div>
         </div>
+      </aside>
+    </section>
+
+    <section id="usage" class="panel grid-main" role="tabpanel" aria-labelledby="tab-usage" hidden>
+      <article class="card">
+        <h2 class="title" data-i18n="usage.title">Расходы на генерацию</h2>
+        <p class="topics-lede" id="usageLede" data-i18n="usage.lede">Токены и обложки. Суммы — в валюте провайдера: DeepSeek в долларах, GigaChat и Alice AI ART в рублях.</p>
+        <div class="usage-tiles" id="usageTiles" role="tablist" data-i18n-aria="usage.tilesAria" aria-label="Период"></div>
+        <div class="week-nav usage-period-nav">
+          <button class="btn" id="usagePrevBtn" type="button" data-i18n-aria="usage.period.prevAria" aria-label="Предыдущий период">
+            <span class="week-nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 16 16" fill="none">
+                <path d="M10.5 3.5 6 8l4.5 4.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </span>
+          </button>
+          <div class="week-nav-copy">
+            <p class="week-heading" id="usagePeriodKind"></p>
+            <h3 class="week-range usage-period-label" id="usagePeriodLabel" data-i18n="common.loading">Загрузка…</h3>
+            <button class="btn usage-current-btn" id="usageCurrentBtn" type="button" data-i18n="usage.period.current">Текущий</button>
+          </div>
+          <button class="btn" id="usageNextBtn" type="button" data-i18n-aria="usage.period.nextAria" aria-label="Следующий период">
+            <span class="week-nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 16 16" fill="none">
+                <path d="m5.5 3.5 4.5 4.5-4.5 4.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </span>
+          </button>
+        </div>
+        <div id="usageBody">
+          <div class="notice" data-i18n="usage.calculating">Считаем расходы…</div>
+        </div>
+      </article>
+      <aside class="card">
+        <div class="label" data-i18n="usage.rates.title">Тарифы</div>
+        <div class="usage-rates" id="usageRates">
+          <p class="provider-hint" data-i18n="usage.rates.loading">Загружаем тарифы…</p>
+        </div>
+        <div class="label" style="margin-top: 16px;" data-i18n="usage.how.title">Как считаем</div>
+        <ul class="usage-how" id="usageHow"></ul>
       </aside>
     </section>
 
@@ -3644,6 +3872,78 @@
         "tuning.standardReadOnly": "Стандартный пресет менять нельзя — сохраните его как новый.",
         "tuning.fixErrors": "Исправьте подсвеченные поля.",
         "nav.tabTopics": "Тематики",
+        "nav.tabUsage": "Расходы",
+        "usage.title": "Расходы на генерацию",
+        "usage.lede": "Токены и обложки. Суммы — в валюте провайдера: DeepSeek в долларах, GigaChat и Alice AI ART в рублях.",
+        "usage.ledeOwn": "Показаны только вызовы, которые вы запустили вручную.",
+        "usage.tilesAria": "Период расходов",
+        "usage.tile.day": "Сегодня",
+        "usage.tile.week": "Эта неделя",
+        "usage.tile.month": "Этот месяц",
+        "usage.tile.year": "Этот год",
+        "usage.calls.one": "{count} вызов",
+        "usage.calls.few": "{count} вызова",
+        "usage.calls.many": "{count} вызовов",
+        "usage.calls.other": "{count} вызова",
+        "usage.images.one": "{count} изображение",
+        "usage.images.few": "{count} изображения",
+        "usage.images.many": "{count} изображений",
+        "usage.images.other": "{count} изображения",
+        "usage.period.current": "Текущий",
+        "usage.period.prevAria": "Предыдущий период",
+        "usage.period.nextAria": "Следующий период",
+        "usage.calculating": "Считаем расходы…",
+        "usage.emptyAll": "Учёт расходов включён, но платных вызовов к моделям ещё не было. Первые цифры появятся после следующей генерации.",
+        "usage.emptyPeriod": "За период «{period}» вызовов к моделям не было.",
+        "usage.loadFailed": "Не удалось обновить расходы: {detail}",
+        "usage.retry": "Повторить",
+        "usage.partial.noUsage.one": "{count} вызов без данных о списании",
+        "usage.partial.noUsage.few": "{count} вызова без данных о списании",
+        "usage.partial.noUsage.many": "{count} вызовов без данных о списании",
+        "usage.partial.noUsage.other": "{count} вызова без данных о списании",
+        "usage.partial.unpriced.one": "{count} вызов без тарифа",
+        "usage.partial.unpriced.few": "{count} вызова без тарифа",
+        "usage.partial.unpriced.many": "{count} вызовов без тарифа",
+        "usage.partial.unpriced.other": "{count} вызова без тарифа",
+        "usage.partial.failed.one": "{count} вызов завершился ошибкой",
+        "usage.partial.failed.few": "{count} вызова завершились ошибкой",
+        "usage.partial.failed.many": "{count} вызовов завершились ошибкой",
+        "usage.partial.failed.other": "{count} вызова завершились ошибкой",
+        "usage.partial.tail": "Итог посчитан без них: провайдер мог списать за такие вызовы, но подтвердить это нечем.",
+        "usage.group.category": "По видам",
+        "usage.group.model": "По провайдерам и моделям",
+        "usage.group.actor": "По инициаторам",
+        "usage.category.text": "Текст (LLM)",
+        "usage.category.image": "Обложки",
+        "usage.tokens": "{in} → {out} токенов",
+        "usage.cacheShare": " · кэш {share} %",
+        "usage.badge.noUsage": "без данных",
+        "usage.badge.unpriced": "нет тарифа",
+        "usage.badge.failed": "ошибок: {count}",
+        "usage.actor.scheduler": "Планировщик",
+        "usage.actor.token": "API-токен",
+        "usage.actor.unknown": "Без инициатора",
+        "usage.rates.title": "Тарифы",
+        "usage.rates.loading": "Загружаем тарифы…",
+        "usage.rates.loadFailed": "Тарифы не загрузились.",
+        "usage.rates.anyModel": "любая модель",
+        "usage.rates.unit.input": "вход",
+        "usage.rates.unit.input_cached": "кэш",
+        "usage.rates.unit.output": "выход",
+        "usage.rates.unit.image": "изображение",
+        "usage.rates.perMillion": "за 1 млн токенов",
+        "usage.rates.perImage": "за штуку",
+        "usage.rates.windows": " (пик / вне пика, по UTC)",
+        "usage.rates.since": "действует с {date}",
+        "usage.rates.verify": "Цена взята из стороннего источника — сверьте с тарифами провайдера.",
+        "usage.how.title": "Как считаем",
+        "usage.how.own": "Вы видите только вызовы, которые запустили вручную; ежедневная генерация планировщика в ваши расходы не входит.",
+        "usage.how.since": "Учёт ведётся с {date}; более ранние вызовы не учтены.",
+        "usage.how.notYet": "Учёт начнётся с первого платного вызова к модели.",
+        "usage.how.currency": "Суммы в разных валютах не складываются и не переводятся по курсу.",
+        "usage.how.images": "Обложки считаются по цене за изображение; промпт художнику входит в обложки.",
+        "usage.how.noUsage": "Если провайдер не вернул данные об использовании, вызов показан как «без данных», а не как ноль.",
+        "usage.how.windows": "DeepSeek берёт полную цену в будни с 01:00 до 04:00 и с 06:00 до 10:00 UTC, в остальное время — половину; дни считаются по московскому времени.",
         "topics.catalogueTitle": "Справочник тем",
         "topics.catalogueLede": "Названия попадают в карточку материала и в промпты генерации, ключевые слова \u2014 в запрос к источникам и в отбор новостей. Для русской ленты добавляйте стемы на обоих языках (робот, дрон, чип \u2014 не только robot).",
         "topics.scheduleTitle": "Расписание недели",
@@ -4321,6 +4621,78 @@
         "tuning.standardReadOnly": "The standard preset cannot be changed — save it as a new one.",
         "tuning.fixErrors": "Correct the highlighted fields.",
         "nav.tabTopics": "Topics",
+        "nav.tabUsage": "Spend",
+        "usage.title": "Generation spend",
+        "usage.lede": "Tokens and covers. Sums are in the provider's currency: DeepSeek in dollars, GigaChat and Alice AI ART in roubles.",
+        "usage.ledeOwn": "Only the calls you started by hand are shown.",
+        "usage.tilesAria": "Spend period",
+        "usage.tile.day": "Today",
+        "usage.tile.week": "This week",
+        "usage.tile.month": "This month",
+        "usage.tile.year": "This year",
+        "usage.calls.one": "{count} call",
+        "usage.calls.few": "{count} calls",
+        "usage.calls.many": "{count} calls",
+        "usage.calls.other": "{count} calls",
+        "usage.images.one": "{count} image",
+        "usage.images.few": "{count} images",
+        "usage.images.many": "{count} images",
+        "usage.images.other": "{count} images",
+        "usage.period.current": "Current",
+        "usage.period.prevAria": "Previous period",
+        "usage.period.nextAria": "Next period",
+        "usage.calculating": "Adding up the spend…",
+        "usage.emptyAll": "Spend tracking is on, but no paid model call has happened yet. The first figures appear after the next generation.",
+        "usage.emptyPeriod": "No model calls in “{period}”.",
+        "usage.loadFailed": "Could not refresh the spend: {detail}",
+        "usage.retry": "Retry",
+        "usage.partial.noUsage.one": "{count} call without usage data",
+        "usage.partial.noUsage.few": "{count} calls without usage data",
+        "usage.partial.noUsage.many": "{count} calls without usage data",
+        "usage.partial.noUsage.other": "{count} calls without usage data",
+        "usage.partial.unpriced.one": "{count} call without a rate",
+        "usage.partial.unpriced.few": "{count} calls without a rate",
+        "usage.partial.unpriced.many": "{count} calls without a rate",
+        "usage.partial.unpriced.other": "{count} calls without a rate",
+        "usage.partial.failed.one": "{count} call failed",
+        "usage.partial.failed.few": "{count} calls failed",
+        "usage.partial.failed.many": "{count} calls failed",
+        "usage.partial.failed.other": "{count} calls failed",
+        "usage.partial.tail": "They are left out of the total: the provider may have charged for them, but nothing confirms it.",
+        "usage.group.category": "By kind",
+        "usage.group.model": "By provider and model",
+        "usage.group.actor": "By initiator",
+        "usage.category.text": "Text (LLM)",
+        "usage.category.image": "Covers",
+        "usage.tokens": "{in} → {out} tokens",
+        "usage.cacheShare": " · cache {share}%",
+        "usage.badge.noUsage": "no usage data",
+        "usage.badge.unpriced": "no rate",
+        "usage.badge.failed": "failed: {count}",
+        "usage.actor.scheduler": "Scheduler",
+        "usage.actor.token": "API token",
+        "usage.actor.unknown": "No initiator",
+        "usage.rates.title": "Rates",
+        "usage.rates.loading": "Loading the rates…",
+        "usage.rates.loadFailed": "The rates did not load.",
+        "usage.rates.anyModel": "any model",
+        "usage.rates.unit.input": "input",
+        "usage.rates.unit.input_cached": "cached",
+        "usage.rates.unit.output": "output",
+        "usage.rates.unit.image": "image",
+        "usage.rates.perMillion": "per 1M tokens",
+        "usage.rates.perImage": "each",
+        "usage.rates.windows": " (peak / off-peak, UTC)",
+        "usage.rates.since": "in force since {date}",
+        "usage.rates.verify": "Quoted from a third party — verify against the provider's price list.",
+        "usage.how.title": "How it is counted",
+        "usage.how.own": "You see only the calls you started by hand; the scheduler's daily generation is not part of your spend.",
+        "usage.how.since": "Tracked since {date}; earlier calls are not counted.",
+        "usage.how.notYet": "Tracking starts with the first paid model call.",
+        "usage.how.currency": "Sums in different currencies are neither added nor converted.",
+        "usage.how.images": "Covers are priced per image; the art-director prompt counts towards covers.",
+        "usage.how.noUsage": "When a provider returns no usage data the call is shown as “no usage data”, not as zero.",
+        "usage.how.windows": "DeepSeek charges full price on weekdays 01:00–04:00 and 06:00–10:00 UTC and half price otherwise; days follow Moscow time.",
         "topics.catalogueTitle": "Topic catalogue",
         "topics.catalogueLede": "Names appear on the material card and in the generation prompts; keywords drive the source query and the news selection. Include stems in both languages for a Russian feed (робот, дрон, чип \u2014 not only robot).",
         "topics.scheduleTitle": "Week schedule",
@@ -6769,6 +7141,10 @@
       }
       if (typeof renderTopicPlan === "function" && topicPlanDraft) {
         renderTopicPlan();
+      }
+      if (typeof renderUsage === "function") {
+        // Tiles, rows and the rate list are all composed in JS.
+        renderUsage();
       }
       if (typeof renderLanguageQuota === "function") {
         renderLanguageQuota(languageQuota);
@@ -10870,6 +11246,465 @@
       }
     }
 
+    // --- Spend ----------------------------------------------------------------
+    //
+    // Four tiles for the current day, week, month and year; the blocks below
+    // follow the chosen granularity and can be paged into the past. Sums arrive
+    // as fixed-point strings per currency and are never added across currencies:
+    // DeepSeek bills in dollars, GigaChat and Alice AI ART in roubles.
+
+    const USAGE_GRANULARITIES = ["day", "week", "month", "year"];
+    const USAGE_PROVIDER_LABELS = { deepseek: "DeepSeek", gigachat: "GigaChat", yandexart: "Alice AI ART" };
+    const usageTilesBox = document.getElementById("usageTiles");
+    const usageBody = document.getElementById("usageBody");
+    const usageRatesBox = document.getElementById("usageRates");
+    const usageHowBox = document.getElementById("usageHow");
+    const usagePeriodKind = document.getElementById("usagePeriodKind");
+    const usagePeriodLabel = document.getElementById("usagePeriodLabel");
+    const usagePrevBtn = document.getElementById("usagePrevBtn");
+    const usageNextBtn = document.getElementById("usageNextBtn");
+    const usageCurrentBtn = document.getElementById("usageCurrentBtn");
+    const usageLede = document.getElementById("usageLede");
+
+    let usageGranularity = "month";
+    // `null` means "the current period": the server resolves today in its own
+    // timezone, so the console never has to guess which day it is in Moscow.
+    let usageAnchor = null;
+    let usageOverview = null;
+    let usageSummary = null;
+    let usageRates = null;
+    let usageError = "";
+    let usageLoadSeq = 0;
+
+    function usageProviderLabel(provider) {
+      return USAGE_PROVIDER_LABELS[provider] || provider || "";
+    }
+
+    function usageMoney(amount, currency) {
+      const value = Number(amount);
+      if (!Number.isFinite(value)) return "";
+      // Cents for anything a person would round; four places for the sub-cent
+      // sums a single dollar-priced call produces.
+      const fraction = value !== 0 && Math.abs(value) < 0.01 ? 4 : 2;
+      try {
+        return new Intl.NumberFormat(dateLocale(), {
+          style: "currency",
+          currency,
+          currencyDisplay: "narrowSymbol",
+          minimumFractionDigits: fraction,
+          maximumFractionDigits: fraction,
+        }).format(value);
+      } catch (_) {
+        return `${value.toFixed(fraction)} ${currency}`;
+      }
+    }
+
+    // "1 240 ₽ · $3,18"; roubles first, and a currency with nothing in it is not
+    // written as a zero.
+    function usageTotals(totals) {
+      const parts = [];
+      ["RUB", "USD"].forEach((currency) => {
+        if (totals && totals[currency] !== undefined) parts.push(usageMoney(totals[currency], currency));
+      });
+      Object.keys(totals || {}).forEach((currency) => {
+        if (!["RUB", "USD"].includes(currency)) parts.push(usageMoney(totals[currency], currency));
+      });
+      return parts.join(" · ");
+    }
+
+    function usageTokens(value) {
+      const number = Number(value) || 0;
+      const locale = dateLocale();
+      if (number >= 1_000_000) return `${new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(number / 1_000_000)}M`;
+      if (number >= 1_000) return `${new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(number / 1_000)}k`;
+      return new Intl.NumberFormat(locale).format(number);
+    }
+
+    function usagePlural(count, base) {
+      const rules = new Intl.PluralRules(currentLanguage === "en" ? "en" : "ru");
+      return t(`${base}.${rules.select(count)}`, { count: new Intl.NumberFormat(dateLocale()).format(count) });
+    }
+
+    function usagePeriodTitle(period) {
+      if (!period) return "";
+      if (period.granularity === "day") return formatDeskDay(period.from);
+      if (period.granularity === "week") return formatWeekRange(period.from, period.to);
+      const anchor = new Date(`${period.from}T12:00:00Z`);
+      if (Number.isNaN(anchor.getTime())) return period.key || "";
+      if (period.granularity === "month") {
+        const text = new Intl.DateTimeFormat(dateLocale(), { month: "long", year: "numeric", timeZone: "UTC" }).format(anchor);
+        return text.charAt(0).toUpperCase() + text.slice(1);
+      }
+      return new Intl.DateTimeFormat(dateLocale(), { year: "numeric", timeZone: "UTC" }).format(anchor);
+    }
+
+    function usageShiftDay(iso, days) {
+      const date = new Date(`${iso}T12:00:00Z`);
+      date.setUTCDate(date.getUTCDate() + days);
+      return date.toISOString().slice(0, 10);
+    }
+
+    function renderUsageTiles() {
+      usageTilesBox.replaceChildren();
+      const shifted = Boolean(usageSummary && usageSummary.period && !usageSummary.period.is_current);
+      USAGE_GRANULARITIES.forEach((granularity) => {
+        const period = usageOverview && usageOverview.periods ? usageOverview.periods[granularity] : null;
+        const tile = document.createElement("button");
+        tile.type = "button";
+        tile.className = "usage-tile";
+        tile.setAttribute("role", "tab");
+        const active = granularity === usageGranularity;
+        tile.classList.toggle("is-active", active);
+        tile.classList.toggle("is-shifted", active && shifted);
+        tile.setAttribute("aria-selected", String(active));
+        tile.dataset.granularity = granularity;
+
+        const label = document.createElement("div");
+        label.className = "label";
+        label.textContent = t(`usage.tile.${granularity}`);
+        tile.append(label);
+
+        const main = document.createElement("div");
+        main.className = "usage-tile-main";
+        const second = document.createElement("div");
+        second.className = "usage-tile-second";
+        const meta = document.createElement("div");
+        meta.className = "usage-tile-meta";
+        if (!period) {
+          main.textContent = "—";
+          meta.textContent = usageError ? "" : t("usage.calculating");
+        } else {
+          const totals = period.totals || {};
+          const rub = totals.RUB !== undefined ? usageMoney(totals.RUB, "RUB") : "";
+          const usd = totals.USD !== undefined ? usageMoney(totals.USD, "USD") : "";
+          main.textContent = rub || usd || usageMoney("0", "RUB");
+          second.textContent = rub && usd ? usd : "";
+          meta.textContent = usagePlural(Number(period.calls) || 0, "usage.calls");
+        }
+        tile.append(main);
+        if (second.textContent) tile.append(second);
+        tile.append(meta);
+        tile.addEventListener("click", () => {
+          usageGranularity = granularity;
+          usageAnchor = null;
+          void loadUsageSummary();
+          renderUsageTiles();
+        });
+        usageTilesBox.append(tile);
+      });
+    }
+
+    function usageRow(name, totals, metaText, badges) {
+      const row = document.createElement("div");
+      row.className = "usage-row";
+      const title = document.createElement("div");
+      title.className = "usage-row-name";
+      title.textContent = name;
+      (badges || []).forEach((badge) => {
+        const chip = document.createElement("span");
+        chip.className = "usage-badge";
+        chip.textContent = badge;
+        title.append(chip);
+      });
+      const money = document.createElement("div");
+      money.className = "usage-row-money";
+      money.textContent = usageTotals(totals) || "—";
+      row.append(title, money);
+      if (metaText) {
+        const meta = document.createElement("div");
+        meta.className = "usage-row-meta";
+        meta.textContent = metaText;
+        row.append(meta);
+      }
+      return row;
+    }
+
+    function usageGroup(titleKey, rows) {
+      const group = document.createElement("div");
+      group.className = "usage-group";
+      const label = document.createElement("div");
+      label.className = "label";
+      label.textContent = t(titleKey);
+      group.append(label, ...rows);
+      return group;
+    }
+
+    function usageTokenLine(entry) {
+      const parts = [usagePlural(Number(entry.calls) || 0, "usage.calls")];
+      const input = Number(entry.input_tokens) || 0;
+      const output = Number(entry.output_tokens) || 0;
+      if (input || output) {
+        const cached = Number(entry.input_cached_tokens) || 0;
+        let tokens = t("usage.tokens", { in: usageTokens(input), out: usageTokens(output) });
+        if (cached && input) tokens += t("usage.cacheShare", { share: Math.round((cached / input) * 100) });
+        parts.push(tokens);
+      }
+      if (Number(entry.images) > 0) parts.push(usagePlural(Number(entry.images), "usage.images"));
+      return parts.join(" · ");
+    }
+
+    function usageBadgesFor(entry) {
+      const badges = [];
+      if (Number(entry.no_usage) > 0) badges.push(t("usage.badge.noUsage"));
+      if (Number(entry.unpriced) > 0) badges.push(t("usage.badge.unpriced"));
+      if (Number(entry.failed) > 0) badges.push(t("usage.badge.failed", { count: entry.failed }));
+      return badges;
+    }
+
+    function usageActorLabel(entry) {
+      if (entry.actor === "scheduler") return t("usage.actor.scheduler");
+      if (entry.actor === "moderator_api_user") return t("usage.actor.token");
+      if (entry.actor === "unknown") return t("usage.actor.unknown");
+      return entry.label || entry.actor;
+    }
+
+    function renderUsageSummary() {
+      const period = usageSummary ? usageSummary.period : null;
+      usagePeriodKind.textContent = t(`usage.tile.${usageGranularity}`);
+      usagePeriodLabel.textContent = period ? usagePeriodTitle(period) : usageError ? "—" : t("common.loading");
+      usageCurrentBtn.classList.toggle("hidden", !period || Boolean(period.is_current));
+      usageNextBtn.disabled = !period || Boolean(period.is_current);
+      usagePrevBtn.disabled = !period;
+
+      usageBody.replaceChildren();
+      if (usageError) {
+        const notice = document.createElement("div");
+        notice.className = "notice usage-notice";
+        notice.textContent = t("usage.loadFailed", { detail: usageError });
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = "btn usage-current-btn";
+        retry.textContent = t("usage.retry");
+        retry.addEventListener("click", () => void loadUsage());
+        notice.append(document.createElement("br"), retry);
+        usageBody.append(notice);
+        return;
+      }
+      if (!usageSummary) {
+        const notice = document.createElement("div");
+        notice.className = "notice";
+        notice.textContent = t("usage.calculating");
+        usageBody.append(notice);
+        return;
+      }
+      const calls = usageSummary.calls || {};
+      if (!usageSummary.tracking_since) {
+        const notice = document.createElement("div");
+        notice.className = "notice";
+        notice.textContent = t("usage.emptyAll");
+        usageBody.append(notice);
+        return;
+      }
+      if (!Number(calls.total)) {
+        const notice = document.createElement("div");
+        notice.className = "notice";
+        notice.textContent = t("usage.emptyPeriod", { period: usagePeriodTitle(period) });
+        usageBody.append(notice);
+        return;
+      }
+      const partial = [];
+      if (Number(calls.no_usage) > 0) partial.push(usagePlural(Number(calls.no_usage), "usage.partial.noUsage"));
+      if (Number(calls.unpriced) > 0) partial.push(usagePlural(Number(calls.unpriced), "usage.partial.unpriced"));
+      if (Number(calls.failed) > 0) partial.push(usagePlural(Number(calls.failed), "usage.partial.failed"));
+      if (partial.length) {
+        const notice = document.createElement("div");
+        notice.className = "notice usage-notice";
+        notice.textContent = `${partial.join(" · ")}. ${t("usage.partial.tail")}`;
+        usageBody.append(notice);
+      }
+
+      // Text before covers: the order a reader expects, not the alphabet's.
+      const categoryOrder = { text: 0, image: 1 };
+      const categories = (usageSummary.by_category || [])
+        .slice()
+        .sort((a, b) => (categoryOrder[a.category] ?? 9) - (categoryOrder[b.category] ?? 9))
+        .map((entry) => usageRow(
+        t(`usage.category.${entry.category}`),
+        entry.totals,
+        usageTokenLine(entry),
+        usageBadgesFor(entry),
+      ));
+      if (categories.length) usageBody.append(usageGroup("usage.group.category", categories));
+
+      const models = (usageSummary.by_model || []).map((entry) => usageRow(
+        `${usageProviderLabel(entry.provider)} · ${entry.model || "—"}`,
+        entry.totals,
+        usageTokenLine(entry),
+        usageBadgesFor(entry),
+      ));
+      if (models.length) usageBody.append(usageGroup("usage.group.model", models));
+
+      if (Array.isArray(usageSummary.by_actor)) {
+        const actors = usageSummary.by_actor
+          .slice()
+          .sort((a, b) => Number(b.calls) - Number(a.calls))
+          .map((entry) => usageRow(usageActorLabel(entry), entry.totals, usagePlural(Number(entry.calls) || 0, "usage.calls")));
+        if (actors.length) usageBody.append(usageGroup("usage.group.actor", actors));
+      }
+    }
+
+    function usageRateUnitLabel(unit) {
+      return t(`usage.rates.unit.${unit}`);
+    }
+
+    function renderUsageRates() {
+      usageRatesBox.replaceChildren();
+      if (!usageRates) {
+        const hint = document.createElement("p");
+        hint.className = "provider-hint";
+        hint.textContent = usageError ? t("usage.rates.loadFailed") : t("usage.rates.loading");
+        usageRatesBox.append(hint);
+        return;
+      }
+      // Newest row per (provider, model, unit, window); the list is append-only
+      // and older prices stay in it for repricing.
+      const latest = new Map();
+      usageRates.forEach((rate) => {
+        // The provider-wide fallback prices a model id that appears tomorrow;
+        // it is not a line a person needs to read.
+        if (rate.model === "*") return;
+        const key = `${rate.provider}|${rate.model}|${rate.unit}|${rate.window}`;
+        const known = latest.get(key);
+        if (!known || rate.effective_from > known.effective_from) latest.set(key, rate);
+      });
+      const byModel = new Map();
+      latest.forEach((rate) => {
+        const key = `${rate.provider}|${rate.model}`;
+        if (!byModel.has(key)) byModel.set(key, []);
+        byModel.get(key).push(rate);
+      });
+      Array.from(byModel.entries()).sort(([a], [b]) => a.localeCompare(b)).forEach(([key, rates]) => {
+        const [provider, model] = key.split("|");
+        const box = document.createElement("div");
+        box.className = "usage-rate";
+        const title = document.createElement("div");
+        title.className = "usage-rate-model";
+        title.textContent = `${usageProviderLabel(provider)} · ${model === "*" ? t("usage.rates.anyModel") : model}`;
+        box.append(title);
+        const lines = document.createElement("div");
+        lines.className = "usage-rate-lines";
+        const units = ["input", "input_cached", "output", "image"];
+        const pieces = [];
+        units.forEach((unit) => {
+          const forUnit = rates.filter((rate) => rate.unit === unit);
+          if (!forUnit.length) return;
+          const peak = forUnit.find((rate) => rate.window === "peak");
+          const off = forUnit.find((rate) => rate.window === "offpeak");
+          const any = forUnit.find((rate) => rate.window === "any");
+          let price;
+          if (peak && off) price = `${usageMoney(peak.price, peak.currency)} / ${usageMoney(off.price, off.currency)}`;
+          else price = usageMoney((any || peak || off).price, (any || peak || off).currency);
+          pieces.push(`${usageRateUnitLabel(unit)} ${price}`);
+        });
+        const hasImage = rates.some((rate) => rate.unit === "image");
+        const hasWindows = rates.some((rate) => rate.window !== "any");
+        let suffix = hasImage ? t("usage.rates.perImage") : t("usage.rates.perMillion");
+        if (hasWindows) suffix += t("usage.rates.windows");
+        lines.textContent = `${pieces.join(" · ")} ${suffix}`;
+        box.append(lines);
+        const since = rates.map((rate) => rate.effective_from).sort().pop();
+        const meta = document.createElement("div");
+        meta.className = "usage-rate-lines";
+        meta.textContent = t("usage.rates.since", { date: formatDeskDay(String(since || "").slice(0, 10)) });
+        box.append(meta);
+        const note = rates.map((rate) => rate.note).find((text) => /verify/i.test(String(text || "")));
+        if (note) {
+          const warn = document.createElement("div");
+          warn.className = "usage-rate-note";
+          warn.textContent = t("usage.rates.verify");
+          box.append(warn);
+        }
+        usageRatesBox.append(box);
+      });
+    }
+
+    function renderUsageHow() {
+      usageHowBox.replaceChildren();
+      const since = usageSummary && usageSummary.tracking_since
+        ? usageSummary.tracking_since
+        : usageOverview && usageOverview.tracking_since;
+      const items = [
+        since ? t("usage.how.since", { date: formatDeskDay(since) }) : t("usage.how.notYet"),
+        t("usage.how.currency"),
+        t("usage.how.images"),
+        t("usage.how.noUsage"),
+        t("usage.how.windows"),
+      ];
+      if (!isAdmin) items.unshift(t("usage.how.own"));
+      items.forEach((text) => {
+        const item = document.createElement("li");
+        item.textContent = text;
+        usageHowBox.append(item);
+      });
+    }
+
+    function renderUsage() {
+      usageLede.textContent = isAdmin ? t("usage.lede") : `${t("usage.ledeOwn")} ${t("usage.lede")}`;
+      renderUsageTiles();
+      renderUsageSummary();
+      renderUsageRates();
+      renderUsageHow();
+    }
+
+    async function loadUsageSummary() {
+      const seq = ++usageLoadSeq;
+      const params = new URLSearchParams({ granularity: usageGranularity });
+      if (usageAnchor) params.set("anchor", usageAnchor);
+      try {
+        const summary = await apiFetch(`/api/moderation/usage/summary?${params.toString()}`);
+        if (seq !== usageLoadSeq) return;
+        usageSummary = summary;
+        usageError = "";
+      } catch (error) {
+        if (seq !== usageLoadSeq) return;
+        usageError = error.message || String(error);
+      }
+      renderUsage();
+    }
+
+    async function loadUsage() {
+      if (!isModeratorAuthorized) {
+        usageOverview = null;
+        usageSummary = null;
+        usageRates = null;
+        usageError = "";
+        renderUsage();
+        return;
+      }
+      try {
+        const [overview, rates] = await Promise.all([
+          apiFetch("/api/moderation/usage/overview"),
+          apiFetch("/api/moderation/usage/rates"),
+        ]);
+        usageOverview = overview;
+        usageRates = rates.rates || [];
+        usageError = "";
+      } catch (error) {
+        usageError = error.message || String(error);
+      }
+      await loadUsageSummary();
+    }
+
+    usagePrevBtn.addEventListener("click", () => {
+      const period = usageSummary && usageSummary.period;
+      if (!period) return;
+      usageAnchor = usageShiftDay(period.from, -1);
+      void loadUsageSummary();
+    });
+    usageNextBtn.addEventListener("click", () => {
+      const period = usageSummary && usageSummary.period;
+      if (!period || period.is_current) return;
+      usageAnchor = usageShiftDay(period.to, 1);
+      void loadUsageSummary();
+    });
+    usageCurrentBtn.addEventListener("click", () => {
+      usageAnchor = null;
+      void loadUsageSummary();
+    });
+    document.getElementById("tab-usage").addEventListener("click", () => {
+      if (isModeratorAuthorized) void loadUsage();
+    });
+
     function activateTab(tab) {
       if (tab.classList.contains("restricted") && !isModeratorAuthorized) {
         showToast(t("auth.required"), "error");
@@ -11164,6 +11999,7 @@
         await loadLanguageQuota();
         await loadPipeline();
         await loadSecurity();
+        await loadUsage();
         passwordInput.value = "";
         showToast(
           t(registered ? "auth.registered" : acceptedInvite ? "auth.inviteAccepted" : "auth.signedIn"),
@@ -11290,6 +12126,7 @@
       await loadLanguageQuota();
       await loadPipeline();
       await loadSecurity();
+      await loadUsage();
       showToast(t("auth.signedOut"), "success");
     });
 
@@ -11546,6 +12383,7 @@
       await loadLanguageQuota();
       await loadPipeline();
       await loadSecurity();
+      await loadUsage();
     }
 
     bootstrap();
