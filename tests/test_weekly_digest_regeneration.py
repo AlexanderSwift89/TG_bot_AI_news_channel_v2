@@ -298,8 +298,15 @@ def test_digest_refresh_survives_a_legacy_row_without_a_cover(
     assert service.hide(hidden_draft_id, "legacy-digest-hide", "moderator") == "hidden"
 
     row = digest_row(service)
-    assert row["image_url"] is None
-    assert "provider unreachable" in row["metadata_json"]
+    # The refresh does not fail, and the digest borrows a cover from the
+    # week's remaining public posts rather than staying without one.
+    metadata = json.loads(row["metadata_json"])
+    assert metadata["image_generation_error"] == "provider unreachable"
+    assert metadata["image_fallback"] == "inherited_post_cover"
+    assert row["image_url"] == service.db.conn.execute(
+        "SELECT image_url FROM published_posts WHERE draft_id = ?",
+        (metadata["image_inherited_from"],),
+    ).fetchone()["image_url"]
 
 
 def test_digest_moderation_api_lists_and_regenerates(

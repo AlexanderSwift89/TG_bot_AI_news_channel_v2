@@ -226,7 +226,11 @@ def test_a_manual_moment_publishes_on_a_day_the_calendar_skips(service: AINewsSe
         now=_utc(now),
     )
 
-    assert service.run_scheduler_tick(now=_local(service, 2026, 8, 1, 12, 0))["action"] == "skip_day"
+    # An approved Saturday post with its own moment waits for that moment, not
+    # for PUBLISH_TIME -- and the tick names the moment, as it does on a weekday.
+    early = service.run_scheduler_tick(now=_local(service, 2026, 8, 1, 12, 0))
+    assert early["action"] == "waiting_manual_publish_time"
+    assert early["scheduled_publish_at_local"] == "2026-08-01T17:00"
     assert service._is_post_published_for_date("2026-08-01") is False
 
     tick = service.run_scheduler_tick(now=_local(service, 2026, 8, 1, 17, 0))

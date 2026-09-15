@@ -3625,6 +3625,11 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "manual_edit_by": metadata.get("manual_edit_by"),
             "manual_edit_count": metadata.get("manual_edit_count"),
             "image_generation_error": metadata.get("image_generation_error"),
+            # Set when the cover was borrowed from a post of the week because
+            # the image provider failed during the build; the console says so
+            # and offers the cover regeneration.
+            "image_fallback": metadata.get("image_fallback"),
+            "image_inherited_from": metadata.get("image_inherited_from"),
             "content_generation_error": metadata.get("content_generation_error"),
             "translation_error": metadata.get("translation_error"),
             "source_links": parse_source_links(
@@ -3763,25 +3768,34 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
 
     def serialize_provider_settings(payload: dict[str, object]) -> dict[str, object]:
         """Add display labels so the console can render the choices as they appear in posts."""
-        def with_labels(options: object) -> list[dict[str, object]]:
+        content_provider = str(payload["effective_content_provider"])
+        image_provider = str(payload["effective_image_provider"])
+
+        def option_model(value: str, effective: str) -> str:
+            # The model id the next call to this network will name under the
+            # active preset. `auto` resolves to the network the configuration
+            # picks, so its row names that network's model; `local` has none.
+            target = effective if value == "auto" else value
+            return service.generator.active_model(target) if target != "local" else ""
+
+        def with_labels(options: object, effective: str) -> list[dict[str, object]]:
             items = options if isinstance(options, list) else []
             return [
                 {
                     "value": item["value"],
                     "label": provider_label(item["value"]),
                     "available": item["available"],
+                    "model": option_model(str(item["value"]), effective),
                 }
                 for item in items
                 if isinstance(item, dict)
             ]
 
-        content_provider = str(payload["effective_content_provider"])
-        image_provider = str(payload["effective_image_provider"])
         active = service.generator.active_preset()
         return {
             **payload,
-            "content_options": with_labels(payload.get("content_options")),
-            "image_options": with_labels(payload.get("image_options")),
+            "content_options": with_labels(payload.get("content_options"), content_provider),
+            "image_options": with_labels(payload.get("image_options"), image_provider),
             "generated_by": generated_by_label(content_provider, image_provider),
             # Additive: the request contract of this endpoint is unchanged, and
             # the desk card uses this only to name the preset in its hint.
@@ -4530,6 +4544,11 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                 "entity_kind": entity_kind,
                 "entity_key": entity_key,
                 "surfaces": service.surfaces.describe_all(entity_kind, entity_key),
+                # The automatic adaptation of this material, if one was queued
+                # since the process started: the console draws its progress
+                # from `done`/`total` and polls while `status` is pending or
+                # running.
+                "adaptation": service.surfaces.adaptation_status(entity_kind, entity_key),
             }
         except SURFACE_ERRORS as exc:
             raise _surface_error(exc) from exc

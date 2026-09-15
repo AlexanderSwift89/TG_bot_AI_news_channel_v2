@@ -94,9 +94,17 @@ Canonical Stage 1 API:
   `POST /api/surfaces/{id}/check` manage them and are `admin_auth`; the shared token is
   refused. Secrets are never returned -- only a four-character hint.
 - `GET /api/moderation/{entity_key}/surfaces` - per-surface state, schedule and version
-  of one material. `PUT .../surfaces/{id}/content` stores a version (an empty body
+  of one material, plus `adaptation`: the automatic adaptation job of that material
+  (`status` pending/running/done/failed, `done`/`total`, the surface being adapted and
+  per-surface errors), or `null` when none was queued since the process started. Each
+  surface also carries `adapt_error` when its automatic adaptation failed.
+  `PUT .../surfaces/{id}/content` stores a version (an empty body
   restores inheritance), `POST .../surfaces/{id}/adapt` writes one with the model, and
   `POST .../surfaces/publish` publishes or schedules on one, several or every surface.
+  Every new daily draft, regeneration and digest build queues an automatic adaptation
+  for every enabled surface that keeps a version of its own (`SURFACE_AUTO_ADAPT=true`
+  by default); it runs on a worker thread after the generation returns, and the
+  console draws its progress from `adaptation`.
 - `GET /feeds/dzen.xml`, `GET /feeds/dzen/{token}.xml`, `GET /news/{slug}` - the Dzen
   feed and the publication pages its items link to. Unauthenticated by necessity: Dzen
   crawls them anonymously.
@@ -652,6 +660,14 @@ to parse.
   `max_tokens` 16384, DeepSeek `thinking` enabled / `reasoning_effort` high, cover knobs from
   `.env`). Saving a custom preset writes those values. The computed standard preset still omits
   optional fields on the wire until it is copied.
+- **Switching a preset** from the desk card is a two-step action: pick it in **Пресет настроек**,
+  then press **Применить пресет** and confirm -- the choice in the list alone changes nothing. The
+  line under the list always names the preset in force with the network and model it pins
+  (`Активный пресет: «Тёплый черновик». Текст: DeepSeek · deepseek-v4-pro. Обложка: стандартные
+  настройки.`), and **Текст поста (LLM)** labels every network with the model id the active preset
+  will send (`DeepSeek · deepseek-v4-flash`; `Auto` names the network the configuration resolves
+  to). The API carries that id as `model` on each `content_options` / `image_options` entry of
+  `GET /api/moderation/providers`. **Сделать активным** in the dialog asks the same confirmation.
 - **Presets:** up to 25, named by the moderator, stored in `runtime_settings` and shared by every
   moderator. `Стандартный` is *computed* from `.env` rather than stored, which is why it cannot be
   edited or deleted and why **Вернуть стандартные** always has something to return to. Tune the
@@ -1133,10 +1149,11 @@ seed used until they save a plan of their own.
 - Moderation reminders go to the process log only. An SMTP transport does exist and is mandatory in production, but it carries verification codes and invitations — wiring reminders to it is planned/future.
 - Web sessions are signed, expiring, `HttpOnly` cookies that reference a revocable row in `moderator_sessions`, so a sign-out or an administrator closes access at once instead of waiting out the TTL. Production uses a PBKDF2-SHA256 moderator password hash, secure cookies, exact-origin CORS, origin checks for browser mutations, and login throttling.
 - `SOURCE_PROVIDER=auto` uses the demo corpus only when both `RSS_URLS` and `GNEWS_API_KEY` are empty. Non-empty feeds or a GNews key switch to live items under `auto` and `local`. `real` always uses the network.
-- Saturday remains `skip_day` for the scheduler when a manual Saturday draft is `approved` and carries no manual publication moment: such a post is published by the moderator through publish-now. Giving it a moment is the way to have a tick publish it on that day.
+- Saturday generates nothing on its own, but an approved manual Saturday draft is published by a tick at/after `PUBLISH_TIME` exactly like a weekday post (`daily_published`; before the hour the tick reports `waiting_publish_time`). A moderator-chosen moment still wins over `PUBLISH_TIME` (`waiting_manual_publish_time`, then `scheduled_published`). Without an approved draft the day stays `skip_day`.
+- At/after `PUBLISH_TIME` the tick publishes the day's *approved* version, whichever position it holds: a moderator may reopen and approve an older version while a newer one is still awaiting moderation, and that approved version is the one that goes out. Before the hour the tick keeps reporting the newest version as `daily_draft_prepared`.
 - Sunday stores the digest under `week_key=<Sunday ISO date>`, over the Monday-Saturday window of that week, initially as `awaiting_moderation/unpublished`. With DeepSeek/GigaChat configured, `body_ru` is a model-written review of the week's published posts; the offline local provider keeps the deterministic assembly of those post bodies. Both open with `Недельный дайджест: <name derived from the week's posts>`; that whole first line is the digest title. The digest reaches public APIs only after separate Approve and Publish actions.
 - The public weekly page orders cards by recency: closer calendar dates appear higher. A daily post uses `post_date`; the digest uses `week_key` (Sunday), so a public digest sits above that week's Monday-Saturday posts.
-- The digest has its own cover in `weekly_summaries.image_url`, generated from the digest text under the `weekly_digest` topic. It is created on the first build and replaced only by an explicit regeneration.
+- The digest has its own cover in `weekly_summaries.image_url`, generated from the digest text under the `weekly_digest` topic. It is created on the first build and replaced only by an explicit regeneration. When the image provider fails during a build and the digest has no cover yet, the build is **not** discarded: the digest borrows the cover of the newest public post of its week (`metadata_json.image_fallback = inherited_post_cover`, `image_inherited_from = <draft_id>`, the provider reason in `image_generation_error`), the borrowed cover is bound to the digest in `post_image_links`, and the console says so next to **Regenerate cover**. Only a week whose posts have no cover at all still fails with `digest_generation_failed`.
 - Hiding, unpublishing, restoring, or replacing a daily post rebuilds an existing digest from the current public Monday-Saturday posts, keeps its cover, and returns it to `awaiting_moderation/unpublished` for re-approval. A digest explicitly hidden by the moderator keeps its exact snapshot until Restore or Regenerate. If no public post remains, the retained digest stays unpublished.
 
 ## Notes

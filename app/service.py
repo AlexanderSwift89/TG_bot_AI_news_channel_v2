@@ -4,7 +4,7 @@ import base64
 import json
 import logging
 import uuid
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from functools import wraps
 from typing import Any, Callable, TypeVar, cast
 from zoneinfo import ZoneInfo
@@ -42,7 +42,7 @@ from app.dedup import (
 )
 from app.models import Draft, DraftState, Language, RawNewsItem, SourceLink
 from app.sources import SourceClient
-from app.surface_service import SurfaceService
+from app.surface_service import ENTITY_DIGEST, ENTITY_POST, SurfaceService
 from app.security_audit import (
     EVENT_ACCOUNT_BOOTSTRAPPED,
     EVENT_ACCOUNT_RESET_FROM_ENV,
@@ -69,6 +69,7 @@ from app import usage_rate_sync
 from app.usage_tracking import (
     ACTOR_SCHEDULER,
     UsageRecord,
+    current_actor,
     usage_owned,
     usage_owner,
     usage_scoped,
@@ -2090,11 +2091,21 @@ class AINewsService:
         )
         decision = day_decision(today)
         if decision.should_skip_day:
-            # Saturday carries no scheduled work, but a manually timed publication is
-            # exactly how a moderator puts a story out on such a day.
-            result["action"] = (
-                "scheduled_published" if result.get("scheduled_published") else "skip_day"
-            )
+            # Saturday carries no generation, but a manual Saturday post that the
+            # moderator has approved is published at the common PUBLISH_TIME like
+            # any other approved post of the day: an approval with no publication
+            # behind it is not what "approved" means to the person who pressed it.
+            if result.get("scheduled_published"):
+                # A manually timed publication has just gone out above; that is
+                # the news of this tick.
+                result["action"] = "scheduled_published"
+                return result
+            manual_day = self._manual_day_publication(today, now_local, publish_time)
+            if manual_day is not None:
+                result.update(manual_day)
+                return result
+            # Nothing approved for the day: it stays skipped.
+            result["action"] = "skip_day"
             return result
 
         if decision.should_publish_daily:
@@ -2115,6 +2126,13 @@ class AINewsService:
                 result["state"] = draft_state
                 result["draft_id"] = draft_id
                 return result
+            # The version the moderator cleared wins over the newest one: a
+            # reopened and approved older version must not sit behind a newer
+            # draft that is still awaiting moderation.
+            approved_id = self._approved_daily_draft(today.isoformat())
+            if approved_id is not None and approved_id != draft_id:
+                draft_id = approved_id
+                draft_state = "approved"
             manual_moment = self._scheduled_publish_at(draft_id)
             if (
                 self.settings.scheduler_auto_publish_approved
@@ -2365,6 +2383,7 @@ class AINewsService:
                 regenerate_attempts=attempts + 1,
             )
             self._supersede_draft(draft_id)
+            self.surfaces.request_auto_adaptation(ENTITY_POST, new_draft.draft_id, actor=actor)
             effective_draft_id = new_draft.draft_id
             target = new_draft.state
         else:
@@ -3211,10 +3230,10 @@ class AINewsService:
         placeholders = ",".join(["?"] * len(post_dates))
         rows = self.db.conn.execute(
             f"""
-            SELECT body_ru, source_links_json
+            SELECT draft_id, body_ru, source_links_json, image_url
             FROM published_posts
             WHERE post_date IN ({placeholders}) AND visibility = 'public'
-            ORDER BY post_date
+            ORDER BY post_date, id
             """,
             tuple(post_dates),
         ).fetchall()
@@ -3299,12 +3318,37 @@ class AINewsService:
             if new_image:
                 image_url = new_image
                 metadata.pop("image_generation_error", None)
+                metadata.pop("image_fallback", None)
+                metadata.pop("image_inherited_from", None)
             else:
                 detail = self.generator.last_image_error or "image provider returned no cover"
                 metadata["image_generation_error"] = detail
-                required = self.settings.image_required if require_image is None else require_image
-                if required and not image_url:
-                    raise ValueError(f"digest image generation failed: {detail}")
+                if not image_url:
+                    # The text the model has just written must not be thrown
+                    # away because the cover failed: a Sunday tick used to
+                    # abort here, save nothing, and try the whole build again
+                    # on the next pass -- paying for the digest text every
+                    # time and never producing one while the image provider
+                    # was down. The digest borrows the cover of the latest
+                    # post of its week instead, the way a regenerated draft
+                    # borrows its parent's, and says so in its metadata; the
+                    # moderator can regenerate the cover from the console.
+                    inherited = self._latest_post_cover(rows)
+                    if inherited is not None:
+                        image_url, source_draft = inherited
+                        self._link_inherited_cover(
+                            image_url, owner_kind=IMAGE_OWNER_DIGEST, owner_id=week_key
+                        )
+                        metadata["image_fallback"] = "inherited_post_cover"
+                        metadata["image_inherited_from"] = source_draft
+                    else:
+                        required = (
+                            self.settings.image_required
+                            if require_image is None
+                            else require_image
+                        )
+                        if required:
+                            raise ValueError(f"digest image generation failed: {detail}")
         metadata["prompt_logs_json"] = json.dumps(
             self.generator.drain_prompt_logs(),
             ensure_ascii=False,
@@ -3337,7 +3381,19 @@ class AINewsService:
             ),
         )
         self.db.conn.commit()
+        # Every rebuild changes the text the surfaces carry, so every rebuild
+        # re-adapts it; the versions are then ready when the digest is opened.
+        self.surfaces.request_auto_adaptation(ENTITY_DIGEST, week_key, actor=current_actor())
         return body
+
+    @staticmethod
+    def _latest_post_cover(rows: list[Any]) -> tuple[str, str] | None:
+        """`(image_url, draft_id)` of the newest public post of the week that has a cover."""
+        for row in reversed(rows):
+            image_url = str(row["image_url"] or "")
+            if image_url:
+                return image_url, str(row["draft_id"])
+        return None
 
     @staticmethod
     def _digest_metadata(value: str | None) -> dict[str, str]:
@@ -3608,6 +3664,9 @@ class AINewsService:
             self.db.conn.commit()
             raise ValueError(f"digest image generation failed: {detail}")
         metadata.pop("image_generation_error", None)
+        # A cover of its own replaces the one borrowed from a post of the week.
+        metadata.pop("image_fallback", None)
+        metadata.pop("image_inherited_from", None)
         self.db.conn.execute(
             "UPDATE weekly_summaries SET image_url = ?, metadata_json = ? WHERE week_key = ?",
             (image_url, json.dumps(metadata, ensure_ascii=False), week_key),
@@ -4245,6 +4304,62 @@ class AINewsService:
         ).fetchone()
         return row["draft_id"] if row else None
 
+    def _approved_daily_draft(self, post_date: str) -> str | None:
+        """The version of the day cleared for publication, whatever its position.
+
+        `_existing_daily_draft` names the newest version, which is right for
+        "is there a draft to moderate". It is wrong for "is there something to
+        publish": a moderator may reopen and approve an older version while a
+        newer one is still awaiting moderation, and the tick then waited on the
+        newer one instead of publishing the approved one.
+        """
+        row = self.db.conn.execute(
+            """
+            SELECT draft_id FROM post_drafts
+            WHERE scheduled_post_date = ?
+              AND state = 'approved'
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+            (post_date,),
+        ).fetchone()
+        return row["draft_id"] if row else None
+
+    def _manual_day_publication(
+        self, today: date, now_local: datetime, publish_time: time
+    ) -> dict[str, str] | None:
+        """Tick outcome for an approved manual post on a day the calendar skips.
+
+        `None` when the day has nothing approved, so the caller falls back to
+        `skip_day`. A manual publication moment is still honoured by
+        `publish_due_scheduled` before this runs; until it arrives the tick
+        reports it the way a weekday does.
+        """
+        post_date = today.isoformat()
+        if not self.settings.scheduler_auto_publish_approved:
+            return None
+        if self._is_post_published_for_date(post_date):
+            return {"action": "already_published"}
+        draft_id = self._approved_daily_draft(post_date)
+        if draft_id is None:
+            return None
+        outcome: dict[str, str] = {"draft_id": draft_id, "state": "approved"}
+        manual_moment = self._scheduled_publish_at(draft_id)
+        if manual_moment is not None:
+            outcome["action"] = "waiting_manual_publish_time"
+            outcome["scheduled_publish_at"] = manual_moment.isoformat()
+            outcome["scheduled_publish_at_local"] = format_local_datetime(
+                manual_moment, self.settings.timezone
+            )
+            return outcome
+        if now_local.time() < publish_time:
+            outcome["action"] = "waiting_publish_time"
+            return outcome
+        state = self.publish_if_approved(draft_id, post_date)
+        outcome["action"] = f"daily_{state}"
+        outcome["state"] = state
+        return outcome
+
     def _daily_moderation_deadline_floor(self, post_date: str) -> datetime:
         """Publish moment of the day, as naive UTC, used as the SLA floor for early drafts."""
         publish_moment = publish_moment_for_date(
@@ -4317,6 +4432,12 @@ class AINewsService:
         # Supersede only after the replacement exists: a failed run must keep the old draft current.
         if parent_draft_id:
             self._supersede_draft(parent_draft_id)
+        # The surface versions are written by the same run that wrote the post,
+        # so a moderator who opens the draft finds Telegram and Dzen already
+        # prepared rather than a button to press for each of them.
+        self.surfaces.request_auto_adaptation(
+            ENTITY_POST, draft.draft_id, actor=current_actor()
+        )
         return draft.draft_id
 
     def _ensure_daily_draft(self, post_date: str) -> str:

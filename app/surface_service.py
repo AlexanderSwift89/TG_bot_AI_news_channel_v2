@@ -27,7 +27,10 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import threading
 import uuid
+from collections import deque
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import wraps
 from typing import Any, Callable, TypeVar, cast
@@ -67,7 +70,7 @@ from app.surfaces.base import (
     TransientSurfaceError,
 )
 from app.time_utils import format_local_datetime, utc_now_naive
-from app.usage_tracking import usage_owned, usage_scoped
+from app.usage_tracking import usage_owned, usage_scope, usage_scoped
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +102,72 @@ EDITORIAL_REVIEW_METADATA_KEYS = (
     "editorial_review_manual_cycles",
     "editorial_review_request_id",
 )
+
+
+ADAPTATION_PENDING = "pending"
+ADAPTATION_RUNNING = "running"
+ADAPTATION_DONE = "done"
+ADAPTATION_FAILED = "failed"
+
+# How the automatic adaptation is named in the spend ledger: the same text
+# LLM calls as a moderator's "adapt", started by the run that wrote the post.
+TRIGGER_AUTO_ADAPT = "surface_auto_adapt"
+
+
+@dataclass(slots=True)
+class AdaptationJob:
+    """One material being adapted for every surface that has a version of its own.
+
+    Lives in memory only. A restart in the middle of a job leaves the
+    remaining surfaces on the inherited text, exactly as they were before the
+    job started, and the console's "Adapt" button covers that case; a job
+    table would outlive the process only to answer "did it finish?" for work
+    that is cheap to see in `surface_content` anyway.
+    """
+
+    entity_kind: str
+    entity_key: str
+    actor: str
+    surface_ids: list[str]
+    labels: dict[str, str]
+    status: str = ADAPTATION_PENDING
+    done: int = 0
+    current_surface_id: str = ""
+    errors: dict[str, str] = field(default_factory=dict)
+    requested_at: str = field(default_factory=lambda: utc_now_naive().isoformat())
+    started_at: str = ""
+    finished_at: str = ""
+
+    @property
+    def total(self) -> int:
+        return len(self.surface_ids)
+
+    @property
+    def active(self) -> bool:
+        return self.status in (ADAPTATION_PENDING, ADAPTATION_RUNNING)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "entity_kind": self.entity_kind,
+            "entity_key": self.entity_key,
+            "status": self.status,
+            "total": self.total,
+            "done": self.done,
+            "current_surface_id": self.current_surface_id,
+            "current_surface": self.labels.get(self.current_surface_id, ""),
+            "surfaces": [
+                {
+                    "surface_id": surface_id,
+                    "label": self.labels.get(surface_id, surface_id),
+                    "error": self.errors.get(surface_id, ""),
+                }
+                for surface_id in self.surface_ids
+            ],
+            "errors": dict(self.errors),
+            "requested_at": self.requested_at,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+        }
 
 
 def _content_metadata(row: Any) -> dict[str, str]:
@@ -225,6 +294,21 @@ class SurfaceService:
         self.settings = settings
         self.db = db
         self.generator = generator
+        # Automatic adaptation. One worker thread drains `_adapt_queue` in
+        # order; `_adapt_jobs` keeps the latest job per material so the
+        # console can draw its progress and read what went wrong. `_adapt_call`
+        # serialises the model calls themselves: the generator keeps per-call
+        # state (prompt log, last editorial review), and a moderator's manual
+        # "adapt" must not interleave with the worker's.
+        self._adapt_state = threading.Lock()
+        self._adapt_call = threading.Lock()
+        self._adapt_queue: deque[AdaptationJob] = deque()
+        self._adapt_jobs: dict[tuple[str, str], AdaptationJob] = {}
+        self._adapt_thread: threading.Thread | None = None
+        self._adapt_idle = threading.Event()
+        self._adapt_idle.set()
+        # Tests and scripts flip this to run the job on the calling thread.
+        self.adapt_inline = False
 
     # -- addresses -----------------------------------------------------------
 
@@ -811,15 +895,16 @@ class SurfaceService:
             entity = self._entity_row(entity_kind, entity_key)
             canonical = str(entity["body_ru"])
 
-        self.generator.drain_prompt_logs()
-        adapted = self.generator.adapt_for_surface(
-            canonical,
-            surface_kind=spec.kind,
-            limit_chars=spec.adapt_budget,
-            topic_label=payload.topic_label,
-        )
-        metadata = _review_metadata(self.generator.last_editorial_review)
-        logs = self.generator.drain_prompt_logs()
+        with self._adapt_call:
+            self.generator.drain_prompt_logs()
+            adapted = self.generator.adapt_for_surface(
+                canonical,
+                surface_kind=spec.kind,
+                limit_chars=spec.adapt_budget,
+                topic_label=payload.topic_label,
+            )
+            metadata = _review_metadata(self.generator.last_editorial_review)
+            logs = self.generator.drain_prompt_logs()
         if logs:
             metadata["prompt_logs_json"] = json.dumps(logs, ensure_ascii=False)
         return self.save_override(
@@ -828,6 +913,150 @@ class SurfaceService:
             adapted_by=spec.kind, actor=actor,
             metadata=metadata, merge_metadata=False, strip_review=False,
         )
+
+    # -- automatic adaptation ------------------------------------------------
+
+    def adaptation_targets(self) -> list[tuple[str, str]]:
+        """`(surface_id, label)` of every enabled surface that carries its own version.
+
+        A follower of a shared version (MAX next to an enabled Telegram) is
+        left out: adapting the holder is adapting it.
+        """
+
+        rows = self.db.conn.execute(
+            "SELECT * FROM surface_accounts WHERE enabled = 1 "
+            "ORDER BY CASE kind WHEN 'telegram' THEN 0 WHEN 'max' THEN 1 ELSE 2 END, kind, title"
+        ).fetchall()
+        targets: list[tuple[str, str]] = []
+        for row in rows:
+            if self._version_holder(row) is not None:
+                continue
+            spec = SURFACE_KINDS.get(str(row["kind"]))
+            title = spec.title_ru if spec else str(row["kind"])
+            targets.append((str(row["surface_id"]), f"{title} · {row['title']}"))
+        return targets
+
+    def request_auto_adaptation(
+        self, entity_kind: str, entity_key: str, *, actor: str
+    ) -> dict[str, Any] | None:
+        """Queue the adaptation of one material for every surface with its own version.
+
+        Called by the paths that write a new text -- a daily draft, a
+        regeneration, a digest build -- from inside `db.lock`. The work itself
+        is model round trips and runs on the worker thread, which takes the
+        lock only to read the material and to store each version, so the
+        caller's lock is released long before the first call goes out and a
+        generation is never made to wait for its own adaptation.
+
+        Returns the job as the console will see it, or `None` when there is
+        nothing to adapt: surfaces off, the switch off, or no surface that
+        keeps a version of its own.
+        """
+
+        if not self.settings.surfaces_enabled or not self.settings.surface_auto_adapt:
+            return None
+        targets = self.adaptation_targets()
+        if not targets:
+            return None
+        job = AdaptationJob(
+            entity_kind=entity_kind,
+            entity_key=entity_key,
+            actor=actor,
+            surface_ids=[surface_id for surface_id, _label in targets],
+            labels=dict(targets),
+        )
+        with self._adapt_state:
+            self._adapt_jobs[(entity_kind, entity_key)] = job
+            self._adapt_queue.append(job)
+            self._adapt_idle.clear()
+        if self.adapt_inline:
+            self._drain_adaptations()
+        else:
+            self._ensure_adapt_worker()
+        return job.as_dict()
+
+    def adaptation_status(self, entity_kind: str, entity_key: str) -> dict[str, Any] | None:
+        """The latest automatic adaptation of a material, or `None` if there was none."""
+
+        with self._adapt_state:
+            job = self._adapt_jobs.get((entity_kind, entity_key))
+            return job.as_dict() if job is not None else None
+
+    def adaptation_error(self, surface_id: str, entity_kind: str, entity_key: str) -> str:
+        """What the last automatic adaptation of this surface's version reported."""
+
+        with self._adapt_state:
+            job = self._adapt_jobs.get((entity_kind, entity_key))
+            if job is None:
+                return ""
+            return job.errors.get(surface_id, "")
+
+    def wait_for_adaptations(self, timeout: float | None = None) -> bool:
+        """Block until the queue is empty; `False` when `timeout` ran out first."""
+
+        return self._adapt_idle.wait(timeout)
+
+    def _ensure_adapt_worker(self) -> None:
+        with self._adapt_state:
+            if self._adapt_thread is not None and self._adapt_thread.is_alive():
+                return
+            self._adapt_thread = threading.Thread(
+                target=self._drain_adaptations, name="ai-news-surface-adapt", daemon=True
+            )
+            self._adapt_thread.start()
+
+    def _drain_adaptations(self) -> None:
+        while True:
+            with self._adapt_state:
+                if not self._adapt_queue:
+                    self._adapt_idle.set()
+                    return
+                job = self._adapt_queue.popleft()
+            try:
+                self._run_adaptation(job)
+            except Exception:  # pragma: no cover - defensive: the worker must survive
+                logger.exception(
+                    "automatic adaptation of %s %s failed", job.entity_kind, job.entity_key
+                )
+                with self._adapt_state:
+                    job.status = ADAPTATION_FAILED
+                    job.finished_at = utc_now_naive().isoformat()
+
+    def _run_adaptation(self, job: AdaptationJob) -> None:
+        with self._adapt_state:
+            # A newer job for the same material has replaced this one in the
+            # map: its text is the current one, so this run would only be
+            # overwritten. Skip it rather than spend on a version nobody reads.
+            if self._adapt_jobs.get((job.entity_kind, job.entity_key)) is not job:
+                job.status = ADAPTATION_DONE
+                job.finished_at = utc_now_naive().isoformat()
+                return
+            job.status = ADAPTATION_RUNNING
+            job.started_at = utc_now_naive().isoformat()
+        with usage_scope(actor=job.actor, trigger=TRIGGER_AUTO_ADAPT):
+            for surface_id in job.surface_ids:
+                with self._adapt_state:
+                    job.current_surface_id = surface_id
+                try:
+                    self.adapt(
+                        surface_id=surface_id, entity_kind=job.entity_kind,
+                        entity_key=job.entity_key, actor=job.actor,
+                    )
+                except Exception as exc:
+                    # One surface's failure must not cost the others their
+                    # version. The message stays on the job for the console.
+                    logger.warning(
+                        "automatic adaptation for %s of %s %s failed: %s",
+                        surface_id, job.entity_kind, job.entity_key, exc,
+                    )
+                    with self._adapt_state:
+                        job.errors[surface_id] = str(exc)
+                with self._adapt_state:
+                    job.done += 1
+        with self._adapt_state:
+            job.current_surface_id = ""
+            job.status = ADAPTATION_FAILED if job.errors else ADAPTATION_DONE
+            job.finished_at = utc_now_naive().isoformat()
 
     @usage_scoped("surface_review")
     @usage_owned("surface", _surface_owner)
@@ -988,6 +1217,11 @@ class SurfaceService:
             "override_body": str((override["body_override"] if override is not None else "") or ""),
             "override_title": str((override["title_override"] if override is not None else "") or ""),
             "adapted_by": str((override["adapted_by"] if override is not None else "") or ""),
+            "adapted_at": str((override["adapted_at"] if override is not None else "") or ""),
+            # What the last automatic adaptation reported for this surface; empty
+            # when it succeeded or never ran. Kept apart from `last_error`, which
+            # is about delivery.
+            "adapt_error": self.adaptation_error(surface_id, entity_kind, entity_key),
             "editorial_review": _parse_editorial_review(_content_metadata(override)),
         }
 

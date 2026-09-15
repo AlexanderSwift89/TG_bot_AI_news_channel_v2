@@ -1699,6 +1699,43 @@
       line-height: 1.6;
     }
 
+    /* Adaptation progress. One block per surface panel and one in the version
+       dialog; hidden until an adaptation is running, then a labelled bar that
+       is determinate for the automatic job (n of m surfaces) and indeterminate
+       for a single manual "Adapt" -- the `value` attribute is removed for it. */
+    .surface-progress {
+      display: grid;
+      gap: 6px;
+      margin: 8px 0 0;
+    }
+
+    .surface-progress[hidden] { display: none; }
+
+    .surface-progress-label {
+      margin: 0;
+      color: var(--ink-soft);
+      font-size: 12px;
+      line-height: 1.6;
+    }
+
+    .surface-progress-bar {
+      width: 100%;
+      height: 8px;
+      appearance: none;
+      border: 0;
+      border-radius: 999px;
+      overflow: hidden;
+      background: var(--border);
+      accent-color: var(--accent);
+    }
+
+    .surface-progress-bar::-webkit-progress-bar { background: var(--border); border-radius: 999px; }
+    .surface-progress-bar::-webkit-progress-value { background: var(--accent); border-radius: 999px; }
+    .surface-progress-bar::-moz-progress-bar { background: var(--accent); border-radius: 999px; }
+
+    .surface-progress.is-done .surface-progress-label { color: var(--ok); }
+    .surface-progress.is-failed .surface-progress-label { color: var(--danger); }
+
     .surface-accounts {
       display: grid;
       gap: 8px;
@@ -2736,6 +2773,11 @@
             <div class="surface-list" id="surfaceList">
               <p class="provider-hint" data-i18n="surfaces.loading">Загружаем поверхности…</p>
             </div>
+            <div class="surface-progress" id="surfaceProgress" hidden>
+              <p class="surface-progress-label" id="surfaceProgressLabel" role="status" aria-live="polite"></p>
+              <progress class="surface-progress-bar" id="surfaceProgressBar" max="1" value="0"
+                        aria-labelledby="surfaceProgressLabel"></progress>
+            </div>
             <div class="surface-bulk">
               <div class="surface-bulk-field">
                 <label class="label" for="surfaceBulkAt" id="surfaceBulkAtLabel" data-i18n="surfaces.at">Дата и время</label>
@@ -2780,8 +2822,14 @@
           <button class="btn approve" id="saveProvidersBtn" type="button" data-i18n="providers.save">Сохранить выбор</button>
           <div class="provider-field">
             <label class="label" for="presetSelect" data-i18n="tuning.preset">Пресет настроек</label>
-            <select class="auth-input" id="presetSelect"></select>
+            <select class="auth-input" id="presetSelect" aria-describedby="presetActive"></select>
           </div>
+          <!-- Switching a preset changes which network and model write the
+               next post, so the choice in the list is applied by this button
+               and confirmed first; the line under it always names the preset
+               that is actually active. -->
+          <button class="btn approve" id="applyPresetBtn" type="button" data-i18n="tuning.apply" disabled>Применить пресет</button>
+          <p class="provider-hint" id="presetActive" role="status" data-i18n="tuning.activeUnknown">Активный пресет: неизвестен</p>
           <button class="btn" id="openTuningBtn" type="button" data-i18n="tuning.open">Тонкие настройки</button>
           <p class="provider-hint" id="providerHint" data-i18n="providers.loading">Загружаем настройки провайдеров…</p>
         </div>
@@ -2918,6 +2966,11 @@
             <div class="label" data-i18n="surfaces.title">Внешние поверхности</div>
             <div class="surface-list" id="digestSurfaceList">
               <p class="provider-hint" data-i18n="surfaces.loading">Загружаем поверхности…</p>
+            </div>
+            <div class="surface-progress" id="digestSurfaceProgress" hidden>
+              <p class="surface-progress-label" id="digestSurfaceProgressLabel" role="status" aria-live="polite"></p>
+              <progress class="surface-progress-bar" id="digestSurfaceProgressBar" max="1" value="0"
+                        aria-labelledby="digestSurfaceProgressLabel"></progress>
             </div>
             <div class="surface-bulk">
               <div class="surface-bulk-field">
@@ -3422,6 +3475,11 @@
         <textarea id="surfaceEditBody" rows="14" aria-describedby="surfaceEditCounter"></textarea>
       </div>
       <p class="surface-counter" id="surfaceEditCounter" role="status"></p>
+      <div class="surface-progress" id="surfaceEditProgress" hidden>
+        <p class="surface-progress-label" id="surfaceEditProgressLabel" role="status" aria-live="polite"></p>
+        <progress class="surface-progress-bar" id="surfaceEditProgressBar" max="1"
+                  aria-labelledby="surfaceEditProgressLabel"></progress>
+      </div>
       <div id="surfaceEditReview"></div>
       <div class="review-group" id="surfaceEditReviewGroup" role="group" data-i18n-aria="surfaces.reviewTitle" aria-label="Дополнительные циклы">
         <div class="label" data-i18n="surfaces.reviewTitle">Дополнительные циклы</div>
@@ -4053,6 +4111,8 @@
         "digest.week": "Неделя {start} — {end}",
         "digest.weekSubtitle": "за неделю {range}",
         "digest.coverFailed": "Последняя попытка генерации обложки не удалась: {reason}.",
+        "digest.coverInherited": "Своя обложка дайджеста не была создана, поэтому используется обложка одного из постов недели.{detail} Нажмите «Обновить обложку», чтобы попробовать снова.",
+        "digest.coverInheritedReason": " Причина: {reason}.",
         "digest.label": "Воскресный дайджест",
         "digest.defaultTitle": "Недельный дайджест",
         "providers.title": "Нейросети генерации",
@@ -4108,6 +4168,12 @@
         "tuning.saveFailed": "Не удалось сохранить: {detail}",
         "tuning.activated": "Активирован пресет «{name}».",
         "tuning.activateFailed": "Не удалось переключить пресет: {detail}",
+        "tuning.apply": "Применить пресет",
+        "tuning.activeUnknown": "Активный пресет: неизвестен",
+        "tuning.activeLine": "Активный пресет: «{name}». Текст: {text}. Обложка: {image}.",
+        "tuning.activeStandard": "стандартные настройки",
+        "tuning.pendingChoice": "Выбран пресет «{name}» — нажмите «Применить пресет», чтобы переключиться.",
+        "tuning.confirmActivate": "Переключить пресет генерации на «{name}»? Следующие посты, дайджесты и адаптации будут написаны с его сетью и параметрами.",
         "tuning.deleted": "Пресет удалён.",
         "tuning.resetDone": "Возвращены стандартные настройки.",
         "tuning.resetFailed": "Не удалось вернуть стандартные настройки: {detail}",
@@ -4393,6 +4459,13 @@
         "surfaces.saved": "Сохранено.",
         "surfaces.deleted": "Поверхность удалена.",
         "surfaces.adaptingFor": "Адаптируем текст для {surface}…",
+        "surfaces.adaptDone": "Адаптация для {surface} выполнена.",
+        "surfaces.adaptFailed": "Адаптация для {surface} не выполнена: {detail}",
+        "surfaces.autoAdaptPending": "Автоматическая адаптация в очереди: {total} поверхн.",
+        "surfaces.autoAdaptRunning": "Адаптируем автоматически: {surface} ({done} из {total})…",
+        "surfaces.autoAdaptDone": "Автоматическая адаптация выполнена: {done} из {total}.",
+        "surfaces.autoAdaptFailed": "Автоматическая адаптация завершена с ошибками: {failed} из {total} не адаптированы — нажмите «Адаптировать» на карточке.",
+        "surfaces.adaptError": "Автоматическая адаптация не удалась: {detail}",
         "surfaces.working": "Выполняем…",
         "surfaces.workingFor": "Выполняем для {surface}…",
         "surfaces.reviewTitle": "Дополнительные циклы",
@@ -4870,6 +4943,8 @@
         "digest.week": "Week of {start} — {end}",
         "digest.weekSubtitle": "for the week of {range}",
         "digest.coverFailed": "The last cover generation attempt failed: {reason}.",
+        "digest.coverInherited": "No cover of its own was produced for the digest, so the cover of one of the week's posts is used.{detail} Press \"Regenerate cover\" to try again.",
+        "digest.coverInheritedReason": " Reason: {reason}.",
         "digest.label": "Sunday digest",
         "digest.defaultTitle": "Weekly digest",
         "providers.title": "Generation providers",
@@ -4925,6 +5000,12 @@
         "tuning.saveFailed": "Could not save: {detail}",
         "tuning.activated": "Preset {name} activated.",
         "tuning.activateFailed": "Could not switch preset: {detail}",
+        "tuning.apply": "Apply preset",
+        "tuning.activeUnknown": "Active preset: unknown",
+        "tuning.activeLine": "Active preset: {name}. Text: {text}. Cover: {image}.",
+        "tuning.activeStandard": "standard settings",
+        "tuning.pendingChoice": "Preset {name} is selected — press \"Apply preset\" to switch.",
+        "tuning.confirmActivate": "Switch the generation preset to {name}? The next posts, digests and adaptations will be written with its network and parameters.",
         "tuning.deleted": "Preset deleted.",
         "tuning.resetDone": "Standard settings restored.",
         "tuning.resetFailed": "Could not restore the standard settings: {detail}",
@@ -5210,6 +5291,13 @@
         "surfaces.saved": "Saved.",
         "surfaces.deleted": "Surface deleted.",
         "surfaces.adaptingFor": "Adapting the text for {surface}…",
+        "surfaces.adaptDone": "Adaptation for {surface} is done.",
+        "surfaces.adaptFailed": "Adaptation for {surface} failed: {detail}",
+        "surfaces.autoAdaptPending": "Automatic adaptation queued: {total} surface(s).",
+        "surfaces.autoAdaptRunning": "Adapting automatically: {surface} ({done} of {total})…",
+        "surfaces.autoAdaptDone": "Automatic adaptation is done: {done} of {total}.",
+        "surfaces.autoAdaptFailed": "Automatic adaptation finished with errors: {failed} of {total} not adapted — press \"Adapt\" on the row.",
+        "surfaces.adaptError": "Automatic adaptation failed: {detail}",
         "surfaces.working": "Working…",
         "surfaces.workingFor": "Working on {surface}…",
         "surfaces.reviewTitle": "Extra editorial cycles",
@@ -5411,6 +5499,8 @@
     const saveProvidersBtn = document.getElementById("saveProvidersBtn");
     const providerHint = document.getElementById("providerHint");
     const presetSelect = document.getElementById("presetSelect");
+    const applyPresetBtn = document.getElementById("applyPresetBtn");
+    const presetActive = document.getElementById("presetActive");
     const openTuningBtn = document.getElementById("openTuningBtn");
     const tuningDialog = document.getElementById("tuningDialog");
     const tuningPresetSelect = document.getElementById("tuningPresetSelect");
@@ -6454,18 +6544,133 @@
     // One panel per material kind -- the daily post on the desk, the Sunday
     // digest on its own tab -- built from the same markup and the same code.
     // `entityKey` is the draft id or the week key; everything else is shared.
+    // How often the console re-reads a material while its automatic
+    // adaptation is running. Each surface is a model round trip of tens of
+    // seconds, so a few seconds between reads is enough to move the bar.
+    const SURFACE_ADAPT_POLL_MS = 3000;
+
+    // One labelled `<progress>` block. `value` of null makes the bar
+    // indeterminate (a single manual adaptation has no sub-steps to count);
+    // a number draws `value` of `max`. `state` colours the label when the
+    // work is over: "done" or "failed".
+    function createSurfaceProgress(ids) {
+      const block = document.getElementById(ids.block);
+      const label = document.getElementById(ids.label);
+      const bar = document.getElementById(ids.bar);
+      function show(text, value, max, state) {
+        if (!block) return;
+        label.textContent = text;
+        if (value === null || value === undefined) {
+          bar.removeAttribute("value");
+        } else {
+          bar.max = Math.max(1, max || 1);
+          bar.value = Math.min(value, bar.max);
+        }
+        block.classList.toggle("is-done", state === "done");
+        block.classList.toggle("is-failed", state === "failed");
+        block.hidden = false;
+      }
+      function hide() {
+        if (!block) return;
+        block.hidden = true;
+        label.textContent = "";
+        block.classList.remove("is-done", "is-failed");
+      }
+      function outcome() {
+        if (!block || block.hidden) return null;
+        return {
+          text: label.textContent,
+          state: block.classList.contains("is-failed") ? "failed" : "done",
+        };
+      }
+      return { show: show, hide: hide, outcome: outcome };
+    }
+
     function createSurfacePanel(entityKind, ids) {
       const panel = {
         entityKind: entityKind,
         entityKey: null,
         entries: [],
+        adaptation: null,
         list: document.getElementById(ids.list),
         status: document.getElementById(ids.status),
         bulkAt: document.getElementById(ids.bulkAt),
+        progress: createSurfaceProgress({
+          block: ids.progress, label: ids.progressLabel, bar: ids.progressBar,
+        }),
       };
+      let pollTimer = null;
+      // The material whose automatic adaptation this view has watched run.
+      // A finish line is drawn only for a job the view saw in progress: a
+      // material opened long after its adaptation ended shows its versions,
+      // not a stale "done".
+      let watchedKey = "";
+      // Set by a manual "Adapt" right before the reload that follows it, so
+      // the line saying how that call ended survives the reload's redraw.
+      let keepNotice = false;
 
       function setStatus(text) {
         if (panel.status) panel.status.textContent = text;
+      }
+
+      function stopPolling() {
+        if (pollTimer) {
+          clearTimeout(pollTimer);
+          pollTimer = null;
+        }
+      }
+
+      function adaptationLabel(job, surfaceName) {
+        return job.current_surface || surfaceName || "";
+      }
+
+      // Draws the automatic adaptation the API reported for the material on
+      // screen: a determinate bar while it runs, a coloured line once it is
+      // over, nothing at all when the job is older than this view.
+      function renderAdaptation() {
+        const job = panel.adaptation;
+        if (!job || !panel.entityKey || job.entity_key !== panel.entityKey) {
+          if (keepNotice) keepNotice = false;
+          else panel.progress.hide();
+          return;
+        }
+        const active = job.status === "pending" || job.status === "running";
+        if (active) watchedKey = job.entity_key;
+        if (job.status === "pending") {
+          panel.progress.show(t("surfaces.autoAdaptPending", { total: job.total }), 0, job.total);
+        } else if (job.status === "running") {
+          panel.progress.show(
+            t("surfaces.autoAdaptRunning", {
+              surface: adaptationLabel(job), done: job.done + 1, total: job.total,
+            }),
+            job.done,
+            job.total,
+          );
+        } else if (watchedKey !== job.entity_key) {
+          if (keepNotice) keepNotice = false;
+          else panel.progress.hide();
+        } else {
+          const failed = Object.keys(job.errors || {}).length;
+          if (failed) {
+            panel.progress.show(
+              t("surfaces.autoAdaptFailed", { failed: failed, total: job.total }),
+              job.total, job.total, "failed",
+            );
+          } else {
+            panel.progress.show(
+              t("surfaces.autoAdaptDone", { done: job.done, total: job.total }),
+              job.total, job.total, "done",
+            );
+          }
+        }
+        if (job.status === "pending" || job.status === "running") {
+          stopPolling();
+          const key = panel.entityKey;
+          pollTimer = setTimeout(() => {
+            pollTimer = null;
+            if (panel.entityKey === key) load(key);
+          }, SURFACE_ADAPT_POLL_MS);
+        }
       }
 
       function render() {
@@ -6528,6 +6733,14 @@
             error.textContent = entry.last_error;
             row.append(error);
           }
+          // The automatic adaptation could not write this row's version; the
+          // row still carries the inherited text and the "Adapt" button.
+          if (entry.adapt_error) {
+            const error = document.createElement("p");
+            error.className = "surface-error";
+            error.textContent = t("surfaces.adaptError", { detail: entry.adapt_error });
+            row.append(error);
+          }
 
           const actions = document.createElement("div");
           actions.className = "surface-row-actions";
@@ -6574,10 +6787,16 @@
       }
 
       async function load(entityKey) {
+        if (entityKey !== panel.entityKey) {
+          stopPolling();
+          panel.adaptation = null;
+        }
         panel.entityKey = entityKey || null;
         if (!entityKey || !isModeratorAuthorized) {
           panel.entries = [];
+          panel.adaptation = null;
           render();
+          renderAdaptation();
           return;
         }
         try {
@@ -6585,9 +6804,15 @@
             "/api/moderation/" + encodeURIComponent(entityKey)
               + "/surfaces?entity_kind=" + encodeURIComponent(entityKind),
           );
+          // A slower answer for a material that is no longer on screen must
+          // not overwrite the one that is.
+          if (panel.entityKey !== entityKey) return;
           panel.entries = payload.surfaces || [];
+          panel.adaptation = payload.adaptation || null;
           render();
+          renderAdaptation();
         } catch (error) {
+          if (panel.entityKey !== entityKey) return;
           panel.entries = [];
           render();
           setStatus(error.message);
@@ -6631,12 +6856,19 @@
         setStatus(t(action === "adapt" ? "surfaces.adaptingFor" : "surfaces.workingFor", {
           surface: surfaceLabel(holder),
         }));
+        if (action === "adapt") {
+          // A single adaptation has no sub-steps to count, so the bar is
+          // indeterminate; it turns into a coloured line when the call ends.
+          panel.progress.show(t("surfaces.adaptingFor", { surface: surfaceLabel(holder) }), null);
+        }
         try {
           if (action === "adapt") {
             await apiFetch(base + "/" + encodeURIComponent(holder.surface_id) + "/adapt", {
               method: "POST",
               body: JSON.stringify({ entity_kind: entityKind }),
             });
+            panel.progress.show(t("surfaces.adaptDone", { surface: surfaceLabel(holder) }), 1, 1, "done");
+            keepNotice = true;
           } else if (action === "publish") {
             await apiFetch(base + "/publish", {
               method: "POST",
@@ -6650,6 +6882,13 @@
           }
           setStatus(t("surfaces.hint"));
         } catch (error) {
+          if (action === "adapt") {
+            panel.progress.show(
+              t("surfaces.adaptFailed", { surface: surfaceLabel(holder), detail: error.message }),
+              1, 1, "failed",
+            );
+            keepNotice = true;
+          }
           setStatus(surface + ": " + error.message);
         }
         await load(panel.entityKey);
@@ -6701,6 +6940,9 @@
       list: "surfaceList",
       status: "surfaceStatus",
       bulkAt: "surfaceBulkAt",
+      progress: "surfaceProgress",
+      progressLabel: "surfaceProgressLabel",
+      progressBar: "surfaceProgressBar",
       publishAll: "surfacePublishAllBtn",
       scheduleAll: "surfaceScheduleAllBtn",
     });
@@ -6708,6 +6950,9 @@
       list: "digestSurfaceList",
       status: "digestSurfaceStatus",
       bulkAt: "digestSurfaceBulkAt",
+      progress: "digestSurfaceProgress",
+      progressLabel: "digestSurfaceProgressLabel",
+      progressBar: "digestSurfaceProgressBar",
       publishAll: "digestSurfacePublishAllBtn",
       scheduleAll: "digestSurfaceScheduleAllBtn",
     });
@@ -6759,8 +7004,17 @@
       updateSurfaceCounter();
     }
 
+    // The dialog's own bar: indeterminate while the adaptation runs, a
+    // coloured line when it ends, hidden again when the dialog is reopened.
+    const surfaceEditProgress = createSurfaceProgress({
+      block: "surfaceEditProgress",
+      label: "surfaceEditProgressLabel",
+      bar: "surfaceEditProgressBar",
+    });
+
     function openSurfaceEditor(panel, entry) {
       surfaceEditContext = { panel: panel, entry: entry };
+      surfaceEditProgress.hide();
       fillSurfaceEditor(entry);
       surfaceEditDialog.showModal();
     }
@@ -7019,7 +7273,15 @@
           surfaceEditCounter.textContent = t("surfaces.adaptingFor", {
             surface: surfaceLabel(context.entry),
           });
-          await context.panel.run(context.entry, "adapt");
+          surfaceEditProgress.show(
+            t("surfaces.adaptingFor", { surface: surfaceLabel(context.entry) }), null,
+          );
+          adaptBtn.disabled = true;
+          try {
+            await context.panel.run(context.entry, "adapt");
+          } finally {
+            adaptBtn.disabled = false;
+          }
           const refreshed = context.panel.entries.find(
             (entry) => entry.surface_id === context.entry.surface_id,
           );
@@ -7027,6 +7289,11 @@
             surfaceEditContext = { panel: context.panel, entry: refreshed };
             fillSurfaceEditor(refreshed);
           }
+          // The panel's bar already says how the call ended; the dialog
+          // repeats it where the moderator is looking.
+          const outcome = context.panel.progress.outcome();
+          if (outcome) surfaceEditProgress.show(outcome.text, 1, 1, outcome.state);
+          else surfaceEditProgress.hide();
           updateSurfaceCounter();
         });
       }
@@ -7845,6 +8112,24 @@
       return header;
     }
 
+    // Which version a day opens on. The list is newest first, and the newest
+    // version is the one still being worked on -- not the one that is on the
+    // site or has been cleared for it. A moderator who opens a day wants to
+    // see what went out (or will go out), so the public post wins, then an
+    // approved one, then whatever is awaiting moderation; the newest of each
+    // rank, since the list keeps that order.
+    const DESK_OPEN_RANK = ["published", "approved", "awaiting_moderation", "expired_sla"];
+
+    function defaultDraftForDay(drafts) {
+      const publicPost = drafts.find((draft) => draft.publication_visibility === "public");
+      if (publicPost) return publicPost;
+      for (const state of DESK_OPEN_RANK) {
+        const found = drafts.find((draft) => draft.state === state);
+        if (found) return found;
+      }
+      return drafts[0];
+    }
+
     function renderQueue() {
       if (!pendingDrafts.length) {
         queueList.replaceChildren();
@@ -7869,7 +8154,7 @@
         return;
       }
       if (!selectedDraftId || !pendingDrafts.find((item) => item.draft_id === selectedDraftId)) {
-        selectedDraftId = pendingDrafts[0].draft_id;
+        selectedDraftId = defaultDraftForDay(pendingDrafts).draft_id;
       }
       queueList.replaceChildren();
       if (deskSelectedDate) queueList.appendChild(deskGroupHeader());
@@ -9003,6 +9288,14 @@
       }
     }
 
+    // "DeepSeek · deepseek-v4-flash": the network and the model id the
+    // active preset makes it call, so switching a preset is visible in the
+    // field itself and not only in the hint under it. `Auto` names the
+    // network the configuration resolves to; Local has no model.
+    function providerOptionLabel(option) {
+      return option.model ? option.label + " · " + option.model : option.label;
+    }
+
     function fillProviderSelect(select, options, selected) {
       select.replaceChildren();
       const items = Array.isArray(options) ? options : [];
@@ -9010,8 +9303,8 @@
         const node = document.createElement("option");
         node.value = option.value;
         node.textContent = option.available
-          ? option.label
-          : t("providers.noKey", { label: option.label });
+          ? providerOptionLabel(option)
+          : t("providers.noKey", { label: providerOptionLabel(option) });
         // A provider without credentials would fail the next generation run.
         node.disabled = option.available === false;
         node.selected = option.value === selected;
@@ -9045,6 +9338,7 @@
         providerSettings.image_provider,
       );
       writeProviderHint();
+      renderPresetChoice();
     }
 
     function renderPublishTime(data) {
@@ -9978,19 +10272,95 @@
       renderTuningDialog();
     }
 
+    function presetDisplayName(preset) {
+      if (!preset || !preset.id || preset.id === "default") return t("tuning.standardName");
+      return preset.name;
+    }
+
+    function providerLabelFor(provider) {
+      const options = providerSettings
+        ? [...(providerSettings.content_options || []), ...(providerSettings.image_options || [])]
+        : [];
+      const found = options.find((option) => option.value === provider);
+      return found ? found.label : provider;
+    }
+
+    // The engine a preset leaves on the standard settings is named as such;
+    // otherwise the network and the model id it pins.
+    function presetEngineLabel(preset, side) {
+      const applies = side === "text" ? preset.apply_text !== false : preset.apply_image !== false;
+      const provider = side === "text" ? preset.content_provider : preset.image_provider;
+      const model = side === "text" ? preset.content_model : preset.image_model;
+      if (!preset.id || preset.id === "default" || !applies || !provider) {
+        return t("tuning.activeStandard");
+      }
+      const label = providerLabelFor(provider);
+      return model ? label + " · " + model : label;
+    }
+
+    // The line under the list always names the preset that is in force; the
+    // list itself may hold a different, not yet applied choice, and the
+    // button is enabled exactly then.
+    function renderPresetChoice() {
+      if (!tuningProfile) {
+        applyPresetBtn.disabled = true;
+        presetActive.textContent = isModeratorAuthorized
+          ? t("tuning.activeUnknown")
+          : t("tuning.authRequired");
+        return;
+      }
+      const active = tuningProfile.active_preset || tuningProfile.default_preset || {};
+      const pending = presetSelect.value && presetSelect.value !== tuningProfile.active_preset_id;
+      const editable = isModeratorAuthorized && !tuningSaveInFlight;
+      applyPresetBtn.disabled = !editable || !pending;
+      const line = t("tuning.activeLine", {
+        name: presetDisplayName(active),
+        text: presetEngineLabel(active, "text"),
+        image: presetEngineLabel(active, "image"),
+      });
+      if (pending) {
+        const chosen = [tuningProfile.default_preset, ...tuningProfile.presets]
+          .find((preset) => preset.id === presetSelect.value);
+        presetActive.textContent = line + " " + t("tuning.pendingChoice", {
+          name: presetDisplayName(chosen),
+        });
+      } else {
+        presetActive.textContent = line;
+      }
+    }
+
     function renderPresetSelect() {
       const editable = isModeratorAuthorized && !tuningSaveInFlight;
       presetSelect.disabled = !editable;
       openTuningBtn.disabled = !editable;
       presetSelect.replaceChildren();
-      if (!tuningProfile) return;
+      if (!tuningProfile) {
+        renderPresetChoice();
+        return;
+      }
       [tuningProfile.default_preset, ...tuningProfile.presets].forEach((preset) => {
         const option = document.createElement("option");
         option.value = preset.id;
-        option.textContent = preset.id === "default" ? t("tuning.standardName") : preset.name;
+        option.textContent = presetDisplayName(preset);
         option.selected = preset.id === tuningProfile.active_preset_id;
         presetSelect.appendChild(option);
       });
+      renderPresetChoice();
+    }
+
+    // Switching the preset changes which network and model write the next
+    // post, so the choice in the list is applied only by the button, after
+    // a confirmation that names the preset.
+    async function applyChosenPreset() {
+      if (!tuningProfile || applyPresetBtn.disabled) return;
+      const chosen = [tuningProfile.default_preset, ...tuningProfile.presets]
+        .find((preset) => preset.id === presetSelect.value);
+      if (!chosen || chosen.id === tuningProfile.active_preset_id) return;
+      if (!window.confirm(t("tuning.confirmActivate", { name: presetDisplayName(chosen) }))) {
+        renderPresetSelect();
+        return;
+      }
+      await activateTuningPreset(chosen.id);
     }
 
     async function loadGenerationProfile() {
@@ -10080,8 +10450,14 @@
 
     async function activateTuningPreset(presetId) {
       if (!tuningProfile) return;
+      // The dialog renders from `tuningDraft`, which exists only once the
+      // dialog has been opened. Switching from the desk card before that
+      // used to throw here -- before the request was sent -- so the choice
+      // in the list never reached the server and was lost on reload.
+      if (!tuningDraft) selectTuningPreset(tuningProfile.active_preset_id);
       tuningSaveInFlight = true;
       renderTuningDialog();
+      renderPresetSelect();
       try {
         tuningProfile = await apiFetch("/api/moderation/generation/profile/activate", {
           method: "POST",
@@ -10089,15 +10465,25 @@
         });
         tuningSaveInFlight = false;
         selectTuningPreset(tuningProfile.active_preset_id);
-        renderPresetSelect();
+        // The providers card is re-read after the switch: the option labels
+        // carry the model ids the new preset pins, and the hint names it.
         await loadProviderSettings();
-        showToast(t("tuning.activated", { name: tuningProfile.active_preset.name }), "success");
+        renderPresetSelect();
+        showToast(t("tuning.activated", { name: presetDisplayName(tuningProfile.active_preset) }), "success");
       } catch (error) {
         tuningSaveInFlight = false;
         await loadGenerationProfile();
         selectTuningPreset(tuningProfile ? tuningProfile.active_preset_id : "default");
         showToast(t("tuning.activateFailed", { detail: error.message }), "error");
       }
+    }
+
+    async function activateTuningDraft() {
+      if (!tuningProfile || !tuningDraft) return;
+      if (!window.confirm(t("tuning.confirmActivate", { name: presetDisplayName(tuningDraft) }))) {
+        return;
+      }
+      await activateTuningPreset(tuningDraft.id);
     }
 
     async function resetTuningProfile() {
@@ -11456,6 +11842,12 @@
       if (digestEditor && digestEditor.coverSelectionIsDirty()) {
         digestImageWarning.classList.add("hidden");
         digestImageWarning.textContent = "";
+      } else if (digest.image_fallback === "inherited_post_cover") {
+        const detail = digest.image_generation_error
+          ? t("digest.coverInheritedReason", { reason: digest.image_generation_error })
+          : "";
+        digestImageWarning.textContent = t("digest.coverInherited", { detail });
+        digestImageWarning.classList.remove("hidden");
       } else if (digest.image_generation_error) {
         digestImageWarning.textContent = t("digest.coverFailed", { reason: digest.image_generation_error });
         digestImageWarning.classList.remove("hidden");
@@ -13060,13 +13452,14 @@
     generateDraftBtn.addEventListener("click", () => generateDraftNow());
     saveProvidersBtn.addEventListener("click", () => saveProviderSettings());
     openTuningBtn.addEventListener("click", () => openTuningDialog());
-    presetSelect.addEventListener("change", () => activateTuningPreset(presetSelect.value));
+    presetSelect.addEventListener("change", () => renderPresetChoice());
+    applyPresetBtn.addEventListener("click", () => applyChosenPreset());
     tuningPresetSelect.addEventListener("change", () => selectTuningPreset(tuningPresetSelect.value));
     tuningNameInput.addEventListener("input", () => validateTuningDraft());
     tuningSaveBtn.addEventListener("click", () => saveTuningPreset(false));
     tuningSaveAsBtn.addEventListener("click", () => saveTuningPreset(true));
     tuningDeleteBtn.addEventListener("click", () => deleteTuningPreset());
-    tuningActivateBtn.addEventListener("click", () => activateTuningPreset(tuningDraft.id));
+    tuningActivateBtn.addEventListener("click", () => activateTuningDraft());
     tuningResetBtn.addEventListener("click", () => resetTuningProfile());
     tuningRefreshModelsBtn.addEventListener("click", () => refreshTuningModels());
     tuningCloseBtn.addEventListener("click", () => tuningDialog.close());

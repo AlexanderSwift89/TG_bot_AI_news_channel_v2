@@ -256,6 +256,11 @@ class Settings(BaseSettings):
     # Outbound wait for Telegram and MAX. Dzen is pull: there is no publisher
     # round-trip at dispatch time, so this setting does not apply to it.
     surface_request_timeout_seconds: int = Field(default=30, ge=5, le=120)
+    # Adapt every new daily post and digest for the surfaces as soon as it is
+    # written, on a worker thread, so the moderator opens a material whose
+    # Telegram and Dzen versions already exist. Off means the versions are
+    # written only when a moderator presses "Adapt".
+    surface_auto_adapt: bool = True
     # Reaching Telegram from a network that blocks it. Both are empty by default
     # and change nothing; either one on its own is enough, and they are scoped to
     # Telegram on purpose.

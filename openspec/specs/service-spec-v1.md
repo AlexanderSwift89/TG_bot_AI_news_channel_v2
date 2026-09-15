@@ -27,7 +27,7 @@
 ## 3. Scope v1
 
 - Ежедневный контент Пн-Пт: отбор новостей, аналитический пост, изображение.
-- Суббота: публикация по расписанию отсутствует; ручной внеплановый пост создаётся и публикуется модератором.
+- Суббота: генерации по расписанию нет; ручной внеплановый пост создаётся модератором, а после `approved` публикуется scheduler в общее `publish_time` (или в назначенный модератором момент) либо модератором вручную.
 - Воскресенье: сохранение недельного дайджеста по опубликованным постам окна Пн-Сб в `weekly_summaries`, вместе с собственной обложкой.
 - Отдельная перегенерация обложки (`regenerate_image`) для черновика дня и для воскресного дайджеста.
 - Гейт модерации: публикация только после ручного `approved`.
@@ -45,14 +45,20 @@
   **THEN** сервис находит или создаёт черновик дня и возвращает `daily_draft_prepared` вместе с его `state`, но не публикует его.
 - **WHEN** выполняется первый scheduler tick рабочего дня в `publish_time` или позже,
   **THEN** сервис находит или создаёт черновик дня и пытается опубликовать его только при статусе `approved`.
+- **WHEN** на дату есть версия в статусе `approved`, но она не самая новая (модератор вернул в работу и одобрил старую версию, а более новая ещё `awaiting_moderation`),
+  **THEN** в `publish_time` или позже scheduler публикует именно `approved`-версию (`daily_published`, `draft_id` = её идентификатор), а более новую версию не меняет.
+- **AND** до `publish_time` tick по-прежнему возвращает `daily_draft_prepared` с самой новой версией дня.
 - **WHEN** воскресный scheduler tick выполняется до `publish_time`,
   **THEN** сервис возвращает `waiting_publish_time` и не строит дайджест.
 - **WHEN** scheduler повторно выполняется после ручного `approved` в `publish_time` или позже,
   **THEN** approved-черновик публикуется; само действие `approve` публикацию не запускает.
 - **WHEN** авторизованный оператор вызывает `POST /ops/publish-approved`,
   **THEN** это немедленный override: сервис вызывает публикацию approved-черновика без проверки `publish_time`.
-- **WHEN** наступает суббота,
-  **THEN** scheduler возвращает `skip_day` и публикация не выполняется, даже если субботний черновик уже `approved` — при условии, что модератор не назначил ему собственный момент публикации.
+- **WHEN** наступает суббота и на эту дату нет черновика в статусе `approved`,
+  **THEN** scheduler возвращает `skip_day` и ничего не генерирует и не публикует.
+- **WHEN** в субботу есть ручной черновик в статусе `approved` без назначенного момента публикации и `scheduler_auto_publish_approved=true`,
+  **THEN** tick до `publish_time` возвращает `waiting_publish_time` с `draft_id`, а tick в `publish_time` или позже публикует его как пост будня (`daily_published`); повторный tick возвращает `already_published`.
+- **AND** назначенный модератором момент имеет приоритет и в субботу: до него tick возвращает `waiting_manual_publish_time`, в момент или позже — `scheduled_published`.
 - **WHEN** модератор вызывает `POST /api/moderation/{draft_id}/schedule` для черновика в статусе `approved`,
   **THEN** переданный локальный момент сохраняется в `post_drafts.scheduled_publish_at` как naive UTC и трактуется в часовом поясе сервиса.
 - **AND** момент в прошлом, момент дальше 90 суток и неразбираемое значение возвращают `422`, а статус, отличный от `approved`, — `409`.
@@ -66,14 +72,21 @@
   **THEN** момент снимается, черновик остаётся `approved` и снова публикуется по `publish_time`; вызов без назначенного момента возвращает `409`.
 - **AND** момент также снимается публикацией и любым выходом черновика из `approved` (`reject`, `reopen`, `regenerate`, `superseded`).
 - **WHEN** модератор вызывает `POST /api/moderation/generate` с `allow_skipped_day=true` в субботу,
-  **THEN** создаётся черновик на эту дату с `metadata_json.manual_day_post="true"`, который публикуется только вручную.
+  **THEN** создаётся черновик на эту дату с `metadata_json.manual_day_post="true"`; после `approved` его публикует scheduler в `publish_time` (см. выше) или модератор вручную.
 - **AND** без этого флага вызов возвращает `409`, а в воскресенье флаг не действует.
 - **WHEN** выполняется воскресный scheduler tick в `publish_time` или позже,
   **THEN** сервис строит дайджест по опубликованным постам окна Пн-Сб, сохраняет его в `weekly_summaries` вместе с обложкой и статусом `awaiting_moderation/unpublished`.
+- **WHEN** при сборке дайджеста провайдер изображений не вернул обложку, а у дайджеста её ещё нет,
+  **THEN** сборка не отбрасывается: дайджест сохраняется с текстом и обложкой самого свежего публичного поста окна (`metadata_json.image_fallback=inherited_post_cover`, `image_inherited_from=<draft_id>`, причина в `image_generation_error`), обложка привязывается к дайджесту в `post_image_links`, tick возвращает `digest_built`.
+- **AND** только если ни у одного публичного поста окна нет обложки и она обязательна, tick возвращает `digest_generation_failed` с причиной.
+- **AND** успешная перегенерация обложки (`regenerate-image`, `regenerate`) снимает `image_fallback` и `image_inherited_from`.
 - **AND** дайджест не создаёт запись в `published_posts` и не появляется в ежедневном `/feed`;
   в public API он появляется только после отдельных действий `approve` и `publish`.
 - **WHEN** черновик дня создан до `publish_time`,
   **THEN** `moderation_deadline_at` равен моменту публикации этого дня, а не `created_at + moderation_sla_minutes`.
+- **WHEN** создан новый черновик дня (scheduler, `generate`, `regenerate`) или собран/пересобран дайджест, а `surfaces_enabled=true` и `surface_auto_adapt=true`,
+  **THEN** сервис ставит в очередь автоматическую адаптацию материала для каждой включённой поверхности со своей версией (держатель общей версии адаптируется один раз, последователи её наследуют); она выполняется на рабочем потоке после возврата генерации, одна поверхность за другой, и записывает версии в `surface_content` с `adapted_by=<kind>`.
+- **AND** отказ модели для одной поверхности не отменяет остальные: причина хранится на задании и отдаётся как `adapt_error` поверхности; `GET /api/moderation/{entity_key}/surfaces` возвращает задание в поле `adaptation` (`status` pending/running/done/failed, `done`, `total`, `current_surface`, `errors`) или `null`.
 - **WHEN** модератор вызывает `POST /api/moderation/generate` и черновик на эту дату уже существует,
   **THEN** сервис заново собирает источники, дописывает новую версию черновика с `parent_draft_id`
   и `regenerate_attempts + 1`, возвращает `previous_draft_id` и переводит заменённую версию в `superseded`.
@@ -540,7 +553,7 @@
 - **WHEN** модератор вызывает `POST /api/moderation/digests/{week_key}/regenerate`,
   **THEN** текст и обложка дайджеста собираются заново из публичных постов недели, а state/visibility становятся `awaiting_moderation/unpublished`.
 - **WHEN** модератор вызывает `POST /api/moderation/digests/{week_key}/regenerate-image`,
-  **THEN** заменяется только `weekly_summaries.image_url`, а `body_ru` остаётся прежним.
+  **THEN** заменяется только `weekly_summaries.image_url`, а `body_ru` остаётся прежним; заимствованная у поста обложка (`image_fallback=inherited_post_cover`) при успехе заменяется собственной, а пометка снимается.
 - **AND** при отказе провайдера изображения прежняя обложка сохраняется, а причина пишется в `weekly_summaries.metadata_json.image_generation_error`.
 - **WHEN** модератор выполняет approve/publish/reject/unpublish/hide/restore/reopen,
   **THEN** дайджест проходит те же state/visibility-переходы, что daily-пост, и public API отдаёт его только при `visibility=public`.

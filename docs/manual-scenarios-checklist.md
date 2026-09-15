@@ -133,10 +133,32 @@ The pytest command is a focused automated baseline (including offline demo / RSS
      curl -sS -X POST "$BASE_URL/api/moderation/generate" -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json" -d '{"allow_skipped_day": true}'
      ```
   2. Verify `200` with `manual_day_post=true` and the Saturday `post_date`; the draft detail shows `manual off-schedule post`.
-  3. Run a scheduler tick and verify it still returns `skip_day` and publishes nothing, even after the draft is approved.
-  4. Approve and publish through `POST /api/moderation/{draft_id}/publish`; verify the post appears on the public weekly page for that week.
+  3. Run a scheduler tick before approval and verify `skip_day`; approve the draft and verify a tick before `PUBLISH_TIME` returns `waiting_publish_time` with the draft id, and a tick at/after `PUBLISH_TIME` returns `daily_published` and puts the post on the public weekly page for that week.
+  4. Alternatively, publish through `POST /api/moderation/{draft_id}/publish` right away; a later tick then reports `already_published`.
   5. Rebuild that week's digest and verify the Saturday post is included.
   6. On a Sunday verify the same flag still returns `409 daily post is not scheduled`.
+
+- [ ] the approved version is published even when it is not the newest one
+  1. On a weekday before `PUBLISH_TIME`, press **Generate today's draft** twice; the first version is `superseded`.
+  2. Open the first version, press **Reopen**, then **Approve**; the second stays `awaiting_moderation`.
+  3. Run a tick at/after `PUBLISH_TIME` and verify `daily_published` names the first version and the public page shows it; the second version is untouched.
+  4. Reopen the day on the desk and verify it opens on the published version, not on the newest one.
+
+- [ ] digest build survives an image-provider failure
+  1. On a Sunday with public posts, make the image provider fail (an invalid `YANDEX_ART_API_KEY` is enough) and run the tick.
+  2. Verify `digest_built`, the digest text is stored, its cover is the cover of the newest post of the week, `metadata_json` carries `image_fallback=inherited_post_cover` and the provider reason, and the **Weekly digest** tab says the cover is borrowed.
+  3. Restore the key, press **Regenerate cover** and verify the digest gets a cover of its own and the notice disappears.
+
+- [ ] automatic adaptation for the surfaces
+  1. With at least one enabled Telegram or Dzen surface, press **Generate today's draft** (or **Regenerate**, or rebuild a digest).
+  2. Verify the surfaces panel shows a progress bar (`n of m`, the surface being adapted) that polls on its own and turns into a completion line; every surface with a version of its own then shows `own version (telegram|dzen)` without any button pressed. MAX next to Telegram follows the Telegram version.
+  3. Press **Adapt** on one row and verify an indeterminate bar while the call runs, then a completion line; do the same from the version dialog.
+  4. Make the model fail for one surface and verify the row shows the failure and the other surfaces still get their versions.
+
+- [ ] preset switching
+  1. On the desk, choose another preset in **Пресет настроек**; verify nothing is switched yet, the line under the list still names the active preset and says the choice is pending, and **Применить пресет** becomes enabled.
+  2. Press it, cancel the confirmation and verify the list returns to the active preset; press it again and confirm: verify the toast, the line names the new preset with its network and model, **Текст поста (LLM)** shows the model id (`DeepSeek · deepseek-v4-pro`), and the choice survives a page reload.
+  3. Do the same from **Тонкие настройки -> Сделать активным** and verify the confirmation appears there too.
 
 - [ ] Sunday digest regeneration against live providers
   1. List the weeks and rebuild one that has public posts:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -51,11 +51,22 @@ def test_sunday_stays_reserved_for_the_digest(service: AINewsService) -> None:
         service.generate_daily_draft_now(now=sunday, allow_skipped_day=True)
 
 
-def test_scheduler_never_publishes_the_manual_saturday_post(
+def test_scheduler_publishes_the_approved_saturday_post_at_the_common_time(
     service: AINewsService,
 ) -> None:
-    now = saturday_now(service)
-    draft = service.generate_daily_draft_now(now=now, allow_skipped_day=True)
+    """An approved manual Saturday post goes out at PUBLISH_TIME like any other.
+
+    Saturday still generates nothing on its own; but once the moderator has
+    created and approved a post for it, "approved" has to mean the same thing
+    it means on a Friday -- otherwise the post sits there past the hour and the
+    moderator is left wondering why the scheduler ignored their decision.
+    """
+    before = datetime(2026, 8, 8, 8, 30, tzinfo=ZoneInfo(service.settings.timezone))
+    draft = service.generate_daily_draft_now(now=before, allow_skipped_day=True)
+
+    # Not yet approved: nothing to publish, the day is skipped as before.
+    assert service.run_scheduler_tick(now=before)["action"] == "skip_day"
+
     service.moderate(
         draft_id=draft["draft_id"],
         request_id="saturday-approve",
@@ -63,12 +74,72 @@ def test_scheduler_never_publishes_the_manual_saturday_post(
         actor="moderator",
     )
 
-    # Saturday stays a skipped day for the scheduler even with an approved draft.
-    assert service.run_scheduler_tick(now=now)["action"] == "skip_day"
+    # Approved, but PUBLISH_TIME (09:00) has not come: the tick waits and says so.
+    waiting = service.run_scheduler_tick(now=before)
+    assert waiting["action"] == "waiting_publish_time"
+    assert waiting["draft_id"] == draft["draft_id"]
     assert service.db.conn.execute(
         "SELECT COUNT(*) AS count FROM published_posts"
     ).fetchone()["count"] == 0
 
+    published = service.run_scheduler_tick(now=saturday_now(service))
+    assert published["action"] == "daily_published"
+    assert published["draft_id"] == draft["draft_id"]
+    row = service.db.conn.execute(
+        "SELECT post_date, visibility FROM published_posts WHERE draft_id = ?",
+        (draft["draft_id"],),
+    ).fetchone()
+    assert (row["post_date"], row["visibility"]) == (SATURDAY, "public")
+
+    # The next tick does not publish it twice.
+    assert service.run_scheduler_tick(now=saturday_now(service))["action"] == "already_published"
+
+
+def test_a_saturday_post_with_its_own_moment_waits_for_that_moment(
+    service: AINewsService,
+) -> None:
+    now = saturday_now(service)
+    draft = service.generate_daily_draft_now(now=now, allow_skipped_day=True)
+    service.moderate(
+        draft_id=draft["draft_id"],
+        request_id="saturday-approve-timed",
+        action="approve",
+        actor="moderator",
+    )
+    service.schedule_publication(
+        draft["draft_id"],
+        publish_at="2026-08-08T18:45",
+        request_id="saturday-schedule",
+        actor="moderator",
+        now=now.astimezone(UTC).replace(tzinfo=None),
+    )
+
+    # The moderator's own moment overrides PUBLISH_TIME on a Saturday too.
+    result = service.run_scheduler_tick(now=now)
+    assert result["action"] == "waiting_manual_publish_time"
+    assert result["scheduled_publish_at_local"] == "2026-08-08T18:45"
+    assert service.db.conn.execute(
+        "SELECT COUNT(*) AS count FROM published_posts"
+    ).fetchone()["count"] == 0
+
+    due = datetime(2026, 8, 8, 18, 45, tzinfo=ZoneInfo(service.settings.timezone))
+    assert service.run_scheduler_tick(now=due)["action"] == "scheduled_published"
+
+
+def test_a_scheduler_that_never_auto_publishes_still_skips_saturday(
+    settings, service: AINewsService
+) -> None:
+    now = saturday_now(service)
+    draft = service.generate_daily_draft_now(now=now, allow_skipped_day=True)
+    service.moderate(
+        draft_id=draft["draft_id"],
+        request_id="saturday-approve-manual-only",
+        action="approve",
+        actor="moderator",
+    )
+    service.settings = settings.model_copy(update={"scheduler_auto_publish_approved": False})
+
+    assert service.run_scheduler_tick(now=now)["action"] == "skip_day"
     assert service.publish_if_approved(draft["draft_id"], SATURDAY) == "published"
 
 

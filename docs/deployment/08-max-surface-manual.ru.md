@@ -63,6 +63,7 @@ sudo -e /opt/signal-desk/.env
 | `PUBLIC_SITE_BASE_URL` | нет | читательский домен; пусто = тот же, что API |
 | `MAX_API_BASE_URL` | нет | по умолчанию `https://platform-api2.max.ru`. Менять только на **свой** https-хост |
 | `SURFACE_REQUEST_TIMEOUT_SECONDS` | нет | таймаут вызова MAX и Telegram, по умолчанию 30 |
+| `SURFACE_AUTO_ADAPT` | нет | `true`: версии для поверхностей пишутся сами после каждой генерации; MAX рядом с Telegram берёт его версию |
 | `SURFACE_CLAIM_LEASE_SECONDS` | нет | 300. Прерванная отправка **не** повторяется сама |
 | `SCHEDULER_ENABLED` | для расписания | `true`, иначе «Запланировать» ждёт внешний `POST /ops/surfaces/dispatch` |
 
