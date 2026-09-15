@@ -2,9 +2,10 @@
 
 Periods are the service's own calendar, not the browser's and not UTC: a
 request at 23:30 Moscow time on 30 June is June's, even though DeepSeek will
-bill it on 1 July. Weeks are Monday-Sunday and keyed by the Sunday, the same
-week the digest is built for, so "this week" means one thing everywhere in
-the console.
+bill it on 1 July. Weeks are Monday-Sunday and keyed by the Sunday, like the
+digest's `week_key`, so "this week" is the same seven days everywhere in the
+console (the digest's own content window is Monday-Saturday; the Sunday it is
+built on belongs to the same week here).
 
 Sums are integer micro-units per currency and never cross currencies: DeepSeek
 bills in dollars, GigaChat and Alice AI ART in roubles, and adding them by any

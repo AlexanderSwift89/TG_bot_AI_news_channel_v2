@@ -128,8 +128,10 @@ def billing_window(provider: str, created_at: str) -> str:
 def select_rates(candidates: Iterable[Rate], provider: str, model: str, created_at: str) -> dict[str, Rate]:
     """The rate per unit in force for this call, or nothing for a unit without one.
 
-    Exact model beats the provider's `*`; inside a model the newest
-    `effective_from` not after the call wins; a window-specific row beats `any`.
+    Exact model beats the provider's `*`; a window-specific row beats `any`;
+    only then does the newest `effective_from` decide. So a later `any` row
+    never retires an older `peak`/`offpeak` pair: if a provider drops its
+    windows, add a new pair with equal prices rather than a single `any` row.
     """
 
     window = billing_window(provider, created_at)
@@ -195,8 +197,6 @@ def cost_for(record: UsageRecord, rates: dict[str, Rate]) -> tuple[str | None, i
     if cached:
         lines.append((UNIT_INPUT_CACHED, cached))
     for unit, quantity in lines:
-        if quantity <= 0:
-            continue
         rate = rates.get(unit)
         if rate is None:
             if unit == UNIT_INPUT_CACHED:
@@ -204,11 +204,13 @@ def cost_for(record: UsageRecord, rates: dict[str, Rate]) -> tuple[str | None, i
                 # (GigaChat) is not charging for those tokens.
                 continue
             return None, None, []
-        total += _micro_cost(quantity, rate)
         used.append(rate)
+        if quantity > 0:
+            total += _micro_cost(quantity, rate)
     currencies = {rate.currency for rate in used}
     if len(currencies) != 1:
         return None, None, []
+    # Zero billable tokens with a rate in force is a zero, not an unpriced call.
     return currencies.pop(), total, [rate.rate_id or 0 for rate in used]
 
 

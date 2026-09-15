@@ -777,6 +777,50 @@ for both DeepSeek and GigaChat: they share one post pipeline and differ only in 
 model id and access token.
 
 
+### 7.12 Generation spend
+
+1. Sign in and open the **Spend** tab (between **Release control** and **Topics**).
+   Four tiles at the top -- today, this week, this month, this year -- then a
+   period navigator and three blocks: `By kind` (text / covers), `By provider and
+   model` and, for an administrator only, `By initiator` (the scheduler, each
+   moderator by login, the operations token). The aside lists the rates in force and a
+   `How it is counted` note.
+2. Sums are always in the provider's currency and sit side by side: DeepSeek in
+   dollars, GigaChat and Alice AI ART in roubles. There is deliberately no total
+   by exchange rate: a rate without a source is an invented number.
+3. Every paid HTTP request to a model is a row in `generation_usage`, written when
+   the response arrives (not when the draft is saved: a failed build is still a
+   bill). The retry without `max_tokens` adds a second row with the same
+   `call_id`; the `local` provider writes nothing. Cost comes from `usage_rates`
+   (append-only, seeded from `app/usage_pricing.py` on start) and is stored in
+   integer micro-units of the currency. DeepSeek bills by UTC window (peak on
+   weekdays 01:00-04:00 and 06:00-10:00, half price otherwise); the window is part
+   of the rate key.
+4. A moderator sees only the calls they started by hand (regenerate, extra review,
+   adapt, **Generate today's draft**); the scheduler's daily generation is not theirs.
+   `GET /api/moderation/usage/overview|summary|rates` require a named session --
+   the static `X-Moderator-Token` gets `403`, by design. A manual `POST /ops/ingest`
+   or `POST /ops/publish-approved` is billed to whoever called it (the operations token
+   shows as `moderator_api_user`); `POST /ops/scheduler/tick` is the scheduler's.
+   `POST /api/moderation/usage/reprice` (`{"from":"YYYY-MM-DD","to":"YYYY-MM-DD"}`,
+   at most a year) is admin-only, recomputes cost from stored tokens after a rate
+   is added, and journals `usage_repriced` in the security log.
+5. Honesty badges: `no usage data` -- the provider answered 200 without `usage`
+   (cost `NULL`, not zero); `no rate` -- a model id missing from the price list
+   (add a `Rate` to `BUILTIN_RATES` and run `reprice`); `failed: N` -- requests
+   that errored or timed out (the provider may have charged; nothing confirms it).
+6. The GigaChat prices in the list come from a third-party quote and are marked
+   "verify": Sber's tariff pages were unreachable when the feature was built.
+   Check `developers.sber.ru` and, on a difference, add a new rate row rather than
+   editing the old one.
+
+Diagnostics:
+
+```bash
+python -c "import sqlite3; c=sqlite3.connect('data/service.sqlite3'); c.row_factory=sqlite3.Row; \
+[print(dict(r)) for r in c.execute('select actor, trigger, kind, provider, model, status, input_tokens, input_cached_tokens, output_tokens, units, currency, cost_micros from generation_usage order by id desc limit 20').fetchall()]"
+```
+
 ---
 
 ## 7a) Bilingual RU/EN checks
@@ -947,7 +991,8 @@ print('news_raw', c.execute('select count(*) from news_raw').fetchone()[0]); \
 print('news_normalized', c.execute('select count(*) from news_normalized').fetchone()[0]); \
 print('post_drafts', c.execute('select count(*) from post_drafts').fetchone()[0]); \
 print('moderation_events', c.execute('select count(*) from moderation_events').fetchone()[0]); \
-print('published_posts', c.execute('select count(*) from published_posts').fetchone()[0]); c.close()"
+print('published_posts', c.execute('select count(*) from published_posts').fetchone()[0]); \
+print('generation_usage', c.execute('select count(*) from generation_usage').fetchone()[0]); c.close()"
 ```
 
 ### 9.2 Inspect latest draft states
@@ -1081,6 +1126,15 @@ Fix:
 `request_id` in `moderation_events` is unique by design.
 - Re-sending same `request_id` is idempotent and should not duplicate event rows.
 
+### The Spend tab shows "no rate" or "no usage data"
+
+`no rate` -- `usage_rates` has no row for that provider/model pair (usually after a change
+of `DEEPSEEK_MODEL` or of the preset): add a `Rate` to `BUILTIN_RATES`
+(`app/usage_pricing.py`), restart the service (seeding is idempotent) and call
+`POST /api/moderation/usage/reprice` for the period. `no usage data` -- the provider answered
+`200` without a `usage` object; the row keeps a `NULL` cost and repricing cannot value it.
+Both are left out of the total and reported in the warning above the blocks.
+
 ### Docker starts but API is unreachable
 
 Checks:
@@ -1140,6 +1194,11 @@ second-factor switch, credential change, Yandex ID linking, and -- for an admini
 the session history filtered by account, status and period. A moderator and a guest reach only
 their own sessions: the self-service listing is filtered by account, and ending a session that is
 not theirs answers "not available".
+
+Generation spend (the **Spend** tab, `GET /api/moderation/usage/*`) sits behind the named-account
+gate: an administrator sees every call and the by-initiator block, a moderator only the calls
+they started by hand; `X-Moderator-Token` gets `403`. Repricing
+(`POST /api/moderation/usage/reprice`) is admin-only and journalled as `usage_repriced`.
 
 **If nobody can sign in:** `X-Moderator-Token` still reaches the operations endpoints;
 `MODERATOR_BOOTSTRAP_RESET=true` re-seeds the account from `.env` at startup (refused in

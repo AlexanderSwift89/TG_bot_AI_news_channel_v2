@@ -3388,10 +3388,11 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     ) -> dict[str, object]:
         return _apply_moderation_decision(draft_id=draft_id, action="reopen", payload=payload, auth=auth)
 
-    @app.post("/api/moderation/{draft_id}/publish", dependencies=[Depends(moderator_auth)])
+    @app.post("/api/moderation/{draft_id}/publish")
     def moderation_publish_now(
         draft_id: str,
         payload: PublishNowRequest,
+        auth: AuthContext = Depends(moderator_auth),
     ) -> dict[str, object]:
         current = service.db.conn.execute(
             "SELECT state, scheduled_post_date FROM post_drafts WHERE draft_id = ?",
@@ -3407,7 +3408,9 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             )
         post_date = payload.post_date or current["scheduled_post_date"] or date.today().isoformat()
         try:
-            state = service.publish_if_approved(draft_id, post_date)
+            # A publication may still have to buy a cover or a translation; the
+            # spend ledger names the person who pressed the button, not "unknown".
+            state = service.publish_if_approved(draft_id, post_date, actor=auth.audit_actor)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if state != "published":
@@ -4572,16 +4575,18 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
 
         return {"dispatched": service.surfaces.dispatch_due()}
 
-    @app.post("/ops/ingest", dependencies=[Depends(moderator_auth)])
-    def ops_ingest() -> dict[str, str]:
-        draft = service.ingest_from_sources()
+    @app.post("/ops/ingest")
+    def ops_ingest(auth: AuthContext = Depends(moderator_auth)) -> dict[str, str]:
+        draft = service.ingest_from_sources(actor=auth.audit_actor)
         return {"draft_id": draft.draft_id, "state": draft.state}
 
-    @app.post("/ops/publish-approved", dependencies=[Depends(moderator_auth)])
-    def ops_publish_approved(payload: PublishRequest) -> dict[str, str]:
+    @app.post("/ops/publish-approved")
+    def ops_publish_approved(
+        payload: PublishRequest, auth: AuthContext = Depends(moderator_auth)
+    ) -> dict[str, str]:
         post_date = payload.post_date or date.today().isoformat()
         try:
-            state = service.publish_if_approved(payload.draft_id, post_date)
+            state = service.publish_if_approved(payload.draft_id, post_date, actor=auth.audit_actor)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"draft_id": payload.draft_id, "state": state, "post_date": post_date}

@@ -733,6 +733,9 @@ sudo chown -R 10001:10001 /opt/signal-desk/data
 - [ ] CI публикует immutable SHA image.
 - [ ] Production deployment и публичный smoke прошли.
 - [ ] Moderator E2E прошёл с REG.RU frontend.
+- [ ] Тарифы в `app/usage_pricing.py` сверены с кабинетами провайдеров (GigaChat — с
+      `developers.sber.ru`, в коде помечены «сверьте»); после первой генерации вкладка
+      **Расходы** показывает ненулевые суммы в обеих валютах.
 - [ ] Persistence после restart проверена.
 - [ ] Если публикация во внешние каналы нужна: `SURFACES_ENABLED=true`, `SURFACE_SECRET_KEY` задан, учётные данные введены администратором в кабинете ([07](07-surfaces.ru.md) / [08](08-max-surface-manual.ru.md)).
 - [ ] Cloud Backup или расписание снимков data disk настроено; SQLite backup и тест восстановления запланированы.
@@ -800,3 +803,6 @@ python -m scripts.manage_moderator hash-password
 - История сессий живёт в тех же строках `moderator_sessions` и хранится по своему сроку —
   `SESSION_HISTORY_RETENTION_DAYS`. Персональные данные в ней те же, поэтому разводить два срока
   стоит осознанно.
+- Леджер расходов (`generation_usage`, `usage_rates`) лежит в том же файле SQLite и попадает в
+  те же бэкапы; отдельной очистки по сроку у него нет — строки хранятся бессрочно, в них нет ни
+  промптов, ни ответов, ни персональных данных.

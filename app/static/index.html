@@ -2163,6 +2163,7 @@
         border-radius: 50%;
       }
       .week-nav-label { display: none; }
+      .week-nav .usage-current-btn { width: auto; min-width: 0; min-height: 0; padding: 5px 12px; border-radius: 999px; }
       .week-nav-summary { margin-top: 8px; font-size: 11px; line-height: 1.5; }
       .toast-region { right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom)); }
     }
@@ -2889,7 +2890,7 @@
       <article class="card">
         <h2 class="title" data-i18n="usage.title">Расходы на генерацию</h2>
         <p class="topics-lede" id="usageLede" data-i18n="usage.lede">Токены и обложки. Суммы — в валюте провайдера: DeepSeek в долларах, GigaChat и Alice AI ART в рублях.</p>
-        <div class="usage-tiles" id="usageTiles" role="tablist" data-i18n-aria="usage.tilesAria" aria-label="Период"></div>
+        <div class="usage-tiles" id="usageTiles" role="group" data-i18n-aria="usage.tilesAria" aria-label="Период"></div>
         <div class="week-nav usage-period-nav">
           <button class="btn" id="usagePrevBtn" type="button" data-i18n-aria="usage.period.prevAria" aria-label="Предыдущий период">
             <span class="week-nav-icon" aria-hidden="true">
@@ -3874,13 +3875,18 @@
         "nav.tabTopics": "Тематики",
         "nav.tabUsage": "Расходы",
         "usage.title": "Расходы на генерацию",
-        "usage.lede": "Токены и обложки. Суммы — в валюте провайдера: DeepSeek в долларах, GigaChat и Alice AI ART в рублях.",
+        "usage.lede": "Сколько заплачено моделям за текст и обложки. Суммы — в валюте провайдера: DeepSeek в долларах, GigaChat и Alice AI ART в рублях.",
         "usage.ledeOwn": "Показаны только вызовы, которые вы запустили вручную.",
         "usage.tilesAria": "Период расходов",
         "usage.tile.day": "Сегодня",
         "usage.tile.week": "Эта неделя",
         "usage.tile.month": "Этот месяц",
         "usage.tile.year": "Этот год",
+        "usage.tile.failed": "не загрузилось",
+        "usage.period.day": "День",
+        "usage.period.week": "Неделя",
+        "usage.period.month": "Месяц",
+        "usage.period.year": "Год",
         "usage.calls.one": "{count} вызов",
         "usage.calls.few": "{count} вызова",
         "usage.calls.many": "{count} вызовов",
@@ -3916,12 +3922,14 @@
         "usage.category.text": "Текст (LLM)",
         "usage.category.image": "Обложки",
         "usage.tokens": "{in} → {out} токенов",
+        "usage.tokens.thousand": " тыс.",
+        "usage.tokens.million": " млн",
         "usage.cacheShare": " · кэш {share} %",
         "usage.badge.noUsage": "без данных",
         "usage.badge.unpriced": "нет тарифа",
         "usage.badge.failed": "ошибок: {count}",
         "usage.actor.scheduler": "Планировщик",
-        "usage.actor.token": "API-токен",
+        "usage.actor.token": "Операционный токен",
         "usage.actor.unknown": "Без инициатора",
         "usage.rates.title": "Тарифы",
         "usage.rates.loading": "Загружаем тарифы…",
@@ -3932,7 +3940,7 @@
         "usage.rates.unit.output": "выход",
         "usage.rates.unit.image": "изображение",
         "usage.rates.perMillion": "за 1 млн токенов",
-        "usage.rates.perImage": "за штуку",
+        "usage.rates.perImage": "за изображение",
         "usage.rates.windows": " (пик / вне пика, по UTC)",
         "usage.rates.since": "действует с {date}",
         "usage.rates.verify": "Цена взята из стороннего источника — сверьте с тарифами провайдера.",
@@ -3941,9 +3949,10 @@
         "usage.how.since": "Учёт ведётся с {date}; более ранние вызовы не учтены.",
         "usage.how.notYet": "Учёт начнётся с первого платного вызова к модели.",
         "usage.how.currency": "Суммы в разных валютах не складываются и не переводятся по курсу.",
-        "usage.how.images": "Обложки считаются по цене за изображение; промпт художнику входит в обложки.",
+        "usage.how.images": "Обложки считаются по цене за изображение; промпт арт-директора для обложки тоже засчитывается в обложки.",
         "usage.how.noUsage": "Если провайдер не вернул данные об использовании, вызов показан как «без данных», а не как ноль.",
-        "usage.how.windows": "DeepSeek берёт полную цену в будни с 01:00 до 04:00 и с 06:00 до 10:00 UTC, в остальное время — половину; дни считаются по московскому времени.",
+        "usage.how.windows": "DeepSeek берёт полную цену в будни с 01:00 до 04:00 и с 06:00 до 10:00 UTC, в остальное время — половину.",
+        "usage.how.periods": "Дни и недели считаются по часовому поясу редакции ({timezone}); неделя — с понедельника по воскресенье.",
         "topics.catalogueTitle": "Справочник тем",
         "topics.catalogueLede": "Названия попадают в карточку материала и в промпты генерации, ключевые слова \u2014 в запрос к источникам и в отбор новостей. Для русской ленты добавляйте стемы на обоих языках (робот, дрон, чип \u2014 не только robot).",
         "topics.scheduleTitle": "Расписание недели",
@@ -4623,13 +4632,18 @@
         "nav.tabTopics": "Topics",
         "nav.tabUsage": "Spend",
         "usage.title": "Generation spend",
-        "usage.lede": "Tokens and covers. Sums are in the provider's currency: DeepSeek in dollars, GigaChat and Alice AI ART in roubles.",
+        "usage.lede": "What the models were paid for text and covers. Sums are in the provider's currency: DeepSeek in dollars, GigaChat and Alice AI ART in roubles.",
         "usage.ledeOwn": "Only the calls you started by hand are shown.",
         "usage.tilesAria": "Spend period",
         "usage.tile.day": "Today",
         "usage.tile.week": "This week",
         "usage.tile.month": "This month",
         "usage.tile.year": "This year",
+        "usage.tile.failed": "did not load",
+        "usage.period.day": "Day",
+        "usage.period.week": "Week",
+        "usage.period.month": "Month",
+        "usage.period.year": "Year",
         "usage.calls.one": "{count} call",
         "usage.calls.few": "{count} calls",
         "usage.calls.many": "{count} calls",
@@ -4665,12 +4679,14 @@
         "usage.category.text": "Text (LLM)",
         "usage.category.image": "Covers",
         "usage.tokens": "{in} → {out} tokens",
+        "usage.tokens.thousand": "k",
+        "usage.tokens.million": "M",
         "usage.cacheShare": " · cache {share}%",
         "usage.badge.noUsage": "no usage data",
         "usage.badge.unpriced": "no rate",
         "usage.badge.failed": "failed: {count}",
         "usage.actor.scheduler": "Scheduler",
-        "usage.actor.token": "API token",
+        "usage.actor.token": "Operations token",
         "usage.actor.unknown": "No initiator",
         "usage.rates.title": "Rates",
         "usage.rates.loading": "Loading the rates…",
@@ -4681,7 +4697,7 @@
         "usage.rates.unit.output": "output",
         "usage.rates.unit.image": "image",
         "usage.rates.perMillion": "per 1M tokens",
-        "usage.rates.perImage": "each",
+        "usage.rates.perImage": "per image",
         "usage.rates.windows": " (peak / off-peak, UTC)",
         "usage.rates.since": "in force since {date}",
         "usage.rates.verify": "Quoted from a third party — verify against the provider's price list.",
@@ -4692,7 +4708,8 @@
         "usage.how.currency": "Sums in different currencies are neither added nor converted.",
         "usage.how.images": "Covers are priced per image; the art-director prompt counts towards covers.",
         "usage.how.noUsage": "When a provider returns no usage data the call is shown as “no usage data”, not as zero.",
-        "usage.how.windows": "DeepSeek charges full price on weekdays 01:00–04:00 and 06:00–10:00 UTC and half price otherwise; days follow Moscow time.",
+        "usage.how.windows": "DeepSeek charges full price on weekdays 01:00–04:00 and 06:00–10:00 UTC and half price otherwise.",
+        "usage.how.periods": "Days and weeks follow the desk timezone ({timezone}); a week runs Monday to Sunday.",
         "topics.catalogueTitle": "Topic catalogue",
         "topics.catalogueLede": "Names appear on the material card and in the generation prompts; keywords drive the source query and the news selection. Include stems in both languages for a Russian feed (робот, дрон, чип \u2014 not only robot).",
         "topics.scheduleTitle": "Week schedule",
@@ -11274,6 +11291,9 @@
     let usageSummary = null;
     let usageRates = null;
     let usageError = "";
+    // The tiles and the rate list load separately from the period summary; a
+    // failure there is remembered so the tiles say so instead of "counting".
+    let usageOverviewError = "";
     let usageLoadSeq = 0;
 
     function usageProviderLabel(provider) {
@@ -11315,8 +11335,8 @@
     function usageTokens(value) {
       const number = Number(value) || 0;
       const locale = dateLocale();
-      if (number >= 1_000_000) return `${new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(number / 1_000_000)}M`;
-      if (number >= 1_000) return `${new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(number / 1_000)}k`;
+      if (number >= 1_000_000) return `${new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(number / 1_000_000)}${t("usage.tokens.million")}`;
+      if (number >= 1_000) return `${new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(number / 1_000)}${t("usage.tokens.thousand")}`;
       return new Intl.NumberFormat(locale).format(number);
     }
 
@@ -11338,6 +11358,12 @@
       return new Intl.DateTimeFormat(dateLocale(), { year: "numeric", timeZone: "UTC" }).format(anchor);
     }
 
+    function usageDateLabel(iso) {
+      const parsed = new Date(`${iso}T12:00:00Z`);
+      if (Number.isNaN(parsed.getTime())) return iso;
+      return new Intl.DateTimeFormat(dateLocale(), { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(parsed);
+    }
+
     function usageShiftDay(iso, days) {
       const date = new Date(`${iso}T12:00:00Z`);
       date.setUTCDate(date.getUTCDate() + days);
@@ -11352,11 +11378,10 @@
         const tile = document.createElement("button");
         tile.type = "button";
         tile.className = "usage-tile";
-        tile.setAttribute("role", "tab");
         const active = granularity === usageGranularity;
         tile.classList.toggle("is-active", active);
         tile.classList.toggle("is-shifted", active && shifted);
-        tile.setAttribute("aria-selected", String(active));
+        tile.setAttribute("aria-pressed", String(active));
         tile.dataset.granularity = granularity;
 
         const label = document.createElement("div");
@@ -11372,12 +11397,14 @@
         meta.className = "usage-tile-meta";
         if (!period) {
           main.textContent = "—";
-          meta.textContent = usageError ? "" : t("usage.calculating");
+          meta.textContent = usageOverviewError ? t("usage.tile.failed") : t("usage.calculating");
         } else {
           const totals = period.totals || {};
           const rub = totals.RUB !== undefined ? usageMoney(totals.RUB, "RUB") : "";
           const usd = totals.USD !== undefined ? usageMoney(totals.USD, "USD") : "";
-          main.textContent = rub || usd || usageMoney("0", "RUB");
+          // Calls without a priced sum are "no data", never a zero; a period with
+          // no calls at all is a real zero.
+          main.textContent = rub || usd || (Number(period.calls) > 0 ? "—" : usageMoney("0", "RUB"));
           second.textContent = rub && usd ? usd : "";
           meta.textContent = usagePlural(Number(period.calls) || 0, "usage.calls");
         }
@@ -11387,8 +11414,9 @@
         tile.addEventListener("click", () => {
           usageGranularity = granularity;
           usageAnchor = null;
+          usageSummary = null;
+          renderUsage();
           void loadUsageSummary();
-          renderUsageTiles();
         });
         usageTilesBox.append(tile);
       });
@@ -11460,16 +11488,18 @@
 
     function renderUsageSummary() {
       const period = usageSummary ? usageSummary.period : null;
-      usagePeriodKind.textContent = t(`usage.tile.${usageGranularity}`);
+      usagePeriodKind.textContent = t(`usage.period.${usageGranularity}`);
       usagePeriodLabel.textContent = period ? usagePeriodTitle(period) : usageError ? "—" : t("common.loading");
       usageCurrentBtn.classList.toggle("hidden", !period || Boolean(period.is_current));
       usageNextBtn.disabled = !period || Boolean(period.is_current);
-      usagePrevBtn.disabled = !period;
+      // Mirrors USAGE_EARLIEST_DAY on the server: paging past it would only earn a 422.
+      usagePrevBtn.disabled = !period || String(period.from) <= "2024-01-01";
 
       usageBody.replaceChildren();
       if (usageError) {
         const notice = document.createElement("div");
         notice.className = "notice usage-notice";
+        notice.setAttribute("role", "alert");
         notice.textContent = t("usage.loadFailed", { detail: usageError });
         const retry = document.createElement("button");
         retry.type = "button";
@@ -11483,6 +11513,7 @@
       if (!usageSummary) {
         const notice = document.createElement("div");
         notice.className = "notice";
+        notice.setAttribute("role", "status");
         notice.textContent = t("usage.calculating");
         usageBody.append(notice);
         return;
@@ -11552,7 +11583,7 @@
       if (!usageRates) {
         const hint = document.createElement("p");
         hint.className = "provider-hint";
-        hint.textContent = usageError ? t("usage.rates.loadFailed") : t("usage.rates.loading");
+        hint.textContent = usageOverviewError ? t("usage.rates.loadFailed") : t("usage.rates.loading");
         usageRatesBox.append(hint);
         return;
       }
@@ -11594,7 +11625,7 @@
           let price;
           if (peak && off) price = `${usageMoney(peak.price, peak.currency)} / ${usageMoney(off.price, off.currency)}`;
           else price = usageMoney((any || peak || off).price, (any || peak || off).currency);
-          pieces.push(`${usageRateUnitLabel(unit)} ${price}`);
+          pieces.push(unit === "image" ? price : `${usageRateUnitLabel(unit)} ${price}`);
         });
         const hasImage = rates.some((rate) => rate.unit === "image");
         const hasWindows = rates.some((rate) => rate.window !== "any");
@@ -11605,7 +11636,7 @@
         const since = rates.map((rate) => rate.effective_from).sort().pop();
         const meta = document.createElement("div");
         meta.className = "usage-rate-lines";
-        meta.textContent = t("usage.rates.since", { date: formatDeskDay(String(since || "").slice(0, 10)) });
+        meta.textContent = t("usage.rates.since", { date: usageDateLabel(String(since || "").slice(0, 10)) });
         box.append(meta);
         const note = rates.map((rate) => rate.note).find((text) => /verify/i.test(String(text || "")));
         if (note) {
@@ -11629,6 +11660,7 @@
         t("usage.how.images"),
         t("usage.how.noUsage"),
         t("usage.how.windows"),
+        t("usage.how.periods", { timezone: deskTimezone || "Europe/Moscow" }),
       ];
       if (!isAdmin) items.unshift(t("usage.how.own"));
       items.forEach((text) => {
@@ -11639,7 +11671,7 @@
     }
 
     function renderUsage() {
-      usageLede.textContent = isAdmin ? t("usage.lede") : `${t("usage.ledeOwn")} ${t("usage.lede")}`;
+      usageLede.textContent = isAdmin ? t("usage.lede") : `${t("usage.lede")} ${t("usage.ledeOwn")}`;
       renderUsageTiles();
       renderUsageSummary();
       renderUsageRates();
@@ -11668,6 +11700,7 @@
         usageSummary = null;
         usageRates = null;
         usageError = "";
+        usageOverviewError = "";
         renderUsage();
         return;
       }
@@ -11678,9 +11711,9 @@
         ]);
         usageOverview = overview;
         usageRates = rates.rates || [];
-        usageError = "";
+        usageOverviewError = "";
       } catch (error) {
-        usageError = error.message || String(error);
+        usageOverviewError = error.message || String(error);
       }
       await loadUsageSummary();
     }
@@ -11699,6 +11732,8 @@
     });
     usageCurrentBtn.addEventListener("click", () => {
       usageAnchor = null;
+      usageSummary = null;
+      renderUsage();
       void loadUsageSummary();
     });
     document.getElementById("tab-usage").addEventListener("click", () => {

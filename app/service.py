@@ -1781,11 +1781,13 @@ class AINewsService:
         return {"draft_id": draft_id, "state": current, "body_en": body_en}
 
     @synchronized
+    @usage_scoped("ingest")
     def ingest_from_sources(
         self,
         scheduled_post_date: str | None = None,
         *,
         moderation_deadline_floor: datetime | None = None,
+        actor: str | None = None,
         parent_draft_id: str | None = None,
         regenerate_attempts: int = 0,
         extra_metadata: dict[str, str] | None = None,
@@ -2594,7 +2596,9 @@ class AINewsService:
         return published
 
     @usage_scoped("publish")
-    def publish_if_approved(self, draft_id: str, post_date: str) -> str:
+    def publish_if_approved(
+        self, draft_id: str, post_date: str, *, actor: str | None = None
+    ) -> str:
         """Publish an approved draft, generating what it is still missing.
 
         Deliberately not `@synchronized`: the two things a publication may still

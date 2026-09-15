@@ -18,6 +18,7 @@ first version: attributing spend to a post later must not need a migration.
 from __future__ import annotations
 
 import inspect
+import re
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -195,6 +196,31 @@ def usage_owned(
 # --- Reading `usage` --------------------------------------------------------------
 
 
+_HTTP_STATUS = re.compile(r"^HTTP (\d{3})")
+_ERROR_CLASS = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?::|$)")
+
+
+def error_code(error: str | None) -> str:
+    """`HTTP 429 Too Many Requests | {"error": ...}` -> `HTTP 429`; `URLError: ...` -> `URLError`.
+
+    `short_error()` keeps up to 180 characters of the provider's response body
+    for the moderator-facing message, and that body can echo the request. The
+    ledger stores numbers and codes, so only the status or the exception class
+    survives here.
+    """
+
+    text = " ".join(str(error or "").split())
+    if not text:
+        return "request_failed"
+    status = _HTTP_STATUS.match(text)
+    if status:
+        return f"HTTP {status.group(1)}"
+    klass = _ERROR_CLASS.match(text)
+    if klass and klass.group(1) != text:
+        return klass.group(1)
+    return "request_failed"
+
+
 def _as_int(value: Any) -> int | None:
     if isinstance(value, bool):
         return None
@@ -240,7 +266,7 @@ def chat_usage_record(
         return UsageRecord(
             call_id=call_id, kind=kind, provider=provider, model=model,
             status=STATUS_FAILED, attempt=attempt, round=round,
-            error=(error or "provider returned nothing")[:200],
+            error=error_code(error),
         )
     usage = response.get("usage")
     if not isinstance(usage, dict):
@@ -287,7 +313,7 @@ def image_usage_record(
     if succeeded is None:
         return UsageRecord(
             call_id=call_id, kind="image_generation", provider="yandexart", model=model,
-            status=STATUS_FAILED, attempt=attempt, error=(error or "request failed")[:200],
+            status=STATUS_FAILED, attempt=attempt, error=error_code(error),
         )
     return UsageRecord(
         call_id=call_id, kind="image_generation", provider="yandexart", model=model,

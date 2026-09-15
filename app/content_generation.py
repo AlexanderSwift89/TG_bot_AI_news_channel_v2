@@ -3092,11 +3092,12 @@ class ContentGenerator:
         that exhausted the budget and is usually the dearer of the two; a ledger
         that only saw the retry would halve the price of every such post.
         """
-        model = ""
-        if isinstance(response, dict):
-            model = str(response.get("model") or "")
-        if not model:
-            model = str(payload.get("model") or "")
+        # Priced by the model that was ordered: GigaChat echoes `model` with a build
+        # version (`GigaChat-2-Max:2.0.28.2`), which no price list names. The echo
+        # stays in `raw_usage` through the response's `usage` object only.
+        model = str(payload.get("model") or "")
+        if not model and isinstance(response, dict):
+            model = str(response.get("model") or "").split(":", 1)[0]
         self._record_usage(
             chat_usage_record(
                 call_id=entry.call_id,

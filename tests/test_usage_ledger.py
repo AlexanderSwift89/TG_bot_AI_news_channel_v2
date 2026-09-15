@@ -123,6 +123,53 @@ def test_a_retried_completion_leaves_two_rows_sharing_the_call_id(settings) -> N
     assert generator.drain_prompt_logs()[0]["call_id"] == records[0].call_id
 
 
+def test_gigachat_is_priced_by_the_model_ordered_not_the_versioned_echo(settings) -> None:
+    """GigaChat answers `"model": "GigaChat-2-Max:2.0.28.2"`; the price list names `GigaChat-2-Max`."""
+
+    live = settings.model_copy(update={"content_provider": "gigachat", "gigachat_api_key": "k"})
+    generator = ContentGenerator(settings=live)
+    generator._gigachat_access_token = lambda: "token"  # type: ignore[method-assign]
+    generator._post_json = lambda url, payload, **kw: chat_reply(  # type: ignore[method-assign]
+        "Текст.", usage={"prompt_tokens": 1000, "completion_tokens": 100, "precached_prompt_tokens": 300},
+        model="GigaChat-2-Max:2.0.28.2",
+    )
+    assert generator._complete_text("gigachat", "s", "u", kind="post_summary") == "Текст."
+    (record,) = generator.drain_usage_records()
+    assert record.model == "GigaChat-2-Max"
+    db = Database(":memory:")
+    db.init_schema()
+    db.seed_usage_rates()
+    row_id = db.insert_usage(record)
+    row = db.conn.execute("SELECT currency, cost_micros FROM generation_usage WHERE id = ?", (row_id,)).fetchone()
+    assert row["currency"] == "RUB"
+    assert row["cost_micros"] == 1000 * 1380 + 100 * 2760
+
+
+def test_a_success_with_zero_billable_tokens_costs_zero_not_unpriced() -> None:
+    db = Database(":memory:")
+    db.init_schema()
+    db.seed_usage_rates()
+    rates = select_rates(db.list_usage_rates("deepseek"), "deepseek", "deepseek-v4-flash", "2026-09-14T12:00:00")
+    record = UsageRecord(
+        call_id="c", kind="post_summary", provider="deepseek", model="deepseek-v4-flash",
+        status=STATUS_OK, input_tokens=0, output_tokens=0,
+    )
+    assert cost_for(record, rates)[:2] == ("USD", 0)
+
+
+def test_a_failing_ledger_sink_does_not_cost_the_post(settings, caplog) -> None:
+    service = _live_text_service(settings)
+
+    def broken(record):
+        raise RuntimeError("disk full")
+
+    service.generator.usage_sink = broken
+    now = datetime(2026, 8, 3, 5, 30, tzinfo=ZoneInfo(settings.timezone))
+    result = service.generate_daily_draft_now(now=now, actor="admin:alexa")
+    assert result["state"] == "awaiting_moderation"
+    assert "usage record dropped" in caplog.text
+
+
 def test_a_200_without_usage_is_recorded_as_no_usage_not_zero(settings) -> None:
     generator = ContentGenerator(settings=deepseek_settings(settings))
     generator._post_json = lambda url, payload, **kw: chat_reply("Текст.", usage=None)  # type: ignore[method-assign]
@@ -141,7 +188,17 @@ def test_a_transport_failure_is_a_failed_row_with_a_short_reason(settings) -> No
     assert generator._complete_text("deepseek", "s", "u", kind="post_summary") is None
     (record,) = generator.drain_usage_records()
     assert record.status == STATUS_FAILED
-    assert record.error
+    assert record.error == "HTTP 503"
+
+
+def test_the_ledger_keeps_an_error_code_never_the_provider_body() -> None:
+    from app.usage_tracking import error_code
+
+    assert error_code('HTTP 429 Too Many Requests | {"error": "messages[0].content ..."}') == "HTTP 429"
+    assert error_code("URLError: <urlopen error timed out>") == "URLError"
+    assert error_code("TimeoutError: timed out") == "TimeoutError"
+    assert error_code("provider returned nothing") == "request_failed"
+    assert error_code(None) == "request_failed"
 
 
 def test_the_local_provider_leaves_no_rows(settings) -> None:
@@ -378,6 +435,41 @@ def test_scheduled_generation_is_billed_to_the_scheduler(settings) -> None:
     assert tick.get("draft_id")
     rows = service.db.conn.execute("SELECT DISTINCT actor, trigger FROM generation_usage").fetchall()
     assert [(r["actor"], r["trigger"]) for r in rows] == [("scheduler", "scheduled")]
+
+
+def test_ops_ingest_and_publish_name_the_person_not_unknown(settings, monkeypatch) -> None:
+    """A publication may still buy a cover or a translation; `/ops/*` and Publish
+    used to run the model under `actor=unknown`."""
+
+    service = _live_text_service(settings)
+    draft = service.ingest_from_sources(actor="moderator:ivan")
+    rows = service.db.conn.execute(
+        "SELECT DISTINCT actor, trigger FROM generation_usage WHERE owner_id = ?", (draft.draft_id,)
+    ).fetchall()
+    assert [(r["actor"], r["trigger"]) for r in rows] == [("moderator:ivan", "ingest")]
+
+    from fastapi.testclient import TestClient as _Client
+
+    seen: dict[str, object] = {}
+
+    def fake_publish(draft_id, post_date, *, actor=None):
+        seen.update(draft_id=draft_id, actor=actor)
+        return "published"
+
+    monkeypatch.setattr(service, "publish_if_approved", fake_publish)
+    app = build_app(settings=settings, service=service)
+    client = _Client(app)
+    headers = {"X-Moderator-Token": settings.moderator_token}
+    response = client.post(
+        f"/api/moderation/{draft.draft_id}/publish", json={"request_id": "r1"}, headers=headers
+    )
+    assert response.status_code == 200, response.text
+    assert seen["actor"] == "moderator_api_user"
+    response = client.post(
+        "/ops/publish-approved", json={"draft_id": draft.draft_id}, headers=headers
+    )
+    assert response.status_code == 200, response.text
+    assert seen["actor"] == "moderator_api_user"
 
 
 def test_a_draft_that_fails_after_the_model_answered_is_still_billed(settings) -> None:

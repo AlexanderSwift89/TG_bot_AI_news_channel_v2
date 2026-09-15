@@ -780,6 +780,52 @@ curl -sS -X POST "$BASE_URL/api/moderation/quota"   -H "X-Moderator-Token: $MODE
 формирования поста у них общий, различаются только URL, модель и токен.
 
 
+### 7.12 Расходы на генерацию
+
+1. Войдите в кабинет и откройте вкладку **Расходы** (между **Контроль выпуска** и
+   **Тематики**). Сверху четыре плитки — сегодня, эта неделя, этот месяц, этот год;
+   под ними навигация по периодам и три блока: `По видам` (текст / обложки),
+   `По провайдерам и моделям` и — только у администратора — `По инициаторам`
+   (планировщик, каждый модератор по логину, операционный токен). Справа — действующие
+   тарифы
+   и памятка `Как считаем`.
+2. Суммы всегда в валюте провайдера и показываются рядом: DeepSeek — в долларах,
+   GigaChat и Alice AI ART — в рублях. Итога по курсу нет намеренно: любой курс без
+   источника — выдуманная цифра.
+3. Каждый платный HTTP-запрос к модели — строка в таблице `generation_usage`,
+   записанная в момент ответа (не при сохранении черновика: упавшая сборка — тоже
+   счёт). Повтор без `max_tokens` даёт вторую строку с тем же `call_id`; провайдер
+   `local` строк не создаёт. Стоимость считается по таблице `usage_rates`
+   (append-only, сеется из `app/usage_pricing.py` на старте) и хранится в целых
+   микроединицах валюты. DeepSeek тарифицируется по окнам UTC (пик — будни
+   01:00–04:00 и 06:00–10:00, остальное — половина цены); окно — часть ключа тарифа.
+4. Модератор видит только вызовы, которые запустил вручную (регенерация, повторное
+   ревью, адаптация, «Собрать черновик дня»); ежедневную генерацию планировщика он не
+   видит. Маршруты `GET /api/moderation/usage/overview|summary|rates` требуют именной
+   сессии — статический `X-Moderator-Token` получает `403`, это ожидаемо. Ручные
+   `POST /ops/ingest` и `POST /ops/publish-approved` записываются на того, кто их вызвал
+   (под токеном — операционный токен, `moderator_api_user`); `POST /ops/scheduler/tick` — на
+   планировщик.
+   `POST /api/moderation/usage/reprice` (`{"from":"YYYY-MM-DD","to":"YYYY-MM-DD"}`,
+   не больше года) доступен только администратору, пересчитывает стоимость из
+   сохранённых токенов после добавления тарифа и пишет `usage_repriced` в журнал
+   безопасности.
+5. Пометки честности: `без данных` — провайдер вернул 200 без `usage` (стоимость
+   `NULL`, не ноль); `нет тарифа` — id модели, которого нет в справочнике (добавьте
+   строку `Rate` в `BUILTIN_RATES` и выполните `reprice`); `ошибок: N` — запросы,
+   завершившиеся ошибкой или таймаутом (провайдер мог списать, подтвердить нечем).
+6. Цены GigaChat в справочнике взяты из стороннего источника и помечены
+   «сверьте» — официальные страницы тарифов Сбера на момент реализации не открылись.
+   Сверьте с `developers.sber.ru` и при расхождении добавьте новую строку тарифа,
+   не редактируя старую.
+
+Диагностика:
+
+```bash
+python -c "import sqlite3; c=sqlite3.connect('data/service.sqlite3'); c.row_factory=sqlite3.Row; \
+[print(dict(r)) for r in c.execute('select actor, trigger, kind, provider, model, status, input_tokens, input_cached_tokens, output_tokens, units, currency, cost_micros from generation_usage order by id desc limit 20').fetchall()]"
+```
+
 ---
 
 ## 7a) Проверка двуязычия RUS/ENG
@@ -948,7 +994,8 @@ print('news_raw', c.execute('select count(*) from news_raw').fetchone()[0]); \
 print('news_normalized', c.execute('select count(*) from news_normalized').fetchone()[0]); \
 print('post_drafts', c.execute('select count(*) from post_drafts').fetchone()[0]); \
 print('moderation_events', c.execute('select count(*) from moderation_events').fetchone()[0]); \
-print('published_posts', c.execute('select count(*) from published_posts').fetchone()[0]); c.close()"
+print('published_posts', c.execute('select count(*) from published_posts').fetchone()[0]); \
+print('generation_usage', c.execute('select count(*) from generation_usage').fetchone()[0]); c.close()"
 ```
 
 ### 9.2 Проверка последних состояний драфтов
@@ -1082,6 +1129,15 @@ python -c "import socket,ssl;h='llm.api.cloud.yandex.net';s=socket.create_connec
 `request_id` в `moderation_events` уникален.
 - Повторная отправка того же `request_id` должна быть идемпотентной и не создавать дубликаты событий.
 
+### Вкладка «Расходы» показывает «нет тарифа» или «без данных»
+
+`нет тарифа` — в `usage_rates` нет строки для пары провайдер/модель (обычно после смены
+`DEEPSEEK_MODEL` или пресета): добавьте `Rate` в `BUILTIN_RATES` (`app/usage_pricing.py`),
+перезапустите сервис (посев идемпотентен) и выполните `POST /api/moderation/usage/reprice`
+за нужный период. `без данных` — провайдер ответил `200` без объекта `usage`; строка
+остаётся со стоимостью `NULL`, пересчёт её не оценит. Оба случая не входят в итог и показаны
+отдельным предупреждением над блоками.
+
 ### Docker запустился, но API недоступен
 
 Проверки:
@@ -1150,6 +1206,12 @@ python -m scripts.manage_moderator hash-password
 
 Модератор и гость видят строго свои сессии: их список отфильтрован по учётной записи, а отзыв
 чужой сессии отвечает «сессия недоступна».
+
+Расходы на генерацию (вкладка **Расходы**, `GET /api/moderation/usage/*`) — маршруты именной
+учётной записи: администратор видит все вызовы и разрез по инициаторам, модератор — только
+вызовы, которые запустил вручную; `X-Moderator-Token` получает `403`. Пересчёт стоимости
+(`POST /api/moderation/usage/reprice`) — только администратор, факт пишется в журнал
+безопасности событием `usage_repriced`.
 
 **Если войти не может никто:**
 
