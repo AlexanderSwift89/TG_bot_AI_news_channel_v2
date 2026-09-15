@@ -119,6 +119,21 @@ class Settings(BaseSettings):
     gigachat_models_url: str = "https://gigachat.devices.sberbank.ru/api/v1/models"
     gigachat_scope: str = "GIGACHAT_API_PERS"
     gigachat_model: str = "GigaChat-2-Max"
+    # Price sources for the spend ledger. DeepSeek publishes a server-rendered
+    # price table that can be parsed; the other two have no machine-readable
+    # source, so an owner may point the service at a JSON feed of their own
+    # (`{"rates": [{"model", "unit", "window", "currency", "price",
+    # "effective_from"}]}`). A feed, when set, replaces the built-in page parser.
+    # Empty everywhere means "no source": the tab asks for the price by hand.
+    usage_price_source_deepseek: str = "https://api-docs.deepseek.com/quick_start/pricing"
+    usage_price_feed_deepseek: str = ""
+    usage_price_feed_gigachat: str = ""
+    usage_price_feed_yandexart: str = ""
+    usage_price_fetch_timeout_seconds: int = Field(default=20, ge=5, le=120)
+    # How often the scheduler re-checks, and after how long without a
+    # successful check a source-backed price list is reported as stale.
+    usage_rates_sync_hours: int = Field(default=24, ge=1, le=168)
+    usage_rates_stale_hours: int = Field(default=36, ge=1, le=720)
     yandex_art_api_key: str = ""
     yandex_art_folder_id: str = ""
     # Yandex AI Studio switched off the asynchronous image API and the

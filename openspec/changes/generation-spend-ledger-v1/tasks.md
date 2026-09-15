@@ -101,5 +101,35 @@
       `::test_a_year_breaks_down_by_month_up_to_today_only`,
       `::test_a_week_breaks_down_by_day_and_a_day_has_no_breakdown`.
 
+- [x] T15. Актуальность цен: `app/usage_rate_sync.py` (разбор таблицы DeepSeek, JSON-фиды,
+      `check_provider` с fetch вне лока, `check_if_due`, `freshness`), таблица
+      `usage_rate_checks`, настройки `USAGE_PRICE_SOURCE_DEEPSEEK` / `USAGE_PRICE_FEED_*` /
+      `USAGE_RATES_SYNC_HOURS` / `USAGE_RATES_STALE_HOURS`, вызов из цикла планировщика рядом
+      с диспетчеризацией поверхностей.
+      Причина: API цен нет ни у одного провайдера; страница DeepSeek разбирается, остальное —
+      фид владельца или ручной ввод; изменившаяся страница — ошибка, а не неверная цена.
+      Проверка: `tests/test_usage_rates_sync.py::test_the_deepseek_page_parses_into_both_windows_for_every_model`,
+      `::test_a_changed_page_is_a_failure_not_a_guess`,
+      `::test_an_unchanged_page_confirms_and_a_changed_price_adds_one_row`,
+      `::test_a_network_failure_is_a_failed_check_with_a_reason`,
+      `::test_a_feed_replaces_the_page_and_the_check_runs_once_a_day`,
+      `::test_freshness_turns_stale_then_failed`.
+
+- [x] T16. Ручной ввод и проверка по требованию: `AINewsService.add_usage_rate` (append +
+      пересчёт с даты + `superseded_from`), `sync_usage_rates`; маршруты
+      `POST /api/moderation/usage/rates` и `.../rates/sync` на `admin_auth` с событиями
+      `usage_rate_added` / `usage_rates_checked`; статус актуальности в `GET .../rates`;
+      форма и кнопка в правой колонке вкладки.
+      Проверка: `::test_an_admin_enters_a_price_by_hand_and_the_ledger_is_repriced`,
+      `::test_only_an_admin_may_enter_prices_or_run_the_check`,
+      `tests/test_auth_matrix.py::test_the_gate_inventory_matches_the_recorded_shape`.
+
+- [x] T17. График: `Database.usage_moments`, `usage_reports.series` (интервалы в часовом
+      поясе сервиса, пустые включены, предел 1 000 точек), `GET /api/moderation/usage/series`;
+      в кабинете — `<canvas>` без библиотек: линия / гистограмма, быстрые периоды, «с — по»,
+      агрегация час / день / месяц / год, переключение валюты, подсказка при наведении.
+      Проверка: `::test_the_series_buckets_local_hours_and_fills_the_gaps`,
+      `::test_the_series_endpoint_validates_and_filters`, ручная проверка на 1100 и 390 px.
+
 - [ ] T13. Прогнать сценарий «generation spend ledger» из `docs/manual-scenarios-checklist.md`
       на живых ключах и сверить с кабинетами провайдеров. **Открыто: владелец — тратит деньги.**

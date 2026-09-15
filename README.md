@@ -136,6 +136,8 @@ Canonical Stage 1 API:
 - `GET /api/moderation/providers`, `POST /api/moderation/providers` - read and change the networks used for generation. The body accepts `content_provider` (`auto|deepseek|gigachat|local`) and/or `image_provider` (`auto|yandexart|local`); at least one is required. Returns `422` for an unknown value, `409` for a provider whose API key is not configured.
 - `GET /api/moderation/topics`, `POST /api/moderation/topics`, `POST /api/moderation/topics/reset` - read, replace and drop the moderator's topic plan (see "Topic configuration" below). `POST` replaces the plan as one document: `topics` (each with `slug`, `label_ru`, `label_en`, `keywords`) and `schedule` mapping weekday `0`-`4` to a slug present in `topics`. Returns `422` with a moderator-readable `detail` for a duplicate or reserved slug, an empty name, a weekday outside Monday-Friday, a missing weekday, or a weekday naming a topic the catalogue does not hold. `reset` deletes the stored plan and returns to the `.env` topics.
 - `GET /api/moderation/usage/overview`, `GET /api/moderation/usage/summary?granularity=day|week|month|year&anchor=YYYY-MM-DD[&actor=…]`, `GET /api/moderation/usage/rates` - the spend ledger (see "Generation spend" below): the four current periods for the tiles, one period broken down over time (`by_period`: days of a week or a month, months of a year — up to today and from the first ledger row), by kind, by provider and model and — for an administrator — by initiator, and the price list in force. Named-account routes: a moderator is always filtered to their own calls (the `actor` parameter is honoured for administrators only) and the shared `X-Moderator-Token` is refused with `403`. Sums are fixed-point strings per currency (`{"USD": "3.180000", "RUB": "1240.000000"}`) and are never added across currencies. `anchor` outside `2024-01-01..tomorrow` or an unknown `granularity` returns `422`.
+- `GET /api/moderation/usage/series?bucket=hour|day|month|year&from=YYYY-MM-DDTHH:MM&to=YYYY-MM-DDTHH:MM[&actor=…]` - spend over time for the chart, contiguous buckets in the service timezone (defaults: the last 30 days by day). At most 1 000 buckets; `from`/`to` outside `2024-01-01..tomorrow`, a backwards range or an unknown bucket returns `422`. Same gate and actor rules as `summary`.
+- `POST /api/moderation/usage/rates` - administrator only; appends a hand-entered rate (`{"provider", "model", "unit", "window", "currency", "price", "effective_from", "note"}`), reprices the ledger from its date and journals `usage_rate_added`; a duplicate key or a nonsense field returns `422`. `POST /api/moderation/usage/rates/sync` - administrator only; runs the providers' price check now and journals `usage_rates_checked`. `GET /api/moderation/usage/rates` also carries `checks`: the freshness state per provider.
 - `POST /api/moderation/usage/reprice` - administrator only; takes `{"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}` (at most a year, forward) and recomputes `cost_micros` from the stored tokens with the rates now in force, journalling `usage_repriced`. The way to apply a rate added after the fact.
 - `GET /api/moderation/{draft_id}/events` - moderation history.
 - `GET /api/moderation/{draft_id}/prompts` - content/image prompt audit log for a draft.
@@ -1038,14 +1040,35 @@ time, would lose it. The **Spend / Расходы** tab reads that ledger.
   retry without `max_tokens` is a second row with the same `call_id`, and its first, empty
   answer carries the reasoning tokens that exhausted the budget — usually the dearer of
   the two. The art-director prompt counts towards covers, because that is what it is for.
-- **Rates live in code.** `app/usage_pricing.py` seeds `usage_rates` on start; a change
-  of price is a new row with a later `effective_from`, never an edit, and
-  `POST /api/moderation/usage/reprice` recomputes the past from stored tokens. DeepSeek
-  bills by UTC window — peak on weekdays 01:00–04:00 and 06:00–10:00, half price
-  otherwise — so the window is part of the rate key; the scheduler's ~03:00 UTC run is
-  peak. Alice AI ART is priced per generated image. **The GigaChat-2-Max figures come from
-  a third-party quote** (Sber's tariff pages were unreachable when the feature was built)
-  and the tab marks them "verify".
+- **Rates are checked daily, and the tab says whether to trust them.** `usage_rates` is
+  an append-only list seeded from `app/usage_pricing.py`; a change of price is a new row
+  with a later `effective_from`, never an edit, and `POST /api/moderation/usage/reprice`
+  recomputes the past from stored tokens. None of the providers offers a price API, so
+  the scheduler does the next best thing once a day (`USAGE_RATES_SYNC_HOURS`): DeepSeek's
+  server-rendered price table is fetched and parsed (`USAGE_PRICE_SOURCE_DEEPSEEK`); for
+  GigaChat and Alice AI ART an owner may point the service at a JSON feed of their own
+  (`USAGE_PRICE_FEED_<PROVIDER>`, `{"rates": [{"model", "unit", "window", "currency",
+  "price", "effective_from"}]}`). A fetched price that differs from the row in force is
+  appended from the moment of the check; an unchanged page confirms and adds nothing.
+  Every attempt is a row in `usage_rate_checks`, and the tab shows one of four states per
+  provider: *current* (confirmed within `USAGE_RATES_STALE_HOURS`), *stale*, *check
+  failed* with the reason, or *manual* — no source, so the price is whatever an
+  administrator last entered. A changed page is a failure, never a silently wrong price.
+- **Prices by hand.** An administrator can run the check on demand
+  (`POST /api/moderation/usage/rates/sync`) and, when a source is missing or failing,
+  enter a price in the tab (`POST /api/moderation/usage/rates`: provider, model, unit,
+  window, currency, price, effective date). The row is appended, the ledger is repriced
+  from its date, and the entry is journalled as `usage_rate_added`. DeepSeek bills by UTC
+  window — peak on weekdays 01:00–04:00 and 06:00–10:00, half price otherwise — so the
+  window is part of the rate key; the scheduler's ~03:00 UTC run is peak. Alice AI ART is
+  priced per generated image. The built-in GigaChat-2-Max figures come from a third-party
+  quote (Sber's tariff pages were unreachable when the feature was built); the tab shows
+  the provider as *manual* until an administrator enters the verified price.
+- **The chart.** A line or a histogram of spend over any range (`from`/`to` as local
+  moments), bucketed by hour, day, month or year (`GET /api/moderation/usage/series`), one
+  currency at a time — dollars and roubles never share an axis. Buckets are the desk's
+  wall-clock hours and days; empty buckets are drawn as zeros, calls without a priced sum
+  as a hairline. At most 1 000 buckets per chart: an hourly year is refused, not stalled.
 - **Honest gaps rather than zeros.** A `200` without `usage` is `no_usage` with a `NULL`
   cost and a *no usage data* badge; a model id the price list does not know is *no rate*;
   a request that errored or timed out is counted as *failed* — the provider may have

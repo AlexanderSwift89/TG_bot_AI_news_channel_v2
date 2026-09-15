@@ -40,6 +40,12 @@ class SchedulerRuntime:
             except Exception:  # pragma: no cover - defensive runtime logging
                 logger.exception("surface dispatch failed")
             try:
+                # Same discipline as the dispatch above: a price page fetch is a
+                # network round trip and must not run under the tick's lock.
+                self.service.sync_usage_rates_if_due()
+            except Exception:  # pragma: no cover - defensive runtime logging
+                logger.exception("price list check failed")
+            try:
                 self.service.run_scheduler_tick()
             except Exception:  # pragma: no cover - defensive runtime logging
                 # `print` used to send this to stdout with no level, no timestamp

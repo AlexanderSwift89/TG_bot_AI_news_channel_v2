@@ -397,7 +397,22 @@ class Database:
               source TEXT NOT NULL,
               note TEXT,
               created_at TEXT NOT NULL,
+              created_by TEXT,
               UNIQUE(provider, model, unit, window, effective_from)
+            );
+
+            -- One row per attempt to refresh a provider's prices: what was tried,
+            -- whether it worked, what it found. The tab reads the latest row per
+            -- provider to say whether the list can be trusted today.
+            CREATE TABLE IF NOT EXISTS usage_rate_checks (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              provider TEXT NOT NULL,
+              checked_at TEXT NOT NULL,
+              status TEXT NOT NULL,
+              source TEXT NOT NULL DEFAULT '',
+              detail TEXT NOT NULL DEFAULT '',
+              rates_found INTEGER NOT NULL DEFAULT 0,
+              rates_added INTEGER NOT NULL DEFAULT 0
             );
             """
         )
@@ -533,7 +548,17 @@ class Database:
             "CREATE INDEX IF NOT EXISTS idx_generation_usage_owner "
             "ON generation_usage(owner_kind, owner_id, id)"
         )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_usage_rate_checks_provider "
+            "ON usage_rate_checks(provider, checked_at)"
+        )
+        # The chart reads a time range by moment, not by day.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_generation_usage_created "
+            "ON generation_usage(created_at)"
+        )
         self.conn.commit()
+        self._ensure_column("usage_rates", "created_by", "TEXT")
 
         # Everything above is idempotent and describes the current shape of the
         # schema. Anything that has to run exactly once -- a backfill, a rewrite,
@@ -1521,6 +1546,91 @@ class Database:
             inserted += cursor.rowcount if cursor.rowcount > 0 else 0
         self.conn.commit()
         return inserted
+
+    def insert_usage_rate(self, rate: Rate, *, source: str, created_by: str | None) -> int:
+        """Append one price row. A duplicate key is a ValueError, never a silent overwrite."""
+
+        try:
+            cursor = self.conn.execute(
+                """
+                INSERT INTO usage_rates(
+                  provider, model, unit, window, currency, price_micros, effective_from,
+                  source, note, created_at, created_by
+                )
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rate.provider, rate.model, rate.unit, rate.window, rate.currency,
+                    rate.price_micros, rate.effective_from, source, rate.note,
+                    utc_now_naive().isoformat(), created_by,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(
+                "a rate for this provider, model, unit, window and effective_from already exists"
+            ) from exc
+        self.conn.commit()
+        return int(cursor.lastrowid or 0)
+
+    def insert_rate_check(self, check) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO usage_rate_checks(provider, checked_at, status, source, detail, rates_found, rates_added)
+            VALUES(?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                check.provider, check.checked_at or utc_now_naive().isoformat(), check.status,
+                check.source, check.detail, check.rates_found, check.rates_added,
+            ),
+        )
+        self.conn.commit()
+
+    def latest_rate_checks(self, status: str | None = None) -> list[sqlite3.Row]:
+        """The newest check per provider, optionally only checks with this status."""
+
+        where = ""
+        params: tuple[object, ...] = ()
+        if status:
+            where = "WHERE status = ?"
+            params = (status,)
+        query = f"""
+            SELECT c.* FROM usage_rate_checks c
+            JOIN (
+              SELECT provider, MAX(id) AS id FROM usage_rate_checks
+              {where}
+              GROUP BY provider
+            ) last ON last.id = c.id
+        """
+        return self.conn.execute(query, params).fetchall()
+
+    def latest_manual_rates(self) -> list[sqlite3.Row]:
+        """The newest hand-entered rate per provider: for a source-less provider, its freshness."""
+
+        return self.conn.execute(
+            """
+            SELECT r.provider, r.created_at, r.created_by FROM usage_rates r
+            JOIN (
+              SELECT provider, MAX(id) AS id FROM usage_rates WHERE source = 'manual' GROUP BY provider
+            ) last ON last.id = r.id
+            """
+        ).fetchall()
+
+    def usage_moments(
+        self, from_at: str, to_at: str, actor: str | None = None
+    ) -> list[sqlite3.Row]:
+        """Every row in a UTC range, priced or not, for the chart to bucket in local time."""
+
+        query = """
+            SELECT created_at, currency, cost_micros
+            FROM generation_usage
+            WHERE created_at >= ? AND created_at < ?
+        """
+        params: list[object] = [from_at, to_at]
+        if actor is not None:
+            query += " AND actor = ?"
+            params.append(actor)
+        query += " ORDER BY created_at"
+        return self.conn.execute(query, params).fetchall()
 
     def list_usage_rates(self, provider: str | None = None) -> list[Rate]:
         query = "SELECT * FROM usage_rates"

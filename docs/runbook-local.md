@@ -812,10 +812,30 @@ model id and access token.
    (cost `NULL`, not zero); `no rate` -- a model id missing from the price list
    (add a `Rate` to `BUILTIN_RATES` and run `reprice`); `failed: N` -- requests
    that errored or timed out (the provider may have charged; nothing confirms it).
-6. The GigaChat prices in the list come from a third-party quote and are marked
-   "verify": Sber's tariff pages were unreachable when the feature was built.
-   Check `developers.sber.ru` and, on a difference, add a new rate row rather than
-   editing the old one.
+6. Price freshness. No provider offers a price API, so once a day
+   (`USAGE_RATES_SYNC_HOURS`) the scheduler does the next best thing: DeepSeek's
+   price page is fetched and parsed (`USAGE_PRICE_SOURCE_DEEPSEEK`); for GigaChat
+   and Alice AI ART a JSON feed is read if the owner configured one
+   (`USAGE_PRICE_FEED_GIGACHAT`, `USAGE_PRICE_FEED_YANDEXART`; the format is in
+   `app/usage_rate_sync.py`). Every attempt is a row in `usage_rate_checks`; the
+   aside shows one state per provider: `current` (confirmed within
+   `USAGE_RATES_STALE_HOURS`), `stale`, `check failed` with the reason, or `manual`
+   (no source). A changed price is appended from the moment of the check; a changed
+   page layout is a failed check, never a silently wrong price.
+7. Prices by hand. An administrator can run the check with `Check prices now` and,
+   when a source is missing or failing, enter a price in `Enter a price by hand`
+   (provider, model, unit, window, currency, price, effective date). The row is
+   appended, the ledger is repriced from that date, and the action is journalled as
+   `usage_rate_added`. If a later row exists for the same model the form warns: use
+   today's date to replace the current price. The built-in GigaChat prices come from
+   a third-party quote, so the provider shows as `manual` until an administrator
+   enters the verified price.
+8. The chart. `Spend chart` under the tiles: a line or a histogram over any range
+   (`From` / `To` in the desk's local time, quick buttons 24 hours / 7 days /
+   30 days / 12 months) bucketed by hour, day, month or year; the currency toggles,
+   dollars and roubles never share an axis. Hover shows a point; empty buckets are
+   zeros. Data comes from `GET /api/moderation/usage/series`; more than 1 000 points
+   (an hourly year) is refused with `422`.
 
 Diagnostics:
 

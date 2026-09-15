@@ -2164,6 +2164,8 @@
       }
       .week-nav-label { display: none; }
       .week-nav .usage-current-btn { width: auto; min-width: 0; min-height: 0; padding: 5px 12px; border-radius: 999px; }
+      .usage-chip, .usage-rates-actions .btn { width: auto; }
+      .usage-chart-range .btn { width: 100%; }
       .week-nav-summary { margin-top: 8px; font-size: 11px; line-height: 1.5; }
       .toast-region { right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom)); }
     }
@@ -2362,6 +2364,153 @@
     @media (max-width: 390px) {
       .usage-row { grid-template-columns: 1fr; }
       .usage-row-money { text-align: left; }
+    }
+
+    /* --- Spend chart and price-list upkeep -------------------------------- */
+
+    .usage-chart { margin-bottom: 22px; }
+
+    .usage-chart-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 14px;
+      align-items: flex-end;
+      margin-bottom: 12px;
+    }
+
+    .usage-chart-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: flex-end;
+    }
+
+    .usage-chip {
+      min-width: 0;
+      padding: 5px 12px;
+      font-size: 12px;
+      border-radius: 999px;
+    }
+
+    .usage-chip.is-active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent-dark);
+      font-weight: 700;
+    }
+
+    .usage-chart-field {
+      display: grid;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .usage-chart-field .label { margin-bottom: 0; }
+    .usage-chart-field .auth-input { min-width: 0; padding: 6px 10px; font-size: 13px; }
+
+    .usage-chart-stage {
+      position: relative;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface-2);
+      padding: 10px 8px 6px;
+    }
+
+    #usageChartCanvas {
+      display: block;
+      width: 100%;
+      height: 260px;
+    }
+
+    .usage-chart-tip {
+      position: absolute;
+      pointer-events: none;
+      transform: translate(-50%, -100%);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      padding: 6px 9px;
+      font-size: 12px;
+      line-height: 1.4;
+      white-space: nowrap;
+      box-shadow: var(--shadow);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .usage-chart-notice {
+      position: absolute;
+      inset: 10px 8px 6px;
+      display: grid;
+      place-items: center;
+      text-align: center;
+    }
+
+    .usage-freshness { display: grid; gap: 8px; margin-bottom: 10px; }
+
+    .usage-freshness-row {
+      font-size: 12px;
+      line-height: 1.5;
+      color: var(--ink-soft);
+    }
+
+    .usage-freshness-row b { color: var(--ink); font-weight: 700; }
+
+    .usage-freshness-badge {
+      display: inline-block;
+      margin-left: 6px;
+      border-radius: 999px;
+      padding: 1px 8px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      border: 1px solid var(--border);
+      vertical-align: middle;
+    }
+
+    .usage-freshness-badge.is-fresh { color: #0b3d2c; background: #b8f2d8; border-color: #7fdcb4; }
+    .usage-freshness-badge.is-stale { color: var(--warn); background: var(--warn-soft); border-color: #e3bd70; }
+    .usage-freshness-badge.is-failed { color: var(--danger); background: var(--danger-soft); border-color: #e7a0ac; }
+    .usage-freshness-badge.is-manual { color: var(--ink-soft); background: var(--surface-2); }
+
+    .usage-freshness-detail {
+      display: block;
+      color: var(--danger);
+      overflow-wrap: anywhere;
+    }
+
+    .usage-rates-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }
+
+    .usage-rate-form {
+      margin-bottom: 12px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface-2);
+      padding: 10px 12px;
+    }
+
+    .usage-rate-form summary {
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .usage-rate-fields {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px 10px;
+      margin: 10px 0;
+    }
+
+    .usage-rate-note { grid-column: 1 / -1; }
+
+    @media (max-width: 720px) {
+      .usage-chart-range { width: 100%; }
+      .usage-chart-range .usage-chart-field { flex: 1 1 140px; }
+      #usageChartCanvas { height: 220px; }
+    }
+
+    @media (max-width: 390px) {
+      .usage-rate-fields { grid-template-columns: 1fr; }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -2915,12 +3064,103 @@
             </span>
           </button>
         </div>
+        <div class="usage-chart" id="usageChart">
+          <div class="label" data-i18n="usage.chart.title">График расходов</div>
+          <div class="usage-chart-controls">
+            <div class="usage-chart-group" role="group" data-i18n-aria="usage.chart.typeAria" aria-label="Вид графика">
+              <button class="btn usage-chip is-active" id="usageChartLineBtn" type="button" aria-pressed="true" data-i18n="usage.chart.line">Линия</button>
+              <button class="btn usage-chip" id="usageChartBarsBtn" type="button" aria-pressed="false" data-i18n="usage.chart.bars">Гистограмма</button>
+            </div>
+            <div class="usage-chart-group" role="group" id="usageChartPresets" data-i18n-aria="usage.chart.presetAria" aria-label="Быстрый период">
+              <button class="btn usage-chip" type="button" data-preset="day" data-i18n="usage.chart.preset.day">24 часа</button>
+              <button class="btn usage-chip" type="button" data-preset="week" data-i18n="usage.chart.preset.week">7 дней</button>
+              <button class="btn usage-chip is-active" type="button" data-preset="month" data-i18n="usage.chart.preset.month">30 дней</button>
+              <button class="btn usage-chip" type="button" data-preset="year" data-i18n="usage.chart.preset.year">12 месяцев</button>
+            </div>
+            <div class="usage-chart-group usage-chart-range">
+              <label class="usage-chart-field">
+                <span class="label" data-i18n="usage.chart.from">С</span>
+                <input class="auth-input" id="usageChartFrom" type="datetime-local" step="60" />
+              </label>
+              <label class="usage-chart-field">
+                <span class="label" data-i18n="usage.chart.to">По</span>
+                <input class="auth-input" id="usageChartTo" type="datetime-local" step="60" />
+              </label>
+              <label class="usage-chart-field">
+                <span class="label" data-i18n="usage.chart.bucket">Агрегация</span>
+                <select class="auth-input" id="usageChartBucket">
+                  <option value="hour" data-i18n="usage.chart.bucket.hour">По часам</option>
+                  <option value="day" selected data-i18n="usage.chart.bucket.day">По дням</option>
+                  <option value="month" data-i18n="usage.chart.bucket.month">По месяцам</option>
+                  <option value="year" data-i18n="usage.chart.bucket.year">По годам</option>
+                </select>
+              </label>
+              <button class="btn approve" id="usageChartApplyBtn" type="button" data-i18n="usage.chart.apply">Показать</button>
+            </div>
+            <div class="usage-chart-group hidden" role="group" id="usageChartCurrency" data-i18n-aria="usage.chart.currencyAria" aria-label="Валюта">
+              <button class="btn usage-chip is-active" type="button" data-currency="RUB" aria-pressed="true">₽</button>
+              <button class="btn usage-chip" type="button" data-currency="USD" aria-pressed="false">$</button>
+            </div>
+          </div>
+          <div class="usage-chart-stage">
+            <canvas id="usageChartCanvas" height="260" role="img" data-i18n-aria="usage.chart.canvasAria" aria-label="Расходы по периодам"></canvas>
+            <div class="usage-chart-tip hidden" id="usageChartTip" role="status"></div>
+            <div class="notice usage-chart-notice hidden" id="usageChartNotice" role="status"></div>
+          </div>
+          <p class="provider-hint" id="usageChartSummary"></p>
+        </div>
         <div id="usageBody">
           <div class="notice" data-i18n="usage.calculating">Считаем расходы…</div>
         </div>
       </article>
       <aside class="card">
         <div class="label" data-i18n="usage.rates.title">Тарифы</div>
+        <div class="usage-freshness" id="usageFreshness"></div>
+        <div class="usage-rates-actions admin-only hidden">
+          <button class="btn" id="usageRatesSyncBtn" type="button" data-i18n="usage.rates.sync">Проверить цены сейчас</button>
+        </div>
+        <details class="usage-rate-form admin-only hidden" id="usageRateForm">
+          <summary data-i18n="usage.rates.manualTitle">Ввести цену вручную</summary>
+          <p class="provider-hint" data-i18n="usage.rates.manualHint">Новая строка тарифа с даты начала действия; старые строки остаются, леджер пересчитывается с этой даты.</p>
+          <div class="usage-rate-fields">
+            <label class="usage-chart-field"><span class="label" data-i18n="usage.rates.field.provider">Провайдер</span>
+              <select class="auth-input" id="usageRateProvider">
+                <option value="deepseek">DeepSeek</option>
+                <option value="gigachat">GigaChat</option>
+                <option value="yandexart">Alice AI ART</option>
+              </select></label>
+            <label class="usage-chart-field"><span class="label" data-i18n="usage.rates.field.model">Модель</span>
+              <input class="auth-input" id="usageRateModel" type="text" maxlength="128" placeholder="GigaChat-2-Max" /></label>
+            <label class="usage-chart-field"><span class="label" data-i18n="usage.rates.field.unit">Единица</span>
+              <select class="auth-input" id="usageRateUnit">
+                <option value="input" data-i18n="usage.rates.unit.input">вход</option>
+                <option value="input_cached" data-i18n="usage.rates.unit.input_cached">кэш</option>
+                <option value="output" data-i18n="usage.rates.unit.output">выход</option>
+                <option value="image" data-i18n="usage.rates.unit.image">изображение</option>
+              </select></label>
+            <label class="usage-chart-field"><span class="label" data-i18n="usage.rates.field.window">Окно</span>
+              <select class="auth-input" id="usageRateWindow">
+                <option value="any" data-i18n="usage.rates.window.any">всегда</option>
+                <option value="peak" data-i18n="usage.rates.window.peak">пик</option>
+                <option value="offpeak" data-i18n="usage.rates.window.offpeak">вне пика</option>
+              </select></label>
+            <label class="usage-chart-field"><span class="label" data-i18n="usage.rates.field.currency">Валюта</span>
+              <select class="auth-input" id="usageRateCurrency">
+                <option value="RUB">RUB</option>
+                <option value="USD">USD</option>
+              </select></label>
+            <label class="usage-chart-field"><span class="label" data-i18n="usage.rates.field.price">Цена</span>
+              <input class="auth-input" id="usageRatePrice" type="text" inputmode="decimal" maxlength="32" placeholder="1380" /></label>
+            <label class="usage-chart-field"><span class="label" data-i18n="usage.rates.field.effectiveFrom">Действует с</span>
+              <input class="auth-input" id="usageRateFrom" type="date" /></label>
+            <label class="usage-chart-field usage-rate-note"><span class="label" data-i18n="usage.rates.field.note">Примечание</span>
+              <input class="auth-input" id="usageRateNote" type="text" maxlength="200" data-i18n-placeholder="usage.rates.field.notePlaceholder" placeholder="источник цены" /></label>
+          </div>
+          <div class="usage-rates-actions">
+            <button class="btn approve" id="usageRateSaveBtn" type="button" data-i18n="usage.rates.save">Добавить тариф</button>
+          </div>
+          <p class="provider-hint" id="usageRateHint" role="status"></p>
+        </details>
         <div class="usage-rates" id="usageRates">
           <p class="provider-hint" data-i18n="usage.rates.loading">Загружаем тарифы…</p>
         </div>
@@ -3551,6 +3791,8 @@
         "event.access_granted": "Права модератора выданы",
         "event.access_declined": "Запрос прав отклонён",
         "event.usage_repriced": "Пересчёт стоимости генерации",
+        "event.usage_rate_added": "Тариф введён вручную",
+        "event.usage_rates_checked": "Проверка цен провайдеров",
         "event.account_created": "Учётная запись создана",
         "event.account_role_changed": "Роль изменена",
         "event.account_disabled": "Учётная запись отключена",
@@ -3919,6 +4161,62 @@
         "usage.partial.failed.many": "{count} вызовов завершились ошибкой",
         "usage.partial.failed.other": "{count} вызова завершились ошибкой",
         "usage.partial.tail": "Итог посчитан без них: провайдер мог списать за такие вызовы, но подтвердить это нечем.",
+        "usage.chart.title": "График расходов",
+        "usage.chart.typeAria": "Вид графика",
+        "usage.chart.line": "Линия",
+        "usage.chart.bars": "Гистограмма",
+        "usage.chart.presetAria": "Быстрый период",
+        "usage.chart.preset.day": "24 часа",
+        "usage.chart.preset.week": "7 дней",
+        "usage.chart.preset.month": "30 дней",
+        "usage.chart.preset.year": "12 месяцев",
+        "usage.chart.from": "С",
+        "usage.chart.to": "По",
+        "usage.chart.bucket": "Агрегация",
+        "usage.chart.bucket.hour": "По часам",
+        "usage.chart.bucket.day": "По дням",
+        "usage.chart.bucket.month": "По месяцам",
+        "usage.chart.bucket.year": "По годам",
+        "usage.chart.apply": "Показать",
+        "usage.chart.currencyAria": "Валюта графика",
+        "usage.chart.canvasAria": "График расходов по периодам",
+        "usage.chart.failed": "Не удалось построить график: {detail}",
+        "usage.chart.empty": "За выбранный период вызовов к моделям не было.",
+        "usage.chart.summary": "{points} точек {bucket} · всего {total} · {calls}",
+        "usage.fresh.fresh": "актуально",
+        "usage.fresh.stale": "устарело",
+        "usage.fresh.failed": "проверка не удалась",
+        "usage.fresh.manual": "вручную",
+        "usage.fresh.confirmed": "Цены подтверждены источником {stamp}.",
+        "usage.fresh.never": "Источник ещё ни разу не подтвердил цены.",
+        "usage.fresh.lastGood": "Показаны цены, подтверждённые {stamp}.",
+        "usage.fresh.failedDetail": "Проверка {stamp} не удалась: {detail}. Проверьте цену у провайдера и введите её вручную, если она изменилась.",
+        "usage.fresh.manualAt": "У провайдера нет источника цен; последняя ручная цена введена {stamp} ({by}).",
+        "usage.fresh.manualNone": "У провайдера нет источника цен; действуют цены из справочника в коде. Сверьте их и введите вручную.",
+        "usage.rates.sync": "Проверить цены сейчас",
+        "usage.rates.synced": "Цены проверены.",
+        "usage.rates.syncFailed": "Проверка не удалась у {count} из провайдеров — см. статус.",
+        "usage.rates.syncError": "Не удалось запустить проверку: {detail}",
+        "usage.rates.manualTitle": "Ввести цену вручную",
+        "usage.rates.manualHint": "Новая строка тарифа с даты начала действия; старые строки остаются, леджер пересчитывается с этой даты.",
+        "usage.rates.field.provider": "Провайдер",
+        "usage.rates.field.model": "Модель",
+        "usage.rates.field.unit": "Единица",
+        "usage.rates.field.window": "Окно",
+        "usage.rates.field.currency": "Валюта",
+        "usage.rates.field.price": "Цена за 1 млн токенов / за изображение",
+        "usage.rates.field.effectiveFrom": "Действует с",
+        "usage.rates.field.note": "Примечание",
+        "usage.rates.field.notePlaceholder": "откуда цена",
+        "usage.rates.window.any": "всегда",
+        "usage.rates.window.peak": "пик",
+        "usage.rates.window.offpeak": "вне пика",
+        "usage.rates.save": "Добавить тариф",
+        "usage.rates.saved": "Тариф добавлен, пересчитано строк: {repriced}.",
+        "usage.rates.saveFailed": "Не удалось добавить тариф: {detail}",
+        "usage.rates.fillFields": "Заполните модель, цену и дату начала действия.",
+        "usage.rates.superseded": "Внимание: с {date} действует более поздняя строка тарифа — введённая цена применяется только до неё. Чтобы заменить текущую цену, укажите сегодняшнюю дату.",
+        "usage.how.autoCheck": "Цены DeepSeek сверяются с его страницей тарифов раз в сутки; у GigaChat и Alice AI ART машинного источника нет — их цены вводит администратор.",
         "usage.group.byDay": "По дням",
         "usage.group.byMonth": "По месяцам",
         "usage.timeline.idle": "вызовов не было",
@@ -3949,7 +4247,6 @@
         "usage.rates.perImage": "за изображение",
         "usage.rates.windows": " (пик / вне пика, по UTC)",
         "usage.rates.since": "действует с {date}",
-        "usage.rates.verify": "Цена взята из стороннего источника — сверьте с тарифами провайдера.",
         "usage.how.title": "Как считаем",
         "usage.how.own": "Вы видите только вызовы, которые запустили вручную; ежедневная генерация планировщика в ваши расходы не входит.",
         "usage.how.since": "Учёт ведётся с {date}; более ранние вызовы не учтены.",
@@ -4311,6 +4608,8 @@
         "event.access_granted": "Moderator rights granted",
         "event.access_declined": "Rights request declined",
         "event.usage_repriced": "Generation spend repriced",
+        "event.usage_rate_added": "Rate entered by hand",
+        "event.usage_rates_checked": "Provider prices checked",
         "event.account_created": "Account created",
         "event.account_role_changed": "Role changed",
         "event.account_disabled": "Account disabled",
@@ -4679,6 +4978,62 @@
         "usage.partial.failed.many": "{count} calls failed",
         "usage.partial.failed.other": "{count} calls failed",
         "usage.partial.tail": "They are left out of the total: the provider may have charged for them, but nothing confirms it.",
+        "usage.chart.title": "Spend chart",
+        "usage.chart.typeAria": "Chart type",
+        "usage.chart.line": "Line",
+        "usage.chart.bars": "Histogram",
+        "usage.chart.presetAria": "Quick range",
+        "usage.chart.preset.day": "24 hours",
+        "usage.chart.preset.week": "7 days",
+        "usage.chart.preset.month": "30 days",
+        "usage.chart.preset.year": "12 months",
+        "usage.chart.from": "From",
+        "usage.chart.to": "To",
+        "usage.chart.bucket": "Aggregation",
+        "usage.chart.bucket.hour": "By hour",
+        "usage.chart.bucket.day": "By day",
+        "usage.chart.bucket.month": "By month",
+        "usage.chart.bucket.year": "By year",
+        "usage.chart.apply": "Show",
+        "usage.chart.currencyAria": "Chart currency",
+        "usage.chart.canvasAria": "Spend over time",
+        "usage.chart.failed": "Could not draw the chart: {detail}",
+        "usage.chart.empty": "No model calls in the chosen range.",
+        "usage.chart.summary": "{points} points {bucket} · total {total} · {calls}",
+        "usage.fresh.fresh": "current",
+        "usage.fresh.stale": "stale",
+        "usage.fresh.failed": "check failed",
+        "usage.fresh.manual": "manual",
+        "usage.fresh.confirmed": "Prices confirmed by the source {stamp}.",
+        "usage.fresh.never": "The source has not confirmed the prices yet.",
+        "usage.fresh.lastGood": "Showing the prices confirmed {stamp}.",
+        "usage.fresh.failedDetail": "The check {stamp} failed: {detail}. Verify the price with the provider and enter it by hand if it changed.",
+        "usage.fresh.manualAt": "No price source for this provider; the last manual price was entered {stamp} ({by}).",
+        "usage.fresh.manualNone": "No price source for this provider; the built-in list applies. Verify it and enter the price by hand.",
+        "usage.rates.sync": "Check prices now",
+        "usage.rates.synced": "Prices checked.",
+        "usage.rates.syncFailed": "The check failed for {count} provider(s) — see the status.",
+        "usage.rates.syncError": "Could not start the check: {detail}",
+        "usage.rates.manualTitle": "Enter a price by hand",
+        "usage.rates.manualHint": "A new rate row from its effective date; older rows stay, and the ledger is repriced from that date.",
+        "usage.rates.field.provider": "Provider",
+        "usage.rates.field.model": "Model",
+        "usage.rates.field.unit": "Unit",
+        "usage.rates.field.window": "Window",
+        "usage.rates.field.currency": "Currency",
+        "usage.rates.field.price": "Price per 1M tokens / per image",
+        "usage.rates.field.effectiveFrom": "Effective from",
+        "usage.rates.field.note": "Note",
+        "usage.rates.field.notePlaceholder": "where the price is from",
+        "usage.rates.window.any": "always",
+        "usage.rates.window.peak": "peak",
+        "usage.rates.window.offpeak": "off-peak",
+        "usage.rates.save": "Add rate",
+        "usage.rates.saved": "Rate added, rows repriced: {repriced}.",
+        "usage.rates.saveFailed": "Could not add the rate: {detail}",
+        "usage.rates.fillFields": "Fill in the model, the price and the effective date.",
+        "usage.rates.superseded": "Note: a later rate row applies from {date}, so the entered price only covers the time before it. To replace the current price, use today's date.",
+        "usage.how.autoCheck": "DeepSeek prices are checked against its price page once a day; GigaChat and Alice AI ART have no machine source, so an administrator enters their prices.",
         "usage.group.byDay": "By day",
         "usage.group.byMonth": "By month",
         "usage.timeline.idle": "no calls",
@@ -4709,7 +5064,6 @@
         "usage.rates.perImage": "per image",
         "usage.rates.windows": " (peak / off-peak, UTC)",
         "usage.rates.since": "in force since {date}",
-        "usage.rates.verify": "Quoted from a third party — verify against the provider's price list.",
         "usage.how.title": "How it is counted",
         "usage.how.own": "You see only the calls you started by hand; the scheduler's daily generation is not part of your spend.",
         "usage.how.since": "Tracked since {date}; earlier calls are not counted.",
@@ -7883,6 +8237,8 @@
         "access_granted",
         "access_declined",
         "usage_repriced",
+        "usage_rate_added",
+        "usage_rates_checked",
       ];
       const selectedType = securityEventTypeSelect.value;
       const selectedOutcome = securityOutcomeSelect.value;
@@ -11674,13 +12030,6 @@
         meta.className = "usage-rate-lines";
         meta.textContent = t("usage.rates.since", { date: usageDateLabel(String(since || "").slice(0, 10)) });
         box.append(meta);
-        const note = rates.map((rate) => rate.note).find((text) => /verify/i.test(String(text || "")));
-        if (note) {
-          const warn = document.createElement("div");
-          warn.className = "usage-rate-note";
-          warn.textContent = t("usage.rates.verify");
-          box.append(warn);
-        }
         usageRatesBox.append(box);
       });
     }
@@ -11697,6 +12046,7 @@
         t("usage.how.noUsage"),
         t("usage.how.windows"),
         t("usage.how.periods", { timezone: deskTimezone || "Europe/Moscow" }),
+        t("usage.how.autoCheck"),
       ];
       if (!isAdmin) items.unshift(t("usage.how.own"));
       items.forEach((text) => {
@@ -11711,7 +12061,9 @@
       renderUsageTiles();
       renderUsageSummary();
       renderUsageRates();
+      renderUsageFreshness();
       renderUsageHow();
+      renderUsageChartFrame();
     }
 
     async function loadUsageSummary() {
@@ -11735,6 +12087,8 @@
         usageOverview = null;
         usageSummary = null;
         usageRates = null;
+        usageFreshness = null;
+        usageChartData = null;
         usageError = "";
         usageOverviewError = "";
         renderUsage();
@@ -11747,11 +12101,13 @@
         ]);
         usageOverview = overview;
         usageRates = rates.rates || [];
+        usageFreshness = Array.isArray(rates.checks) ? rates.checks : null;
         usageOverviewError = "";
       } catch (error) {
         usageOverviewError = error.message || String(error);
       }
       await loadUsageSummary();
+      void loadUsageChart();
     }
 
     usagePrevBtn.addEventListener("click", () => {
@@ -11775,6 +12131,421 @@
     document.getElementById("tab-usage").addEventListener("click", () => {
       if (isModeratorAuthorized) void loadUsage();
     });
+
+    // --- Spend chart ---------------------------------------------------------------
+    //
+    // A line or a histogram of spend over a range the reader picks, bucketed by
+    // hour, day, month or year on the server in the desk timezone. One currency
+    // at a time: dollars and roubles are never on the same axis.
+
+    const usageChartCanvas = document.getElementById("usageChartCanvas");
+    const usageChartTip = document.getElementById("usageChartTip");
+    const usageChartNotice = document.getElementById("usageChartNotice");
+    const usageChartSummary = document.getElementById("usageChartSummary");
+    const usageChartFrom = document.getElementById("usageChartFrom");
+    const usageChartTo = document.getElementById("usageChartTo");
+    const usageChartBucket = document.getElementById("usageChartBucket");
+    const usageChartLineBtn = document.getElementById("usageChartLineBtn");
+    const usageChartBarsBtn = document.getElementById("usageChartBarsBtn");
+    const usageChartPresets = document.getElementById("usageChartPresets");
+    const usageChartCurrencyBox = document.getElementById("usageChartCurrency");
+    const usageChartApplyBtn = document.getElementById("usageChartApplyBtn");
+
+    let usageChartType = "line";
+    let usageChartCurrency = "RUB";
+    let usageChartData = null;
+    let usageChartError = "";
+    let usageChartSeq = 0;
+    let usageChartHover = -1;
+
+    // The desk's wall clock as `YYYY-MM-DDTHH:MM`, the value a datetime-local field takes.
+    function usageLocalNow() {
+      const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: deskTimezone || "Europe/Moscow",
+        year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+      }).formatToParts(new Date());
+      const get = (type) => parts.find((part) => part.type === type)?.value || "00";
+      return `${get("year")}-${get("month")}-${get("day")}T${get("hour") === "24" ? "00" : get("hour")}:${get("minute")}`;
+    }
+
+    function usageShiftLocal(value, { days = 0, months = 0 } = {}) {
+      const date = new Date(`${value}:00Z`);
+      if (Number.isNaN(date.getTime())) return value;
+      date.setUTCMonth(date.getUTCMonth() + months);
+      date.setUTCDate(date.getUTCDate() + days);
+      return date.toISOString().slice(0, 16);
+    }
+
+    function applyUsageChartPreset(preset) {
+      const now = usageLocalNow();
+      const plans = {
+        day: { from: usageShiftLocal(now, { days: -1 }), bucket: "hour" },
+        week: { from: usageShiftLocal(now, { days: -7 }), bucket: "day" },
+        month: { from: usageShiftLocal(now, { days: -30 }), bucket: "day" },
+        year: { from: usageShiftLocal(now, { months: -12 }), bucket: "month" },
+      };
+      const plan = plans[preset] || plans.month;
+      usageChartFrom.value = plan.from;
+      usageChartTo.value = now;
+      usageChartBucket.value = plan.bucket;
+      usageChartPresets.querySelectorAll("[data-preset]").forEach((button) => {
+        const active = button.dataset.preset === preset;
+        button.classList.toggle("is-active", active);
+        button.setAttribute("aria-pressed", String(active));
+      });
+    }
+
+    function usageChartValue(point) {
+      const raw = point && point.totals ? point.totals[usageChartCurrency] : undefined;
+      return raw === undefined ? 0 : Number(raw) || 0;
+    }
+
+    function usageChartLabel(point, bucket, { long = false } = {}) {
+      const date = new Date(`${point.from}:00Z`);
+      if (Number.isNaN(date.getTime())) return point.key;
+      const locale = dateLocale();
+      const utc = { timeZone: "UTC" };
+      if (bucket === "hour") {
+        const time = new Intl.DateTimeFormat(locale, { ...utc, hour: "2-digit", minute: "2-digit", hour12: false }).format(date);
+        return long ? `${new Intl.DateTimeFormat(locale, { ...utc, day: "numeric", month: "short" }).format(date)} ${time}` : time;
+      }
+      if (bucket === "day") return new Intl.DateTimeFormat(locale, { ...utc, day: "numeric", month: long ? "long" : "short" }).format(date);
+      if (bucket === "month") return new Intl.DateTimeFormat(locale, { ...utc, month: long ? "long" : "short", year: long ? "numeric" : "2-digit" }).format(date);
+      return new Intl.DateTimeFormat(locale, { ...utc, year: "numeric" }).format(date);
+    }
+
+    function usageChartGeometry() {
+      const width = usageChartCanvas.clientWidth || 600;
+      const height = usageChartCanvas.clientHeight || 260;
+      return { width, height, left: 56, right: 12, top: 14, bottom: 30 };
+    }
+
+    function drawUsageChart() {
+      const ctx = usageChartCanvas.getContext("2d");
+      if (!ctx) return;
+      const dpr = window.devicePixelRatio || 1;
+      const { width, height, left, right, top, bottom } = usageChartGeometry();
+      usageChartCanvas.width = Math.round(width * dpr);
+      usageChartCanvas.height = Math.round(height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      const styles = getComputedStyle(document.documentElement);
+      const ink = styles.getPropertyValue("--ink-soft").trim() || "#4f5c58";
+      const accent = styles.getPropertyValue("--accent").trim() || "#1257d5";
+      const border = styles.getPropertyValue("--border").trim() || "#d8d3c8";
+      const points = usageChartData && Array.isArray(usageChartData.points) ? usageChartData.points : [];
+      if (!points.length) return;
+      const bucket = usageChartData.bucket;
+      const values = points.map(usageChartValue);
+      const maxValue = Math.max(...values, 0);
+      const plotW = width - left - right;
+      const plotH = height - top - bottom;
+      // A "nice" top for the axis: 1, 2, 5 × 10^n above the maximum.
+      const rough = maxValue > 0 ? maxValue / 4 : 1;
+      const magnitude = Math.pow(10, Math.floor(Math.log10(rough)));
+      const step = [1, 2, 5, 10].map((m) => m * magnitude).find((candidate) => candidate >= rough) || magnitude;
+      const axisTop = maxValue > 0 ? Math.ceil(maxValue / step) * step : step * 4;
+      const y = (value) => top + plotH - (value / axisTop) * plotH;
+      const slot = plotW / points.length;
+      const x = (index) => left + slot * index + slot / 2;
+
+      ctx.font = "11px Manrope, 'Segoe UI', sans-serif";
+      ctx.fillStyle = ink;
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 1;
+      for (let tick = 0; tick <= axisTop + 1e-9; tick += step) {
+        const yy = y(tick);
+        ctx.beginPath();
+        ctx.moveTo(left, yy);
+        ctx.lineTo(width - right, yy);
+        ctx.stroke();
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        ctx.fillText(usageMoney(tick, usageChartCurrency).replace(/[\s ]/g, " "), left - 6, yy);
+      }
+      const labelEvery = Math.max(1, Math.ceil(points.length / Math.max(2, Math.floor(plotW / 70))));
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      let lastLabelAt = -Infinity;
+      points.forEach((point, index) => {
+        const isLast = index === points.length - 1;
+        if (index % labelEvery !== 0 && !isLast) return;
+        // The last label is worth drawing only when it does not sit on the previous one.
+        if (isLast && index - lastLabelAt < labelEvery * 0.6) return;
+        lastLabelAt = index;
+        ctx.fillText(usageChartLabel(point, bucket), x(index), top + plotH + 8);
+      });
+
+      if (usageChartType === "bars") {
+        const barW = Math.max(2, Math.min(slot * 0.68, 48));
+        points.forEach((point, index) => {
+          const value = values[index];
+          const h = value > 0 ? Math.max(1, y(0) - y(value)) : 0;
+          ctx.fillStyle = index === usageChartHover ? accent : `${accent}cc`;
+          if (h > 0) ctx.fillRect(x(index) - barW / 2, y(value), barW, h);
+          else if (point.calls > 0) {
+            // Calls without a priced sum: a hairline so the gap is visibly "no data", not "nothing".
+            ctx.fillStyle = border;
+            ctx.fillRect(x(index) - barW / 2, y(0) - 1, barW, 1);
+          }
+        });
+      } else {
+        ctx.beginPath();
+        points.forEach((point, index) => {
+          const px = x(index);
+          const py = y(values[index]);
+          if (index === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 2;
+        ctx.lineJoin = "round";
+        ctx.stroke();
+        ctx.lineTo(x(points.length - 1), y(0));
+        ctx.lineTo(x(0), y(0));
+        ctx.closePath();
+        ctx.fillStyle = `${accent}22`;
+        ctx.fill();
+        points.forEach((point, index) => {
+          if (points.length > 120 && index !== usageChartHover) return;
+          ctx.beginPath();
+          ctx.arc(x(index), y(values[index]), index === usageChartHover ? 4.5 : 2.5, 0, Math.PI * 2);
+          ctx.fillStyle = accent;
+          ctx.fill();
+        });
+      }
+    }
+
+    function renderUsageChartFrame() {
+      usageChartNotice.classList.add("hidden");
+      usageChartTip.classList.add("hidden");
+      const points = usageChartData && Array.isArray(usageChartData.points) ? usageChartData.points : [];
+      const currencies = new Set();
+      points.forEach((point) => Object.keys(point.totals || {}).forEach((code) => currencies.add(code)));
+      usageChartCurrencyBox.classList.toggle("hidden", currencies.size < 2);
+      if (currencies.size && !currencies.has(usageChartCurrency)) usageChartCurrency = currencies.has("RUB") ? "RUB" : Array.from(currencies)[0];
+      usageChartCurrencyBox.querySelectorAll("[data-currency]").forEach((button) => {
+        const active = button.dataset.currency === usageChartCurrency;
+        button.classList.toggle("is-active", active);
+        button.setAttribute("aria-pressed", String(active));
+      });
+      usageChartLineBtn.classList.toggle("is-active", usageChartType === "line");
+      usageChartLineBtn.setAttribute("aria-pressed", String(usageChartType === "line"));
+      usageChartBarsBtn.classList.toggle("is-active", usageChartType === "bars");
+      usageChartBarsBtn.setAttribute("aria-pressed", String(usageChartType === "bars"));
+
+      if (usageChartError) {
+        usageChartNotice.textContent = t("usage.chart.failed", { detail: usageChartError });
+        usageChartNotice.classList.remove("hidden");
+        usageChartSummary.textContent = "";
+        drawUsageChart();
+        return;
+      }
+      if (!usageChartData) {
+        usageChartNotice.textContent = t("usage.calculating");
+        usageChartNotice.classList.remove("hidden");
+        usageChartSummary.textContent = "";
+        return;
+      }
+      const calls = points.reduce((sum, point) => sum + (Number(point.calls) || 0), 0);
+      if (!calls) {
+        usageChartNotice.textContent = t("usage.chart.empty");
+        usageChartNotice.classList.remove("hidden");
+      }
+      const totals = {};
+      points.forEach((point) => Object.entries(point.totals || {}).forEach(([code, amount]) => {
+        totals[code] = (totals[code] || 0) + (Number(amount) || 0);
+      }));
+      const parts = Object.keys(totals).sort((a, b) => (a === "RUB" ? -1 : b === "RUB" ? 1 : a.localeCompare(b)))
+        .map((code) => usageMoney(totals[code], code));
+      usageChartSummary.textContent = t("usage.chart.summary", {
+        points: points.length,
+        bucket: t(`usage.chart.bucket.${usageChartData.bucket}`).toLowerCase(),
+        total: parts.join(" · ") || "—",
+        calls: usagePlural(calls, "usage.calls"),
+      });
+      drawUsageChart();
+    }
+
+    async function loadUsageChart() {
+      if (!isModeratorAuthorized) return;
+      const seq = ++usageChartSeq;
+      const params = new URLSearchParams({ bucket: usageChartBucket.value });
+      if (usageChartFrom.value) params.set("from", usageChartFrom.value);
+      if (usageChartTo.value) params.set("to", usageChartTo.value);
+      usageChartData = null;
+      usageChartError = "";
+      usageChartHover = -1;
+      renderUsageChartFrame();
+      try {
+        const data = await apiFetch(`/api/moderation/usage/series?${params.toString()}`);
+        if (seq !== usageChartSeq) return;
+        usageChartData = data;
+      } catch (error) {
+        if (seq !== usageChartSeq) return;
+        usageChartError = error.message || String(error);
+      }
+      renderUsageChartFrame();
+    }
+
+    usageChartLineBtn.addEventListener("click", () => { usageChartType = "line"; renderUsageChartFrame(); });
+    usageChartBarsBtn.addEventListener("click", () => { usageChartType = "bars"; renderUsageChartFrame(); });
+    usageChartPresets.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-preset]");
+      if (!button) return;
+      applyUsageChartPreset(button.dataset.preset);
+      void loadUsageChart();
+    });
+    usageChartCurrencyBox.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-currency]");
+      if (!button) return;
+      usageChartCurrency = button.dataset.currency;
+      renderUsageChartFrame();
+    });
+    usageChartApplyBtn.addEventListener("click", () => {
+      usageChartPresets.querySelectorAll("[data-preset]").forEach((button) => {
+        button.classList.remove("is-active");
+        button.setAttribute("aria-pressed", "false");
+      });
+      void loadUsageChart();
+    });
+    usageChartCanvas.addEventListener("mousemove", (event) => {
+      const points = usageChartData && Array.isArray(usageChartData.points) ? usageChartData.points : [];
+      if (!points.length) return;
+      const rect = usageChartCanvas.getBoundingClientRect();
+      const { width, left, right } = usageChartGeometry();
+      const slot = (width - left - right) / points.length;
+      const index = Math.min(points.length - 1, Math.max(0, Math.floor((event.clientX - rect.left - left) / slot)));
+      if (index !== usageChartHover) {
+        usageChartHover = index;
+        drawUsageChart();
+      }
+      const point = points[index];
+      const money = usageTotals(point.totals) || (Number(point.calls) > 0 ? t("usage.badge.noUsage") : "—");
+      usageChartTip.textContent = `${usageChartLabel(point, usageChartData.bucket, { long: true })} · ${money} · ${usagePlural(Number(point.calls) || 0, "usage.calls")}`;
+      usageChartTip.style.left = `${left + slot * index + slot / 2 + 8}px`;
+      usageChartTip.style.top = "14px";
+      usageChartTip.classList.remove("hidden");
+    });
+    usageChartCanvas.addEventListener("mouseleave", () => {
+      usageChartHover = -1;
+      usageChartTip.classList.add("hidden");
+      drawUsageChart();
+    });
+    window.addEventListener("resize", () => { if (usageChartData) drawUsageChart(); });
+    applyUsageChartPreset("month");
+
+    // --- Price list upkeep --------------------------------------------------------
+    //
+    // Per provider: when the prices were last confirmed by a source, or that
+    // there is none and a person entered them. A failed check is shown with
+    // its reason, never hidden behind a price that merely looks current.
+
+    const usageFreshnessBox = document.getElementById("usageFreshness");
+    const usageRatesSyncBtn = document.getElementById("usageRatesSyncBtn");
+    const usageRateSaveBtn = document.getElementById("usageRateSaveBtn");
+    const usageRateHint = document.getElementById("usageRateHint");
+    let usageFreshness = null;
+    let usageRatesBusy = false;
+
+    function usageStamp(value) {
+      if (!value) return "";
+      return formatPublishStamp(value);
+    }
+
+    function renderUsageFreshness() {
+      usageFreshnessBox.replaceChildren();
+      if (!Array.isArray(usageFreshness)) return;
+      usageFreshness.forEach((entry) => {
+        const row = document.createElement("div");
+        row.className = "usage-freshness-row";
+        const name = document.createElement("b");
+        name.textContent = usageProviderLabel(entry.provider);
+        const badge = document.createElement("span");
+        badge.className = `usage-freshness-badge is-${entry.status}`;
+        badge.textContent = t(`usage.fresh.${entry.status}`);
+        row.append(name, badge, document.createElement("br"));
+        let text = "";
+        if (entry.status === "fresh" || entry.status === "stale") {
+          text = entry.last_ok_at
+            ? t("usage.fresh.confirmed", { stamp: usageStamp(entry.last_ok_at) })
+            : t("usage.fresh.never");
+        } else if (entry.status === "failed") {
+          text = entry.last_ok_at
+            ? t("usage.fresh.lastGood", { stamp: usageStamp(entry.last_ok_at) })
+            : t("usage.fresh.never");
+        } else {
+          text = entry.manual_at
+            ? t("usage.fresh.manualAt", { stamp: usageStamp(entry.manual_at), by: entry.manual_by || "" })
+            : t("usage.fresh.manualNone");
+        }
+        row.append(document.createTextNode(text));
+        if (entry.status === "failed" && entry.detail) {
+          const detail = document.createElement("span");
+          detail.className = "usage-freshness-detail";
+          detail.textContent = t("usage.fresh.failedDetail", { detail: entry.detail, stamp: usageStamp(entry.last_checked_at) });
+          row.append(detail);
+        }
+        usageFreshnessBox.append(row);
+      });
+    }
+
+    async function syncUsageRates() {
+      if (usageRatesBusy) return;
+      usageRatesBusy = true;
+      usageRatesSyncBtn.disabled = true;
+      try {
+        const result = await apiFetch("/api/moderation/usage/rates/sync", { method: "POST" });
+        const failed = (result.checks || []).filter((check) => check.status === "failed");
+        showToast(failed.length ? t("usage.rates.syncFailed", { count: failed.length }) : t("usage.rates.synced"), failed.length ? "error" : "success");
+        await loadUsage();
+      } catch (error) {
+        showToast(t("usage.rates.syncError", { detail: error.message || String(error) }), "error");
+      } finally {
+        usageRatesBusy = false;
+        usageRatesSyncBtn.disabled = false;
+      }
+    }
+
+    async function saveUsageRate() {
+      if (usageRatesBusy) return;
+      const payload = {
+        provider: document.getElementById("usageRateProvider").value,
+        model: document.getElementById("usageRateModel").value.trim(),
+        unit: document.getElementById("usageRateUnit").value,
+        window: document.getElementById("usageRateWindow").value,
+        currency: document.getElementById("usageRateCurrency").value,
+        price: document.getElementById("usageRatePrice").value.trim(),
+        effective_from: document.getElementById("usageRateFrom").value,
+        note: document.getElementById("usageRateNote").value.trim(),
+      };
+      if (!payload.model || !payload.price || !payload.effective_from) {
+        usageRateHint.textContent = t("usage.rates.fillFields");
+        return;
+      }
+      usageRatesBusy = true;
+      usageRateSaveBtn.disabled = true;
+      usageRateHint.textContent = "";
+      try {
+        const result = await apiFetch("/api/moderation/usage/rates", { method: "POST", body: JSON.stringify(payload) });
+        usageRateHint.textContent = t("usage.rates.saved", { repriced: result.repriced });
+        if (result.superseded_from) {
+          usageRateHint.textContent += ` ${t("usage.rates.superseded", { date: usageDateLabel(String(result.superseded_from).slice(0, 10)) })}`;
+        }
+        showToast(t("usage.rates.saved", { repriced: result.repriced }), "success");
+        document.getElementById("usageRatePrice").value = "";
+        await loadUsage();
+      } catch (error) {
+        usageRateHint.textContent = t("usage.rates.saveFailed", { detail: error.message || String(error) });
+      } finally {
+        usageRatesBusy = false;
+        usageRateSaveBtn.disabled = false;
+      }
+    }
+
+    usageRatesSyncBtn.addEventListener("click", () => void syncUsageRates());
+    usageRateSaveBtn.addEventListener("click", () => void saveUsageRate());
+    document.getElementById("usageRateFrom").value = usageLocalNow().slice(0, 10);
 
     function activateTab(tab) {
       if (tab.classList.contains("restricted") && !isModeratorAuthorized) {

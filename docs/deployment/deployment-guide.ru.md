@@ -733,9 +733,10 @@ sudo chown -R 10001:10001 /opt/signal-desk/data
 - [ ] CI публикует immutable SHA image.
 - [ ] Production deployment и публичный smoke прошли.
 - [ ] Moderator E2E прошёл с REG.RU frontend.
-- [ ] Тарифы в `app/usage_pricing.py` сверены с кабинетами провайдеров (GigaChat — с
-      `developers.sber.ru`, в коде помечены «сверьте»); после первой генерации вкладка
-      **Расходы** показывает ненулевые суммы в обеих валютах.
+- [ ] Во вкладке **Расходы** у DeepSeek статус цен `актуально` (страница тарифов
+      доступна с ВМ), у GigaChat и Alice AI ART введены проверенные цены вручную или
+      настроены `USAGE_PRICE_FEED_*`; после первой генерации плитки показывают ненулевые
+      суммы в обеих валютах.
 - [ ] Persistence после restart проверена.
 - [ ] Если публикация во внешние каналы нужна: `SURFACES_ENABLED=true`, `SURFACE_SECRET_KEY` задан, учётные данные введены администратором в кабинете ([07](07-surfaces.ru.md) / [08](08-max-surface-manual.ru.md)).
 - [ ] Cloud Backup или расписание снимков data disk настроено; SQLite backup и тест восстановления запланированы.

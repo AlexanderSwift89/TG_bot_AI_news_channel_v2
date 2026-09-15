@@ -1,0 +1,301 @@
+"""Keeping prices current: the daily check, its honesty about failure, and the hand-entered fallback.
+
+No provider offers a price API. DeepSeek's page can be parsed; a changed page
+must fail loudly rather than price silently wrong; a provider with no source
+must say "enter by hand"; and a price typed in by an administrator must
+reprice the ledger from its date and leave a journal row.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.db import Database
+from app.moderation_api import build_app
+from app.service import AINewsService
+from app.usage_pricing import Rate, select_rates
+from app.usage_rate_sync import (
+    CHECK_FAILED,
+    CHECK_OK,
+    CHECK_UNSUPPORTED,
+    FAILED,
+    FRESH,
+    MANUAL,
+    STALE,
+    check_all,
+    check_if_due,
+    check_provider,
+    freshness,
+    parse_deepseek_pricing,
+    parse_rate_feed,
+    validate_rate_fields,
+)
+from app.usage_reports import series, series_points
+from app.usage_tracking import STATUS_OK, UsageRecord
+
+# A faithful skeleton of api-docs.deepseek.com/quick_start/pricing as fetched on 2026-09-15.
+DEEPSEEK_PAGE = """
+<html><body><table style="text-align:center">
+<tr><td colspan="3">MODEL</td><td>deepseek-flash<sup>(1)</sup></td><td>deepseek-v4-pro<sup>(2)</sup></td></tr>
+<tr><td colspan="3">CONTEXT LENGTH</td><td colspan="2">1M</td></tr>
+<tr><td rowspan="6">PRICING<sup>(3)</sup></td><td rowspan="2">1M INPUT TOKENS<br>(CACHE HIT)</td><td>OFF-PEAK</td><td>$0.003</td><td>$0.022</td></tr>
+<tr><td>PEAK</td><td>$0.006</td><td>$0.044</td></tr>
+<tr><td rowspan="2">1M INPUT TOKENS<br>(CACHE MISS)</td><td>OFF-PEAK</td><td>$0.15</td><td>$0.66</td></tr>
+<tr><td>PEAK</td><td>$0.3</td><td>$1.32</td></tr>
+<tr><td rowspan="2">1M OUTPUT TOKENS</td><td>OFF-PEAK</td><td>$0.6</td><td>$1.98</td></tr>
+<tr><td>PEAK</td><td>$1.2</td><td>$3.96</td></tr>
+</table></body></html>
+"""
+
+
+def fresh_db() -> Database:
+    db = Database(":memory:")
+    db.init_schema()
+    db.register_local_date("Europe/Moscow")
+    db.seed_usage_rates()
+    return db
+
+
+# --- Parsing --------------------------------------------------------------------------
+
+
+def test_the_deepseek_page_parses_into_both_windows_for_every_model() -> None:
+    rates = parse_deepseek_pricing(DEEPSEEK_PAGE, effective_from="2026-09-15T06:00:00")
+    keyed = {(r.model, r.unit, r.window): r.price_micros for r in rates}
+    assert keyed[("deepseek-flash", "input", "peak")] == 300_000
+    assert keyed[("deepseek-v4-flash", "input", "peak")] == 300_000, "the pinned alias gets the flash price"
+    assert keyed[("deepseek-v4-pro", "output", "offpeak")] == 1_980_000
+    assert keyed[("deepseek-v4-pro", "input_cached", "peak")] == 44_000
+    assert len(rates) == 18 and all(r.currency == "USD" for r in rates)
+
+
+def test_a_changed_page_is_a_failure_not_a_guess() -> None:
+    with pytest.raises(ValueError):
+        parse_deepseek_pricing("<html><body><p>Pricing moved.</p></body></html>", effective_from="2026-09-15T06:00:00")
+    broken = DEEPSEEK_PAGE.replace("<td>$1.2</td><td>$3.96</td>", "<td>$1.2</td>")
+    with pytest.raises(ValueError, match="expected 2 prices"):
+        parse_deepseek_pricing(broken, effective_from="2026-09-15T06:00:00")
+
+
+def test_a_feed_is_validated_field_by_field() -> None:
+    rates = parse_rate_feed(
+        {"rates": [{"model": "GigaChat-2-Max", "unit": "input", "currency": "rub", "price": "1 950,50"}]},
+        "gigachat", effective_from="2026-09-15T06:00:00",
+    )
+    assert rates[0].price_micros == 1_950_500_000 and rates[0].currency == "RUB" and rates[0].window == "any"
+    with pytest.raises(ValueError, match="unit"):
+        parse_rate_feed({"rates": [{"model": "x", "unit": "tokens", "currency": "RUB", "price": "1"}]}, "gigachat", effective_from="2026-09-15T06:00:00")
+    with pytest.raises(ValueError, match="rates"):
+        parse_rate_feed({"prices": []}, "gigachat", effective_from="2026-09-15T06:00:00")
+
+
+def test_manual_fields_refuse_nonsense() -> None:
+    with pytest.raises(ValueError, match="provider"):
+        validate_rate_fields(provider="openai", model="x", unit="input", window="any", currency="USD", price="1", effective_from="2026-09-01")
+    with pytest.raises(ValueError, match="price"):
+        validate_rate_fields(provider="deepseek", model="x", unit="input", window="any", currency="USD", price="-1", effective_from="2026-09-01")
+    with pytest.raises(ValueError, match="effective_from"):
+        validate_rate_fields(provider="deepseek", model="x", unit="input", window="any", currency="USD", price="1", effective_from="2031-01-01")
+    with pytest.raises(ValueError, match="model"):
+        validate_rate_fields(provider="deepseek", model="x y", unit="input", window="any", currency="USD", price="1", effective_from="2026-09-01")
+
+
+# --- The check --------------------------------------------------------------------------
+
+
+def test_an_unchanged_page_confirms_and_a_changed_price_adds_one_row(settings, monkeypatch) -> None:
+    db = fresh_db()
+    monkeypatch.setattr("app.usage_rate_sync.get_bytes", lambda url, **kw: DEEPSEEK_PAGE.encode())
+    now = datetime(2026, 9, 15, 6, 0, 0)
+
+    first = check_provider(db, settings, "deepseek", now=now)
+    assert first.status == CHECK_OK and first.rates_found == 18 and first.rates_added == 0, (
+        "the built-in list already carries these prices; a confirmation adds nothing"
+    )
+
+    dearer = DEEPSEEK_PAGE.replace("<td>$1.2</td><td>$3.96</td>", "<td>$1.5</td><td>$3.96</td>")
+    monkeypatch.setattr("app.usage_rate_sync.get_bytes", lambda url, **kw: dearer.encode())
+    later = now + timedelta(days=1)
+    second = check_provider(db, settings, "deepseek", now=later)
+    assert second.status == CHECK_OK and second.rates_added == 2, "flash and its alias"
+    in_force = select_rates(db.list_usage_rates("deepseek"), "deepseek", "deepseek-v4-flash", later.isoformat())
+    assert in_force["output"].price_micros == 1_500_000
+    before = select_rates(db.list_usage_rates("deepseek"), "deepseek", "deepseek-v4-flash", now.isoformat())
+    assert before["output"].price_micros == 1_200_000, "the old price still prices the old calls"
+
+
+def test_a_network_failure_is_a_failed_check_with_a_reason(settings, monkeypatch) -> None:
+    db = fresh_db()
+
+    def boom(url, **kw):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr("app.usage_rate_sync.get_bytes", boom)
+    check = check_provider(db, settings, "deepseek", now=datetime(2026, 9, 15, 6))
+    assert check.status == CHECK_FAILED and "timed out" in check.detail
+    assert db.list_usage_rates("deepseek"), "the last known prices stay in force"
+
+
+def test_a_provider_without_a_source_asks_for_the_price_by_hand(settings) -> None:
+    db = fresh_db()
+    check = check_provider(db, settings, "gigachat", now=datetime(2026, 9, 15, 6))
+    assert check.status == CHECK_UNSUPPORTED
+    report = {row["provider"]: row for row in freshness(db, settings, now=datetime(2026, 9, 15, 7))}
+    assert report["gigachat"]["status"] == MANUAL
+
+
+def test_a_feed_replaces_the_page_and_the_check_runs_once_a_day(settings, monkeypatch) -> None:
+    feed_settings = settings.model_copy(update={"usage_price_feed_yandexart": "https://feeds.test/yandex.json"})
+    db = fresh_db()
+    monkeypatch.setattr(
+        "app.usage_rate_sync.get_bytes",
+        lambda url, **kw: b'{"rates": [{"model": "aliceai-image-art-3.0", "unit": "image", "currency": "RUB", "price": "2.50"}]}'
+        if "yandex" in url else DEEPSEEK_PAGE.encode(),
+    )
+    now = datetime(2026, 9, 15, 6)
+    checks = check_if_due(db, feed_settings, now=now)
+    assert checks is not None and {c.provider: c.status for c in checks} == {
+        "deepseek": CHECK_OK, "gigachat": CHECK_UNSUPPORTED, "yandexart": CHECK_OK,
+    }
+    assert select_rates(db.list_usage_rates("yandexart"), "yandexart", "aliceai-image-art-3.0", now.isoformat())["image"].price_micros == 2_500_000
+    assert check_if_due(db, feed_settings, now=now + timedelta(hours=5)) is None, "not due yet"
+    assert check_if_due(db, feed_settings, now=now + timedelta(hours=25)) is not None
+
+
+def test_freshness_turns_stale_then_failed(settings, monkeypatch) -> None:
+    db = fresh_db()
+    monkeypatch.setattr("app.usage_rate_sync.get_bytes", lambda url, **kw: DEEPSEEK_PAGE.encode())
+    checked = datetime(2026, 9, 15, 6)
+    check_all(db, settings, now=checked)
+    by = lambda at: {r["provider"]: r["status"] for r in freshness(db, settings, now=at)}  # noqa: E731
+    assert by(checked + timedelta(hours=1))["deepseek"] == FRESH
+    assert by(checked + timedelta(hours=40))["deepseek"] == STALE
+
+    def boom(url, **kw):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr("app.usage_rate_sync.get_bytes", boom)
+    check_all(db, settings, now=checked + timedelta(days=2))
+    report = {r["provider"]: r for r in freshness(db, settings, now=checked + timedelta(days=2, hours=1))}
+    assert report["deepseek"]["status"] == FAILED and "timed out" in report["deepseek"]["detail"]
+    assert report["deepseek"]["last_ok_at"] == checked.isoformat(timespec="seconds")
+
+
+# --- The chart series -----------------------------------------------------------------
+
+
+def test_the_series_buckets_local_hours_and_fills_the_gaps() -> None:
+    db = fresh_db()
+    for stamp in ("2026-09-14T21:30:00", "2026-09-14T21:45:00", "2026-09-15T02:10:00"):
+        db.insert_usage(UsageRecord(
+            call_id=stamp, kind="image_generation", provider="yandexart", model="aliceai-image-art-3.0",
+            status=STATUS_OK, units=1, created_at=stamp,
+        ))
+    out = series(db, datetime(2026, 9, 14, 20), datetime(2026, 9, 15, 3), "hour", actor=None, timezone="Europe/Moscow")
+    assert out["from"] == "2026-09-14T23:00" and out["to"] == "2026-09-15T06:00"
+    keys = [p["key"] for p in out["points"]]
+    assert keys == ["2026-09-14T23:00", "2026-09-15T00:00", "2026-09-15T01:00", "2026-09-15T02:00", "2026-09-15T03:00", "2026-09-15T04:00", "2026-09-15T05:00"]
+    busy = {p["key"]: (p["calls"], p["totals"]) for p in out["points"] if p["calls"]}
+    assert busy == {"2026-09-15T00:00": (2, {"RUB": "4.460000"}), "2026-09-15T05:00": (1, {"RUB": "2.230000"})}
+    assert series_points(datetime(2026, 1, 1), datetime(2026, 12, 31), "hour", "Europe/Moscow") > 1000
+    assert series_points(datetime(2026, 1, 1), datetime(2026, 12, 31), "month", "Europe/Moscow") == 12
+
+
+# --- API: manual entry, on-demand check, series --------------------------------------
+
+
+@pytest.fixture()
+def rates_app(settings, service, email_outbox):
+    return build_app(settings=settings, service=service)
+
+
+def test_an_admin_enters_a_price_by_hand_and_the_ledger_is_repriced(rates_app, settings, service: AINewsService, sign_in) -> None:
+    service.db.insert_usage(UsageRecord(
+        call_id="g", kind="post_summary", provider="gigachat", model="GigaChat-2-Pro", status=STATUS_OK,
+        input_tokens=1_000_000, output_tokens=0, created_at="2026-09-14T12:00:00",
+    ))
+    admin = TestClient(rates_app)
+    sign_in(admin, settings.moderator_login, settings.moderator_password)
+
+    refused = admin.post("/api/moderation/usage/rates", json={
+        "provider": "gigachat", "model": "GigaChat-2-Pro", "unit": "input", "currency": "RUB",
+        "price": "abc", "effective_from": "2026-09-01",
+    })
+    assert refused.status_code == 422 and "price" in refused.json()["detail"]
+
+    added = admin.post("/api/moderation/usage/rates", json={
+        "provider": "gigachat", "model": "GigaChat-2-Pro", "unit": "input", "currency": "RUB",
+        "price": "700", "effective_from": "2026-09-01",
+    })
+    assert added.status_code == 200, added.text
+    out = admin.post("/api/moderation/usage/rates", json={
+        "provider": "gigachat", "model": "GigaChat-2-Pro", "unit": "output", "currency": "RUB",
+        "price": "1400", "effective_from": "2026-09-01",
+    })
+    assert out.status_code == 200 and out.json()["repriced"] == 1
+    row = service.db.conn.execute("SELECT currency, cost_micros FROM generation_usage WHERE call_id = 'g'").fetchone()
+    assert (row["currency"], row["cost_micros"]) == ("RUB", 700_000_000)
+    event = service.db.conn.execute("SELECT event_type FROM security_events ORDER BY id DESC LIMIT 1").fetchone()
+    assert event["event_type"] == "usage_rate_added"
+
+    duplicate = admin.post("/api/moderation/usage/rates", json={
+        "provider": "gigachat", "model": "GigaChat-2-Pro", "unit": "output", "currency": "RUB",
+        "price": "1400", "effective_from": "2026-09-01",
+    })
+    assert duplicate.status_code == 422
+
+    listing = admin.get("/api/moderation/usage/rates").json()
+    assert {c["provider"] for c in listing["checks"]} == {"deepseek", "gigachat", "yandexart"}
+    gigachat = next(c for c in listing["checks"] if c["provider"] == "gigachat")
+    assert gigachat["status"] == MANUAL and gigachat["manual_by"] == f"admin:{settings.moderator_login}"
+
+
+def test_only_an_admin_may_enter_prices_or_run_the_check(rates_app, settings, service, sign_in, monkeypatch) -> None:
+    from app.auth_accounts import ROLE_MODERATOR, new_account_id
+    from app.auth_passwords import hash_password
+
+    service.db.insert_account(
+        account_id=new_account_id(), login="editor.two", role=ROLE_MODERATOR,
+        password_hash=hash_password("a-moderator-password"), email="editor.two@ainewsdesk.ru",
+    )
+    moderator = TestClient(rates_app)
+    sign_in(moderator, "editor.two", "a-moderator-password")
+    body = {"provider": "gigachat", "model": "x", "unit": "input", "currency": "RUB", "price": "1", "effective_from": "2026-09-01"}
+    assert moderator.post("/api/moderation/usage/rates", json=body).status_code == 403
+    assert moderator.post("/api/moderation/usage/rates/sync").status_code == 403
+
+    monkeypatch.setattr("app.usage_rate_sync.get_bytes", lambda url, **kw: DEEPSEEK_PAGE.encode())
+    admin = TestClient(rates_app)
+    sign_in(admin, settings.moderator_login, settings.moderator_password)
+    response = admin.post("/api/moderation/usage/rates/sync")
+    assert response.status_code == 200, response.text
+    assert {c["provider"]: c["status"] for c in response.json()["checks"]} == {
+        "deepseek": CHECK_OK, "gigachat": CHECK_UNSUPPORTED, "yandexart": CHECK_UNSUPPORTED,
+    }
+    event = service.db.conn.execute("SELECT event_type FROM security_events ORDER BY id DESC LIMIT 1").fetchone()
+    assert event["event_type"] == "usage_rates_checked"
+
+
+def test_the_series_endpoint_validates_and_filters(rates_app, settings, service, sign_in) -> None:
+    service.db.insert_usage(UsageRecord(
+        call_id="a", kind="image_generation", provider="yandexart", model="aliceai-image-art-3.0",
+        status=STATUS_OK, units=1, actor="scheduler", created_at="2026-09-14T09:00:00",
+    ))
+    admin = TestClient(rates_app)
+    sign_in(admin, settings.moderator_login, settings.moderator_password)
+    ok = admin.get("/api/moderation/usage/series", params={"bucket": "day", "from": "2026-09-13", "to": "2026-09-15"})
+    assert ok.status_code == 200, ok.text
+    body = ok.json()
+    assert body["bucket"] == "day" and [p["key"] for p in body["points"]] == ["2026-09-13", "2026-09-14", "2026-09-15"]
+    assert body["points"][1]["calls"] == 1 and body["points"][1]["totals"] == {"RUB": "2.230000"}
+    assert admin.get("/api/moderation/usage/series", params={"bucket": "minute"}).status_code == 422
+    assert admin.get("/api/moderation/usage/series", params={"bucket": "hour", "from": "2026-01-01", "to": "2026-09-01"}).status_code == 422
+    assert admin.get("/api/moderation/usage/series", params={"from": "2026-09-15", "to": "2026-09-01"}).status_code == 422
+    assert admin.get("/api/moderation/usage/series", params={"from": "not-a-date"}).status_code == 422
+    scoped = admin.get("/api/moderation/usage/series", params={"bucket": "day", "from": "2026-09-13", "to": "2026-09-15", "actor": "nobody"}).json()
+    assert sum(p["calls"] for p in scoped["points"]) == 0
+    token = TestClient(rates_app)
+    assert token.get("/api/moderation/usage/series", headers={"X-Moderator-Token": settings.moderator_token}).status_code == 403

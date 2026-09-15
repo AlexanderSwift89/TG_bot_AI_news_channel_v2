@@ -391,6 +391,9 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   4. `SELECT actor, kind, status, input_tokens, input_cached_tokens, output_tokens, units, currency, cost_micros FROM generation_usage ORDER BY id DESC LIMIT 20;` — every paid request is a row; a retried completion shows two rows with one `call_id`; nothing has `status='no_usage'` unless a provider really omitted `usage`.
   5. As a **moderator** account, open **Расходы**: only that account's manual calls are counted, the **По инициаторам** block is absent. With `X-Moderator-Token` alone, `GET /api/moderation/usage/overview` is `403`.
   6. As **admin**, `POST /api/moderation/usage/reprice` with `{"from": "<today>", "to": "<today>"}` returns `changed: 0` and writes a `usage_repriced` row to the security journal.
+  7. Price freshness: the aside shows DeepSeek as `актуально` with the time of the last confirmation (the VM must reach `api-docs.deepseek.com`); press **Проверить цены сейчас** — the stamp moves and the journal gets `usage_rates_checked`. Block the page (e.g. set `USAGE_PRICE_SOURCE_DEEPSEEK` to an unreachable host and restart) and press again: the status turns `проверка не удалась` with the reason, the prices shown stay the last confirmed ones.
+  8. Manual price: open **Ввести цену вручную**, add GigaChat `GigaChat-2-Max` / `вход` / RUB / the price from `developers.sber.ru` / today; the hint reports the rows repriced, the aside shows `вручную` with your login and the time, the journal has `usage_rate_added`. Repeat with a date earlier than the built-in row's — the hint warns that a later row supersedes it.
+  9. Chart: **24 часа** by hour shows today's generation as a spike in the Moscow hour it ran; switch **Гистограмма** / **Линия** and ₽ / $; set **С** / **По** to a full year and **По часам** — the notice says the chart would exceed 1 000 points; **12 месяцев** by month draws one bar per month.
 
 Evidence to capture per scenario:
 

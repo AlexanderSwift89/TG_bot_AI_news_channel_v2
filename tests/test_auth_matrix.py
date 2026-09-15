@@ -319,16 +319,18 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # anonymous because Dzen crawls them as an anonymous reader would.
     assert counts[frozenset()] == 31
     assert counts[frozenset({"account_auth"})] == 12
-    # 14 = 9 plus the four surface-credential routes, plus repricing the spend
-    # ledger. An outbound bot token is a service-wide secret, so it sits with
-    # the account-role routes rather than with the editorial ones -- and
-    # `admin_auth` refuses the shared operations token, which is the property
-    # `test_surface_api.py` pins directly. Repricing changes what the console
-    # reports as money, which is the owner's call.
-    assert counts[frozenset({"account_auth", "admin_auth"})] == 14
-    # The three spend reads are the first routes on the named-moderator gate:
-    # a moderator sees their own bill, the ownerless operations token sees none.
-    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 3
+    # 16 = 9 plus the four surface-credential routes, plus the three that change
+    # what the console reports as money: repricing the spend ledger, entering a
+    # price by hand, and checking the providers' prices on demand. An outbound
+    # bot token is a service-wide secret, so it sits with the account-role
+    # routes rather than with the editorial ones -- and `admin_auth` refuses
+    # the shared operations token, which is the property `test_surface_api.py`
+    # pins directly.
+    assert counts[frozenset({"account_auth", "admin_auth"})] == 16
+    # The four spend reads (tiles, summary, chart series, rates) are the first
+    # routes on the named-moderator gate: a moderator sees their own bill, the
+    # ownerless operations token sees none.
+    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 4
 
 
 def test_the_admin_gate_always_carries_its_base_gate(app) -> None:

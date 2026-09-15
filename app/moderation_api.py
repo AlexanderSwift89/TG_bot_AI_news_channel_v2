@@ -92,6 +92,8 @@ from app.service import (
 from app.security_audit import (
     EVENT_ACCESS_DECLINED,
     EVENT_ACCESS_DENIED,
+    EVENT_USAGE_RATE_ADDED,
+    EVENT_USAGE_RATES_CHECKED,
     EVENT_USAGE_REPRICED,
     EVENT_ACCESS_GRANTED,
     EVENT_ACCESS_REQUESTED,
@@ -133,7 +135,7 @@ from app.security_audit import (
 )
 from app.surface_secrets import SurfaceSecretError
 from app.surfaces.base import SURFACE_KINDS, SurfaceError
-from app import usage_reports
+from app import usage_rate_sync, usage_reports
 from app.time_utils import (
     as_utc_naive,
     format_local_datetime,
@@ -171,6 +173,19 @@ class LoginRequest(BaseModel):
 class ModerationActionRequest(BaseModel):
     request_id: str | None = None
     comment_text: str | None = None
+
+
+class UsageRateRequest(BaseModel):
+    """A price entered by hand for one provider, model, unit and billing window."""
+
+    provider: str = Field(min_length=1, max_length=32)
+    model: str = Field(min_length=1, max_length=128)
+    unit: str = Field(min_length=1, max_length=16)
+    window: str = Field(default="any", max_length=16)
+    currency: str = Field(min_length=3, max_length=3)
+    price: str = Field(min_length=1, max_length=32)
+    effective_from: str = Field(min_length=10, max_length=25)
+    note: str = Field(default="", max_length=200)
 
 
 class UsageRepriceRequest(BaseModel):
@@ -3984,10 +3999,129 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                 include_actors=is_admin and not (actor or "").strip(),
             )
 
+    @app.get("/api/moderation/usage/series")
+    def moderation_usage_series(
+        bucket: str = Query(default="day"),
+        from_at: str = Query(default="", alias="from", max_length=19),
+        to_at: str = Query(default="", alias="to", max_length=19),
+        actor: str | None = Query(default=None, max_length=128),
+        auth: AuthContext = Depends(moderator_account_auth),
+    ) -> dict[str, object]:
+        """Spend over time for the chart, in local hours, days, months or years.
+
+        `from`/`to` are local wall-clock moments (`YYYY-MM-DDTHH:MM`) or dates;
+        the defaults are the last 30 days. The number of buckets is capped
+        before any query runs, so an hourly year is a 422, not a stall.
+        """
+
+        if bucket not in usage_reports.SERIES_BUCKETS:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="bucket must be one of hour, day, month, year",
+            )
+        now_utc = utc_now_naive()
+        try:
+            end = parse_local_datetime(to_at, settings.timezone) if to_at.strip() else now_utc + timedelta(minutes=1)
+            start = (
+                parse_local_datetime(from_at, settings.timezone)
+                if from_at.strip()
+                else end - timedelta(days=30)
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="from and to must be local moments in YYYY-MM-DDTHH:MM format",
+            ) from exc
+        if to_at.strip() and len(to_at.strip()) == 10:
+            # A bare date means the whole of that day.
+            end = end + timedelta(days=1)
+        earliest = datetime.combine(USAGE_EARLIEST_DAY, datetime.min.time())
+        if start < earliest or end > now_utc + timedelta(days=1) or end <= start:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"the range must run forward, from {USAGE_EARLIEST_DAY.isoformat()} at the earliest to tomorrow",
+            )
+        if usage_reports.series_points(start, end, bucket, settings.timezone) > usage_reports.SERIES_MAX_POINTS:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"too many points: at most {usage_reports.SERIES_MAX_POINTS} buckets per chart",
+            )
+        with service.db.lock:
+            return usage_reports.series(
+                service.db, start, end, bucket,
+                actor=_usage_actor_filter(auth, actor),
+                timezone=settings.timezone,
+            )
+
     @app.get("/api/moderation/usage/rates", dependencies=[Depends(moderator_account_auth)])
     def moderation_usage_rates() -> dict[str, object]:
         with service.db.lock:
-            return {"rates": usage_reports.rates_payload(service.db.list_usage_rates())}
+            return {
+                "rates": usage_reports.rates_payload(service.db.list_usage_rates()),
+                "checks": usage_rate_sync.freshness(service.db, settings),
+                "sync_hours": settings.usage_rates_sync_hours,
+                "stale_hours": settings.usage_rates_stale_hours,
+            }
+
+    @app.post("/api/moderation/usage/rates")
+    def moderation_usage_rate_add(
+        payload: UsageRateRequest,
+        request: Request,
+        auth: AuthContext = Depends(admin_auth),
+    ) -> dict[str, object]:
+        try:
+            result = service.add_usage_rate(payload.model_dump(), actor=auth.audit_actor)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+        rate = result["rate"]
+        record_event(
+            service.db,
+            EVENT_USAGE_RATE_ADDED,
+            OUTCOME_SUCCESS,
+            account_id=auth.account_id,
+            session_id=auth.session_id,
+            ip=_client_ip(request),
+            user_agent=_user_agent(request),
+            payload={
+                "provider": rate.provider, "model": rate.model, "unit": rate.unit, "window": rate.window,
+                "currency": rate.currency, "price_micros": rate.price_micros,
+                "effective_from": rate.effective_from, "repriced": result["repriced"],
+            },
+        )
+        return {
+            "message": "rate added",
+            "rate_id": result["rate_id"],
+            "repriced": result["repriced"],
+            "superseded_from": result["superseded_from"],
+        }
+
+    @app.post("/api/moderation/usage/rates/sync")
+    def moderation_usage_rates_sync(
+        request: Request,
+        auth: AuthContext = Depends(admin_auth),
+    ) -> dict[str, object]:
+        checks = service.sync_usage_rates(actor=auth.audit_actor)
+        record_event(
+            service.db,
+            EVENT_USAGE_RATES_CHECKED,
+            OUTCOME_SUCCESS,
+            account_id=auth.account_id,
+            session_id=auth.session_id,
+            ip=_client_ip(request),
+            user_agent=_user_agent(request),
+            payload={check.provider: check.status for check in checks},
+        )
+        with service.db.lock:
+            freshness = usage_rate_sync.freshness(service.db, settings)
+        return {
+            "message": "price list checked",
+            "checks": [
+                {"provider": c.provider, "status": c.status, "detail": c.detail,
+                 "rates_found": c.rates_found, "rates_added": c.rates_added}
+                for c in checks
+            ],
+            "freshness": freshness,
+        }
 
     @app.post("/api/moderation/usage/reprice")
     def moderation_usage_reprice(

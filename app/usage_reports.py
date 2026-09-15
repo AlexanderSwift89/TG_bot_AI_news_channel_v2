@@ -18,6 +18,9 @@ import calendar
 from dataclasses import dataclass
 from datetime import date, timedelta
 
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
+
 from app.calendar_logic import week_key_for_date
 from app.db import Database
 from app.usage_pricing import Rate, format_micros
@@ -161,6 +164,121 @@ def timeline(db: Database, period: Period, *, actor: str | None, today: date) ->
             "unpriced": unpriced,
         })
     return result
+
+
+SERIES_BUCKETS: tuple[str, ...] = ("hour", "day", "month", "year")
+# The chart is drawn in the browser; more points than this is a table, not a chart.
+SERIES_MAX_POINTS = 1000
+
+
+def _bucket_start(moment: datetime, bucket: str) -> datetime:
+    if bucket == "hour":
+        return moment.replace(minute=0, second=0, microsecond=0)
+    if bucket == "day":
+        return moment.replace(hour=0, minute=0, second=0, microsecond=0)
+    if bucket == "month":
+        return moment.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    if bucket == "year":
+        return moment.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
+    raise ValueError(f"unknown bucket {bucket!r}")
+
+
+def _bucket_next(start: datetime, bucket: str) -> datetime:
+    if bucket == "hour":
+        return start + timedelta(hours=1)
+    if bucket == "day":
+        return start + timedelta(days=1)
+    if bucket == "month":
+        return (start.replace(day=28) + timedelta(days=4)).replace(day=1)
+    return start.replace(year=start.year + 1)
+
+
+def _bucket_key(start: datetime, bucket: str) -> str:
+    if bucket == "hour":
+        return start.strftime("%Y-%m-%dT%H:00")
+    if bucket == "day":
+        return start.strftime("%Y-%m-%d")
+    if bucket == "month":
+        return start.strftime("%Y-%m")
+    return start.strftime("%Y")
+
+
+def series_points(from_utc: datetime, to_utc: datetime, bucket: str, timezone: str) -> int:
+    """How many buckets a range would produce -- checked before any query runs."""
+
+    tz = ZoneInfo(timezone)
+    start = _bucket_start(from_utc.replace(tzinfo=UTC).astimezone(tz), bucket)
+    end = to_utc.replace(tzinfo=UTC).astimezone(tz)
+    count = 0
+    while start < end:
+        count += 1
+        start = _bucket_next(start, bucket)
+        if count > SERIES_MAX_POINTS:
+            break
+    return count
+
+
+def series(
+    db: Database,
+    from_utc: datetime,
+    to_utc: datetime,
+    bucket: str,
+    *,
+    actor: str | None,
+    timezone: str,
+) -> dict[str, object]:
+    """Spend over time for the chart: contiguous buckets in the service timezone.
+
+    The range is given in naive UTC (the schema's timestamp convention) and
+    the buckets are local wall-clock hours, days, months or years, so a bar
+    for "Monday" is the Moscow Monday. Empty buckets are present with zero
+    calls: a gap in the timeline is information, not a missing point.
+    """
+
+    if bucket not in SERIES_BUCKETS:
+        raise ValueError(f"unknown bucket {bucket!r}")
+    tz = ZoneInfo(timezone)
+    local_from = from_utc.replace(tzinfo=UTC).astimezone(tz)
+    local_to = to_utc.replace(tzinfo=UTC).astimezone(tz)
+    starts: list[datetime] = []
+    cursor = _bucket_start(local_from, bucket)
+    while cursor < local_to:
+        starts.append(cursor)
+        cursor = _bucket_next(cursor, bucket)
+    index = {_bucket_key(start, bucket): i for i, start in enumerate(starts)}
+    micros: list[dict[str, int]] = [{} for _ in starts]
+    calls = [0 for _ in starts]
+    unpriced = [0 for _ in starts]
+    for row in db.usage_moments(from_utc.isoformat(), to_utc.isoformat(), actor):
+        try:
+            moment = datetime.fromisoformat(str(row["created_at"])).replace(tzinfo=UTC).astimezone(tz)
+        except ValueError:
+            continue
+        position = index.get(_bucket_key(_bucket_start(moment, bucket), bucket))
+        if position is None:
+            continue
+        calls[position] += 1
+        if row["currency"]:
+            micros[position][row["currency"]] = micros[position].get(row["currency"], 0) + int(row["cost_micros"] or 0)
+        elif row["cost_micros"] is None:
+            unpriced[position] += 1
+    points = []
+    for i, start in enumerate(starts):
+        points.append({
+            "key": _bucket_key(start, bucket),
+            "from": start.replace(tzinfo=None).isoformat(timespec="minutes"),
+            "to": _bucket_next(start, bucket).replace(tzinfo=None).isoformat(timespec="minutes"),
+            "totals": {c: format_micros(v) or "0.000000" for c, v in sorted(micros[i].items())},
+            "calls": calls[i],
+            "unpriced": unpriced[i],
+        })
+    return {
+        "bucket": bucket,
+        "timezone": timezone,
+        "from": local_from.replace(tzinfo=None).isoformat(timespec="minutes"),
+        "to": local_to.replace(tzinfo=None).isoformat(timespec="minutes"),
+        "points": points,
+    }
 
 
 def _actor_label(actor: str) -> str:

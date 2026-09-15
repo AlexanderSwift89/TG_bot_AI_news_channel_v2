@@ -61,9 +61,11 @@ from app.state_machine import (
 )
 from app.time_utils import (
     format_local_datetime,
+    local_date_from_utc,
     parse_local_datetime,
     utc_now_naive,
 )
+from app import usage_rate_sync
 from app.usage_tracking import (
     ACTOR_SCHEDULER,
     UsageRecord,
@@ -337,6 +339,56 @@ class AINewsService:
     def _store_usage(self, record: UsageRecord) -> None:
         with self.db.lock:
             self.db.insert_usage(record)
+
+    # --- Price list upkeep ------------------------------------------------
+
+    def sync_usage_rates_if_due(self, now: datetime | None = None) -> list[usage_rate_sync.RateCheck] | None:
+        """The daily price check. Called from the scheduler loop, outside the tick."""
+
+        return usage_rate_sync.check_if_due(self.db, self.settings, now=now, lock=self.db.lock)
+
+    def sync_usage_rates(self, *, actor: str) -> list[usage_rate_sync.RateCheck]:
+        """The price check on demand, from the console."""
+
+        return usage_rate_sync.check_all(self.db, self.settings, lock=self.db.lock, actor=actor)
+
+    def add_usage_rate(self, payload: dict[str, object], *, actor: str) -> dict[str, object]:
+        """A price typed in by an administrator; the ledger is repriced from its date.
+
+        The row is appended, never edited: the list stays a history. Repricing
+        covers the rate's `effective_from` up to today so the tab reflects the
+        new price at once, without a separate call.
+        """
+
+        rate = usage_rate_sync.validate_rate_fields(
+            provider=payload.get("provider"),
+            model=payload.get("model"),
+            unit=payload.get("unit"),
+            window=payload.get("window"),
+            currency=payload.get("currency"),
+            price=payload.get("price"),
+            effective_from=payload.get("effective_from"),
+            note=str(payload.get("note") or "")[:200],
+        )
+        with self.db.lock:
+            # A later row for the same key keeps winning from its own date: the
+            # list is a history, and a price entered "from the 1st" does not
+            # erase what the built-in list says from the 14th. Say so.
+            later = [
+                r.effective_from for r in self.db.list_usage_rates(rate.provider)
+                if r.model == rate.model and r.unit == rate.unit and r.window == rate.window
+                and r.effective_from > rate.effective_from
+            ]
+            rate_id = self.db.insert_usage_rate(rate, source=usage_rate_sync.SOURCE_MANUAL, created_by=actor)
+            from_day = local_date_from_utc(rate.effective_from, self.settings.timezone) or rate.effective_from[:10]
+            today = local_date_from_utc(utc_now_naive().isoformat(), self.settings.timezone) or from_day
+            repriced = self.db.reprice_usage(from_day, today) if from_day <= today else 0
+        return {
+            "rate_id": rate_id,
+            "repriced": repriced,
+            "rate": rate,
+            "superseded_from": min(later) if later else None,
+        }
 
     # --- Moderator accounts -----------------------------------------------
 

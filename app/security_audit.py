@@ -83,6 +83,10 @@ EVENT_ACCESS_DECLINED = "access_declined"
 # The spend ledger was repriced from stored tokens: a change to what the
 # console reports as money, so it is journaled like a role change.
 EVENT_USAGE_REPRICED = "usage_repriced"
+# A price entered by hand, or a check of the providers' prices run on demand:
+# both change what the console reports as money.
+EVENT_USAGE_RATE_ADDED = "usage_rate_added"
+EVENT_USAGE_RATES_CHECKED = "usage_rates_checked"
 
 EVENT_TYPES: tuple[str, ...] = (
     EVENT_LOGIN_SUCCEEDED,
@@ -120,6 +124,8 @@ EVENT_TYPES: tuple[str, ...] = (
     EVENT_ACCESS_GRANTED,
     EVENT_ACCESS_DECLINED,
     EVENT_USAGE_REPRICED,
+    EVENT_USAGE_RATE_ADDED,
+    EVENT_USAGE_RATES_CHECKED,
 )
 
 # `runtime_settings` key holding the last purge moment, so retention runs at most
