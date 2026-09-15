@@ -2291,6 +2291,9 @@
       white-space: nowrap;
     }
 
+    .usage-row-idle .usage-row-name,
+    .usage-row-idle .usage-row-money { color: var(--ink-soft); font-weight: 500; }
+
     .usage-row-meta {
       grid-column: 1 / -1;
       color: var(--ink-soft);
@@ -3916,6 +3919,9 @@
         "usage.partial.failed.many": "{count} вызовов завершились ошибкой",
         "usage.partial.failed.other": "{count} вызова завершились ошибкой",
         "usage.partial.tail": "Итог посчитан без них: провайдер мог списать за такие вызовы, но подтвердить это нечем.",
+        "usage.group.byDay": "По дням",
+        "usage.group.byMonth": "По месяцам",
+        "usage.timeline.idle": "вызовов не было",
         "usage.group.category": "По видам",
         "usage.group.model": "По провайдерам и моделям",
         "usage.group.actor": "По инициаторам",
@@ -4673,6 +4679,9 @@
         "usage.partial.failed.many": "{count} calls failed",
         "usage.partial.failed.other": "{count} calls failed",
         "usage.partial.tail": "They are left out of the total: the provider may have charged for them, but nothing confirms it.",
+        "usage.group.byDay": "By day",
+        "usage.group.byMonth": "By month",
+        "usage.timeline.idle": "no calls",
         "usage.group.category": "By kind",
         "usage.group.model": "By provider and model",
         "usage.group.actor": "By initiator",
@@ -11358,6 +11367,13 @@
       return new Intl.DateTimeFormat(dateLocale(), { year: "numeric", timeZone: "UTC" }).format(anchor);
     }
 
+    // "пн, 14 сентября" -- the weekday matters inside a week or a month.
+    function usageDayLabel(iso) {
+      const parsed = new Date(`${iso}T12:00:00Z`);
+      if (Number.isNaN(parsed.getTime())) return iso;
+      return new Intl.DateTimeFormat(dateLocale(), { weekday: "short", day: "numeric", month: "long", timeZone: "UTC" }).format(parsed);
+    }
+
     function usageDateLabel(iso) {
       const parsed = new Date(`${iso}T12:00:00Z`);
       if (Number.isNaN(parsed.getTime())) return iso;
@@ -11542,6 +11558,26 @@
         notice.className = "notice usage-notice";
         notice.textContent = `${partial.join(" · ")}. ${t("usage.partial.tail")}`;
         usageBody.append(notice);
+      }
+
+      // How the period's spend is spread over time: days of a week or a month,
+      // months of a year. A day has no breakdown, so the block is absent there.
+      const timeline = Array.isArray(usageSummary.by_period) ? usageSummary.by_period : [];
+      if (timeline.length) {
+        const rows = timeline.map((entry) => {
+          const label = entry.granularity === "month"
+            ? usagePeriodTitle(entry)
+            : usageDayLabel(entry.from);
+          const badges = Number(entry.unpriced) > 0 ? [t("usage.badge.unpriced")] : [];
+          const meta = Number(entry.calls) > 0 ? usagePlural(Number(entry.calls), "usage.calls") : t("usage.timeline.idle");
+          const row = usageRow(label, entry.totals, meta, badges);
+          if (!Number(entry.calls)) row.classList.add("usage-row-idle");
+          return row;
+        });
+        usageBody.append(usageGroup(
+          usageGranularity === "year" ? "usage.group.byMonth" : "usage.group.byDay",
+          rows,
+        ));
       }
 
       // Text before covers: the order a reader expects, not the alphabet's.

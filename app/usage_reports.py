@@ -99,6 +99,70 @@ def overview(db: Database, today: date, actor: str | None) -> dict[str, object]:
     }
 
 
+def _timeline_buckets(period: Period, today: date) -> list[Period]:
+    """The sub-periods a period is broken down into: days of a week or a month,
+    months of a year. A day has no breakdown. Buckets that start after today
+    are left out -- the future is not a row of zeros.
+
+    Only whole calendar buckets are produced, so the sum of the rows is the
+    period's own total: the first thing an owner checks against the tiles.
+    """
+
+    first = date.fromisoformat(period.from_day)
+    last = date.fromisoformat(period.to_day)
+    buckets: list[Period] = []
+    if period.granularity in ("week", "month"):
+        day = first
+        while day <= last and day <= today:
+            buckets.append(period_for("day", day))
+            day += timedelta(days=1)
+    elif period.granularity == "year":
+        month_start = first
+        while month_start <= last and month_start <= today:
+            buckets.append(period_for("month", month_start))
+            month_start = (month_start.replace(day=28) + timedelta(days=4)).replace(day=1)
+    return buckets
+
+
+def timeline(db: Database, period: Period, *, actor: str | None, today: date) -> list[dict[str, object]]:
+    """Spend per day (inside a week or a month) or per month (inside a year)."""
+
+    buckets = _timeline_buckets(period, today)
+    # Buckets that closed before the first ledger row are not history, they are
+    # the time before the feature existed: a fresh install's year starts at the
+    # month tracking began, not at January.
+    since = db.usage_tracking_since()
+    if since:
+        buckets = [bucket for bucket in buckets if bucket.to_day >= since]
+    if not buckets:
+        return []
+    rows = db.usage_by_day(period.from_day, period.to_day, actor)
+    per_day: dict[str, list] = {}
+    for row in rows:
+        per_day.setdefault(str(row["local_day"]), []).append(row)
+    result: list[dict[str, object]] = []
+    for bucket in buckets:
+        micros: dict[str, int] = {}
+        calls = 0
+        unpriced = 0
+        day = date.fromisoformat(bucket.from_day)
+        end = date.fromisoformat(bucket.to_day)
+        while day <= end:
+            for row in per_day.get(day.isoformat(), []):
+                calls += int(row["calls"])
+                unpriced += int(row["unpriced"] or 0)
+                if row["currency"]:
+                    micros[row["currency"]] = micros.get(row["currency"], 0) + int(row["cost_micros"] or 0)
+            day += timedelta(days=1)
+        result.append({
+            **bucket.as_dict(),
+            "totals": {c: format_micros(v) or "0.000000" for c, v in sorted(micros.items())},
+            "calls": calls,
+            "unpriced": unpriced,
+        })
+    return result
+
+
 def _actor_label(actor: str) -> str:
     """`admin:alexa` -> `alexa`; the role is not what a person is called."""
 
@@ -186,6 +250,7 @@ def summary(
         "calls": calls,
         "by_category": [finish(entry) for _, entry in sorted(by_category.items())],
         "by_model": [finish(entry) for _, entry in sorted(by_model.items())],
+        "by_period": timeline(db, period, actor=actor, today=today),
     }
     if include_actors:
         actors: dict[str, dict[str, object]] = {}

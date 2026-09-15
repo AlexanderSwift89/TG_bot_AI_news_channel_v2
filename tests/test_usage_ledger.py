@@ -398,6 +398,79 @@ def test_periods_are_calendar_periods_and_the_week_is_the_digest_week() -> None:
     assert (year.from_day, year.to_day, year.key) == ("2026-01-01", "2026-12-31", "2026")
 
 
+def _ledger_with_days(days: list[tuple[str, int]]) -> Database:
+    db = Database(":memory:")
+    db.init_schema()
+    db.register_local_date("Europe/Moscow")
+    db.seed_usage_rates([
+        Rate("yandexart", "aliceai-image-art-3.0", "image", "RUB", 2_000_000, "2020-01-01T00:00:00", WINDOW_ANY),
+    ])
+    for day, images in days:
+        for _ in range(images):
+            db.insert_usage(UsageRecord(
+                call_id=day, kind="image_generation", provider="yandexart", model="aliceai-image-art-3.0",
+                status=STATUS_OK, units=1, created_at=f"{day}T09:00:00",
+            ))
+    return db
+
+
+def test_a_month_breaks_down_by_day_and_the_rows_add_up_to_the_period() -> None:
+    from app.usage_reports import summary, timeline
+
+    db = _ledger_with_days([("2026-06-01", 2), ("2026-06-15", 3), ("2026-06-30", 1)])
+    period = period_for("month", date(2026, 6, 10))
+    rows = timeline(db, period, actor=None, today=date(2026, 9, 15))
+    assert [r["key"] for r in rows][:2] == ["2026-06-01", "2026-06-02"]
+    assert len(rows) == 30, "a past month lists every day, idle ones included"
+    by_key = {r["key"]: r for r in rows}
+    assert by_key["2026-06-01"]["totals"] == {"RUB": "4.000000"}
+    assert by_key["2026-06-02"]["totals"] == {} and by_key["2026-06-02"]["calls"] == 0
+    total = sum(int(r["totals"].get("RUB", "0").replace(".", "")) for r in rows)
+    whole = summary(db, period, actor=None, today=date(2026, 9, 15), include_actors=False)
+    assert total == int(whole["totals"]["RUB"].replace(".", ""))
+    assert whole["by_period"] == rows
+
+
+def test_a_year_breaks_down_by_month_up_to_today_only() -> None:
+    from app.usage_reports import timeline
+
+    db = _ledger_with_days([("2026-02-03", 1), ("2026-09-01", 2)])
+    period = period_for("year", date(2026, 9, 15))
+    rows = timeline(db, period, actor=None, today=date(2026, 9, 15))
+    assert [r["key"] for r in rows] == [f"2026-{m:02d}" for m in range(2, 10)], (
+        "months before tracking began are not rows; months after today are not either"
+    )
+    assert rows[0]["totals"] == {"RUB": "2.000000"} and rows[7]["totals"] == {"RUB": "4.000000"}
+    assert all(r["granularity"] == "month" for r in rows)
+
+
+def test_a_week_breaks_down_by_day_and_a_day_has_no_breakdown() -> None:
+    from app.usage_reports import timeline
+
+    db = _ledger_with_days([("2026-09-14", 1)])
+    week = period_for("week", date(2026, 9, 15))
+    rows = timeline(db, week, actor=None, today=date(2026, 9, 15))
+    assert [r["key"] for r in rows] == ["2026-09-14", "2026-09-15"], "future days are not rows of zeros"
+    assert timeline(db, period_for("day", date(2026, 9, 15)), actor=None, today=date(2026, 9, 15)) == []
+
+
+def test_a_leap_february_lists_29_days_and_a_moderator_sees_only_their_own_parts() -> None:
+    from app.usage_reports import timeline
+
+    db = _ledger_with_days([("2028-02-01", 1), ("2028-02-29", 1)])
+    db.insert_usage(UsageRecord(
+        call_id="mine", kind="image_generation", provider="yandexart", model="aliceai-image-art-3.0",
+        status=STATUS_OK, units=1, actor="moderator:ivan", created_at="2028-02-10T09:00:00",
+    ))
+    period = period_for("month", date(2028, 2, 15))
+    everyone = timeline(db, period, actor=None, today=date(2029, 1, 1))
+    assert len(everyone) == 29 and everyone[-1]["key"] == "2028-02-29"
+    assert sum(int(r["calls"]) for r in everyone) == 3
+    own = timeline(db, period, actor="moderator:ivan", today=date(2029, 1, 1))
+    assert [r["key"] for r in own if r["calls"]] == ["2028-02-10"]
+    assert own[9]["totals"] == {"RUB": "2.000000"}
+
+
 # --- Service: attribution -------------------------------------------------------
 
 
@@ -581,6 +654,11 @@ def test_the_admin_sees_every_actor_and_the_moderator_only_themselves(spend_app,
     assert {c["category"] for c in body["by_category"]} == {"text", "image"}
     assert set(body["totals"]) == {"USD", "RUB"}
     assert body["totals"]["RUB"] == "2.230000"
+    assert body["by_period"] == [], "a single day has no breakdown"
+    month = admin.get("/api/moderation/usage/summary", params={"granularity": "month", "anchor": "2026-09-14"}).json()
+    # The ledger's first row is the 14th, so the month's timeline starts there.
+    assert [row["key"] for row in month["by_period"]][0] == "2026-09-14"
+    assert month["by_period"][0]["calls"] == 4
     # (12:00 UTC on a Monday is off-peak for DeepSeek: 1.6M in at $0.15 + 160k out at $0.60.)
     assert body["totals"]["USD"] == format_micros(1_600_000 * 150_000 // MICRO + 160_000 * 600_000 // MICRO)
 

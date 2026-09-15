@@ -781,9 +781,12 @@ model id and access token.
 
 1. Sign in and open the **Spend** tab (between **Release control** and **Topics**).
    Four tiles at the top -- today, this week, this month, this year -- then a
-   period navigator and three blocks: `By kind` (text / covers), `By provider and
-   model` and, for an administrator only, `By initiator` (the scheduler, each
-   moderator by login, the operations token). The aside lists the rates in force and a
+   period navigator and the blocks: `By day` (for a week or a month) or `By month`
+   (for a year) -- how the period's spend is spread over time, the rows adding up to
+   the period's total; `By kind` (text / covers); `By provider and model`; and, for an
+   administrator only, `By initiator` (the scheduler, each moderator by login, the
+   operations token). Days and months before tracking began or after today are not
+   shown; a single day has no breakdown. The aside lists the rates in force and a
    `How it is counted` note.
 2. Sums are always in the provider's currency and sit side by side: DeepSeek in
    dollars, GigaChat and Alice AI ART in roubles. There is deliberately no total

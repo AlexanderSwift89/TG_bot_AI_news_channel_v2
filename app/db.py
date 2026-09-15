@@ -1637,6 +1637,25 @@ class Database:
         query += " GROUP BY category, provider, model, currency, status"
         return self.conn.execute(query, params).fetchall()
 
+    def usage_by_day(
+        self, from_day: str, to_day: str, actor: str | None = None
+    ) -> list[sqlite3.Row]:
+        """Sums per (local_day, currency) for a day range -- the spend timeline."""
+
+        query = """
+            SELECT local_day, currency, COUNT(*) AS calls,
+                   SUM(COALESCE(cost_micros, 0)) AS cost_micros,
+                   SUM(cost_micros IS NULL AND status IN ('ok', 'empty')) AS unpriced
+            FROM generation_usage
+            WHERE local_day BETWEEN ? AND ?
+        """
+        params: list[object] = [from_day, to_day]
+        if actor is not None:
+            query += " AND actor = ?"
+            params.append(actor)
+        query += " GROUP BY local_day, currency ORDER BY local_day"
+        return self.conn.execute(query, params).fetchall()
+
     def usage_by_actor(self, from_day: str, to_day: str) -> list[sqlite3.Row]:
         return self.conn.execute(
             """

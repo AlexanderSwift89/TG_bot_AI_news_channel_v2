@@ -92,5 +92,14 @@
       (справочник цен и пометка GigaChat), `docs/deployment/05-acceptance-ui.ru.md`
       (вкладка и чеклист), `docs/manual-scenarios-checklist.md` (сценарий с живыми ключами).
 
+- [x] T14. Разбивка периода по времени: `Database.usage_by_day`, `usage_reports.timeline`
+      (неделя/месяц — по дням, год — по месяцам, без частей до начала учёта и после сегодня),
+      поле `by_period` в `summary`, блок «По дням» / «По месяцам» первым под плитками.
+      Причина: четыре плитки говорят «сколько», но не «когда»; сумма строк обязана сходиться
+      с итогом периода — это первое, что проверит владелец.
+      Проверка: `::test_a_month_breaks_down_by_day_and_the_rows_add_up_to_the_period`,
+      `::test_a_year_breaks_down_by_month_up_to_today_only`,
+      `::test_a_week_breaks_down_by_day_and_a_day_has_no_breakdown`.
+
 - [ ] T13. Прогнать сценарий «generation spend ledger» из `docs/manual-scenarios-checklist.md`
       на живых ключах и сверить с кабинетами провайдеров. **Открыто: владелец — тратит деньги.**
