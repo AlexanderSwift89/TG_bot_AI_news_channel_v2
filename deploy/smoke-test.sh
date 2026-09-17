@@ -101,18 +101,40 @@ esac
 curl --fail --silent --show-error --max-time 20 --retry 3 --head "$API_BASE_URL/healthz" |
   grep --ignore-case --fixed-strings "x-robots-tag: noindex" >/dev/null
 
-# 3a. ...with the two exceptions Dzen needs. It crawls the feed anonymously and
-#     follows each item to an article URL; served with `noindex` the import
-#     fails silently, so the exemption is asserted rather than assumed. The
-#     status does not matter here -- Caddy sets the header either way, and the
-#     paths 404 until a Dzen surface is configured -- only the header does.
-#     `--fail` is omitted for the same reason.
+# 3a. Dzen crawls the feed anonymously and follows each item to an article
+#     URL; served with `noindex` the import fails silently, so the exemption
+#     is asserted rather than assumed. Status does not matter -- Caddy sets
+#     the header either way, and the paths 404 until a Dzen surface is
+#     configured. `--fail` is omitted for the same reason.
 curl --silent --show-error --max-time 20 --retry 3 --head "$API_BASE_URL/feeds/dzen.xml" |
   grep --ignore-case --fixed-strings "x-robots-tag: all" >/dev/null
 curl --silent --show-error --max-time 20 --retry 3 --head "$API_BASE_URL/news/probe" |
   grep --ignore-case --fixed-strings "x-robots-tag: all" >/dev/null
 curl --fail --silent --show-error --max-time 20 --retry 3 "$API_BASE_URL/robots.txt" |
   grep --fixed-strings "Allow: /feeds/" >/dev/null
+
+# 3b. Messengers fetch covers from `/api/images/{id}`. `Disallow: /` without
+#     an Allow, or HEAD 405, is what Bot API reports as
+#     `failed to get HTTP URL content` while getMe still succeeds. Covers stay
+#     `noindex`: fetch is allowed, indexing the API host is not. 404 is fine
+#     (no image with id 1); 405 is not.
+curl --fail --silent --show-error --max-time 20 --retry 3 "$API_BASE_URL/robots.txt" |
+  grep --fixed-strings "Allow: /api/images/" >/dev/null
+curl --silent --show-error --max-time 20 --retry 3 --head "$API_BASE_URL/api/images/1" |
+  grep --ignore-case --fixed-strings "x-robots-tag: noindex" >/dev/null
+cover_head_status=$(curl --silent --show-error --max-time 20 --output /dev/null \
+  --write-out '%{http_code}' --head "$API_BASE_URL/api/images/1")
+case "$cover_head_status" in
+  200|404) : ;;
+  405)
+    echo "FAIL: HEAD /api/images/1 answered 405; Telegram sendPhoto treats that as a failed cover fetch" >&2
+    exit 1
+    ;;
+  *)
+    echo "FAIL: HEAD /api/images/1 answered $cover_head_status, expected 200 or 404" >&2
+    exit 1
+    ;;
+esac
 
 if [ -n "$FRONTEND_URL" ]; then
   curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/" >/dev/null

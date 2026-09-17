@@ -509,8 +509,10 @@ Smoke, среди прочего, читает `https://ainewsdesk.ru/runtime-co
     `https://ainewsdesk.ru/sitemap.xml` возвращают `200 OK`.
 12. `https://ainewsdesk.ru/icon-192.png` и `https://ainewsdesk.ru/favicon.ico`
     возвращают `200 OK`; главная содержит `rel="icon"` на PNG 192×192.
-13. `https://api.ainewsdesk.ru/robots.txt` запрещает обход API, а ответы API
-    содержат `X-Robots-Tag: noindex, nofollow`.
+13. `https://api.ainewsdesk.ru/robots.txt` запрещает обход API, кроме `/feeds/`,
+    `/news/` и `/api/images/` (скачивание обложки Telegram/MAX). Ответы API
+    содержат `X-Robots-Tag: noindex, nofollow`, кроме ленты и страниц Дзена
+    (`all`). `HEAD /api/images/<id>` — `200` или `404`, не `405`.
 
 Проверка VM:
 

@@ -6,15 +6,25 @@
 {$API_DOMAIN} {
 	encode zstd gzip
 
-	# The API domain stays out of search results, with two exceptions that Dzen
-	# forces: it fetches the RSS feed as an anonymous crawler, and it requires
-	# every item to point at a resolvable article URL. Both were being served
-	# with `noindex` under a blanket `Disallow`, which is exactly how a Dzen
-	# import fails silently -- the feed is fetched, the items are dropped, and
-	# nothing on either side reports a reason.
+	# The API domain stays out of search results. Dzen needs two *indexable*
+	# paths (the RSS feed and each item's article URL): a blanket `Disallow`
+	# plus `noindex` made the import fail silently (feed fetched, items dropped).
+	# Telegram and MAX `sendPhoto` / attachments *fetch* covers from
+	# `/api/images/{id}` — that is a download, not an invitation to index the
+	# API host. `robots.txt` therefore Allows that prefix so Bot API is not
+	# blocked, while `X-Robots-Tag: noindex` stays on the covers (they fall
+	# under `@private`). The body uses a block so the file contains real
+	# newlines: a quoted `\n` was served literally and parsers ignored it.
 	@robots path /robots.txt
 	header @robots Content-Type "text/plain; charset=utf-8"
-	respond @robots "User-agent: *\nAllow: /feeds/\nAllow: /news/\nDisallow: /\n" 200
+	respond @robots 200 {
+		body "User-agent: *
+Allow: /feeds/
+Allow: /news/
+Allow: /api/images/
+Disallow: /
+"
+	}
 
 	header {
 		-Server

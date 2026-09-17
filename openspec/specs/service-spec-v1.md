@@ -610,7 +610,10 @@
   на REG.RU.
 - Публичный frontend `https://ainewsdesk.ru` публикует canonical SEO metadata,
   `robots.txt`, `sitemap.xml` и PNG-favicon `/icon-192.png` (`rel="icon"`, 192×192)
-  для сниппета в поиске; API-домен закрыт от индексации.
+  для сниппета в поиске; API-домен закрыт от индексации (`X-Robots-Tag: noindex`),
+  кроме ленты и страниц Дзена (`all`). `robots.txt` API держит `Disallow: /` и
+  `Allow` для `/feeds/`, `/news/` и `/api/images/` — последнее нужно Telegram и
+  MAX, которые сами скачивают обложку по HTTPS, и не означает индексацию API-хоста.
 - Таймзона: `Europe/Moscow`.
 
 ## 6. Параметры конфигурации v1 (default)

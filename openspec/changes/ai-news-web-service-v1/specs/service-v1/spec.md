@@ -278,7 +278,10 @@ Production frontend SHALL публиковать канонические metada
 - **AND** sitemap содержит каноническую главную страницу
 - **AND** главная содержит `rel="icon"` на `/icon-192.png` (192×192, `image/png`)
 - **AND** `/favicon.ico` содержит слой 32×32
-- **AND** API через Caddy возвращает `X-Robots-Tag: noindex, nofollow`
+- **AND** API через Caddy возвращает `X-Robots-Tag: noindex, nofollow` на служебных
+  путях
+- **AND** `robots.txt` API содержит `Allow: /api/images/` при `Disallow: /`, чтобы
+  Telegram и MAX могли скачать обложку, не индексируя API-хост
 
 ## Planned после MVP (не требования текущей версии)
 

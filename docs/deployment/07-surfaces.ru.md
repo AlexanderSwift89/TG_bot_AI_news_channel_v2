@@ -580,6 +580,22 @@ curl -sSI https://api.ainewsdesk.ru/feeds/dzen/<секрет>.xml | grep -i x-ro
 в `deploy/Caddyfile` не применилось — Дзен такую ленту прочитает, но материалы
 из неё выбросит.
 
+Проверка связи в кабинете (`getMe` / `getChat`) **не** скачивает обложку.
+Публикация с картинкой — это `sendPhoto`: серверы Telegram сами делают GET
+(иногда сначала HEAD) по `PUBLIC_API_BASE_URL/api/images/<id>`. Squid на этот
+запрос не влияет. Пока URL отвечает `405` на HEAD, `404` или режется
+`robots.txt` (`Disallow: /` без `Allow: /api/images/`), кабинет показывает
+«связь есть», а «Опубликовать» — `failed to get HTTP URL content`.
+
+```bash
+curl -sS https://api.ainewsdesk.ru/robots.txt
+curl -sSI https://api.ainewsdesk.ru/api/images/<id>
+```
+
+`robots.txt` — отдельные строки, есть `Allow: /api/images/`. HEAD обложки —
+`200` и `image/jpeg` (или `png`), не `405`. `X-Robots-Tag` на обложке остаётся
+`noindex`: мессенджер может скачать файл, поисковик не индексирует API-хост.
+
 Дальше — сквозной прогон в кабинете: одобрить черновик → «Адаптировать» у
 карточки Telegram → убедиться, что счётчик показывает ≤ 700, текст — заголовок
 и тезисы через пустую строку, в диалоге есть вердикт редактора → при

@@ -2711,26 +2711,35 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             )
         return {"ok": True, "self": session_id == auth.session_id}
 
-    @app.get("/api/images/{image_id}")
-    def public_image(image_id: int) -> Response:
+    @app.api_route("/api/images/{image_id}", methods=["GET", "HEAD"])
+    def public_image(request: Request, image_id: int) -> Response:
         """Cover bytes, addressed by id.
 
         Public and unauthenticated on purpose: the cover is already part of every
         published post. Cached hard because the id addresses immutable content --
         a regenerated cover is different bytes and therefore a different id, so
         nothing under a given URL ever changes.
+
+        HEAD is listed explicitly. `@app.get` on this stack answers HEAD with
+        405, and Telegram's `sendPhoto` by URL has been seen to probe HEAD
+        before GET -- that 405 surfaces in the cabinet as
+        `failed to get HTTP URL content` even when GET of the same id is 200.
         """
 
         row = service.db.load_image(image_id)
         if row is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="image not found")
+        payload = row["bytes"]
+        headers = {
+            "Cache-Control": "public, max-age=31536000, immutable",
+            "ETag": f'"{row["sha256"]}"',
+            "Content-Length": str(len(payload)),
+        }
+        body = b"" if request.method == "HEAD" else payload
         return Response(
-            content=row["bytes"],
+            content=body,
             media_type=row["media_type"],
-            headers={
-                "Cache-Control": "public, max-age=31536000, immutable",
-                "ETag": f'"{row["sha256"]}"',
-            },
+            headers=headers,
         )
 
     @app.get("/api/public/posts/latest")

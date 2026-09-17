@@ -164,17 +164,21 @@ def test_api_proxy_blocks_search_indexing() -> None:
     exception, because Dzen fetches the RSS feed as an anonymous crawler and
     follows each item to an article URL: served under `noindex` the import
     fails silently, with the feed fetched and every item dropped.
+    Covers are *fetched* by messengers, not indexed: they stay under `@private`.
     """
 
     caddyfile = (ROOT / "deploy" / "Caddyfile").read_text(encoding="utf-8")
 
     assert '@robots path /robots.txt' in caddyfile
-    assert 'Disallow: /\\n" 200' in caddyfile
+    assert "Disallow: /" in caddyfile
     assert 'X-Robots-Tag "noindex, nofollow"' in caddyfile
     # ...and the default must still be the closed one: the `noindex` header is
     # bound to everything that is *not* the two crawlable paths, so a new route
-    # is private unless someone deliberately opens it.
+    # is private unless someone deliberately opens it. Covers must not join
+    # `@crawlable`: that would put the API host in image search.
     assert '@private not path /feeds/* /news/*' in caddyfile
+    assert '@private not path /feeds/* /news/* /api/images/*' not in caddyfile
+    assert '@crawlable path /feeds/* /news/* /api/images/*' not in caddyfile
     assert 'header @private X-Robots-Tag "noindex, nofollow"' in caddyfile
 
 
@@ -196,6 +200,27 @@ def test_the_dzen_feed_and_publication_pages_are_crawlable() -> None:
     # Caddyfile is not exercised by any test that runs before it is deployed.
     assert '"$API_BASE_URL/feeds/dzen.xml"' in smoke_test
     assert "x-robots-tag: all" in smoke_test
+
+
+def test_cover_urls_are_fetchable_without_indexing_the_api_host() -> None:
+    """Telegram/MAX must be able to download a cover; Google must not index it.
+
+    `sendPhoto` by URL fails with `failed to get HTTP URL content` when
+    `robots.txt` is a single line of literal `\\n` (parsers ignore Disallow and
+    also ignore Allow) or when HEAD is 405. Fixing the newlines without an
+    Allow would start enforcing `Disallow: /` against Telegram. Indexing the
+    API host is a different requirement and stays `noindex` on this path.
+    """
+
+    caddyfile = (ROOT / "deploy" / "Caddyfile").read_text(encoding="utf-8")
+    smoke_test = (ROOT / "deploy" / "smoke-test.sh").read_text(encoding="utf-8")
+
+    assert "Allow: /api/images/\nDisallow: /" in caddyfile
+    assert '@crawlable path /feeds/* /news/* /api/images/*' not in caddyfile
+    assert "Allow: /api/images/" in smoke_test
+    assert '"$API_BASE_URL/api/images/1"' in smoke_test
+    assert "HEAD /api/images/1 answered 405" in smoke_test
+    assert "x-robots-tag: noindex" in smoke_test
 
 
 def test_deploy_parameterizes_and_verifies_frontend_site_url() -> None:

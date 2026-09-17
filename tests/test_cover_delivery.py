@@ -87,3 +87,33 @@ def test_a_provider_url_is_not_rewritten(
     payload = client.get("/api/public/posts/latest").json()["item"]
 
     assert payload["image_url"] == external
+
+
+def test_a_stored_cover_answers_get_and_head(
+    settings, service: AINewsService, sample_raw_items, monkeypatch
+) -> None:
+    """Telegram may probe HEAD before GET; 405 is reported as a fetch failure.
+
+    `@app.get` on this stack does not register HEAD. The cover route has to
+    list both methods, keep the same type and length on HEAD, and send no body.
+    """
+
+    _stub_cover(service, monkeypatch, "data:image/png;base64,Q09WRVI=")
+    draft = service.ingest_and_prepare(sample_raw_items)
+    stored = service.db.conn.execute(
+        "SELECT image_url FROM post_drafts WHERE draft_id = ?", (draft.draft_id,)
+    ).fetchone()
+    image_path = stored["image_url"]
+    client = TestClient(build_app(settings=settings, service=service))
+
+    fetched = client.get(image_path)
+    probed = client.head(image_path)
+
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.headers["content-type"].startswith("image/")
+    assert len(fetched.content) > 0
+    assert probed.status_code == 200, probed.text
+    assert probed.content == b""
+    assert probed.headers["content-type"] == fetched.headers["content-type"]
+    assert probed.headers["content-length"] == fetched.headers["content-length"]
+    assert client.head("/api/images/999999").status_code == 404
