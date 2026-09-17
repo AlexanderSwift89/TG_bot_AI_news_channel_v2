@@ -1724,9 +1724,9 @@ class Database:
         return str(row["first"]) if row is not None and row["first"] else None
 
     def usage_breakdown(
-        self, from_day: str, to_day: str, actor: str | None = None
+        self, from_at: str, to_at: str, actor: str | None = None
     ) -> list[sqlite3.Row]:
-        """Sums per (category, provider, model, currency, status) for a day range."""
+        """Sums per (category, provider, model, currency, status) for a UTC range `[from_at, to_at)`."""
 
         query = """
             SELECT category, provider, model, currency, status,
@@ -1738,46 +1738,58 @@ class Database:
                    SUM(COALESCE(output_tokens, 0)) AS output_tokens,
                    SUM(units) AS images
             FROM generation_usage
-            WHERE local_day BETWEEN ? AND ?
+            WHERE created_at >= ? AND created_at < ?
         """
-        params: list[object] = [from_day, to_day]
+        params: list[object] = [from_at, to_at]
         if actor is not None:
             query += " AND actor = ?"
             params.append(actor)
         query += " GROUP BY category, provider, model, currency, status"
         return self.conn.execute(query, params).fetchall()
 
-    def usage_by_day(
-        self, from_day: str, to_day: str, actor: str | None = None
-    ) -> list[sqlite3.Row]:
-        """Sums per (local_day, currency) for a day range -- the spend timeline."""
-
-        query = """
-            SELECT local_day, currency, COUNT(*) AS calls,
-                   SUM(COALESCE(cost_micros, 0)) AS cost_micros,
-                   SUM(cost_micros IS NULL AND status IN ('ok', 'empty')) AS unpriced
-            FROM generation_usage
-            WHERE local_day BETWEEN ? AND ?
-        """
-        params: list[object] = [from_day, to_day]
-        if actor is not None:
-            query += " AND actor = ?"
-            params.append(actor)
-        query += " GROUP BY local_day, currency ORDER BY local_day"
-        return self.conn.execute(query, params).fetchall()
-
-    def usage_by_actor(self, from_day: str, to_day: str) -> list[sqlite3.Row]:
+    def usage_by_actor(self, from_at: str, to_at: str) -> list[sqlite3.Row]:
         return self.conn.execute(
             """
             SELECT actor, currency, COUNT(*) AS calls,
                    SUM(COALESCE(cost_micros, 0)) AS cost_micros
             FROM generation_usage
-            WHERE local_day BETWEEN ? AND ?
+            WHERE created_at >= ? AND created_at < ?
             GROUP BY actor, currency
             ORDER BY actor
             """,
-            (from_day, to_day),
+            (from_at, to_at),
         ).fetchall()
+
+    def usage_unpriced(
+        self, from_at: str, to_at: str, actor: str | None = None
+    ) -> list[sqlite3.Row]:
+        """Successful calls in a UTC range that have tokens or images but no cost.
+
+        The rows the tab marks "no rate"; the report works out from the price
+        list why each one could not be priced, so the badge can say what to add.
+        """
+
+        query = """
+            SELECT created_at, category, provider, model,
+                   input_tokens, input_cached_tokens, output_tokens, units
+            FROM generation_usage
+            WHERE created_at >= ? AND created_at < ?
+              AND cost_micros IS NULL AND status IN ('ok', 'empty')
+        """
+        params: list[object] = [from_at, to_at]
+        if actor is not None:
+            query += " AND actor = ?"
+            params.append(actor)
+        query += " ORDER BY created_at"
+        return self.conn.execute(query, params).fetchall()
+
+    def usage_models(self) -> list[tuple[str, str]]:
+        """Every (provider, model) the ledger has ever billed, for the rate form's list."""
+
+        rows = self.conn.execute(
+            "SELECT DISTINCT provider, model FROM generation_usage WHERE model <> '' ORDER BY provider, model"
+        ).fetchall()
+        return [(str(row["provider"]), str(row["model"])) for row in rows]
 
     def usage_totals(self, from_day: str, to_day: str, actor: str | None = None) -> list[sqlite3.Row]:
         query = """

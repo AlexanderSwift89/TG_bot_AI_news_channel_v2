@@ -32,7 +32,16 @@ from app.usage_pricing import (
     format_micros,
     select_rates,
 )
-from app.usage_reports import period_for
+from app.usage_reports import (
+    REASON_NO_RATE,
+    REASON_RATE_LATER,
+    REASON_WINDOW,
+    period_for,
+    range_between,
+    range_for_period,
+    summary,
+    unpriced_reasons,
+)
 from app.usage_tracking import (
     STATUS_EMPTY,
     STATUS_FAILED,
@@ -323,7 +332,7 @@ def test_an_unknown_model_is_unpriced_rather_than_free() -> None:
     row_id = db.insert_usage(record)
     row = db.conn.execute("SELECT currency, cost_micros FROM generation_usage WHERE id = ?", (row_id,)).fetchone()
     assert row["currency"] is None and row["cost_micros"] is None
-    breakdown = db.usage_breakdown("2000-01-01", "2100-01-01")
+    breakdown = db.usage_breakdown("2000-01-01T00:00:00", "2100-01-01T00:00:00")
     assert int(breakdown[0]["unpriced"]) == 1
 
 
@@ -414,61 +423,151 @@ def _ledger_with_days(days: list[tuple[str, int]]) -> Database:
     return db
 
 
-def test_a_month_breaks_down_by_day_and_the_rows_add_up_to_the_period() -> None:
-    from app.usage_reports import summary, timeline
+def _range(granularity: str, anchor: date, *, now: datetime, bucket: str | None = None, since: str | None = None):
+    return range_for_period(
+        period_for(granularity, anchor), bucket=bucket, timezone="Europe/Moscow",
+        now_utc=now, today=now.date(), since=since,
+    )
 
+
+def test_a_month_breaks_down_by_day_and_the_rows_add_up_to_the_range() -> None:
     db = _ledger_with_days([("2026-06-01", 2), ("2026-06-15", 3), ("2026-06-30", 1)])
-    period = period_for("month", date(2026, 6, 10))
-    rows = timeline(db, period, actor=None, today=date(2026, 9, 15))
+    spend_range = _range("month", date(2026, 6, 10), now=datetime(2026, 9, 15, 12), since="2026-06-01")
+    whole = summary(db, spend_range, actor=None, timezone="Europe/Moscow", include_actors=False)
+    rows = whole["by_period"]
     assert [r["key"] for r in rows][:2] == ["2026-06-01", "2026-06-02"]
     assert len(rows) == 30, "a past month lists every day, idle ones included"
     by_key = {r["key"]: r for r in rows}
     assert by_key["2026-06-01"]["totals"] == {"RUB": "4.000000"}
     assert by_key["2026-06-02"]["totals"] == {} and by_key["2026-06-02"]["calls"] == 0
     total = sum(int(r["totals"].get("RUB", "0").replace(".", "")) for r in rows)
-    whole = summary(db, period, actor=None, today=date(2026, 9, 15), include_actors=False)
     assert total == int(whole["totals"]["RUB"].replace(".", ""))
-    assert whole["by_period"] == rows
+    assert whole["period"] == {
+        "granularity": "month", "key": "2026-06", "from": "2026-06-01", "to": "2026-06-30",
+        "from_at": "2026-06-01T00:00", "to_at": "2026-07-01T00:00", "bucket": "day",
+        "timezone": "Europe/Moscow", "is_current": False,
+    }
+    assert whole["unpriced_reasons"] == []
 
 
-def test_a_year_breaks_down_by_month_up_to_today_only() -> None:
-    from app.usage_reports import timeline
-
+def test_a_year_breaks_down_by_month_from_tracking_start_up_to_now_only() -> None:
     db = _ledger_with_days([("2026-02-03", 1), ("2026-09-01", 2)])
-    period = period_for("year", date(2026, 9, 15))
-    rows = timeline(db, period, actor=None, today=date(2026, 9, 15))
+    spend_range = _range("year", date(2026, 9, 15), now=datetime(2026, 9, 15, 12), since="2026-02-03")
+    rows = summary(db, spend_range, actor=None, timezone="Europe/Moscow", include_actors=False)["by_period"]
     assert [r["key"] for r in rows] == [f"2026-{m:02d}" for m in range(2, 10)], (
         "months before tracking began are not rows; months after today are not either"
     )
     assert rows[0]["totals"] == {"RUB": "2.000000"} and rows[7]["totals"] == {"RUB": "4.000000"}
-    assert all(r["granularity"] == "month" for r in rows)
+    assert spend_range.is_current and spend_range.bucket == "month"
 
 
-def test_a_week_breaks_down_by_day_and_a_day_has_no_breakdown() -> None:
-    from app.usage_reports import timeline
-
+def test_a_week_breaks_down_by_day_and_a_day_by_the_hour_and_the_reader_may_pick_the_bucket() -> None:
     db = _ledger_with_days([("2026-09-14", 1)])
-    week = period_for("week", date(2026, 9, 15))
-    rows = timeline(db, week, actor=None, today=date(2026, 9, 15))
+    now = datetime(2026, 9, 15, 9)  # 12:00 in Moscow
+    week = _range("week", date(2026, 9, 15), now=now)
+    rows = summary(db, week, actor=None, timezone="Europe/Moscow", include_actors=False)["by_period"]
     assert [r["key"] for r in rows] == ["2026-09-14", "2026-09-15"], "future days are not rows of zeros"
-    assert timeline(db, period_for("day", date(2026, 9, 15)), actor=None, today=date(2026, 9, 15)) == []
+    day = _range("day", date(2026, 9, 15), now=now)
+    hours = summary(db, day, actor=None, timezone="Europe/Moscow", include_actors=False)["by_period"]
+    assert [r["key"] for r in hours] == [f"2026-09-15T{h:02d}:00" for h in range(0, 13)]
+    hourly_week = _range("week", date(2026, 9, 15), now=now, bucket="hour")
+    assert hourly_week.bucket == "hour"
 
 
 def test_a_leap_february_lists_29_days_and_a_moderator_sees_only_their_own_parts() -> None:
-    from app.usage_reports import timeline
-
     db = _ledger_with_days([("2028-02-01", 1), ("2028-02-29", 1)])
     db.insert_usage(UsageRecord(
         call_id="mine", kind="image_generation", provider="yandexart", model="aliceai-image-art-3.0",
         status=STATUS_OK, units=1, actor="moderator:ivan", created_at="2028-02-10T09:00:00",
     ))
-    period = period_for("month", date(2028, 2, 15))
-    everyone = timeline(db, period, actor=None, today=date(2029, 1, 1))
-    assert len(everyone) == 29 and everyone[-1]["key"] == "2028-02-29"
-    assert sum(int(r["calls"]) for r in everyone) == 3
-    own = timeline(db, period, actor="moderator:ivan", today=date(2029, 1, 1))
-    assert [r["key"] for r in own if r["calls"]] == ["2028-02-10"]
-    assert own[9]["totals"] == {"RUB": "2.000000"}
+    spend_range = _range("month", date(2028, 2, 15), now=datetime(2029, 1, 1))
+    everyone = summary(db, spend_range, actor=None, timezone="Europe/Moscow", include_actors=True)
+    assert len(everyone["by_period"]) == 29 and everyone["by_period"][-1]["key"] == "2028-02-29"
+    assert sum(int(r["calls"]) for r in everyone["by_period"]) == 3
+    assert {a["actor"] for a in everyone["by_actor"]} == {"unknown", "moderator:ivan"}
+    own = summary(db, spend_range, actor="moderator:ivan", timezone="Europe/Moscow", include_actors=False)
+    assert [r["key"] for r in own["by_period"] if r["calls"]] == ["2028-02-10"]
+    assert own["by_period"][9]["totals"] == {"RUB": "2.000000"}
+    assert own["calls"]["total"] == 1 and own["by_category"][0]["images"] == 1
+
+
+def test_a_named_range_is_half_open_and_its_breakdowns_agree_with_its_buckets() -> None:
+    db = _ledger_with_days([("2026-09-14", 2), ("2026-09-15", 1)])
+    # 15 September, 00:00-13:00 Moscow: the 14th is out, the 15th's 12:00 call is in.
+    spend_range = range_between(
+        datetime(2026, 9, 14, 21), datetime(2026, 9, 15, 10), bucket="hour",
+        timezone="Europe/Moscow", now_utc=datetime(2026, 9, 15, 10, 30),
+    )
+    body = summary(db, spend_range, actor=None, timezone="Europe/Moscow", include_actors=False)
+    assert body["period"]["granularity"] == "range" and body["period"]["key"] == "2026-09-15T00:00/2026-09-15T13:00"
+    assert body["period"]["from"] == "2026-09-15" and body["period"]["to"] == "2026-09-15"
+    assert body["period"]["is_current"] is False
+    assert body["calls"]["total"] == 1
+    assert sum(int(p["calls"]) for p in body["by_period"]) == body["calls"]["total"]
+    assert len(body["by_period"]) == 13
+    assert body["by_category"][0]["totals"] == body["totals"] == {"RUB": "2.000000"}
+
+
+def test_unpriced_reasons_name_the_missing_unit_and_the_date_a_rate_must_start_from() -> None:
+    db = Database(":memory:")
+    db.init_schema()
+    db.register_local_date("Europe/Moscow")
+    db.seed_usage_rates()
+    db.seed_usage_rates([
+        Rate("deepseek", "peak-only", UNIT_INPUT, "USD", 1_000_000, "2020-01-01T00:00:00", "peak"),
+        Rate("deepseek", "peak-only", UNIT_OUTPUT, "USD", 1_000_000, "2020-01-01T00:00:00", "peak"),
+    ])
+    for call_id, model, created in (
+        ("unknown-1", "deepseek-v9", "2026-09-15T03:00:00"),
+        ("unknown-2", "deepseek-v9", "2026-09-16T03:00:00"),
+        ("early", "deepseek-v4-flash", "2026-09-10T03:00:00"),
+        ("offpeak", "peak-only", "2026-09-15T12:00:00"),
+        ("priced", "deepseek-v4-flash", "2026-09-15T03:00:00"),
+    ):
+        db.insert_usage(UsageRecord(
+            call_id=call_id, kind="post_summary", provider="deepseek", model=model, status=STATUS_OK,
+            input_tokens=10, output_tokens=10, created_at=created,
+        ))
+    spend_range = range_between(
+        datetime(2026, 9, 1), datetime(2026, 9, 30), bucket="day", timezone="Europe/Moscow",
+        now_utc=datetime(2026, 9, 30),
+    )
+    reasons = unpriced_reasons(db, spend_range, actor=None, timezone="Europe/Moscow")
+    by_model = {r["model"]: r for r in reasons}
+    assert set(by_model) == {"deepseek-v9", "deepseek-v4-flash", "peak-only"}
+    unknown = by_model["deepseek-v9"]
+    assert unknown["reason"] == REASON_NO_RATE and unknown["units"] == [UNIT_INPUT, UNIT_OUTPUT]
+    # Moments are the desk's wall clock: 03:00 UTC is 06:00 in Moscow.
+    assert unknown["calls"] == 2 and unknown["first_at"] == "2026-09-15T06:00" and unknown["last_at"] == "2026-09-16T06:00"
+    early = by_model["deepseek-v4-flash"]
+    assert early["reason"] == REASON_RATE_LATER and early["rate_from"] == "2026-09-14T03:00"
+    assert early["units"] == [UNIT_INPUT, UNIT_OUTPUT] and early["calls"] == 1
+    window = by_model["peak-only"]
+    assert window["reason"] == REASON_WINDOW and window["window"] == "offpeak"
+    body = summary(db, spend_range, actor=None, timezone="Europe/Moscow", include_actors=False)
+    assert body["calls"]["unpriced"] == 4 and len(body["unpriced_reasons"]) == 3
+    # A model with a rate for every call has nothing to explain.
+    later = range_between(
+        datetime(2026, 9, 15), datetime(2026, 9, 15, 6), bucket="hour", timezone="Europe/Moscow",
+        now_utc=datetime(2026, 9, 30),
+    )
+    assert [r["model"] for r in unpriced_reasons(db, later, actor=None, timezone="Europe/Moscow")] == ["deepseek-v9"]
+
+
+def test_the_rate_form_lists_the_configured_model_first_then_the_ledger_and_the_price_list() -> None:
+    from app.usage_reports import model_choices
+
+    db = Database(":memory:")
+    db.init_schema()
+    db.seed_usage_rates()
+    db.insert_usage(UsageRecord(
+        call_id="c", kind="post_summary", provider="gigachat", model="GigaChat-2-Pro", status=STATUS_OK,
+        input_tokens=1, output_tokens=1,
+    ))
+    choices = model_choices(db, db.list_usage_rates(), {"gigachat": "GigaChat-Max", "deepseek": "deepseek-v4-flash"})
+    assert choices["gigachat"] == ["GigaChat-Max", "GigaChat-2-Pro", "GigaChat-2-Max"]
+    assert choices["deepseek"][0] == "deepseek-v4-flash" and "deepseek-v4-pro" in choices["deepseek"]
+    assert "*" not in choices["yandexart"] and choices["yandexart"] == ["aliceai-image-art-3.0"]
 
 
 # --- Service: attribution -------------------------------------------------------
@@ -645,22 +744,39 @@ def test_the_admin_sees_every_actor_and_the_moderator_only_themselves(spend_app,
     from app.time_utils import local_date_from_utc, utc_now_naive
 
     today = local_date_from_utc(utc_now_naive().isoformat(), settings.timezone)
-    assert body["period"] == {
-        "granularity": "day", "key": "2026-09-14", "from": "2026-09-14", "to": "2026-09-14",
-        "is_current": today == "2026-09-14",
-    }
+    period = body["period"]
+    assert (period["granularity"], period["key"], period["from"], period["to"]) == ("day", "2026-09-14", "2026-09-14", "2026-09-14")
+    assert period["from_at"] == "2026-09-14T00:00" and period["bucket"] == "hour"
+    assert period["is_current"] == (today == "2026-09-14")
     assert body["calls"]["total"] == 4
     assert {a["actor"] for a in body["by_actor"]} == {"scheduler", "moderator:editor.two", "admin:moderator"}
     assert {c["category"] for c in body["by_category"]} == {"text", "image"}
     assert set(body["totals"]) == {"USD", "RUB"}
     assert body["totals"]["RUB"] == "2.230000"
-    assert body["by_period"] == [], "a single day has no breakdown"
+    assert body["unpriced_reasons"] == []
+    # A day is broken down by the hour; the 12:00 UTC calls sit in the 15:00 Moscow bucket.
+    assert [p["key"] for p in body["by_period"]][:2] == ["2026-09-14T00:00", "2026-09-14T01:00"]
+    assert sum(int(p["calls"]) for p in body["by_period"]) == 4
+    assert next(p for p in body["by_period"] if p["calls"])["key"] == "2026-09-14T15:00"
     month = admin.get("/api/moderation/usage/summary", params={"granularity": "month", "anchor": "2026-09-14"}).json()
     # The ledger's first row is the 14th, so the month's timeline starts there.
+    assert month["period"]["bucket"] == "day" and month["period"]["from"] == "2026-09-14"
     assert [row["key"] for row in month["by_period"]][0] == "2026-09-14"
     assert month["by_period"][0]["calls"] == 4
     # (12:00 UTC on a Monday is off-peak for DeepSeek: 1.6M in at $0.15 + 160k out at $0.60.)
     assert body["totals"]["USD"] == format_micros(1_600_000 * 150_000 // MICRO + 160_000 * 600_000 // MICRO)
+    # The chart's own fields name the range directly; a bare date is the whole day.
+    named = admin.get("/api/moderation/usage/summary", params={"from": "2026-09-14", "to": "2026-09-14", "bucket": "hour"})
+    assert named.status_code == 200, named.text
+    assert named.json()["period"]["granularity"] == "range" and named.json()["period"]["to_at"] == "2026-09-15T00:00"
+    assert len(named.json()["by_period"]) == 24 and named.json()["calls"]["total"] == 4
+    assert named.json()["totals"] == body["totals"]
+    both = admin.get("/api/moderation/usage/summary", params={"granularity": "day", "from": "2026-09-14"})
+    assert both.status_code == 422
+    # A current year by the hour is fine (it starts where tracking began and ends now); a
+    # named range of eight months by the hour is more points than a chart can show.
+    assert admin.get("/api/moderation/usage/summary", params={"granularity": "year", "bucket": "hour", "anchor": "2026-09-14"}).status_code == 200
+    assert admin.get("/api/moderation/usage/summary", params={"from": "2026-01-01", "to": "2026-09-01", "bucket": "hour"}).status_code == 422
 
     moderator = _moderator(spend_app, service, sign_in)
     response = moderator.get("/api/moderation/usage/summary", params={"granularity": "day", "anchor": "2026-09-14", "actor": "scheduler"})
@@ -716,6 +832,10 @@ def test_the_summary_refuses_a_bad_granularity_and_a_far_anchor(spend_app, setti
     assert admin.get("/api/moderation/usage/summary", params={"granularity": "decade"}).status_code == 422
     assert admin.get("/api/moderation/usage/summary", params={"anchor": "2019-01-01"}).status_code == 422
     assert admin.get("/api/moderation/usage/summary", params={"anchor": "not-a-date"}).status_code == 422
+    assert admin.get("/api/moderation/usage/summary", params={"bucket": "minute"}).status_code == 422
     rates = admin.get("/api/moderation/usage/rates")
     assert rates.status_code == 200
     assert any(r["provider"] == "yandexart" and r["price"] == "2.230000" for r in rates.json()["rates"])
+    models = rates.json()["models"]
+    assert models["gigachat"][0] == settings.gigachat_model and models["deepseek"][0] == settings.deepseek_model
+    assert models["yandexart"] == [settings.yandex_art_model]

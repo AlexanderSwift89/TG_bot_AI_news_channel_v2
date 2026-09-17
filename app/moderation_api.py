@@ -3999,49 +3999,9 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                 _usage_actor_filter(auth, None),
             )
 
-    @app.get("/api/moderation/usage/summary")
-    def moderation_usage_summary(
-        granularity: str = Query(default="month"),
-        anchor: str | None = Query(default=None, max_length=10),
-        actor: str | None = Query(default=None, max_length=128),
-        auth: AuthContext = Depends(moderator_account_auth),
-    ) -> dict[str, object]:
-        if granularity not in usage_reports.GRANULARITIES:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="granularity must be one of day, week, month, year",
-            )
-        period = usage_reports.period_for(granularity, _usage_anchor(anchor))
-        is_admin = has_permission(auth.role, ROLE_ADMIN)
-        with service.db.lock:
-            return usage_reports.summary(
-                service.db,
-                period,
-                actor=_usage_actor_filter(auth, actor),
-                today=date.fromisoformat(desk_today()),
-                include_actors=is_admin and not (actor or "").strip(),
-            )
+    def _usage_range_bounds(from_at: str, to_at: str) -> tuple[datetime, datetime]:
+        """Local `from` / `to` fields as naive-UTC bounds; the defaults are the last 30 days."""
 
-    @app.get("/api/moderation/usage/series")
-    def moderation_usage_series(
-        bucket: str = Query(default="day"),
-        from_at: str = Query(default="", alias="from", max_length=19),
-        to_at: str = Query(default="", alias="to", max_length=19),
-        actor: str | None = Query(default=None, max_length=128),
-        auth: AuthContext = Depends(moderator_account_auth),
-    ) -> dict[str, object]:
-        """Spend over time for the chart, in local hours, days, months or years.
-
-        `from`/`to` are local wall-clock moments (`YYYY-MM-DDTHH:MM`) or dates;
-        the defaults are the last 30 days. The number of buckets is capped
-        before any query runs, so an hourly year is a 422, not a stall.
-        """
-
-        if bucket not in usage_reports.SERIES_BUCKETS:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="bucket must be one of hour, day, month, year",
-            )
         now_utc = utc_now_naive()
         try:
             end = parse_local_datetime(to_at, settings.timezone) if to_at.strip() else now_utc + timedelta(minutes=1)
@@ -4064,11 +4024,101 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"the range must run forward, from {USAGE_EARLIEST_DAY.isoformat()} at the earliest to tomorrow",
             )
+        return start, end
+
+    def _usage_bucket(bucket: str) -> str:
+        if bucket and bucket not in usage_reports.SERIES_BUCKETS:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="bucket must be one of hour, day, month, year",
+            )
+        return bucket
+
+    def _usage_points_within_limit(start: datetime, end: datetime, bucket: str) -> None:
         if usage_reports.series_points(start, end, bucket, settings.timezone) > usage_reports.SERIES_MAX_POINTS:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"too many points: at most {usage_reports.SERIES_MAX_POINTS} buckets per chart",
             )
+
+    @app.get("/api/moderation/usage/summary")
+    def moderation_usage_summary(
+        granularity: str = Query(default=""),
+        anchor: str | None = Query(default=None, max_length=10),
+        from_at: str = Query(default="", alias="from", max_length=19),
+        to_at: str = Query(default="", alias="to", max_length=19),
+        bucket: str = Query(default=""),
+        actor: str | None = Query(default=None, max_length=128),
+        auth: AuthContext = Depends(moderator_account_auth),
+    ) -> dict[str, object]:
+        """The tab's summary for one range: totals, chart buckets, breakdowns, unpriced reasons.
+
+        The range is either a calendar period (`granularity` + `anchor`: a tile
+        or an arrow; the current period ends now) or the chart's own `from` /
+        `to` fields (local moments, `YYYY-MM-DDTHH:MM` or dates). `bucket`
+        picks the breakdown -- hour, day, month or year -- and defaults per
+        period: a day by the hour, a week or a month by the day, a year by the
+        month. The response names the resolved range, so the fields can show it.
+        """
+
+        bucket = _usage_bucket(bucket)
+        now_utc = utc_now_naive()
+        today = date.fromisoformat(desk_today())
+        if from_at.strip() or to_at.strip():
+            if granularity:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="pass either granularity and anchor or from and to, not both",
+                )
+            start, end = _usage_range_bounds(from_at, to_at)
+            spend_range = usage_reports.range_between(
+                start, end, bucket=bucket or "day", timezone=settings.timezone, now_utc=now_utc,
+            )
+        else:
+            granularity = granularity or "month"
+            if granularity not in usage_reports.GRANULARITIES:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="granularity must be one of day, week, month, year",
+                )
+            period = usage_reports.period_for(granularity, _usage_anchor(anchor))
+            with service.db.lock:
+                since = service.db.usage_tracking_since()
+            spend_range = usage_reports.range_for_period(
+                period, bucket=bucket or None, timezone=settings.timezone,
+                now_utc=now_utc, today=today, since=since,
+            )
+        _usage_points_within_limit(spend_range.from_utc, spend_range.to_utc, spend_range.bucket)
+        is_admin = has_permission(auth.role, ROLE_ADMIN)
+        with service.db.lock:
+            return usage_reports.summary(
+                service.db,
+                spend_range,
+                actor=_usage_actor_filter(auth, actor),
+                timezone=settings.timezone,
+                include_actors=is_admin and not (actor or "").strip(),
+            )
+
+    @app.get("/api/moderation/usage/series")
+    def moderation_usage_series(
+        bucket: str = Query(default="day"),
+        from_at: str = Query(default="", alias="from", max_length=19),
+        to_at: str = Query(default="", alias="to", max_length=19),
+        actor: str | None = Query(default=None, max_length=128),
+        auth: AuthContext = Depends(moderator_account_auth),
+    ) -> dict[str, object]:
+        """Spend over time alone, in local hours, days, months or years.
+
+        The same buckets the summary carries in `by_period`, for a caller that
+        wants only the chart. `from`/`to` are local wall-clock moments
+        (`YYYY-MM-DDTHH:MM`) or dates; the defaults are the last 30 days. The
+        number of buckets is capped before any query runs, so an hourly year is
+        a 422, not a stall.
+        """
+
+        bucket = _usage_bucket(bucket) or "day"
+        start, end = _usage_range_bounds(from_at, to_at)
+        _usage_points_within_limit(start, end, bucket)
         with service.db.lock:
             return usage_reports.series(
                 service.db, start, end, bucket,
@@ -4078,9 +4128,16 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
 
     @app.get("/api/moderation/usage/rates", dependencies=[Depends(moderator_account_auth)])
     def moderation_usage_rates() -> dict[str, object]:
+        configured = {
+            "deepseek": settings.deepseek_model,
+            "gigachat": settings.gigachat_model,
+            "yandexart": settings.yandex_art_model,
+        }
         with service.db.lock:
+            rates = service.db.list_usage_rates()
             return {
-                "rates": usage_reports.rates_payload(service.db.list_usage_rates()),
+                "rates": usage_reports.rates_payload(rates),
+                "models": usage_reports.model_choices(service.db, rates, configured),
                 "checks": usage_rate_sync.freshness(service.db, settings),
                 "sync_hours": settings.usage_rates_sync_hours,
                 "stale_hours": settings.usage_rates_stale_hours,

@@ -92,14 +92,15 @@
       (справочник цен и пометка GigaChat), `docs/deployment/05-acceptance-ui.ru.md`
       (вкладка и чеклист), `docs/manual-scenarios-checklist.md` (сценарий с живыми ключами).
 
-- [x] T14. Разбивка периода по времени: `Database.usage_by_day`, `usage_reports.timeline`
-      (неделя/месяц — по дням, год — по месяцам, без частей до начала учёта и после сегодня),
-      поле `by_period` в `summary`, блок «По дням» / «По месяцам» первым под плитками.
+- [x] T14. Разбивка периода по времени: поле `by_period` в `summary` — непрерывный ряд
+      интервалов агрегации (`usage_reports.series`) за диапазон сводки; блок под графиком
+      называется по агрегации и листается страницами. (Первая редакция — календарная
+      `timeline` по дням / месяцам — заменена в T18.)
       Причина: четыре плитки говорят «сколько», но не «когда»; сумма строк обязана сходиться
       с итогом периода — это первое, что проверит владелец.
-      Проверка: `::test_a_month_breaks_down_by_day_and_the_rows_add_up_to_the_period`,
-      `::test_a_year_breaks_down_by_month_up_to_today_only`,
-      `::test_a_week_breaks_down_by_day_and_a_day_has_no_breakdown`.
+      Проверка: `::test_a_month_breaks_down_by_day_and_the_rows_add_up_to_the_range`,
+      `::test_a_year_breaks_down_by_month_from_tracking_start_up_to_now_only`,
+      `::test_a_week_breaks_down_by_day_and_a_day_by_the_hour_and_the_reader_may_pick_the_bucket`.
 
 - [x] T15. Актуальность цен: `app/usage_rate_sync.py` (разбор таблицы DeepSeek, JSON-фиды,
       `check_provider` с fetch вне лока, `check_if_due`, `freshness`), таблица
@@ -130,6 +131,40 @@
       агрегация час / день / месяц / год, переключение валюты, подсказка при наведении.
       Проверка: `::test_the_series_buckets_local_hours_and_fills_the_gaps`,
       `::test_the_series_endpoint_validates_and_filters`, ручная проверка на 1100 и 390 px.
+
+- [x] T18. Один период на всю вкладку: `usage_reports.Range`, `range_for_period` (текущий
+      период до «сейчас», начало не раньше первой строки леджера, агрегация по умолчанию —
+      час / день / день / месяц) и `range_between`; `Database.usage_breakdown` /
+      `usage_by_actor` по диапазону `created_at`; `GET /api/moderation/usage/summary`
+      принимает `granularity`+`anchor` либо `from`+`to`, всегда `bucket`, отвечает
+      `period.from_at/to_at/bucket`; в кабинете график и все блоки строятся из одной
+      сводки, поля «С» / «По» / «Агрегация» показывают использованный диапазон, стрелки
+      сдвигают календарный период или диапазон на его длину; блок по времени — «По часам» /
+      «По дням» / «По месяцам» / «По годам», от новых к старым, 5 / 10 / 15 / 20 / 25 на
+      страницу, «Новее» / «Старше».
+      Причина: «По видам» и «По дням» считались за период плиток, а график — за поля «С» /
+      «По»; два периода на одном экране расходились в цифрах.
+      Проверка: `tests/test_usage_ledger.py::test_a_named_range_is_half_open_and_its_breakdowns_agree_with_its_buckets`,
+      `::test_the_admin_sees_every_actor_and_the_moderator_only_themselves` (оба способа
+      задать диапазон, `422` на оба сразу и на превышение точек), ручная проверка
+      пагинации и синхронизации полей на 1400 и 375 px.
+
+- [x] T19. Причины «нет тарифа»: `Database.usage_unpriced`, `usage_reports.unpriced_reasons`
+      (`no_rate` / `rate_later` с `rate_from` / `window` / `no_tokens` / `currency_mix`,
+      моменты в местном времени), поле `unpriced_reasons` в сводке; в кабинете подсказка
+      при наведении и фокусе на пометке (одна фиксированная подсказка, не обрезается
+      карточкой), у администратора клик заполняет форму тарифа.
+      Причина: пометка «нет тарифа» говорила «что», но не «почему» и «что сделать».
+      Проверка: `::test_unpriced_reasons_name_the_missing_unit_and_the_date_a_rate_must_start_from`.
+
+- [x] T20. Модель в форме тарифа — выпадающий список: `usage_reports.model_choices`
+      (конфигурация → леджер → справочник, без `*`), поле `models` в
+      `GET /api/moderation/usage/rates`; `<select>` с пунктами «любая модель провайдера (*)»
+      и «другая модель…» (текстовое поле), смена провайдера подставляет единицу и валюту.
+      Причина: id модели набирали руками и ошибались в регистре — вызовы оставались без
+      тарифа.
+      Проверка: `::test_the_rate_form_lists_the_configured_model_first_then_the_ledger_and_the_price_list`,
+      `::test_the_summary_refuses_a_bad_granularity_and_a_far_anchor` (`models` в ответе).
 
 - [ ] T13. Прогнать сценарий «generation spend ledger» из `docs/manual-scenarios-checklist.md`
       на живых ключах и сверить с кабинетами провайдеров. **Открыто: владелец — тратит деньги.**

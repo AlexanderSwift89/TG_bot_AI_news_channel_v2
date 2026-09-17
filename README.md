@@ -146,8 +146,8 @@ Canonical Stage 1 API:
 - `GET /api/moderation/schedule`, `POST /api/moderation/schedule`, `POST /api/moderation/schedule/reset` - read, change and drop the service-wide publication time (see "Publication time" below). `POST` takes `{"publish_time": "HH:MM"}` (`00:00`–`23:59`) in the service `TIMEZONE` and returns `422` for anything that is not a valid time; `reset` deletes the stored value and returns to `PUBLISH_TIME` from `.env`. The payload also carries `env_publish_time`, `is_custom`, `updated_at`, `updated_by` and the derived `draft_window_opens_at`.
 - `GET /api/moderation/providers`, `POST /api/moderation/providers` - read and change the networks used for generation. The body accepts `content_provider` (`auto|deepseek|gigachat|local`) and/or `image_provider` (`auto|yandexart|local`); at least one is required. Returns `422` for an unknown value, `409` for a provider whose API key is not configured.
 - `GET /api/moderation/topics`, `POST /api/moderation/topics`, `POST /api/moderation/topics/reset` - read, replace and drop the moderator's topic plan (see "Topic configuration" below). `POST` replaces the plan as one document: `topics` (each with `slug`, `label_ru`, `label_en`, `keywords`) and `schedule` mapping weekday `0`-`4` to a slug present in `topics`. Returns `422` with a moderator-readable `detail` for a duplicate or reserved slug, an empty name, a weekday outside Monday-Friday, a missing weekday, or a weekday naming a topic the catalogue does not hold. `reset` deletes the stored plan and returns to the `.env` topics.
-- `GET /api/moderation/usage/overview`, `GET /api/moderation/usage/summary?granularity=day|week|month|year&anchor=YYYY-MM-DD[&actor=…]`, `GET /api/moderation/usage/rates` - the spend ledger (see "Generation spend" below): the four current periods for the tiles, one period broken down over time (`by_period`: days of a week or a month, months of a year — up to today and from the first ledger row), by kind, by provider and model and — for an administrator — by initiator, and the price list in force. Named-account routes: a moderator is always filtered to their own calls (the `actor` parameter is honoured for administrators only) and the shared `X-Moderator-Token` is refused with `403`. Sums are fixed-point strings per currency (`{"USD": "3.180000", "RUB": "1240.000000"}`) and are never added across currencies. `anchor` outside `2024-01-01..tomorrow` or an unknown `granularity` returns `422`.
-- `GET /api/moderation/usage/series?bucket=hour|day|month|year&from=YYYY-MM-DDTHH:MM&to=YYYY-MM-DDTHH:MM[&actor=…]` - spend over time for the chart, contiguous buckets in the service timezone (defaults: the last 30 days by day). At most 1 000 buckets; `from`/`to` outside `2024-01-01..tomorrow`, a backwards range or an unknown bucket returns `422`. Same gate and actor rules as `summary`.
+- `GET /api/moderation/usage/overview`, `GET /api/moderation/usage/summary?granularity=day|week|month|year&anchor=YYYY-MM-DD[&bucket=…]` or `?from=YYYY-MM-DDTHH:MM&to=YYYY-MM-DDTHH:MM&bucket=hour|day|month|year` (`[&actor=…]` on both), `GET /api/moderation/usage/rates` - the spend ledger (see "Generation spend" below): the four current periods for the tiles; one range — a calendar period (the current one ends now and starts no earlier than the first ledger row) or the moments named by `from`/`to` — with its totals, the same buckets the chart draws (`by_period`, by hour, day, month or year; the default per period is hour / day / day / month), by kind, by provider and model, for an administrator by initiator, and `unpriced_reasons` (per provider and model: which units have no price, whether the price starts after the calls, which billing window lacks one, how many calls and when); and the price list in force plus `models` — the ids the rate form offers per provider. The response's `period` names the resolved range (`from_at`/`to_at`, `bucket`). Named-account routes: a moderator is always filtered to their own calls (the `actor` parameter is honoured for administrators only) and the shared `X-Moderator-Token` is refused with `403`. Sums are fixed-point strings per currency (`{"USD": "3.180000", "RUB": "1240.000000"}`) and are never added across currencies. `anchor` or `from`/`to` outside `2024-01-01..tomorrow`, an unknown `granularity` or `bucket`, both ways of naming the range at once, or more than 1 000 buckets return `422`.
+- `GET /api/moderation/usage/series?bucket=hour|day|month|year&from=YYYY-MM-DDTHH:MM&to=YYYY-MM-DDTHH:MM[&actor=…]` - spend over time alone, the same contiguous buckets `summary` carries in `by_period`, for a caller that wants only the chart (defaults: the last 30 days by day). At most 1 000 buckets; `from`/`to` outside `2024-01-01..tomorrow`, a backwards range or an unknown bucket returns `422`. Same gate and actor rules as `summary`.
 - `POST /api/moderation/usage/rates` - administrator only; appends a hand-entered rate (`{"provider", "model", "unit", "window", "currency", "price", "effective_from", "note"}`), reprices the ledger from its date and journals `usage_rate_added`; a duplicate key or a nonsense field returns `422`. `POST /api/moderation/usage/rates/sync` - administrator only; runs the providers' price check now and journals `usage_rates_checked`. `GET /api/moderation/usage/rates` also carries `checks`: the freshness state per provider.
 - `POST /api/moderation/usage/reprice` - administrator only; takes `{"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}` (at most a year, forward) and recomputes `cost_micros` from the stored tokens with the rates now in force, journalling `usage_repriced`. The way to apply a rate added after the fact.
 - `GET /api/moderation/{draft_id}/events` - moderation history.
@@ -1039,11 +1039,12 @@ time, would lose it. The **Spend / Расходы** tab reads that ledger.
 - **Four tiles** — today, this week, this month, this year — in the service timezone.
   Weeks run Monday–Sunday and are keyed by the Sunday, the same week the digest is built
   for. A period navigator under the tiles pages the blocks below into the past.
-- **How the period's spend is spread over time.** A week or a month is broken down by
-  day, a year by month, each row with its sums and call count; the rows add up to the
-  period's total. Buckets that closed before the first ledger row and buckets after
-  today are not shown — a fresh install's year starts at the month tracking began, and
-  the future is not a row of zeros. A single day has no breakdown.
+- **How the period's spend is spread over time.** The range is broken down by the
+  chosen aggregation — a day by the hour, a week or a month by the day, a year by the
+  month unless the reader picks another — each row with its sums and call count; the
+  rows add up to the range's total. A calendar period that began before the first ledger
+  row starts at that row's day and the current one ends now — a fresh install's year
+  starts at the month tracking began, and the future is not a row of zeros.
 - **Sums stay in the provider's currency** and sit side by side (`1 240 ₽ · $3,18`).
   There is deliberately no total by exchange rate: a rate without a source is an invented
   number. Money is integer micro-units in the database and fixed-point strings in the
@@ -1076,22 +1077,35 @@ time, would lose it. The **Spend / Расходы** tab reads that ledger.
 - **Prices by hand.** An administrator can run the check on demand
   (`POST /api/moderation/usage/rates/sync`) and, when a source is missing or failing,
   enter a price in the tab (`POST /api/moderation/usage/rates`: provider, model, unit,
-  window, currency, price, effective date). The row is appended, the ledger is repriced
-  from its date, and the entry is journalled as `usage_rate_added`. DeepSeek bills by UTC
+  window, currency, price, effective date). The model is picked from a list — the
+  configured model first, then every id the ledger has billed and the price list names,
+  the provider-wide `*`, and a free-text option for an id none of them know. The row is
+  appended, the ledger is repriced from its date, and the entry is journalled as
+  `usage_rate_added`. DeepSeek bills by UTC
   window — peak on weekdays 01:00–04:00 and 06:00–10:00, half price otherwise — so the
   window is part of the rate key; the scheduler's ~03:00 UTC run is peak. Alice AI ART is
   priced per generated image. The built-in GigaChat-2-Max figures come from a third-party
   quote (Sber's tariff pages were unreachable when the feature was built); the tab shows
   the provider as *manual* until an administrator enters the verified price.
-- **The chart.** A line or a histogram of spend over any range (`from`/`to` as local
-  moments), bucketed by hour, day, month or year (`GET /api/moderation/usage/series`), one
-  currency at a time — dollars and roubles never share an axis. Buckets are the desk's
-  wall-clock hours and days; empty buckets are drawn as zeros, calls without a priced sum
-  as a hairline. At most 1 000 buckets per chart: an hourly year is refused, not stalled.
+- **One period for the whole tab.** The chart and every block under it — the rows per
+  bucket, by kind, by provider and model, by initiator — are computed from one range: the
+  one in the chart's *from* / *to* fields at the chosen aggregation. A tile or an arrow
+  puts a calendar period into those fields (a day by the hour, a week or a month by the
+  day, a year by the month; the current period ends now); a quick range or *Show* sends
+  what the fields say. The rows per bucket are listed newest first, 5 / 10 / 15 / 20 / 25
+  per page.
+- **The chart.** A line or a histogram of the range's buckets, one currency at a time —
+  dollars and roubles never share an axis. Buckets are the desk's wall-clock hours and
+  days; empty buckets are drawn as zeros, calls without a priced sum as a hairline. At
+  most 1 000 buckets per chart: eight months by the hour are refused, not stalled.
 - **Honest gaps rather than zeros.** A `200` without `usage` is `no_usage` with a `NULL`
-  cost and a *no usage data* badge; a model id the price list does not know is *no rate*;
-  a request that errored or timed out is counted as *failed* — the provider may have
-  charged for it, nothing confirms it. Only `ok` and `empty` (a 200 with tokens but no
+  cost and a *no usage data* badge; a successful call with no price in force at its moment
+  is *no rate* — hovering the badge explains why per model (no price for these units, a
+  price that only starts later, no price for that billing window, usage without token
+  counts, mixed currencies) with the calls' count and time and the date a new rate row
+  must start from, and an administrator's click fills the rate form with it; a request
+  that errored or timed out is counted as *failed* — the provider may have charged for
+  it, nothing confirms it. Only `ok` and `empty` (a 200 with tokens but no
   text) rows carry money. The `local` provider writes nothing.
 - The owner of each call (`owner_kind`/`owner_id`: draft, digest, surface) is stored but
   not shown; per-post cost was left out of the first version on purpose, and adding it

@@ -2353,6 +2353,78 @@
       background: var(--warn-soft);
       color: var(--warn);
       vertical-align: middle;
+      font-family: inherit;
+      line-height: 1.5;
+    }
+
+    /* A badge with an explanation: the reason opens on hover or focus; an
+       administrator's badge is a button that fills the rate form. */
+    .usage-badge.has-tip {
+      cursor: help;
+      border-style: dashed;
+    }
+
+    button.usage-badge.has-tip { cursor: pointer; }
+
+    .usage-badge.has-tip:hover,
+    .usage-badge.has-tip:focus-visible {
+      background: var(--warn);
+      color: #fff;
+      outline: none;
+    }
+
+    .usage-tip {
+      position: fixed;
+      z-index: 60;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--ink);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1.5;
+      white-space: pre-line;
+      box-shadow: var(--shadow);
+      pointer-events: none;
+    }
+
+    .usage-pager {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 14px;
+      padding: 4px 0 8px;
+      border-bottom: 1px solid var(--border);
+      color: var(--ink-soft);
+      font-size: 12px;
+    }
+
+    .usage-pager-size {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .usage-pager-size .auth-input {
+      width: auto;
+      min-width: 0;
+      padding: 4px 8px;
+      font-size: 12px;
+    }
+
+    .usage-pager-nav {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .usage-pager-nav .usage-chip { padding: 4px 10px; font-size: 12px; }
+
+    .usage-pager-position {
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
     }
 
     .usage-rates { display: grid; gap: 10px; }
@@ -3183,7 +3255,9 @@
                 <option value="yandexart">Alice AI ART</option>
               </select></label>
             <label class="usage-chart-field"><span class="label" data-i18n="usage.rates.field.model">Модель</span>
-              <input class="auth-input" id="usageRateModel" type="text" maxlength="128" placeholder="GigaChat-2-Max" /></label>
+              <select class="auth-input" id="usageRateModel"></select></label>
+            <label class="usage-chart-field hidden" id="usageRateModelCustomField"><span class="label" data-i18n="usage.rates.field.modelCustom">Идентификатор модели</span>
+              <input class="auth-input" id="usageRateModelCustom" type="text" maxlength="128" placeholder="GigaChat-2-Max" /></label>
             <label class="usage-chart-field"><span class="label" data-i18n="usage.rates.field.unit">Единица</span>
               <select class="auth-input" id="usageRateUnit">
                 <option value="input" data-i18n="usage.rates.unit.input">вход</option>
@@ -4198,6 +4272,7 @@
         "usage.period.week": "Неделя",
         "usage.period.month": "Месяц",
         "usage.period.year": "Год",
+        "usage.period.range": "Период",
         "usage.calls.one": "{count} вызов",
         "usage.calls.few": "{count} вызова",
         "usage.calls.many": "{count} вызовов",
@@ -4267,6 +4342,11 @@
         "usage.rates.manualHint": "Новая строка тарифа с даты начала действия; старые строки остаются, леджер пересчитывается с этой даты.",
         "usage.rates.field.provider": "Провайдер",
         "usage.rates.field.model": "Модель",
+        "usage.rates.field.modelCustom": "Идентификатор модели",
+        "usage.rates.anyModelOption": "любая модель провайдера (*)",
+        "usage.rates.customModel": "другая модель…",
+        "usage.rates.fillModel": "Укажите идентификатор модели.",
+        "usage.rates.prefilled": "Форма заполнена: {provider}, {model}, {unit}. Введите цену и нажмите «Добавить тариф».",
         "usage.rates.field.unit": "Единица",
         "usage.rates.field.window": "Окно",
         "usage.rates.field.currency": "Валюта",
@@ -4283,9 +4363,20 @@
         "usage.rates.fillFields": "Заполните модель, цену и дату начала действия.",
         "usage.rates.superseded": "Внимание: с {date} действует более поздняя строка тарифа — введённая цена применяется только до неё. Чтобы заменить текущую цену, укажите сегодняшнюю дату.",
         "usage.how.autoCheck": "Цены DeepSeek сверяются с его страницей тарифов раз в сутки; у GigaChat и Alice AI ART машинного источника нет — их цены вводит администратор.",
-        "usage.group.byDay": "По дням",
-        "usage.group.byMonth": "По месяцам",
         "usage.timeline.idle": "вызовов не было",
+        "usage.timeline.pageSize": "Показывать по",
+        "usage.timeline.pageOf": "{from}–{to} из {total}",
+        "usage.timeline.newer": "Новее",
+        "usage.timeline.older": "Старше",
+        "usage.unpriced.title": "Почему «нет тарифа»:",
+        "usage.unpriced.no_rate": "{provider} · {model}: в справочнике нет цены на {units} — {calls}, {when}. Добавьте тариф в форме «Ввести цену вручную»: провайдер {provider}, модель {model}, дата начала не позже {firstDate}",
+        "usage.unpriced.rate_later": "{provider} · {model}: цена на {units} действует только с {rateFrom}, а {calls} были раньше ({when}). Добавьте строку тарифа с датой начала не позже {firstDate} — леджер пересчитается",
+        "usage.unpriced.window": "{provider} · {model}: нет цены на {units} для окна «{window}» — {calls}, {when}. Добавьте строку с окном «{window}» (или пару «пик» / «вне пика»).",
+        "usage.unpriced.no_tokens": "{provider} · {model}: провайдер вернул usage без числа токенов — {calls}, {when}. Тариф здесь не поможет: проверьте raw_usage в леджере.",
+        "usage.unpriced.currency_mix": "{provider} · {model}: цены на вход и выход заданы в разных валютах — {calls}, {when}. Добавьте строки в одной валюте с сегодняшней датой.",
+        "usage.unpriced.generic": "Часть вызовов не удалось оценить: для их модели и момента нет действующей цены. Сверьте справочник тарифов справа.",
+        "usage.unpriced.more": "…и ещё {count}",
+        "usage.unpriced.prefill": "Нажмите на пометку, чтобы заполнить форму тарифа.",
         "usage.group.category": "По видам",
         "usage.group.model": "По провайдерам и моделям",
         "usage.group.actor": "По инициаторам",
@@ -4322,6 +4413,7 @@
         "usage.how.noUsage": "Если провайдер не вернул данные об использовании, вызов показан как «без данных», а не как ноль.",
         "usage.how.windows": "DeepSeek берёт полную цену в будни с 01:00 до 04:00 и с 06:00 до 10:00 UTC, в остальное время — половину.",
         "usage.how.periods": "Дни и недели считаются по часовому поясу редакции ({timezone}); неделя — с понедельника по воскресенье.",
+        "usage.how.range": "График и все блоки под ним считаются за один период — тот, что в полях «С» / «По», с выбранной агрегацией; плитки и стрелки подставляют в эти поля календарный период.",
         "topics.catalogueTitle": "Справочник тем",
         "topics.catalogueLede": "Названия попадают в карточку материала и в промпты генерации, ключевые слова \u2014 в запрос к источникам и в отбор новостей. Для русской ленты добавляйте стемы на обоих языках (робот, дрон, чип \u2014 не только robot).",
         "topics.scheduleTitle": "Расписание недели",
@@ -5030,6 +5122,7 @@
         "usage.period.week": "Week",
         "usage.period.month": "Month",
         "usage.period.year": "Year",
+        "usage.period.range": "Range",
         "usage.calls.one": "{count} call",
         "usage.calls.few": "{count} calls",
         "usage.calls.many": "{count} calls",
@@ -5099,6 +5192,11 @@
         "usage.rates.manualHint": "A new rate row from its effective date; older rows stay, and the ledger is repriced from that date.",
         "usage.rates.field.provider": "Provider",
         "usage.rates.field.model": "Model",
+        "usage.rates.field.modelCustom": "Model id",
+        "usage.rates.anyModelOption": "any model of the provider (*)",
+        "usage.rates.customModel": "another model…",
+        "usage.rates.fillModel": "Enter the model id.",
+        "usage.rates.prefilled": "Form filled: {provider}, {model}, {unit}. Enter the price and press “Add rate”.",
         "usage.rates.field.unit": "Unit",
         "usage.rates.field.window": "Window",
         "usage.rates.field.currency": "Currency",
@@ -5115,9 +5213,20 @@
         "usage.rates.fillFields": "Fill in the model, the price and the effective date.",
         "usage.rates.superseded": "Note: a later rate row applies from {date}, so the entered price only covers the time before it. To replace the current price, use today's date.",
         "usage.how.autoCheck": "DeepSeek prices are checked against its price page once a day; GigaChat and Alice AI ART have no machine source, so an administrator enters their prices.",
-        "usage.group.byDay": "By day",
-        "usage.group.byMonth": "By month",
         "usage.timeline.idle": "no calls",
+        "usage.timeline.pageSize": "Rows per page",
+        "usage.timeline.pageOf": "{from}–{to} of {total}",
+        "usage.timeline.newer": "Newer",
+        "usage.timeline.older": "Older",
+        "usage.unpriced.title": "Why “no rate”:",
+        "usage.unpriced.no_rate": "{provider} · {model}: the price list has no {units} price — {calls}, {when}. Add a rate in “Enter a price by hand”: provider {provider}, model {model}, effective no later than {firstDate}.",
+        "usage.unpriced.rate_later": "{provider} · {model}: the {units} price only applies from {rateFrom}, but {calls} came earlier ({when}). Add a rate row effective no later than {firstDate} — the ledger is repriced.",
+        "usage.unpriced.window": "{provider} · {model}: no {units} price for the “{window}” window — {calls}, {when}. Add a row for the “{window}” window (or a peak / off-peak pair).",
+        "usage.unpriced.no_tokens": "{provider} · {model}: the provider returned usage without token counts — {calls}, {when}. A rate will not help: check raw_usage in the ledger.",
+        "usage.unpriced.currency_mix": "{provider} · {model}: the input and output prices are in different currencies — {calls}, {when}. Add rows in one currency dated today.",
+        "usage.unpriced.generic": "Some calls could not be priced: no rate is in force for their model at that moment. Check the price list on the right.",
+        "usage.unpriced.more": "…and {count} more",
+        "usage.unpriced.prefill": "Click the badge to fill the rate form.",
         "usage.group.category": "By kind",
         "usage.group.model": "By provider and model",
         "usage.group.actor": "By initiator",
@@ -5154,6 +5263,7 @@
         "usage.how.noUsage": "When a provider returns no usage data the call is shown as “no usage data”, not as zero.",
         "usage.how.windows": "DeepSeek charges full price on weekdays 01:00–04:00 and 06:00–10:00 UTC and half price otherwise.",
         "usage.how.periods": "Days and weeks follow the desk timezone ({timezone}); a week runs Monday to Sunday.",
+        "usage.how.range": "The chart and every block under it cover one period — the one in the From / To fields, at the chosen aggregation; the tiles and the arrows put a calendar period into those fields.",
         "topics.catalogueTitle": "Topic catalogue",
         "topics.catalogueLede": "Names appear on the material card and in the generation prompts; keywords drive the source query and the news selection. Include stems in both languages for a Russian feed (робот, дрон, чип \u2014 not only robot).",
         "topics.scheduleTitle": "Week schedule",
@@ -12029,6 +12139,9 @@
 
     const USAGE_GRANULARITIES = ["day", "week", "month", "year"];
     const USAGE_PROVIDER_LABELS = { deepseek: "DeepSeek", gigachat: "GigaChat", yandexart: "Alice AI ART" };
+    const USAGE_TIMELINE_PAGE_SIZES = [5, 10, 15, 20, 25];
+    const USAGE_TIMELINE_PAGE_SIZE_KEY = "ai-news-usage-rows";
+    const USAGE_CUSTOM_MODEL = "__custom__";
     const usageTilesBox = document.getElementById("usageTiles");
     const usageBody = document.getElementById("usageBody");
     const usageRatesBox = document.getElementById("usageRates");
@@ -12039,19 +12152,66 @@
     const usageNextBtn = document.getElementById("usageNextBtn");
     const usageCurrentBtn = document.getElementById("usageCurrentBtn");
     const usageLede = document.getElementById("usageLede");
+    const usageChartCanvas = document.getElementById("usageChartCanvas");
+    const usageChartTip = document.getElementById("usageChartTip");
+    const usageChartNotice = document.getElementById("usageChartNotice");
+    const usageChartSummary = document.getElementById("usageChartSummary");
+    const usageChartFrom = document.getElementById("usageChartFrom");
+    const usageChartTo = document.getElementById("usageChartTo");
+    const usageChartBucket = document.getElementById("usageChartBucket");
+    const usageChartLineBtn = document.getElementById("usageChartLineBtn");
+    const usageChartBarsBtn = document.getElementById("usageChartBarsBtn");
+    const usageChartPresets = document.getElementById("usageChartPresets");
+    const usageChartCurrencyBox = document.getElementById("usageChartCurrency");
+    const usageChartApplyBtn = document.getElementById("usageChartApplyBtn");
+    const usageFreshnessBox = document.getElementById("usageFreshness");
+    const usageRatesSyncBtn = document.getElementById("usageRatesSyncBtn");
+    const usageRateForm = document.getElementById("usageRateForm");
+    const usageRateProvider = document.getElementById("usageRateProvider");
+    const usageRateModel = document.getElementById("usageRateModel");
+    const usageRateModelCustomField = document.getElementById("usageRateModelCustomField");
+    const usageRateModelCustom = document.getElementById("usageRateModelCustom");
+    const usageRateUnit = document.getElementById("usageRateUnit");
+    const usageRateWindow = document.getElementById("usageRateWindow");
+    const usageRateCurrency = document.getElementById("usageRateCurrency");
+    const usageRatePrice = document.getElementById("usageRatePrice");
+    const usageRateFromField = document.getElementById("usageRateFrom");
+    const usageRateNote = document.getElementById("usageRateNote");
+    const usageRateSaveBtn = document.getElementById("usageRateSaveBtn");
+    const usageRateHint = document.getElementById("usageRateHint");
 
+    // One period drives everything under the tiles: the chart, the rows per
+    // bucket and the breakdowns by kind, model and initiator. It is either a
+    // calendar period (a tile or an arrow; `usageAnchor` null means the current
+    // one, resolved by the server in its own timezone) or the range the reader
+    // typed into the chart's from / to fields (`usageGranularity === "range"`).
+    // Whichever way it was named, the fields show the range actually used.
     let usageGranularity = "month";
-    // `null` means "the current period": the server resolves today in its own
-    // timezone, so the console never has to guess which day it is in Moscow.
     let usageAnchor = null;
+    let usageRangeQuery = null;
     let usageOverview = null;
     let usageSummary = null;
     let usageRates = null;
+    let usageModelChoices = {};
     let usageError = "";
     // The tiles and the rate list load separately from the period summary; a
     // failure there is remembered so the tiles say so instead of "counting".
     let usageOverviewError = "";
     let usageLoadSeq = 0;
+    let usageTimelinePage = 0;
+    let usageTimelinePageSize = USAGE_TIMELINE_PAGE_SIZES[0];
+    try {
+      const stored = Number(window.localStorage.getItem(USAGE_TIMELINE_PAGE_SIZE_KEY));
+      if (USAGE_TIMELINE_PAGE_SIZES.includes(stored)) usageTimelinePageSize = stored;
+    } catch (_) {
+      // Private mode or blocked storage: the default page size is fine.
+    }
+    let usageFreshness = null;
+    let usageRatesBusy = false;
+    let usageChartType = "line";
+    let usageChartCurrency = "RUB";
+    let usageChartData = null;
+    let usageChartHover = -1;
 
     function usageProviderLabel(provider) {
       return USAGE_PROVIDER_LABELS[provider] || provider || "";
@@ -12102,11 +12262,26 @@
       return t(`${base}.${rules.select(count)}`, { count: new Intl.NumberFormat(dateLocale()).format(count) });
     }
 
+    // A local wall-clock moment (`YYYY-MM-DDTHH:MM`, as the API writes them)
+    // formatted with UTC parts, so the browser's own timezone never shifts it.
+    function usageMomentLabel(value) {
+      const date = new Date(`${String(value || "").slice(0, 16)}:00Z`);
+      if (Number.isNaN(date.getTime())) return String(value || "");
+      return new Intl.DateTimeFormat(dateLocale(), {
+        timeZone: "UTC", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+      }).format(date);
+    }
+
     function usagePeriodTitle(period) {
       if (!period) return "";
-      if (period.granularity === "day") return formatDeskDay(period.from);
-      if (period.granularity === "week") return formatWeekRange(period.from, period.to);
-      const anchor = new Date(`${period.from}T12:00:00Z`);
+      if (period.granularity === "range") {
+        const year = new Date(`${String(period.to_at || "").slice(0, 16)}:00Z`);
+        const suffix = Number.isNaN(year.getTime()) ? "" : ` · ${new Intl.DateTimeFormat(dateLocale(), { year: "numeric", timeZone: "UTC" }).format(year)}`;
+        return `${usageMomentLabel(period.from_at)} — ${usageMomentLabel(period.to_at)}${suffix}`;
+      }
+      if (period.granularity === "day") return formatDeskDay(period.key);
+      if (period.granularity === "week") return formatWeekRange(usageShiftDay(period.key, -6), period.key);
+      const anchor = new Date(`${usageCalendarStart(period)}T12:00:00Z`);
       if (Number.isNaN(anchor.getTime())) return period.key || "";
       if (period.granularity === "month") {
         const text = new Intl.DateTimeFormat(dateLocale(), { month: "long", year: "numeric", timeZone: "UTC" }).format(anchor);
@@ -12115,11 +12290,36 @@
       return new Intl.DateTimeFormat(dateLocale(), { year: "numeric", timeZone: "UTC" }).format(anchor);
     }
 
-    // "пн, 14 сентября" -- the weekday matters inside a week or a month.
-    function usageDayLabel(iso) {
-      const parsed = new Date(`${iso}T12:00:00Z`);
-      if (Number.isNaN(parsed.getTime())) return iso;
-      return new Intl.DateTimeFormat(dateLocale(), { weekday: "short", day: "numeric", month: "long", timeZone: "UTC" }).format(parsed);
+    // The calendar start of a period from its key: the server may have moved
+    // `from` forward to the day tracking began, and the previous-period arrow
+    // must step from the calendar boundary, not from there.
+    function usageCalendarStart(period) {
+      if (period.granularity === "week") return usageShiftDay(period.key, -6);
+      if (period.granularity === "month") return `${period.key}-01`;
+      if (period.granularity === "year") return `${period.key}-01-01`;
+      return period.key;
+    }
+
+    // "пт, 18 сентября, 12:00–13:00" for an hour; the weekday matters inside a week or a month.
+    function usageBucketLabel(point, bucket) {
+      const start = new Date(`${point.from}:00Z`);
+      if (Number.isNaN(start.getTime())) return point.key;
+      const locale = dateLocale();
+      const utc = { timeZone: "UTC" };
+      if (bucket === "hour") {
+        const end = new Date(`${point.to}:00Z`);
+        const time = new Intl.DateTimeFormat(locale, { ...utc, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+        const day = new Intl.DateTimeFormat(locale, { ...utc, weekday: "short", day: "numeric", month: "long" }).format(start);
+        return `${day}, ${time.format(start)}–${time.format(end)}`;
+      }
+      if (bucket === "day") {
+        return new Intl.DateTimeFormat(locale, { ...utc, weekday: "short", day: "numeric", month: "long", year: "numeric" }).format(start);
+      }
+      if (bucket === "month") {
+        const text = new Intl.DateTimeFormat(locale, { ...utc, month: "long", year: "numeric" }).format(start);
+        return text.charAt(0).toUpperCase() + text.slice(1);
+      }
+      return new Intl.DateTimeFormat(locale, { ...utc, year: "numeric" }).format(start);
     }
 
     function usageDateLabel(iso) {
@@ -12178,6 +12378,7 @@
         tile.addEventListener("click", () => {
           usageGranularity = granularity;
           usageAnchor = null;
+          usageRangeQuery = null;
           usageSummary = null;
           renderUsage();
           void loadUsageSummary();
@@ -12186,6 +12387,9 @@
       });
     }
 
+    // A badge is a string or `{text, tip, prefill}`: the tip opens on hover and
+    // focus, and `prefill` lets an administrator click the badge to have the
+    // rate form filled with what the tip says is missing.
     function usageRow(name, totals, metaText, badges) {
       const row = document.createElement("div");
       row.className = "usage-row";
@@ -12193,9 +12397,21 @@
       title.className = "usage-row-name";
       title.textContent = name;
       (badges || []).forEach((badge) => {
-        const chip = document.createElement("span");
+        const spec = typeof badge === "string" ? { text: badge } : badge;
+        const chip = document.createElement(spec.prefill && isAdmin ? "button" : "span");
         chip.className = "usage-badge";
-        chip.textContent = badge;
+        chip.textContent = spec.text;
+        if (spec.tip) {
+          chip.classList.add("has-tip");
+          chip.dataset.tip = spec.tip;
+          chip.setAttribute("aria-describedby", "usageTipBox");
+          if (chip.tagName === "BUTTON") {
+            chip.type = "button";
+            chip.addEventListener("click", () => prefillUsageRate(spec.prefill));
+          } else {
+            chip.tabIndex = 0;
+          }
+        }
         title.append(chip);
       });
       const money = document.createElement("div");
@@ -12235,13 +12451,109 @@
       return parts.join(" · ");
     }
 
-    function usageBadgesFor(entry) {
+    // --- Why a call has no price: the badge explains, the click fills the form ------
+
+    function usageUnitList(units) {
+      const names = (units || []).map((unit) => t(`usage.rates.unit.${unit}`));
+      if (!names.length) return "";
+      try {
+        return new Intl.ListFormat(dateLocale(), { type: "conjunction" }).format(names);
+      } catch (_) {
+        return names.join(", ");
+      }
+    }
+
+    function usageReasonText(reason) {
+      const firstDate = String(reason.first_at || "").slice(0, 10);
+      const rateFrom = String(reason.rate_from || "").slice(0, 10);
+      return t(`usage.unpriced.${reason.reason}`, {
+        provider: usageProviderLabel(reason.provider),
+        model: reason.model || "—",
+        units: usageUnitList(reason.units),
+        calls: usagePlural(Number(reason.calls) || 0, "usage.calls"),
+        when: reason.first_at === reason.last_at
+          ? usageMomentLabel(reason.first_at)
+          : `${usageMomentLabel(reason.first_at)} — ${usageMomentLabel(reason.last_at)}`,
+        firstDate: usageDateLabel(firstDate),
+        rateFrom: rateFrom ? usageDateLabel(rateFrom) : "—",
+        window: reason.window ? t(`usage.rates.window.${reason.window}`) : "",
+      });
+    }
+
+    function usageUnpricedBadge(reasons) {
+      const lines = [t("usage.unpriced.title")];
+      if (!reasons.length) {
+        lines.push(t("usage.unpriced.generic"));
+      } else {
+        reasons.slice(0, 3).forEach((reason) => lines.push(`• ${usageReasonText(reason)}`));
+        if (reasons.length > 3) lines.push(t("usage.unpriced.more", { count: reasons.length - 3 }));
+        if (isAdmin) lines.push(t("usage.unpriced.prefill"));
+      }
+      const first = reasons[0];
+      const prefill = first && first.reason !== "no_tokens" ? {
+        provider: first.provider,
+        model: first.model,
+        unit: (first.units && first.units[0]) || (first.category === "image" ? "image" : "input"),
+        window: first.window || "any",
+        effective_from: String(first.first_at || "").slice(0, 10),
+      } : null;
+      return { text: t("usage.badge.unpriced"), tip: lines.join("\n"), prefill };
+    }
+
+    function usageReasons() {
+      return usageSummary && Array.isArray(usageSummary.unpriced_reasons) ? usageSummary.unpriced_reasons : [];
+    }
+
+    function usageBadgesFor(entry, match) {
       const badges = [];
       if (Number(entry.no_usage) > 0) badges.push(t("usage.badge.noUsage"));
-      if (Number(entry.unpriced) > 0) badges.push(t("usage.badge.unpriced"));
+      if (Number(entry.unpriced) > 0) badges.push(usageUnpricedBadge(usageReasons().filter(match)));
       if (Number(entry.failed) > 0) badges.push(t("usage.badge.failed", { count: entry.failed }));
       return badges;
     }
+
+    // One tooltip box for every badge, fixed to the viewport so no card clips it.
+    const usageTipBox = document.createElement("div");
+    usageTipBox.id = "usageTipBox";
+    usageTipBox.className = "usage-tip hidden";
+    usageTipBox.setAttribute("role", "tooltip");
+    document.body.append(usageTipBox);
+
+    function showUsageTip(badge) {
+      usageTipBox.textContent = badge.dataset.tip || "";
+      usageTipBox.classList.remove("hidden");
+      const rect = badge.getBoundingClientRect();
+      const width = Math.min(360, window.innerWidth - 24);
+      usageTipBox.style.width = `${width}px`;
+      usageTipBox.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))}px`;
+      const below = rect.bottom + 8;
+      const height = usageTipBox.offsetHeight;
+      usageTipBox.style.top = `${below + height > window.innerHeight - 8 ? Math.max(8, rect.top - height - 8) : below}px`;
+    }
+
+    function hideUsageTip() {
+      usageTipBox.classList.add("hidden");
+    }
+
+    usageBody.addEventListener("mouseover", (event) => {
+      const badge = event.target.closest(".usage-badge.has-tip");
+      if (badge) showUsageTip(badge);
+    });
+    usageBody.addEventListener("mouseout", (event) => {
+      const badge = event.target.closest(".usage-badge.has-tip");
+      if (badge && !badge.contains(event.relatedTarget)) hideUsageTip();
+    });
+    usageBody.addEventListener("focusin", (event) => {
+      const badge = event.target.closest(".usage-badge.has-tip");
+      if (badge) showUsageTip(badge);
+    });
+    usageBody.addEventListener("focusout", (event) => {
+      if (event.target.closest(".usage-badge.has-tip")) hideUsageTip();
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") hideUsageTip();
+    });
+    window.addEventListener("scroll", hideUsageTip, { passive: true });
 
     function usageActorLabel(entry) {
       if (entry.actor === "scheduler") return t("usage.actor.scheduler");
@@ -12250,15 +12562,92 @@
       return entry.label || entry.actor;
     }
 
+    // The rows per bucket -- hours, days, months or years, whichever the
+    // aggregation select says -- newest first, a page at a time.
+    function renderUsageTimeline() {
+      const period = usageSummary.period || {};
+      const bucket = period.bucket || "day";
+      const points = (Array.isArray(usageSummary.by_period) ? usageSummary.by_period : []).slice().reverse();
+      if (!points.length) return null;
+      const size = usageTimelinePageSize;
+      const pages = Math.max(1, Math.ceil(points.length / size));
+      usageTimelinePage = Math.min(Math.max(0, usageTimelinePage), pages - 1);
+      const start = usageTimelinePage * size;
+      const slice = points.slice(start, start + size);
+      const rows = slice.map((point) => {
+        const badges = Number(point.unpriced) > 0
+          ? [usageUnpricedBadge(usageReasons().filter((r) => r.first_at < point.to && r.last_at >= point.from))]
+          : [];
+        const meta = Number(point.calls) > 0 ? usagePlural(Number(point.calls), "usage.calls") : t("usage.timeline.idle");
+        const row = usageRow(usageBucketLabel(point, bucket), point.totals, meta, badges);
+        if (!Number(point.calls)) row.classList.add("usage-row-idle");
+        return row;
+      });
+      const group = usageGroup(`usage.chart.bucket.${bucket}`, rows);
+
+      const pager = document.createElement("div");
+      pager.className = "usage-pager";
+      const sizeLabel = document.createElement("label");
+      sizeLabel.className = "usage-pager-size";
+      const sizeText = document.createElement("span");
+      sizeText.textContent = t("usage.timeline.pageSize");
+      const sizeSelect = document.createElement("select");
+      sizeSelect.className = "auth-input";
+      USAGE_TIMELINE_PAGE_SIZES.forEach((value) => {
+        const option = document.createElement("option");
+        option.value = String(value);
+        option.textContent = String(value);
+        option.selected = value === size;
+        sizeSelect.append(option);
+      });
+      sizeSelect.addEventListener("change", () => {
+        usageTimelinePageSize = Number(sizeSelect.value) || USAGE_TIMELINE_PAGE_SIZES[0];
+        usageTimelinePage = 0;
+        try {
+          window.localStorage.setItem(USAGE_TIMELINE_PAGE_SIZE_KEY, String(usageTimelinePageSize));
+        } catch (_) {
+          // Storage is a convenience; the choice still holds for this page.
+        }
+        renderUsageSummary();
+      });
+      sizeLabel.append(sizeText, sizeSelect);
+
+      const nav = document.createElement("div");
+      nav.className = "usage-pager-nav";
+      const newer = document.createElement("button");
+      newer.type = "button";
+      newer.className = "btn usage-chip";
+      newer.textContent = t("usage.timeline.newer");
+      newer.disabled = usageTimelinePage === 0;
+      newer.addEventListener("click", () => { usageTimelinePage -= 1; renderUsageSummary(); });
+      const older = document.createElement("button");
+      older.type = "button";
+      older.className = "btn usage-chip";
+      older.textContent = t("usage.timeline.older");
+      older.disabled = usageTimelinePage >= pages - 1;
+      older.addEventListener("click", () => { usageTimelinePage += 1; renderUsageSummary(); });
+      const position = document.createElement("span");
+      position.className = "usage-pager-position";
+      position.setAttribute("role", "status");
+      position.textContent = t("usage.timeline.pageOf", {
+        from: start + 1, to: Math.min(start + size, points.length), total: points.length,
+      });
+      nav.append(newer, position, older);
+      pager.append(sizeLabel, nav);
+      group.insertBefore(pager, group.children[1]);
+      return group;
+    }
+
     function renderUsageSummary() {
       const period = usageSummary ? usageSummary.period : null;
       usagePeriodKind.textContent = t(`usage.period.${usageGranularity}`);
       usagePeriodLabel.textContent = period ? usagePeriodTitle(period) : usageError ? "—" : t("common.loading");
-      usageCurrentBtn.classList.toggle("hidden", !period || Boolean(period.is_current));
+      usageCurrentBtn.classList.toggle("hidden", !period || usageGranularity === "range" || Boolean(period.is_current));
       usageNextBtn.disabled = !period || Boolean(period.is_current);
       // Mirrors USAGE_EARLIEST_DAY on the server: paging past it would only earn a 422.
       usagePrevBtn.disabled = !period || String(period.from) <= "2024-01-01";
 
+      hideUsageTip();
       usageBody.replaceChildren();
       if (usageError) {
         const notice = document.createElement("div");
@@ -12308,25 +12697,8 @@
         usageBody.append(notice);
       }
 
-      // How the period's spend is spread over time: days of a week or a month,
-      // months of a year. A day has no breakdown, so the block is absent there.
-      const timeline = Array.isArray(usageSummary.by_period) ? usageSummary.by_period : [];
-      if (timeline.length) {
-        const rows = timeline.map((entry) => {
-          const label = entry.granularity === "month"
-            ? usagePeriodTitle(entry)
-            : usageDayLabel(entry.from);
-          const badges = Number(entry.unpriced) > 0 ? [t("usage.badge.unpriced")] : [];
-          const meta = Number(entry.calls) > 0 ? usagePlural(Number(entry.calls), "usage.calls") : t("usage.timeline.idle");
-          const row = usageRow(label, entry.totals, meta, badges);
-          if (!Number(entry.calls)) row.classList.add("usage-row-idle");
-          return row;
-        });
-        usageBody.append(usageGroup(
-          usageGranularity === "year" ? "usage.group.byMonth" : "usage.group.byDay",
-          rows,
-        ));
-      }
+      const timeline = renderUsageTimeline();
+      if (timeline) usageBody.append(timeline);
 
       // Text before covers: the order a reader expects, not the alphabet's.
       const categoryOrder = { text: 0, image: 1 };
@@ -12334,18 +12706,18 @@
         .slice()
         .sort((a, b) => (categoryOrder[a.category] ?? 9) - (categoryOrder[b.category] ?? 9))
         .map((entry) => usageRow(
-        t(`usage.category.${entry.category}`),
-        entry.totals,
-        usageTokenLine(entry),
-        usageBadgesFor(entry),
-      ));
+          t(`usage.category.${entry.category}`),
+          entry.totals,
+          usageTokenLine(entry),
+          usageBadgesFor(entry, (reason) => reason.category === entry.category),
+        ));
       if (categories.length) usageBody.append(usageGroup("usage.group.category", categories));
 
       const models = (usageSummary.by_model || []).map((entry) => usageRow(
         `${usageProviderLabel(entry.provider)} · ${entry.model || "—"}`,
         entry.totals,
         usageTokenLine(entry),
-        usageBadgesFor(entry),
+        usageBadgesFor(entry, (reason) => reason.provider === entry.provider && reason.model === entry.model),
       ));
       if (models.length) usageBody.append(usageGroup("usage.group.model", models));
 
@@ -12433,6 +12805,7 @@
         : usageOverview && usageOverview.tracking_since;
       const items = [
         since ? t("usage.how.since", { date: formatDeskDay(since) }) : t("usage.how.notYet"),
+        t("usage.how.range"),
         t("usage.how.currency"),
         t("usage.how.images"),
         t("usage.how.noUsage"),
@@ -12453,20 +12826,52 @@
       renderUsageTiles();
       renderUsageSummary();
       renderUsageRates();
+      renderUsageRateModels();
       renderUsageFreshness();
       renderUsageHow();
       renderUsageChartFrame();
     }
 
+    // The fields always show the range the summary was computed for -- also
+    // after a tile or an arrow, which name a calendar period the server resolves.
+    function syncUsageRangeFields(period) {
+      if (!period) return;
+      usageChartFrom.value = String(period.from_at || "").slice(0, 16);
+      usageChartTo.value = String(period.to_at || "").slice(0, 16);
+      if (period.bucket) usageChartBucket.value = period.bucket;
+      const preset = usageRangeQuery ? usageRangeQuery.preset : "";
+      usageChartPresets.querySelectorAll("[data-preset]").forEach((button) => {
+        const active = Boolean(preset) && button.dataset.preset === preset;
+        button.classList.toggle("is-active", active);
+        button.setAttribute("aria-pressed", String(active));
+      });
+    }
+
     async function loadUsageSummary() {
       const seq = ++usageLoadSeq;
-      const params = new URLSearchParams({ granularity: usageGranularity });
-      if (usageAnchor) params.set("anchor", usageAnchor);
+      const params = new URLSearchParams();
+      if (usageGranularity === "range" && usageRangeQuery) {
+        if (usageRangeQuery.from) params.set("from", usageRangeQuery.from);
+        if (usageRangeQuery.to) params.set("to", usageRangeQuery.to);
+        if (usageRangeQuery.bucket) params.set("bucket", usageRangeQuery.bucket);
+      } else {
+        params.set("granularity", usageGranularity);
+        if (usageAnchor) params.set("anchor", usageAnchor);
+      }
+      usageChartData = null;
+      usageChartHover = -1;
       try {
         const summary = await apiFetch(`/api/moderation/usage/summary?${params.toString()}`);
         if (seq !== usageLoadSeq) return;
         usageSummary = summary;
         usageError = "";
+        usageTimelinePage = 0;
+        const period = summary.period || {};
+        usageChartData = { bucket: period.bucket, points: Array.isArray(summary.by_period) ? summary.by_period : [] };
+        if (usageGranularity === "range") {
+          usageRangeQuery = { ...(usageRangeQuery || {}), from: period.from_at, to: period.to_at, bucket: period.bucket };
+        }
+        syncUsageRangeFields(period);
       } catch (error) {
         if (seq !== usageLoadSeq) return;
         usageError = error.message || String(error);
@@ -12474,11 +12879,27 @@
       renderUsage();
     }
 
+    // The chart's own fields name the range; a preset fills them first.
+    function loadUsageRange(preset) {
+      usageGranularity = "range";
+      usageAnchor = null;
+      usageRangeQuery = {
+        from: usageChartFrom.value,
+        to: usageChartTo.value,
+        bucket: usageChartBucket.value,
+        preset: preset || "",
+      };
+      usageSummary = null;
+      renderUsage();
+      void loadUsageSummary();
+    }
+
     async function loadUsage() {
       if (!isModeratorAuthorized) {
         usageOverview = null;
         usageSummary = null;
         usageRates = null;
+        usageModelChoices = {};
         usageFreshness = null;
         usageChartData = null;
         usageError = "";
@@ -12493,27 +12914,41 @@
         ]);
         usageOverview = overview;
         usageRates = rates.rates || [];
+        usageModelChoices = rates.models && typeof rates.models === "object" ? rates.models : {};
         usageFreshness = Array.isArray(rates.checks) ? rates.checks : null;
         usageOverviewError = "";
       } catch (error) {
         usageOverviewError = error.message || String(error);
       }
       await loadUsageSummary();
-      void loadUsageChart();
     }
 
-    usagePrevBtn.addEventListener("click", () => {
+    // Arrows step a calendar period by its own kind and a named range by its own length.
+    function usageShiftRange(direction) {
       const period = usageSummary && usageSummary.period;
       if (!period) return;
-      usageAnchor = usageShiftDay(period.from, -1);
+      if (usageGranularity === "range") {
+        const from = new Date(`${period.from_at}:00Z`);
+        const to = new Date(`${period.to_at}:00Z`);
+        if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return;
+        const span = Math.max(60_000, to.getTime() - from.getTime());
+        usageRangeQuery = {
+          from: new Date(from.getTime() + direction * span).toISOString().slice(0, 16),
+          to: new Date(to.getTime() + direction * span).toISOString().slice(0, 16),
+          bucket: period.bucket,
+          preset: "",
+        };
+      } else if (direction < 0) {
+        usageAnchor = usageShiftDay(usageCalendarStart(period), -1);
+      } else {
+        if (period.is_current) return;
+        usageAnchor = usageShiftDay(period.to, 1);
+      }
       void loadUsageSummary();
-    });
-    usageNextBtn.addEventListener("click", () => {
-      const period = usageSummary && usageSummary.period;
-      if (!period || period.is_current) return;
-      usageAnchor = usageShiftDay(period.to, 1);
-      void loadUsageSummary();
-    });
+    }
+
+    usagePrevBtn.addEventListener("click", () => usageShiftRange(-1));
+    usageNextBtn.addEventListener("click", () => usageShiftRange(1));
     usageCurrentBtn.addEventListener("click", () => {
       usageAnchor = null;
       usageSummary = null;
@@ -12526,29 +12961,9 @@
 
     // --- Spend chart ---------------------------------------------------------------
     //
-    // A line or a histogram of spend over a range the reader picks, bucketed by
-    // hour, day, month or year on the server in the desk timezone. One currency
-    // at a time: dollars and roubles are never on the same axis.
-
-    const usageChartCanvas = document.getElementById("usageChartCanvas");
-    const usageChartTip = document.getElementById("usageChartTip");
-    const usageChartNotice = document.getElementById("usageChartNotice");
-    const usageChartSummary = document.getElementById("usageChartSummary");
-    const usageChartFrom = document.getElementById("usageChartFrom");
-    const usageChartTo = document.getElementById("usageChartTo");
-    const usageChartBucket = document.getElementById("usageChartBucket");
-    const usageChartLineBtn = document.getElementById("usageChartLineBtn");
-    const usageChartBarsBtn = document.getElementById("usageChartBarsBtn");
-    const usageChartPresets = document.getElementById("usageChartPresets");
-    const usageChartCurrencyBox = document.getElementById("usageChartCurrency");
-    const usageChartApplyBtn = document.getElementById("usageChartApplyBtn");
-
-    let usageChartType = "line";
-    let usageChartCurrency = "RUB";
-    let usageChartData = null;
-    let usageChartError = "";
-    let usageChartSeq = 0;
-    let usageChartHover = -1;
+    // A line or a histogram of the summary's buckets -- the same hours, days,
+    // months or years the rows under it list. One currency at a time: dollars
+    // and roubles are never on the same axis.
 
     // The desk's wall clock as `YYYY-MM-DDTHH:MM`, the value a datetime-local field takes.
     function usageLocalNow() {
@@ -12580,11 +12995,6 @@
       usageChartFrom.value = plan.from;
       usageChartTo.value = now;
       usageChartBucket.value = plan.bucket;
-      usageChartPresets.querySelectorAll("[data-preset]").forEach((button) => {
-        const active = button.dataset.preset === preset;
-        button.classList.toggle("is-active", active);
-        button.setAttribute("aria-pressed", String(active));
-      });
     }
 
     function usageChartValue(point) {
@@ -12598,7 +13008,7 @@
       const locale = dateLocale();
       const utc = { timeZone: "UTC" };
       if (bucket === "hour") {
-        const time = new Intl.DateTimeFormat(locale, { ...utc, hour: "2-digit", minute: "2-digit", hour12: false }).format(date);
+        const time = new Intl.DateTimeFormat(locale, { ...utc, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date);
         return long ? `${new Intl.DateTimeFormat(locale, { ...utc, day: "numeric", month: "short" }).format(date)} ${time}` : time;
       }
       if (bucket === "day") return new Intl.DateTimeFormat(locale, { ...utc, day: "numeric", month: long ? "long" : "short" }).format(date);
@@ -12653,7 +13063,7 @@
         ctx.stroke();
         ctx.textAlign = "right";
         ctx.textBaseline = "middle";
-        ctx.fillText(usageMoney(tick, usageChartCurrency).replace(/[\s ]/g, " "), left - 6, yy);
+        ctx.fillText(usageMoney(tick, usageChartCurrency).replace(/[\s ]/g, " "), left - 6, yy);
       }
       const labelEvery = Math.max(1, Math.ceil(points.length / Math.max(2, Math.floor(plotW / 70))));
       ctx.textAlign = "center";
@@ -12726,8 +13136,8 @@
       usageChartBarsBtn.classList.toggle("is-active", usageChartType === "bars");
       usageChartBarsBtn.setAttribute("aria-pressed", String(usageChartType === "bars"));
 
-      if (usageChartError) {
-        usageChartNotice.textContent = t("usage.chart.failed", { detail: usageChartError });
+      if (usageError) {
+        usageChartNotice.textContent = t("usage.chart.failed", { detail: usageError });
         usageChartNotice.classList.remove("hidden");
         usageChartSummary.textContent = "";
         drawUsageChart();
@@ -12737,6 +13147,7 @@
         usageChartNotice.textContent = t("usage.calculating");
         usageChartNotice.classList.remove("hidden");
         usageChartSummary.textContent = "";
+        drawUsageChart();
         return;
       }
       const calls = points.reduce((sum, point) => sum + (Number(point.calls) || 0), 0);
@@ -12759,34 +13170,13 @@
       drawUsageChart();
     }
 
-    async function loadUsageChart() {
-      if (!isModeratorAuthorized) return;
-      const seq = ++usageChartSeq;
-      const params = new URLSearchParams({ bucket: usageChartBucket.value });
-      if (usageChartFrom.value) params.set("from", usageChartFrom.value);
-      if (usageChartTo.value) params.set("to", usageChartTo.value);
-      usageChartData = null;
-      usageChartError = "";
-      usageChartHover = -1;
-      renderUsageChartFrame();
-      try {
-        const data = await apiFetch(`/api/moderation/usage/series?${params.toString()}`);
-        if (seq !== usageChartSeq) return;
-        usageChartData = data;
-      } catch (error) {
-        if (seq !== usageChartSeq) return;
-        usageChartError = error.message || String(error);
-      }
-      renderUsageChartFrame();
-    }
-
     usageChartLineBtn.addEventListener("click", () => { usageChartType = "line"; renderUsageChartFrame(); });
     usageChartBarsBtn.addEventListener("click", () => { usageChartType = "bars"; renderUsageChartFrame(); });
     usageChartPresets.addEventListener("click", (event) => {
       const button = event.target.closest("[data-preset]");
       if (!button) return;
       applyUsageChartPreset(button.dataset.preset);
-      void loadUsageChart();
+      loadUsageRange(button.dataset.preset);
     });
     usageChartCurrencyBox.addEventListener("click", (event) => {
       const button = event.target.closest("[data-currency]");
@@ -12794,13 +13184,7 @@
       usageChartCurrency = button.dataset.currency;
       renderUsageChartFrame();
     });
-    usageChartApplyBtn.addEventListener("click", () => {
-      usageChartPresets.querySelectorAll("[data-preset]").forEach((button) => {
-        button.classList.remove("is-active");
-        button.setAttribute("aria-pressed", "false");
-      });
-      void loadUsageChart();
-    });
+    usageChartApplyBtn.addEventListener("click", () => loadUsageRange(""));
     usageChartCanvas.addEventListener("mousemove", (event) => {
       const points = usageChartData && Array.isArray(usageChartData.points) ? usageChartData.points : [];
       if (!points.length) return;
@@ -12832,13 +13216,6 @@
     // Per provider: when the prices were last confirmed by a source, or that
     // there is none and a person entered them. A failed check is shown with
     // its reason, never hidden behind a price that merely looks current.
-
-    const usageFreshnessBox = document.getElementById("usageFreshness");
-    const usageRatesSyncBtn = document.getElementById("usageRatesSyncBtn");
-    const usageRateSaveBtn = document.getElementById("usageRateSaveBtn");
-    const usageRateHint = document.getElementById("usageRateHint");
-    let usageFreshness = null;
-    let usageRatesBusy = false;
 
     function usageStamp(value) {
       if (!value) return "";
@@ -12882,6 +13259,69 @@
       });
     }
 
+    // The model list of the rate form: what the service is configured to call,
+    // what the ledger has billed and what the price list already names -- plus
+    // the provider-wide `*` and a free-text escape hatch for an id none of them know.
+    function renderUsageRateModels(preferred) {
+      const provider = usageRateProvider.value;
+      const wanted = preferred !== undefined ? preferred : usageRateModel.value;
+      usageRateModel.replaceChildren();
+      const known = Array.isArray(usageModelChoices[provider]) ? usageModelChoices[provider] : [];
+      known.forEach((model) => {
+        const option = document.createElement("option");
+        option.value = model;
+        option.textContent = model;
+        usageRateModel.append(option);
+      });
+      const any = document.createElement("option");
+      any.value = "*";
+      any.textContent = t("usage.rates.anyModelOption");
+      const custom = document.createElement("option");
+      custom.value = USAGE_CUSTOM_MODEL;
+      custom.textContent = t("usage.rates.customModel");
+      usageRateModel.append(any, custom);
+      const values = Array.from(usageRateModel.options).map((option) => option.value);
+      if (wanted && values.includes(wanted)) usageRateModel.value = wanted;
+      else if (wanted && wanted !== USAGE_CUSTOM_MODEL) {
+        usageRateModel.value = USAGE_CUSTOM_MODEL;
+        usageRateModelCustom.value = wanted;
+      } else usageRateModel.value = values[0];
+      usageRateModelCustomField.classList.toggle("hidden", usageRateModel.value !== USAGE_CUSTOM_MODEL);
+    }
+
+    usageRateProvider.addEventListener("change", () => {
+      renderUsageRateModels("");
+      // The provider says what it sells and in which currency; the reader can still override.
+      usageRateUnit.value = usageRateProvider.value === "yandexart" ? "image" : "input";
+      usageRateCurrency.value = usageRateProvider.value === "deepseek" ? "USD" : "RUB";
+      usageRateWindow.value = "any";
+    });
+    usageRateModel.addEventListener("change", () => {
+      const custom = usageRateModel.value === USAGE_CUSTOM_MODEL;
+      usageRateModelCustomField.classList.toggle("hidden", !custom);
+      if (custom) usageRateModelCustom.focus();
+    });
+
+    // Fill the form with what a "no rate" badge says is missing; the price is for the reader.
+    function prefillUsageRate(spec) {
+      if (!spec || !isAdmin) return;
+      hideUsageTip();
+      usageRateProvider.value = spec.provider;
+      renderUsageRateModels(spec.model);
+      usageRateUnit.value = spec.unit || "input";
+      usageRateWindow.value = spec.window || "any";
+      usageRateCurrency.value = spec.provider === "deepseek" ? "USD" : "RUB";
+      if (spec.effective_from) usageRateFromField.value = spec.effective_from;
+      usageRateForm.open = true;
+      usageRateHint.textContent = t("usage.rates.prefilled", {
+        provider: usageProviderLabel(spec.provider),
+        model: spec.model === "*" ? t("usage.rates.anyModel") : spec.model,
+        unit: usageRateUnitLabel(usageRateUnit.value),
+      });
+      usageRateForm.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      usageRatePrice.focus();
+    }
+
     async function syncUsageRates() {
       if (usageRatesBusy) return;
       usageRatesBusy = true;
@@ -12901,17 +13341,23 @@
 
     async function saveUsageRate() {
       if (usageRatesBusy) return;
+      const model = usageRateModel.value === USAGE_CUSTOM_MODEL ? usageRateModelCustom.value.trim() : usageRateModel.value;
       const payload = {
-        provider: document.getElementById("usageRateProvider").value,
-        model: document.getElementById("usageRateModel").value.trim(),
-        unit: document.getElementById("usageRateUnit").value,
-        window: document.getElementById("usageRateWindow").value,
-        currency: document.getElementById("usageRateCurrency").value,
-        price: document.getElementById("usageRatePrice").value.trim(),
-        effective_from: document.getElementById("usageRateFrom").value,
-        note: document.getElementById("usageRateNote").value.trim(),
+        provider: usageRateProvider.value,
+        model,
+        unit: usageRateUnit.value,
+        window: usageRateWindow.value,
+        currency: usageRateCurrency.value,
+        price: usageRatePrice.value.trim(),
+        effective_from: usageRateFromField.value,
+        note: usageRateNote.value.trim(),
       };
-      if (!payload.model || !payload.price || !payload.effective_from) {
+      if (!payload.model) {
+        usageRateHint.textContent = t("usage.rates.fillModel");
+        usageRateModelCustom.focus();
+        return;
+      }
+      if (!payload.price || !payload.effective_from) {
         usageRateHint.textContent = t("usage.rates.fillFields");
         return;
       }
@@ -12925,7 +13371,7 @@
           usageRateHint.textContent += ` ${t("usage.rates.superseded", { date: usageDateLabel(String(result.superseded_from).slice(0, 10)) })}`;
         }
         showToast(t("usage.rates.saved", { repriced: result.repriced }), "success");
-        document.getElementById("usageRatePrice").value = "";
+        usageRatePrice.value = "";
         await loadUsage();
       } catch (error) {
         usageRateHint.textContent = t("usage.rates.saveFailed", { detail: error.message || String(error) });
@@ -12937,7 +13383,8 @@
 
     usageRatesSyncBtn.addEventListener("click", () => void syncUsageRates());
     usageRateSaveBtn.addEventListener("click", () => void saveUsageRate());
-    document.getElementById("usageRateFrom").value = usageLocalNow().slice(0, 10);
+    usageRateFromField.value = usageLocalNow().slice(0, 10);
+    renderUsageRateModels("");
 
     function activateTab(tab) {
       if (tab.classList.contains("restricted") && !isModeratorAuthorized) {
