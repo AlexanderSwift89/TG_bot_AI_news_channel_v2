@@ -284,3 +284,39 @@ pre-deploy бэкап — тот же скрипт, отказ бэкапа = о
 параллельных загрузчиков); сетевой отказ — `ApiError(0, t("common.networkFailed"))` с причиной
 браузера в `payload.cause`. Вызывающие места не менялись. Node-тест `tests/test_api_error_ui.py`
 гоняет настоящий `apiFetch` с подменённым `fetch`.
+
+### 5.11 F1–F4, F3b — разделение `index.html` — N-33, N-31, N-32, R-26, R-57
+
+Порядок роли 6 соблюдён: сначала инфраструктура (F1 — штамп `?v=<sha256[:10]>` в сборке для
+`DOCUMENT_ASSETS`, та же таблица в `app.api.web` с `no-store`, паритет списков в гейте), потом по одному
+файлу на коммит: `styles.css` (F2, 2 572 строки), `i18n.js` (F3, 1 733 строки, словарь читается сборкой
+без JS-движка), `app.js` (F4, 8 814 строк). `index.html`: 14 253 → 1 150 строк — только разметка.
+Каждый файл входит во все четыре списка сразу (STATIC_ASSETS, DOCUMENT_ASSETS, `put` в deploy.yml,
+смоук с `curl`). F3b: тело `en/index.html` переводится сборкой по словарю (`data-i18n`, `-aria`, `-alt`,
+`-placeholder`) — потолок гейта 224 → 1 (английская фраза цитирует русские стемы).
+
+Тесты не переписывались: `tests/_frontend.document()` возвращает документ «как его видит браузер» —
+`index.html` с подклеенными `i18n.js` и `app.js` на месте их тегов, с отступом в четыре пробела;
+`index()`, `styles()`, `i18n()`, `app_js()` — сырые файлы. Восемнадцать файлов тестов, читавших
+`index.html` по своему пути, переведены на хелпер отдельным коммитом; одиннадцать проверок CSS читают
+`styles()`. Ловушка: комментарий с буквальным `<script>` в шапке `app.js` ломал `rindex("<script>")` в
+хелпере — заголовок переписан.
+
+**Не сделано:** F7 (загрузчики/тосты, R-27 — потолок 13 литералов), U6–U12, F10 (ES-модули) и строгая
+CSP — Metrika остаётся инлайновым скриптом.
+
+### 5.4, 5.6 (сервис) — декомпозиция `AINewsService` — N-23, R-58
+
+Шаги роли 3 в её порядке, по одному коммиту: (1) один `synchronized` в `app/db.py` вместо двух копий,
+рядом — `generating` и thread-local глубина замков; (2) `EditorialSettings` (`app/editorial_settings.py`,
+≈480 строк: время публикации, квота, провайдеры, профиль, план тем; фасад — однострочные делегаты и четыре
+свойства); (3) `CoverStore` (`app/covers.py`: persist/link/history/apply для черновика и дайджеста;
+`default_topic` — callable); (4a) общие хелперы двух столов — модульные функции (`state_machine`:
+`normalize_state`, `actions_for_*`, `transition_state`; `material`: `clean_moderator_note`,
+`apply_note_metadata`, `event_for_request`, `normalize_source_links`, `resolve_source_links_json`,
+лимиты формы); (4) `DigestDesk` (`app/digest_desk.py`, 1 059 строк — весь дайджест). `service.py`:
+4 607 → 2 865 строк; формы (`test_api_shapes`) и матрица прав не менялись.
+
+**Не сделано:** шаг 5 `DraftDesk` и шаг 6 `SitePublisher` — публикация, расписание, hide/restore,
+`_set_state`/`_save_draft`, тик и `ingest_and_prepare` остаются в фасаде; `app/queries/*` (N-24);
+`app/edition.py` (5.4, точка развязки Stage 2).

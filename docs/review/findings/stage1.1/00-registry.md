@@ -356,13 +356,25 @@
 
 ## Очередь на ближайшую сессию (владелец реестра — этот раздел; Р-6)
 
-1. 1.1 `CLAUDE.md` + `AGENTS.md` — S — `Registry: N-05`
-2. 1.7 Изоляция `.env` в `pytest_configure` — S — `Registry: N-26`
-3. 1.8 CA НУЦ в образ, снять insecure-ретрай — S — `Registry: N-11`
-4. 1.14 Клиентская защита кнопок поверхностей (неодобренный черновик, `busy`) — S — `Registry: N-01, N-02`
-5. 1.11 `adapt_for_surface`: пустой ответ → ошибка — S — `Registry: N-13`
+Состояние на 2026-09-18, ветка `refactor/stage1.1` (70 коммитов над `main`): волны 1–4 закрыты в
+репозиторной части; из волны 5 сделаны 5.1, 5.2–5.3, 5.6 (транспорт: `build_app` — composition root),
+5.4/5.6 (сервис: `EditorialSettings`, `CoverStore`, `DigestDesk`, общие хелперы), 5.5 (часть:
+`PeriodicJob` + метки в `/readyz`), 5.7 (N-16 целиком), 5.8 (N-17), 5.11 F1–F4 + F3b + F6 (`ApiError`).
+Журнал — `docs/review/refactoring-log-stage1.1.md`.
 
-Пункт покидает очередь коммитом со строкой `Registry:`; следующий берётся из волны 1 по порядку.
+1. 5.6 `DraftDesk` (`edit_draft`, `review_draft_again`, `regenerate_*`, `moderate*`, `select_draft_cover`,
+   `_set_state`/`_save_draft`) и `SitePublisher` (`publish_if_approved`, расписание, `unpublish/hide/restore`)
+   — L + M — `Registry: N-23`
+2. 5.2 `app/queries/{public,desk,digests}.py` — SELECT из роутеров и десков — L по ≤ M — `Registry: N-24`
+3. 6.7 `code` рядом с `detail` + `t("error."+code)` поверх `ApiError` — M — `Registry: N-34`
+4. 5.11 F7: 13 литеральных тостов и 8 загрузчиков, глотающих ошибку — M — `Registry: R-27, 06-1.1-06`
+5. 5.12 Ярус 2 сужения ops-токена — S/M — `Registry: N-12`
+6. 5.10 Промпты: снапшот → константы → `app/prompts/` — M — `Registry: R-50`
+7. 6.1–6.2 OpenSpec: `spec-consolidation-v1`, архивация — L — `Registry: N-35, N-36, N-37`
+8. 6.4 `CHANGELOG.md`; README ≤ 200 строк RU — после решения владельца по языку — M — `Registry: N-38`
+
+Пункт покидает очередь коммитом со строкой `Registry:`. **Владелец:** учение по восстановлению (3.1),
+M-01…M-10, escrow секретов, корень НУЦ в `app/certs/` и `TLS_INSECURE_RETRY=false`, слияние ветки.
 
 ---
 
