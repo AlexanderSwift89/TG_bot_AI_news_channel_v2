@@ -22,7 +22,9 @@ from pydantic import BaseModel, Field
 
 from app.api import auth as auth_module
 from app.api.auth import AuthContext
+from app.api.errors import moderation_error_status
 from app.api.feeds import router as feeds_router
+from app.api.settings import router as settings_router
 from app.api.usage import router as usage_router
 from app.api.web import router as web_router
 from app.auth_accounts import (
@@ -70,11 +72,9 @@ from app.config import Settings
 from app.content_generation import (
     digest_headline,
     generated_by_label,
-    provider_label,
 )
-from app.dedup import MAX_RU_PERCENT, MIN_RU_PERCENT, source_link_language
+from app.dedup import source_link_language
 from app.email_sender import EmailDeliveryError, resolve_email_sender
-from app.generation_models import merged_catalogue
 from app.material import parse_editorial_review, parse_metadata, parse_prompt_logs
 from app.security_audit import (
     EVENT_ACCESS_DECLINED,
@@ -307,93 +307,6 @@ class DraftEditRequest(ModerationActionRequest):
     run_review: bool = False
     rounds: int = Field(default=1, ge=1, le=MAX_MANUAL_REVIEW_ROUNDS)
     regenerate_image: bool = False
-
-
-class PublicationScheduleRequest(BaseModel):
-    """The time of day every scheduled publication goes out, in the service timezone."""
-
-    publish_time: str = Field(min_length=5, max_length=5)
-
-
-class LanguageQuotaRequest(BaseModel):
-    """Share of Russian material in a post, as a whole percent.
-
-    Only the Russian half travels: the English share is its complement, and two
-    numbers that must sum to 100 could be sent in a state where they do not.
-    """
-
-    ru_percent: int = Field(ge=MIN_RU_PERCENT, le=MAX_RU_PERCENT)
-
-
-class ProviderSettingsRequest(BaseModel):
-    """Moderator's choice of the networks used for the next generation run."""
-
-    content_provider: str | None = Field(default=None, min_length=1)
-    image_provider: str | None = Field(default=None, min_length=1)
-
-
-class GenerationPresetRequest(BaseModel):
-    """One tuning preset, as the console submits it.
-
-    Deliberately loose about parameter values: bounds live in one table in
-    `app.generation_profile`, and `validate_profile_payload()` is what enforces
-    them, because its refusal is written in Russian for the moderator to read.
-    Duplicating the ranges here would give the same field two ceilings and one
-    English error message nobody asked for.
-    """
-
-    id: str = Field(min_length=2, max_length=40)
-    name: str = Field(min_length=1, max_length=40)
-    content_provider: str = Field(default="", max_length=32)
-    content_model: str = Field(default="", max_length=64)
-    image_provider: str = Field(default="", max_length=32)
-    image_model: str = Field(default="", max_length=64)
-    text_params: dict[str, object] = Field(default_factory=dict)
-    image_params: dict[str, object] = Field(default_factory=dict)
-    apply_text: bool = True
-    apply_image: bool = True
-    created_at: str = Field(default="", max_length=32)
-    updated_at: str = Field(default="", max_length=32)
-
-
-class GenerationProfileRequest(BaseModel):
-    """The whole preset document, submitted at once.
-
-    Replaced wholesale rather than patched, for the reason `TopicPlanRequest` is:
-    `active_preset_id` and the list have to stay consistent, and a partial write
-    could leave the active preset pointing at something the same request removed.
-    """
-
-    active_preset_id: str = Field(default="default", min_length=1, max_length=40)
-    presets: list[GenerationPresetRequest] = Field(default_factory=list)
-
-
-class ActivatePresetRequest(BaseModel):
-    """Switching presets, without resending the list."""
-
-    preset_id: str = Field(min_length=1, max_length=40)
-
-
-class TopicDefinitionRequest(BaseModel):
-    """One rubric in the moderator's catalogue."""
-
-    slug: str = Field(min_length=1, max_length=40)
-    label_ru: str = Field(min_length=1, max_length=80)
-    label_en: str = Field(default="", max_length=80)
-    keywords: list[str] = Field(default_factory=list)
-
-
-class TopicPlanRequest(BaseModel):
-    """The whole plan, submitted as one document.
-
-    The plan is replaced wholesale rather than patched field by field: the weekday
-    schedule and the catalogue have to stay consistent, and a partial update could
-    leave a day pointing at a topic the same request deleted. `schedule` maps a
-    `date.weekday()` index (0-4, Monday-Friday) to a slug present in `topics`.
-    """
-
-    topics: list[TopicDefinitionRequest] = Field(min_length=1)
-    schedule: dict[str, str]
 
 
 class LoginVerifyRequest(BaseModel):
@@ -687,66 +600,6 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         line = line.replace("**", "").replace("__", "").replace("`", "").lstrip("# ")
         return line[:140]
 
-    def moderation_error_status(detail: str) -> int:
-        if detail.startswith("publication is already in status"):
-            return status.HTTP_409_CONFLICT
-        if detail.startswith("publication is already in visibility"):
-            return status.HTTP_409_CONFLICT
-        if detail.startswith("action ") and " is unavailable for status " in detail:
-            return status.HTTP_409_CONFLICT
-        if detail.startswith("daily post is not scheduled"):
-            return status.HTTP_409_CONFLICT
-        if detail.startswith("material is not approved") or detail.startswith(
-            "surface publication is claimed"
-        ):
-            return status.HTTP_409_CONFLICT
-        if detail.startswith("week_key must"):
-            return status.HTTP_422_UNPROCESSABLE_CONTENT
-        if detail.startswith("publish time must"):
-            return status.HTTP_422_UNPROCESSABLE_CONTENT
-        if detail == "publication has no scheduled publish time":
-            return status.HTTP_409_CONFLICT
-        if detail.startswith("unsupported content provider") or detail.startswith(
-            "unsupported image provider"
-        ):
-            return status.HTTP_422_UNPROCESSABLE_CONTENT
-        if detail.endswith("has no API key configured"):
-            return status.HTTP_409_CONFLICT
-        if detail.startswith("review rounds must be"):
-            return status.HTTP_422_UNPROCESSABLE_CONTENT
-        # Oversized field of the edit form. Pydantic rejects one that arrives over
-        # the wire, so this is the same limit reached from an internal caller --
-        # and it is a malformed request either way, not a state conflict.
-        if " must be at most " in detail and detail.endswith(" characters"):
-            return status.HTTP_422_UNPROCESSABLE_CONTENT
-        if detail.startswith("publish time must") or detail.startswith("publish time has"):
-            return status.HTTP_422_UNPROCESSABLE_CONTENT
-        if detail.startswith("language quota must"):
-            return status.HTTP_422_UNPROCESSABLE_CONTENT
-        if detail.startswith("editorial review is disabled") or detail.startswith(
-            "editorial review needs a"
-        ):
-            return status.HTTP_409_CONFLICT
-        if detail in {
-            "draft has no Russian text to review",
-            "digest has no Russian text to review",
-            "surface version has no text to review",
-        }:
-            return status.HTTP_409_CONFLICT
-        if detail.endswith("no public posts to build a digest from"):
-            return status.HTTP_409_CONFLICT
-        if detail in {"draft not found", "digest not found", "publication not found"}:
-            return status.HTTP_404_NOT_FOUND
-        # The post exists and the image may exist too, but this post has no claim
-        # on it. 404 is the honest answer *and* the discreet one: a 403 would
-        # confirm that the id belongs to somebody else's material.
-        if detail in {
-            "image is not in this post's cover history",
-            "image is not in this digest's cover history",
-        }:
-            return status.HTTP_404_NOT_FOUND
-        return status.HTTP_400_BAD_REQUEST
-
     def serialize_post(row: object) -> dict[str, object]:
         post_id = row["id"]
         post_date = row["post_date"]
@@ -1002,6 +855,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     # below, which exist only because they need `moderator_auth`.
     app.include_router(feeds_router)
     app.include_router(usage_router)
+    app.include_router(settings_router)
 
     @app.post("/api/auth/login")
     def auth_login(payload: LoginRequest, request: Request, response: Response) -> dict[str, object]:
@@ -3557,220 +3411,6 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
 
     for _suffix, _method, _action, _message in DIGEST_REBUILDS:
         _register_digest_rebuild(_suffix, _method, _action, _message)
-
-    def serialize_provider_settings(payload: dict[str, object]) -> dict[str, object]:
-        """Add display labels so the console can render the choices as they appear in posts."""
-        content_provider = str(payload["effective_content_provider"])
-        image_provider = str(payload["effective_image_provider"])
-
-        def option_model(value: str, effective: str) -> str:
-            # The model id the next call to this network will name under the
-            # active preset. `auto` resolves to the network the configuration
-            # picks, so its row names that network's model; `local` has none.
-            target = effective if value == "auto" else value
-            return service.generator.active_model(target) if target != "local" else ""
-
-        def with_labels(options: object, effective: str) -> list[dict[str, object]]:
-            items = options if isinstance(options, list) else []
-            return [
-                {
-                    "value": item["value"],
-                    "label": provider_label(item["value"]),
-                    "available": item["available"],
-                    "model": option_model(str(item["value"]), effective),
-                }
-                for item in items
-                if isinstance(item, dict)
-            ]
-
-        active = service.generator.active_preset()
-        return {
-            **payload,
-            "content_options": with_labels(payload.get("content_options"), content_provider),
-            "image_options": with_labels(payload.get("image_options"), image_provider),
-            "generated_by": generated_by_label(content_provider, image_provider),
-            # Additive: the request contract of this endpoint is unchanged, and
-            # the desk card uses this only to name the preset in its hint.
-            "active_preset": {"id": active.id, "name": active.name},
-            "active_content_model": service.generator.active_model(content_provider),
-            "active_image_model": service.generator.active_model(image_provider),
-        }
-
-    @app.get("/api/moderation/schedule", dependencies=[Depends(moderator_auth)])
-    def moderation_publication_schedule() -> dict[str, object]:
-        return service.publication_schedule()
-
-    @app.post("/api/moderation/schedule")
-    def moderation_schedule_update(
-        payload: PublicationScheduleRequest,
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        try:
-            result = service.update_publish_time(payload.publish_time, actor=auth.audit_actor)
-        except ValueError as exc:
-            detail = str(exc)
-            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
-        return {"message": "publication time updated", **result}
-
-    @app.post("/api/moderation/schedule/reset")
-    def moderation_schedule_reset(
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        result = service.reset_publish_time(actor=auth.audit_actor)
-        return {"message": "publication time restored from the configuration", **result}
-
-    @app.get("/api/moderation/quota", dependencies=[Depends(moderator_auth)])
-    def moderation_quota() -> dict[str, object]:
-        return service.language_quota()
-
-    @app.post("/api/moderation/quota")
-    def moderation_quota_update(
-        payload: LanguageQuotaRequest,
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        try:
-            result = service.update_language_quota(payload.ru_percent, actor=auth.audit_actor)
-        except ValueError as exc:
-            detail = str(exc)
-            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
-        return {"message": "language quota updated", **result}
-
-    @app.post("/api/moderation/quota/reset")
-    def moderation_quota_reset(
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        result = service.reset_language_quota(actor=auth.audit_actor)
-        return {"message": "language quota restored from the configuration", **result}
-
-    @app.get("/api/moderation/providers", dependencies=[Depends(moderator_auth)])
-    def moderation_providers() -> dict[str, object]:
-        return serialize_provider_settings(service.provider_settings())
-
-    @app.post("/api/moderation/providers")
-    def moderation_providers_update(
-        payload: ProviderSettingsRequest,
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        if payload.content_provider is None and payload.image_provider is None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="content_provider or image_provider must be provided",
-            )
-        try:
-            result = service.update_provider_settings(
-                content_provider=payload.content_provider,
-                image_provider=payload.image_provider,
-                actor=auth.audit_actor,
-            )
-        except ValueError as exc:
-            detail = str(exc)
-            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
-        return {
-            "message": "generation providers updated",
-            **serialize_provider_settings(result),
-        }
-
-    @app.get("/api/moderation/generation/profile", dependencies=[Depends(moderator_auth)])
-    def moderation_generation_profile() -> dict[str, object]:
-        return service.generation_profile()
-
-    @app.post("/api/moderation/generation/profile")
-    def moderation_generation_profile_update(
-        payload: GenerationProfileRequest,
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        try:
-            result = service.update_generation_profile(
-                payload.model_dump(),
-                actor=auth.audit_actor,
-            )
-        except ValueError as exc:
-            # Every rejection from `validate_profile_payload()` is a fault in the
-            # submitted document, and its message is written to be shown as-is.
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=str(exc),
-            ) from exc
-        return {"message": "generation profile updated", **result}
-
-    @app.post("/api/moderation/generation/profile/activate")
-    def moderation_generation_profile_activate(
-        payload: ActivatePresetRequest,
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        try:
-            result = service.activate_generation_preset(
-                payload.preset_id,
-                actor=auth.audit_actor,
-            )
-        except ValueError as exc:
-            detail = str(exc)
-            # A missing key is a state conflict the moderator can fix elsewhere;
-            # anything else from here is a fault in the submitted preset id.
-            status_code = (
-                moderation_error_status(detail)
-                if detail.endswith("has no API key configured")
-                else status.HTTP_422_UNPROCESSABLE_CONTENT
-            )
-            raise HTTPException(status_code=status_code, detail=detail) from exc
-        return {"message": "generation preset activated", **result}
-
-    @app.post("/api/moderation/generation/profile/reset")
-    def moderation_generation_profile_reset(
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        return {
-            "message": "generation profile reset to configuration defaults",
-            **service.reset_generation_profile(actor=auth.audit_actor),
-        }
-
-    @app.post("/api/moderation/generation/models/refresh", dependencies=[Depends(moderator_auth)])
-    def moderation_generation_models_refresh() -> dict[str, object]:
-        """Ask each provider what it serves right now. Persists nothing.
-
-        Answers 200 even when a provider fails: a per-provider error map is more
-        use than an all-or-nothing status, because one unreachable network is no
-        reason to hide the other's models.
-        """
-        catalogue, errors = merged_catalogue(settings, service.generator)
-        return {
-            "message": "model catalogue refreshed",
-            "model_options": catalogue,
-            "errors": errors,
-        }
-
-    # --- Spend ---------------------------------------------------------------
-    #
-    @app.get("/api/moderation/topics", dependencies=[Depends(moderator_auth)])
-    def moderation_topics() -> dict[str, object]:
-        return service.topic_plan()
-
-    @app.post("/api/moderation/topics")
-    def moderation_topics_update(
-        payload: TopicPlanRequest,
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        try:
-            result = service.update_topic_plan(
-                payload.model_dump(),
-                actor=auth.audit_actor,
-            )
-        except ValueError as exc:
-            # Every rejection from `validate_plan_payload()` is a fault in the
-            # submitted plan, and its message is written to be shown as-is.
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=str(exc),
-            ) from exc
-        return {"message": "topic plan updated", **result}
-
-    @app.post("/api/moderation/topics/reset", dependencies=[Depends(moderator_auth)])
-    def moderation_topics_reset(
-    ) -> dict[str, object]:
-        return {
-            "message": "topic plan reset to configuration defaults",
-            **service.reset_topic_plan(),
-        }
 
     @app.post("/api/moderation/digests/{week_key}/select-image")
     def moderation_digest_select_image(
