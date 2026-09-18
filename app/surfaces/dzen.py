@@ -108,7 +108,8 @@ def sources_to_html(source_links: list[dict[str, str]]) -> str:
         f'<li><a href="{html.escape(link["url"], quote=True)}">'
         f"{xml_escape(link.get('title') or link['url'])}</a></li>"
         for link in source_links or []
-        if link.get("url")
+        # Last line of defence: stored links predate the scheme check at ingestion.
+        if str(link.get("url") or "").lower().startswith(("http://", "https://"))
     ]
     if not items:
         return ""
