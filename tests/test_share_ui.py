@@ -1,67 +1,30 @@
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
-import tempfile
 from pathlib import Path
 
-import pytest
+
+from tests import _frontend as fe
 
 
 ROOT = Path(__file__).resolve().parents[1]
 INDEX_HTML = ROOT / "app" / "static" / "index.html"
 
 
-def _index_html() -> str:
-    return INDEX_HTML.read_text(encoding="utf-8")
 
 
-def _function_body(html: str, start_needle: str, end_needle: str) -> str:
-    start = html.index(start_needle)
-    end = html.index(end_needle, start)
-    return html[start:end]
-
-
-def _require_node() -> str:
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not available")
-    return node
-
-
-def _run_node(script: str) -> str:
-    """Run `script` from a file rather than through `node -e`.
-
-    The script carries whole slices of `index.html`, translation dictionaries
-    included, and a command line has a hard length ceiling -- 32 KiB on Windows.
-    Passing it inline made the suite fail with `WinError 206` the moment a
-    dictionary grew, which is a property of the harness, not of the code it tests.
-    """
-
-    with tempfile.TemporaryDirectory() as workdir:
-        entry = Path(workdir) / "case.mjs"
-        entry.write_text(script, encoding="utf-8")
-        completed = subprocess.run(
-            [_require_node(), str(entry)],
-            check=True,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-        )
-    return completed.stdout
 
 
 def _share_helpers() -> str:
-    return _function_body(
-        _index_html(),
+    return fe.function_body(
+        fe.document(),
         "const WEEK_KEY_PATTERN =",
         "function prefersNativeShare(",
     )
 
 
 def test_share_i18n_keys_exist_in_both_dictionaries() -> None:
-    html = _index_html()
+    html = fe.document()
     keys = (
         '"share.label"',
         '"share.aria"',
@@ -81,8 +44,8 @@ def test_share_i18n_keys_exist_in_both_dictionaries() -> None:
 
 
 def test_archive_cards_get_a_share_button_and_anchor() -> None:
-    card = _function_body(
-        _index_html(),
+    card = fe.function_body(
+        fe.document(),
         "function createArchiveItem(",
         "function weekArchiveEntries(",
     )
@@ -94,8 +57,8 @@ def test_archive_cards_get_a_share_button_and_anchor() -> None:
 
 
 def test_share_button_is_icon_only() -> None:
-    helper = _function_body(
-        _index_html(),
+    helper = fe.function_body(
+        fe.document(),
         "function createShareButton(",
         "function createArchiveItem(",
     )
@@ -106,8 +69,8 @@ def test_share_button_is_icon_only() -> None:
 
 
 def test_share_url_builder_ignores_logical_public_url() -> None:
-    helper = _function_body(
-        _index_html(),
+    helper = fe.function_body(
+        fe.document(),
         "function shareUrlFor(",
         "function prefersNativeShare(",
     )
@@ -144,7 +107,7 @@ const english = shareUrlFor({ id: 7 }, false, "2026-08-23");
 console.log(JSON.stringify({ post, digest, english }));
 """
     )
-    payload = json.loads(_run_node(script))
+    payload = json.loads(fe.run_node(script))
 
     assert payload["post"] == "https://ainewsdesk.ru/?week=2026-08-30#post-42"
     assert payload["digest"] == "https://ainewsdesk.ru/?week=2026-08-30#digest"
@@ -169,7 +132,7 @@ console.log(JSON.stringify({
 }));
 """
     )
-    payload = json.loads(_run_node(script))
+    payload = json.loads(fe.run_node(script))
 
     assert payload["ok"] == "2026-08-30"
     assert payload["invalid"] is None
@@ -190,7 +153,7 @@ console.log(JSON.stringify({
 }));
 """
     )
-    payload = json.loads(_run_node(script))
+    payload = json.loads(fe.run_node(script))
 
     assert payload["post"] == "post-12"
     assert payload["digest"] == "digest"
@@ -200,15 +163,15 @@ console.log(JSON.stringify({
 
 
 def test_bootstrap_opens_requested_week_and_applies_the_hash() -> None:
-    html = _index_html()
-    bootstrap = _function_body(html, "async function bootstrap() {", "bootstrap();")
-    week_nav = _function_body(
+    html = fe.document()
+    bootstrap = fe.function_body(html, "async function bootstrap() {", "bootstrap();")
+    week_nav = fe.function_body(
         html,
         "previousWeekBtn.addEventListener(",
         "async function bootstrap() {",
     )
-    load = _function_body(html, "async function loadPublicWeek(", "function renderPublicWeek(")
-    render = _function_body(html, "function renderPublicWeek(", "function applyDaySummary(")
+    load = fe.function_body(html, "async function loadPublicWeek(", "function renderPublicWeek(")
+    render = fe.function_body(html, "function renderPublicWeek(", "function applyDaySummary(")
 
     assert "loadPublicWeek(requestedWeekKey(), { applyDeepLink: true })" in bootstrap
     assert 'if (hash === "#desk" || hash === "#login") openAuthDialog()' in bootstrap
@@ -218,7 +181,7 @@ def test_bootstrap_opens_requested_week_and_applies_the_hash() -> None:
 
 
 def test_hashchange_keeps_desk_login_and_scrolls_to_a_card() -> None:
-    html = _index_html()
+    html = fe.document()
     handler = html[html.index('window.addEventListener("hashchange"'):]
     handler = handler[: handler.index("document.getElementById(\"approveBtn\")")]
 
@@ -228,7 +191,7 @@ def test_hashchange_keeps_desk_login_and_scrolls_to_a_card() -> None:
 
 
 def test_mobile_share_button_does_not_stretch_full_width() -> None:
-    html = _index_html()
+    html = fe.document()
     block = html[html.index("@media (max-width: 680px)"):html.index("@media (max-width: 390px)")]
 
     assert ".btn { width: 100%; }" in block

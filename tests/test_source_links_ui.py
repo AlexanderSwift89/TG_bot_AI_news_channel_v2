@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
-import subprocess
-import tempfile
 from pathlib import Path
 
 import pytest
+
+from tests import _frontend as fe
 
 ROOT = Path(__file__).resolve().parents[1]
 INDEX_HTML = ROOT / "app" / "static" / "index.html"
@@ -37,43 +36,8 @@ DOC_PATHS = [
 ]
 
 
-def _index_html() -> str:
-    return INDEX_HTML.read_text(encoding="utf-8")
 
 
-def _function_body(html: str, start_needle: str, end_needle: str) -> str:
-    start = html.index(start_needle)
-    end = html.index(end_needle, start)
-    return html[start:end]
-
-
-def _require_node() -> str:
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not available")
-    return node
-
-
-def _run_node(script: str) -> str:
-    """Run `script` from a file rather than through `node -e`.
-
-    The script carries whole slices of `index.html`, translation dictionaries
-    included, and a command line has a hard length ceiling -- 32 KiB on Windows.
-    Passing it inline made the suite fail with `WinError 206` the moment a
-    dictionary grew, which is a property of the harness, not of the code it tests.
-    """
-
-    with tempfile.TemporaryDirectory() as workdir:
-        entry = Path(workdir) / "case.mjs"
-        entry.write_text(script, encoding="utf-8")
-        completed = subprocess.run(
-            [_require_node(), str(entry)],
-            check=True,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-        )
-    return completed.stdout
 
 
 _DOM_SHIM = r"""
@@ -115,22 +79,22 @@ globalThis.window = {
 
 def _i18n_runtime() -> str:
     """Dictionary plus `t()`/`dateLocale()`, the primitives every label needs."""
-    return _WINDOW_SHIM + _function_body(
-        _index_html(),
+    return _WINDOW_SHIM + fe.function_body(
+        fe.document(),
         "const I18N = {",
         "function applyStaticTranslations(",
     )
 
 
 def test_visible_source_limit_is_three() -> None:
-    match = re.search(r"const VISIBLE_SOURCE_LIMIT = (\d+);", _index_html())
+    match = re.search(r"const VISIBLE_SOURCE_LIMIT = (\d+);", fe.document())
     assert match is not None
     assert int(match.group(1)) == 3
 
 
 def test_render_source_links_collapses_overflow_into_details() -> None:
-    html = _index_html()
-    body = _function_body(html, "function renderSourceLinks(", "function updateActionButtons(")
+    html = fe.document()
+    body = fe.function_body(html, "function renderSourceLinks(", "function updateActionButtons(")
     assert "safeLinks.slice(0, VISIBLE_SOURCE_LIMIT)" in body
     assert "safeLinks.slice(VISIBLE_SOURCE_LIMIT)" in body
     assert 'document.createElement("details")' in body
@@ -141,17 +105,17 @@ def test_render_source_links_collapses_overflow_into_details() -> None:
 
 
 def test_hidden_source_list_continues_numbering() -> None:
-    html = _index_html()
-    body = _function_body(html, "function renderSourceList(", "function renderSourceLinks(")
+    html = fe.document()
+    body = fe.function_body(html, "function renderSourceList(", "function renderSourceLinks(")
     assert "if (startIndex > 0) list.start = startIndex + 1" in body
 
 
 def test_source_link_containers_are_wrappers_not_bare_lists() -> None:
-    html = _index_html()
+    html = fe.document()
     assert re.search(r'<div class="sources-block" id="draftSources">', html)
     assert re.search(r'<div class="sources-block" id="digestSources">', html)
     assert not re.search(r'<ol class="sources" id="(draft|digest)Sources">', html)
-    helper = _function_body(html, "function createArchiveItem(", "function weekArchiveEntries(")
+    helper = fe.function_body(html, "function createArchiveItem(", "function weekArchiveEntries(")
     assert 'sources.className = "sources-block"' in helper
     assert 'document.createElement("div")' in helper
 
@@ -195,8 +159,8 @@ def test_docs_describe_three_visible_sources_with_overflow(path: Path) -> None:
 
 
 def _more_sources_labels(language: str) -> dict[str, str]:
-    fn = _function_body(
-        _index_html(),
+    fn = fe.function_body(
+        fe.document(),
         "function formatMoreSourcesLabel(",
         "function appendSourceListItem(",
     )
@@ -208,7 +172,7 @@ def _more_sources_labels(language: str) -> dict[str, str]:
         + "console.log(JSON.stringify(Object.fromEntries("
         + "counts.map((n) => [String(n), formatMoreSourcesLabel(n)]))));"
     )
-    return json.loads(_run_node(script))
+    return json.loads(fe.run_node(script))
 
 
 def test_format_more_sources_label_russian_pluralization() -> None:
@@ -232,8 +196,8 @@ def test_format_more_sources_label_english_pluralization() -> None:
 
 
 def test_render_source_links_runtime_shows_three_and_hides_the_rest() -> None:
-    helpers = _function_body(
-        _index_html(),
+    helpers = fe.function_body(
+        fe.document(),
         "function uniqueSourceLinks(",
         "function updateActionButtons(",
     )
@@ -275,7 +239,7 @@ console.log(JSON.stringify({
 }));
 """
     )
-    result = json.loads(_run_node(script))
+    result = json.loads(fe.run_node(script))
     assert result["many"]["wrapperClass"] == "sources-block"
     assert result["many"]["childTags"] == ["ol", "details"]
     assert result["many"]["visibleCount"] == 3
@@ -292,14 +256,14 @@ console.log(JSON.stringify({
 
 
 def test_english_edition_shows_translated_source_titles() -> None:
-    html = _index_html()
-    helper = _function_body(html, "function localizedSourceLink(", "function appendSourceListItem(")
+    html = fe.document()
+    helper = fe.function_body(html, "function localizedSourceLink(", "function appendSourceListItem(")
 
     assert 'currentLanguage === "en" && Boolean(translated)' in helper
     assert "useEnglish ? translated : original" in helper
     # The note reports the language of the linked article, not of the headline.
     assert 'language === "ru" ? "sources.russianOriginal" : null' in helper
-    item = _function_body(html, "function appendSourceListItem(", "function renderSourceList(")
+    item = fe.function_body(html, "function appendSourceListItem(", "function renderSourceList(")
     assert 'badge.className = "source-note"' in item
     assert 't("sources.russianOriginalHint")' in item
 
@@ -307,7 +271,7 @@ def test_english_edition_shows_translated_source_titles() -> None:
 def test_source_dedup_still_keys_on_the_original_title() -> None:
     # Two Russian headlines may share one English rendering; deduplicating on
     # `title_en` would silently drop a source.
-    helper = _function_body(_index_html(), "function uniqueSourceLinks(", "const VISIBLE_SOURCE_LIMIT")
+    helper = fe.function_body(fe.document(), "function uniqueSourceLinks(", "const VISIBLE_SOURCE_LIMIT")
 
     assert "title_en" not in helper
 
@@ -316,7 +280,7 @@ def _render_sources(language: str, links: list[dict[str, str]]) -> dict:
     script = (
         _DOM_SHIM
         + _i18n_runtime()
-        + _function_body(_index_html(), "function uniqueSourceLinks(", "function updateActionButtons(")
+        + fe.function_body(fe.document(), "function uniqueSourceLinks(", "function updateActionButtons(")
         + f"currentLanguage = {json.dumps(language)};"
         + f"const links = {json.dumps(links, ensure_ascii=False)};"
         + """
@@ -331,7 +295,7 @@ console.log(JSON.stringify(list.children.map((li) => ({
 }))));
 """
     )
-    return json.loads(_run_node(script))
+    return json.loads(fe.run_node(script))
 
 
 _MIXED_LINKS = [

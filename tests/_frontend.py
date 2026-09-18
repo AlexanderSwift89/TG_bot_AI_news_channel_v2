@@ -1,0 +1,107 @@
+"""Shared helpers for the tests that read or execute `app/static/index.html`.
+
+Until now every UI test file carried its own copy of these four functions.
+One module means one place to change when the frontend is split into
+`styles.css`, `i18n.js` and `app.js` -- the tests keep working through
+`document()` and `script()` whatever file the text happens to live in.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+STATIC_DIR = ROOT / "app" / "static"
+INDEX_HTML = STATIC_DIR / "index.html"
+
+_CYRILLIC = re.compile(r"[А-Яа-яЁё]")
+
+
+def document() -> str:
+    """The whole moderator/public document as shipped."""
+
+    return INDEX_HTML.read_text(encoding="utf-8")
+
+
+def script() -> str:
+    """The application script: the last `<script>` block of the document."""
+
+    html = document()
+    start = html.rindex("<script>") + len("<script>")
+    end = html.rindex("</script>")
+    return html[start:end]
+
+
+def function_body(html: str, start_needle: str, end_needle: str) -> str:
+    """The slice of `html` between two needles -- one function, one dictionary."""
+
+    start = html.index(start_needle)
+    end = html.index(end_needle, start)
+    return html[start:end]
+
+
+def require_node() -> str:
+    """The node binary, or a skip outside CI.
+
+    In CI the skip is a failure: the workflow declares node, so its absence is a
+    broken runner, not an environment without a front-end toolchain.
+    """
+
+    node = shutil.which("node")
+    if node is None:
+        import os
+
+        if os.environ.get("CI"):
+            pytest.fail("node is required in CI for the front-end tests")
+        pytest.skip("node is not available")
+    return node
+
+
+def run_node(script_text: str) -> str:
+    """Run `script_text` from a file rather than through `node -e`.
+
+    The script carries whole slices of `index.html`, translation dictionaries
+    included, and a command line has a hard length ceiling -- 32 KiB on Windows.
+    """
+
+    with tempfile.TemporaryDirectory() as workdir:
+        entry = Path(workdir) / "case.mjs"
+        entry.write_text(script_text, encoding="utf-8")
+        completed = subprocess.run(
+            [require_node(), str(entry)],
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+    return completed.stdout
+
+
+def body_before_script(html: str) -> str:
+    """Markup of `<body>` up to the application script: what a reader sees
+    before any JavaScript runs -- and what a crawler indexes."""
+
+    start = html.index("<body")
+    end = html.rindex("<script>")
+    return html[start:end]
+
+
+def cyrillic_i18n_nodes(html: str) -> int:
+    """Number of `data-i18n*` attributes whose element text is Cyrillic.
+
+    Counted on the markup, not the rendered DOM: a `data-i18n` element whose
+    default text is Russian is what `/en/` shows until the script replaces it,
+    and what a crawler sees.
+    """
+
+    count = 0
+    for match in re.finditer(r"<[a-z][^>]*\bdata-i18n(?:-[a-z]+)?=\"[^\"]+\"[^>]*>([^<]*)<", html):
+        if _CYRILLIC.search(match.group(1)):
+            count += 1
+    return count
