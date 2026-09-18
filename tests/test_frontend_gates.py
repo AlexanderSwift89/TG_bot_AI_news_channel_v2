@@ -13,12 +13,15 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests import _frontend as fe
 
 ROOT = fe.ROOT
 sys.path.insert(0, str(ROOT / "scripts"))
-from build_frontend import EN_DIR, STATIC_ASSETS, build_frontend  # noqa: E402
+from build_frontend import DOCUMENT_ASSETS, EN_DIR, STATIC_ASSETS, build_frontend, stamp_document_assets  # noqa: E402
 
+from app.api import web  # noqa: E402
 from app.api.web import BRAND_ASSETS  # noqa: E402
 
 # --- ceilings: lower them when the fix lands, never raise them --------------
@@ -44,8 +47,12 @@ def test_the_four_static_asset_lists_agree() -> None:
     built = set(STATIC_ASSETS) | {"runtime-config.js", f"{EN_DIR}/index.html", f"{EN_DIR}/site.webmanifest"}
     uploaded = set(_put_targets())
     assert uploaded == built, {"only uploaded": uploaded - built, "only built": built - uploaded}
-    served = set(BRAND_ASSETS)
+    served = set(BRAND_ASSETS) | set(web.DOCUMENT_ASSETS)
     assert served <= set(STATIC_ASSETS), served - set(STATIC_ASSETS)
+    # The files the document links to: the build stamps them, the API serves
+    # them `no-store`, and the two lists must be the same list.
+    assert set(DOCUMENT_ASSETS) == set(web.DOCUMENT_ASSETS)
+    assert set(DOCUMENT_ASSETS) <= set(STATIC_ASSETS)
     smoke = (ROOT / "deploy" / "smoke-test.sh").read_text(encoding="utf-8")
     for probed in re.findall(r'"\$FRONTEND_URL/([a-z0-9./-]+\.[a-z]+)"', smoke):
         assert probed in built, probed
@@ -78,3 +85,38 @@ def test_no_new_english_strings_reach_the_moderator_outside_the_dictionary() -> 
     assert len(toasts) <= LITERAL_TOASTS_MAX, [t[1] for t in toasts]
     messages = re.findall(r'\w+Message\s*:\s*"[A-Za-z][^"]+"', after)
     assert len(messages) <= CONFIG_MESSAGE_LITERALS_MAX, messages
+
+
+def test_document_assets_are_stamped_with_their_content_hash(tmp_path: Path) -> None:
+    """A split-out stylesheet or script sits under `max-age=86400` on the API
+    origin and under the browser's heuristic cache on the static host; a new
+    `index.html` (served `no-store`) would load the old file. The document
+    therefore names each such file with a `?v=<hash>` of its bytes, so a
+    changed file is a new URL and an unchanged one stays cached."""
+
+    (tmp_path / "styles.css").write_bytes(b"body { color: red }")
+    html = '<link rel="stylesheet" href="/styles.css" /><script src="/app.js"></script>'
+    (tmp_path / "app.js").write_bytes(b"console.log(1)")
+
+    stamped = stamp_document_assets(html, tmp_path, ("styles.css", "app.js"))
+
+    css_hash = fe.sha256_prefix(b"body { color: red }")
+    js_hash = fe.sha256_prefix(b"console.log(1)")
+    assert f'href="/styles.css?v={css_hash}"' in stamped
+    assert f'src="/app.js?v={js_hash}"' in stamped
+    assert len(css_hash) == 10
+    # The reference must be there to stamp: a silently unstamped file is the
+    # cache bug this exists to prevent.
+    (tmp_path / "i18n.js").write_bytes(b"const I18N = {};")
+    with pytest.raises(ValueError, match="i18n.js"):
+        stamp_document_assets(html, tmp_path, ("i18n.js",))
+
+
+def test_the_built_documents_carry_stamped_references(tmp_path: Path) -> None:
+    build_frontend("https://api.example.test", tmp_path)
+    for document in ("index.html", f"{EN_DIR}/index.html"):
+        html = (tmp_path / document).read_text(encoding="utf-8")
+        for asset in DOCUMENT_ASSETS:
+            digest = fe.sha256_prefix((tmp_path / asset).read_bytes())
+            assert f"/{asset}?v={digest}" in html, (document, asset)
+            assert f'"/{asset}"' not in html, (document, asset)

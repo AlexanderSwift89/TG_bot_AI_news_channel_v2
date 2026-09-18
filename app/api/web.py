@@ -36,14 +36,23 @@ BRAND_ASSETS: dict[str, str] = {
 }
 
 
-def _static_asset(static_dir: Path, filename: str, media_type: str) -> FileResponse:
+# Files the document links to -- a stylesheet, a script -- as opposed to the
+# brand assets above. The static build stamps their URLs with a content hash
+# (`scripts/build_frontend.py`, the same list); here, on the API origin, they
+# are served `no-store` like the document itself, because this origin is
+# local development and a stale stylesheet next to a fresh document is exactly
+# the confusion a developer should never have to debug.
+DOCUMENT_ASSETS: dict[str, str] = {}
+
+
+def _static_asset(static_dir: Path, filename: str, media_type: str, cache_control: str = "public, max-age=86400") -> FileResponse:
     path = static_dir / filename
     if not path.exists():
         raise HTTPException(status_code=404, detail="asset is not available")
     return FileResponse(
         path,
         media_type=media_type,
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": cache_control},
     )
 
 
@@ -70,14 +79,16 @@ def web_ui_en(web_ui_path: Path = Depends(get_web_ui_path)) -> FileResponse:
     return _document(web_ui_path)
 
 
-def _register_brand_asset(filename: str, media_type: str) -> None:
+def _register_static_asset(filename: str, media_type: str, cache_control: str) -> None:
     @router.get(f"/{filename}", include_in_schema=False, name=f"asset_{filename.replace('.', '_')}")
     def _asset(static_dir: Path = Depends(get_static_dir)) -> FileResponse:
-        return _static_asset(static_dir, filename, media_type)
+        return _static_asset(static_dir, filename, media_type, cache_control)
 
 
 for _filename, _media_type in BRAND_ASSETS.items():
-    _register_brand_asset(_filename, _media_type)
+    _register_static_asset(_filename, _media_type, "public, max-age=86400")
+for _filename, _media_type in DOCUMENT_ASSETS.items():
+    _register_static_asset(_filename, _media_type, "no-store")
 
 
 @router.get("/runtime-config.js", include_in_schema=False)

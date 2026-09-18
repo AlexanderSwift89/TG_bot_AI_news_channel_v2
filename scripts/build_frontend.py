@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shutil
 from pathlib import Path
@@ -21,6 +22,16 @@ STATIC_ASSETS = (
     "robots.txt",
     "sitemap.xml",
 )
+
+# Files the document links to by absolute path (`/styles.css`, `/app.js`).
+# They are cached -- `max-age=86400` on the API origin, the browser's own
+# heuristics on the static host -- while the document is `no-store`, so a new
+# document would load the old file. The build therefore stamps every
+# reference with `?v=<sha256 of the file>[:10]`: a changed file is a new URL,
+# an unchanged one stays cached. `app.api.web.DOCUMENT_ASSETS` is the same
+# list, served `no-store` for local development; `tests/test_frontend_gates.py`
+# keeps the two equal.
+DOCUMENT_ASSETS: tuple[str, ...] = ()
 
 # Assets that make up the English edition served from `<site>/en/`.
 EN_DIR = "en"
@@ -102,6 +113,24 @@ def build_english_document(html: str) -> str:
     return html
 
 
+def stamp_document_assets(html: str, assets_dir: Path, assets: tuple[str, ...] = DOCUMENT_ASSETS) -> str:
+    """Rewrite `/name` references to `/name?v=<hash>` for every document asset.
+
+    Every asset must be referenced, in one of the two attributes a document
+    uses: a file listed here but not linked is either dead or, worse, linked
+    under a spelling the stamp misses -- and then it is served stale.
+    """
+    for name in assets:
+        digest = hashlib.sha256((assets_dir / name).read_bytes()).hexdigest()[:10]
+        stamped = html
+        for attribute in ("href", "src"):
+            stamped = stamped.replace(f'{attribute}="/{name}"', f'{attribute}="/{name}?v={digest}"')
+        if stamped == html:
+            raise ValueError(f"document asset is not referenced by the document: {name}")
+        html = stamped
+    return html
+
+
 def _normalize_https_url(value: str, field_name: str) -> str:
     normalized_url = value.rstrip("/")
     parsed = urlparse(normalized_url)
@@ -152,10 +181,10 @@ def build_frontend(
     ):
         output_path = output_dir / filename
         content = output_path.read_text(encoding="utf-8")
-        output_path.write_text(
-            content.replace(DEFAULT_SITE_URL, normalized_site_url),
-            encoding="utf-8",
-        )
+        content = content.replace(DEFAULT_SITE_URL, normalized_site_url)
+        if filename.endswith("index.html"):
+            content = stamp_document_assets(content, output_dir)
+        output_path.write_text(content, encoding="utf-8")
     # This file is the only configuration the static artifact gets: the console
     # served from REG.RU never reaches the API's own `/runtime-config.js`. A flag
     # added on the backend but not here simply never reaches the deployed page.

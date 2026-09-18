@@ -8,6 +8,7 @@ One module means one place to change when the frontend is split into
 
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
 import subprocess
@@ -21,6 +22,12 @@ STATIC_DIR = ROOT / "app" / "static"
 INDEX_HTML = STATIC_DIR / "index.html"
 
 _CYRILLIC = re.compile(r"[А-Яа-яЁё]")
+
+
+def sha256_prefix(data: bytes, length: int = 10) -> str:
+    """The cache stamp of a document asset, as `build_frontend` computes it."""
+
+    return hashlib.sha256(data).hexdigest()[:length]
 
 
 def document() -> str:
