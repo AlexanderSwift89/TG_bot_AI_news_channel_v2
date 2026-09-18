@@ -63,6 +63,14 @@ from app.generation_profile import (
     validate_profile_payload,
 )
 from app.http_client import configure_tls
+from app.material import (
+    EDITORIAL_REVIEW_VERDICT_KEYS,
+    ENTITY_DIGEST,
+    ENTITY_POST,
+    editorial_review_metadata,
+    merge_prompt_logs,
+    parse_metadata,
+)
 from app.models import Draft, DraftState, Language, RawNewsItem, SourceLink
 from app.security_audit import (
     EVENT_ACCOUNT_BOOTSTRAPPED,
@@ -81,7 +89,7 @@ from app.state_machine import (
     ensure_transition,
     is_final_state,
 )
-from app.surface_service import ENTITY_DIGEST, ENTITY_POST, SurfaceService
+from app.surface_service import SurfaceService
 from app.time_utils import (
     format_local_datetime,
     local_date_from_utc,
@@ -107,27 +115,6 @@ from app.usage_tracking import (
 logger = logging.getLogger(__name__)
 
 ServiceMethod = TypeVar("ServiceMethod", bound=Callable[..., Any])
-
-def merge_prompt_logs(metadata: dict[str, str], new_logs: list[object]) -> None:
-    """Append `new_logs` to the prompt audit already stored in `metadata`.
-
-    The stored value is JSON in a text column, so it can be missing, malformed or
-    the wrong shape. Every one of those degrades to "start a fresh list" rather
-    than dropping the entries we are adding right now -- the audit is worth more
-    than the history when the two conflict.
-
-    Six inline copies of this used to sit in the draft and digest paths, which is
-    how they drifted apart in the first place.
-    """
-
-    try:
-        previous = json.loads(str(metadata.get("prompt_logs_json") or "[]"))
-    except json.JSONDecodeError:
-        previous = []
-    if not isinstance(previous, list):
-        previous = []
-    metadata["prompt_logs_json"] = json.dumps([*previous, *new_logs], ensure_ascii=False)
-
 
 # `runtime_settings` keys holding the moderator's provider selection.
 CONTENT_PROVIDER_SETTING_KEY = "content_provider"
@@ -248,34 +235,6 @@ def synchronized(method: ServiceMethod) -> ServiceMethod:
             return method(self, *args, **kwargs)
 
     return wrapper  # type: ignore[return-value]
-
-
-EDITORIAL_REVIEW_METADATA_KEYS = (
-    "editorial_review_json",
-    "editorial_review_verdict",
-    "editorial_review_rounds",
-    "editorial_review_ready",
-    "editorial_review_error",
-)
-
-
-def editorial_review_metadata(review: dict[str, object] | None) -> dict[str, str]:
-    """Review protocol as `metadata_json` entries.
-
-    The full protocol goes in as JSON next to `prompt_logs_json`; the flat keys
-    beside it exist so a verdict can be read off a draft without parsing the
-    whole record. A review that never ran contributes nothing at all, keeping
-    the metadata of a local-provider draft byte-identical to before.
-    """
-    if not review or not review.get("enabled"):
-        return {}
-    return {
-        "editorial_review_json": json.dumps(review, ensure_ascii=False),
-        "editorial_review_verdict": str(review.get("verdict") or ""),
-        "editorial_review_rounds": str(review.get("rounds") or 0),
-        "editorial_review_ready": "true" if review.get("ready") else "false",
-        "editorial_review_error": str(review.get("error") or ""),
-    }
 
 
 def normalize_source_links(raw: object) -> list[SourceLink]:
@@ -1609,7 +1568,7 @@ class AINewsService:
             # The stored verdict was passed on a text that no longer exists.
             # Leaving it would show the moderator an approval of someone else's
             # words next to their own.
-            for key in EDITORIAL_REVIEW_METADATA_KEYS:
+            for key in EDITORIAL_REVIEW_VERDICT_KEYS:
                 metadata.pop(key, None)
         if translation_edited:
             metadata["translation_provider"] = "moderator"
@@ -3296,7 +3255,7 @@ class AINewsService:
             metadata.pop("content_generation_error", None)
         # A rebuild that skipped the review must not leave the previous
         # rebuild's verdict standing next to a body it never saw.
-        for key in EDITORIAL_REVIEW_METADATA_KEYS:
+        for key in EDITORIAL_REVIEW_VERDICT_KEYS:
             metadata.pop(key, None)
         metadata.update(editorial_review_metadata(self.generator.last_editorial_review))
         body_en = self.generator.translate_to_en(
@@ -3410,15 +3369,7 @@ class AINewsService:
 
     @staticmethod
     def _digest_metadata(value: str | None) -> dict[str, str]:
-        if not value:
-            return {}
-        try:
-            parsed = json.loads(value)
-        except json.JSONDecodeError:
-            return {}
-        if not isinstance(parsed, dict):
-            return {}
-        return {str(key): str(item) for key, item in parsed.items()}
+        return parse_metadata(value)
 
     @staticmethod
     @staticmethod
@@ -4004,7 +3955,7 @@ class AINewsService:
             except ValueError:
                 edits = 0
             metadata["manual_edit_count"] = str(edits + 1)
-            for key in EDITORIAL_REVIEW_METADATA_KEYS:
+            for key in EDITORIAL_REVIEW_VERDICT_KEYS:
                 metadata.pop(key, None)
         if translation_edited:
             metadata["translation_provider"] = "moderator"

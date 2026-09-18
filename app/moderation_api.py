@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import logging
 import secrets
 from collections.abc import Callable
@@ -78,6 +77,7 @@ from app.content_generation import (
 from app.dedup import MAX_RU_PERCENT, MIN_RU_PERCENT, source_link_language
 from app.email_sender import EmailDeliveryError, resolve_email_sender
 from app.generation_models import merged_catalogue
+from app.material import parse_editorial_review, parse_metadata, parse_prompt_logs
 from app.security_audit import (
     EVENT_ACCESS_DECLINED,
     EVENT_ACCESS_DENIED,
@@ -794,57 +794,6 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                 link["title_en"] = title_en
             links.append(link)
         return links
-
-    def parse_metadata(value: str | None) -> dict[str, str]:
-        if not value:
-            return {}
-        try:
-            parsed = json.loads(value)
-        except json.JSONDecodeError:
-            return {}
-        if not isinstance(parsed, dict):
-            return {}
-        return {str(key): str(item) for key, item in parsed.items()}
-
-    def parse_prompt_logs(metadata: dict[str, str]) -> list[dict[str, str]]:
-        raw = metadata.get("prompt_logs_json")
-        if not raw:
-            return []
-        try:
-            parsed = json.loads(raw)
-        except json.JSONDecodeError:
-            return []
-        if not isinstance(parsed, list):
-            return []
-        logs: list[dict[str, str]] = []
-        for item in parsed:
-            if not isinstance(item, dict):
-                continue
-            logs.append(
-                {
-                    "kind": str(item.get("kind") or "unknown"),
-                    "provider": str(item.get("provider") or "unknown"),
-                    "system_prompt": str(item.get("system_prompt") or ""),
-                    "user_prompt": str(item.get("user_prompt") or ""),
-                    # Present since the editorial review: an agent dialogue is
-                    # unreadable without the answers. Older drafts have neither.
-                    "response": str(item.get("response") or ""),
-                    "round": str(item.get("round") or ""),
-                    "created_at": str(item.get("created_at") or ""),
-                }
-            )
-        return logs
-
-    def parse_editorial_review(metadata: dict[str, str]) -> dict[str, object] | None:
-        """Review protocol of a draft, or `None` when no review ever ran."""
-        raw = metadata.get("editorial_review_json")
-        if not raw:
-            return None
-        try:
-            parsed = json.loads(raw)
-        except json.JSONDecodeError:
-            return None
-        return parsed if isinstance(parsed, dict) else None
 
     def moderation_label(state: str) -> str:
         labels = {

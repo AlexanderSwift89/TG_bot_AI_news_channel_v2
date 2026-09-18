@@ -40,6 +40,16 @@ from app.calendar_logic import week_key_for_date
 from app.config import Settings
 from app.content_generation import LLM_TEXT_PROVIDERS, generated_by_label
 from app.db import Database
+from app.material import (
+    EDITORIAL_REVIEW_METADATA_KEYS,
+    ENTITY_DIGEST,
+    ENTITY_POST,
+    editorial_review_metadata,
+    load_material,
+    merge_prompt_logs,
+    parse_editorial_review,
+    row_metadata,
+)
 from app.security_audit import (
     EVENT_SURFACE_CHECKED,
     EVENT_SURFACE_DELETED,
@@ -80,8 +90,6 @@ def _surface_owner(arguments: dict[str, Any]) -> str:
 
 ServiceMethod = TypeVar("ServiceMethod", bound=Callable[..., Any])
 
-ENTITY_POST = "post"
-ENTITY_DIGEST = "digest"
 # Messengers send a reader to the SPA archive. Dzen needs a resolvable
 # `/news/{slug}` page of its own, so it does not share this set.
 MESSENGER_KINDS = frozenset({TELEGRAM_SPEC.kind, MAX_SPEC.kind})
@@ -99,15 +107,6 @@ STATE_PUBLISHED = "published"
 STATE_FAILED = "failed"
 STATE_RETRACTED = "retracted"
 
-EDITORIAL_REVIEW_METADATA_KEYS = (
-    "editorial_review_json",
-    "editorial_review_verdict",
-    "editorial_review_rounds",
-    "editorial_review_ready",
-    "editorial_review_error",
-    "editorial_review_manual_cycles",
-    "editorial_review_request_id",
-)
 
 
 ADAPTATION_PENDING = "pending"
@@ -193,55 +192,13 @@ def _canonical_fingerprint(entity: Any) -> str:
 def _version_is_stale(override: Any, entity: Any) -> bool:
     if override is None or not override["body_override"] or entity is None:
         return False
-    recorded = str(_content_metadata(override).get("canonical_sha256") or "")
+    recorded = str(row_metadata(override).get("canonical_sha256") or "")
     if not recorded:
         # Versions written before fingerprints existed: nothing to compare,
         # and claiming "stale" for every old version would be noise.
         return False
     return recorded != _canonical_fingerprint(entity)
 
-
-def _content_metadata(row: Any) -> dict[str, str]:
-    if row is None:
-        return {}
-    try:
-        parsed = json.loads(row["metadata_json"] or "{}")
-    except (TypeError, json.JSONDecodeError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
-
-
-def _review_metadata(review: dict[str, object] | None) -> dict[str, str]:
-    if not review or not review.get("enabled"):
-        return {}
-    return {
-        "editorial_review_json": json.dumps(review, ensure_ascii=False),
-        "editorial_review_verdict": str(review.get("verdict") or ""),
-        "editorial_review_rounds": str(review.get("rounds") or 0),
-        "editorial_review_ready": "true" if review.get("ready") else "false",
-        "editorial_review_error": str(review.get("error") or ""),
-    }
-
-
-def _parse_editorial_review(metadata: dict[str, str]) -> dict[str, object] | None:
-    raw = metadata.get("editorial_review_json")
-    if not raw:
-        return None
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError:
-        return None
-    return parsed if isinstance(parsed, dict) else None
-
-
-def _merge_prompt_logs(metadata: dict[str, str], new_logs: list[object]) -> None:
-    try:
-        previous = json.loads(str(metadata.get("prompt_logs_json") or "[]"))
-    except json.JSONDecodeError:
-        previous = []
-    if not isinstance(previous, list):
-        previous = []
-    metadata["prompt_logs_json"] = json.dumps([*previous, *new_logs], ensure_ascii=False)
 
 # What a moderator may do to a surface publication in each state. Mirrors the
 # shape of `app/state_machine.py` for drafts: the console asks rather than
@@ -737,13 +694,7 @@ class SurfaceService:
     # -- content -------------------------------------------------------------
 
     def _entity_row(self, entity_kind: str, entity_key: str) -> Any:
-        if entity_kind == ENTITY_DIGEST:
-            return self.db.conn.execute(
-                "SELECT * FROM weekly_summaries WHERE week_key = ?", (entity_key,)
-            ).fetchone()
-        return self.db.conn.execute(
-            "SELECT * FROM post_drafts WHERE draft_id = ?", (entity_key,)
-        ).fetchone()
+        return load_material(self.db.conn, entity_kind, entity_key)
 
     def _ensure_publishable(self, entity_kind: str, entity_key: str) -> Any:
         """The material row, or a `ValueError` naming why it may not go out.
@@ -952,7 +903,7 @@ class SurfaceService:
     ) -> dict[str, Any]:
         now = utc_now_naive().isoformat()
         existing = self._override(surface_id, entity_kind, entity_key)
-        stored = _content_metadata(existing) if merge_metadata else {}
+        stored = row_metadata(existing) if merge_metadata else {}
         if metadata:
             stored.update(metadata)
         if strip_review is None:
@@ -1025,7 +976,7 @@ class SurfaceService:
                 limit_chars=spec.adapt_budget,
                 topic_label=payload.topic_label,
             )
-            metadata = _review_metadata(self.generator.last_editorial_review)
+            metadata = editorial_review_metadata(self.generator.last_editorial_review)
             logs = self.generator.drain_prompt_logs()
         if logs:
             metadata["prompt_logs_json"] = json.dumps(logs, ensure_ascii=False)
@@ -1202,7 +1153,7 @@ class SurfaceService:
             if spec.kind not in {"telegram", "max"}:
                 raise ValueError("editorial review is only for messenger surfaces")
             override = self._override(surface_id, entity_kind, entity_key)
-            stored = _content_metadata(override)
+            stored = row_metadata(override)
             if (
                 request_id
                 and stored.get("editorial_review_request_id") == request_id
@@ -1250,9 +1201,9 @@ class SurfaceService:
             reviewed = self.generator.fit_messenger_limit(reviewed, spec.adapt_budget)
             protocol = dict(self.generator.last_editorial_review)
             logs = self.generator.drain_prompt_logs()
-        metadata = _review_metadata(protocol)
+        metadata = editorial_review_metadata(protocol)
         if logs:
-            _merge_prompt_logs(stored, logs)
+            merge_prompt_logs(stored, logs)
             metadata["prompt_logs_json"] = stored["prompt_logs_json"]
         metadata["editorial_review_manual_cycles"] = str(previous_cycles + 1)
         metadata["editorial_review_request_id"] = request_id
@@ -1349,7 +1300,7 @@ class SurfaceService:
             # when it succeeded or never ran. Kept apart from `last_error`, which
             # is about delivery.
             "adapt_error": self.adaptation_error(surface_id, entity_kind, entity_key),
-            "editorial_review": _parse_editorial_review(_content_metadata(override)),
+            "editorial_review": parse_editorial_review(row_metadata(override)),
             # The version was made from a site text that has since changed: a
             # correction on the desk does not reach the channel by itself.
             "stale": _version_is_stale(override, entity),
