@@ -1112,18 +1112,23 @@ class SurfaceService:
             payload = self.build_payload(row, entity_kind, entity_key)
             previous_cycles = int(str(stored.get("editorial_review_manual_cycles") or 0) or 0)
 
-        self.generator.drain_prompt_logs()
-        reviewed = self.generator.run_messenger_editorial_review(
-            body,
-            canonical=canonical,
-            topic_label=payload.topic_label,
-            limit_chars=spec.adapt_budget,
-            max_rounds=rounds,
-        )
-        reviewed = self.generator.fit_messenger_limit(reviewed, spec.adapt_budget)
-        protocol = dict(self.generator.last_editorial_review)
+        # Same discipline as `adapt()`: the generator keeps per-call state
+        # (`_prompt_logs`, `last_editorial_review`), and the adaptation worker
+        # thread uses the same instance. Without the lock a manual review could
+        # drain the worker's prompt logs into this material's metadata.
+        with self._adapt_call:
+            self.generator.drain_prompt_logs()
+            reviewed = self.generator.run_messenger_editorial_review(
+                body,
+                canonical=canonical,
+                topic_label=payload.topic_label,
+                limit_chars=spec.adapt_budget,
+                max_rounds=rounds,
+            )
+            reviewed = self.generator.fit_messenger_limit(reviewed, spec.adapt_budget)
+            protocol = dict(self.generator.last_editorial_review)
+            logs = self.generator.drain_prompt_logs()
         metadata = _review_metadata(protocol)
-        logs = self.generator.drain_prompt_logs()
         if logs:
             _merge_prompt_logs(stored, logs)
             metadata["prompt_logs_json"] = stored["prompt_logs_json"]

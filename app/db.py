@@ -1218,6 +1218,32 @@ class Database:
         reason: str | None = None,
         payload_json: str = "{}",
     ) -> None:
+        # Called from HTTP threads for every anonymous 401/403 and login attempt,
+        # i.e. without any lock of the caller's. `commit()` on the shared
+        # connection commits whatever transaction the scheduler thread has
+        # half-written under `db.lock` -- so this write takes the lock itself.
+        # `RLock`: callers that already hold it are unaffected.
+        with self.lock:
+            self._insert_security_event(
+                event_id, event_type, outcome, account_id, target_account_id,
+                login_attempted, auth_method, session_id, ip, user_agent, reason, payload_json,
+            )
+
+    def _insert_security_event(
+        self,
+        event_id: str,
+        event_type: str,
+        outcome: str,
+        account_id: str | None,
+        target_account_id: str | None,
+        login_attempted: str | None,
+        auth_method: str | None,
+        session_id: str | None,
+        ip: str | None,
+        user_agent: str | None,
+        reason: str | None,
+        payload_json: str,
+    ) -> None:
         self.conn.execute(
             """
             INSERT INTO security_events(
