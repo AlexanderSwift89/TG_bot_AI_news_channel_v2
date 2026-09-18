@@ -16,7 +16,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import FileResponse
 
-from app.api.deps import get_service, get_settings, get_static_dir, get_web_ui_path
+from app.api.deps import get_scheduler_marks, get_service, get_settings, get_static_dir, get_web_ui_path
 from app.config import Settings
 from app.service import AINewsService
 
@@ -110,8 +110,14 @@ async def healthcheck() -> dict[str, str]:
 
 
 @router.get("/readyz")
-def readiness(service: AINewsService = Depends(get_service)) -> dict[str, str]:
+def readiness(
+    service: AINewsService = Depends(get_service),
+    jobs: dict[str, dict[str, object]] = Depends(get_scheduler_marks),
+) -> dict[str, object]:
     # Separate from /healthz on purpose: this one is allowed to block on the
-    # shared connection, so it must never be wired to a restart policy.
+    # shared connection, so it must never be wired to a restart policy. The
+    # status stays "ok" for the same reason; the marks of the background jobs
+    # are for an external probe to read -- a job whose `last_finished_at` is
+    # far behind its `last_started_at` is hung, one whose marks are old is dead.
     service.db.conn.execute("SELECT 1").fetchone()
-    return {"status": "ok"}
+    return {"status": "ok", "jobs": jobs}

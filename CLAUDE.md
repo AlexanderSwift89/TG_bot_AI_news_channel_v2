@@ -41,7 +41,8 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   `app/runtime_scheduler.py` — только с тестом-ожиданием, написанным до правки.
 - Сеть никогда не под `db.lock`: вызовы моделей идут под `generation_lock` (`@generating`, порядок
   блокировок «генератор → база», старт генерации под `db.lock` — RuntimeError), `dispatch_due()` и
-  `sync_usage_rates_if_due()` — вне обеих (`runtime_scheduler.py:31-45`). Защищают
+  `sync_usage_rates_if_due()` — вне обеих, каждое на своём потоке (`PeriodicJob` в
+  `runtime_scheduler.py`; метки заданий — в `/readyz`). Защищают
   `tests/test_lock_contention.py` и `tests/test_surface_lock_contention.py`. Сетевой вызов под
   `@synchronized` — регрессия.
 - Учётные данные поверхностей — AES-GCM под `SURFACE_SECRET_KEY` из `.env` на ВМ; потеря ключа = ввод заново.

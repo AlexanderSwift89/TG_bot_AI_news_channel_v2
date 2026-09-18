@@ -70,6 +70,7 @@ def attach_scheduler(app_obj: FastAPI, runtime: SchedulerRuntime) -> None:
     importing `main` for its side effects; it previously had no test at all.
     """
 
+    app_obj.state.scheduler = runtime
     app_obj.router.on_startup.append(runtime.start)
     app_obj.router.on_shutdown.append(runtime.stop)
 

@@ -532,6 +532,27 @@ Smoke, среди прочего, читает `https://ainewsdesk.ru/runtime-co
     содержат `X-Robots-Tag: noindex, nofollow`, кроме ленты и страниц Дзена
     (`all`). `HEAD /api/images/<id>` — `200` или `404`, не `405`.
 
+14. `GET /readyz` отвечает `{"status":"ok","jobs":{...}}`: у каждого из трёх фоновых
+    заданий (`surface_dispatch`, `price_check`, `editorial_tick`) есть `last_finished_at`
+    не старше пары интервалов планировщика и `last_error: null`.
+
+### 10.0 Внешняя проба и что делать по её тревоге
+
+`HEALTHCHECK` контейнера и `health_uri` Caddy — ярлык «процесс жив» для `depends_on`,
+не автолечение: перезапуск посреди генерации — оплаченный вызов модели в мусор. Слепоту
+«пост не вышел — узнал читатель» закрывает внешняя проба (любой uptime-сервис или
+Yandex Monitoring), без правок кода:
+
+- `GET https://api.ainewsdesk.ru/readyz` раз в 5 минут; тревога — нет ответа 15 минут
+  подряд, либо `jobs.editorial_tick.last_finished_at` старше 45 минут;
+- `GET /api/public/posts/latest` раз в час; тревога — `item.post_date` старше двух дней
+  (ловит и мёртвый планировщик, и переставшего модерировать человека).
+
+По тревоге: «зависло» (`last_started_at` есть, `last_finished_at` старше него более чем на
+30 минут) — `docker compose logs --tail=200 api`, чаще всего это провайдер, который не
+отвечает; «мертво» (`last_finished_at` старше `3 × SCHEDULER_INTERVAL_SECONDS + 30 мин`) —
+`docker compose up -d --force-recreate api` руками. Это сознательный выбор для одной реплики.
+
 Проверка VM:
 
 ```bash

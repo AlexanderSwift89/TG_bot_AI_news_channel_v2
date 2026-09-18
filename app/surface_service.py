@@ -1598,10 +1598,11 @@ class SurfaceService:
     def dispatch_due(self, now: datetime | None = None) -> list[dict[str, Any]]:
         """Every surface publication whose moment has come.
 
-        Called from `SchedulerRuntime._loop`, **not** from `run_scheduler_tick`:
-        that method is `@synchronized`, and running these outbound calls inside
-        it would put every Telegram round trip under `db.lock` -- exactly the
-        regression `tests/test_lock_contention.py` exists to prevent.
+        Called by the `surface_dispatch` job of `SchedulerRuntime`, on its own
+        thread, **not** from `run_scheduler_tick`: a tick holds the generator
+        lock for the length of a generation, and a Telegram round trip has no
+        business waiting for a digest to be written. Nothing here runs under
+        `db.lock` either -- `tests/test_surface_lock_contention.py`.
         """
 
         if not self.settings.surfaces_enabled:

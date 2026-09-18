@@ -123,7 +123,8 @@ def test_public_routes_are_open_to_everyone(
 
 def test_health_probes_are_open_and_readyz_touches_the_database(anonymous_client) -> None:
     assert anonymous_client.get("/healthz").json() == {"status": "ok"}
-    assert anonymous_client.get("/readyz").json() == {"status": "ok"}
+    ready = anonymous_client.get("/readyz").json()
+    assert ready["status"] == "ok" and ready["jobs"] == {}  # no scheduler attached in tests
 
 
 # --- account_auth: the widest gate ------------------------------------------

@@ -39,3 +39,9 @@ def get_web_ui_path(request: Request) -> Path:
 
 def get_serializers(request: Request) -> Serializers:
     return request.app.state.serializers
+
+
+def get_scheduler_marks(request: Request) -> dict[str, dict[str, object]]:
+    """Marks of the background jobs, or `{}` when no scheduler is attached (tests, a one-off run)."""
+    runtime = getattr(request.app.state, "scheduler", None)
+    return runtime.marks() if runtime is not None else {}

@@ -322,7 +322,7 @@
 
    ```bash
    curl -fsS https://api.ainewsdesk.ru/healthz          # процесс жив, БД не трогает
-   curl -fsS https://api.ainewsdesk.ru/readyz           # {"status":"ok"} — БД отвечает
+   curl -fsS https://api.ainewsdesk.ru/readyz           # {"status":"ok","jobs":{...}} — БД отвечает, метки заданий
    curl -fsS https://api.ainewsdesk.ru/api/public/posts/latest
    ```
 

@@ -14,12 +14,22 @@ curl --fail --silent --show-error --max-time 20 --retry 5 --retry-delay 3 \
 # tell a working release from one whose database is unreachable. /readyz is the
 # probe that does, and it is deliberately not wired to any restart policy.
 #
-# It is also the one call here that may legitimately block: it waits on the same
-# connection a publication holds while the image provider works, which can take
-# minutes. A timeout therefore means "busy", not "broken" -- failing the release
-# on it would turn a normal publication into a failed deploy.
+# It is also the one call here that may legitimately block: it waits on the
+# shared connection while a write holds it. A timeout therefore means "busy",
+# not "broken" -- failing the release on it would turn a busy moment into a
+# failed deploy.
+#
+# The body also carries the marks of the three background jobs (surface
+# dispatch, price check, editorial tick). They are printed, never asserted: the
+# deploy has just recreated the container, so they are fresh by construction.
 if curl --fail --silent --show-error --max-time 20 --retry 2 --retry-delay 3 \
-  "$API_BASE_URL/readyz" | python -c "import json,sys; assert json.load(sys.stdin) == {'status': 'ok'}"
+  "$API_BASE_URL/readyz" | python -c "
+import json, sys
+payload = json.load(sys.stdin)
+assert payload['status'] == 'ok', payload
+for name, job in sorted(payload.get('jobs', {}).items()):
+    print('readyz: %s: finished %s, error %s' % (name, job.get('last_finished_at') or 'never', job.get('last_error') or 'none'))
+"
 then
   echo "readyz: ok"
 else
