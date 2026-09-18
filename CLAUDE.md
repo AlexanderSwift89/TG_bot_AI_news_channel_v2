@@ -39,8 +39,10 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
 
 - Сообщение в канал MAX не откатывается деплоем. Правка `app/surface_service.py`, `app/surfaces/*`,
   `app/runtime_scheduler.py` — только с тестом-ожиданием, написанным до правки.
-- `dispatch_due()` и `sync_usage_rates_if_due()` работают **вне** `db.lock` намеренно
-  (`runtime_scheduler.py:31-45`, защищает `tests/test_lock_contention.py`). Сетевой вызов под
+- Сеть никогда не под `db.lock`: вызовы моделей идут под `generation_lock` (`@generating`, порядок
+  блокировок «генератор → база», старт генерации под `db.lock` — RuntimeError), `dispatch_due()` и
+  `sync_usage_rates_if_due()` — вне обеих (`runtime_scheduler.py:31-45`). Защищают
+  `tests/test_lock_contention.py` и `tests/test_surface_lock_contention.py`. Сетевой вызов под
   `@synchronized` — регрессия.
 - Учётные данные поверхностей — AES-GCM под `SURFACE_SECRET_KEY` из `.env` на ВМ; потеря ключа = ввод заново.
 

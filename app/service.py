@@ -1867,7 +1867,6 @@ class AINewsService:
         return {"draft_id": draft_id, "state": current, "body_en": body_en}
 
     @generating
-    @synchronized
     @usage_scoped("ingest")
     def ingest_from_sources(
         self,
@@ -1902,7 +1901,6 @@ class AINewsService:
         )
 
     @generating
-    @synchronized
     def ingest_and_prepare(
         self,
         raw_items: list[RawNewsItem],
@@ -1922,19 +1920,21 @@ class AINewsService:
         from app.ingestion import normalize_items
 
         resolved_topic = topic or self.resolve_topic_for_date(scheduled_post_date)
-        if persist_raw_items:
-            for item in raw_items:
-                self.db.insert_raw_news(
-                    item.source_name,
-                    item.title,
-                    item.url,
-                    item.language,
-                    item.published_at,
-                )
-
         normalized = unique_news_items(normalize_items(raw_items), by_title=True)
         if persist_raw_items:
-            self.db.insert_normalized_news(normalized)
+            # The only database work before the models: the feed as fetched and
+            # as normalised. Locked on its own so the generation below -- minutes
+            # of model calls -- runs with `db.lock` free (`tests/test_lock_contention.py`).
+            with self.db.lock:
+                for item in raw_items:
+                    self.db.insert_raw_news(
+                        item.source_name,
+                        item.title,
+                        item.url,
+                        item.language,
+                        item.published_at,
+                    )
+                self.db.insert_normalized_news(normalized)
         # Minted before any model call, not just before the cover: the spend
         # ledger names every request after the draft it is for, and a draft
         # that fails validation after the model answered is still a bill.
@@ -2087,13 +2087,22 @@ class AINewsService:
             parent_draft_id=parent_draft_id,
         )
         draft.state = self.transition_state(draft.state, "awaiting_moderation")
-        self._save_draft(draft)
+        with self.db.lock:
+            self._save_draft(draft)
         return draft
 
     @generating
     @usage_scoped("", actor=ACTOR_SCHEDULER)
-    @synchronized
     def run_scheduler_tick(self, now: datetime | None = None) -> dict[str, str]:
+        """One pass of the calendar: SLA, reminders, due publications, the day's material.
+
+        Not `@synchronized`: the pass generates the daily draft and the Sunday
+        digest, and each of those is minutes of model calls. Every write it
+        makes goes through a helper that takes `db.lock` for exactly that
+        write; the decisions between them read the database the way the API
+        does. The generator lock keeps two passes, or a pass and a moderator's
+        regeneration, from interleaving.
+        """
         now_local = self._resolve_local_now(now)
         today = now_local.date()
         result = {"date": today.isoformat(), "action": "none"}
@@ -2103,7 +2112,8 @@ class AINewsService:
         # Retention for the security journal rides the tick that already runs.
         # It rate-limits itself to once an hour, so this costs one settings read
         # on every other pass.
-        purge_if_due(self.db, self.settings)
+        with self.db.lock:
+            purge_if_due(self.db, self.settings)
 
         # A manually scheduled publication is honoured before the calendar rules and
         # regardless of them: the moderator may aim at a Saturday, a Sunday, or an hour
@@ -2226,7 +2236,6 @@ class AINewsService:
 
     @generating
     @usage_scoped("generate_now")
-    @synchronized
     def generate_daily_draft_now(
         self,
         now: datetime | None = None,
@@ -2327,8 +2336,46 @@ class AINewsService:
 
     @generating
     @usage_scoped("moderate")
-    @synchronized
     def moderate_with_result(
+        self,
+        draft_id: str,
+        request_id: str,
+        action: str,
+        actor: str,
+        comment_text: str | None = None,
+    ) -> dict[str, str | None]:
+        """Apply a moderator's decision; `regenerate` writes a new version of the day.
+
+        The state changes run under `db.lock` as one unit. A regeneration is a
+        whole day's generation -- source fetch, 5-13 model calls, a cover -- so
+        it runs between two locked parts: the checks, then the record. The
+        parent draft is superseded only once the replacement exists.
+        """
+        if action != "regenerate":
+            return self._moderate_locked(draft_id, request_id, action, actor, comment_text)
+        checked = self._moderate_locked(draft_id, request_id, action, actor, comment_text)
+        if "state" in checked:
+            return checked  # an already answered request_id
+        new_draft = self._regenerate_from_sources(
+            scheduled_post_date=str(checked["target_date"]),
+            topic=str(checked["topic"]),
+            parent_draft_id=draft_id,
+            regenerate_attempts=int(str(checked["attempts"])) + 1,
+        )
+        return self._record_regeneration_locked(draft_id, new_draft, request_id, actor, comment_text)
+
+    @synchronized
+    def _record_regeneration_locked(
+        self, draft_id: str, new_draft: Draft, request_id: str, actor: str, comment_text: str | None
+    ) -> dict[str, str | None]:
+        self._supersede_draft(draft_id)
+        self.surfaces.request_auto_adaptation(ENTITY_POST, new_draft.draft_id, actor=actor)
+        self._record_publication_event(draft_id, request_id, "regenerate", actor, comment_text)
+        self.db.conn.commit()
+        return {"state": self._draft_state(new_draft.draft_id), "effective_draft_id": new_draft.draft_id}
+
+    @synchronized
+    def _moderate_locked(
         self,
         draft_id: str,
         request_id: str,
@@ -2400,7 +2447,8 @@ class AINewsService:
                 update_skip_reason=True,
             )
         elif action == "regenerate":
-            attempts = int(row["regenerate_attempts"])
+            # Only the inputs of the generation are decided here; the generation
+            # itself runs in `moderate_with_result`, outside this lock.
             metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
             publication = self.db.conn.execute(
                 "SELECT post_date FROM published_posts WHERE draft_id = ?",
@@ -2415,16 +2463,11 @@ class AINewsService:
                     created_at = created_at.replace(tzinfo=UTC)
                 target_date = created_at.astimezone(ZoneInfo(self.settings.timezone)).date().isoformat()
             topic = str(metadata.get("topic") or self.resolve_topic_for_date(target_date))
-            new_draft = self._regenerate_from_sources(
-                scheduled_post_date=target_date,
-                topic=topic,
-                parent_draft_id=draft_id,
-                regenerate_attempts=attempts + 1,
-            )
-            self._supersede_draft(draft_id)
-            self.surfaces.request_auto_adaptation(ENTITY_POST, new_draft.draft_id, actor=actor)
-            effective_draft_id = new_draft.draft_id
-            target = new_draft.state
+            return {
+                "target_date": str(target_date),
+                "topic": topic,
+                "attempts": str(int(row["regenerate_attempts"])),
+            }
         else:
             raise ValueError("unsupported action")
 
@@ -2673,7 +2716,6 @@ class AINewsService:
 
     @generating
     @usage_scoped("publish")
-    @synchronized
     def publish_due_scheduled(self, now: datetime | None = None) -> list[dict[str, str]]:
         """Publish every draft whose manual moment has arrived, earliest plan first.
 
@@ -4550,7 +4592,8 @@ class AINewsService:
         self.last_pipeline_error = None
         # Supersede only after the replacement exists: a failed run must keep the old draft current.
         if parent_draft_id:
-            self._supersede_draft(parent_draft_id)
+            with self.db.lock:
+                self._supersede_draft(parent_draft_id)
         # The surface versions are written by the same run that wrote the post,
         # so a moderator who opens the draft finds Telegram and Dzen already
         # prepared rather than a button to press for each of them.

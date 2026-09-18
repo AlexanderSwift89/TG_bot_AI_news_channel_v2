@@ -129,7 +129,7 @@ Canonical Stage 1 API:
   `GET /api/admin/security/sessions` is the session history of every account -- filtered by
   `status` (`all|active|revoked|expired`), `account_id` and a `date_from`/`date_to` period, paged
   with `limit`/`offset` -- and `POST /api/admin/security/sessions/{id}/revoke` ends one of them.
-- `GET /healthz` - liveness, and deliberately does not touch SQLite: publication holds `db.lock` for as long as the image provider takes, and a probe waiting on the same connection turns a slow cover into a container restart mid-publication. This is the endpoint the Docker/compose restart policy and Caddy's active check are wired to.
+- `GET /healthz` - liveness, and deliberately does not touch SQLite: a probe that waited on the database would turn a busy moment into a container restart mid-publication. This is the endpoint the Docker/compose restart policy and Caddy's active check are wired to.
 - `GET /readyz` - readiness; runs `SELECT 1`. Must **not** be wired to a restart policy: it is allowed to wait. The deploy script polls it after `/healthz`, because `/healthz` alone cannot tell a working release from one whose database is unreachable; the smoke test treats a timeout here as "busy publishing", not as a failure.
 - `GET|HEAD /api/images/{image_id}` - cover bytes, public and unauthenticated because the cover is already part of every published post. Cached `immutable` with an `ETag`: the id addresses fixed content, so a regenerated cover gets a new id rather than changing an old one. HEAD is registered explicitly (`@app.get` on this stack answers 405): Telegram `sendPhoto` by URL may probe HEAD before GET, and a 405 is reported in the cabinet as `failed to get HTTP URL content` even when GET of the same id is 200.
 - `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}` - latest post or post by numeric ID. Every public payload carries both language editions (`body_ru`/`body_en`, `title_ru`/`title_en`).
@@ -1018,10 +1018,12 @@ VPN-with-policy-routing option that needs no configuration change at all.
 ### Delivery, retries, and the one case that stops
 
 Dispatch runs from `SchedulerRuntime._loop`, deliberately **outside**
-`run_scheduler_tick()`: that method is `@synchronized`, and dispatching from inside it
-would hold `db.lock` across every outbound call. The cycle is claim (under the lock),
-deliver (outside it), record (under it again) -- the same split
-`publish_if_approved` uses, pinned by `tests/test_surface_lock_contention.py`.
+`run_scheduler_tick()`: a tick holds the generator lock, and a surface round trip has
+no business waiting for a digest to be written. The cycle is claim (under `db.lock`),
+deliver (outside it), record (under it again) -- the same split every model call in
+the service uses (`@generating` holds the generator lock, `db.lock` is taken only for
+reads and writes; lock order generator -> database), pinned by
+`tests/test_lock_contention.py` and `tests/test_surface_lock_contention.py`.
 
 - Nothing goes to a surface unless the material is `approved` (or already
   `published` on the site): `schedule`, `publish_now`, the route (409) and the

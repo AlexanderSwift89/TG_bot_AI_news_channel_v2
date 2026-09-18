@@ -17,6 +17,8 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import replace
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -259,3 +261,98 @@ def test_generation_never_starts_under_the_database_lock(service: AINewsService)
 
     with pytest.raises(RuntimeError, match="db.lock"):
         rebuild_under_db_lock(service)
+
+
+# --- Day generation and the scheduler tick ---------------------------------
+#
+# The tick was `@synchronized` as a whole, so the daily draft (5-13 text calls
+# and a cover) and the Sunday digest were written with `db.lock` held: the
+# service answered nothing for the length of a generation, twice a day.
+
+
+def _slow_post_text(service: AINewsService, monkeypatch, started: threading.Event, release: threading.Event):
+    original = service.generator.generate_post
+
+    def generate(*args, **kwargs):
+        started.set()
+        assert release.wait(timeout=10), "the test never released the provider"
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(service.generator, "generate_post", generate)
+
+
+def _lock_is_free_while(service: AINewsService, work, started: threading.Event, release: threading.Event) -> None:
+    failure: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            work()
+        except BaseException as exc:  # noqa: BLE001 - re-raised in the main thread
+            failure.append(exc)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    assert started.wait(timeout=10), "the work never reached the model"
+    acquired = service.db.lock.acquire(timeout=5)
+    if acquired:
+        service.db.lock.release()
+    release.set()
+    worker.join(timeout=15)
+    assert acquired, "db.lock was held across the model call"
+    assert not failure, failure
+
+
+def test_the_daily_tick_generates_outside_the_database_lock(service: AINewsService, monkeypatch) -> None:
+    started, release = threading.Event(), threading.Event()
+    _slow_post_text(service, monkeypatch, started, release)
+    friday_morning = datetime(2026, 9, 11, 7, 0, tzinfo=ZoneInfo(service.settings.timezone))
+    outcome: dict[str, str] = {}
+
+    _lock_is_free_while(service, lambda: outcome.update(service.run_scheduler_tick(now=friday_morning)), started, release)
+
+    assert outcome["action"] == "daily_draft_prepared"
+
+
+def test_the_sunday_tick_builds_the_digest_outside_the_database_lock(
+    service: AINewsService, sample_raw_items, monkeypatch
+) -> None:
+    _week_with_a_digest(service, sample_raw_items)
+    service.db.conn.execute("DELETE FROM weekly_summaries")
+    service.db.conn.commit()
+    started, release = threading.Event(), threading.Event()
+    _slow_digest_text(service, monkeypatch, started, release)
+    sunday = datetime(2026, 9, 13, 10, 0, tzinfo=ZoneInfo(service.settings.timezone))
+    outcome: dict[str, str] = {}
+
+    _lock_is_free_while(service, lambda: outcome.update(service.run_scheduler_tick(now=sunday)), started, release)
+
+    assert outcome["action"] == "digest_built"
+
+
+def test_generate_now_runs_outside_the_database_lock(service: AINewsService, monkeypatch) -> None:
+    started, release = threading.Event(), threading.Event()
+    _slow_post_text(service, monkeypatch, started, release)
+    friday_morning = datetime(2026, 9, 11, 7, 0, tzinfo=ZoneInfo(service.settings.timezone))
+
+    _lock_is_free_while(service, lambda: service.generate_daily_draft_now(now=friday_morning), started, release)
+
+
+def test_regenerate_from_the_desk_runs_outside_the_database_lock(
+    service: AINewsService, sample_raw_items, monkeypatch
+) -> None:
+    # The regeneration corpus is the day's news, and the sample items are dated now.
+    today = datetime.now(ZoneInfo(service.settings.timezone)).date().isoformat()
+    draft = service.ingest_and_prepare(sample_raw_items, scheduled_post_date=today)
+    started, release = threading.Event(), threading.Event()
+    _slow_post_text(service, monkeypatch, started, release)
+    outcome: dict[str, object] = {}
+
+    _lock_is_free_while(
+        service,
+        lambda: outcome.update(service.moderate_with_result(draft.draft_id, "lock-regen", "regenerate", "moderator")),
+        started,
+        release,
+    )
+
+    assert outcome["effective_draft_id"] != draft.draft_id
+    assert service._draft_state(draft.draft_id) == "superseded"
