@@ -477,3 +477,13 @@ def test_rollback_keeps_the_release_before_the_previous_one() -> None:
     assert 'OLDER_IMAGE_FILE="$APP_DIR/.previous-image.2"' in deploy
     assert 'cp "$PREVIOUS_IMAGE_FILE" "$OLDER_IMAGE_FILE"' in deploy
     assert 'mv "$OLDER_IMAGE_FILE" "$PREVIOUS_IMAGE_FILE"' in rollback
+
+
+def test_the_restore_script_ships_with_the_release_and_refuses_a_bad_backup() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+    script = (ROOT / "deploy" / "restore-backend.sh").read_text(encoding="utf-8")
+    assert "deploy/restore-backend.sh" in workflow
+    assert "pragma integrity_check" in script
+    assert 'rm -f "$DB_FILE-wal" "$DB_FILE-shm"' in script
+    assert 'chown "$APP_UID:$APP_UID" "$DB_FILE"' in script
+    assert "SURFACE_SECRET_KEY" in script
