@@ -267,7 +267,6 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"
 APP_ENV=production
 CORS_ALLOW_ORIGINS=["https://ainewsdesk.ru"]
 PUBLIC_API_BASE_URL=https://api.ainewsdesk.ru
-DEMO_LOGIN_ENABLED=false
 
 MODERATOR_LOGIN=moderator
 MODERATOR_PASSWORD=unused-when-hash-is-configured
@@ -778,7 +777,8 @@ python -m scripts.manage_moderator hash-password
 
 **Если войти не может никто:**
 
-1. `X-Moderator-Token` продолжает работать на операционных эндпойнтах.
+1. `X-Moderator-Token` продолжает работать на операционных эндпойнтах — и, пока не сделано
+   сужение N-12, на всех маршрутах модератора, кроме `/api/security/*`, `/api/admin/*` и леджера.
 2. `MODERATOR_BOOTSTRAP_RESET=true` при старте пересевает учётку из `.env` и завершает её
    сессии. В production валидатор конфигурации этот флаг отвергает, поэтому его применение —
    осознанный двухшаговый манёвр.

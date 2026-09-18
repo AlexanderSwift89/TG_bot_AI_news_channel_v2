@@ -1,4 +1,4 @@
-# AI News Desk (Stage 1 MVP)
+# AI News Desk
 
 Local-first implementation of OpenSpec change `ai-news-web-service-v1`.
 
@@ -825,9 +825,11 @@ next tick, whenever it comes.
 ## Publication surfaces: Telegram, Dzen and MAX
 
 The website is not the only place a post can go. A service with
-`SURFACES_ENABLED=true` also publishes to a Telegram channel, a Dzen channel
+`SURFACES_ENABLED=true` can also publish to a Telegram channel, a Dzen channel
 and a MAX channel -- either together at one moment, or each on its own schedule
-with its own version of the text. Manual setup is documented in
+with its own version of the text. In production (`ainewsdesk.ru`) only MAX is
+connected as of 2026-09-18; Telegram and Dzen are implemented and covered by
+tests but not connected, by the owner's decision. Manual setup is documented in
 [docs/deployment/07-surfaces.ru.md](docs/deployment/07-surfaces.ru.md)
 (Telegram, Dzen and MAX) and
 [docs/deployment/08-max-surface-manual.ru.md](docs/deployment/08-max-surface-manual.ru.md)

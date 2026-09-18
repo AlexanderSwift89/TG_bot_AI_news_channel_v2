@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ai-news-web-service"
 version = "0.1.0"
-description = "Stage 1 MVP for AI news moderation and publication flow"
+description = "AI News Desk: AI news collection, moderated daily posts and delivery to the site and messenger surfaces"
 readme = "README.md"
 requires-python = ">=3.11"
 # Upper bounds are not pessimism: `app/main.py` already depends on Starlette
