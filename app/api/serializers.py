@@ -399,3 +399,96 @@ class Serializers:
             "image_provider": image_provider,
             "generated_by": generated_by_label(content_provider, image_provider),
         }
+
+    def serialize_moderation_digest(self, week_key: str) -> dict[str, object]:
+        sunday = date.fromisoformat(week_key)
+        window = [item.isoformat() for item in digest_window_dates(sunday)]
+        placeholders = ",".join("?" for _ in window)
+        post_rows = self.service.db.conn.execute(
+            f"""
+            SELECT post_date
+            FROM published_posts
+            WHERE post_date IN ({placeholders}) AND visibility = 'public'
+            ORDER BY post_date
+            """,
+            tuple(window),
+        ).fetchall()
+        digest = self.service.db.conn.execute(
+            """
+            SELECT week_key, state, body_ru, body_en, image_url, source_links_json, created_at,
+                   visibility, metadata_json
+            FROM weekly_summaries
+            WHERE week_key = ?
+            """,
+            (week_key,),
+        ).fetchone()
+        metadata = parse_metadata(digest["metadata_json"]) if digest is not None else {}
+        digest_body_ru = digest["body_ru"] if digest is not None else None
+        digest_body_en = digest["body_en"] if digest is not None else None
+        actions: list[str] = []
+        if post_rows:
+            actions.append("regenerate")
+        if digest is not None:
+            actions = list(
+                self.service.actions_for_publication(
+                    digest["state"],
+                    digest["visibility"],
+                )
+            )
+        return {
+            "week_key": week_key,
+            "window_start": window[0],
+            "window_end": week_key,
+            "title": digest_headline(digest_body_ru),
+            "title_ru": digest_headline(digest_body_ru),
+            "title_en": digest_headline(digest_body_en, "en") if digest_body_en else None,
+            "body_ru": digest_body_ru,
+            "body_en": digest_body_en,
+            "image_url": self.public_cover_url(digest["image_url"]) if digest is not None else None,
+            "content_provider": metadata.get("content_provider"),
+            "image_provider": metadata.get("image_provider"),
+            "translation_provider": metadata.get("translation_provider"),
+            "generated_by": generated_by_label(
+                metadata.get("content_provider"), metadata.get("image_provider")
+            ),
+            "image_prompt": metadata.get("image_prompt"),
+            "image_prompt_source": metadata.get("image_prompt_source"),
+            "text_guidance": metadata.get("moderator_text_guidance"),
+            "image_guidance": metadata.get("moderator_image_guidance"),
+            "image_prompt_override": metadata.get("moderator_image_prompt"),
+            "manual_edit_at": metadata.get("manual_edit_at"),
+            "manual_edit_by": metadata.get("manual_edit_by"),
+            "manual_edit_count": metadata.get("manual_edit_count"),
+            "image_generation_error": metadata.get("image_generation_error"),
+            # Set when the cover was borrowed from a post of the week because
+            # the image provider failed during the build; the console says so
+            # and offers the cover regeneration.
+            "image_fallback": metadata.get("image_fallback"),
+            "image_inherited_from": metadata.get("image_inherited_from"),
+            "content_generation_error": metadata.get("content_generation_error"),
+            "translation_error": metadata.get("translation_error"),
+            "source_links": self.parse_source_links(
+                digest["source_links_json"] if digest is not None else None
+            ),
+            "prompt_logs": parse_prompt_logs(metadata),
+            "editorial_review": parse_editorial_review(metadata),
+            "state": digest["state"] if digest is not None else None,
+            "visibility": digest["visibility"] if digest is not None else None,
+            "created_at": digest["created_at"] if digest is not None else None,
+            "post_dates": [row["post_date"] for row in post_rows],
+            "post_count": len(post_rows),
+            "allowed_actions": actions,
+        }
+
+    def cover_history(self, owner_kind: str, owner_id: str) -> dict[str, object]:
+        """Every cover generated for one material, with the prompt behind each.
+
+        `image_url` is made absolute the same way a post's cover is: the console
+        assigns it straight to `img.src`, and in production it is served from a
+        different origin than the API.
+        """
+
+        items = []
+        for entry in self.service.cover_history(owner_kind, owner_id):
+            items.append({**entry, "image_url": self.public_cover_url(str(entry["image_url"]))})
+        return {"owner_kind": owner_kind, "owner_id": owner_id, "items": items}

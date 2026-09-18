@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 from time import time_ns
@@ -17,38 +16,38 @@ from fastapi import (
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
 
 from app.api import auth as auth_module
 from app.api.accounts import accounts_router
 from app.api.auth import AuthContext
+from app.api.digests import router as digests_router
 from app.api.errors import moderation_error_status
 from app.api.feeds import router as feeds_router
 from app.api.public import router as public_router
+from app.api.requests import (
+    DraftEditRequest,
+    GenerateDraftRequest,
+    ModerationActionRequest,
+    ModerationRequest,
+    PublishNowRequest,
+    PublishRequest,
+    ReviewAgainRequest,
+    SchedulePublicationRequest,
+    SelectCoverRequest,
+    UnpublishRequest,
+)
 from app.api.serializers import Serializers
 from app.api.settings import router as settings_router
 from app.api.surfaces import router as surfaces_router
 from app.api.usage import router as usage_router
 from app.api.web import router as web_router
-from app.calendar_logic import (
-    digest_window_dates,
-    week_key_for_date,
-)
 from app.config import Settings
-from app.content_generation import (
-    digest_headline,
-    generated_by_label,
-)
 from app.email_sender import resolve_email_sender
-from app.material import parse_editorial_review, parse_metadata, parse_prompt_logs
+from app.material import parse_metadata, parse_prompt_logs
 from app.service import (
     DESK_DATE_SQL,
     DESK_STATES,
-    IMAGE_OWNER_DIGEST,
     IMAGE_OWNER_DRAFT,
-    MAX_MANUAL_BODY_CHARS,
-    MAX_MANUAL_REVIEW_ROUNDS,
-    MAX_MODERATOR_NOTE_CHARS,
     AINewsService,
 )
 from app.time_utils import (
@@ -57,95 +56,6 @@ from app.time_utils import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-class ModerationActionRequest(BaseModel):
-    request_id: str | None = None
-    comment_text: str | None = None
-
-
-class GenerateDraftRequest(BaseModel):
-    allow_skipped_day: bool = False
-
-
-class ModerationRequest(BaseModel):
-    draft_id: str = Field(min_length=1)
-    request_id: str = Field(min_length=1)
-    action: str = Field(pattern="^(approve|reject|regenerate|reopen)$")
-    comment_text: str | None = None
-
-
-class PublishRequest(BaseModel):
-    draft_id: str = Field(min_length=1)
-    post_date: str | None = None
-
-
-class PublishNowRequest(BaseModel):
-    post_date: str | None = None
-
-
-class UnpublishRequest(BaseModel):
-    request_id: str | None = None
-    comment_text: str | None = None
-
-
-class SchedulePublicationRequest(BaseModel):
-    """Moderator-chosen publication moment for an approved post.
-
-    `publish_at` is a local wall-clock value in the service `TIMEZONE`, exactly as the
-    `datetime-local` control in the console produces it (`YYYY-MM-DDTHH:MM`). Sending an
-    explicit UTC offset is also accepted.
-    """
-
-    publish_at: str = Field(min_length=10, max_length=40)
-    request_id: str | None = None
-    comment_text: str | None = None
-
-
-class ReviewAgainRequest(ModerationActionRequest):
-    """Extra editorial cycles a moderator orders for a finished post.
-
-    One `rounds` is one author/editor pass, with the fact-checker joining when the
-    editor doubts the sourcing -- the same loop that runs during generation.
-    """
-
-    rounds: int = Field(default=1, ge=1, le=MAX_MANUAL_REVIEW_ROUNDS)
-
-
-class SelectCoverRequest(ModerationActionRequest):
-    """Which of the post's existing covers to put back in force.
-
-    `image_id` comes from that post's own cover history. It is checked against
-    the history rather than trusted, so this field cannot pin an arbitrary image
-    to a post -- see `Database.image_link_for_owner`.
-    """
-
-    image_id: int = Field(ge=1)
-
-
-class DraftEditRequest(ModerationActionRequest):
-    """Moderator corrections to a draft, sent as one save.
-
-    Two different meanings of "empty" live in this payload, and the difference is
-    deliberate. A body is never legitimately empty, so a blank `body_ru` or
-    `body_en` means "I am not editing this field" -- which is what a form with a
-    prefilled textarea sends when the reader did not touch it. A recommendation
-    *can* be empty, and blank is the only way to withdraw one; `null` leaves the
-    stored instruction alone.
-
-    `run_review` sends the saved text through the author/editor/fact-check loop,
-    and `regenerate_image` rebuilds the cover. Both run after the text is stored,
-    so both see the corrections and the instructions from this same request.
-    """
-
-    body_ru: str | None = Field(default=None, max_length=MAX_MANUAL_BODY_CHARS)
-    body_en: str | None = Field(default=None, max_length=MAX_MANUAL_BODY_CHARS)
-    text_guidance: str | None = Field(default=None, max_length=MAX_MODERATOR_NOTE_CHARS)
-    image_guidance: str | None = Field(default=None, max_length=MAX_MODERATOR_NOTE_CHARS)
-    image_prompt: str | None = Field(default=None, max_length=MAX_MODERATOR_NOTE_CHARS)
-    run_review: bool = False
-    rounds: int = Field(default=1, ge=1, le=MAX_MANUAL_REVIEW_ROUNDS)
-    regenerate_image: bool = False
 
 
 def build_app(settings: Settings, service: AINewsService) -> FastAPI:
@@ -240,6 +150,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     parse_source_links = serializers.parse_source_links
     serialize_draft = serializers.serialize_draft
     _load_pipeline_status = serializers.load_pipeline_status
+    cover_history_payload = serializers.cover_history
 
     def _apply_moderation_decision(
         draft_id: str,
@@ -285,6 +196,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     app.include_router(usage_router)
     app.include_router(settings_router)
     app.include_router(surfaces_router)
+    app.include_router(digests_router)
     app.include_router(accounts_router(settings, service, email_sender))
 
     DESK_COLUMNS = """
@@ -573,19 +485,6 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             "message": "English edition regenerated; the Russian text is unchanged",
         }
 
-    def cover_history_payload(owner_kind: str, owner_id: str) -> dict[str, object]:
-        """Every cover generated for one material, with the prompt behind each.
-
-        `image_url` is made absolute the same way a post's cover is: the console
-        assigns it straight to `img.src`, and in production it is served from a
-        different origin than the API.
-        """
-
-        items = []
-        for entry in service.cover_history(owner_kind, owner_id):
-            items.append({**entry, "image_url": public_cover_url(str(entry["image_url"]))})
-        return {"owner_kind": owner_kind, "owner_id": owner_id, "items": items}
-
     @app.get("/api/moderation/{draft_id}/images", dependencies=[Depends(moderator_auth)])
     def moderation_draft_images(draft_id: str) -> dict[str, object]:
         row = service.db.conn.execute(
@@ -595,19 +494,6 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         if row is None:
             raise HTTPException(status_code=404, detail="draft not found")
         return cover_history_payload(IMAGE_OWNER_DRAFT, draft_id)
-
-    @app.get(
-        "/api/moderation/digests/{week_key}/images",
-        dependencies=[Depends(moderator_auth)],
-    )
-    def moderation_digest_images(week_key: str) -> dict[str, object]:
-        row = service.db.conn.execute(
-            "SELECT week_key FROM weekly_summaries WHERE week_key = ?",
-            (week_key,),
-        ).fetchone()
-        if row is None:
-            raise HTTPException(status_code=404, detail="digest not found")
-        return cover_history_payload(IMAGE_OWNER_DIGEST, week_key)
 
     @app.post("/api/moderation/{draft_id}/select-image")
     def moderation_select_image(
@@ -902,349 +788,6 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             detail = str(exc)
             raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
         return {"draft_id": draft_id, "request_id": request_id, "action": "restore", "visibility": visibility}
-
-    def moderation_week_keys(limit: int = 20) -> list[str]:
-        """Weeks a moderator can work with: any public post week plus stored digests."""
-        keys: set[str] = set()
-        for row in service.db.conn.execute(
-            "SELECT DISTINCT post_date FROM published_posts WHERE visibility = 'public'"
-        ).fetchall():
-            try:
-                post_date = date.fromisoformat(row["post_date"])
-            except (TypeError, ValueError):
-                continue
-            if post_date.weekday() <= 5:
-                keys.add(week_key_for_date(post_date).isoformat())
-        for row in service.db.conn.execute("SELECT week_key FROM weekly_summaries").fetchall():
-            try:
-                digest_key = date.fromisoformat(row["week_key"])
-            except (TypeError, ValueError):
-                continue
-            if digest_key.weekday() == 6:
-                keys.add(digest_key.isoformat())
-        return sorted(keys, reverse=True)[:limit]
-
-    def serialize_moderation_digest(week_key: str) -> dict[str, object]:
-        sunday = date.fromisoformat(week_key)
-        window = [item.isoformat() for item in digest_window_dates(sunday)]
-        placeholders = ",".join("?" for _ in window)
-        post_rows = service.db.conn.execute(
-            f"""
-            SELECT post_date
-            FROM published_posts
-            WHERE post_date IN ({placeholders}) AND visibility = 'public'
-            ORDER BY post_date
-            """,
-            tuple(window),
-        ).fetchall()
-        digest = service.db.conn.execute(
-            """
-            SELECT week_key, state, body_ru, body_en, image_url, source_links_json, created_at,
-                   visibility, metadata_json
-            FROM weekly_summaries
-            WHERE week_key = ?
-            """,
-            (week_key,),
-        ).fetchone()
-        metadata = parse_metadata(digest["metadata_json"]) if digest is not None else {}
-        digest_body_ru = digest["body_ru"] if digest is not None else None
-        digest_body_en = digest["body_en"] if digest is not None else None
-        actions: list[str] = []
-        if post_rows:
-            actions.append("regenerate")
-        if digest is not None:
-            actions = list(
-                service.actions_for_publication(
-                    digest["state"],
-                    digest["visibility"],
-                )
-            )
-        return {
-            "week_key": week_key,
-            "window_start": window[0],
-            "window_end": week_key,
-            "title": digest_headline(digest_body_ru),
-            "title_ru": digest_headline(digest_body_ru),
-            "title_en": digest_headline(digest_body_en, "en") if digest_body_en else None,
-            "body_ru": digest_body_ru,
-            "body_en": digest_body_en,
-            "image_url": public_cover_url(digest["image_url"]) if digest is not None else None,
-            "content_provider": metadata.get("content_provider"),
-            "image_provider": metadata.get("image_provider"),
-            "translation_provider": metadata.get("translation_provider"),
-            "generated_by": generated_by_label(
-                metadata.get("content_provider"), metadata.get("image_provider")
-            ),
-            "image_prompt": metadata.get("image_prompt"),
-            "image_prompt_source": metadata.get("image_prompt_source"),
-            "text_guidance": metadata.get("moderator_text_guidance"),
-            "image_guidance": metadata.get("moderator_image_guidance"),
-            "image_prompt_override": metadata.get("moderator_image_prompt"),
-            "manual_edit_at": metadata.get("manual_edit_at"),
-            "manual_edit_by": metadata.get("manual_edit_by"),
-            "manual_edit_count": metadata.get("manual_edit_count"),
-            "image_generation_error": metadata.get("image_generation_error"),
-            # Set when the cover was borrowed from a post of the week because
-            # the image provider failed during the build; the console says so
-            # and offers the cover regeneration.
-            "image_fallback": metadata.get("image_fallback"),
-            "image_inherited_from": metadata.get("image_inherited_from"),
-            "content_generation_error": metadata.get("content_generation_error"),
-            "translation_error": metadata.get("translation_error"),
-            "source_links": parse_source_links(
-                digest["source_links_json"] if digest is not None else None
-            ),
-            "prompt_logs": parse_prompt_logs(metadata),
-            "editorial_review": parse_editorial_review(metadata),
-            "state": digest["state"] if digest is not None else None,
-            "visibility": digest["visibility"] if digest is not None else None,
-            "created_at": digest["created_at"] if digest is not None else None,
-            "post_dates": [row["post_date"] for row in post_rows],
-            "post_count": len(post_rows),
-            "allowed_actions": actions,
-        }
-
-    @app.get("/api/moderation/digests", dependencies=[Depends(moderator_auth)])
-    def moderation_digests() -> dict[str, object]:
-        return {"items": [serialize_moderation_digest(key) for key in moderation_week_keys()]}
-
-    def _digest_action_response(
-        week_key: str,
-        action: str,
-        payload: ModerationActionRequest,
-        auth: AuthContext,
-    ) -> dict[str, object]:
-        request_id = payload.request_id or f"web-digest-{action}-{time_ns()}"
-        try:
-            if action in {"approve", "reject", "reopen"}:
-                service.moderate_weekly_digest(
-                    week_key=week_key,
-                    request_id=request_id,
-                    action=action,
-                    actor=auth.audit_actor,
-                    comment_text=payload.comment_text,
-                )
-            elif action == "publish":
-                service.publish_weekly_digest(week_key, request_id, auth.audit_actor)
-            elif action == "unpublish":
-                service.unpublish_weekly_digest(week_key, request_id, auth.audit_actor)
-            elif action == "hide":
-                service.hide_weekly_digest(week_key, request_id, auth.audit_actor)
-            elif action == "restore":
-                service.restore_weekly_digest(week_key, request_id, auth.audit_actor)
-            else:
-                raise ValueError("unsupported action")
-        except ValueError as exc:
-            detail = str(exc)
-            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
-        return {
-            "request_id": request_id,
-            "action": action,
-            "message": f"digest action '{action}' completed",
-            "item": serialize_moderation_digest(week_key),
-        }
-
-    # Seven routes that differ only by the action they name. Registering concrete
-    # paths in a loop keeps the URL set and the OpenAPI schema byte-identical --
-    # a single `{action}` path parameter would have turned an unknown action from
-    # a 404 into a 400, and would sit next to the literal siblings under
-    # `/api/moderation/` where shadowing is a real hazard.
-    DIGEST_STATE_ACTIONS = ("approve", "publish", "reject", "unpublish", "hide", "restore", "reopen")
-
-    def _register_digest_state_action(action: str) -> None:
-        # A factory, not a bare loop body: Python binds a closed-over loop
-        # variable late, so every route would otherwise answer for the last action.
-        @app.post(f"/api/moderation/digests/{{week_key}}/{action}")
-        def _digest_state_route(
-            week_key: str,
-            payload: ModerationActionRequest,
-            auth: AuthContext = Depends(moderator_auth),
-        ) -> dict[str, object]:
-            return _digest_action_response(week_key, action, payload, auth)
-
-        _digest_state_route.__name__ = f"moderation_digest_{action.replace('-', '_')}"
-
-    for _digest_action in DIGEST_STATE_ACTIONS:
-        _register_digest_state_action(_digest_action)
-
-    # Three rebuild routes with one shape. Only the service call, the audit action
-    # and the message ever differed; the request-id prefix follows the URL suffix.
-    # `message` stays a callable so the plain rebuild can name the week.
-    DIGEST_REBUILDS: tuple[tuple[str, str, str, Callable[[str], str]], ...] = (
-        (
-            "regenerate",
-            "regenerate_weekly_digest",
-            "regenerate_digest",
-            lambda week: f"digest for week {week} was rebuilt from the week's public posts",
-        ),
-        (
-            "regenerate-image",
-            "regenerate_weekly_digest_image",
-            "regenerate_digest_image",
-            lambda _week: "digest cover regenerated; the digest text is unchanged",
-        ),
-        (
-            "regenerate-translation",
-            "regenerate_weekly_digest_translation",
-            "regenerate_digest_translation",
-            lambda _week: "English digest edition regenerated; the Russian text is unchanged",
-        ),
-    )
-
-    def _register_digest_rebuild(
-        suffix: str, method: str, action: str, message: Callable[[str], str]
-    ) -> None:
-        @app.post(f"/api/moderation/digests/{{week_key}}/{suffix}")
-        def _digest_rebuild_route(
-            week_key: str,
-            payload: ModerationActionRequest,
-            auth: AuthContext = Depends(moderator_auth),
-        ) -> dict[str, object]:
-            request_id = payload.request_id or f"web-digest-{suffix}-{time_ns()}"
-            try:
-                result = getattr(service, method)(
-                    week_key=week_key,
-                    request_id=request_id,
-                    actor=auth.audit_actor,
-                    comment_text=payload.comment_text,
-                )
-            except ValueError as exc:
-                detail = str(exc)
-                raise HTTPException(
-                    status_code=moderation_error_status(detail), detail=detail
-                ) from exc
-            return {
-                "request_id": request_id,
-                "action": action,
-                "message": message(week_key),
-                "item": serialize_moderation_digest(result["week_key"]),
-            }
-
-        _digest_rebuild_route.__name__ = f"moderation_digest_{suffix.replace('-', '_')}"
-
-    for _suffix, _method, _action, _message in DIGEST_REBUILDS:
-        _register_digest_rebuild(_suffix, _method, _action, _message)
-
-    @app.post("/api/moderation/digests/{week_key}/select-image")
-    def moderation_digest_select_image(
-        week_key: str,
-        payload: SelectCoverRequest,
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        """Switch the digest to a cover it already has."""
-
-        request_id = payload.request_id or f"web-digest-select-image-{time_ns()}"
-        try:
-            result = service.select_digest_cover(
-                week_key=week_key,
-                image_id=payload.image_id,
-                request_id=request_id,
-                actor=auth.audit_actor,
-                comment_text=payload.comment_text,
-            )
-        except ValueError as exc:
-            detail = str(exc)
-            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
-        return {
-            "week_key": week_key,
-            "request_id": request_id,
-            "action": "select_image",
-            "state": result["state"],
-            "image_id": payload.image_id,
-            "image_url": public_cover_url(result["image_url"]),
-            "message": "cover switched to an existing one; nothing was generated",
-            "item": serialize_moderation_digest(week_key),
-        }
-
-    @app.post("/api/moderation/digests/{week_key}/edit")
-    def moderation_digest_edit(
-        week_key: str,
-        payload: DraftEditRequest,
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        """Save a moderator's corrections to the Sunday digest."""
-
-        request_id = payload.request_id or f"web-digest-edit-{time_ns()}"
-        try:
-            result = service.edit_weekly_digest(
-                week_key=week_key,
-                request_id=request_id,
-                actor=auth.audit_actor,
-                body_ru=payload.body_ru,
-                body_en=payload.body_en,
-                text_guidance=payload.text_guidance,
-                image_guidance=payload.image_guidance,
-                image_prompt=payload.image_prompt,
-                run_review=payload.run_review,
-                rounds=payload.rounds,
-                regenerate_image=payload.regenerate_image,
-                comment_text=payload.comment_text,
-            )
-        except ValueError as exc:
-            detail = str(exc)
-            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
-
-        parts: list[str] = []
-        if result["body_changed"]:
-            parts.append("the text was updated")
-        else:
-            parts.append("the text is unchanged")
-        review = result.get("review")
-        if isinstance(review, dict):
-            parts.append(
-                f"editorial review ran {review.get('rounds')} round(s), "
-                f"verdict {review.get('verdict') or 'n/a'}"
-            )
-        if result["review_error"]:
-            parts.append(f"the review did not run: {result['review_error']}")
-        if result["translation_error"]:
-            parts.append(f"the English edition is behind: {result['translation_error']}")
-        if result["image_error"]:
-            parts.append(f"the cover was not regenerated: {result['image_error']}")
-        failed = bool(
-            result["review_error"] or result["translation_error"] or result["image_error"]
-        )
-        return {
-            **result,
-            "request_id": request_id,
-            "action": "edit",
-            "image_url": public_cover_url(str(result["image_url"])) or "",
-            "ok": not failed,
-            "message": "; ".join(parts),
-            "item": serialize_moderation_digest(week_key),
-        }
-
-    @app.post("/api/moderation/digests/{week_key}/review")
-    def moderation_digest_review_again(
-        week_key: str,
-        payload: ReviewAgainRequest,
-        auth: AuthContext = Depends(moderator_auth),
-    ) -> dict[str, object]:
-        request_id = payload.request_id or f"web-digest-review-{time_ns()}"
-        try:
-            result = service.review_weekly_digest_again(
-                week_key=week_key,
-                request_id=request_id,
-                actor=auth.audit_actor,
-                rounds=payload.rounds,
-                comment_text=payload.comment_text,
-            )
-        except ValueError as exc:
-            detail = str(exc)
-            raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
-        translation_error = result.get("translation_error", "")
-        message = f"editorial review ran {payload.rounds} round(s) over the digest"
-        if translation_error:
-            message = f"{message}. The English edition is now behind: {translation_error}"
-        return {
-            "week_key": week_key,
-            "request_id": request_id,
-            "action": "review_digest",
-            "rounds": payload.rounds,
-            "translation_error": translation_error,
-            "message": message,
-            "item": serialize_moderation_digest(week_key),
-        }
 
     @app.get("/api/pipeline/status/latest", dependencies=[Depends(moderator_auth)])
     def pipeline_status_latest() -> dict[str, object]:
