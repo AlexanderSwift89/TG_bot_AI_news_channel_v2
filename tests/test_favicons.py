@@ -7,8 +7,8 @@ from fastapi.testclient import TestClient
 
 from app.moderation_api import build_app
 from scripts.generate_favicons import (
-    ICON_ROLES,
     ICO_SIZE,
+    ICON_ROLES,
     SOURCE_PNG,
     assemble_canonical_favicons,
     decode_png,

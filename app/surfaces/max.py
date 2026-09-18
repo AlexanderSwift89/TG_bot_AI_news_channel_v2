@@ -28,7 +28,12 @@ from __future__ import annotations
 import re
 from urllib.parse import quote
 
-from app.http_client import credential_insecure_retry_allowed, delete_json, get_json, post_json
+from app.http_client import (
+    credential_insecure_retry_allowed,
+    delete_json,
+    get_json,
+    post_json,
+)
 from app.surfaces.base import (
     MAX_SPEC,
     CredentialCheck,

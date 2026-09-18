@@ -17,7 +17,6 @@ from __future__ import annotations
 import threading
 from datetime import timedelta
 
-
 from app.service import AINewsService
 from app.surfaces.base import PublicationReceipt, RenderedPost
 from app.time_utils import utc_now_naive

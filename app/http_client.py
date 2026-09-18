@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import re
-
 import gzip
 import json
 import logging
+import re
 import ssl
 import zlib
 from urllib.error import HTTPError, URLError

@@ -6,7 +6,6 @@ import shutil
 from pathlib import Path
 from urllib.parse import urlparse
 
-
 ROOT = Path(__file__).resolve().parents[1]
 STATIC_DIR = ROOT / "app" / "static"
 DEFAULT_SITE_URL = "https://ainewsdesk.ru"

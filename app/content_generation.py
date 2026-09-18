@@ -11,20 +11,8 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
-
 from app.config import Settings
 from app.dedup import source_link_language, unique_news_items, unique_source_links
-from app.generation_profile import (
-    GenerationPreset,
-    GenerationProfile,
-    apply_thinking_token_floor,
-    default_preset,
-    effective_image_preset,
-    effective_text_preset,
-    resolve_image_value,
-    resolve_text_params,
-    thinking_on_for_call,
-)
 from app.editorial_review import (
     CONCLUSION_HEADING,
     CONCLUSION_HEADING_EN,
@@ -32,6 +20,9 @@ from app.editorial_review import (
     FACT_CHECK_SYSTEM_PROMPT,
     HEADLINE_MAX_CHARS,
     MAX_SEMANTIC_BLOCKS,
+    MESSENGER_EDITOR_SYSTEM_PROMPT,
+    MESSENGER_QUALITY_CRITERIA,
+    MESSENGER_REVISION_SYSTEM_PROMPT,
     MIN_SEMANTIC_BLOCKS,
     MODERATOR_REVISION_SYSTEM_PROMPT,
     PARAGRAPH_MAX_CHARS,
@@ -39,9 +30,6 @@ from app.editorial_review import (
     SUBHEADING_MAX_CHARS,
     ReviewCandidate,
     ReviewVerdict,
-    MESSENGER_EDITOR_SYSTEM_PROMPT,
-    MESSENGER_QUALITY_CRITERIA,
-    MESSENGER_REVISION_SYSTEM_PROMPT,
     build_editor_prompt,
     build_fact_check_prompt,
     build_messenger_editor_prompt,
@@ -54,14 +42,25 @@ from app.editorial_review import (
     messenger_blockers,
     messenger_deterministic_checks,
     normalize_messenger_layout,
-    render_messenger_structure_template,
-    trim_messenger_to_limit,
     normalize_moderator_notes,
     normalize_structure,
     parse_fact_check,
     parse_review,
     pick_best,
+    render_messenger_structure_template,
     render_structure_template,
+    trim_messenger_to_limit,
+)
+from app.generation_profile import (
+    GenerationPreset,
+    GenerationProfile,
+    apply_thinking_token_floor,
+    default_preset,
+    effective_image_preset,
+    effective_text_preset,
+    resolve_image_value,
+    resolve_text_params,
+    thinking_on_for_call,
 )
 from app.http_client import (
     TRANSIENT_ERROR_MARKERS,

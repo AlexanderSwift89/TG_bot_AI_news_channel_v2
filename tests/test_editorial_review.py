@@ -5,7 +5,6 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
-
 from fastapi.testclient import TestClient
 
 from app.config import Settings

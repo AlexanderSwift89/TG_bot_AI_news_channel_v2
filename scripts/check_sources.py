@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import ssl
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree as ET
 
@@ -14,7 +14,7 @@ from app.content_generation import (
     build_images_headers,
     build_images_payload,
 )
-from app.sources import SourceClient, _REQUEST_HEADERS, _looks_like_feed_url
+from app.sources import _REQUEST_HEADERS, SourceClient, _looks_like_feed_url
 
 
 def _ok(name: str, detail: str) -> None:

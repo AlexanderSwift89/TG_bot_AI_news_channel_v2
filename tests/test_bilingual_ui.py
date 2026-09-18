@@ -6,7 +6,6 @@ from pathlib import Path
 
 from scripts.build_frontend import build_english_document, build_frontend
 
-
 ROOT = Path(__file__).resolve().parents[1]
 INDEX_HTML = ROOT / "app" / "static" / "index.html"
 

@@ -13,7 +13,6 @@ from pathlib import Path
 
 import pytest
 
-
 INDEX_HTML = Path(__file__).resolve().parents[1] / "app" / "static" / "index.html"
 
 

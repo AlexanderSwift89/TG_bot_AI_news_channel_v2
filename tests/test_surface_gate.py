@@ -21,8 +21,18 @@ from fastapi.testclient import TestClient
 
 from app.moderation_api import build_app
 from app.service import AINewsService
-from app.surface_service import STATE_CLAIMED, STATE_FAILED, STATE_PUBLISHED, STATE_SCHEDULED
-from app.surfaces.base import PublicationReceipt, RenderedPost, SurfaceError, TransientSurfaceError
+from app.surface_service import (
+    STATE_CLAIMED,
+    STATE_FAILED,
+    STATE_PUBLISHED,
+    STATE_SCHEDULED,
+)
+from app.surfaces.base import (
+    PublicationReceipt,
+    RenderedPost,
+    SurfaceError,
+    TransientSurfaceError,
+)
 from app.surfaces.max import MaxPublisher
 from app.time_utils import utc_now_naive
 

@@ -8,8 +8,8 @@ from zoneinfo import ZoneInfo
 import pytest
 from fastapi.testclient import TestClient
 
-from app.moderation_api import build_app
 from app.models import RawNewsItem
+from app.moderation_api import build_app
 from app.service import AINewsService
 
 # 2026-08-03..07 is Monday-Friday, 2026-08-08 Saturday, 2026-08-09 Sunday.

@@ -26,7 +26,10 @@ def document() -> str:
 def dictionaries(document: str) -> tuple[set[str], set[str]]:
     block = re.search(r"const I18N = \{(.*?)\n    \};", document, re.DOTALL).group(1)
     russian, english = block.split("\n      en: {", 1)
-    keys = lambda text: {m.group(1) for m in re.finditer(r'^\s+"([^"]+)":', text, re.M)}
+
+    def keys(text: str) -> set[str]:
+        return {m.group(1) for m in re.finditer(r'^\s+"([^"]+)":', text, re.M)}
+
     return keys(russian), keys(english)
 
 

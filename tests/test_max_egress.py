@@ -15,7 +15,6 @@ from app.db import Database
 from app.service import AINewsService
 from app.surfaces.max import API_BASE_URL, MaxPublisher
 
-
 MIRROR = "https://max.example.ru"
 
 
@@ -112,9 +111,9 @@ def test_the_adapter_follows_the_process_tls_policy() -> None:
 @pytest.mark.parametrize("value", ["http://max.example.ru", "max.example.ru"])
 def test_production_refuses_a_plaintext_api_host(value: str) -> None:
     from pydantic import ValidationError
+    from test_production_config import production_settings
 
     from app.surface_secrets import generate_key
-    from test_production_config import production_settings
 
     with pytest.raises(ValidationError, match="max_api_base_url"):
         production_settings(

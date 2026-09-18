@@ -10,8 +10,8 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.content_generation import TOPIC_LABELS_EN, TOPIC_LABELS_RU, ContentGenerator
 from app.db import Database
-from app.moderation_api import build_app
 from app.models import RawNewsItem
+from app.moderation_api import build_app
 from app.service import TOPIC_PLAN_SETTING_KEY, AINewsService
 from app.topic_plan import (
     RESERVED_SLUGS,

@@ -9,6 +9,12 @@ from functools import wraps
 from typing import Any, Callable, TypeVar, cast
 from zoneinfo import ZoneInfo
 
+from app import usage_rate_sync
+from app.auth_accounts import (
+    bootstrap_account,
+    reconcile_admin_email,
+    reset_account_from_env,
+)
 from app.calendar_logic import (
     day_decision,
     digest_window_dates,
@@ -18,7 +24,6 @@ from app.calendar_logic import (
     publish_moment_for_date,
     week_key_for_date,
 )
-from app.auth_accounts import bootstrap_account, reconcile_admin_email, reset_account_from_env
 from app.config import Settings
 from app.content_generation import (
     CONTENT_PROVIDER_CHOICES,
@@ -40,41 +45,6 @@ from app.dedup import (
     unique_news_items,
     unique_source_links,
 )
-from app.models import Draft, DraftState, Language, RawNewsItem, SourceLink
-from app.sources import SourceClient
-from app.surface_service import ENTITY_DIGEST, ENTITY_POST, SurfaceService
-from app.security_audit import (
-    EVENT_ACCOUNT_BOOTSTRAPPED,
-    EVENT_ACCOUNT_RESET_FROM_ENV,
-    EVENT_ADMIN_EMAIL_CHANGED,
-    OUTCOME_FAILURE,
-    OUTCOME_SUCCESS,
-    purge_if_due,
-    record_event,
-)
-from app.state_machine import (
-    allowed_actions,
-    allowed_publication_actions,
-    can_transition,
-    ensure_transition,
-    is_final_state,
-)
-from app.time_utils import (
-    format_local_datetime,
-    local_date_from_utc,
-    parse_local_datetime,
-    utc_now_naive,
-)
-from app import usage_rate_sync
-from app.http_client import configure_tls
-from app.usage_tracking import (
-    ACTOR_SCHEDULER,
-    UsageRecord,
-    current_actor,
-    usage_owned,
-    usage_owner,
-    usage_scoped,
-)
 from app.generation_profile import (
     DEFAULT_PRESET_ID,
     MAX_NAME_CHARS,
@@ -92,12 +62,46 @@ from app.generation_profile import (
     text_parameter_specs,
     validate_profile_payload,
 )
+from app.http_client import configure_tls
+from app.models import Draft, DraftState, Language, RawNewsItem, SourceLink
+from app.security_audit import (
+    EVENT_ACCOUNT_BOOTSTRAPPED,
+    EVENT_ACCOUNT_RESET_FROM_ENV,
+    EVENT_ADMIN_EMAIL_CHANGED,
+    OUTCOME_FAILURE,
+    OUTCOME_SUCCESS,
+    purge_if_due,
+    record_event,
+)
+from app.sources import SourceClient
+from app.state_machine import (
+    allowed_actions,
+    allowed_publication_actions,
+    can_transition,
+    ensure_transition,
+    is_final_state,
+)
+from app.surface_service import ENTITY_DIGEST, ENTITY_POST, SurfaceService
+from app.time_utils import (
+    format_local_datetime,
+    local_date_from_utc,
+    parse_local_datetime,
+    utc_now_naive,
+)
 from app.topic_plan import (
     TopicPlan,
     parse_plan,
     serialize_plan,
     validate_plan_payload,
     weekday_options,
+)
+from app.usage_tracking import (
+    ACTOR_SCHEDULER,
+    UsageRecord,
+    current_actor,
+    usage_owned,
+    usage_owner,
+    usage_scoped,
 )
 
 logger = logging.getLogger(__name__)

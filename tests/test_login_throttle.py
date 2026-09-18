@@ -3,7 +3,11 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from app.moderation_api import build_app
-from app.security_audit import EVENT_LOGIN_FAILED, EVENT_LOGIN_THROTTLED, resolve_client_ip
+from app.security_audit import (
+    EVENT_LOGIN_FAILED,
+    EVENT_LOGIN_THROTTLED,
+    resolve_client_ip,
+)
 
 
 def _wrong_password(settings) -> dict[str, str]:

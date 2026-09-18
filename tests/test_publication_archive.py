@@ -1,19 +1,19 @@
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import replace
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
-import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.calendar_logic import week_key_for_date
-from app.moderation_api import build_app
 from app.config import Settings
 from app.content_generation import ContentGenerator
 from app.db import Database
 from app.models import RawNewsItem
+from app.moderation_api import build_app
 from app.service import AINewsService
 
 

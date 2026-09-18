@@ -14,7 +14,6 @@ from app.db import Database
 from app.models import RawNewsItem
 from app.service import AINewsService
 
-
 INDEX_HTML = Path(__file__).resolve().parents[1] / "app" / "static" / "index.html"
 AUTH_HEADERS = {"X-Moderator-Token": "test-token"}
 

@@ -10,8 +10,8 @@ from app.config import Settings
 from app.content_generation import ContentGenerator
 from app.db import Database
 from app.ingestion import normalize_items
-from app.moderation_api import build_app
 from app.models import RawNewsItem
+from app.moderation_api import build_app
 from app.service import AINewsService
 from app.sources import SourceClient, _looks_like_feed_url
 

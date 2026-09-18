@@ -42,7 +42,6 @@ from app.generation_profile import (
 from app.moderation_api import build_app
 from app.service import GENERATION_PROFILE_SETTING_KEY, AINewsService
 
-
 AUTH_HEADERS = {"X-Moderator-Token": "test-token"}
 PROFILE_URL = "/api/moderation/generation/profile"
 

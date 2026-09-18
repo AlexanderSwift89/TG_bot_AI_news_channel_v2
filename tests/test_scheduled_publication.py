@@ -14,7 +14,6 @@ from app.service import MAX_MANUAL_SCHEDULE_DAYS, AINewsService
 from app.state_machine import allowed_publication_actions
 from app.time_utils import format_local_datetime, parse_local_datetime, utc_now_naive
 
-
 ROOT = Path(__file__).resolve().parents[1]
 INDEX_HTML = ROOT / "app" / "static" / "index.html"
 

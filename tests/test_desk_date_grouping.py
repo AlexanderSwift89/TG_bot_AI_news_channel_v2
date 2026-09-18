@@ -13,7 +13,6 @@ from app.moderation_api import build_app
 from app.service import DESK_DATE_SQL, AINewsService, desk_date_sql
 from app.time_utils import local_date_from_utc, utc_now_naive
 
-
 ROOT = Path(__file__).resolve().parents[1]
 INDEX_HTML = ROOT / "app" / "static" / "index.html"
 

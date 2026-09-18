@@ -17,7 +17,6 @@ from app.models import RawNewsItem
 from app.moderation_api import build_app, digest_window_bounds
 from app.service import AINewsService
 
-
 INDEX_HTML = Path(__file__).resolve().parents[1] / "app" / "static" / "index.html"
 
 

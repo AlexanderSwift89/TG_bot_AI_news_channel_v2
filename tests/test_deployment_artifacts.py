@@ -14,7 +14,6 @@ from app.moderation_api import build_app
 from scripts.build_frontend import build_frontend
 from tests.test_production_config import production_settings
 
-
 ROOT = Path(__file__).resolve().parents[1]
 
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import logging
 import json
+import logging
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -10,11 +10,21 @@ from pathlib import Path
 from time import time_ns
 from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi import (
+    Depends,
+    FastAPI,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    status,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
+from app import usage_rate_sync, usage_reports
 from app.api.feeds import router as feeds_router
 from app.api.web import router as web_router
 from app.auth_accounts import (
@@ -30,8 +40,8 @@ from app.auth_accounts import (
     assert_email_not_reserved,
     has_permission,
     is_admin_email,
-    new_account_id,
     mask_email,
+    new_account_id,
     normalize_email,
     normalize_login,
     serialize_account,
@@ -54,7 +64,83 @@ from app.auth_sessions import (
     serialize_session,
     serialize_session_admin,
 )
+from app.calendar_logic import (
+    digest_window_dates,
+    draft_generation_time,
+    week_key_for_date,
+)
+from app.config import Settings
+from app.content_generation import (
+    digest_headline,
+    generated_by_label,
+    provider_label,
+)
+from app.dedup import MAX_RU_PERCENT, MIN_RU_PERCENT, source_link_language
 from app.email_sender import EmailDeliveryError, resolve_email_sender
+from app.generation_models import merged_catalogue
+from app.security_audit import (
+    EVENT_ACCESS_DECLINED,
+    EVENT_ACCESS_DENIED,
+    EVENT_ACCESS_GRANTED,
+    EVENT_ACCESS_REQUESTED,
+    EVENT_ACCOUNT_CREATED,
+    EVENT_ACCOUNT_DISABLED,
+    EVENT_ACCOUNT_ENABLED,
+    EVENT_ACCOUNT_REGISTERED,
+    EVENT_ACCOUNT_ROLE_CHANGED,
+    EVENT_CHALLENGE_FAILED,
+    EVENT_CREDENTIALS_CHANGE_REQUESTED,
+    EVENT_CREDENTIALS_CHANGED,
+    EVENT_EMAIL_SEND_FAILED,
+    EVENT_EMAIL_VERIFICATION_REQUESTED,
+    EVENT_EMAIL_VERIFIED,
+    EVENT_IDENTITY_LINKED,
+    EVENT_IDENTITY_UNLINKED,
+    EVENT_INVITE_ACCEPTED,
+    EVENT_INVITE_SENT,
+    EVENT_LOGIN_2FA_CHALLENGED,
+    EVENT_LOGIN_FAILED,
+    EVENT_LOGIN_SUCCEEDED,
+    EVENT_LOGIN_THROTTLED,
+    EVENT_LOGOUT,
+    EVENT_OAUTH_DENIED,
+    EVENT_OAUTH_FAILED,
+    EVENT_OAUTH_STARTED,
+    EVENT_REGISTRATION_CONFIRMED,
+    EVENT_SESSION_REVOKED,
+    EVENT_TWO_FACTOR_DISABLED,
+    EVENT_TWO_FACTOR_ENABLED,
+    EVENT_TYPES,
+    EVENT_USAGE_RATE_ADDED,
+    EVENT_USAGE_RATES_CHECKED,
+    EVENT_USAGE_REPRICED,
+    OUTCOME_DENIED,
+    OUTCOME_FAILURE,
+    OUTCOME_SUCCESS,
+    list_events,
+    login_throttle_state,
+    record_event,
+    resolve_client_ip,
+)
+from app.service import (
+    DESK_DATE_SQL,
+    DESK_STATES,
+    IMAGE_OWNER_DIGEST,
+    IMAGE_OWNER_DRAFT,
+    MAX_MANUAL_BODY_CHARS,
+    MAX_MANUAL_REVIEW_ROUNDS,
+    MAX_MODERATOR_NOTE_CHARS,
+    AINewsService,
+)
+from app.surface_secrets import SurfaceSecretError
+from app.surfaces.base import SURFACE_KINDS, SurfaceError
+from app.time_utils import (
+    as_utc_naive,
+    format_local_datetime,
+    local_date_from_utc,
+    parse_local_datetime,
+    utc_now_naive,
+)
 from app.yandex_oauth import (
     MODE_LINK,
     MODE_LOGIN,
@@ -67,79 +153,6 @@ from app.yandex_oauth import (
     fetch_identity,
     new_state,
     new_verifier,
-)
-from app.config import Settings
-from app.calendar_logic import digest_window_dates, draft_generation_time, week_key_for_date
-from app.content_generation import (
-    digest_headline,
-    generated_by_label,
-    provider_label,
-)
-from app.dedup import MAX_RU_PERCENT, MIN_RU_PERCENT, source_link_language
-from app.generation_models import merged_catalogue
-from app.service import (
-    DESK_DATE_SQL,
-    DESK_STATES,
-    IMAGE_OWNER_DIGEST,
-    IMAGE_OWNER_DRAFT,
-    MAX_MANUAL_BODY_CHARS,
-    MAX_MANUAL_REVIEW_ROUNDS,
-    MAX_MODERATOR_NOTE_CHARS,
-    AINewsService,
-)
-from app.security_audit import (
-    EVENT_ACCESS_DECLINED,
-    EVENT_ACCESS_DENIED,
-    EVENT_USAGE_RATE_ADDED,
-    EVENT_USAGE_RATES_CHECKED,
-    EVENT_USAGE_REPRICED,
-    EVENT_ACCESS_GRANTED,
-    EVENT_ACCESS_REQUESTED,
-    EVENT_ACCOUNT_CREATED,
-    EVENT_ACCOUNT_REGISTERED,
-    EVENT_REGISTRATION_CONFIRMED,
-    EVENT_ACCOUNT_DISABLED,
-    EVENT_ACCOUNT_ENABLED,
-    EVENT_ACCOUNT_ROLE_CHANGED,
-    EVENT_CHALLENGE_FAILED,
-    EVENT_INVITE_ACCEPTED,
-    EVENT_INVITE_SENT,
-    EVENT_CREDENTIALS_CHANGED,
-    EVENT_CREDENTIALS_CHANGE_REQUESTED,
-    EVENT_EMAIL_SEND_FAILED,
-    EVENT_EMAIL_VERIFICATION_REQUESTED,
-    EVENT_EMAIL_VERIFIED,
-    EVENT_IDENTITY_LINKED,
-    EVENT_IDENTITY_UNLINKED,
-    EVENT_LOGIN_2FA_CHALLENGED,
-    EVENT_OAUTH_DENIED,
-    EVENT_OAUTH_FAILED,
-    EVENT_OAUTH_STARTED,
-    EVENT_TWO_FACTOR_DISABLED,
-    EVENT_TWO_FACTOR_ENABLED,
-    EVENT_LOGIN_FAILED,
-    EVENT_LOGIN_SUCCEEDED,
-    EVENT_LOGIN_THROTTLED,
-    EVENT_LOGOUT,
-    EVENT_SESSION_REVOKED,
-    EVENT_TYPES,
-    OUTCOME_DENIED,
-    OUTCOME_FAILURE,
-    OUTCOME_SUCCESS,
-    list_events,
-    login_throttle_state,
-    record_event,
-    resolve_client_ip,
-)
-from app.surface_secrets import SurfaceSecretError
-from app.surfaces.base import SURFACE_KINDS, SurfaceError
-from app import usage_rate_sync, usage_reports
-from app.time_utils import (
-    as_utc_naive,
-    format_local_datetime,
-    local_date_from_utc,
-    parse_local_datetime,
-    utc_now_naive,
 )
 
 logger = logging.getLogger(__name__)

@@ -17,13 +17,12 @@ from app.content_generation import ContentGenerator
 from app.db import Database
 from app.moderation_api import build_app
 from app.service import MAX_MANUAL_REVIEW_ROUNDS, AINewsService
-
 from tests.test_editorial_review import (
     Answers,
     _approval,
     _long_body,
-    _revision_request,
     _reviewing_generator,
+    _revision_request,
 )
 
 AUTH = {"X-Moderator-Token": "test-token"}
