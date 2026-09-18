@@ -311,7 +311,11 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # provider selector, which has always been moderator-level rather than
     # admin-level. Editing a draft or a digest is the most editorial act there
     # is, so it sits with them.
-    assert counts[frozenset({"moderator_auth"})] == 70
+    # 64: the six surface routes that change what a channel shows (version,
+    # adapt, review, publish, unschedule, retract) moved to the named-moderator
+    # gate -- registry N-12, tier 1. A shared secret in .env must not be able
+    # to post to, or delete from, a public channel.
+    assert counts[frozenset({"moderator_auth"})] == 64
     # 31 ungated: the public feed, the health probes, the static assets,
     # `/api/images/{image_id}` -- which serves cover bytes (GET and HEAD) and is
     # deliberately open, the cover being part of every published post -- and the
@@ -332,7 +336,7 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # The four spend reads (tiles, summary, chart series, rates) are the first
     # routes on the named-moderator gate: a moderator sees their own bill, the
     # ownerless operations token sees none.
-    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 4
+    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 10
 
 
 def test_the_admin_gate_always_carries_its_base_gate(app) -> None:

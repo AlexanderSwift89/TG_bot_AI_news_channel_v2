@@ -66,11 +66,9 @@ def awaiting_draft(surface_service: AINewsService, sample_raw_items):
 
 
 @pytest.fixture()
-def api(surface_service: AINewsService, email_outbox, counting) -> TestClient:
+def api(surface_service: AINewsService, email_outbox, counting, signed_client) -> TestClient:
     app = build_app(settings=surface_service.settings, service=surface_service)
-    client = TestClient(app)
-    client.headers.update({"X-Moderator-Token": surface_service.settings.moderator_token})
-    return client
+    return signed_client(app, surface_service)
 
 
 # --- A. the gate --------------------------------------------------------------

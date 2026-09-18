@@ -111,6 +111,25 @@ def sign_in(email_outbox: LocalEmailSender):
 
 
 @pytest.fixture()
+def signed_client(sign_in):
+    """A `TestClient` signed in as the bootstrap administrator of `service`.
+
+    The editorial routes that reach a channel are `moderator_account_auth`
+    now -- a named person, never the shared operations token -- so the tests
+    that exercise them need a session rather than a header.
+    """
+
+    from fastapi.testclient import TestClient
+
+    def _make(app, service: AINewsService) -> TestClient:
+        client = TestClient(app)
+        sign_in(client, service.settings.moderator_login, service.settings.moderator_password)
+        return client
+
+    return _make
+
+
+@pytest.fixture()
 def service(settings: Settings) -> AINewsService:
     db = Database(settings.sqlite_path)
     generator = ContentGenerator(settings=settings)

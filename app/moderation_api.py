@@ -4497,8 +4497,10 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     # exactly like the Publish button that already exists -- deciding what goes
     # out is editorial work, holding the key to the channel is not.
     #
-    # `moderator_account_auth` guards the ledger routes; narrowing the
-    # operations token off these mutating surface routes is registry N-12.
+    # Everything that changes what a channel shows -- a version, an adaptation,
+    # a publication, its cancellation or retraction -- is `moderator_account_auth`:
+    # a named person, never the shared operations token. `/ops/surfaces/dispatch`
+    # stays on the token: it runs the pass, it decides nothing.
 
     def _surface_error(exc: Exception) -> HTTPException:
         detail = str(exc)
@@ -4627,7 +4629,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         surface_id: str,
         payload: SurfaceContentRequest,
         request: Request,
-        auth: AuthContext = Depends(moderator_auth),
+        auth: AuthContext = Depends(moderator_account_auth),
     ) -> dict[str, object]:
         _verify_browser_origin(request)
         try:
@@ -4655,7 +4657,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         surface_id: str,
         payload: SurfaceContentRequest,
         request: Request,
-        auth: AuthContext = Depends(moderator_auth),
+        auth: AuthContext = Depends(moderator_account_auth),
     ) -> dict[str, object]:
         _verify_browser_origin(request)
         try:
@@ -4672,7 +4674,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         surface_id: str,
         payload: SurfaceReviewRequest,
         request: Request,
-        auth: AuthContext = Depends(moderator_auth),
+        auth: AuthContext = Depends(moderator_account_auth),
     ) -> dict[str, object]:
         _verify_browser_origin(request)
         request_id = payload.request_id or f"web-surface-review-{time_ns()}"
@@ -4707,7 +4709,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         entity_key: str,
         payload: SurfacePublishRequest,
         request: Request,
-        auth: AuthContext = Depends(moderator_auth),
+        auth: AuthContext = Depends(moderator_account_auth),
     ) -> dict[str, object]:
         """Publish or schedule on one, several, or every enabled surface.
 
@@ -4766,7 +4768,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         surface_id: str,
         payload: SurfaceContentRequest,
         request: Request,
-        auth: AuthContext = Depends(moderator_auth),
+        auth: AuthContext = Depends(moderator_account_auth),
     ) -> dict[str, object]:
         _verify_browser_origin(request)
         try:
@@ -4782,7 +4784,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         surface_id: str,
         payload: SurfaceContentRequest,
         request: Request,
-        auth: AuthContext = Depends(moderator_auth),
+        auth: AuthContext = Depends(moderator_account_auth),
     ) -> dict[str, object]:
         _verify_browser_origin(request)
         try:

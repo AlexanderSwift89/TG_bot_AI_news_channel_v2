@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 
 import pytest
-from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.content_generation import STRUCTURED_CHAT_KINDS, ContentGenerator
@@ -425,10 +424,11 @@ def test_surface_review_api_refuses_local_and_missing_override(
     max_surface: str,
     approved_draft,
     email_outbox,
+    signed_client,
 ) -> None:
     app = build_app(settings=surface_service.settings, service=surface_service)
-    client = TestClient(app)
-    headers = {"X-Moderator-Token": surface_service.settings.moderator_token}
+    client = signed_client(app, surface_service)
+    headers: dict[str, str] = {}
 
     missing = client.post(
         f"/api/moderation/{approved_draft.draft_id}/surfaces/{telegram_surface}/review",

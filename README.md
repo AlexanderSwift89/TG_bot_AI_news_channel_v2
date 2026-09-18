@@ -104,6 +104,9 @@ Canonical Stage 1 API:
   `PUT .../surfaces/{id}/content` stores a version (an empty body
   restores inheritance), `POST .../surfaces/{id}/adapt` writes one with the model, and
   `POST .../surfaces/publish` publishes or schedules on one, several or every surface.
+  These six writes (`content`, `adapt`, `review`, `publish`, `unschedule`, `retract`) take a
+  signed-in moderator session; the shared `X-Moderator-Token` reads the state but cannot
+  change what a channel shows.
   Every new daily draft, regeneration and digest build queues an automatic adaptation
   for every enabled surface that keeps a version of its own (`SURFACE_AUTO_ADAPT=true`
   by default); it runs on a worker thread after the generation returns, and the
