@@ -22,7 +22,6 @@ from app.calendar_logic import (
 )
 from app.config import Settings
 from app.content_generation import (
-    LLM_TEXT_PROVIDERS,
     ContentGenerator,
 )
 from app.covers import (  # noqa: F401 -- the owner kinds are re-exported for the routers and the tests
@@ -39,6 +38,7 @@ from app.dedup import (
     unique_news_items,
 )
 from app.digest_desk import DigestDesk
+from app.draft_desk import DraftDesk
 from app.draft_store import DraftStore
 from app.editorial_settings import (  # noqa: F401 -- the setting keys are re-exported for the tests
     CONTENT_PROVIDER_SETTING_KEY,
@@ -96,7 +96,6 @@ from app.usage_tracking import (
     ACTOR_SCHEDULER,
     UsageRecord,
     current_actor,
-    usage_owned,
     usage_owner,
     usage_scoped,
 )
@@ -196,13 +195,20 @@ class AINewsService:
         self.digests = DigestDesk(settings, db, generator, self.surfaces, self.covers, generation_lock=self.generation_lock)
         # The rows of `post_drafts`: saved, moved between states, looked up by day.
         self.draft_store = DraftStore(settings, db, self.surfaces)
+        # The draft desk: the moderator's actions over a post. A regeneration is
+        # a whole day's generation, which stays with the facade (the tick owns
+        # it); the desk gets it, the day's topic and the SLA floor as callables.
+        self.drafts = DraftDesk(
+            settings, db, generator, self.surfaces, self.covers, self.draft_store,
+            ingest=self.ingest_and_prepare,
+            topic_for_date=self.resolve_topic_for_date,
+            deadline_floor=self._daily_moderation_deadline_floor,
+            generation_lock=self.generation_lock,
+        )
         # Publication to the site: publish, schedule, unpublish, hide, restore.
-        # The English edition a publication may still need is the draft desk's
-        # to produce; until that desk is a class of its own, the facade lends
-        # the method.
         self.publisher = SitePublisher(
             settings, db, self.covers, self.digests, self.draft_store,
-            ensure_translation=self._ensure_draft_translation, generation_lock=self.generation_lock,
+            ensure_translation=self.drafts.ensure_translation, generation_lock=self.generation_lock,
         )
         self._bootstrap_moderator_account()
 
@@ -530,615 +536,11 @@ class AINewsService:
     actions_for_publication = staticmethod(actions_for_publication)
     transition_state = staticmethod(transition_state)
 
-    def _ensure_draft_image(self, draft_id: str) -> str:
-        """Generate and persist a missing cover before approval or publication."""
-        return self.covers.apply_draft_cover(draft_id, force=False)
-
     def cover_history(self, owner_kind: str, owner_id: str) -> list[dict[str, object]]:
         return self.covers.history(owner_kind, owner_id)
 
     def current_cover_url(self, owner_kind: str, owner_id: str) -> str | None:
         return self.covers.current_url(owner_kind, owner_id)
-
-    @generating
-    @usage_scoped("regenerate_image")
-    @synchronized
-    def regenerate_draft_image(
-        self,
-        draft_id: str,
-        request_id: str,
-        actor: str,
-        comment_text: str | None = None,
-    ) -> dict[str, str]:
-        """Replace only the cover of a draft; `body_ru` and its sources stay untouched."""
-        existing = event_for_request(self.db, request_id)
-        if existing is not None:
-            row = self.db.conn.execute(
-                "SELECT state, image_url FROM post_drafts WHERE draft_id = ?",
-                (existing["draft_id"],),
-            ).fetchone()
-            if row is None:
-                raise ValueError("draft not found")
-            return {
-                "draft_id": existing["draft_id"],
-                "state": row["state"],
-                "image_url": row["image_url"] or "",
-            }
-
-        row = self.db.conn.execute(
-            "SELECT state FROM post_drafts WHERE draft_id = ?",
-            (draft_id,),
-        ).fetchone()
-        if row is None:
-            raise ValueError("draft not found")
-        current = self.normalize_state(row["state"])
-        if "regenerate_image" not in self.actions_for_state(current):
-            raise ValueError(f"action 'regenerate_image' is unavailable for status '{current}'")
-
-        image_url = self.covers.apply_draft_cover(draft_id, force=True)
-        self.db.conn.execute(
-            """
-            INSERT INTO moderation_events(draft_id, request_id, action, actor, comment_text, created_at)
-            VALUES(?, ?, ?, ?, ?, ?)
-            """,
-            (
-                draft_id,
-                request_id,
-                "regenerate_image",
-                actor,
-                comment_text,
-                utc_now_naive().isoformat(),
-            ),
-        )
-        self.db.conn.commit()
-        return {"draft_id": draft_id, "state": current, "image_url": image_url}
-
-    def _ensure_draft_translation(self, draft_id: str) -> str:
-        """Translate a draft that has no English text yet, before publication."""
-        return self._apply_draft_translation(draft_id, force=False)
-
-    @usage_owned(IMAGE_OWNER_DRAFT, "draft_id")
-    def _apply_draft_translation(self, draft_id: str, *, force: bool) -> str:
-        """Translate the stored `body_ru` and persist it as `body_en`.
-
-        With `force=False` an existing translation is kept. With `force=True` the
-        moderator asked for a new English edition of unchanged text: the previous
-        translation is replaced only when the provider returns a new one, so a
-        failure never leaves the draft without an English version.
-        """
-        row = self.db.conn.execute(
-            """
-            SELECT body_ru, body_en, source_links_json, metadata_json
-            FROM post_drafts
-            WHERE draft_id = ?
-            """,
-            (draft_id,),
-        ).fetchone()
-        if row is None:
-            raise ValueError("draft not found")
-        if row["body_en"] and not force:
-            return str(row["body_en"])
-
-        try:
-            metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
-        except json.JSONDecodeError:
-            metadata = {}
-        if not isinstance(metadata, dict):
-            metadata = {}
-
-        self.generator.drain_prompt_logs()
-        topic = str(metadata.get("topic") or "")
-        body_en = self.generator.translate_to_en(
-            row["body_ru"],
-            topic_label=str(
-                metadata.get("topic_label") or self.generator.topic_label(topic)
-            ),
-            topic_label_en=str(
-                metadata.get("topic_label_en") or self.generator.topic_label(topic, "en")
-            ),
-        )
-        # The English headlines of the sources belong to the same edition, so a
-        # rebuild refreshes them together with the body.
-        source_links = self.generator.translate_source_titles(
-            self.resolve_source_links_json(row["source_links_json"]),
-            force=force,
-        )
-        new_logs = self.generator.drain_prompt_logs()
-        merge_prompt_logs(metadata, new_logs)
-        metadata["translation_provider"] = self.generator.last_translation_provider or ""
-
-        if not body_en:
-            detail = self.generator.last_translation_error or "unknown provider error"
-            metadata["translation_error"] = detail
-            self.db.conn.execute(
-                "UPDATE post_drafts SET metadata_json = ? WHERE draft_id = ?",
-                (json.dumps(metadata, ensure_ascii=False), draft_id),
-            )
-            self.db.conn.commit()
-            raise ValueError(f"translation failed: {detail}")
-
-        metadata.pop("translation_error", None)
-        # A freshly generated translation is no longer an inherited one.
-        metadata.pop("translation_fallback", None)
-        metadata.pop("translation_inherited_from", None)
-        source_links_json = json.dumps(source_links, ensure_ascii=False)
-        self.db.conn.execute(
-            """
-            UPDATE post_drafts
-            SET body_en = ?, source_links_json = ?, metadata_json = ?
-            WHERE draft_id = ?
-            """,
-            (body_en, source_links_json, json.dumps(metadata, ensure_ascii=False), draft_id),
-        )
-        # Keep an existing publication of the same draft in sync with its text.
-        self.db.conn.execute(
-            "UPDATE published_posts SET body_en = ?, source_links_json = ? WHERE draft_id = ?",
-            (body_en, source_links_json, draft_id),
-        )
-        self.db.conn.commit()
-        return body_en
-
-    @usage_owned(IMAGE_OWNER_DRAFT, "draft_id")
-    def _apply_draft_review(self, draft_id: str, *, rounds: int) -> dict[str, object]:
-        """Send the stored `body_ru` through `rounds` more author/editor cycles.
-
-        The sources are the ones the post was written from: this is another pass over
-        the same evidence, not a new selection. The cover is left alone -- the review
-        revises text -- and the English edition is rebuilt afterwards, because Russian
-        is the source of truth and a translation of the superseded text would
-        contradict the post it sits under.
-
-        A recommendation the moderator stored on this draft is read from its own
-        metadata and carried into the loop, so it applies to this pass and to every
-        later one until it is cleared.
-        """
-        row = self.db.conn.execute(
-            """
-            SELECT body_ru, body_en, source_links_json, metadata_json
-            FROM post_drafts
-            WHERE draft_id = ?
-            """,
-            (draft_id,),
-        ).fetchone()
-        if row is None:
-            raise ValueError("draft not found")
-
-        try:
-            metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
-        except json.JSONDecodeError:
-            metadata = {}
-        if not isinstance(metadata, dict):
-            metadata = {}
-
-        if not self.settings.editorial_review_enabled:
-            raise ValueError(
-                "editorial review is disabled: set EDITORIAL_REVIEW_ENABLED=true to run extra cycles"
-            )
-        provider = self.generator.resolve_review_provider()
-        if provider not in LLM_TEXT_PROVIDERS:
-            # The offline provider has no critic, so the loop would return the text
-            # untouched and the moderator would read that as a review that passed.
-            raise ValueError(
-                f"editorial review needs a DeepSeek or GigaChat provider; current is '{provider}'"
-            )
-
-        body = str(row["body_ru"] or "")
-        if not body.strip():
-            raise ValueError("draft has no Russian text to review")
-
-        topic = str(metadata.get("topic") or self.resolve_topic_for_date())
-        source_links = self.resolve_source_links_json(row["source_links_json"])
-
-        self.generator.drain_prompt_logs()
-        reviewed = self.generator.run_editorial_review(
-            body,
-            topic=topic,
-            sources=self.generator.source_digest_from_links(source_links),
-            max_rounds=rounds,
-            moderator_notes=metadata.get(TEXT_GUIDANCE_METADATA_KEY),
-        )
-        review = self.generator.last_editorial_review
-        new_logs = self.generator.drain_prompt_logs()
-
-        merge_prompt_logs(metadata, new_logs)
-
-        if not review.get("enabled"):
-            detail = str(review.get("error") or "the editor returned no readable verdict")
-            metadata["editorial_review_error"] = detail
-            self.db.conn.execute(
-                "UPDATE post_drafts SET metadata_json = ? WHERE draft_id = ?",
-                (json.dumps(metadata, ensure_ascii=False), draft_id),
-            )
-            self.db.conn.commit()
-            raise ValueError(f"editorial review failed: {detail}")
-
-        new_body = self.generator.enforce_body_length(reviewed)
-        body_changed = new_body.strip() != body.strip()
-        metadata.update(editorial_review_metadata(review))
-        # How much work this material has had in total, across every manual request.
-        # `editorial_review_rounds` is the last run alone and would keep resetting.
-        previous_cycles = 0
-        try:
-            previous_cycles = int(str(metadata.get("editorial_review_manual_cycles") or 0))
-        except ValueError:
-            previous_cycles = 0
-        metadata["editorial_review_manual_cycles"] = str(previous_cycles + int(review.get("rounds") or 0))
-
-        self.db.conn.execute(
-            "UPDATE post_drafts SET body_ru = ?, metadata_json = ? WHERE draft_id = ?",
-            (new_body, json.dumps(metadata, ensure_ascii=False), draft_id),
-        )
-        self.db.conn.execute(
-            "UPDATE published_posts SET body_ru = ? WHERE draft_id = ?",
-            (new_body, draft_id),
-        )
-        self.db.conn.commit()
-
-        translation_error = ""
-        if body_changed:
-            try:
-                self._apply_draft_translation(draft_id, force=True)
-            except ValueError as exc:
-                # The Russian edition is already reviewed and stored; losing the
-                # translation must not undo that. The previous English text stays in
-                # place and the moderator is told it is now behind.
-                translation_error = str(exc)
-
-        return {
-            "draft_id": draft_id,
-            "body_ru": new_body,
-            "body_changed": body_changed,
-            "rounds": int(review.get("rounds") or 0),
-            "verdict": str(review.get("verdict") or ""),
-            "ready": bool(review.get("ready")),
-            "fact_check_ran": bool(review.get("fact_check_ran")),
-            "revisions_applied": int(review.get("revisions_applied") or 0),
-            "translation_error": translation_error,
-        }
-
-    @generating
-    @usage_scoped("edit")
-    @synchronized
-    def edit_draft(
-        self,
-        draft_id: str,
-        request_id: str,
-        actor: str,
-        *,
-        body_ru: str | None = None,
-        body_en: str | None = None,
-        text_guidance: str | None = None,
-        image_guidance: str | None = None,
-        image_prompt: str | None = None,
-        run_review: bool = False,
-        rounds: int = 1,
-        regenerate_image: bool = False,
-        comment_text: str | None = None,
-    ) -> dict[str, object]:
-        """Moderator corrections to a draft, in one atomic save.
-
-        Four kinds of correction, deliberately in one call rather than four
-        endpoints: they are one editorial decision, and a moderator who rewrites
-        a paragraph *and* asks for a new cover means the cover to be generated
-        from the rewritten text. Split across calls, the order would be theirs to
-        get right, and getting it wrong would be silent.
-
-        - `body_ru` / `body_en` replace the text outright. A human wrote it, so it
-          is stored verbatim: no length enforcement, no structure repair, no
-          rewrite. `enforce_body_length()` pads a short body with a canned
-          paragraph, which is exactly what a moderator editing by hand does not
-          want done to their words.
-        - `text_guidance` is a recommendation for the author/editor/fact-check
-          loop, `image_guidance` one for the art director, and `image_prompt` a
-          finished prompt that replaces the art director entirely. All three are
-          stored on the draft and keep applying to later runs until cleared, so
-          `""` withdraws one and `None` leaves it as it is.
-        - `run_review` sends the result through the loop; `regenerate_image`
-          rebuilds the cover. Both read the instructions just saved.
-
-        The text is committed before either of those runs, and a failure in
-        either is reported rather than raised: the moderator's own words are
-        already saved, and losing them because a provider was down would be the
-        worse outcome. The caller sees `review_error` / `image_error` and can
-        retry the generation alone.
-        """
-
-        if rounds < 1 or rounds > MAX_MANUAL_REVIEW_ROUNDS:
-            raise ValueError(
-                f"review rounds must be between 1 and {MAX_MANUAL_REVIEW_ROUNDS}"
-            )
-
-        existing = event_for_request(self.db, request_id)
-        if existing is not None:
-            return self._draft_edit_result(existing["draft_id"])
-
-        row = self.db.conn.execute(
-            """
-            SELECT state, body_ru, body_en, metadata_json
-            FROM post_drafts
-            WHERE draft_id = ?
-            """,
-            (draft_id,),
-        ).fetchone()
-        if row is None:
-            raise ValueError("draft not found")
-        current = self.normalize_state(row["state"])
-        if "edit" not in self.actions_for_state(current):
-            raise ValueError(f"action 'edit' is unavailable for status '{current}'")
-
-        try:
-            metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
-        except json.JSONDecodeError:
-            metadata = {}
-        if not isinstance(metadata, dict):
-            metadata = {}
-
-        text_guidance = clean_moderator_note(text_guidance, field="text_guidance")
-        image_guidance = clean_moderator_note(image_guidance, field="image_guidance")
-        image_prompt = clean_moderator_note(image_prompt, field="image_prompt")
-
-        stored_ru = str(row["body_ru"] or "")
-        stored_en = str(row["body_en"] or "")
-        # A body is never legitimately empty, so a blank field can only mean "I am
-        # not editing this one" -- unlike a recommendation, where blank is how a
-        # moderator takes one back.
-        new_ru = (body_ru or "").strip()
-        new_en = (body_en or "").strip()
-        for field, value in (("body_ru", new_ru), ("body_en", new_en)):
-            if len(value) > MAX_MANUAL_BODY_CHARS:
-                raise ValueError(f"{field} must be at most {MAX_MANUAL_BODY_CHARS} characters")
-
-        body_changed = bool(new_ru) and new_ru != stored_ru.strip()
-        translation_edited = bool(new_en) and new_en != stored_en.strip()
-
-        if body_changed:
-            metadata["manual_edit_at"] = utc_now_naive().isoformat()
-            metadata["manual_edit_by"] = actor
-            try:
-                edits = int(str(metadata.get("manual_edit_count") or 0))
-            except ValueError:
-                edits = 0
-            metadata["manual_edit_count"] = str(edits + 1)
-            # The stored verdict was passed on a text that no longer exists.
-            # Leaving it would show the moderator an approval of someone else's
-            # words next to their own.
-            for key in EDITORIAL_REVIEW_VERDICT_KEYS:
-                metadata.pop(key, None)
-        if translation_edited:
-            metadata["translation_provider"] = "moderator"
-            metadata.pop("translation_error", None)
-            metadata.pop("translation_fallback", None)
-            metadata.pop("translation_inherited_from", None)
-
-        apply_note_metadata(metadata, TEXT_GUIDANCE_METADATA_KEY, text_guidance)
-        apply_note_metadata(metadata, IMAGE_GUIDANCE_METADATA_KEY, image_guidance)
-        apply_note_metadata(metadata, IMAGE_PROMPT_METADATA_KEY, image_prompt)
-
-        final_ru = new_ru if body_changed else stored_ru
-        final_en = new_en if translation_edited else (stored_en or None)
-        self.db.conn.execute(
-            """
-            UPDATE post_drafts
-            SET body_ru = ?, body_en = ?, metadata_json = ?
-            WHERE draft_id = ?
-            """,
-            (final_ru, final_en, json.dumps(metadata, ensure_ascii=False), draft_id),
-        )
-        # A published material carries a copy of the text, so an edit that does not
-        # follow it there would leave the site showing the version the moderator
-        # just replaced. Every other text-changing path in this service does the
-        # same.
-        self.db.conn.execute(
-            "UPDATE published_posts SET body_ru = ?, body_en = ? WHERE draft_id = ?",
-            (final_ru, final_en, draft_id),
-        )
-        self.db.conn.execute(
-            """
-            INSERT INTO moderation_events(draft_id, request_id, action, actor, comment_text, created_at)
-            VALUES(?, ?, ?, ?, ?, ?)
-            """,
-            (draft_id, request_id, "edit", actor, comment_text, utc_now_naive().isoformat()),
-        )
-        self.db.conn.commit()
-
-        review: dict[str, object] | None = None
-        review_error = ""
-        translation_error = ""
-        image_error = ""
-
-        if run_review:
-            try:
-                review = self._apply_draft_review(draft_id, rounds=rounds)
-                translation_error = str(review.get("translation_error") or "")
-            except ValueError as exc:
-                review_error = str(exc)
-        elif body_changed and not translation_edited:
-            # The English edition now translates a text that is gone. Rebuilding it
-            # is best effort: the Russian edition is the source of truth and is
-            # already saved, so a translation failure downgrades the post to
-            # "English is behind" rather than undoing the edit.
-            try:
-                self._apply_draft_translation(draft_id, force=True)
-            except ValueError as exc:
-                translation_error = str(exc)
-
-        if regenerate_image:
-            try:
-                self.covers.apply_draft_cover(draft_id, force=True)
-            except ValueError as exc:
-                image_error = str(exc)
-
-        result = self._draft_edit_result(draft_id)
-        result.update(
-            {
-                "body_changed": body_changed or bool(review and review.get("body_changed")),
-                "review": review,
-                "review_error": review_error,
-                "translation_error": translation_error,
-                "image_error": image_error,
-            }
-        )
-        return result
-
-    def _draft_edit_result(self, draft_id: str) -> dict[str, object]:
-        """The draft as the edit form should redraw it after a save."""
-
-        row = self.db.conn.execute(
-            """
-            SELECT state, body_ru, body_en, image_url, metadata_json
-            FROM post_drafts
-            WHERE draft_id = ?
-            """,
-            (draft_id,),
-        ).fetchone()
-        if row is None:
-            raise ValueError("draft not found")
-        try:
-            metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
-        except json.JSONDecodeError:
-            metadata = {}
-        if not isinstance(metadata, dict):
-            metadata = {}
-        return {
-            "draft_id": draft_id,
-            "state": self.normalize_state(row["state"]),
-            "body_ru": row["body_ru"] or "",
-            "body_en": row["body_en"] or "",
-            "image_url": row["image_url"] or "",
-            "text_guidance": str(metadata.get(TEXT_GUIDANCE_METADATA_KEY) or ""),
-            "image_guidance": str(metadata.get(IMAGE_GUIDANCE_METADATA_KEY) or ""),
-            "image_prompt": str(metadata.get(IMAGE_PROMPT_METADATA_KEY) or ""),
-            "body_changed": False,
-            "review": None,
-            "review_error": "",
-            "translation_error": "",
-            "image_error": "",
-        }
-
-    @generating
-    @usage_scoped("review")
-    @synchronized
-    def review_draft_again(
-        self,
-        draft_id: str,
-        request_id: str,
-        actor: str,
-        rounds: int,
-        comment_text: str | None = None,
-    ) -> dict[str, object]:
-        """Extra editorial cycles asked for by a moderator on a finished post."""
-        if rounds < 1 or rounds > MAX_MANUAL_REVIEW_ROUNDS:
-            raise ValueError(
-                f"review rounds must be between 1 and {MAX_MANUAL_REVIEW_ROUNDS}"
-            )
-
-        existing = event_for_request(self.db, request_id)
-        if existing is not None:
-            row = self.db.conn.execute(
-                "SELECT state, body_ru, metadata_json FROM post_drafts WHERE draft_id = ?",
-                (existing["draft_id"],),
-            ).fetchone()
-            if row is None:
-                raise ValueError("draft not found")
-            try:
-                stored = json.loads(row["metadata_json"] or "{}")
-            except json.JSONDecodeError:
-                stored = {}
-            return {
-                "draft_id": existing["draft_id"],
-                "state": row["state"],
-                "body_ru": row["body_ru"] or "",
-                "body_changed": False,
-                "rounds": int(str(stored.get("editorial_review_rounds") or 0) or 0),
-                "verdict": str(stored.get("editorial_review_verdict") or ""),
-                "ready": str(stored.get("editorial_review_ready") or "") == "true",
-                "fact_check_ran": False,
-                "revisions_applied": 0,
-                "translation_error": "",
-            }
-
-        row = self.db.conn.execute(
-            "SELECT state FROM post_drafts WHERE draft_id = ?",
-            (draft_id,),
-        ).fetchone()
-        if row is None:
-            raise ValueError("draft not found")
-        current = self.normalize_state(row["state"])
-        if "review" not in self.actions_for_state(current):
-            raise ValueError(f"action 'review' is unavailable for status '{current}'")
-
-        result = self._apply_draft_review(draft_id, rounds=rounds)
-        self.db.conn.execute(
-            """
-            INSERT INTO moderation_events(draft_id, request_id, action, actor, comment_text, created_at)
-            VALUES(?, ?, ?, ?, ?, ?)
-            """,
-            (
-                draft_id,
-                request_id,
-                "review",
-                actor,
-                comment_text,
-                utc_now_naive().isoformat(),
-            ),
-        )
-        self.db.conn.commit()
-        return {**result, "state": current}
-
-    @generating
-    @usage_scoped("regenerate_translation")
-    @synchronized
-    def regenerate_draft_translation(
-        self,
-        draft_id: str,
-        request_id: str,
-        actor: str,
-        comment_text: str | None = None,
-    ) -> dict[str, str]:
-        """Replace only the English edition; `body_ru`, cover and sources stay put."""
-        existing = event_for_request(self.db, request_id)
-        if existing is not None:
-            row = self.db.conn.execute(
-                "SELECT state, body_en FROM post_drafts WHERE draft_id = ?",
-                (existing["draft_id"],),
-            ).fetchone()
-            if row is None:
-                raise ValueError("draft not found")
-            return {
-                "draft_id": existing["draft_id"],
-                "state": row["state"],
-                "body_en": row["body_en"] or "",
-            }
-
-        row = self.db.conn.execute(
-            "SELECT state FROM post_drafts WHERE draft_id = ?",
-            (draft_id,),
-        ).fetchone()
-        if row is None:
-            raise ValueError("draft not found")
-        current = self.normalize_state(row["state"])
-        if "regenerate_translation" not in self.actions_for_state(current):
-            raise ValueError(
-                f"action 'regenerate_translation' is unavailable for status '{current}'"
-            )
-
-        body_en = self._apply_draft_translation(draft_id, force=True)
-        self.db.conn.execute(
-            """
-            INSERT INTO moderation_events(draft_id, request_id, action, actor, comment_text, created_at)
-            VALUES(?, ?, ?, ?, ?, ?)
-            """,
-            (
-                draft_id,
-                request_id,
-                "regenerate_translation",
-                actor,
-                comment_text,
-                utc_now_naive().isoformat(),
-            ),
-        )
-        self.db.conn.commit()
-        return {"draft_id": draft_id, "state": current, "body_en": body_en}
 
     @generating
     @usage_scoped("ingest")
@@ -1550,43 +952,66 @@ class AINewsService:
             "manual_day_post": "true" if manual_day else "",
         }
 
-    @synchronized
+    # --- The draft desk: delegated to `DraftDesk` -----------------------------
+
+    def _ensure_draft_image(self, draft_id: str) -> str:
+        return self.drafts.ensure_image(draft_id)
+
+    def _ensure_draft_translation(self, draft_id: str) -> str:
+        return self.drafts.ensure_translation(draft_id)
+
+    def regenerate_draft_image(
+        self,
+        draft_id: str,
+        request_id: str,
+        actor: str,
+        comment_text: str | None = None,
+    ) -> dict[str, str]:
+        return self.drafts.regenerate_draft_image(draft_id, request_id, actor, comment_text)
+
+    def edit_draft(
+        self,
+        draft_id: str,
+        request_id: str,
+        actor: str,
+        *,
+        body_ru: str | None = None,
+        body_en: str | None = None,
+        text_guidance: str | None = None,
+        image_guidance: str | None = None,
+        image_prompt: str | None = None,
+        run_review: bool = False,
+        rounds: int = 1,
+        regenerate_image: bool = False,
+        comment_text: str | None = None,
+    ) -> dict[str, object]:
+        return self.drafts.edit_draft(draft_id, request_id, actor, body_ru=body_ru, body_en=body_en, text_guidance=text_guidance, image_guidance=image_guidance, image_prompt=image_prompt, run_review=run_review, rounds=rounds, regenerate_image=regenerate_image, comment_text=comment_text)
+
+    def review_draft_again(
+        self,
+        draft_id: str,
+        request_id: str,
+        actor: str,
+        rounds: int,
+        comment_text: str | None = None,
+    ) -> dict[str, object]:
+        return self.drafts.review_draft_again(draft_id, request_id, actor, rounds, comment_text)
+
+    def regenerate_draft_translation(
+        self,
+        draft_id: str,
+        request_id: str,
+        actor: str,
+        comment_text: str | None = None,
+    ) -> dict[str, str]:
+        return self.drafts.regenerate_draft_translation(draft_id, request_id, actor, comment_text)
+
     def moderation_deadline_action(self, draft_id: str) -> str:
-        row = self.db.conn.execute(
-            "SELECT state, moderation_deadline_at FROM post_drafts WHERE draft_id = ?",
-            (draft_id,),
-        ).fetchone()
-        if row is None:
-            raise ValueError("draft not found")
-        state = row["state"]
-        deadline = datetime.fromisoformat(row["moderation_deadline_at"])
-        if state == "awaiting_moderation" and utc_now_naive() > deadline:
-            next_state = self.transition_state("awaiting_moderation", "expired_sla")
-            self._set_state(draft_id, next_state, skip_reason="moderation SLA expired")
-            return next_state
-        return state
+        return self.drafts.moderation_deadline_action(draft_id)
 
-    @synchronized
     def due_moderation_reminders(self, now: datetime | None = None) -> list[tuple[str, int]]:
-        now = now or utc_now_naive()
-        rows = self.db.conn.execute(
-            """
-            SELECT draft_id, moderation_deadline_at
-            FROM post_drafts
-            WHERE state = 'awaiting_moderation'
-            """
-        ).fetchall()
-        due: list[tuple[str, int]] = []
-        for row in rows:
-            deadline = datetime.fromisoformat(row["moderation_deadline_at"])
-            remaining_minutes = int((deadline - now).total_seconds() // 60)
-            if remaining_minutes in set(self.settings.moderation_reminders_minutes):
-                due.append((row["draft_id"], remaining_minutes))
-        return due
+        return self.drafts.due_moderation_reminders(now)
 
-    @generating
-    @usage_scoped("moderate")
-    @synchronized
     def moderate(
         self,
         draft_id: str,
@@ -1595,17 +1020,8 @@ class AINewsService:
         actor: str,
         comment_text: str | None = None,
     ) -> str:
-        result = self.moderate_with_result(
-            draft_id=draft_id,
-            request_id=request_id,
-            action=action,
-            actor=actor,
-            comment_text=comment_text,
-        )
-        return result["state"]
+        return self.drafts.moderate(draft_id, request_id, action, actor, comment_text)
 
-    @generating
-    @usage_scoped("moderate")
     def moderate_with_result(
         self,
         draft_id: str,
@@ -1614,234 +1030,8 @@ class AINewsService:
         actor: str,
         comment_text: str | None = None,
     ) -> dict[str, str | None]:
-        """Apply a moderator's decision; `regenerate` writes a new version of the day.
+        return self.drafts.moderate_with_result(draft_id, request_id, action, actor, comment_text)
 
-        The state changes run under `db.lock` as one unit. A regeneration is a
-        whole day's generation -- source fetch, 5-13 model calls, a cover -- so
-        it runs between two locked parts: the checks, then the record. The
-        parent draft is superseded only once the replacement exists.
-        """
-        if action != "regenerate":
-            return self._moderate_locked(draft_id, request_id, action, actor, comment_text)
-        checked = self._moderate_locked(draft_id, request_id, action, actor, comment_text)
-        if "state" in checked:
-            return checked  # an already answered request_id
-        new_draft = self._regenerate_from_sources(
-            scheduled_post_date=str(checked["target_date"]),
-            topic=str(checked["topic"]),
-            parent_draft_id=draft_id,
-            regenerate_attempts=int(str(checked["attempts"])) + 1,
-        )
-        return self._record_regeneration_locked(draft_id, new_draft, request_id, actor, comment_text)
-
-    @synchronized
-    def _record_regeneration_locked(
-        self, draft_id: str, new_draft: Draft, request_id: str, actor: str, comment_text: str | None
-    ) -> dict[str, str | None]:
-        self._supersede_draft(draft_id)
-        self.surfaces.request_auto_adaptation(ENTITY_POST, new_draft.draft_id, actor=actor)
-        record_moderation_event(self.db, draft_id, request_id, "regenerate", actor, comment_text)
-        self.db.conn.commit()
-        return {"state": self._draft_state(new_draft.draft_id), "effective_draft_id": new_draft.draft_id}
-
-    @synchronized
-    def _moderate_locked(
-        self,
-        draft_id: str,
-        request_id: str,
-        action: str,
-        actor: str,
-        comment_text: str | None = None,
-    ) -> dict[str, str | None]:
-        existing = event_for_request(self.db, request_id)
-        if existing is not None:
-            row = self.db.conn.execute(
-                "SELECT state FROM post_drafts WHERE draft_id = ?",
-                (existing["draft_id"],),
-            ).fetchone()
-            if row is None:
-                raise ValueError("draft not found")
-            return {"state": row["state"], "effective_draft_id": existing["draft_id"]}
-
-        row = self.db.conn.execute(
-            """
-            SELECT state, regenerate_attempts, moderation_deadline_at, body_ru, image_url,
-                   source_links_json, metadata_json, scheduled_post_date, created_at
-            FROM post_drafts
-            WHERE draft_id = ?
-            """,
-            (draft_id,),
-        ).fetchone()
-        if row is None:
-            raise ValueError("draft not found")
-        current = self.normalize_state(row["state"])
-
-        # Soft SLA: mark expired, but do not block moderator from continuing the cycle.
-        if current == "awaiting_moderation":
-            deadline = datetime.fromisoformat(row["moderation_deadline_at"])
-            if utc_now_naive() > deadline:
-                current = self.moderation_deadline_action(draft_id)
-
-        same_state = {
-            "approve": "approved",
-            "reject": "rejected",
-            "reopen": "awaiting_moderation",
-        }
-        if same_state.get(action) == current:
-            raise ValueError(f"publication is already in status '{current}'")
-        if action not in self.actions_for_state(current):
-            raise ValueError(f"action '{action}' is unavailable for status '{current}'")
-
-        effective_draft_id = draft_id
-        if action == "approve":
-            if self.settings.image_required:
-                self._ensure_draft_image(draft_id)
-            if current == "expired_sla":
-                current = self.transition_state(current, "awaiting_moderation")
-                self._set_state(draft_id, current)
-            target = self.transition_state(current, "approved")
-            self._set_state(draft_id, target)
-        elif action == "reject":
-            if current == "expired_sla":
-                current = self.transition_state(current, "awaiting_moderation")
-                self._set_state(draft_id, current)
-            target = self.transition_state(current, "rejected")
-            self._set_state(draft_id, target, skip_reason="rejected")
-        elif action == "reopen":
-            target = self.transition_state(current, "awaiting_moderation")
-            self._set_state(
-                draft_id,
-                target,
-                skip_reason=None,
-                refresh_deadline=True,
-                update_skip_reason=True,
-            )
-        elif action == "regenerate":
-            # Only the inputs of the generation are decided here; the generation
-            # itself runs in `moderate_with_result`, outside this lock.
-            metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
-            publication = self.db.conn.execute(
-                "SELECT post_date FROM published_posts WHERE draft_id = ?",
-                (draft_id,),
-            ).fetchone()
-            target_date = row["scheduled_post_date"] or (
-                publication["post_date"] if publication is not None else None
-            )
-            if not target_date:
-                created_at = datetime.fromisoformat(row["created_at"])
-                if created_at.tzinfo is None:
-                    created_at = created_at.replace(tzinfo=UTC)
-                target_date = created_at.astimezone(ZoneInfo(self.settings.timezone)).date().isoformat()
-            topic = str(metadata.get("topic") or self.resolve_topic_for_date(target_date))
-            return {
-                "target_date": str(target_date),
-                "topic": topic,
-                "attempts": str(int(row["regenerate_attempts"])),
-            }
-        else:
-            raise ValueError("unsupported action")
-
-        self.db.conn.execute(
-            """
-            INSERT INTO moderation_events(draft_id, request_id, action, actor, comment_text, created_at)
-            VALUES(?, ?, ?, ?, ?, ?)
-            """,
-            (draft_id, request_id, action, actor, comment_text, utc_now_naive().isoformat()),
-        )
-        self.db.conn.commit()
-        state_row = self.db.conn.execute(
-            "SELECT state FROM post_drafts WHERE draft_id = ?",
-            (effective_draft_id,),
-        ).fetchone()
-        state = state_row["state"] if state_row else "unknown"
-        return {"state": state, "effective_draft_id": effective_draft_id}
-
-    def _regenerate_from_sources(
-        self,
-        *,
-        scheduled_post_date: str,
-        topic: str,
-        parent_draft_id: str,
-        regenerate_attempts: int,
-    ) -> Draft:
-        target_date = date.fromisoformat(scheduled_post_date)
-        local_tz = ZoneInfo(self.settings.timezone)
-        normalized_rows = self.db.conn.execute(
-            """
-            SELECT source_name, title, canonical_url AS url, language, published_at
-            FROM news_normalized
-            ORDER BY quality_score DESC, id DESC
-            """
-        ).fetchall()
-        corpus: list[RawNewsItem] = []
-        for item in normalized_rows:
-            published_at = datetime.fromisoformat(item["published_at"])
-            if published_at.tzinfo is None:
-                # Source timestamps are persisted as naive UTC for compatibility
-                # with the rest of the SQLite schema.
-                published_at = published_at.replace(tzinfo=UTC)
-            local_published_at = published_at.astimezone(local_tz)
-            if local_published_at.date() != target_date:
-                continue
-            language = "ru" if item["language"] == "ru" else "en"
-            corpus.append(
-                RawNewsItem(
-                    source_name=item["source_name"],
-                    title=item["title"],
-                    url=item["url"],
-                    language=language,
-                    published_at=local_published_at.replace(tzinfo=None),
-                )
-            )
-        if not corpus:
-            raw_rows = self.db.conn.execute(
-                """
-                SELECT source_name, title, url, language, published_at
-                FROM news_raw
-                ORDER BY id DESC
-                """
-            ).fetchall()
-            for item in raw_rows:
-                published_at = datetime.fromisoformat(item["published_at"])
-                if published_at.tzinfo is None:
-                    published_at = published_at.replace(tzinfo=UTC)
-                local_published_at = published_at.astimezone(local_tz)
-                if local_published_at.date() != target_date:
-                    continue
-                language = "ru" if item["language"] == "ru" else "en"
-                corpus.append(
-                    RawNewsItem(
-                        source_name=item["source_name"],
-                        title=item["title"],
-                        url=item["url"],
-                        language=language,
-                        published_at=local_published_at.replace(tzinfo=None),
-                    )
-                )
-        if not corpus:
-            raise ValueError(
-                f"cannot regenerate: news corpus is empty for {scheduled_post_date} "
-                f"in timezone {self.settings.timezone}"
-            )
-        fallback_image_url = self._draft_cover_url(parent_draft_id)
-        fallback_body_en = self._draft_translation(parent_draft_id)
-        return self.ingest_and_prepare(
-            corpus,
-            scheduled_post_date=scheduled_post_date,
-            topic=topic,
-            source_warnings=[],
-            parent_draft_id=parent_draft_id,
-            regenerate_attempts=regenerate_attempts,
-            moderation_deadline_at=utc_now_naive()
-            + timedelta(minutes=self.settings.moderation_sla_minutes),
-            moderation_deadline_floor=self._daily_moderation_deadline_floor(scheduled_post_date),
-            extra_metadata={"regenerated_from": parent_draft_id},
-            persist_raw_items=False,
-            fallback_image_url=fallback_image_url,
-            fallback_body_en=fallback_body_en,
-        )
-
-    @synchronized
     def select_draft_cover(
         self,
         draft_id: str,
@@ -1850,104 +1040,7 @@ class AINewsService:
         actor: str,
         comment_text: str | None = None,
     ) -> dict[str, str]:
-        """Put a cover the post already has back in force.
-
-        Regenerating is destructive in the only way that matters to a moderator:
-        the previous cover stops being the one on the post, and the only way back
-        used to be to roll the dice until something as good came out. The bytes
-        never went anywhere -- `post_image_links` has kept every cover the post
-        was given -- so switching between them is a pointer move, not a
-        generation, and it costs no provider call.
-
-        Only a cover in *this* post's history can be chosen. The link is the
-        authorisation boundary: an id alone would otherwise let any image in the
-        database be pinned to any post.
-        """
-
-        existing = event_for_request(self.db, request_id)
-        if existing is not None:
-            row = self.db.conn.execute(
-                "SELECT state, image_url FROM post_drafts WHERE draft_id = ?",
-                (existing["draft_id"],),
-            ).fetchone()
-            if row is None:
-                raise ValueError("draft not found")
-            return {
-                "draft_id": existing["draft_id"],
-                "state": row["state"],
-                "image_url": row["image_url"] or "",
-            }
-
-        row = self.db.conn.execute(
-            "SELECT state, metadata_json FROM post_drafts WHERE draft_id = ?",
-            (draft_id,),
-        ).fetchone()
-        if row is None:
-            raise ValueError("draft not found")
-        current = self.normalize_state(row["state"])
-        if "select_image" not in self.actions_for_state(current):
-            raise ValueError(f"action 'select_image' is unavailable for status '{current}'")
-
-        link = self.db.image_link_for_owner(image_id, IMAGE_OWNER_DRAFT, draft_id)
-        if link is None:
-            raise ValueError("image is not in this post's cover history")
-
-        try:
-            metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
-        except json.JSONDecodeError:
-            metadata = {}
-        if not isinstance(metadata, dict):
-            metadata = {}
-
-        image_url = f"/api/images/{image_id}"
-        # The prompt, its source and the provider describe the cover in force, and
-        # the provider also feeds the public credit line -- so all three follow the
-        # selection, or the byline would credit whoever made the cover that was
-        # just replaced. A backfilled row knows none of them; then the stored
-        # values stay, because an empty string is not a better answer than a stale
-        # one that at least came from a real generation.
-        if link["image_prompt"]:
-            metadata["image_prompt"] = str(link["image_prompt"])
-        if link["prompt_source"]:
-            metadata["image_prompt_source"] = str(link["prompt_source"])
-        if link["provider"]:
-            metadata["image_provider"] = str(link["provider"])
-        # A post with a cover its moderator chose has no outstanding image
-        # problem, and it is no longer wearing an automatic fallback -- even when
-        # the cover they chose is the one that was inherited, because choosing it
-        # is what the fallback marker denies happened.
-        metadata.pop("image_generation_error", None)
-        metadata.pop("image_fallback", None)
-        metadata.pop("image_inherited_from", None)
-        metadata["image_selected_at"] = utc_now_naive().isoformat()
-        metadata["image_selected_by"] = actor
-
-        self.db.conn.execute(
-            "UPDATE post_drafts SET image_url = ?, metadata_json = ? WHERE draft_id = ?",
-            (image_url, json.dumps(metadata, ensure_ascii=False), draft_id),
-        )
-        # A published post carries its own copy of the cover reference, so the
-        # site would otherwise keep showing the one the moderator just rejected.
-        self.db.conn.execute(
-            "UPDATE published_posts SET image_url = ? WHERE draft_id = ?",
-            (image_url, draft_id),
-        )
-        self.db.conn.execute(
-            """
-            INSERT INTO moderation_events(draft_id, request_id, action, actor, comment_text, created_at)
-            VALUES(?, ?, ?, ?, ?, ?)
-            """,
-            (
-                draft_id,
-                request_id,
-                "select_image",
-                actor,
-                comment_text,
-                utc_now_naive().isoformat(),
-            ),
-        )
-        self.db.conn.commit()
-        return {"draft_id": draft_id, "state": current, "image_url": image_url}
+        return self.drafts.select_draft_cover(draft_id, image_id, request_id, actor, comment_text)
 
     # --- Publication to the site: delegated to `SitePublisher` -------------
 
