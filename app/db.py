@@ -43,6 +43,36 @@ def synchronized(method: LockedMethod) -> LockedMethod:
     return wrapper  # type: ignore[return-value]
 
 
+def generating(method: LockedMethod) -> LockedMethod:
+    """Run the method under `generation_lock`: one model conversation at a time.
+
+    The generator keeps per-call state (the prompt log, the last editorial
+    review, the last error), so two generations must not interleave. Until now
+    `db.lock` did that job by accident, at the price of stopping every reader
+    of SQLite for the minutes a digest takes to write. The lock order is
+    generator -> database: a generating method may take `db.lock` for its
+    reads and its commit, a `@synchronized` method must never be the one to
+    start a generation. That is refused here rather than left to deadlock.
+    """
+
+    @wraps(method)
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        depth = getattr(lock_state, "gen_depth", 0)
+        if depth == 0 and getattr(lock_state, "db_depth", 0) > 0:
+            raise RuntimeError(
+                f"{method.__name__}: a generation must not start under db.lock; "
+                "the lock order is generation_lock -> db.lock"
+            )
+        with self.generation_lock:
+            lock_state.gen_depth = depth + 1
+            try:
+                return method(self, *args, **kwargs)
+            finally:
+                lock_state.gen_depth = depth
+
+    return wrapper  # type: ignore[return-value]
+
+
 class Database:
     def __init__(self, path: str) -> None:
         self.path = path

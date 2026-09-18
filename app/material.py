@@ -180,6 +180,26 @@ def parse_editorial_review(metadata: dict[str, str]) -> dict[str, object] | None
     return parsed if isinstance(parsed, dict) else None
 
 
+# Ceiling for one manual request for extra editorial cycles. `editorial_review_max_rounds`
+# bounds unattended generation, where nobody is watching the bill; a moderator asking for
+# another pass is watching, so the ceiling here is looser -- but it is still a ceiling,
+# because every round is two provider calls and a mistyped `50` would stall the console
+# for minutes.
+MAX_MANUAL_REVIEW_ROUNDS = 5
+
+# Ceiling for a body typed into the console. `post_body_max_chars` bounds what the
+# generator writes and is a quality target, not a limit on a human: a moderator
+# pasting a longer piece is making an editorial choice, and refusing it would make
+# the field useless. This is the safety net above that choice -- a paste accident
+# or a scripted client, not an editor.
+MAX_MANUAL_BODY_CHARS = 20_000
+
+# `metadata_json` keys holding the moderator's standing instructions for a material.
+# They outlive one action on purpose: a recommendation typed once applies to every
+# later review of that text, and an image prompt typed once applies to every later
+# cover, until the moderator clears it. The two image ones live in `app.covers`.
+TEXT_GUIDANCE_METADATA_KEY = "moderator_text_guidance"
+
 # Ceiling for one free-text recommendation and for a hand-written image prompt.
 # The recommendation is repeated into every editor and author prompt of a review,
 # so an unbounded one multiplies across the whole loop; the image prompt is cut to
