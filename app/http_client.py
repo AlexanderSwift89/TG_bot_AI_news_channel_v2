@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 import gzip
 import json
 import logging
@@ -17,6 +19,11 @@ BROWSER_USER_AGENT = (
 )
 
 _SECRET_QUERY_KEYS = {"apikey", "api_key", "token", "key", "access_token"}
+# Telegram's Bot API carries the token in the *path* (`/bot<token>/<method>`),
+# not in the query, so a query-only redaction wrote the token into the warning
+# `_urlopen` logs when a certificate check fails -- exactly the situation in
+# which the URL is least trustworthy.
+_BOT_TOKEN_PATH = re.compile(r"/bot[^/]+(?=/|$)")
 
 
 def redact_url(url: str) -> str:
@@ -27,13 +34,17 @@ def redact_url(url: str) -> str:
         if key.lower() in _SECRET_QUERY_KEYS:
             query[key] = ["***"]
             redacted = True
+    path = parsed.path
+    if _BOT_TOKEN_PATH.search(path):
+        path = _BOT_TOKEN_PATH.sub("/bot***", path)
+        redacted = True
     if not redacted:
         return url
     return urlunsplit(
         (
             parsed.scheme,
             parsed.netloc,
-            parsed.path,
+            path,
             urlencode(query, doseq=True, safe="*"),
             parsed.fragment,
         )
