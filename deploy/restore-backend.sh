@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/usr/bin/env sh
 # Restore the SQLite database from a pre-deploy backup -- the documented `cp`
 # used to leave three things out, and each of them alone makes the restored
 # service start on the wrong data or not at all:
@@ -13,7 +13,7 @@
 # -- a database restored without that .env has surfaces nobody can read.
 #
 # Usage: restore-backend.sh <backup-file> [--yes]
-set -euo pipefail
+set -eu
 
 APP_DIR=${APP_DIR:-/opt/signal-desk}
 COMPOSE_FILE="$APP_DIR/compose.production.yml"
@@ -63,7 +63,9 @@ chown "$APP_UID:$APP_UID" "$DB_FILE"
 chmod 640 "$DB_FILE"
 # 4. Start and verify.
 compose start api
-for attempt in $(seq 1 30); do
+attempt=0
+while [ $attempt -lt 30 ]; do
+  attempt=$((attempt + 1))
   if compose exec -T api python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3).read()" >/dev/null 2>&1; then
     echo "restored from $backup; previous file kept as service.sqlite3.before-restore-$stamp"
     compose exec -T api python -c "import sqlite3; c=sqlite3.connect('file:/app/data/service.sqlite3?mode=ro', uri=True); print('published_posts:', c.execute('select count(*) from published_posts').fetchone()[0], '| surface_accounts:', c.execute('select count(*) from surface_accounts').fetchone()[0])"

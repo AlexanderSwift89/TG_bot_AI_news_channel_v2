@@ -562,13 +562,43 @@ findmnt /opt/signal-desk/data
 
 ## 11. Backup и восстановление SQLite
 
-Перед каждым backend deploy `deploy-backend.sh` вызывает SQLite backup API внутри работающего контейнера. Файлы сохраняются:
+Бэкап делает `deploy/backup-backend.sh` внутри работающего контейнера: `VACUUM INTO` (компактная
+копия без свободных страниц — после миграции обложек треть файла была freelist, и каждая из 14 копий
+несла её), затем `quick_check` копии. Перед каждым backend deploy его вызывает `deploy-backend.sh`;
+ночью — таймер systemd (ниже). Файлы:
 
 ```text
-/opt/signal-desk/data/backups/service-YYYYmmddTHHMMSSZ.sqlite3
+/opt/signal-desk/data/backups/service-YYYYmmddTHHMMSSZ-<pre-deploy|nightly>.sqlite3
 ```
 
-Хранятся 14 последних pre-deploy backups. Настройте также:
+Ретенция — по возрасту: копии моложе `BACKUP_RETENTION_DAYS` (30) хранятся, самые свежие
+`BACKUP_KEEP_MIN` (3) хранятся всегда. Ночной таймер на ВМ (один раз, от root):
+
+```bash
+sudo tee /etc/systemd/system/signal-desk-backup.service >/dev/null <<'UNIT'
+[Unit]
+Description=AI News Desk nightly SQLite backup
+[Service]
+Type=oneshot
+Environment=APP_DIR=/opt/signal-desk
+ExecStart=/bin/sh /opt/signal-desk/deploy/backup-backend.sh nightly
+UNIT
+sudo tee /etc/systemd/system/signal-desk-backup.timer >/dev/null <<'UNIT'
+[Unit]
+Description=Run the AI News Desk backup nightly, outside PUBLISH_TIME
+[Timer]
+OnCalendar=*-*-* 02:30:00
+Persistent=true
+[Install]
+WantedBy=timers.target
+UNIT
+sudo systemctl daemon-reload && sudo systemctl enable --now signal-desk-backup.timer
+systemctl list-timers signal-desk-backup.timer
+```
+
+Время 02:30 по часам ВМ (UTC → 05:30 МСК) — вне `PUBLISH_TIME` и окна подготовки черновика.
+Бэкапы лежат на том же диске, что и база: этого достаточно против ошибки оператора, но не против
+потери диска. Настройте также:
 
 - ежедневный Yandex Cloud **Cloud Backup** на ВМ (предпочтительно, если уже
   включён при создании) **или** расписание снимков диска `signal-desk-data`
@@ -592,8 +622,8 @@ sqlite, что и сервис, останавливает `api`, удаляет
 
 ```bash
 cd /opt/signal-desk
-bash deploy/restore-backend.sh data/backups/<backup>.sqlite3          # только проверка
-bash deploy/restore-backend.sh data/backups/<backup>.sqlite3 --yes    # восстановление
+sh deploy/restore-backend.sh data/backups/<backup>.sqlite3          # только проверка
+sh deploy/restore-backend.sh data/backups/<backup>.sqlite3 --yes    # восстановление
 ```
 
 Скрипт лежит в репозитории (`deploy/restore-backend.sh`); на ВМ его кладёт workflow вместе

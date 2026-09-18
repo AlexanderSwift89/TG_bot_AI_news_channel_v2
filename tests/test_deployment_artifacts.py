@@ -487,3 +487,15 @@ def test_the_restore_script_ships_with_the_release_and_refuses_a_bad_backup() ->
     assert 'rm -f "$DB_FILE-wal" "$DB_FILE-shm"' in script
     assert 'chown "$APP_UID:$APP_UID" "$DB_FILE"' in script
     assert "SURFACE_SECRET_KEY" in script
+
+
+def test_backups_are_compact_verified_and_kept_by_age() -> None:
+    script = (ROOT / "deploy" / "backup-backend.sh").read_text(encoding="utf-8")
+    deploy = (ROOT / "deploy" / "deploy-backend.sh").read_text(encoding="utf-8")
+    workflow = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+    assert 'source.execute("VACUUM INTO ?", (str(target),))' in script
+    assert 'pragma quick_check' in script
+    assert "BACKUP_RETENTION_DAYS" in script and "BACKUP_KEEP_MIN" in script
+    assert "backup-backend.sh\" pre-deploy" in deploy
+    assert "source.backup(target)" not in deploy
+    assert "deploy/backup-backend.sh" in workflow
