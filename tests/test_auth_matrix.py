@@ -401,3 +401,51 @@ def test_literal_paths_are_registered_before_the_parameterised_ones(app) -> None
             assert not matches(other_path, path), (
                 f"{path} is registered after {other_path} and would be shadowed by it"
             )
+
+
+def test_included_routers_are_flat_and_declare_no_gate_at_inclusion(app) -> None:
+    """Two ways to lose a gate silently when `build_app()` is split into routers.
+
+    (1) A router included inside another router shows up as an `_IncludedRouter`
+    *inside* `original_router.routes`, which `_all_routes` does not descend into:
+    every route under it would vanish from the inventory. (2) A gate passed as
+    `app.include_router(router, dependencies=[...])` is merged into the
+    *effective* route FastAPI builds, not into `original_router.routes[i].dependant`
+    -- the inventory reads the latter and would file the route as ungated.
+    Both are refused here so the split can only use `Depends(...)` on the
+    route or `APIRouter(dependencies=...)`, which `add_api_route` records on
+    the `APIRoute` itself.
+    """
+
+    for route in app.routes:
+        inner = getattr(route, "original_router", None)
+        if inner is None:
+            continue
+        for nested in getattr(inner, "routes", []):
+            assert getattr(nested, "original_router", None) is None, (
+                f"nested include_router under {getattr(route, 'path', route)!r}: "
+                "the gate inventory cannot see it"
+            )
+        assert not getattr(route, "dependencies", None), (
+            f"include_router(dependencies=...) at {getattr(route, 'path', route)!r}: "
+            "declare the gate on the route or on APIRouter(...) instead"
+        )
+
+
+def test_every_route_in_the_inventory_has_a_distinct_endpoint_name(app) -> None:
+    """Two routes registered under one function name are two routes with the same
+    `route.name`; FastAPI keeps both, but `url_path_for` and the OpenAPI
+    operation ids collide, and a split into routers copies the wrong one."""
+
+    # One function under two paths (stacked decorators, e.g. `/en` and `/en/`)
+    # is fine; two *different* functions under one name is the defect.
+    seen: dict[str, tuple[int, str]] = {}
+    for route in _all_routes(app):
+        endpoint = getattr(route, "endpoint", None)
+        if endpoint is None:
+            continue
+        name = getattr(endpoint, "__name__", "")
+        previous = seen.get(name)
+        if previous is not None and previous[0] != id(endpoint):
+            raise AssertionError(f"endpoint name {name!r} used for {previous[1]} and {route.path}")
+        seen[name] = (id(endpoint), route.path)
