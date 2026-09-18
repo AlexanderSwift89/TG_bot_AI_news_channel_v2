@@ -7,10 +7,11 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from app.auth_passwords import verify_password
 from app.config import Settings
 from app.content_generation import ContentGenerator
 from app.db import Database
-from app.moderation_api import build_app, verify_password
+from app.moderation_api import build_app
 from app.service import AINewsService
 
 
