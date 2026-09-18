@@ -498,3 +498,26 @@ def test_backups_are_compact_verified_and_kept_by_age() -> None:
     assert "backup-backend.sh\" pre-deploy" in deploy
     assert "source.backup(target)" not in deploy
     assert "deploy/backup-backend.sh" in workflow
+
+
+def test_the_image_and_ci_install_from_the_hashed_lock() -> None:
+    """Without a lock the image resolved PyPI afresh on every build and CI ran
+    on a different set than the image (the review found the venv and the
+    image on different FastAPI releases). The lock is the resolution; both
+    consumers must read it, and every declared runtime dependency must be in it."""
+
+    import re
+    import tomllib
+
+    lock = (ROOT / "requirements.lock").read_text(encoding="utf-8")
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "--require-hashes -r requirements.lock" in dockerfile
+    assert "pip install --no-cache-dir --no-deps ." in dockerfile
+    assert "--require-hashes -r requirements.lock" in workflow
+    assert (ROOT / "uv.lock").exists()
+    declared = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
+    pinned = {line.split("==")[0].lower() for line in lock.splitlines() if "==" in line and not line.startswith(" ")}
+    for requirement in declared:
+        name = re.split(r"[<>=!~\[ ]", requirement, 1)[0].lower()
+        assert name in pinned, f"{name} declared in pyproject but absent from requirements.lock"

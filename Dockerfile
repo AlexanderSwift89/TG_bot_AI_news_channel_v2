@@ -5,7 +5,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY pyproject.toml README.md ./
+COPY pyproject.toml README.md requirements.lock ./
 COPY app ./app
 
 # Roots the system store lacks -- Минцифры's НУЦ for platform-api2.max.ru and
@@ -18,7 +18,11 @@ RUN if ls app/certs/*.crt >/dev/null 2>&1; then \
       && update-ca-certificates; \
     fi
 
-RUN pip install --no-cache-dir . \
+# The lock pins every runtime dependency with hashes (uv.lock is the source,
+# requirements.lock its export); the package itself is then installed without
+# resolving, so two builds of one commit are the same image.
+RUN pip install --no-cache-dir --require-hashes -r requirements.lock \
+    && pip install --no-cache-dir --no-deps . \
     && useradd --create-home --uid 10001 appuser \
     && mkdir -p /app/data \
     && chown -R appuser:appuser /app

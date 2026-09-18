@@ -13,7 +13,10 @@ requires-python = ">=3.11"
 # and `app/config.py` is built entirely on pydantic v2 `model_validator`. Without
 # a ceiling the next major of any of these lands in the production image on the
 # next rebuild, because the image resolves dependencies afresh on every build.
-# The ceiling is the cheap half; a lock file with hashes is the other half.
+# The ceiling is the cheap half; the lock file is the other: `uv.lock` is the
+# resolution, `requirements.lock` its hashed export for the image and CI.
+# Refresh both together, and only in a commit that is about dependencies:
+#   uv lock && uv export --frozen --no-dev --no-emit-project --format requirements.txt -o requirements.lock
 dependencies = [
   "fastapi>=0.116.0,<1",
   "pydantic>=2.11.0,<3",
