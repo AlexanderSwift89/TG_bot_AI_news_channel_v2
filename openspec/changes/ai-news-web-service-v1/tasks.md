@@ -82,7 +82,7 @@
   - Результат: интеграционный happy path на уровне сервиса `ingestion -> draft -> moderation -> publish`.
   - Проверка: состояние доходит до `published`, а запись появляется в `published_posts`; покрытие UI и HTTP API этой задачей не заявляется.
 
-- [ ] **T15. Manual scenarios**
+- [ ] **T15. Manual scenarios** — *перенесено в Stage 1.2 (ревью 2026-09-18, 02-1.1-08): «Приёмка Stage 1 — 24 сценария; исполняется по плану роли 9 (`docs/review/findings/stage1.1/09-qa.md`)». Без переноса DoD Stage 1 недостижим никогда.*
   - Результат: вручную пройдены сценарии `approved`, `rejected`, `expired_sla`, `image_fail`.
   - Проверка: `docs/manual-scenarios-checklist.md` заполнен доказательствами по каждому сценарию. Текущий статус чек-листа — pending.
 
@@ -144,7 +144,7 @@
 
 Статус: **implementation done / verification pending** — код и автотесты Stage 1 MVP, включая T28, закрыты; незакрыты только ручная верификация T15 и финальные критерии ниже.
 
-- [ ] `proposal.md`, `design.md`, `tasks.md`, spec-дельта заполнены и согласованы.
-- [ ] Все задачи Stage 1, помеченные как обязательные для MVP, закрыты.
-- [ ] Пройдены автотесты и ручные сценарии edge-cases.
-- [ ] Проверены `docs/runbook-local.md` / `docs/runbook-local.ru.md` и `docs/manual-scenarios-checklist.md`.
+- [ ] `proposal.md`, `design.md`, `tasks.md`, spec-дельта заполнены и согласованы. *Открыто: `design.md` не описывает возможности после 2026-08-31 (двуязычие, 2FA, Yandex ID, роли, поверхности); переписать — шаг Д11/02-10 плана правок.*
+- [x] Все задачи Stage 1, помеченные как обязательные для MVP, закрыты (все `[x]`, кроме T15, перенесённого отдельной строкой; ревью 2026-09-18).
+- [ ] Пройдены автотесты и ручные сценарии edge-cases. *Автотесты — выполнено (1364 зелёных на `2d959cb`); ручная часть — в T15, перенесена в Stage 1.2.*
+- [ ] Проверены `docs/runbook-local.md` / `docs/runbook-local.ru.md` и `docs/manual-scenarios-checklist.md`. *Перенесено в Stage 1.2 вместе с решением о судьбе парных runbook (реестр N-41).*
