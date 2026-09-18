@@ -509,6 +509,22 @@ function onSessionExpired() {
   openAuthDialog();
 }
 
+// A panel that fails to load must not look like a panel with nothing in it.
+// Eight loaders used to swallow the exception into their empty state, so a
+// service outage, a dead session and an empty archive drew the same screen.
+// Several panels load at once after a tab switch or a sign-in, so the toast
+// is one per burst; a dead session has already been announced by `apiFetch`.
+let loadFailureAnnouncedAt = 0;
+
+function reportLoadFailure(error) {
+  if (error && error.status === 401) return;
+  const now = Date.now();
+  if (now - loadFailureAnnouncedAt < 1000) return;
+  loadFailureAnnouncedAt = now;
+  const detail = error && error.message ? error.message : String(error);
+  showToast(t("common.loadFailed", { detail }), "error");
+}
+
 async function apiFetch(url, options = {}) {
   let response;
   try {
@@ -2925,8 +2941,9 @@ async function loadDeskDates() {
     deskDateIndex = Array.isArray(data.items) ? data.items : [];
     deskToday = data.today || deskToday;
     deskTimezone = data.timezone || deskTimezone;
-  } catch (_) {
+  } catch (error) {
     deskDateIndex = [];
+    reportLoadFailure(error);
   }
   // The desk opens on the service's today even when that day is still empty:
   // an empty group is an honest answer, a silent jump to another day is not.
@@ -3555,6 +3572,7 @@ async function loadSecurityAccount() {
     securityAccountData = await apiFetch("/api/security/account");
   } catch (error) {
     securityAccountData = null;
+    reportLoadFailure(error);
   }
   renderSecurityAccount();
 }
@@ -4220,8 +4238,9 @@ async function loadPublishTime() {
   }
   try {
     renderPublishTime(await apiFetch("/api/moderation/schedule"));
-  } catch (_) {
+  } catch (error) {
     renderPublishTime(null);
+    reportLoadFailure(error);
   }
 }
 
@@ -4311,8 +4330,9 @@ async function loadLanguageQuota() {
   }
   try {
     renderLanguageQuota(await apiFetch("/api/moderation/quota"));
-  } catch (_) {
+  } catch (error) {
     renderLanguageQuota(null);
+    reportLoadFailure(error);
   }
 }
 
@@ -4380,8 +4400,9 @@ async function loadProviderSettings() {
   }
   try {
     renderProviderSettings(await apiFetch("/api/moderation/providers"));
-  } catch (_) {
+  } catch (error) {
     renderProviderSettings(null);
+    reportLoadFailure(error);
   }
 }
 
@@ -5218,8 +5239,9 @@ async function loadGenerationProfile() {
   }
   try {
     tuningProfile = await apiFetch("/api/moderation/generation/profile");
-  } catch (_) {
+  } catch (error) {
     tuningProfile = null;
+    reportLoadFailure(error);
   }
   renderPresetSelect();
   writeProviderHint();
@@ -5763,8 +5785,9 @@ async function loadTopicPlan() {
   }
   try {
     adoptTopicPlan(await apiFetch("/api/moderation/topics"));
-  } catch (_) {
+  } catch (error) {
     adoptTopicPlan(null);
+    reportLoadFailure(error);
   }
 }
 
@@ -6797,8 +6820,9 @@ async function loadDigests() {
   try {
     const data = await apiFetch("/api/moderation/digests");
     digestWeeks = Array.isArray(data.items) ? data.items : [];
-  } catch (_) {
+  } catch (error) {
     digestWeeks = [];
+    reportLoadFailure(error);
   }
   renderDigestList();
 }

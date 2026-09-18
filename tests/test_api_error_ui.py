@@ -155,3 +155,40 @@ def test_the_two_new_keys_exist_in_both_dictionaries() -> None:
     for key in ('"auth.sessionExpired"', '"common.networkFailed"'):
         assert key in russian, key
         assert key in english, key
+
+
+def test_a_failed_loader_is_announced_once_per_burst() -> None:
+    """Eight panels load together after a tab switch; an outage is one toast,
+    not eight, and a dead session (401) is `apiFetch`'s to announce."""
+
+    helper = fe.function_body(fe.script(), "let loadFailureAnnouncedAt = 0;", "async function apiFetch(")
+    script = (
+        "const calls = { toasts: [] };\n"
+        "function t(key, params) { return params ? `${key}:${JSON.stringify(params)}` : key; }\n"
+        "function showToast(message, tone) { calls.toasts.push([message, tone]); }\n"
+        "let now = 1_000_000; Date.now = () => now;\n"
+        + helper
+        + """
+reportLoadFailure({ status: 401, message: "unauthorized" });
+reportLoadFailure({ status: 0, message: "common.networkFailed" });
+reportLoadFailure({ status: 502, message: "Bad Gateway" });
+now += 2000;
+reportLoadFailure({ status: 500, message: "internal server error" });
+console.log(JSON.stringify(calls.toasts));
+"""
+    )
+    toasts = json.loads(fe.run_node(script))
+
+    assert toasts == [
+        ["common.loadFailed:{\"detail\":\"common.networkFailed\"}", "error"],
+        ["common.loadFailed:{\"detail\":\"internal server error\"}", "error"],
+    ]
+
+
+def test_every_loader_reports_its_failure() -> None:
+    js = fe.script()
+    for loader in ("loadDeskDates", "loadPublishTime", "loadLanguageQuota", "loadProviderSettings",
+                   "loadGenerationProfile", "loadTopicPlan", "loadDigests", "loadSecurityAccount"):
+        start = js.index(f"async function {loader}(")
+        body = js[start:start + 900]
+        assert "reportLoadFailure(error)" in body, loader
