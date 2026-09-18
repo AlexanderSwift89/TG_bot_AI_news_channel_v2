@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.config import Settings
@@ -298,6 +299,34 @@ def test_messenger_loop_stops_at_three_rounds(settings: Settings) -> None:
     assert kinds.count("messenger_editorial_revision") == 2
     assert generator.last_editorial_review["rounds"] == 3
     assert generator.last_editorial_review["ready"] is False
+
+
+def test_a_silent_model_makes_adaptation_fail_instead_of_saving_the_site_text(
+    settings: Settings,
+) -> None:
+    """`adapt_for_surface` raises when the author returns nothing, twice.
+
+    Before this test the fallback substituted the canonical body, so a model
+    outage produced a "done" adaptation whose text was the full site post --
+    and the surface would later refuse it for length, one step away from the
+    cause. Regression guard for 07-1.1-01.
+    """
+
+    configured = settings.model_copy(
+        update={"content_provider": "deepseek", "deepseek_api_key": "k"}
+    )
+    generator = ContentGenerator(settings=configured)
+    canonical = "Заголовок.\n\n" + "Очень длинный абзац сайта. " * 40
+
+    def silence(*, kind: str, round: int) -> str:
+        return ""
+
+    calls = _stub_complete(generator, silence)
+    with pytest.raises(ValueError) as failure:
+        generator.adapt_for_surface(canonical, surface_kind="max", limit_chars=700)
+    assert "max" in str(failure.value) or "не вернул" in str(failure.value)
+    # Two attempts were made, none of them was the site text in disguise.
+    assert [kind for kind, _ in calls] == ["surface_adapt_max", "surface_adapt_max"]
 
 
 def test_dzen_adapt_does_not_run_the_messenger_editor(settings: Settings) -> None:

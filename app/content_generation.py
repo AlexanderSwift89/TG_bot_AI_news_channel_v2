@@ -1747,10 +1747,14 @@ class ContentGenerator:
                 f"({len(cleaned)}). Сократи его, сохранив факты и вывод."
             )
         if not cleaned:
-            cleaned = (
-                self.clean_messenger_text(text or source)
-                if messenger
-                else self.clean_editorial_text(text or source)
+            # Both attempts came back empty. The docstring promises to raise here,
+            # and for a while the code did the opposite: it substituted the
+            # canonical site text, and the worker recorded the job as done with
+            # an empty `adapt_error` -- a 1400-character post silently saved as
+            # the messenger version. The worker knows how to store an exception.
+            raise ValueError(
+                self._last_completion_error
+                or f"{provider} не вернул короткую версию для {surface_kind}"
             )
         if messenger:
             cleaned = self.run_messenger_editorial_review(
