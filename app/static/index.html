@@ -4511,6 +4511,7 @@
         "surfaces.pullNote": "Дзен забирает материал из ленты сам, в течение 2–5 минут после назначенного времени.",
         "surfaces.inherited": "наследует общий текст",
         "surfaces.overridden": "своя версия ({source})",
+        "surfaces.stale": "версия устарела: текст на сайте изменился — нажмите «Адаптировать»",
         "surfaces.sharedWith": "текст общий с {surface} — «Адаптировать» и «Править версию» здесь меняют эту общую версию",
         "surfaces.sourceManual": "вручную",
         "surfaces.actionFor": "{action} — {surface}",
@@ -5365,6 +5366,7 @@
         "surfaces.pullNote": "Dzen collects the material from the feed itself, within 2-5 minutes of the scheduled time.",
         "surfaces.inherited": "inherits the shared text",
         "surfaces.overridden": "own version ({source})",
+        "surfaces.stale": "version is stale: the site text changed — press Adapt",
         "surfaces.sharedWith": "same text as {surface} — Adapt and Edit version here change that shared version",
         "surfaces.sourceManual": "manual",
         "surfaces.actionFor": "{action} — {surface}",
@@ -6877,6 +6879,14 @@
           meta.textContent = entry.delivery === "pull"
             ? version + " · " + t("surfaces.pullNote")
             : version;
+          if (entry.stale) {
+            // The site text changed after this version was made; "Adapt"
+            // rewrites it from the current text.
+            const stale = document.createElement("span");
+            stale.className = "surface-counter is-over";
+            stale.textContent = " · " + t("surfaces.stale");
+            meta.append(stale);
+          }
           // The limit used to be discovered at send time -- for a scheduled
           // publication, days later. The row knows the text and the budget now.
           const limit = Number(entry.adapt_budget || entry.body_limit || 0);

@@ -176,6 +176,31 @@ class AdaptationJob:
         }
 
 
+def _canonical_fingerprint(entity: Any) -> str:
+    """Hash of the site text a surface version was made from.
+
+    Stored on the version when it is written and compared on every read: an
+    adaptation made from a draft that was corrected on the site afterwards is
+    stale, and the console must say so before the stale text goes to a channel.
+    """
+
+    if entity is None:
+        return ""
+    body = str(entity["body_ru"] or "")
+    return hashlib.sha256(body.encode("utf-8")).hexdigest() if body else ""
+
+
+def _version_is_stale(override: Any, entity: Any) -> bool:
+    if override is None or not override["body_override"] or entity is None:
+        return False
+    recorded = str(_content_metadata(override).get("canonical_sha256") or "")
+    if not recorded:
+        # Versions written before fingerprints existed: nothing to compare,
+        # and claiming "stale" for every old version would be noise.
+        return False
+    return recorded != _canonical_fingerprint(entity)
+
+
 def _content_metadata(row: Any) -> dict[str, str]:
     if row is None:
         return {}
@@ -903,6 +928,12 @@ class SurfaceService:
         if strip_review:
             for key in EDITORIAL_REVIEW_METADATA_KEYS:
                 stored.pop(key, None)
+        if body is not None:
+            # Which site text this version answers to. `None` body means
+            # "restore inheritance": nothing to fingerprint.
+            stored["canonical_sha256"] = _canonical_fingerprint(
+                self._entity_row(entity_kind, entity_key)
+            )
         payload = json.dumps(stored, ensure_ascii=False)
         self.db.conn.execute(
             """
@@ -1287,6 +1318,9 @@ class SurfaceService:
             # is about delivery.
             "adapt_error": self.adaptation_error(surface_id, entity_kind, entity_key),
             "editorial_review": _parse_editorial_review(_content_metadata(override)),
+            # The version was made from a site text that has since changed: a
+            # correction on the desk does not reach the channel by itself.
+            "stale": _version_is_stale(override, entity),
         }
 
     @synchronized

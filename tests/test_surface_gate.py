@@ -289,3 +289,52 @@ def test_a_query_before_sending_keeps_the_broad_retry_rule(monkeypatch) -> None:
     monkeypatch.setattr("app.surfaces.max.get_json", fake_get_json)
     with pytest.raises(TransientSurfaceError):
         _max()._get("me")
+
+
+# --- D. a version answers to the site text it was made from -------------------
+
+
+def test_a_site_correction_marks_the_surface_version_stale(
+    surface_service: AINewsService, max_surface: str, approved_draft, counting
+) -> None:
+    """The MAX version is written from the draft right after generation. When the
+    moderator corrects the text on the site, the channel version does not
+    follow by itself -- the console must say so, and a fresh Adapt clears it."""
+
+    surfaces = surface_service.surfaces
+    described = surfaces.adapt(
+        surface_id=max_surface, entity_kind="post", entity_key=approved_draft.draft_id, actor="moderator"
+    )
+    assert described["has_override"] is True
+    assert described["stale"] is False
+
+    surface_service.edit_draft(
+        draft_id=approved_draft.draft_id,
+        request_id="stale-edit",
+        actor="moderator",
+        body_ru="Технологии: исправленный заголовок\n\nИсправленный на сайте текст поста.",
+    )
+    assert surfaces.describe(max_surface, "post", approved_draft.draft_id)["stale"] is True
+
+    surfaces.adapt(
+        surface_id=max_surface, entity_kind="post", entity_key=approved_draft.draft_id, actor="moderator"
+    )
+    assert surfaces.describe(max_surface, "post", approved_draft.draft_id)["stale"] is False
+
+
+def test_a_version_without_a_fingerprint_is_not_reported_stale(
+    surface_service: AINewsService, max_surface: str, approved_draft, counting
+) -> None:
+    """Versions written before fingerprints existed carry none; flagging every
+    one of them would be noise, not a signal."""
+
+    surfaces = surface_service.surfaces
+    surfaces.adapt(
+        surface_id=max_surface, entity_kind="post", entity_key=approved_draft.draft_id, actor="moderator"
+    )
+    surface_service.db.conn.execute(
+        "UPDATE surface_content SET metadata_json = '{}' WHERE surface_id = ? AND entity_key = ?",
+        (max_surface, approved_draft.draft_id),
+    )
+    surface_service.db.conn.commit()
+    assert surfaces.describe(max_surface, "post", approved_draft.draft_id)["stale"] is False
