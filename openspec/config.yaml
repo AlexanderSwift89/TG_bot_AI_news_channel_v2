@@ -6,8 +6,6 @@ context: |
   Источник истины (приоритет):
   - Нормативны только: openspec/config.yaml, openspec/changes/**, openspec/specs/**.
   - Файлы в openspec/archive/** — ARCHIVED / READ-ONLY / ненормативные.
-  - Исторические входы alexa-design-20260604.md и requirements-v1.md архивированы и не влияют на требования/реализацию.
-  - Черновик development-spec-v1-draft.md архивирован; его содержимое перенесено в change ai-news-web-service-v1.
   - Текущий нормативный baseline — фактически реализованный Stage 1 MVP.
   - Возможности с пометкой planned/future не являются требованиями к текущей реализации.
 
@@ -72,7 +70,7 @@ context: |
   - Хранилище: SQLite с персистентным Docker volume.
   - HTTP-порт контейнера и Docker Compose: 8000.
   - Текущий CI: GitHub Actions выполняет pytest и для main собирает/публикует image в GHCR.
-  - Автоматический SSH-деплой и Yandex Cloud VM — planned/future; текущий workflow их не выполняет.
+  - Деплой: после успешного CI workflow deploy.yml разворачивает образ на ВМ Yandex Cloud по SSH (с предполётной проверкой и автооткатом) и выкладывает статику на REG.RU по SFTP.
   - Часовой пояс: Europe/Moscow.
 
   Авторизация и доступ:
