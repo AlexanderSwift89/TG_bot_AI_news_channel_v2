@@ -4249,6 +4249,8 @@
         "tuning.pendingChoice": "Выбран пресет «{name}» — нажмите «Применить пресет», чтобы переключиться.",
         "tuning.confirmActivate": "Переключить пресет генерации на «{name}»? Следующие посты, дайджесты и адаптации будут написаны с его сетью и параметрами.",
         "tuning.deleted": "Пресет удалён.",
+        "tuning.confirmDelete": "Удалить пресет «{name}»? Отменить нельзя.",
+        "tuning.confirmReset": "Удалить все сохранённые пресеты ({count}) и вернуться к стандартным настройкам? Отменить нельзя.",
         "tuning.resetDone": "Возвращены стандартные настройки.",
         "tuning.resetFailed": "Не удалось вернуть стандартные настройки: {detail}",
         "tuning.modelsRefreshed": "Список моделей обновлён.",
@@ -4524,6 +4526,8 @@
         "surfaces.editLede": "Не больше {limit} знаков: заголовок первой строкой, дальше тезисы через пустую строку. Ссылку на сайт сервис добавит сам.",
         "surfaces.editLedeShared": "Не больше {limit} знаков: заголовок первой строкой, дальше тезисы через пустую строку. Ссылку на сайт сервис добавит сам. Этот же текст уйдёт в {surfaces}.",
         "surfaces.savedFor": "Версия для {surface} сохранена.",
+        "surfaces.clearedFor": "Своя версия для {surface} удалена; публиковаться будет общий текст сайта.",
+        "surfaces.confirmClear": "Удалить свою версию для {surface}? Публиковаться будет общий текст сайта. Отменить нельзя.",
         "surfaces.editBody": "Текст публикации",
         "surfaces.editSave": "Сохранить версию",
         "surfaces.editClear": "Вернуть общий текст",
@@ -5099,6 +5103,8 @@
         "tuning.pendingChoice": "Preset {name} is selected — press \"Apply preset\" to switch.",
         "tuning.confirmActivate": "Switch the generation preset to {name}? The next posts, digests and adaptations will be written with its network and parameters.",
         "tuning.deleted": "Preset deleted.",
+        "tuning.confirmDelete": "Delete the preset {name}? This cannot be undone.",
+        "tuning.confirmReset": "Delete every saved preset ({count}) and return to the standard settings? This cannot be undone.",
         "tuning.resetDone": "Standard settings restored.",
         "tuning.resetFailed": "Could not restore the standard settings: {detail}",
         "tuning.modelsRefreshed": "Model list refreshed.",
@@ -5374,6 +5380,8 @@
         "surfaces.editLede": "At most {limit} characters: the headline on the first line, then theses separated by a blank line. The service adds the site link itself.",
         "surfaces.editLedeShared": "At most {limit} characters: the headline on the first line, then theses separated by a blank line. The service adds the site link itself. The same text goes to {surfaces}.",
         "surfaces.savedFor": "The version for {surface} is saved.",
+        "surfaces.clearedFor": "The own version for {surface} is removed; the shared site text will be published.",
+        "surfaces.confirmClear": "Remove the own version for {surface}? The shared site text will be published. This cannot be undone.",
         "surfaces.editBody": "Publication text",
         "surfaces.editSave": "Save version",
         "surfaces.editClear": "Restore the shared text",
@@ -6869,6 +6877,16 @@
           meta.textContent = entry.delivery === "pull"
             ? version + " · " + t("surfaces.pullNote")
             : version;
+          // The limit used to be discovered at send time -- for a scheduled
+          // publication, days later. The row knows the text and the budget now.
+          const limit = Number(entry.adapt_budget || entry.body_limit || 0);
+          const length = String(entry.effective_body || "").length;
+          if (limit > 0 && length > 0) {
+            const counter = document.createElement("span");
+            counter.className = "surface-counter" + (length > limit ? " is-over" : "");
+            counter.textContent = " · " + t("surfaces.counter", { count: length, limit: limit });
+            meta.append(counter);
+          }
           row.append(meta);
 
           if (entry.last_error) {
@@ -7123,7 +7141,7 @@
     // After credentials change, every panel that shows a material re-reads it.
     async function reloadSurfacePanels() {
       for (const panel of surfacePanels) {
-        if (panel.entityKey) await panel.load(panel.entityKey);
+        if (panel.entityKey) await panel.load(panel.entityKey, panel.materialState);
       }
     }
 
@@ -7193,8 +7211,8 @@
           body: JSON.stringify({ entity_kind: panel.entityKind, body: body }),
         });
         surfaceEditDialog.close();
-        panel.setStatus(t("surfaces.savedFor", { surface: surfaceLabel(entry) }));
-        await panel.load(panel.entityKey);
+        panel.setStatus(t(body ? "surfaces.savedFor" : "surfaces.clearedFor", { surface: surfaceLabel(entry) }));
+        await panel.load(panel.entityKey, panel.materialState);
       } catch (error) {
         // Shown where the moderator is looking -- under the field -- and on the
         // panel behind the dialog, so a refused save is not mistaken for a
@@ -7419,7 +7437,17 @@
       const saveBtn = document.getElementById("surfaceEditSaveBtn");
       if (saveBtn) saveBtn.addEventListener("click", () => saveSurfaceVersion(surfaceEditBody.value));
       const clearBtn = document.getElementById("surfaceEditClearBtn");
-      if (clearBtn) clearBtn.addEventListener("click", () => saveSurfaceVersion(""));
+      // Discards the adapted version and whatever is typed in the field, and
+      // nothing brings either back; the other two buttons in this row save.
+      if (clearBtn) clearBtn.addEventListener("click", () => {
+        if (!surfaceEditContext) return;
+        const entry = surfaceEditContext.entry;
+        const hasSomething = Boolean(entry.has_override) || Boolean((surfaceEditBody.value || "").trim());
+        if (hasSomething && !window.confirm(t("surfaces.confirmClear", { surface: surfaceLabel(entry) }))) {
+          return;
+        }
+        void saveSurfaceVersion("");
+      });
       // Both the footer button and the × in the head close the dialog; the head
        // control is what a reader reaches for, and every other dialog here has one.
       ["surfaceEditCancelBtn", "surfaceEditCloseBtn"].forEach((id) => {
@@ -7502,7 +7530,7 @@
                 request_id: "web-surface-review-" + Date.now(),
               }),
             });
-            await context.panel.load(context.panel.entityKey);
+            await context.panel.load(context.panel.entityKey, context.panel.materialState);
             const refreshed = context.panel.entries.find(
               (entry) => entry.surface_id === context.entry.surface_id,
             );
@@ -10602,6 +10630,7 @@
 
     async function deleteTuningPreset() {
       if (!tuningProfile || !tuningDraft || tuningDraft.is_default) return;
+      if (!window.confirm(t("tuning.confirmDelete", { name: presetDisplayName(tuningDraft) }))) return;
       const remaining = tuningProfile.presets.filter((preset) => preset.id !== tuningDraft.id);
       const active =
         tuningProfile.active_preset_id === tuningDraft.id
@@ -10649,6 +10678,11 @@
     }
 
     async function resetTuningProfile() {
+      // Drops every saved preset, not just the open one, and sits next to Close.
+      const count = tuningProfile && Array.isArray(tuningProfile.presets)
+        ? tuningProfile.presets.filter((preset) => !preset.is_default).length
+        : 0;
+      if (!window.confirm(t("tuning.confirmReset", { count: count }))) return;
       try {
         tuningProfile = await apiFetch("/api/moderation/generation/profile/reset", {
           method: "POST",

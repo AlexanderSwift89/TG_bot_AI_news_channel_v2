@@ -328,3 +328,14 @@ def test_extra_cycles_save_what_is_in_the_field_first(document: str) -> None:
     handler = document.split('surfaceReviewAgainBtn.addEventListener("click"', 1)[1].split("finally")[0]
     assert "typed !== (context.entry.override_body || \"\")" in handler
     assert 'method: "PUT"' in handler
+
+
+def test_irreversible_panel_actions_ask_first_and_the_row_counts_characters(document: str) -> None:
+    """Restoring the shared text, deleting a preset and dropping every preset
+    each destroy something that does not come back; the row shows the length
+    against the budget before a publication is scheduled, not when it fails."""
+
+    assert '"surfaces.confirmClear"' in document
+    assert '"tuning.confirmDelete"' in document
+    assert '"tuning.confirmReset"' in document
+    assert 'counter.className = "surface-counter" + (length > limit ? " is-over" : "")' in document
