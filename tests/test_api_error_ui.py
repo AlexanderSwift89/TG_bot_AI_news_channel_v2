@@ -1,0 +1,157 @@
+"""What the console does with a failed request.
+
+`apiFetch` used to throw `Error(detail)` and lose the status code, so a 401 of
+an expired session (revoked in another tab, timed out) was indistinguishable
+from a validation message: eight loaders swallowed it into an empty desk,
+"Approve" showed "Action failed: unauthorized", and the console kept drawing a
+signed-in view of a session the service had already forgotten. A network
+failure reached the moderator as the browser's English `Failed to fetch`.
+
+These run the real `apiFetch` under node with `fetch` replaced.
+"""
+
+from __future__ import annotations
+
+import json
+
+from tests import _frontend as fe
+
+
+def _api_fetch_slice() -> str:
+    return fe.function_body(fe.script(), "class ApiError", "function formatDate(")
+
+
+def _harness(responses: str, *, signed_in: bool = True) -> str:
+    return (
+        "const calls = { toasts: [], refreshed: 0, dialogs: 0 };\n"
+        "const apiBaseUrl = 'https://api.example.test';\n"
+        f"let hasAccount = {'true' if signed_in else 'false'};\n"
+        f"let isModeratorAuthorized = {'true' if signed_in else 'false'};\n"
+        "let isAdmin = false;\n"
+        "function t(key, params) { return params ? `${key}:${JSON.stringify(params)}` : key; }\n"
+        "function showToast(message, tone) { calls.toasts.push([message, tone]); }\n"
+        "function refreshAuthUi() { calls.refreshed += 1; }\n"
+        "function openAuthDialog() { calls.dialogs += 1; }\n"
+        f"{responses}\n"
+        + _api_fetch_slice()
+    )
+
+
+def _fetch_returning(status: int, body: str) -> str:
+    return (
+        "globalThis.fetch = async (url, options) => ({\n"
+        f"  ok: {str(200 <= status < 300).lower()}, status: {status},\n"
+        f"  text: async () => {json.dumps(body)},\n"
+        "});\n"
+    )
+
+
+def test_a_failed_request_keeps_its_status_and_detail() -> None:
+    script = (
+        _harness(_fetch_returning(409, '{"detail": "material is not approved"}'))
+        + """
+apiFetch("/api/moderation/x/publish", { method: "POST" }).then(
+  () => console.log(JSON.stringify({ thrown: false })),
+  (error) => console.log(JSON.stringify({
+    thrown: true, isApiError: error instanceof ApiError, name: error.name,
+    status: error.status, detail: error.detail, message: error.message,
+    toasts: calls.toasts, refreshed: calls.refreshed,
+  })),
+);
+"""
+    )
+    payload = json.loads(fe.run_node(script))
+
+    assert payload["thrown"] and payload["isApiError"] and payload["name"] == "ApiError"
+    assert payload["status"] == 409
+    assert payload["detail"] == "material is not approved"
+    # Callers read `error.message`, as before.
+    assert payload["message"] == "material is not approved"
+    # A 409 is the caller's business: nothing about the session moves.
+    assert payload["toasts"] == [] and payload["refreshed"] == 0
+
+
+def test_a_401_while_signed_in_resets_the_session_once() -> None:
+    """Several loaders fire together after a tab switch, so several 401s
+    arrive: one reset, one toast, one login dialog -- then every error still
+    propagates to its caller."""
+
+    script = (
+        _harness(_fetch_returning(401, '{"detail": "unauthorized"}'))
+        + """
+Promise.allSettled([
+  apiFetch("/api/moderation/dates"),
+  apiFetch("/api/moderation/pending?date=2026-09-18"),
+  apiFetch("/api/moderation/digests"),
+]).then((results) => console.log(JSON.stringify({
+  statuses: results.map((r) => r.status === "rejected" ? r.reason.status : "ok"),
+  signedIn: hasAccount || isModeratorAuthorized || isAdmin,
+  toasts: calls.toasts, refreshed: calls.refreshed, dialogs: calls.dialogs,
+})));
+"""
+    )
+    payload = json.loads(fe.run_node(script))
+
+    assert payload["statuses"] == [401, 401, 401]
+    assert payload["signedIn"] is False
+    assert payload["toasts"] == [["auth.sessionExpired", "error"]]
+    assert payload["refreshed"] == 1 and payload["dialogs"] == 1
+
+
+def test_a_401_from_the_auth_routes_is_the_callers_business() -> None:
+    """A wrong password or a wrong code is a 401 too. The login form shows
+    its own message; the session reset must not fire on top of it."""
+
+    script = (
+        _harness(_fetch_returning(401, '{"detail": "invalid credentials"}'), signed_in=False)
+        + """
+apiFetch("/api/auth/login", { method: "POST" }).catch((error) => console.log(JSON.stringify({
+  status: error.status, toasts: calls.toasts, refreshed: calls.refreshed, dialogs: calls.dialogs,
+})));
+"""
+    )
+    payload = json.loads(fe.run_node(script))
+
+    assert payload["status"] == 401
+    assert payload["toasts"] == [] and payload["refreshed"] == 0 and payload["dialogs"] == 0
+
+
+def test_a_network_failure_is_named_in_the_moderators_language() -> None:
+    script = (
+        _harness("globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };")
+        + """
+apiFetch("/api/moderation/pending").catch((error) => console.log(JSON.stringify({
+  isApiError: error instanceof ApiError, status: error.status, message: error.message,
+  cause: error.payload.cause,
+})));
+"""
+    )
+    payload = json.loads(fe.run_node(script))
+
+    assert payload["isApiError"] and payload["status"] == 0
+    assert payload["message"] == "common.networkFailed"
+    assert "Failed to fetch" in payload["cause"]
+
+
+def test_a_non_json_error_body_is_the_detail() -> None:
+    script = (
+        _harness(_fetch_returning(502, "<html>Bad Gateway</html>"))
+        + """
+apiFetch("/api/moderation/pending").catch((error) => console.log(JSON.stringify({
+  status: error.status, message: error.message,
+})));
+"""
+    )
+    payload = json.loads(fe.run_node(script))
+
+    assert payload["status"] == 502
+    assert payload["message"] == "<html>Bad Gateway</html>"
+
+
+def test_the_two_new_keys_exist_in_both_dictionaries() -> None:
+    html = fe.document()
+    russian = html[html.index("ru: {"):html.index("en: {")]
+    english = html[html.index("en: {"):html.index("const LANGUAGE_STORAGE_KEY")]
+    for key in ('"auth.sessionExpired"', '"common.networkFailed"'):
+        assert key in russian, key
+        assert key in english, key

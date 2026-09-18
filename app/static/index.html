@@ -3969,6 +3969,7 @@
         "auth.submit": "Войти",
         "auth.signedIn": "Вы вошли как модератор.",
         "auth.signedOut": "Вы вышли из кабинета.",
+        "auth.sessionExpired": "Сессия завершена: войдите снова.",
         "auth.badCredentials": "Неверный логин или пароль.",
         "auth.failed": "Вход не удался: {detail}",
         "auth.required": "Сначала войдите как модератор.",
@@ -3990,6 +3991,7 @@
         "share.failed": "Не удалось скопировать ссылку",
         "share.missing": "Публикация недоступна",
         "common.loading": "Загрузка…",
+        "common.networkFailed": "Нет связи с сервером: проверьте сеть и повторите.",
         "common.sourceArticles": "Источники",
         "common.sourcesMissing": "Источники не указаны.",
         "sources.russianOriginal": "оригинал на русском",
@@ -4828,6 +4830,7 @@
         "auth.submit": "Sign in",
         "auth.signedIn": "Signed in as moderator.",
         "auth.signedOut": "Signed out of the console.",
+        "auth.sessionExpired": "The session has ended: sign in again.",
         "auth.badCredentials": "Wrong login or password.",
         "auth.failed": "Sign-in failed: {detail}",
         "auth.required": "Sign in as a moderator first.",
@@ -4849,6 +4852,7 @@
         "share.failed": "Could not copy the link",
         "share.missing": "This publication is no longer available",
         "common.loading": "Loading…",
+        "common.networkFailed": "No connection to the server: check the network and try again.",
         "common.sourceArticles": "Source articles",
         "common.sourcesMissing": "No sources listed.",
         "sources.russianOriginal": "Russian original",
@@ -5914,16 +5918,51 @@
       archiveList.appendChild(notice);
     }
 
+    // What a failed request throws. `message` is still the service's `detail`,
+    // so every caller that shows `error.message` reads as before; `status` is
+    // what they lost until now -- a 401 of a dead session, a 409 of a state
+    // conflict and a 502 of a proxy all arrived as the same string.
+    class ApiError extends Error {
+      constructor(status, detail, payload) {
+        super(detail);
+        this.name = "ApiError";
+        this.status = status;
+        this.detail = detail;
+        this.payload = payload || {};
+      }
+    }
+
+    // The service has forgotten the session: revoked in another tab, timed
+    // out, the cookie gone. Reset once, say it once, offer the door -- several
+    // loaders fire together after a tab switch, and the first 401 clears
+    // `hasAccount`, so the ones behind it stay quiet.
+    function onSessionExpired() {
+      hasAccount = false;
+      isModeratorAuthorized = false;
+      isAdmin = false;
+      refreshAuthUi();
+      showToast(t("auth.sessionExpired"), "error");
+      openAuthDialog();
+    }
+
     async function apiFetch(url, options = {}) {
-      const response = await fetch(`${apiBaseUrl}${url}`, {
-        credentials: "include",
-        ...options,
-        cache: "no-store",
-        headers: {
-          "Content-Type": "application/json",
-          ...(options.headers || {}),
-        },
-      });
+      let response;
+      try {
+        response = await fetch(`${apiBaseUrl}${url}`, {
+          credentials: "include",
+          ...options,
+          cache: "no-store",
+          headers: {
+            "Content-Type": "application/json",
+            ...(options.headers || {}),
+          },
+        });
+      } catch (error) {
+        // `TypeError: Failed to fetch`: the network, CORS, a refused
+        // connection. The browser's English sentence names neither the route
+        // nor the cause, and it used to land in a Russian toast as is.
+        throw new ApiError(0, t("common.networkFailed"), { cause: String((error && error.message) || error) });
+      }
       const text = await response.text();
       let payload = {};
       try {
@@ -5932,7 +5971,12 @@
         payload = { raw: text };
       }
       if (!response.ok) {
-        throw new Error(payload.detail || payload.raw || `HTTP ${response.status}`);
+        // The sign-in routes answer 401 for a wrong password or code; the
+        // form shows that itself. Anywhere else a 401 means the session is gone.
+        if (response.status === 401 && hasAccount && !url.startsWith("/api/auth/")) {
+          onSessionExpired();
+        }
+        throw new ApiError(response.status, payload.detail || payload.raw || `HTTP ${response.status}`, payload);
       }
       return payload;
     }
