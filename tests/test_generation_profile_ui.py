@@ -9,16 +9,15 @@ reachable from the desk.
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 import pytest
 
-INDEX_HTML = Path(__file__).resolve().parents[1] / "app" / "static" / "index.html"
+from tests import _frontend as fe
 
 
 @pytest.fixture(scope="module")
 def html() -> str:
-    return INDEX_HTML.read_text(encoding="utf-8")
+    return fe.document()
 
 
 @pytest.fixture(scope="module")

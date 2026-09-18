@@ -20,8 +20,8 @@ from app.topic_plan import (
     parse_plan,
     validate_plan_payload,
 )
+from tests import _frontend as fe
 
-INDEX_HTML = Path(__file__).resolve().parents[1] / "app" / "static" / "index.html"
 AUTH_HEADERS = {"X-Moderator-Token": "test-token"}
 
 # 2026-09-07 is a Monday, so the offsets below walk Monday through Sunday.
@@ -422,7 +422,7 @@ TOPIC_I18N_KEYS = (
 
 
 def _index_html() -> str:
-    return INDEX_HTML.read_text(encoding="utf-8")
+    return fe.document()
 
 
 def _i18n_block(html: str, language: str) -> str:

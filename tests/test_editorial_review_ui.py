@@ -6,7 +6,6 @@ from pathlib import Path
 from tests import _frontend as fe
 
 ROOT = Path(__file__).resolve().parents[1]
-INDEX_HTML = ROOT / "app" / "static" / "index.html"
 
 PROMPT_KEYS = (
     "prompts.system",
@@ -35,7 +34,7 @@ REVIEW_KEYS = (
 
 
 def _index_html() -> str:
-    return INDEX_HTML.read_text(encoding="utf-8")
+    return fe.document()
 
 
 def _i18n_block(html: str, language: str) -> str:

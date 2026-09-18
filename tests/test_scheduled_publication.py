@@ -13,9 +13,9 @@ from app.moderation_api import build_app
 from app.service import MAX_MANUAL_SCHEDULE_DAYS, AINewsService
 from app.state_machine import allowed_publication_actions
 from app.time_utils import format_local_datetime, parse_local_datetime, utc_now_naive
+from tests import _frontend as fe
 
 ROOT = Path(__file__).resolve().parents[1]
-INDEX_HTML = ROOT / "app" / "static" / "index.html"
 
 
 def _local(service: AINewsService, *args: int) -> datetime:
@@ -459,7 +459,7 @@ def test_release_control_shows_the_chosen_publication_time(
 
 
 def _index_html() -> str:
-    return INDEX_HTML.read_text(encoding="utf-8")
+    return fe.document()
 
 
 def test_console_exposes_a_publication_time_control() -> None:

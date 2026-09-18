@@ -8,12 +8,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests import _frontend as fe
+
 ROOT = Path(__file__).resolve().parents[1]
-INDEX_HTML = ROOT / "app" / "static" / "index.html"
 
 
 def _index_html() -> str:
-    return INDEX_HTML.read_text(encoding="utf-8")
+    return fe.document()
 
 
 def test_digest_tab_carries_a_correction_form_with_all_four_kinds_of_edit() -> None:

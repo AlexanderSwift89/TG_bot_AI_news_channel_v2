@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -19,9 +18,9 @@ from app.content_generation import ContentGenerator
 from app.db import Database
 from app.moderation_api import build_app
 from app.service import PUBLISH_TIME_SETTING_KEY, AINewsService
+from tests import _frontend as fe
 
 AUTH = {"X-Moderator-Token": "test-token"}
-INDEX_HTML = Path(__file__).resolve().parents[1] / "app" / "static" / "index.html"
 
 
 def _service(settings: Settings, path: str = ":memory:") -> AINewsService:
@@ -291,7 +290,7 @@ SCHEDULE_I18N_KEYS = (
 
 
 def _index_html() -> str:
-    return INDEX_HTML.read_text(encoding="utf-8")
+    return fe.document()
 
 
 @pytest.mark.parametrize("language", ["ru", "en"])

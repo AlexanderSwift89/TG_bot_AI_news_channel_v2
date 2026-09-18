@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-from pathlib import Path
-
-INDEX_HTML = Path(__file__).resolve().parents[1] / "app" / "static" / "index.html"
+from tests import _frontend as fe
 
 
 def test_weekly_digest_ui_exposes_full_daily_lifecycle() -> None:
-    html = INDEX_HTML.read_text(encoding="utf-8")
+    html = fe.document()
     controls = {
         "digestApproveBtn": "Approve",
         "digestPublishBtn": "Publish",
@@ -41,7 +39,7 @@ def test_weekly_digest_ui_exposes_full_daily_lifecycle() -> None:
 
 
 def test_weekly_digest_actions_use_allowed_actions_and_canonical_endpoints() -> None:
-    html = INDEX_HTML.read_text(encoding="utf-8")
+    html = fe.document()
     submit_start = html.index("async function submitDigestAction(")
     submit_end = html.index("function activateTab(", submit_start)
     submit_body = html[submit_start:submit_end]

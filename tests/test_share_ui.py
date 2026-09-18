@@ -6,7 +6,6 @@ from pathlib import Path
 from tests import _frontend as fe
 
 ROOT = Path(__file__).resolve().parents[1]
-INDEX_HTML = ROOT / "app" / "static" / "index.html"
 
 
 
