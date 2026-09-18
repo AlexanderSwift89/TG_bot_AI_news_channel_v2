@@ -916,6 +916,10 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             return status.HTTP_409_CONFLICT
         if detail.startswith("daily post is not scheduled"):
             return status.HTTP_409_CONFLICT
+        if detail.startswith("material is not approved") or detail.startswith(
+            "surface publication is claimed"
+        ):
+            return status.HTTP_409_CONFLICT
         if detail.startswith("week_key must"):
             return status.HTTP_422_UNPROCESSABLE_CONTENT
         if detail.startswith("publish time must"):
@@ -4714,6 +4718,12 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         """
 
         _verify_browser_origin(request)
+        # A retried click is the same click: the answer already given to this
+        # request id is returned instead of a second delivery.
+        request_key = f"{entity_key}:{payload.request_id}" if payload.request_id else ""
+        remembered = service.surfaces.recall_request(request_key)
+        if remembered is not None:
+            return remembered
         targets = payload.surface_ids or [
             entry["surface_id"]
             for entry in service.surfaces.describe_all(payload.entity_kind, entity_key)
@@ -4746,7 +4756,9 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
                 ]
         except SURFACE_ERRORS as exc:
             raise _surface_error(exc) from exc
-        return {"entity_key": entity_key, "surfaces": results}
+        answer = {"entity_key": entity_key, "surfaces": results}
+        service.surfaces.remember_request(request_key, answer)
+        return answer
 
     @app.post("/api/moderation/{entity_key}/surfaces/{surface_id}/unschedule")
     def unschedule_surface(

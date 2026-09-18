@@ -76,13 +76,13 @@ class TelegramPublisher:
     def _url(self, method: str) -> str:
         return f"{self._api_base_url}/bot{self._token}/{method}"
 
-    def _call(self, method: str, payload: dict[str, object]) -> dict[str, object]:
+    def _call(self, method: str, payload: dict[str, object], *, phase: str = "query") -> dict[str, object]:
         try:
             answer = post_json(
                 self._url(method), payload, timeout=self._timeout, proxy=self._proxy
             )
         except Exception as exc:  # noqa: BLE001 - reported as text, like every provider here
-            raise api_error(exc) from exc
+            raise api_error(exc, phase=phase) from exc
         if not answer.get("ok"):
             raise SurfaceError(f"Telegram: {answer.get('description') or 'запрос отклонён'}")
         result = answer.get("result")
@@ -157,6 +157,7 @@ class TelegramPublisher:
                     "caption": rendered.text,
                     "parse_mode": "HTML",
                 },
+                phase="send",
             )
         else:
             result = self._call(
@@ -167,6 +168,7 @@ class TelegramPublisher:
                     "parse_mode": "HTML",
                     "link_preview_options": {"is_disabled": True},
                 },
+                phase="send",
             )
 
         message_id = result.get("message_id")

@@ -3254,6 +3254,7 @@ class AINewsService:
                 """,
                 (utc_now_naive().isoformat(), week_key),
             )
+            self.surfaces.disarm_if_unpublishable(ENTITY_DIGEST, week_key)
             self.db.conn.commit()
             return ""
 
@@ -3484,6 +3485,7 @@ class AINewsService:
             "UPDATE weekly_summaries SET state = ? WHERE week_key = ?",
             (target, week_key),
         )
+        self.surfaces.disarm_if_unpublishable(ENTITY_DIGEST, week_key)
         self._record_digest_event(week_key, request_id, action, actor, comment_text)
         return self._digest_result(week_key)
 
@@ -3540,6 +3542,7 @@ class AINewsService:
             """,
             (week_key,),
         )
+        self.surfaces.disarm_if_unpublishable(ENTITY_DIGEST, week_key)
         self._record_digest_event(week_key, request_id, "unpublish", actor)
         return self._digest_result(week_key)
 
@@ -3621,6 +3624,7 @@ class AINewsService:
             """,
             (week_key,),
         )
+        self.surfaces.disarm_if_unpublishable(ENTITY_DIGEST, week_key)
         self._record_digest_event(week_key, request_id, "regenerate_digest", actor, comment_text)
         return self._digest_result(week_key)
 
@@ -4214,6 +4218,7 @@ class AINewsService:
                 """,
                 (sunday.isoformat(),),
             )
+            self.surfaces.disarm_if_unpublishable(ENTITY_DIGEST, sunday.isoformat())
             self.db.conn.commit()
 
     def _save_draft(self, draft: Draft) -> None:
@@ -4272,11 +4277,16 @@ class AINewsService:
                 ).isoformat()
             )
         params.append(draft_id)
+        # Leaving the publishable states takes the material's scheduled surface
+        # publications off the calendar too; see `SurfaceService.disarm_if_unpublishable`.
+        disarm_surfaces = state not in ("approved", "published")
         self.db.conn.execute(
             f"UPDATE post_drafts SET {', '.join(fields)} WHERE draft_id = ?",
             tuple(params),
         )
         self.db.conn.commit()
+        if disarm_surfaces:
+            self.surfaces.disarm_if_unpublishable(ENTITY_POST, draft_id)
 
     def _resolve_local_now(self, now: datetime | None) -> datetime:
         if now is None:

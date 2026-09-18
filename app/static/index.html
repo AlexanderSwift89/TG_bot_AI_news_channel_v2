@@ -7037,9 +7037,15 @@
             panel.progress.show(t("surfaces.adaptDone", { surface: surfaceLabel(holder) }), 1, 1, "done");
             keepNotice = true;
           } else if (action === "publish") {
+            // One id per click: a retried request with the same id is answered
+            // from the server's memory instead of sent to the channel again.
             await apiFetch(base + "/publish", {
               method: "POST",
-              body: JSON.stringify({ entity_kind: entityKind, surface_ids: [entry.surface_id] }),
+              body: JSON.stringify({
+                entity_kind: entityKind,
+                surface_ids: [entry.surface_id],
+                request_id: "web-surface-publish-" + Date.now(),
+              }),
             });
           } else if (action === "unschedule" || action === "retract") {
             await apiFetch(
@@ -7086,7 +7092,11 @@
         }
         setBusy(true);
         setStatus(t("surfaces.working"));
-        const body = { entity_kind: entityKind, surface_ids: [] };
+        const body = {
+          entity_kind: entityKind,
+          surface_ids: [],
+          request_id: "web-surface-publish-all-" + Date.now(),
+        };
         if (publishAt) body.publish_at = publishAt;
         try {
           await apiFetch(

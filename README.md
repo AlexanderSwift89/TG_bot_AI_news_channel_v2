@@ -1018,9 +1018,19 @@ would hold `db.lock` across every outbound call. The cycle is claim (under the l
 deliver (outside it), record (under it again) -- the same split
 `publish_if_approved` uses, pinned by `tests/test_surface_lock_contention.py`.
 
-- A transient failure (429, 502, a dropped connection) is retried up to
-  `SURFACE_MAX_ATTEMPTS` with an exponential delay. A permanent one (a bad token, a
-  missing channel) is not retried at all.
+- Nothing goes to a surface unless the material is `approved` (or already
+  `published` on the site): `schedule`, `publish_now`, the route (409) and the
+  dispatcher itself, at send time, all check it, and a material sent back to
+  moderation loses its scheduled surface publications.
+- Before the message has left -- a refused connection, a DNS failure, a 429 or
+  503 -- the delivery is retried up to `SURFACE_MAX_ATTEMPTS` with an
+  exponential delay. A timeout or a 500/502/504 *after* `POST /messages` is
+  not: it cannot tell "never sent" from "sent, reply lost", and the row ends
+  `failed` with a note to look at the channel. A permanent failure (a bad
+  token, a missing channel) is not retried either.
+- One delivery per click: a `schedule` over a row the dispatcher has already
+  claimed is refused (409), and a retried request carrying the same
+  `request_id` gets the first answer back instead of a second message.
 - **An interrupted dispatch is never retried automatically.** Telegram and MAX
   have no idempotency key, so a row left `claimed` past `SURFACE_CLAIM_LEASE_SECONDS`
   means the process died somewhere around the send, and nothing here can tell

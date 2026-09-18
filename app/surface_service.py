@@ -29,7 +29,7 @@ import json
 import logging
 import threading
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import wraps
@@ -85,6 +85,12 @@ ENTITY_DIGEST = "digest"
 # Messengers send a reader to the SPA archive. Dzen needs a resolvable
 # `/news/{slug}` page of its own, so it does not share this set.
 MESSENGER_KINDS = frozenset({TELEGRAM_SPEC.kind, MAX_SPEC.kind})
+
+# The editorial gate, as the owner set it (2026-09-18): a material may reach a
+# channel once the desk has approved it, or once it is already on the site.
+# Checked where a publication is armed *and* again at the moment of sending --
+# a schedule set while approved must not fire after the material was reopened.
+PUBLISHABLE_STATES = frozenset({"approved", "published"})
 
 STATE_IDLE = "idle"
 STATE_SCHEDULED = "scheduled"
@@ -305,6 +311,12 @@ class SurfaceService:
         # "adapt" must not interleave with the worker's.
         self._adapt_state = threading.Lock()
         self._adapt_call = threading.Lock()
+        # Answers already given to a `request_id`, so a retried click is the
+        # same click. Process-local on purpose: the service runs as one
+        # replica, a retry comes within seconds, and a table for this would be
+        # a schema change the freeze does not allow yet.
+        self._recent_requests: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._recent_requests_lock = threading.Lock()
         self._adapt_queue: deque[AdaptationJob] = deque()
         self._adapt_jobs: dict[tuple[str, str], AdaptationJob] = {}
         self._adapt_thread: threading.Thread | None = None
@@ -675,6 +687,50 @@ class SurfaceService:
         return self.db.conn.execute(
             "SELECT * FROM post_drafts WHERE draft_id = ?", (entity_key,)
         ).fetchone()
+
+    def _ensure_publishable(self, entity_kind: str, entity_key: str) -> Any:
+        """The material row, or a `ValueError` naming why it may not go out.
+
+        One function for both moments -- arming and sending -- so the two can
+        never drift apart the way the site's own gate and the surfaces' did.
+        """
+
+        entity = self._entity_row(entity_kind, entity_key)
+        if entity is None:
+            raise ValueError("material not found")
+        state = str(entity["state"] or "")
+        if state not in PUBLISHABLE_STATES:
+            raise ValueError(
+                f"material is not approved for publication on surfaces (state: {state})"
+            )
+        return entity
+
+    def disarm_if_unpublishable(self, entity_kind: str, entity_key: str) -> int:
+        """Take a material's scheduled publications off the calendar when it
+        leaves the publishable states.
+
+        Called by the desk after every state change. A row armed while the
+        material was approved goes back to what the channel shows -- `published`
+        if a message is out there, `idle` otherwise -- exactly like an explicit
+        "unschedule". Returns the number of rows disarmed.
+        """
+
+        with self.db.lock:
+            entity = self._entity_row(entity_kind, entity_key)
+            if entity is not None and str(entity["state"] or "") in PUBLISHABLE_STATES:
+                return 0
+            now = utc_now_naive().isoformat()
+            cursor = self.db.conn.execute(
+                """
+                UPDATE surface_publications
+                SET state = CASE WHEN external_id IS NULL OR external_id = '' THEN ? ELSE ? END,
+                    scheduled_at = NULL, next_attempt_at = NULL, updated_at = ?
+                WHERE entity_kind = ? AND entity_key = ? AND state = ?
+                """,
+                (STATE_IDLE, STATE_PUBLISHED, now, entity_kind, entity_key, STATE_SCHEDULED),
+            )
+            self.db.conn.commit()
+            return cursor.rowcount or 0
 
     def _override(self, surface_id: str, entity_kind: str, entity_key: str) -> Any:
         return self.db.conn.execute(
@@ -1253,7 +1309,12 @@ class SurfaceService:
     ) -> dict[str, Any]:
         """Arm a surface's own moment. `None` means "as soon as the next pass runs"."""
 
-        self._ensure_record(surface_id, entity_kind, entity_key)
+        self._ensure_publishable(entity_kind, entity_key)
+        row = self._ensure_record(surface_id, entity_kind, entity_key)
+        if str(row["state"]) == STATE_CLAIMED:
+            # The dispatcher is mid-send. Overwriting the row here used to turn
+            # a second click into a second message in the channel.
+            raise ValueError("surface publication is claimed: отправка уже идёт, дождитесь результата")
         moment = publish_at or (now or utc_now_naive())
         self.db.conn.execute(
             "UPDATE surface_publications SET state = ?, scheduled_at = ?, next_attempt_at = NULL, "
@@ -1408,6 +1469,8 @@ class SurfaceService:
         self.db.conn.commit()
 
     def _prepare_dispatch(self, record: Any) -> tuple[Any, Any, Any]:
+        with self.db.lock:
+            self._ensure_publishable(str(record["entity_kind"]), str(record["entity_key"]))
         account = self.account(str(record["surface_id"]))
         if account is None:
             raise SurfaceError("поверхность удалена")
@@ -1520,6 +1583,23 @@ class SurfaceService:
         moment = now or utc_now_naive()
         self._release_expired_claims(moment)
         return [self.dispatch_one(record_id, moment) for record_id in self._due_ids(moment)]
+
+    def recall_request(self, request_id: str) -> dict[str, Any] | None:
+        """The answer already given to this `request_id`, if any."""
+
+        if not request_id:
+            return None
+        with self._recent_requests_lock:
+            return self._recent_requests.get(request_id)
+
+    def remember_request(self, request_id: str, answer: dict[str, Any]) -> None:
+        if not request_id:
+            return
+        with self._recent_requests_lock:
+            self._recent_requests[request_id] = answer
+            self._recent_requests.move_to_end(request_id)
+            while len(self._recent_requests) > 256:
+                self._recent_requests.popitem(last=False)
 
     def publish_now(
         self, *, surface_id: str, entity_kind: str, entity_key: str, actor: str,

@@ -137,7 +137,7 @@ class MaxPublisher:
         except Exception as exc:  # noqa: BLE001 - reported as text, like every provider here
             raise api_error(exc) from exc
 
-    def _post(self, path: str, payload: dict[str, object]) -> dict[str, object]:
+    def _post(self, path: str, payload: dict[str, object], *, phase: str = "query") -> dict[str, object]:
         try:
             answer = post_json(
                 self._url(path),
@@ -147,7 +147,7 @@ class MaxPublisher:
                 allow_insecure_retry=self._allow_insecure_retry,
             )
         except Exception as exc:  # noqa: BLE001
-            raise api_error(exc) from exc
+            raise api_error(exc, phase=phase) from exc
         error = _error_from_body(answer)
         if error:
             raise SurfaceError(f"MAX: {error}")
@@ -245,6 +245,7 @@ class MaxPublisher:
         answer = self._post(
             f"/messages?chat_id={self._chat_id}&disable_link_preview=true",
             body,
+            phase="send",
         )
         message = _message_object(answer)
         external_id = _message_id(message)

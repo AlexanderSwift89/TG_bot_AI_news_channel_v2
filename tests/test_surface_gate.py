@@ -1,9 +1,8 @@
 """The editorial gate on the surfaces, one delivery per click, and what "retry" may mean.
 
 Three defects the Stage 1.1 review found in the surface contour (registry N-01,
-N-02, N-10), written as expectations before the fixes. Each test says what the
-service must do; the `xfail(strict=True)` markers come off with the commit that
-makes it true, and a later regression fails loudly.
+N-02, N-10), written as expectations before the fixes (they were `xfail(strict)` for one
+commit) and kept as the regression guard.
 
 Owner's decision (2026-09-18): a material may go to a surface once it is
 `approved` (or already `published` on the site) -- on the post's own schedule if
@@ -77,7 +76,6 @@ def api(surface_service: AINewsService, email_outbox, counting) -> TestClient:
 # --- A. the gate --------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="expectation written before the fix (registry N-01/N-02/N-10)")
 def test_scheduling_an_unmoderated_draft_is_refused(
     surface_service: AINewsService, max_surface: str, awaiting_draft, counting
 ) -> None:
@@ -89,7 +87,6 @@ def test_scheduling_an_unmoderated_draft_is_refused(
     assert surface_service.surfaces._record(max_surface, "post", awaiting_draft.draft_id) is None
 
 
-@pytest.mark.xfail(strict=True, reason="expectation written before the fix (registry N-01/N-02/N-10)")
 def test_publishing_an_unmoderated_draft_now_is_refused(
     surface_service: AINewsService, max_surface: str, awaiting_draft, counting
 ) -> None:
@@ -101,7 +98,6 @@ def test_publishing_an_unmoderated_draft_now_is_refused(
     assert counting.deliveries == 0
 
 
-@pytest.mark.xfail(strict=True, reason="expectation written before the fix (registry N-01/N-02/N-10)")
 def test_a_rejected_draft_is_refused_too(
     surface_service: AINewsService, max_surface: str, awaiting_draft, counting
 ) -> None:
@@ -116,7 +112,6 @@ def test_a_rejected_draft_is_refused_too(
     assert counting.deliveries == 0
 
 
-@pytest.mark.xfail(strict=True, reason="expectation written before the fix (registry N-01/N-02/N-10)")
 def test_the_route_answers_409_for_an_unmoderated_draft(
     api: TestClient, max_surface: str, awaiting_draft, counting
 ) -> None:
@@ -141,7 +136,6 @@ def test_an_approved_draft_still_goes_out(
     assert counting.deliveries == 1
 
 
-@pytest.mark.xfail(strict=True, reason="expectation written before the fix (registry N-01/N-02/N-10)")
 def test_sending_the_material_back_to_moderation_disarms_its_scheduled_publication(
     surface_service: AINewsService, max_surface: str, approved_draft, counting
 ) -> None:
@@ -166,7 +160,6 @@ def test_sending_the_material_back_to_moderation_disarms_its_scheduled_publicati
     assert record["state"] != STATE_PUBLISHED
 
 
-@pytest.mark.xfail(strict=True, reason="expectation written before the fix (registry N-01/N-02/N-10)")
 def test_dispatch_checks_the_gate_at_send_time_even_if_the_row_says_scheduled(
     surface_service: AINewsService, max_surface: str, approved_draft, counting
 ) -> None:
@@ -194,7 +187,6 @@ def test_dispatch_checks_the_gate_at_send_time_even_if_the_row_says_scheduled(
 # --- B. one delivery per click -----------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="expectation written before the fix (registry N-01/N-02/N-10)")
 def test_scheduling_over_a_claimed_row_is_refused(
     surface_service: AINewsService, max_surface: str, approved_draft, counting
 ) -> None:
@@ -215,7 +207,6 @@ def test_scheduling_over_a_claimed_row_is_refused(
     assert surface_service.surfaces._record(max_surface, "post", approved_draft.draft_id)["state"] == STATE_CLAIMED
 
 
-@pytest.mark.xfail(strict=True, reason="expectation written before the fix (registry N-01/N-02/N-10)")
 def test_the_same_request_id_publishes_once(
     api: TestClient, max_surface: str, approved_draft, counting
 ) -> None:
@@ -241,7 +232,6 @@ def _rendered() -> RenderedPost:
     return RenderedPost(text="hello", visible_length=5, limit=4000)
 
 
-@pytest.mark.xfail(strict=True, reason="expectation written before the fix (registry N-01/N-02/N-10)")
 @pytest.mark.parametrize(
     "failure",
     [TimeoutError("timed out"), URLError(TimeoutError("timed out"))],
@@ -272,7 +262,6 @@ def test_a_refused_connection_is_still_retried(monkeypatch) -> None:
         _max().publish(_rendered(), idempotency_key="k")
 
 
-@pytest.mark.xfail(strict=True, reason="expectation written before the fix (registry N-01/N-02/N-10)")
 def test_a_rate_limit_is_retried_but_a_gateway_error_after_send_is_not(monkeypatch) -> None:
     from urllib.error import HTTPError
 
