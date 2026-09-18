@@ -4487,6 +4487,7 @@
         "surfaces.title": "Внешние поверхности",
         "surfaces.loading": "Загружаем поверхности…",
         "surfaces.none": "Ни одна внешняя поверхность не настроена. Администратор добавляет их в разделе «Контроль выпуска».",
+        "surfaces.needsApproval": "Материал ещё не одобрен: публикация на поверхности станет доступна после «Одобрить».",
         "surfaces.off": "Публикация на внешние поверхности выключена в конфигурации сервиса (SURFACES_ENABLED).",
         "surfaces.hint": "Каждая поверхность публикуется в своё время. Telegram и MAX получают один и тот же пост: до 700 знаков, заголовок и тезисы; источники — на сайте по ссылке в посте.",
         "surfaces.at": "Дата и время",
@@ -5336,6 +5337,7 @@
         "surfaces.title": "Publication surfaces",
         "surfaces.loading": "Loading surfaces…",
         "surfaces.none": "No external surface is configured. An administrator adds them under Release control.",
+        "surfaces.needsApproval": "The material is not approved yet: publishing to surfaces opens after Approve.",
         "surfaces.off": "Publishing to external surfaces is switched off in the service configuration (SURFACES_ENABLED).",
         "surfaces.hint": "Every surface publishes at its own time. Telegram and MAX get the same post: up to 700 characters, headline and theses; sources live on the site behind the link in the post.",
         "surfaces.at": "Date and time",
@@ -6716,6 +6718,31 @@
       // Set by a manual "Adapt" right before the reload that follows it, so
       // the line saying how that call ended survives the reload's redraw.
       let keepNotice = false;
+      // One request at a time per panel. A click that lands while the previous
+      // one is still in flight used to send a second POST -- and a second
+      // message into the channel, which nothing can take back.
+      let busy = false;
+
+      function setBusy(value) {
+        busy = value;
+        if (panel.list) {
+          panel.list.setAttribute("aria-busy", value ? "true" : "false");
+          panel.list.querySelectorAll("button").forEach((button) => { button.disabled = value; });
+        }
+        [ids.publishAll, ids.scheduleAll].forEach((id) => {
+          const button = document.getElementById(id);
+          if (button) button.disabled = value || !materialPublishable();
+        });
+      }
+
+      // The editorial gate, mirrored on the client: nothing goes to a channel
+      // until the desk has approved it. The server enforces the same rule; the
+      // mirror is here so the button is not drawn as a live, primary action on
+      // a draft that is still awaiting moderation.
+      function materialPublishable() {
+        return panel.materialState === null || panel.materialState === undefined
+          || panel.materialState === "approved" || panel.materialState === "published";
+      }
 
       function setStatus(text) {
         if (panel.status) panel.status.textContent = text;
@@ -6796,7 +6823,16 @@
           note.className = "provider-hint";
           note.textContent = t("surfaces.none");
           panel.list.append(note);
+          setBusy(false);
           return;
+        }
+
+        const publishable = materialPublishable();
+        if (!publishable) {
+          const note = document.createElement("p");
+          note.className = "provider-hint";
+          note.textContent = t("surfaces.needsApproval");
+          panel.list.append(note);
         }
 
         panel.entries.forEach((entry) => {
@@ -6863,6 +6899,7 @@
           buttons.forEach((pair) => {
             const action = pair[0];
             if (!available.has(action)) return;
+            if (action === "publish" && !publishable) return;
             const button = document.createElement("button");
             button.type = "button";
             button.className = action === "publish" ? "btn approve" : "btn";
@@ -6892,14 +6929,16 @@
           row.append(actions);
           panel.list.append(row);
         });
+        setBusy(false);
       }
 
-      async function load(entityKey) {
+      async function load(entityKey, materialState) {
         if (entityKey !== panel.entityKey) {
           stopPolling();
           panel.adaptation = null;
         }
         panel.entityKey = entityKey || null;
+        panel.materialState = materialState === undefined ? null : materialState;
         if (!entityKey || !isModeratorAuthorized) {
           panel.entries = [];
           panel.adaptation = null;
@@ -6960,6 +6999,8 @@
           return;
         }
 
+        if (busy) return;
+        setBusy(true);
         const holder = action === "adapt" ? versionHolder(entry) : entry;
         setStatus(t(action === "adapt" ? "surfaces.adaptingFor" : "surfaces.workingFor", {
           surface: surfaceLabel(holder),
@@ -6999,11 +7040,19 @@
           }
           setStatus(surface + ": " + error.message);
         }
-        await load(panel.entityKey);
+        try {
+          await load(panel.entityKey, panel.materialState);
+        } finally {
+          setBusy(false);
+        }
       }
 
       async function publishAll(scheduled) {
-        if (!panel.entityKey || !panel.entries.length) return;
+        if (!panel.entityKey || !panel.entries.length || busy) return;
+        if (!materialPublishable()) {
+          setStatus(t("surfaces.needsApproval"));
+          return;
+        }
         const publishAt = scheduled && panel.bulkAt ? panel.bulkAt.value : "";
         if (scheduled && !publishAt) {
           setStatus(t("schedule.missingValue"));
@@ -7017,6 +7066,7 @@
         )) {
           return;
         }
+        setBusy(true);
         setStatus(t("surfaces.working"));
         const body = { entity_kind: entityKind, surface_ids: [] };
         if (publishAt) body.publish_at = publishAt;
@@ -7029,7 +7079,11 @@
         } catch (error) {
           setStatus(error.message);
         }
-        await load(panel.entityKey);
+        try {
+          await load(panel.entityKey, panel.materialState);
+        } finally {
+          setBusy(false);
+        }
       }
 
       const publishAllBtn = document.getElementById(ids.publishAll);
@@ -7152,12 +7206,12 @@
     }
 
     // Kept as plain names for the callers that predate the panels.
-    function loadSurfaces(draftId) {
-      return postSurfaces.load(draftId);
+    function loadSurfaces(draftId, state) {
+      return postSurfaces.load(draftId, state);
     }
 
-    function loadDigestSurfaces(weekKey) {
-      return digestSurfaces.load(weekKey);
+    function loadDigestSurfaces(weekKey, state) {
+      return digestSurfaces.load(weekKey, state);
     }
 
     // --- Surface credentials (administrator only) ---------------------------
@@ -7990,7 +8044,7 @@
       // synchronous and the surface rows render on their own once they arrive;
       // making the whole card wait on a network call would stall the text a
       // moderator is here to read.
-      void loadSurfaces(draft ? draft.draft_id : null);
+      void loadSurfaces(draft ? draft.draft_id : null, draft ? draft.state : null);
       if (!draft) {
         document.getElementById("draftLabel").textContent = t("desk.draftNone");
         document.getElementById("draftTitle").textContent = t("desk.draftTitle");
@@ -11988,7 +12042,7 @@
       updateDigestButtons(digest);
       // A week that has no digest yet has nothing to send; the panel stays
       // empty rather than offering to publish a material that does not exist.
-      void loadDigestSurfaces(digest.body_ru ? digest.week_key : null);
+      void loadDigestSurfaces(digest.body_ru ? digest.week_key : null, digest.state);
     }
 
     function renderDigestList() {

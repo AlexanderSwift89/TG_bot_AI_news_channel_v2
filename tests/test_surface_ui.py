@@ -284,7 +284,24 @@ def test_the_digest_tab_carries_its_own_surface_panel(document: str) -> None:
     ):
         assert marker in document, marker
     assert 'createSurfacePanel("digest"' in document
-    assert "loadDigestSurfaces(digest.body_ru ? digest.week_key : null)" in document
+    assert "loadDigestSurfaces(digest.body_ru ? digest.week_key : null, digest.state)" in document
+
+
+def test_the_panel_mirrors_the_moderation_gate_and_serialises_requests(document: str) -> None:
+    """Two client-side guards for the surface panel.
+
+    A draft still awaiting moderation gets no "Publish" button and a hint
+    instead (the server refuses as well; the mirror keeps the button from
+    being drawn as a live primary action), and a panel serves one request at a
+    time so a second click during the first does not send a second message.
+    """
+
+    assert 'if (action === "publish" && !publishable) return;' in document
+    assert 'panel.materialState === "approved" || panel.materialState === "published"' in document
+    assert "loadSurfaces(draft ? draft.draft_id : null, draft ? draft.state : null)" in document
+    assert '"surfaces.needsApproval"' in document
+    assert "if (busy) return;" in document
+    assert 'panel.list.setAttribute("aria-busy"' in document
 
 
 def test_a_shared_version_says_where_it_is_edited(document: str) -> None:
