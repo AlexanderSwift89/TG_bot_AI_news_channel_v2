@@ -159,42 +159,6 @@ def _default_context() -> ssl.SSLContext:
     return context
 
 
-# Process-wide TLS policy, set once from `Settings` by `configure_tls`. Module
-# state rather than a parameter because the callers are adapters and provider
-# clients that have no `Settings` of their own, and threading a bundle path
-# through every one of them for a value that never changes is the wrong trade.
-_TLS_POLICY: dict[str, object] = {"ca_bundle": "", "credential_insecure_retry": True}
-
-
-def configure_tls(*, ca_bundle: str = "", credential_insecure_retry: bool = True) -> None:
-    """Install the TLS policy for every call this module makes.
-
-    `ca_bundle` is an *additional* PEM file loaded next to the system store --
-    the root of Минцифры's НУЦ that `platform-api2.max.ru` and Sber's endpoints
-    chain to -- so the public CAs keep working. `credential_insecure_retry`
-    is the switch the credential-bearing opt-ins (MAX, GigaChat) consult: with
-    the root in the image or in `ca_bundle` it is turned off and those calls
-    fail closed like everything else.
-    """
-
-    _TLS_POLICY["ca_bundle"] = (ca_bundle or "").strip()
-    _TLS_POLICY["credential_insecure_retry"] = bool(credential_insecure_retry)
-
-
-def credential_insecure_retry_allowed() -> bool:
-    """Whether a call that carries a credential may retry without verification."""
-
-    return bool(_TLS_POLICY["credential_insecure_retry"])
-
-
-def _default_context() -> ssl.SSLContext:
-    context = ssl.create_default_context()
-    bundle = str(_TLS_POLICY["ca_bundle"] or "")
-    if bundle:
-        context.load_verify_locations(cafile=bundle)
-    return context
-
-
 def _opener(proxy: str):
     """An opener that reaches the destination through `proxy`, or the default one.
 
