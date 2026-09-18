@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import threading
 import uuid
 from datetime import UTC, date, datetime, time, timedelta
 from functools import wraps
@@ -228,11 +229,52 @@ DESK_STATES: tuple[str, ...] = (
 )
 
 
+# Per-thread depth of the two locks below, so `generating` can tell a nested
+# call (fine) from a generation *starting* under `db.lock` (refused).
+_lock_state = threading.local()
+
+
 def synchronized(method: ServiceMethod) -> ServiceMethod:
+    """Run the method under `db.lock`: the database, and nothing slower."""
+
     @wraps(method)
     def wrapper(self: "AINewsService", *args: object, **kwargs: object) -> Any:
         with self.db.lock:
-            return method(self, *args, **kwargs)
+            _lock_state.db_depth = getattr(_lock_state, "db_depth", 0) + 1
+            try:
+                return method(self, *args, **kwargs)
+            finally:
+                _lock_state.db_depth -= 1
+
+    return wrapper  # type: ignore[return-value]
+
+
+def generating(method: ServiceMethod) -> ServiceMethod:
+    """Run the method under `generation_lock`: one model conversation at a time.
+
+    The generator keeps per-call state (the prompt log, the last editorial
+    review, the last error), so two generations must not interleave. Until now
+    `db.lock` did that job by accident, at the price of stopping every reader
+    of SQLite for the minutes a digest takes to write. The lock order is
+    generator -> database: a generating method may take `db.lock` for its
+    reads and its commit, a `@synchronized` method must never be the one to
+    start a generation. That is refused here rather than left to deadlock.
+    """
+
+    @wraps(method)
+    def wrapper(self: "AINewsService", *args: object, **kwargs: object) -> Any:
+        depth = getattr(_lock_state, "gen_depth", 0)
+        if depth == 0 and getattr(_lock_state, "db_depth", 0) > 0:
+            raise RuntimeError(
+                f"{method.__name__}: a generation must not start under db.lock; "
+                "the lock order is generation_lock -> db.lock"
+            )
+        with self.generation_lock:
+            _lock_state.gen_depth = depth + 1
+            try:
+                return method(self, *args, **kwargs)
+            finally:
+                _lock_state.gen_depth = depth
 
     return wrapper  # type: ignore[return-value]
 
@@ -275,12 +317,15 @@ class AINewsService:
         self.settings = settings
         self.db = db
         self.generator = generator
+        # Held for every conversation with the models, by this class and by the
+        # surface adaptation worker alike; see `generating`.
+        self.generation_lock = threading.RLock()
         self.sources = SourceClient(settings)
         # Publication to Telegram, Dzen and MAX. A collaborator rather than more
         # methods here: this class is already the largest in the service, and
         # surface publication shares nothing with draft generation but the
-        # database handle.
-        self.surfaces = SurfaceService(settings, db, generator)
+        # database handle -- and the generator lock.
+        self.surfaces = SurfaceService(settings, db, generator, generation_lock=self.generation_lock)
         # One process, one TLS policy: every outbound call reads it from
         # `http_client`, and this constructor is the one place both `app.main`
         # and every test pass through.
@@ -1177,6 +1222,7 @@ class AINewsService:
         self.db.conn.commit()
         return image_url
 
+    @generating
     @usage_scoped("regenerate_image")
     @synchronized
     def regenerate_draft_image(
@@ -1476,6 +1522,7 @@ class AINewsService:
         else:
             metadata.pop(key, None)
 
+    @generating
     @usage_scoped("edit")
     @synchronized
     def edit_draft(
@@ -1694,6 +1741,7 @@ class AINewsService:
             "image_error": "",
         }
 
+    @generating
     @usage_scoped("review")
     @synchronized
     def review_draft_again(
@@ -1763,6 +1811,7 @@ class AINewsService:
         self.db.conn.commit()
         return {**result, "state": current}
 
+    @generating
     @usage_scoped("regenerate_translation")
     @synchronized
     def regenerate_draft_translation(
@@ -1817,6 +1866,7 @@ class AINewsService:
         self.db.conn.commit()
         return {"draft_id": draft_id, "state": current, "body_en": body_en}
 
+    @generating
     @synchronized
     @usage_scoped("ingest")
     def ingest_from_sources(
@@ -1851,6 +1901,7 @@ class AINewsService:
             fallback_image_url=fallback_image_url,
         )
 
+    @generating
     @synchronized
     def ingest_and_prepare(
         self,
@@ -2039,6 +2090,7 @@ class AINewsService:
         self._save_draft(draft)
         return draft
 
+    @generating
     @usage_scoped("", actor=ACTOR_SCHEDULER)
     @synchronized
     def run_scheduler_tick(self, now: datetime | None = None) -> dict[str, str]:
@@ -2172,6 +2224,7 @@ class AINewsService:
 
         return result
 
+    @generating
     @usage_scoped("generate_now")
     @synchronized
     def generate_daily_draft_now(
@@ -2252,6 +2305,7 @@ class AINewsService:
                 due.append((row["draft_id"], remaining_minutes))
         return due
 
+    @generating
     @usage_scoped("moderate")
     @synchronized
     def moderate(
@@ -2271,6 +2325,7 @@ class AINewsService:
         )
         return result["state"]
 
+    @generating
     @usage_scoped("moderate")
     @synchronized
     def moderate_with_result(
@@ -2616,6 +2671,7 @@ class AINewsService:
         ).fetchall()
         return [str(row["draft_id"]) for row in rows]
 
+    @generating
     @usage_scoped("publish")
     @synchronized
     def publish_due_scheduled(self, now: datetime | None = None) -> list[dict[str, str]]:
@@ -2650,6 +2706,7 @@ class AINewsService:
             published.append({"draft_id": draft_id, "post_date": post_date, "state": state})
         return published
 
+    @generating
     @usage_scoped("publish")
     def publish_if_approved(
         self, draft_id: str, post_date: str, *, actor: str | None = None
@@ -2668,7 +2725,12 @@ class AINewsService:
         """
 
         self._prepare_publication_assets(draft_id)
-        return self._publish_if_approved_locked(draft_id, post_date)
+        state = self._publish_if_approved_locked(draft_id, post_date)
+        if state == "published":
+            # The week's digest, if it exists, is rebuilt from the new set of
+            # public posts: model calls, so outside the lock like the assets.
+            self._refresh_digest_for_date(post_date)
+        return state
 
     def _prepare_publication_assets(self, draft_id: str) -> None:
         """Fill in a missing cover and translation before the lock is taken.
@@ -2789,7 +2851,6 @@ class AINewsService:
             (draft_id,),
         )
         self.db.conn.commit()
-        self._refresh_digest_for_date(post_date)
         return "published"
 
     def _event_for_request(self, request_id: str) -> Any:
@@ -3044,9 +3105,18 @@ class AINewsService:
         self.db.conn.commit()
         return {"draft_id": draft_id, "state": current, "image_url": image_url}
 
+    @generating
     @usage_scoped("publication_state")
-    @synchronized
     def unpublish(self, draft_id: str, request_id: str, actor: str) -> str:
+        result, post_date = self._unpublish_locked(draft_id, request_id, actor)
+        if post_date is not None:
+            self._refresh_digest_for_date(post_date)
+        return result
+
+    @synchronized
+    def _unpublish_locked(self, draft_id: str, request_id: str, actor: str) -> tuple[str, str | None]:
+        """The state change alone; returns the post's date when the week's digest must follow."""
+
         existing = self._event_for_request(request_id)
         if existing is not None:
             row = self.db.conn.execute(
@@ -3055,7 +3125,7 @@ class AINewsService:
             ).fetchone()
             if row is None:
                 raise ValueError("draft not found")
-            return row["state"]
+            return row["state"], None
 
         row = self.db.conn.execute(
             """
@@ -3094,12 +3164,20 @@ class AINewsService:
             (draft_id, request_id, "unpublish", actor, None, utc_now_naive().isoformat()),
         )
         self.db.conn.commit()
-        self._refresh_digest_for_date(row["post_date"])
-        return next_state
+        return next_state, row["post_date"]
 
+    @generating
     @usage_scoped("publication_state")
-    @synchronized
     def hide(self, draft_id: str, request_id: str, actor: str) -> str:
+        result, post_date = self._hide_locked(draft_id, request_id, actor)
+        if post_date is not None:
+            self._refresh_digest_for_date(post_date)
+        return result
+
+    @synchronized
+    def _hide_locked(self, draft_id: str, request_id: str, actor: str) -> tuple[str, str | None]:
+        """The state change alone; returns the post's date when the week's digest must follow."""
+
         existing = self._event_for_request(request_id)
         if existing is not None:
             row = self.db.conn.execute(
@@ -3108,7 +3186,7 @@ class AINewsService:
             ).fetchone()
             if row is None:
                 raise ValueError("publication not found")
-            return row["visibility"]
+            return row["visibility"], None
         row = self.db.conn.execute(
             "SELECT post_date, visibility FROM published_posts WHERE draft_id = ?",
             (draft_id,),
@@ -3123,12 +3201,20 @@ class AINewsService:
         )
         self._record_publication_event(draft_id, request_id, "hide", actor)
         self.db.conn.commit()
-        self._refresh_digest_for_date(row["post_date"])
-        return "hidden"
+        return "hidden", row["post_date"]
 
+    @generating
     @usage_scoped("publication_state")
-    @synchronized
     def restore(self, draft_id: str, request_id: str, actor: str) -> str:
+        result, post_date = self._restore_locked(draft_id, request_id, actor)
+        if post_date is not None:
+            self._refresh_digest_for_date(post_date)
+        return result
+
+    @synchronized
+    def _restore_locked(self, draft_id: str, request_id: str, actor: str) -> tuple[str, str | None]:
+        """The state change alone; returns the post's date when the week's digest must follow."""
+
         existing = self._event_for_request(request_id)
         if existing is not None:
             row = self.db.conn.execute(
@@ -3137,7 +3223,7 @@ class AINewsService:
             ).fetchone()
             if row is None:
                 raise ValueError("publication not found")
-            return row["visibility"]
+            return row["visibility"], None
         row = self.db.conn.execute(
             "SELECT post_date, visibility FROM published_posts WHERE draft_id = ?",
             (draft_id,),
@@ -3175,8 +3261,7 @@ class AINewsService:
         )
         self._record_publication_event(draft_id, request_id, "restore", actor)
         self.db.conn.commit()
-        self._refresh_digest_for_date(row["post_date"])
-        return "public"
+        return "public", row["post_date"]
 
     def _record_publication_event(
         self,
@@ -3194,9 +3279,9 @@ class AINewsService:
             (draft_id, request_id, action, actor, comment_text, utc_now_naive().isoformat()),
         )
 
+    @generating
     @usage_scoped("digest")
     @usage_owned(IMAGE_OWNER_DIGEST, "week_key")
-    @synchronized
     def build_weekly_digest(
         self,
         week_key: str,
@@ -3210,40 +3295,18 @@ class AINewsService:
         The cover is generated only when the digest has none yet or when
         `force_image=True`; a refresh triggered by another moderation action keeps
         the stored cover so it does not call the image provider on every publish.
-        """
-        placeholders = ",".join(["?"] * len(post_dates))
-        rows = self.db.conn.execute(
-            f"""
-            SELECT draft_id, body_ru, source_links_json, image_url
-            FROM published_posts
-            WHERE post_date IN ({placeholders}) AND visibility = 'public'
-            ORDER BY post_date, id
-            """,
-            tuple(post_dates),
-        ).fetchall()
-        if not rows:
-            self.db.conn.execute(
-                """
-                UPDATE weekly_summaries
-                SET state = 'awaiting_moderation', visibility = 'unpublished', created_at = ?
-                WHERE week_key = ?
-                """,
-                (utc_now_naive().isoformat(), week_key),
-            )
-            self.surfaces.disarm_if_unpublishable(ENTITY_DIGEST, week_key)
-            self.db.conn.commit()
-            return ""
 
-        existing = self.db.conn.execute(
-            """
-            SELECT state, visibility, image_url, metadata_json
-            FROM weekly_summaries
-            WHERE week_key = ?
-            """,
-            (week_key,),
-        ).fetchone()
-        metadata = self._digest_metadata(existing["metadata_json"] if existing else None)
-        image_url = str(existing["image_url"]) if existing and existing["image_url"] else None
+        Three phases: the week's posts and the stored row are read under
+        `db.lock`; the text, the translation and the cover are produced under
+        the generator lock alone; the row is written under `db.lock` again.
+        The posts could change between the phases -- a moderator hides one while
+        the model writes -- and that action triggers its own rebuild, so the
+        last one to finish describes the week as it then is.
+        """
+        inputs = self._digest_inputs_locked(week_key, post_dates)
+        if inputs is None:
+            return ""
+        rows, metadata, image_url = inputs
 
         links: list[SourceLink] = []
         bodies: list[str] = []
@@ -3339,7 +3402,63 @@ class AINewsService:
             ensure_ascii=False,
         )
         metadata["post_count"] = str(len(rows))
+        self._store_digest_locked(week_key, body, body_en, image_url, links, metadata)
+        return body
 
+    @synchronized
+    def _digest_inputs_locked(
+        self, week_key: str, post_dates: list[str]
+    ) -> tuple[list[Any], dict[str, str], str | None] | None:
+        """The week's public posts and what the stored digest already carries.
+
+        `None` when the week has no public posts: the stored digest, if any, is
+        then taken back to moderation here, and there is nothing to build.
+        """
+        placeholders = ",".join(["?"] * len(post_dates))
+        rows = self.db.conn.execute(
+            f"""
+            SELECT draft_id, body_ru, source_links_json, image_url
+            FROM published_posts
+            WHERE post_date IN ({placeholders}) AND visibility = 'public'
+            ORDER BY post_date, id
+            """,
+            tuple(post_dates),
+        ).fetchall()
+        if not rows:
+            self.db.conn.execute(
+                """
+                UPDATE weekly_summaries
+                SET state = 'awaiting_moderation', visibility = 'unpublished', created_at = ?
+                WHERE week_key = ?
+                """,
+                (utc_now_naive().isoformat(), week_key),
+            )
+            self.surfaces.disarm_if_unpublishable(ENTITY_DIGEST, week_key)
+            self.db.conn.commit()
+            return None
+
+        existing = self.db.conn.execute(
+            """
+            SELECT state, visibility, image_url, metadata_json
+            FROM weekly_summaries
+            WHERE week_key = ?
+            """,
+            (week_key,),
+        ).fetchone()
+        metadata = self._digest_metadata(existing["metadata_json"] if existing else None)
+        image_url = str(existing["image_url"]) if existing and existing["image_url"] else None
+        return rows, metadata, image_url
+
+    @synchronized
+    def _store_digest_locked(
+        self,
+        week_key: str,
+        body: str,
+        body_en: str,
+        image_url: str | None,
+        links: list[SourceLink],
+        metadata: dict[str, str],
+    ) -> None:
         self.db.conn.execute(
             """
             INSERT INTO weekly_summaries(
@@ -3369,7 +3488,6 @@ class AINewsService:
         # Every rebuild changes the text the surfaces carry, so every rebuild
         # re-adapts it; the versions are then ready when the digest is opened.
         self.surfaces.request_auto_adaptation(ENTITY_DIGEST, week_key, actor=current_actor())
-        return body
 
     @staticmethod
     def _latest_post_cover(rows: list[Any]) -> tuple[str, str] | None:
@@ -3560,8 +3678,8 @@ class AINewsService:
         self._record_digest_event(week_key, request_id, "restore", actor)
         return self._digest_result(week_key)
 
+    @generating
     @usage_scoped("regenerate_digest")
-    @synchronized
     def regenerate_weekly_digest(
         self,
         week_key: str,
@@ -3570,29 +3688,28 @@ class AINewsService:
         comment_text: str | None = None,
     ) -> dict[str, str]:
         """Rebuild the digest post and its cover from the week's public posts."""
-        existing_event = self._digest_event(request_id)
-        if existing_event is not None:
-            return self._digest_result(week_key)
-        sunday = self._validate_digest_week_key(week_key)
-        existing = self.db.conn.execute(
-            "SELECT 1 FROM weekly_summaries WHERE week_key = ?",
-            (week_key,),
-        ).fetchone()
-        if existing is not None:
-            self._ensure_digest_action(week_key, "regenerate")
+        with self.db.lock:
+            existing_event = self._digest_event(request_id)
+            if existing_event is not None:
+                return self._digest_result(week_key)
+            sunday = self._validate_digest_week_key(week_key)
+            existing = self.db.conn.execute(
+                "SELECT 1 FROM weekly_summaries WHERE week_key = ?",
+                (week_key,),
+            ).fetchone()
+            if existing is not None:
+                self._ensure_digest_action(week_key, "regenerate")
         window = [item.isoformat() for item in digest_window_dates(sunday)]
         body = self.build_weekly_digest(week_key, window, force_image=True)
         if not body:
             raise ValueError(f"week {week_key} has no public posts to build a digest from")
-        self.db.conn.execute(
-            """
-            UPDATE weekly_summaries
-            SET state = 'awaiting_moderation', visibility = 'unpublished'
-            WHERE week_key = ?
-            """,
-            (week_key,),
-        )
-        self.surfaces.disarm_if_unpublishable(ENTITY_DIGEST, week_key)
+        return self._record_digest_regeneration(week_key, request_id, actor, comment_text)
+
+    @synchronized
+    def _record_digest_regeneration(
+        self, week_key: str, request_id: str, actor: str, comment_text: str | None
+    ) -> dict[str, str]:
+        self._return_digest_to_moderation(week_key)
         self._record_digest_event(week_key, request_id, "regenerate_digest", actor, comment_text)
         return self._digest_result(week_key)
 
@@ -3654,6 +3771,7 @@ class AINewsService:
         self.db.conn.commit()
         return image_url
 
+    @generating
     @usage_scoped("regenerate_digest_image")
     @synchronized
     def regenerate_weekly_digest_image(
@@ -3676,6 +3794,7 @@ class AINewsService:
         self.db.conn.commit()
         return self._digest_result(week_key)
 
+    @generating
     @usage_scoped("regenerate_digest_translation")
     @synchronized
     def regenerate_weekly_digest_translation(
@@ -3866,6 +3985,7 @@ class AINewsService:
             "translation_error": translation_error,
         }
 
+    @generating
     @usage_scoped("digest_review")
     @synchronized
     def review_weekly_digest_again(
@@ -3897,6 +4017,7 @@ class AINewsService:
         result["translation_error"] = str(review.get("translation_error") or "")
         return result
 
+    @generating
     @usage_scoped("digest_edit")
     @synchronized
     def edit_weekly_digest(
@@ -4158,13 +4279,21 @@ class AINewsService:
             "visibility": row["visibility"],
         }
 
+    @generating
     def _refresh_digest_for_date(self, post_date: str) -> None:
+        """Rebuild the digest of the week `post_date` falls in, if there is one.
+
+        Called after a publication, an unpublish, a hide or a restore, once the
+        action itself has committed; the model calls run under the generator
+        lock only, and the row is taken back to moderation under `db.lock`.
+        """
         target = date.fromisoformat(post_date)
         sunday = week_key_for_date(target)
-        existing = self.db.conn.execute(
-            "SELECT visibility FROM weekly_summaries WHERE week_key = ?",
-            (sunday.isoformat(),),
-        ).fetchone()
+        with self.db.lock:
+            existing = self.db.conn.execute(
+                "SELECT visibility FROM weekly_summaries WHERE week_key = ?",
+                (sunday.isoformat(),),
+            ).fetchone()
         if existing is None:
             return
         if existing["visibility"] == "hidden":
@@ -4178,16 +4307,20 @@ class AINewsService:
         if body:
             # The aggregate changed, so the new digest text must pass the same gate as
             # any other regenerated publication before it can return to the public site.
-            self.db.conn.execute(
-                """
-                UPDATE weekly_summaries
-                SET state = 'awaiting_moderation', visibility = 'unpublished'
-                WHERE week_key = ?
-                """,
-                (sunday.isoformat(),),
-            )
-            self.surfaces.disarm_if_unpublishable(ENTITY_DIGEST, sunday.isoformat())
-            self.db.conn.commit()
+            self._return_digest_to_moderation(sunday.isoformat())
+
+    @synchronized
+    def _return_digest_to_moderation(self, week_key: str) -> None:
+        self.db.conn.execute(
+            """
+            UPDATE weekly_summaries
+            SET state = 'awaiting_moderation', visibility = 'unpublished'
+            WHERE week_key = ?
+            """,
+            (week_key,),
+        )
+        self.surfaces.disarm_if_unpublishable(ENTITY_DIGEST, week_key)
+        self.db.conn.commit()
 
     def _save_draft(self, draft: Draft) -> None:
         self.db.conn.execute(

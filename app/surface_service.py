@@ -281,7 +281,14 @@ class SurfaceService:
     no state of its own beyond its collaborators: the database is the truth.
     """
 
-    def __init__(self, settings: Settings, db: Database, generator: Any) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        db: Database,
+        generator: Any,
+        *,
+        generation_lock: threading.RLock | None = None,
+    ) -> None:
         self.settings = settings
         self.db = db
         self.generator = generator
@@ -290,9 +297,11 @@ class SurfaceService:
         # console can draw its progress and read what went wrong. `_adapt_call`
         # serialises the model calls themselves: the generator keeps per-call
         # state (prompt log, last editorial review), and a moderator's manual
-        # "adapt" must not interleave with the worker's.
+        # "adapt" must not interleave with the worker's -- nor with a draft or
+        # digest being written, which is why the service hands over the one
+        # lock it holds for every conversation with the models.
         self._adapt_state = threading.Lock()
-        self._adapt_call = threading.Lock()
+        self._adapt_call = generation_lock if generation_lock is not None else threading.RLock()
         # Answers already given to a `request_id`, so a retried click is the
         # same click. Process-local on purpose: the service runs as one
         # replica, a retry comes within seconds, and a table for this would be

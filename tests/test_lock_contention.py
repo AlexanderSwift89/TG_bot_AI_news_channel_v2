@@ -16,8 +16,11 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import replace
 
-from app.service import AINewsService
+import pytest
+
+from app.service import AINewsService, synchronized
 
 
 def _slow_cover(service: AINewsService, monkeypatch, started: threading.Event, release: threading.Event):
@@ -128,10 +131,10 @@ def test_the_publication_still_commits_its_cover(
 def test_the_lock_is_reentrant_for_nested_service_calls(service: AINewsService) -> None:
     """A `@synchronized` method may call another one.
 
-    `db.lock` is an `RLock`, and several service methods rely on that -- publish
-    reaches `_refresh_digest_for_date`, which is synchronized in its own right.
-    Swapping it for a plain `Lock` during a refactor would deadlock instead of
-    failing a test, so the property is pinned here.
+    `db.lock` is an `RLock`, and several service methods rely on that -- a
+    locked publication calls the locked state helpers. Swapping it for a plain
+    `Lock` during a refactor would deadlock instead of failing a test, so the
+    property is pinned here.
     """
 
     assert isinstance(service.db.lock, type(threading.RLock()))
@@ -144,3 +147,115 @@ def _elapsed(fn) -> float:
     start = time.monotonic()
     fn()
     return time.monotonic() - start
+
+
+# --- The digest rebuild ----------------------------------------------------
+#
+# Hiding a post of a week that already has a digest rebuilds that digest: up to
+# nineteen model calls and a cover. Until now the whole rebuild ran inside the
+# `@synchronized` action, so a moderator pressing "hide" stopped every reader
+# of SQLite -- `/readyz`, the public feed, sign-in -- for minutes.
+
+
+def _slow_digest_text(service: AINewsService, monkeypatch, started: threading.Event, release: threading.Event):
+    def generate(*_args, **_kwargs):
+        started.set()
+        assert release.wait(timeout=10), "the test never released the provider"
+        return "Итоги недели\n\nМедленно, но написано."
+
+    monkeypatch.setattr(service.generator, "generate_weekly_digest", generate)
+
+
+def _week_with_a_digest(service: AINewsService, sample_raw_items) -> str:
+    """Two public posts (Monday and Tuesday of 2026-09-07) and the digest of their week.
+
+    Two, because hiding the only post of a week leaves nothing to write a
+    digest from: the rebuild under test needs a post to remain.
+    """
+
+    monday = service.ingest_and_prepare(sample_raw_items, scheduled_post_date="2026-09-07")
+    service.moderate(monday.draft_id, "lock-week-approve-1", "approve", "tester")
+    service.publish_if_approved(monday.draft_id, "2026-09-07")
+    other_items = [
+        replace(item, url=item.url.replace("/news/", "/other/"), title=f"{item.title} bis")
+        for item in sample_raw_items
+    ]
+    tuesday = service.ingest_and_prepare(other_items, scheduled_post_date="2026-09-08")
+    service.moderate(tuesday.draft_id, "lock-week-approve-2", "approve", "tester")
+    service.publish_if_approved(tuesday.draft_id, "2026-09-08")
+    assert service.build_weekly_digest("2026-09-13", ["2026-09-07", "2026-09-08"])
+    return monday.draft_id
+
+
+def test_the_digest_rebuild_after_hide_does_not_hold_the_database_lock(
+    service: AINewsService, sample_raw_items, monkeypatch
+) -> None:
+    draft_id = _week_with_a_digest(service, sample_raw_items)
+    started, release = threading.Event(), threading.Event()
+    _slow_digest_text(service, monkeypatch, started, release)
+    failure: list[BaseException] = []
+
+    def hide() -> None:
+        try:
+            service.hide(draft_id, "lock-hide", "moderator")
+        except BaseException as exc:  # noqa: BLE001 - re-raised in the main thread
+            failure.append(exc)
+
+    worker = threading.Thread(target=hide, daemon=True)
+    worker.start()
+    assert started.wait(timeout=10), "hiding the post never reached the digest model"
+
+    acquired = service.db.lock.acquire(timeout=5)
+    if acquired:
+        service.db.lock.release()
+
+    release.set()
+    worker.join(timeout=15)
+
+    assert acquired, "db.lock was held across the digest rebuild"
+    assert not failure, failure
+    row = service.db.conn.execute(
+        "SELECT state, visibility, body_ru FROM weekly_summaries WHERE week_key = ?", ("2026-09-13",)
+    ).fetchone()
+    assert row["state"] == "awaiting_moderation" and row["visibility"] == "unpublished"
+    assert "Медленно" in row["body_ru"]
+
+
+def test_two_generations_never_interleave(service: AINewsService, sample_raw_items, monkeypatch) -> None:
+    """The generator keeps per-call state (prompt logs, the last review), so
+    model calls are serialised by the generator lock even though `db.lock` no
+    longer does it for them."""
+
+    draft_id = _week_with_a_digest(service, sample_raw_items)
+    started, release = threading.Event(), threading.Event()
+    _slow_digest_text(service, monkeypatch, started, release)
+
+    worker = threading.Thread(target=lambda: service.hide(draft_id, "lock-hide-2", "moderator"), daemon=True)
+    worker.start()
+    assert started.wait(timeout=10)
+
+    # A second generation must wait for the first one to finish...
+    assert not service.generation_lock.acquire(timeout=0.3), "a second generation could start mid-call"
+    # ...while a plain database reader gets through.
+    assert service.db.lock.acquire(timeout=5)
+    service.db.lock.release()
+
+    release.set()
+    worker.join(timeout=15)
+    assert service.generation_lock.acquire(timeout=5)
+    service.generation_lock.release()
+
+
+def test_generation_never_starts_under_the_database_lock(service: AINewsService) -> None:
+    """The lock order is generator -> database, never the other way round.
+
+    A `@synchronized` method that reaches the generator would take the locks in
+    the wrong order and could deadlock against a rebuild that is about to write
+    its result; the service refuses it outright instead."""
+
+    @synchronized
+    def rebuild_under_db_lock(self: AINewsService) -> str:
+        return self.build_weekly_digest("2026-09-13", ["2026-09-07"])
+
+    with pytest.raises(RuntimeError, match="db.lock"):
+        rebuild_under_db_lock(service)
