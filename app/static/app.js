@@ -6211,7 +6211,7 @@ function createCorrectionEditor(config) {
   async function saveDraftEdits() {
     if (config.isBusy() || editInFlight) return;
     if (!config.getSelectedId()) {
-      showToast(config.selectFirstMessage, "error");
+      showToast(config.selectFirstMessage(), "error");
       return;
     }
     if (!editFormIsDirty()) {
@@ -6415,7 +6415,7 @@ function coverSelectionIsDirty() {
 async function submitModeration(action, extras = null) {
   if (actionInFlight) return;
   if (!selectedDraftId) {
-    showToast("Select a draft from the queue first.", "error");
+    showToast(t("desk.selectFirst"), "error");
     return;
   }
   const payload = {
@@ -6465,7 +6465,7 @@ async function submitModeration(action, extras = null) {
       showToast(messages[action] || "Action completed.", "success");
     }
   } catch (error) {
-    showToast(`Action failed: ${error.message}`, "error");
+    showToast(t("desk.actionFailed", { detail: error.message }), "error");
   } finally {
     setActionBusy(false);
   }
@@ -6475,7 +6475,7 @@ async function generateDraftNow(allowSkippedDay = false) {
   if (actionInFlight) return;
   generationInFlight = true;
   setActionBusy(true);
-  showToast("Generating today's draft. This can take several minutes.", "info");
+  showToast(t("desk.generateStarted"), "info");
   try {
     const data = await apiFetch("/api/moderation/generate", {
       method: "POST",
@@ -6506,11 +6506,11 @@ async function generateDraftNow(allowSkippedDay = false) {
         await generateDraftNow(true);
         return;
       }
-      showToast("Off-schedule generation cancelled.", "info");
+      showToast(t("desk.generateCancelled"), "info");
       await loadPipeline();
       return;
     }
-    showToast(`Could not generate the draft: ${error.message}`, "error");
+    showToast(t("desk.generateFailed", { detail: error.message }), "error");
   } finally {
     generationInFlight = false;
     setActionBusy(false);
@@ -6521,7 +6521,7 @@ async function generateDraftNow(allowSkippedDay = false) {
 async function submitPublishNow() {
   if (actionInFlight) return;
   if (!selectedDraftId) {
-    showToast("Select a draft from the queue first.", "error");
+    showToast(t("desk.selectFirst"), "error");
     return;
   }
   setActionBusy(true);
@@ -6535,9 +6535,9 @@ async function submitPublishNow() {
     await loadPendingDrafts();
     await loadPublicWeek(currentWeekKey);
     await loadPipeline();
-    showToast("Story published.", "success");
+    showToast(t("desk.published"), "success");
   } catch (error) {
-    showToast(`Could not publish the story: ${error.message}`, "error");
+    showToast(t("desk.publishFailed", { detail: error.message }), "error");
   } finally {
     setActionBusy(false);
   }
@@ -6546,7 +6546,7 @@ async function submitPublishNow() {
 async function submitSchedule() {
   if (actionInFlight) return;
   if (!selectedDraftId) {
-    showToast("Select a draft from the queue first.", "error");
+    showToast(t("desk.selectFirst"), "error");
     return;
   }
   const publishAt = scheduleAtInput.value.trim();
@@ -6589,7 +6589,7 @@ async function submitSchedule() {
 async function submitUnschedule() {
   if (actionInFlight) return;
   if (!selectedDraftId) {
-    showToast("Select a draft from the queue first.", "error");
+    showToast(t("desk.selectFirst"), "error");
     return;
   }
   setActionBusy(true);
@@ -6821,13 +6821,13 @@ async function runExtraDigestReviewCycles() {
 async function submitDigestAction(action, extras = null) {
   if (digestActionInFlight) return;
   if (!selectedDigestKey) {
-    showToast("Select a week first.", "error");
+    showToast(t("digest.selectWeek"), "error");
     return;
   }
   const path = actionPaths[action] || action;
   setDigestBusy(true);
   if (action === "regenerate" || action === "regenerate_image") {
-    showToast("Rebuilding the digest. This can take several minutes.", "info");
+    showToast(t("digest.rebuildStarted"), "info");
   }
   try {
     if (
@@ -6867,7 +6867,7 @@ async function submitDigestAction(action, extras = null) {
     };
     showToast(messages[action] || "Digest action completed.", "success");
   } catch (error) {
-    showToast(`Digest action failed: ${error.message}`, "error");
+    showToast(t("digest.actionFailed", { detail: error.message }), "error");
   } finally {
     setDigestBusy(false);
   }
@@ -8708,7 +8708,7 @@ draftEditor = createCorrectionEditor({
   commentValue: () => commentInput.value.trim() || null,
   clearComment: () => { commentInput.value = ""; },
   roundsValue: () => reviewRoundsInput.value,
-  selectFirstMessage: "Select a draft from the queue first.",
+  selectFirstMessage: () => t("desk.selectFirst"),
   editRequestPrefix: "web-edit",
   selectRequestPrefix: "web-select-cover",
   async onSaved() {
@@ -8751,7 +8751,7 @@ digestEditor = createCorrectionEditor({
   commentValue: () => (digestComment.value || "").trim() || null,
   clearComment: () => { digestComment.value = ""; },
   roundsValue: () => digestReviewRoundsInput.value,
-  selectFirstMessage: "Select a week first.",
+  selectFirstMessage: () => t("digest.selectWeek"),
   editRequestPrefix: "web-digest-edit",
   selectRequestPrefix: "web-digest-select-cover",
   async onSaved() {

@@ -27,8 +27,8 @@ from app.api.web import BRAND_ASSETS  # noqa: E402
 # --- ceilings: lower them when the fix lands, never raise them --------------
 # 1: `topics.catalogueLede` quotes Russian stems as examples in its English text.
 EN_BODY_CYRILLIC_NODES_MAX = 1
-LITERAL_TOASTS_MAX = 13
-CONFIG_MESSAGE_LITERALS_MAX = 2
+LITERAL_TOASTS_MAX = 0
+CONFIG_MESSAGE_LITERALS_MAX = 0
 
 
 def _put_targets() -> list[str]:
