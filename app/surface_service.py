@@ -32,14 +32,13 @@ import uuid
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from functools import wraps
-from typing import Any, Callable, TypeVar, cast
+from typing import Any
 from urllib.parse import urlsplit
 
 from app.calendar_logic import week_key_for_date
 from app.config import Settings
 from app.content_generation import LLM_TEXT_PROVIDERS, generated_by_label
-from app.db import Database
+from app.db import Database, synchronized
 from app.material import (
     EDITORIAL_REVIEW_METADATA_KEYS,
     ENTITY_DIGEST,
@@ -88,7 +87,6 @@ logger = logging.getLogger(__name__)
 def _surface_owner(arguments: dict[str, Any]) -> str:
     return f"{arguments.get('surface_id')}:{arguments.get('entity_kind')}:{arguments.get('entity_key')}"
 
-ServiceMethod = TypeVar("ServiceMethod", bound=Callable[..., Any])
 
 # Messengers send a reader to the SPA archive. Dzen needs a resolvable
 # `/news/{slug}` page of its own, so it does not share this set.
@@ -106,7 +104,6 @@ STATE_CLAIMED = "claimed"
 STATE_PUBLISHED = "published"
 STATE_FAILED = "failed"
 STATE_RETRACTED = "retracted"
-
 
 
 ADAPTATION_PENDING = "pending"
@@ -221,15 +218,6 @@ SURFACE_ACTIONS: dict[str, tuple[str, ...]] = {
     STATE_FAILED: ("publish", "schedule", "adapt", "edit"),
     STATE_RETRACTED: ("publish", "schedule", "adapt", "edit"),
 }
-
-
-def synchronized(method: ServiceMethod) -> ServiceMethod:
-    @wraps(method)
-    def wrapper(self: "SurfaceService", *args: Any, **kwargs: Any) -> Any:
-        with self.db.lock:
-            return method(self, *args, **kwargs)
-
-    return cast(ServiceMethod, wrapper)
 
 
 def publication_slug(post_date: str, key: str) -> str:

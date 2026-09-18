@@ -5,14 +5,42 @@ import json
 import sqlite3
 import threading
 from datetime import datetime
+from functools import wraps
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Callable, Iterable, TypeVar
 
 from app.migrations import apply_pending
 from app.models import NormalizedNewsItem
 from app.time_utils import as_utc_naive, local_date_from_utc, utc_now_naive
 from app.usage_pricing import BUILTIN_RATES, Rate, cost_for, select_rates
 from app.usage_tracking import UsageRecord
+
+LockedMethod = TypeVar("LockedMethod", bound=Callable[..., Any])
+
+# Per-thread depth of `db.lock` (here) and of the service's generator lock
+# (`app.service.generating`), so a generation *starting* under `db.lock` can be
+# told from a nested call and refused: the lock order is generator -> database.
+lock_state = threading.local()
+
+
+def synchronized(method: LockedMethod) -> LockedMethod:
+    """Run the method under `self.db.lock`: the database, and nothing slower.
+
+    For any object with a `db` attribute holding a `Database`. One definition
+    for the service and its collaborators, so the rule it carries -- no
+    network call under this lock -- is read in one place.
+    """
+
+    @wraps(method)
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        with self.db.lock:
+            lock_state.db_depth = getattr(lock_state, "db_depth", 0) + 1
+            try:
+                return method(self, *args, **kwargs)
+            finally:
+                lock_state.db_depth -= 1
+
+    return wrapper  # type: ignore[return-value]
 
 
 class Database:

@@ -36,7 +36,7 @@ from app.content_generation import (
     ContentGenerator,
     ensure_prefixed_headline,
 )
-from app.db import Database
+from app.db import Database, lock_state, synchronized  # noqa: F401 -- `synchronized` is re-exported for the tests
 from app.dedup import (
     MAX_RU_PERCENT,
     MIN_RU_PERCENT,
@@ -229,26 +229,6 @@ DESK_STATES: tuple[str, ...] = (
 )
 
 
-# Per-thread depth of the two locks below, so `generating` can tell a nested
-# call (fine) from a generation *starting* under `db.lock` (refused).
-_lock_state = threading.local()
-
-
-def synchronized(method: ServiceMethod) -> ServiceMethod:
-    """Run the method under `db.lock`: the database, and nothing slower."""
-
-    @wraps(method)
-    def wrapper(self: "AINewsService", *args: object, **kwargs: object) -> Any:
-        with self.db.lock:
-            _lock_state.db_depth = getattr(_lock_state, "db_depth", 0) + 1
-            try:
-                return method(self, *args, **kwargs)
-            finally:
-                _lock_state.db_depth -= 1
-
-    return wrapper  # type: ignore[return-value]
-
-
 def generating(method: ServiceMethod) -> ServiceMethod:
     """Run the method under `generation_lock`: one model conversation at a time.
 
@@ -263,18 +243,18 @@ def generating(method: ServiceMethod) -> ServiceMethod:
 
     @wraps(method)
     def wrapper(self: "AINewsService", *args: object, **kwargs: object) -> Any:
-        depth = getattr(_lock_state, "gen_depth", 0)
-        if depth == 0 and getattr(_lock_state, "db_depth", 0) > 0:
+        depth = getattr(lock_state, "gen_depth", 0)
+        if depth == 0 and getattr(lock_state, "db_depth", 0) > 0:
             raise RuntimeError(
                 f"{method.__name__}: a generation must not start under db.lock; "
                 "the lock order is generation_lock -> db.lock"
             )
         with self.generation_lock:
-            _lock_state.gen_depth = depth + 1
+            lock_state.gen_depth = depth + 1
             try:
                 return method(self, *args, **kwargs)
             finally:
-                _lock_state.gen_depth = depth
+                lock_state.gen_depth = depth
 
     return wrapper  # type: ignore[return-value]
 
