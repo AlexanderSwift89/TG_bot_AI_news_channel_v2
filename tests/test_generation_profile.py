@@ -77,6 +77,13 @@ def client_for(service: AINewsService) -> TestClient:
     return TestClient(build_app(settings=service.settings, service=service))
 
 
+def signed_client_for(service: AINewsService, signed_client) -> TestClient:
+    """A client signed in as the administrator: saving or activating a profile
+    is a named person's act (registry N-12, tier 2), the token no longer does it."""
+
+    return signed_client(build_app(settings=service.settings, service=service), service)
+
+
 def preset_payload(**overrides) -> dict[str, object]:
     """A minimal valid preset, so each test states only what it is about."""
     base: dict[str, object] = {
@@ -687,9 +694,9 @@ def test_hydrate_clamps_gigachat_temperature_off_the_floor() -> None:
     assert filled.id == "p"
 
 
-def test_an_invalid_profile_is_refused_with_422_and_the_russian_reason() -> None:
+def test_an_invalid_profile_is_refused_with_422_and_the_russian_reason(signed_client) -> None:
     service = build_service(tuning_settings())
-    client = client_for(service)
+    client = signed_client_for(service, signed_client)
 
     response = client.post(
         PROFILE_URL,
@@ -701,9 +708,9 @@ def test_an_invalid_profile_is_refused_with_422_and_the_russian_reason() -> None
     assert "не может быть больше 2" in response.json()["detail"]
 
 
-def test_activating_an_unknown_preset_is_refused_with_422() -> None:
+def test_activating_an_unknown_preset_is_refused_with_422(signed_client) -> None:
     service = build_service(tuning_settings())
-    client = client_for(service)
+    client = signed_client_for(service, signed_client)
 
     response = client.post(
         f"{PROFILE_URL}/activate", json={"preset_id": "ghost"}, headers=AUTH_HEADERS
@@ -713,10 +720,10 @@ def test_activating_an_unknown_preset_is_refused_with_422() -> None:
     assert "отсутствует в списке" in response.json()["detail"]
 
 
-def test_the_provider_endpoint_still_answers_with_a_profile_saved() -> None:
+def test_the_provider_endpoint_still_answers_with_a_profile_saved(signed_client) -> None:
     """The old contract is untouched; the preset name is only added beside it."""
     service = build_service(tuning_settings())
-    client = client_for(service)
+    client = signed_client_for(service, signed_client)
     client.post(
         PROFILE_URL,
         json={"active_preset_id": "warm", "presets": [preset_payload()]},
@@ -1068,7 +1075,7 @@ def test_a_locked_text_engine_uses_the_configured_model_not_the_stored_one() -> 
     assert service.generation_profile()["effective_models"]["deepseek"] == "deepseek-v4-flash"
 
 
-def test_activating_without_the_applied_engine_key_is_a_conflict() -> None:
+def test_activating_without_the_applied_engine_key_is_a_conflict(signed_client) -> None:
     service = build_service(tuning_settings(deepseek_api_key=""))
     service.update_generation_profile(
         {
@@ -1083,7 +1090,7 @@ def test_activating_without_the_applied_engine_key_is_a_conflict() -> None:
         },
         actor="moderator",
     )
-    client = client_for(service)
+    client = signed_client_for(service, signed_client)
 
     response = client.post(
         f"{PROFILE_URL}/activate", json={"preset_id": "warm"}, headers=AUTH_HEADERS
@@ -1093,7 +1100,7 @@ def test_activating_without_the_applied_engine_key_is_a_conflict() -> None:
     assert "has no API key configured" in response.json()["detail"]
 
 
-def test_activating_a_locked_text_engine_without_its_key_is_accepted() -> None:
+def test_activating_a_locked_text_engine_without_its_key_is_accepted(signed_client) -> None:
     service = build_service(tuning_settings(deepseek_api_key=""))
     service.update_generation_profile(
         {
@@ -1108,7 +1115,7 @@ def test_activating_a_locked_text_engine_without_its_key_is_accepted() -> None:
         },
         actor="moderator",
     )
-    client = client_for(service)
+    client = signed_client_for(service, signed_client)
 
     response = client.post(
         f"{PROFILE_URL}/activate", json={"preset_id": "warm"}, headers=AUTH_HEADERS

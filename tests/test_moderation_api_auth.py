@@ -297,7 +297,7 @@ def test_ops_endpoints_require_auth(settings, service) -> None:
     assert with_auth.json()["state"] == "awaiting_moderation"
 
 
-def test_approve_after_sla_still_allowed(settings, service, sample_raw_items) -> None:
+def test_approve_after_sla_still_allowed(settings, service, sample_raw_items, signed_client) -> None:
     draft = service.ingest_and_prepare(sample_raw_items)
     service.db.conn.execute(
         "UPDATE post_drafts SET moderation_deadline_at = ? WHERE draft_id = ?",
@@ -307,7 +307,7 @@ def test_approve_after_sla_still_allowed(settings, service, sample_raw_items) ->
         ),
     )
     service.db.conn.commit()
-    client = TestClient(build_app(settings=settings, service=service))
+    client = signed_client(build_app(settings=settings, service=service), service)
 
     response = client.post(
         f"/api/moderation/{draft.draft_id}/approve",
@@ -373,13 +373,13 @@ def test_api_exposes_allowed_actions_and_titled_sources(
     assert all(link["title"] != link["url"] for link in item["source_links"])
 
 
-def test_repeated_status_action_returns_clear_conflict(
-    settings,
+def test_repeated_status_action_returns_clear_conflict(settings,
     service,
     sample_raw_items,
+    signed_client,
 ) -> None:
     draft = service.ingest_and_prepare(sample_raw_items)
-    client = TestClient(build_app(settings=settings, service=service))
+    client = signed_client(build_app(settings=settings, service=service), service)
     headers = {"X-Moderator-Token": settings.moderator_token}
     first = client.post(
         f"/api/moderation/{draft.draft_id}/approve",
@@ -398,10 +398,10 @@ def test_repeated_status_action_returns_clear_conflict(
     assert repeated.json()["detail"] == "publication is already in status 'approved'"
 
 
-def test_publish_endpoint_disables_repeated_publication(
-    settings,
+def test_publish_endpoint_disables_repeated_publication(settings,
     service,
     sample_raw_items,
+    signed_client,
 ) -> None:
     draft = service.ingest_and_prepare(sample_raw_items)
     service.moderate(
@@ -410,7 +410,7 @@ def test_publish_endpoint_disables_repeated_publication(
         action="approve",
         actor="moderator",
     )
-    client = TestClient(build_app(settings=settings, service=service))
+    client = signed_client(build_app(settings=settings, service=service), service)
     headers = {"X-Moderator-Token": settings.moderator_token}
     first = client.post(
         f"/api/moderation/{draft.draft_id}/publish",

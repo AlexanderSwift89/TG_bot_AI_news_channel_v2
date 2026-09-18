@@ -163,8 +163,8 @@ def test_provider_selection_is_persisted_and_restored_after_restart(tmp_path) ->
     assert restarted.provider_settings()["content_provider"] == "deepseek"
 
 
-def test_provider_without_credentials_is_rejected(settings, service) -> None:
-    client = TestClient(build_app_for(settings, service))
+def test_provider_without_credentials_is_rejected(settings, service, signed_client) -> None:
+    client = signed_client(build_app_for(settings, service), service)
 
     response = client.post(
         "/api/moderation/providers",
@@ -177,8 +177,8 @@ def test_provider_without_credentials_is_rejected(settings, service) -> None:
     assert service.generator.resolve_content_provider() == "local"
 
 
-def test_unsupported_provider_value_is_rejected(settings, service) -> None:
-    client = TestClient(build_app_for(settings, service))
+def test_unsupported_provider_value_is_rejected(settings, service, signed_client) -> None:
+    client = signed_client(build_app_for(settings, service), service)
 
     response = client.post(
         "/api/moderation/providers",
@@ -209,8 +209,8 @@ def test_provider_endpoint_reports_labels_and_credit_line(settings, service) -> 
     assert {item["value"]: item["label"] for item in payload["image_options"]}["yandexart"] == "Alice AI ART"
 
 
-def test_empty_provider_update_is_rejected(settings, service) -> None:
-    client = TestClient(build_app_for(settings, service))
+def test_empty_provider_update_is_rejected(settings, service, signed_client) -> None:
+    client = signed_client(build_app_for(settings, service), service)
 
     response = client.post("/api/moderation/providers", json={}, headers=AUTH_HEADERS)
 

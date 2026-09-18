@@ -11,7 +11,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
-from app.api.auth import AuthContext, moderator_auth
+from app.api.auth import AuthContext, moderator_account_auth, moderator_auth
 from app.api.deps import get_service, get_settings
 from app.api.errors import moderation_error_status
 from app.config import Settings
@@ -19,6 +19,12 @@ from app.content_generation import generated_by_label, provider_label
 from app.dedup import MAX_RU_PERCENT, MIN_RU_PERCENT
 from app.generation_models import merged_catalogue
 from app.service import AINewsService
+
+# Tier 2 of narrowing the operations token (registry N-12): an editorial
+# decision that changes what the site shows -- and the desk's own settings --
+# is taken by a named person. `moderator_account_auth` refuses the shared
+# `X-Moderator-Token`; the break-glass path stays `/ops/publish-approved`,
+# which publishes only what a person has already approved.
 
 router = APIRouter()
 
@@ -213,7 +219,7 @@ def moderation_providers(
 @router.post("/api/moderation/providers")
 def moderation_providers_update(
     payload: ProviderSettingsRequest,
-    auth: AuthContext = Depends(moderator_auth),
+    auth: AuthContext = Depends(moderator_account_auth),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     if payload.content_provider is None and payload.image_provider is None:
@@ -244,7 +250,7 @@ def moderation_generation_profile(
 @router.post("/api/moderation/generation/profile")
 def moderation_generation_profile_update(
     payload: GenerationProfileRequest,
-    auth: AuthContext = Depends(moderator_auth),
+    auth: AuthContext = Depends(moderator_account_auth),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     try:
@@ -264,7 +270,7 @@ def moderation_generation_profile_update(
 @router.post("/api/moderation/generation/profile/activate")
 def moderation_generation_profile_activate(
     payload: ActivatePresetRequest,
-    auth: AuthContext = Depends(moderator_auth),
+    auth: AuthContext = Depends(moderator_account_auth),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     try:
@@ -286,7 +292,7 @@ def moderation_generation_profile_activate(
 
 @router.post("/api/moderation/generation/profile/reset")
 def moderation_generation_profile_reset(
-    auth: AuthContext = Depends(moderator_auth),
+    auth: AuthContext = Depends(moderator_account_auth),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     return {
@@ -321,7 +327,7 @@ def moderation_topics(
 @router.post("/api/moderation/topics")
 def moderation_topics_update(
     payload: TopicPlanRequest,
-    auth: AuthContext = Depends(moderator_auth),
+    auth: AuthContext = Depends(moderator_account_auth),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     try:
@@ -338,7 +344,7 @@ def moderation_topics_update(
         ) from exc
     return {"message": "topic plan updated", **result}
 
-@router.post("/api/moderation/topics/reset", dependencies=[Depends(moderator_auth)])
+@router.post("/api/moderation/topics/reset", dependencies=[Depends(moderator_account_auth)])
 def moderation_topics_reset(
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:

@@ -316,7 +316,13 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # adapt, review, publish, unschedule, retract) moved to the named-moderator
     # gate -- registry N-12, tier 1. A shared secret in .env must not be able
     # to post to, or delete from, a public channel.
-    assert counts[frozenset({"moderator_auth"})] == 64
+    # 48: tier 2 -- the editorial decisions that change what the site shows
+    # (approve, publish, unpublish, hide and edit of a draft and of a digest)
+    # and the desk's settings (providers, the tuning profile with activate and
+    # reset, the topic plan with reset) moved to the named-moderator gate too.
+    # The break-glass path is `/ops/publish-approved`, which publishes only
+    # what a person has already approved.
+    assert counts[frozenset({"moderator_auth"})] == 48
     # 31 ungated: the public feed, the health probes, the static assets,
     # `/api/images/{image_id}` -- which serves cover bytes (GET and HEAD) and is
     # deliberately open, the cover being part of every published post -- and the
@@ -338,8 +344,9 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     assert counts[frozenset({"account_auth", "admin_auth"})] == 16
     # The four spend reads (tiles, summary, chart series, rates) are the first
     # routes on the named-moderator gate: a moderator sees their own bill, the
-    # ownerless operations token sees none.
-    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 10
+    # ownerless operations token sees none. 26 = 10 plus the sixteen tier-2
+    # routes named above.
+    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 26
 
 
 def test_the_admin_gate_always_carries_its_base_gate(app) -> None:

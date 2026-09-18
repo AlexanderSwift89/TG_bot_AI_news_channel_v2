@@ -12,7 +12,7 @@ from time import time_ns
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from app.api.auth import AuthContext, moderator_auth
+from app.api.auth import AuthContext, moderator_account_auth, moderator_auth
 from app.api.deps import get_serializers, get_service, get_settings
 from app.api.errors import moderation_error_status
 from app.api.requests import (
@@ -310,15 +310,24 @@ def moderation_generate_now(
 # Same shape as the digest state actions above, and registered the same way:
 # concrete paths in a loop, through a factory so the closure captures each
 # action rather than the last one.
+# Tier 2 of narrowing the operations token (registry N-12): an editorial
+# decision that changes what the site shows -- and the desk's own settings --
+# is taken by a named person. `moderator_account_auth` refuses the shared
+# `X-Moderator-Token`; the break-glass path stays `/ops/publish-approved`,
+# which publishes only what a person has already approved.
+SIGNED_DECISIONS = frozenset({"approve"})
+
 DRAFT_DECISION_ACTIONS = ("approve", "reject", "regenerate")
 
 
 def _register_draft_decision(action: str) -> None:
+    gate = moderator_account_auth if action in SIGNED_DECISIONS else moderator_auth
+
     @router.post(f"/api/moderation/{{draft_id}}/{action}")
     def _draft_decision_route(
         draft_id: str,
         payload: ModerationActionRequest,
-        auth: AuthContext = Depends(moderator_auth),
+        auth: AuthContext = Depends(gate),
         service: AINewsService = Depends(get_service),
     ) -> dict[str, object]:
         return _apply_moderation_decision(service, draft_id=draft_id, action=action, payload=payload, auth=auth)
@@ -461,7 +470,7 @@ def moderation_select_image(
 def moderation_edit_draft(
     draft_id: str,
     payload: DraftEditRequest,
-    auth: AuthContext = Depends(moderator_auth),
+    auth: AuthContext = Depends(moderator_account_auth),
     service: AINewsService = Depends(get_service),
     serializers: Serializers = Depends(get_serializers),
 ) -> dict[str, object]:
@@ -591,7 +600,7 @@ def moderation_reopen(
 def moderation_publish_now(
     draft_id: str,
     payload: PublishNowRequest,
-    auth: AuthContext = Depends(moderator_auth),
+    auth: AuthContext = Depends(moderator_account_auth),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     current = service.db.conn.execute(
@@ -693,7 +702,7 @@ def moderation_unschedule(
 def moderation_unpublish(
     draft_id: str,
     payload: UnpublishRequest,
-    auth: AuthContext = Depends(moderator_auth),
+    auth: AuthContext = Depends(moderator_account_auth),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     request_id = payload.request_id or f"web-unpublish-{time_ns()}"
@@ -720,7 +729,7 @@ def moderation_unpublish(
 def moderation_hide(
     draft_id: str,
     payload: ModerationActionRequest,
-    auth: AuthContext = Depends(moderator_auth),
+    auth: AuthContext = Depends(moderator_account_auth),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     request_id = payload.request_id or f"web-hide-{time_ns()}"

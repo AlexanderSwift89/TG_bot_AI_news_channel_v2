@@ -13,7 +13,7 @@ from time import time_ns
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from app.api.auth import AuthContext, moderator_auth
+from app.api.auth import AuthContext, moderator_account_auth, moderator_auth
 from app.api.deps import get_serializers, get_service
 from app.api.errors import moderation_error_status
 from app.api.requests import DraftEditRequest, ModerationActionRequest, ReviewAgainRequest, SelectCoverRequest
@@ -95,16 +95,26 @@ def _digest_action_response(
 # a single `{action}` path parameter would have turned an unknown action from
 # a 404 into a 400, and would sit next to the literal siblings under
 # `/api/moderation/` where shadowing is a real hazard.
+# Tier 2 of narrowing the operations token (registry N-12): an editorial
+# decision that changes what the site shows -- and the desk's own settings --
+# is taken by a named person. `moderator_account_auth` refuses the shared
+# `X-Moderator-Token`; the break-glass path stays `/ops/publish-approved`,
+# which publishes only what a person has already approved.
+SIGNED_DECISIONS = frozenset({"approve", "publish", "unpublish", "hide"})
+
 DIGEST_STATE_ACTIONS = ("approve", "publish", "reject", "unpublish", "hide", "restore", "reopen")
+
 
 def _register_digest_state_action(action: str) -> None:
     # A factory, not a bare loop body: Python binds a closed-over loop
     # variable late, so every route would otherwise answer for the last action.
+    gate = moderator_account_auth if action in SIGNED_DECISIONS else moderator_auth
+
     @router.post(f"/api/moderation/digests/{{week_key}}/{action}")
     def _digest_state_route(
         week_key: str,
         payload: ModerationActionRequest,
-        auth: AuthContext = Depends(moderator_auth),
+        auth: AuthContext = Depends(gate),
         service: AINewsService = Depends(get_service),
         serializers: Serializers = Depends(get_serializers),
     ) -> dict[str, object]:
@@ -214,7 +224,7 @@ def moderation_digest_select_image(
 def moderation_digest_edit(
     week_key: str,
     payload: DraftEditRequest,
-    auth: AuthContext = Depends(moderator_auth),
+    auth: AuthContext = Depends(moderator_account_auth),
     service: AINewsService = Depends(get_service),
     serializers: Serializers = Depends(get_serializers),
 ) -> dict[str, object]:

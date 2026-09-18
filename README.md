@@ -160,7 +160,7 @@ Canonical Stage 1 API:
 - `GET /api/moderation/{draft_id}/prompts` - content/image prompt audit log for a draft.
 - `GET /api/pipeline/status/latest`, `GET /api/pipeline/status/{run_id}` - stage status. Stage 1 limitation: `run_id` is echoed, but status is reconstructed from the newest draft; runs are not persisted or looked up by ID.
 
-Compatibility/operations endpoints: `GET /feed`, `GET /moderation/drafts`, `GET /moderation/events/{draft_id}`, `POST /moderation/decision`, `POST /ops/ingest`, `POST /ops/publish-approved`, and `POST /ops/scheduler/tick`. All moderation and ops calls accept the same `MODERATOR_TOKEN` via `X-Moderator-Token`; the example/default value is `change-me-token`.
+Compatibility/operations endpoints: `GET /feed`, `GET /moderation/drafts`, `GET /moderation/events/{draft_id}`, `POST /moderation/decision`, `POST /ops/ingest`, `POST /ops/publish-approved`, and `POST /ops/scheduler/tick`. The ops calls, the reads and the legacy routes accept `MODERATOR_TOKEN` via `X-Moderator-Token` (example/default `change-me-token`). The editorial decisions that change what the site shows -- `approve`, `publish`, `unpublish`, `hide` and `edit` of a draft and of a digest -- and the desk's settings (`providers`, `generation/profile*`, `topics*`) take a signed-in moderator session and refuse the token with `403`, like the six surface writes above; the token's break-glass path is `POST /ops/publish-approved`, which publishes only what a person has already approved.
 
 ## Access and audit
 
@@ -222,7 +222,7 @@ grants them rights.
 - **Registration grants nothing.** A registered account is a `guest` until an administrator acts
   on its request, and every editorial route requires the `moderator` permission rather than just
   a session.
-- Locked out? `X-Moderator-Token` still reaches the operations endpoints, and
+- Locked out? `X-Moderator-Token` still reaches the operations endpoints (`/ops/*`, the reads, `reject`/`reopen`/`regenerate`), and
   `python -m scripts.manage_moderator` works directly against the database on the server.
 
 Everything that has to be set by hand — the administrator's password hash, the Postbox

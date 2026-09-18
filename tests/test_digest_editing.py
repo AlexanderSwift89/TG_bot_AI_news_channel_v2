@@ -363,17 +363,19 @@ def test_an_oversized_digest_recommendation_is_refused(
         )
 
 
-def test_the_console_edits_a_digest_over_http(
-    settings,
+def test_the_console_edits_a_digest_over_http(settings,
     service: AINewsService,
     sample_raw_items,
+    signed_client,
 ) -> None:
     build_digest(service, sample_raw_items)
-    client = TestClient(build_app(settings=settings, service=service))
+    client = signed_client(build_app(settings=settings, service=service), service)
     headers = {"X-Moderator-Token": settings.moderator_token}
     path = f"/api/moderation/digests/{WEEK_KEY}/edit"
 
-    assert client.post(path, json={}).status_code == 401
+    # Anonymous is refused; the operations token is too (registry N-12, tier 2): editing is a person's act.
+    assert TestClient(client.app).post(path, json={}).status_code == 401
+    assert TestClient(client.app).post(path, json={}, headers={"X-Moderator-Token": settings.moderator_token}).status_code == 403
 
     response = client.post(
         path,
@@ -398,11 +400,11 @@ def test_the_console_edits_a_digest_over_http(
     assert payload["item"]["manual_edit_count"] == "1"
 
 
-def test_editing_an_unknown_digest_is_a_404(
-    settings,
+def test_editing_an_unknown_digest_is_a_404(settings,
     service: AINewsService,
+    signed_client,
 ) -> None:
-    client = TestClient(build_app(settings=settings, service=service))
+    client = signed_client(build_app(settings=settings, service=service), service)
     response = client.post(
         "/api/moderation/digests/2026-08-16/edit",
         headers={"X-Moderator-Token": settings.moderator_token},

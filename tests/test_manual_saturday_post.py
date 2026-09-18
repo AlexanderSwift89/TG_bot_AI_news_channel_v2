@@ -177,13 +177,13 @@ def test_published_saturday_post_appears_in_its_week_and_digest(
     assert saturday_body in digest_body
 
 
-def test_generate_endpoint_creates_the_saturday_post_only_when_asked(
-    settings,
+def test_generate_endpoint_creates_the_saturday_post_only_when_asked(settings,
     service: AINewsService,
     monkeypatch,
+    signed_client,
 ) -> None:
     monkeypatch.setattr(service, "_resolve_local_now", lambda value=None: saturday_now(service))
-    client = TestClient(build_app(settings=settings, service=service))
+    client = signed_client(build_app(settings=settings, service=service), service)
     headers = {"X-Moderator-Token": settings.moderator_token}
 
     refused = client.post("/api/moderation/generate", headers=headers, json={})
