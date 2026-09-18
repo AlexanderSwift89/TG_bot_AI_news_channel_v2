@@ -338,3 +338,37 @@ def test_a_version_without_a_fingerprint_is_not_reported_stale(
     )
     surface_service.db.conn.commit()
     assert surfaces.describe(max_surface, "post", approved_draft.draft_id)["stale"] is False
+
+
+# --- E. disabling a surface means stop, not hide ------------------------------
+
+
+def test_disabling_a_surface_cancels_its_scheduled_publications(
+    surface_service: AINewsService, max_surface: str, approved_draft, counting
+) -> None:
+    """A disabled surface used to keep its rows `scheduled`; re-enabling it a
+    week later fired every overdue one at once. Now disabling takes them off
+    the calendar, and the account says how many it would take."""
+
+    surfaces = surface_service.surfaces
+    surfaces.schedule(
+        surface_id=max_surface, entity_kind="post", entity_key=approved_draft.draft_id,
+        publish_at=utc_now_naive() + timedelta(days=7),
+    )
+    account = surfaces.serialize_account(surfaces.account(max_surface))
+    assert account["pending_count"] == 1
+
+    surfaces.save_account(
+        surface_id=max_surface, kind="max", title=account["title"], enabled=False,
+        config=account["config"], secrets=None, actor="admin",
+    )
+    record = surfaces._record(max_surface, "post", approved_draft.draft_id)
+    assert record["state"] == "idle"
+    assert record["scheduled_at"] is None
+
+    surfaces.save_account(
+        surface_id=max_surface, kind="max", title=account["title"], enabled=True,
+        config=account["config"], secrets=None, actor="admin",
+    )
+    surfaces.dispatch_due(now=utc_now_naive() + timedelta(days=8))
+    assert counting.deliveries == 0

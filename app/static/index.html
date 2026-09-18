@@ -4553,6 +4553,9 @@
         "surfaces.statusOk": "связь есть",
         "surfaces.statusFailed": "ошибка связи",
         "surfaces.statusUnverified": "связь не проверена",
+        "surfaces.disabledBadge": "отключена",
+        "surfaces.configure": "Настроить",
+        "surfaces.confirmDisable": "Отключить поверхность? Запланированные публикации ({count}) будут сняты с календаря; после включения их придётся назначить заново.",
         "surfaces.saved": "Сохранено.",
         "surfaces.deleted": "Поверхность удалена.",
         "surfaces.adaptingFor": "Адаптируем текст для {surface}…",
@@ -5408,6 +5411,9 @@
         "surfaces.statusOk": "connection works",
         "surfaces.statusFailed": "connection failed",
         "surfaces.statusUnverified": "connection not tested",
+        "surfaces.disabledBadge": "disabled",
+        "surfaces.configure": "Configure",
+        "surfaces.confirmDisable": "Disable the surface? Its scheduled publications ({count}) will be taken off the calendar; after re-enabling they have to be scheduled again.",
         "surfaces.saved": "Saved.",
         "surfaces.deleted": "Surface deleted.",
         "surfaces.adaptingFor": "Adapting the text for {surface}…",
@@ -7279,6 +7285,12 @@
             : "surface-badge";
         badge.textContent = t(statusKey);
         head.append(name, badge);
+        if (!account.enabled) {
+          const off = document.createElement("span");
+          off.className = "surface-badge";
+          off.textContent = t("surfaces.disabledBadge");
+          head.append(off);
+        }
         row.append(head);
 
         if (account.status_detail) {
@@ -7299,7 +7311,7 @@
         const edit = document.createElement("button");
         edit.type = "button";
         edit.className = "btn";
-        edit.textContent = t("surfaces.save");
+        edit.textContent = t("surfaces.configure");
         edit.addEventListener("click", () => openSurfaceAccountDialog(account.kind, account));
         actions.append(edit);
         row.append(actions);
@@ -7594,6 +7606,11 @@
         accountSave.addEventListener("click", async () => {
           const payload = collectSurfaceAccountForm();
           const account = surfaceAccountContext.account;
+          // Disabling cancels the scheduled publications; say how many.
+          if (account && account.enabled && !payload.enabled && (account.pending_count || 0) > 0
+            && !window.confirm(t("surfaces.confirmDisable", { count: account.pending_count }))) {
+            return;
+          }
           const path = account
             ? "/api/surfaces/" + encodeURIComponent(account.surface_id)
             : "/api/surfaces";

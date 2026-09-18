@@ -558,6 +558,9 @@ class SurfaceService:
             "has_secret": bool(row["secret_ciphertext"]),
             "status": str(row["status"] or "unverified"),
             "status_detail": str(row["status_detail"] or ""),
+            # Scheduled publications waiting on this surface: what "disable"
+            # would cancel, and what the console asks about before it does.
+            "pending_count": self._pending_count(str(row["surface_id"])),
             "status_checked_at": str(row["status_checked_at"] or ""),
             "delivery": spec.delivery if spec else "push",
             "body_limit": spec.body_limit if spec else 0,
@@ -646,6 +649,8 @@ class SurfaceService:
                  now if secrets is not None else existing["secret_updated_at"],
                  now, 1 if secrets is not None else 0, target_id),
             )
+        if not enabled:
+            self._disarm_surface(target_id)
         self.db.conn.commit()
         record_event(
             self.db, EVENT_SURFACE_SAVED, OUTCOME_SUCCESS, account_id=actor,
@@ -653,6 +658,33 @@ class SurfaceService:
             payload={"surface_id": target_id, "credentials_changed": secrets is not None},
         )
         return self.serialize_account(self.account(target_id))
+
+    def _pending_count(self, surface_id: str) -> int:
+        row = self.db.conn.execute(
+            "SELECT COUNT(*) FROM surface_publications WHERE surface_id = ? AND state = ?",
+            (surface_id, STATE_SCHEDULED),
+        ).fetchone()
+        return int(row[0]) if row else 0
+
+    def _disarm_surface(self, surface_id: str) -> int:
+        """Cancel every scheduled publication on one surface.
+
+        Disabling used to hide the surface from the desk while its rows stayed
+        `scheduled`; re-enabling a week later fired every overdue one at once
+        (`_due_ids` is `scheduled_at <= now`). "Disable" now means stop.
+        """
+
+        now = utc_now_naive().isoformat()
+        cursor = self.db.conn.execute(
+            """
+            UPDATE surface_publications
+            SET state = CASE WHEN external_id IS NULL OR external_id = '' THEN ? ELSE ? END,
+                scheduled_at = NULL, next_attempt_at = NULL, updated_at = ?
+            WHERE surface_id = ? AND state = ?
+            """,
+            (STATE_IDLE, STATE_PUBLISHED, now, surface_id, STATE_SCHEDULED),
+        )
+        return cursor.rowcount or 0
 
     @synchronized
     def delete_account(self, surface_id: str, actor: str) -> None:
