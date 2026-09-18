@@ -359,14 +359,14 @@
 Состояние на 2026-09-18, ветка `refactor/stage1.1` (70 коммитов над `main`): волны 1–4 закрыты в
 репозиторной части; из волны 5 сделаны 5.1, 5.2–5.3, 5.6 (транспорт: `build_app` — composition root),
 5.4/5.6 (сервис: `EditorialSettings`, `CoverStore`, `DraftStore`, `DigestDesk`, `DraftDesk`, `SitePublisher`), 5.5 (часть:
-`PeriodicJob` + метки в `/readyz`), 5.7 (N-16 целиком), 5.8 (N-17), 5.11 F1–F4 + F3b + F6 (`ApiError`).
-Журнал — `docs/review/refactoring-log-stage1.1.md`.
+`PeriodicJob` + метки в `/readyz`), 5.7 (N-16 целиком), 5.8 (N-17), 5.11 F1–F4 + F3b + F6 + F7,
+5.12 (ярус 2). Журнал — `docs/review/refactoring-log-stage1.1.md`.
 
 1. 5.2 `app/queries/{public,desk,digests}.py` — SELECT из роутеров и десков — L по ≤ M — `Registry: N-24`
 2. 6.7 `code` рядом с `detail` + `t("error."+code)` поверх `ApiError` — M — `Registry: N-34`
-3. 5.11 F7: 13 литеральных тостов и 8 загрузчиков, глотающих ошибку — M — `Registry: R-27, 06-1.1-06`
-4. 5.12 Ярус 2 сужения ops-токена — S/M — `Registry: N-12`
-5. 5.10 Промпты: снапшот → константы → `app/prompts/` — M — `Registry: R-50`
+3. 5.10 Промпты: снапшот → константы → `app/prompts/` — M — `Registry: R-50`
+4. 5.11 F10 ES-модули по областям → строгая CSP (Metrika — инлайн) — L — `Registry: N-33`
+5. 5.12 Ярус 3 (`regenerate*`, `review` под учётной записью) — S — по решению владельца — `Registry: N-12`
 6. 6.1–6.2 OpenSpec: `spec-consolidation-v1`, архивация — L — `Registry: N-35, N-36, N-37`
 7. 6.4 `CHANGELOG.md`; README ≤ 200 строк RU — после решения владельца по языку — M — `Registry: N-38`
 
