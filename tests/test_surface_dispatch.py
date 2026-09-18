@@ -15,10 +15,9 @@ import pytest
 from app.service import AINewsService
 from app.surface_service import (
     STATE_CLAIMED,
-    STATE_IDLE,
     STATE_FAILED,
+    STATE_IDLE,
     STATE_PUBLISHED,
-    STATE_SCHEDULED,
 )
 from app.surfaces.base import (
     PublicationReceipt,

@@ -44,11 +44,38 @@ dev = [
   # pytest 9, so that ceiling made a fresh `pip install -e ".[dev]"` install a
   # major version older than the one anything is tested against.
   "pytest>=8.4.0,<10",
+  # The gates CI runs (see .github/workflows/ci.yml): the linter with the
+  # rules the codebase already satisfies, and coverage with a floor at the
+  # level measured on 2026-09-18 minus one point.
+  "ruff>=0.16,<1",
+  "pytest-cov>=6,<8",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+# The linter is a gate, not a style guide: only rules the whole codebase
+# already satisfies are selected, so the gate can only stop regressions.
+# Widening the selection is its own change, made after the findings are fixed.
+[tool.ruff]
+line-length = 160
+target-version = "py311"
+extend-exclude = ["build", "dist", ".venv"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.coverage.run]
+source = ["app"]
+branch = false
+
+[tool.coverage.report]
+# 90.03 % measured on 2d959cb; the floor sits one point below so a small
+# refactor cannot fail CI by rounding, and it is raised after each rise.
+fail_under = 89
+show_missing = false
+skip_covered = false
 
 [tool.setuptools.packages.find]
 include = ["app*"]

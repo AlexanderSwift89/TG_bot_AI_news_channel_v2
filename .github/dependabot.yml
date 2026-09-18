@@ -1,0 +1,13 @@
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    # Upper bounds in pyproject.toml are deliberate (Starlette 1.4 removed an
+    # API the code depends on); a bump PR is reviewed, never auto-merged.
+    open-pull-requests-limit: 5
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
