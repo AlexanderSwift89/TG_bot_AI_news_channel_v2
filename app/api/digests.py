@@ -112,6 +112,7 @@ def _register_digest_state_action(action: str) -> None:
 
     _digest_state_route.__name__ = f"moderation_digest_{action.replace('-', '_')}"
 
+
 for _digest_action in DIGEST_STATE_ACTIONS:
     _register_digest_state_action(_digest_action)
 
@@ -171,6 +172,7 @@ def _register_digest_rebuild(
         }
 
     _digest_rebuild_route.__name__ = f"moderation_digest_{suffix.replace('-', '_')}"
+
 
 for _suffix, _method, _action, _message in DIGEST_REBUILDS:
     _register_digest_rebuild(_suffix, _method, _action, _message)
