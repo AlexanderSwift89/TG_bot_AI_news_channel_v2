@@ -858,7 +858,7 @@ def test_thinking_lengthens_the_author_timeout_but_not_the_editor() -> None:
 
     assert chat_completion_timeout_seconds(
         settings, preset, "post_summary"
-    ) == settings.yandex_art_request_timeout_seconds
+    ) == settings.llm_thinking_timeout_seconds
     assert chat_completion_timeout_seconds(settings, preset, "editorial_review") == 40
 
 
@@ -877,7 +877,7 @@ def test_omitted_deepseek_thinking_still_lengthens_the_author_timeout() -> None:
     assert thinking_on_for_call(preset, "deepseek") is True
     assert chat_completion_timeout_seconds(
         settings, preset, "post_summary", "deepseek"
-    ) == settings.yandex_art_request_timeout_seconds
+    ) == settings.llm_thinking_timeout_seconds
     assert chat_completion_timeout_seconds(
         settings, preset, "editorial_review", "deepseek"
     ) == 40

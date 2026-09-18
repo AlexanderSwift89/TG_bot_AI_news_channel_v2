@@ -227,7 +227,10 @@ SURFACE_ACTIONS: dict[str, tuple[str, ...]] = {
     STATE_SCHEDULED: ("unschedule", "publish", "adapt", "edit"),
     STATE_CLAIMED: (),
     STATE_PUBLISHED: ("publish", "schedule", "retract", "adapt", "edit"),
-    STATE_FAILED: ("publish", "schedule", "retry", "adapt", "edit"),
+    # No "retry" here: a failed dispatch is retried by the scheduler while
+    # `next_attempt_at` is set, or re-armed by "publish"/"schedule". A separate
+    # action existed in this table only -- no route, no button, no test.
+    STATE_FAILED: ("publish", "schedule", "adapt", "edit"),
     STATE_RETRACTED: ("publish", "schedule", "adapt", "edit"),
 }
 
@@ -549,9 +552,9 @@ class SurfaceService:
         title = (title or "").strip()
         if not title:
             raise ValueError("surface title is required")
-        for field in spec.config_fields:
-            if field.required and not (config.get(field.name) or "").strip():
-                raise ValueError(f"'{field.label_ru}' is required for {spec.title_ru}")
+        for config_field in spec.config_fields:
+            if config_field.required and not (config.get(config_field.name) or "").strip():
+                raise ValueError(f"'{config_field.label_ru}' is required for {spec.title_ru}")
         if kind == "max":
             # MAX rejects `@name` at the API. Catch it at save so the form
             # does not store a value that every later check and publish will

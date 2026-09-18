@@ -113,6 +113,11 @@ class Settings(BaseSettings):
     # vs `/api/v1`), so any string surgery on the URL above is wrong for one of
     # them the day it is written.
     deepseek_models_url: str = "https://api.deepseek.com/v1/models"
+    # Budget for an authoring call that reasons (DeepSeek V4 with thinking on,
+    # or left at its default). It used to borrow the cover provider's timeout,
+    # so raising the cover budget silently raised this one too -- and this one
+    # is held under `db.lock` whenever the scheduler tick generates.
+    llm_thinking_timeout_seconds: int = Field(default=120, ge=10, le=600)
     gigachat_api_key: str = ""
     gigachat_base_url: str = "https://gigachat.devices.sberbank.ru/api/v1/chat/completions"
     gigachat_oauth_url: str = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"

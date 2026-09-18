@@ -6,6 +6,7 @@ import logging
 import hmac
 import json
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -3814,7 +3815,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         }
 
     @app.get("/api/moderation/schedule", dependencies=[Depends(moderator_auth)])
-    def moderation_schedule() -> dict[str, object]:
+    def moderation_publication_schedule() -> dict[str, object]:
         return service.publication_schedule()
 
     @app.post("/api/moderation/schedule")
@@ -4495,8 +4496,8 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     # exactly like the Publish button that already exists -- deciding what goes
     # out is editorial work, holding the key to the channel is not.
     #
-    # `moderator_account_auth` stays unwired here as elsewhere: that is finding
-    # R-02 and fixing it is its own change, not a rider on this one.
+    # `moderator_account_auth` guards the ledger routes; narrowing the
+    # operations token off these mutating surface routes is registry N-12.
 
     def _surface_error(exc: Exception) -> HTTPException:
         detail = str(exc)

@@ -588,8 +588,8 @@ def chat_completion_timeout_seconds(
 
     Structured kinds stay on the historic 40s budget and send thinking off, so
     the editor does not inherit V4's default reasoning. An authoring call that
-    will actually think — including DeepSeek V4 with the knob left unset — is
-    allowed the same budget as a cover. Checking only an explicit
+    will actually think — including DeepSeek V4 with the knob left unset — gets
+    its own budget, `llm_thinking_timeout_seconds`. Checking only an explicit
     `thinking=enabled` left the default-on case on 40s, which aborted the body
     and skipped editorial review.
     """
@@ -597,7 +597,7 @@ def chat_completion_timeout_seconds(
         return CHAT_COMPLETION_TIMEOUT_SECONDS
     network = provider or preset.content_provider
     if thinking_on_for_call(preset, network):
-        return int(settings.yandex_art_request_timeout_seconds)
+        return int(settings.llm_thinking_timeout_seconds)
     return CHAT_COMPLETION_TIMEOUT_SECONDS
 
 
