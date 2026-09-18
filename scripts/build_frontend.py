@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import html as html_module
 import json
+import re
 import shutil
 from pathlib import Path
 from urllib.parse import urlparse
@@ -103,17 +105,86 @@ EN_HEAD_REPLACEMENTS: tuple[tuple[str, str], ...] = (
 )
 
 
+# One dictionary entry per line, `"key": "value",` -- the shape `i18n.js` has
+# kept since the dictionary was written, and what lets the build read it
+# without a JavaScript engine. Values use JSON escapes only (`\u2014`).
+_DICTIONARY_PAIR = re.compile(r'^\s+"((?:[^"\\]|\\.)*)": "((?:[^"\\]|\\.)*)",?$')
+_I18N_ATTRIBUTES = (
+    ("data-i18n-aria", "aria-label"),
+    ("data-i18n-alt", "alt"),
+    ("data-i18n-placeholder", "placeholder"),
+)
+
+
+def load_dictionary(language: str, source: Path = STATIC_DIR / "i18n.js") -> dict[str, str]:
+    """The `I18N[language]` map of `app/static/i18n.js`, read as text."""
+    text = source.read_text(encoding="utf-8")
+    start = text.index(f"\n  {language}: {{\n")
+    end = text.index("\n  },", start)
+    table: dict[str, str] = {}
+    for line in text[start:end].splitlines():
+        match = _DICTIONARY_PAIR.match(line)
+        if match:
+            table[json.loads(f'"{match.group(1)}"')] = json.loads(f'"{match.group(2)}"')
+    if not table:
+        raise ValueError(f"no {language} dictionary in {source}")
+    return table
+
+
+def translate_markup(html: str, table: dict[str, str]) -> str:
+    """Apply the dictionary to the markup the way `applyStaticTranslations` does at run time.
+
+    `data-i18n` replaces the element's text (text-only elements: the client
+    sets `textContent`, and every such element in the document holds text
+    alone), the three attribute forms replace the named attribute. A key the
+    table lacks leaves the Russian default, which is what the client does too.
+    Static labels carry no `{placeholders}`; `tests/test_surface_ui.py` pins it.
+    """
+
+    html = re.sub(r'(<[a-z][^>]*\bdata-i18n="([^"]+)"[^>]*>)([^<]*)(<)', lambda m: _text(m, table), html)
+    for data_attribute, attribute in _I18N_ATTRIBUTES:
+        html = re.sub(
+            rf'<[a-z][^>]*\b{data_attribute}="([^"]+)"[^>]*>',
+            lambda m, attribute=attribute: _attribute(m, attribute, table),
+            html,
+        )
+    return html
+
+
+def _text(match: re.Match[str], table: dict[str, str]) -> str:
+    value = table.get(match.group(2))
+    if value is None:
+        return match.group(0)
+    return f"{match.group(1)}{html_module.escape(value, quote=False)}{match.group(4)}"
+
+
+def _attribute(match: re.Match[str], attribute: str, table: dict[str, str]) -> str:
+    tag = match.group(0)
+    value = table.get(match.group(1))
+    if value is None:
+        return tag
+    escaped = html_module.escape(value, quote=True)
+    # `(?<![\w-])`, not `\b`: a word boundary sits after the hyphen of
+    # `data-i18n-alt=`, and `alt=` would match inside the marker it serves.
+    if re.search(rf'(?<![\w-]){attribute}="', tag):
+        return re.sub(rf'(?<![\w-]){attribute}="[^"]*"', f'{attribute}="{escaped}"', tag, count=1)
+    return tag[:-1].rstrip("/").rstrip() + f' {attribute}="{escaped}"' + (" />" if tag.endswith("/>") else ">")
+
+
 def build_english_document(html: str) -> str:
     """Derive the English document from the Russian one.
 
-    Every replacement must apply: a silently skipped one would ship an English
-    page still advertising itself to crawlers as Russian.
+    Every head replacement must apply: a silently skipped one would ship an
+    English page still advertising itself to crawlers as Russian. The body is
+    then translated from the dictionary, so a crawler of `/en/` -- and a
+    reader before the script runs -- sees English rather than the Russian
+    defaults the markup carries.
     """
     for old, new in EN_HEAD_REPLACEMENTS:
         if old not in html:
             raise ValueError(f"English metadata anchor is missing in index.html: {old[:60]}")
         html = html.replace(old, new, 1)
-    return html
+    return translate_markup(html, load_dictionary("en"))
 
 
 def stamp_document_assets(html: str, assets_dir: Path, assets: tuple[str, ...] = DOCUMENT_ASSETS) -> str:

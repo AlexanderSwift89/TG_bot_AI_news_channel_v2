@@ -71,7 +71,9 @@ messengers may fetch them; the API host is not an image-search origin.
 The artifact ships two locales: the Russian document at the site root and the
 English one at `/en/`, cross-linked with `hreflang` and both listed in
 `sitemap.xml`. The English document is derived from the same `index.html` at
-build time, so the markup never exists as two copies that can drift apart.
+build time -- its head metadata replaced and its body translated from the
+`i18n.js` dictionary -- so the markup never exists as two copies that can drift
+apart, and a crawler of `/en/` reads English rather than the Russian defaults.
 
 Stage 1 exposes the archive as a single client-rendered HTML page per locale. The
 sitemap therefore contains only the two locale roots. Share links keep the reader
@@ -560,8 +562,10 @@ Three layers make up the feature:
   Russian text and marks it as Russian-only.
 - **Distribution.** `scripts/build_frontend.py` derives a second document at
   `<site>/en/index.html` from the same `index.html`, with its own
-  `title`/`description`/`og:*`/Schema.org metadata, `lang="en"` and a
-  `canonical` of `/en/`. Both documents cross-link with `hreflang`, and
+  `title`/`description`/`og:*`/Schema.org metadata, `lang="en"`, a
+  `canonical` of `/en/`, and every `data-i18n*` label already in English (the
+  same substitution `applyStaticTranslations` makes at run time, done once in
+  the build). Both documents cross-link with `hreflang`, and
   `sitemap.xml` lists both locales.
 
 Behavior:

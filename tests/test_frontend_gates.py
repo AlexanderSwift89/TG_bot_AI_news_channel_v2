@@ -25,7 +25,8 @@ from app.api import web  # noqa: E402
 from app.api.web import BRAND_ASSETS  # noqa: E402
 
 # --- ceilings: lower them when the fix lands, never raise them --------------
-EN_BODY_CYRILLIC_NODES_MAX = 224
+# 1: `topics.catalogueLede` quotes Russian stems as examples in its English text.
+EN_BODY_CYRILLIC_NODES_MAX = 1
 LITERAL_TOASTS_MAX = 13
 CONFIG_MESSAGE_LITERALS_MAX = 2
 
@@ -59,9 +60,10 @@ def test_the_four_static_asset_lists_agree() -> None:
 
 
 def test_the_english_document_body_does_not_grow_more_russian(tmp_path: Path) -> None:
-    """`build_english_document` translates `<head>` only; the body of
-    `en/index.html` is the Russian markup until the script runs. The count is
-    what a crawler of /en/ sees. It goes down when the body is translated."""
+    """`build_english_document` used to translate `<head>` only, and the body
+    of `en/index.html` was the Russian markup until the script ran -- 224
+    Cyrillic nodes for a crawler of /en/. The body is now translated from the
+    dictionary at build time; the count is what is left."""
 
     build_frontend("https://api.example.test", tmp_path)
     html = (tmp_path / EN_DIR / "index.html").read_text(encoding="utf-8")
@@ -120,3 +122,37 @@ def test_the_built_documents_carry_stamped_references(tmp_path: Path) -> None:
             digest = fe.sha256_prefix((tmp_path / asset).read_bytes())
             assert f"/{asset}?v={digest}" in html, (document, asset)
             assert f'"/{asset}"' not in html, (document, asset)
+
+
+def test_the_english_body_is_translated_from_the_dictionary(tmp_path: Path) -> None:
+    """Text, `aria-label`, `alt` and `placeholder` follow `applyStaticTranslations`;
+    the Russian document keeps its defaults."""
+
+    build_frontend("https://api.example.test", tmp_path)
+    english = (tmp_path / EN_DIR / "index.html").read_text(encoding="utf-8")
+    russian = (tmp_path / "index.html").read_text(encoding="utf-8")
+
+    assert 'data-i18n="auth.title">Editorial sign-in<' in english
+    assert 'data-i18n="auth.title">Вход для редакции<' in russian
+    assert 'data-i18n-aria="nav.tabsAria" aria-label="Console navigation"' in english
+    assert 'data-i18n-aria="nav.tabsAria" aria-label="Навигация кабинета"' in russian
+    assert 'data-i18n-alt="desk.coverAlt" alt="Draft cover preview"' in english
+    # The marker attributes survive: the script re-applies the dictionary on a
+    # language switch and needs them.
+    assert english.count("data-i18n=") == russian.count("data-i18n=")
+    assert english.count("data-i18n-placeholder=") == russian.count("data-i18n-placeholder=")
+
+
+def test_translate_markup_escapes_and_leaves_unknown_keys_alone() -> None:
+    from build_frontend import translate_markup
+
+    html = (
+        '<p data-i18n="a">Текст</p><input data-i18n-placeholder="b" placeholder="Имя" />'
+        '<img data-i18n-alt="c" alt="x" /><span data-i18n="missing">Оставить</span>'
+    )
+    out = translate_markup(html, {"a": "Tom & Jerry <3", "b": 'Say "hi"', "c": "Cover"})
+
+    assert '<p data-i18n="a">Tom &amp; Jerry &lt;3</p>' in out
+    assert 'placeholder="Say &quot;hi&quot;"' in out and 'data-i18n-placeholder="b"' in out
+    assert 'data-i18n-alt="c" alt="Cover"' in out
+    assert '<span data-i18n="missing">Оставить</span>' in out
