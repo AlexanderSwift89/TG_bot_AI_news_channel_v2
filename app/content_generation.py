@@ -65,6 +65,7 @@ from app.editorial_review import (
 )
 from app.http_client import (
     TRANSIENT_ERROR_MARKERS,
+    credential_insecure_retry_allowed,
     is_transient_error,
     post_bytes,
     post_json,
@@ -2617,9 +2618,9 @@ class ContentGenerator:
                 },
                 timeout=20,
                 # Sber's chain is signed by Минцифры НУЦ; Python's default CA
-                # store often lacks it. check_sources.py already uses the same
-                # insecure retry for this host.
-                allow_insecure_retry=True,
+                # store often lacks it. Governed by the process TLS policy:
+                # off once the root is in the image or in TLS_CA_BUNDLE.
+                allow_insecure_retry=credential_insecure_retry_allowed(),
             )
             data = json.loads(raw.decode("utf-8"))
         except Exception as exc:
@@ -3140,7 +3141,7 @@ class ContentGenerator:
                 payload,
                 headers={"Authorization": f"Bearer {access_token}"},
                 timeout=timeout,
-                allow_insecure_retry=True,
+                allow_insecure_retry=credential_insecure_retry_allowed(),
             )
         self._last_completion_error = f"unknown provider {provider!r}"
         return None

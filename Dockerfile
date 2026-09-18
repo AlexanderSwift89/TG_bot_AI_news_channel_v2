@@ -8,6 +8,16 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY app ./app
 
+# Roots the system store lacks -- Минцифры's НУЦ for platform-api2.max.ru and
+# Sber -- go into the OS trust store, which is what Python's default SSL
+# context reads. `app/certs/*.crt` may be empty on a checkout that has not
+# fetched the root yet; the image still builds, and the service then keeps its
+# (reported) unverified fallback until TLS_INSECURE_RETRY=false.
+RUN if ls app/certs/*.crt >/dev/null 2>&1; then \
+      cp app/certs/*.crt /usr/local/share/ca-certificates/ \
+      && update-ca-certificates; \
+    fi
+
 RUN pip install --no-cache-dir . \
     && useradd --create-home --uid 10001 appuser \
     && mkdir -p /app/data \

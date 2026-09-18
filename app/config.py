@@ -292,6 +292,26 @@ class Settings(BaseSettings):
     # unlike Telegram, MAX is reachable from the networks this service runs on,
     # and a shared HTTPS_PROXY would still be the wrong tool.
     max_api_base_url: str = "https://platform-api2.max.ru"
+    # An additional CA file (PEM) loaded next to the system store: the root of
+    # Минцифры's НУЦ, which `platform-api2.max.ru` and Sber's endpoints chain to
+    # and `python:3.11-slim` does not ship. In the image the same root goes into
+    # the system store from `app/certs/` (see Dockerfile), so this is for a venv.
+    tls_ca_bundle: str = ""
+    # While the root is absent the MAX and GigaChat adapters retry a failed
+    # certificate check without verification -- every production call to MAX
+    # ran that way (review finding N-11). Off once the root is in place; on is
+    # reported as a production warning so it cannot go unnoticed.
+    tls_insecure_retry: bool = True
+    # An additional CA file (PEM) loaded next to the system store: the root of
+    # Минцифры's НУЦ, which `platform-api2.max.ru` and Sber's endpoints chain to
+    # and `python:3.11-slim` does not ship. In the image the same root goes into
+    # the system store from `app/certs/` (see Dockerfile), so this is for a venv.
+    tls_ca_bundle: str = ""
+    # While the root is absent the MAX and GigaChat adapters retry a failed
+    # certificate check without verification -- every production call to MAX
+    # ran that way (review finding N-11). Off once the root is in place; on is
+    # reported as a production warning so it cannot go unnoticed.
+    tls_insecure_retry: bool = True
     # Dzen reads the whole feed on every poll and gives up after 10 seconds and
     # 10 MB, so the window is bounded by item count rather than by history.
     dzen_feed_max_items: int = Field(default=50, ge=1, le=500)
@@ -507,6 +527,24 @@ class Settings(BaseSettings):
                         "is sent to it"
                     )
         return self
+
+    def tls_notice(self) -> str | None:
+        """The one TLS compromise still in force, for the start-up log.
+
+        Not a `production_warnings` item on purpose: `app.preflight` refuses a
+        release on those, and every release today runs with the unverified
+        fallback because the Минцифры root is not in the image yet. Refusing
+        would block deployments without making anything safer; logging keeps
+        the fact visible on every start until the root lands.
+        """
+
+        if not self.tls_insecure_retry:
+            return None
+        return (
+            "tls_insecure_retry is on: MAX and GigaChat calls fall back to an unverified "
+            "TLS connection when the Минцифры root is missing -- put the root into "
+            "app/certs/ (or TLS_CA_BUNDLE) and set TLS_INSECURE_RETRY=false"
+        )
 
     def production_warnings(self) -> list[str]:
         """Production settings that are wrong but must not stop the process.

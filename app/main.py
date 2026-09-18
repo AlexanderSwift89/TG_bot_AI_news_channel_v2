@@ -28,6 +28,8 @@ settings = get_settings()
 # site, so it starts and says so instead.
 for _problem in settings.production_warnings():
     logging.getLogger(__name__).warning("configuration: %s", _problem)
+if settings.tls_notice():
+    logging.getLogger(__name__).warning("configuration: %s", settings.tls_notice())
 database = Database(settings.sqlite_path)
 generator = ContentGenerator(settings=settings)
 service = AINewsService(settings, database, generator)

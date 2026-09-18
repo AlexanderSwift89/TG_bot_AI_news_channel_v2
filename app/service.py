@@ -66,6 +66,7 @@ from app.time_utils import (
     utc_now_naive,
 )
 from app import usage_rate_sync
+from app.http_client import configure_tls
 from app.usage_tracking import (
     ACTOR_SCHEDULER,
     UsageRecord,
@@ -317,6 +318,13 @@ class AINewsService:
         # surface publication shares nothing with draft generation but the
         # database handle.
         self.surfaces = SurfaceService(settings, db, generator)
+        # One process, one TLS policy: every outbound call reads it from
+        # `http_client`, and this constructor is the one place both `app.main`
+        # and every test pass through.
+        configure_tls(
+            ca_bundle=settings.tls_ca_bundle,
+            credential_insecure_retry=settings.tls_insecure_retry,
+        )
         # Stage 1 keeps the last generation failure in memory only; it is lost on restart.
         self.last_pipeline_error: str | None = None
         # Moderator's topic catalogue and weekday schedule; loaded from

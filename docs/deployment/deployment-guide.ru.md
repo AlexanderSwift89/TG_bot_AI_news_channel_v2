@@ -330,6 +330,25 @@ nslookup api.ainewsdesk.ru
 
 Caddy получает и обновляет TLS-сертификат автоматически. Для этого DNS должен уже указывать на VM, а порты 80/443 должны быть доступны.
 
+### 6.1 Исходящий TLS: корень НУЦ Минцифры
+
+`platform-api2.max.ru` (MAX) и `gigachat.devices.sberbank.ru` (Сбер) отдают цепочки, подписанные
+НУЦ Минцифры; в образе `python:3.11-slim` этого корня нет. Пока его нет, адаптеры MAX и GigaChat
+повторяют запрос без проверки сертификата (`TLS_INSECURE_RETRY=true`, лог старта предупреждает).
+
+Чтобы закрыть это:
+
+1. Скачайте корневой сертификат «Russian Trusted Root CA» с портала Госуслуг (PEM) и положите
+   его в репозиторий как `app/certs/russian_trusted_root_ca.crt` (см. `app/certs/README.md`).
+   `Dockerfile` при сборке добавит его в системное хранилище образа.
+2. После деплоя пересобранного образа задайте в `/opt/signal-desk/.env` `TLS_INSECURE_RETRY=false`
+   и пересоздайте контейнер. С этого момента MAX и GigaChat, как и весь остальной трафик,
+   отказывают на чужой цепочке.
+3. Проверка: `docker compose ... exec api python -c "import ssl,urllib.request; urllib.request.urlopen('https://platform-api2.max.ru', timeout=10)"`
+   должна завершиться HTTP-ошибкой от сервера (401/404), а не `CERTIFICATE_VERIFY_FAILED`.
+
+Для локального venv тот же файл указывается через `TLS_CA_BUNDLE=app/certs/russian_trusted_root_ca.crt`.
+
 ## 7. Подготовка REG.RU
 
 В личном кабинете REG.RU найдите:

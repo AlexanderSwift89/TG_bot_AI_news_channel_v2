@@ -21,7 +21,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.generation_profile import MODEL_ID_PATTERN, builtin_models
-from app.http_client import get_json, short_error
+from app.http_client import credential_insecure_retry_allowed, get_json, short_error
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from app.config import Settings
@@ -95,7 +95,7 @@ def fetch_models(
             headers={**headers, "Accept": "application/json"},
             timeout=20,
             # The same Минцифры НУЦ chain that the chat endpoint needs.
-            allow_insecure_retry=provider == "gigachat",
+            allow_insecure_retry=provider == "gigachat" and credential_insecure_retry_allowed(),
         )
     except Exception as exc:  # noqa: BLE001 - reported, never raised onward
         return [], short_error(exc)
