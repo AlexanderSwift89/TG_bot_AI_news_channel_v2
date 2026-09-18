@@ -434,8 +434,8 @@ def test_the_console_is_told_when_the_stored_profile_was_not_taken_as_is(caplog)
         "tester",
     )
 
-    with caplog.at_level("WARNING", logger="app.service"):
-        service._apply_stored_generation_profile()
+    with caplog.at_level("WARNING", logger="app.editorial_settings"):
+        service.editorial._apply_stored_generation_profile()
     payload = service.generation_profile()
 
     assert payload["presets"] == []

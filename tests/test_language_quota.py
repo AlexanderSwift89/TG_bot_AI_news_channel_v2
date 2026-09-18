@@ -222,7 +222,7 @@ def test_an_unreadable_stored_quota_falls_back_instead_of_stopping_the_service(
     service = _service(settings)
     service.db.write_runtime_setting(LANGUAGE_QUOTA_SETTING_KEY, "not-a-number")
 
-    service._apply_stored_language_quota()
+    service.editorial._apply_stored_language_quota()
 
     assert service.ru_ratio == settings.ru_ratio
 

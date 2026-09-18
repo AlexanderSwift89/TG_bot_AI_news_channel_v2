@@ -104,7 +104,7 @@ def test_an_unreadable_stored_value_falls_back_instead_of_stopping_the_service(
     service = _service(settings)
     service.db.write_runtime_setting(PUBLISH_TIME_SETTING_KEY, "not-a-time")
 
-    service._apply_stored_publish_time()
+    service.editorial._apply_stored_publish_time()
 
     assert service.publish_time == settings.publish_time
 
