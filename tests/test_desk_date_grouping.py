@@ -12,6 +12,7 @@ from app.config import Settings
 from app.moderation_api import build_app
 from app.service import DESK_DATE_SQL, AINewsService, desk_date_sql
 from app.time_utils import local_date_from_utc, utc_now_naive
+from tests import _frontend as fe
 
 ROOT = Path(__file__).resolve().parents[1]
 INDEX_HTML = ROOT / "app" / "static" / "index.html"
@@ -401,7 +402,7 @@ def test_both_editions_ship_the_date_navigation_dictionary() -> None:
 
 
 def test_the_weekly_digest_list_styling_is_left_alone() -> None:
-    html = _index_html()
+    html = fe.styles()
 
     # The digest tab renders its own list with `.queue-item`; the date navigation
     # must not restyle it, so every new rule carries its own class.
@@ -505,7 +506,7 @@ def test_both_editions_carry_the_failed_day_message() -> None:
 
 
 def test_the_date_list_scrolls_by_whole_rows() -> None:
-    html = _index_html()
+    html = fe.styles()
     list_rule = html[html.index(".queue-date-list {") : html.index("}", html.index(".queue-date-list {"))]
     item_rule = html[html.index(".queue-date-item {") : html.index("}", html.index(".queue-date-item {"))]
 

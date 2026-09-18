@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.moderation_api import build_app
 from app.security_audit import EVENT_TYPES
+from tests import _frontend as fe
 
 # Labels the access tab composes in JavaScript. Every one has to exist in both
 # dictionaries, or a reader switching language is left with the other one's text.
@@ -62,7 +63,7 @@ SECURITY_KEYS = (
 )
 
 
-def _page(settings, service) -> str:
+def _page(settings, service) -> str:  # the document alone; the stylesheet is `fe.styles()`
     return TestClient(build_app(settings=settings, service=service)).get("/").text
 
 
@@ -227,8 +228,8 @@ def test_the_user_list_shares_the_sessions_column(settings, service) -> None:
     # enough to push it off the fold and made it wider than the card above it. It
     # is now a card in the same stack, so the two match in width and in behaviour.
     assert '<div class="security-column">' in page
-    assert ".security-column {" in page
-    assert "#securityAccountsCard {" not in page
+    assert ".security-column {" in fe.styles()
+    assert "#securityAccountsCard {" not in fe.styles()
 
     # The sidebar has to stay a direct child of the grid, or it loses its column.
     order = [
@@ -241,13 +242,11 @@ def test_the_user_list_shares_the_sessions_column(settings, service) -> None:
     assert order == sorted(order)
 
 
-def test_one_column_keeps_the_reader_own_card_next_to_their_sessions(settings, service) -> None:
-    page = _page(settings, service)
-
+def test_one_column_keeps_the_reader_own_card_next_to_their_sessions() -> None:
     # Flattened to one column the stack would otherwise push the account card --
     # email, second factor, password, journal -- below two administrative panels.
-    assert ".security-column { display: contents; }" in page
-    assert "#security aside.card { order: 1; }" in page
+    assert ".security-column { display: contents; }" in fe.styles()
+    assert "#security aside.card { order: 1; }" in fe.styles()
 
 
 def test_the_session_history_is_admin_only(settings, service) -> None:

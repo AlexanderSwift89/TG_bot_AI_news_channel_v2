@@ -8,17 +8,15 @@ the reveal the moment the dialog closes or a submit clears the value.
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-INDEX_HTML = ROOT / "app" / "static" / "index.html"
+from tests import _frontend as fe
 
 TOGGLE_IDS = ("passwordToggleBtn", "invitePasswordToggleBtn")
 FIELD_IDS = ("passwordInput", "authInvitePassword")
 
 
 def _index_html() -> str:
-    return INDEX_HTML.read_text(encoding="utf-8")
+    return fe.document()
 
 
 def _rule(html: str, selector: str) -> str:
@@ -68,7 +66,7 @@ def test_the_toggle_sits_inside_the_field() -> None:
 
 
 def test_the_tap_target_is_at_least_44px() -> None:
-    rule = _rule(_index_html(), ".auth-password-toggle")
+    rule = _rule(fe.styles(), ".auth-password-toggle")
 
     assert "min-width: 44px" in rule
     assert "min-height: 44px" in rule
@@ -77,25 +75,25 @@ def test_the_tap_target_is_at_least_44px() -> None:
 
 
 def test_typed_text_does_not_run_under_the_button() -> None:
-    rule = _rule(_index_html(), ".auth-password-wrap .auth-input")
+    rule = _rule(fe.styles(), ".auth-password-wrap .auth-input")
 
     assert "padding-right: 48px" in rule
 
 
 def test_edge_native_reveal_is_suppressed_only_on_wrapped_fields() -> None:
-    html = _index_html()
+    css = fe.styles()
 
-    assert ".auth-password-wrap .auth-input::-ms-reveal" in html
+    assert ".auth-password-wrap .auth-input::-ms-reveal" in css
     # Security-tab passwords have no custom toggle; hiding the native control
     # there would leave those fields with no way to inspect the value.
-    assert re.search(r"(?m)^\s+\.auth-input::-ms-reveal", html) is None
+    assert re.search(r"(?m)^\s*\.auth-input::-ms-reveal", css) is None
 
 
 def test_icons_swap_with_pressed_state() -> None:
-    html = _index_html()
+    css = fe.styles()
 
-    assert '.auth-password-toggle[aria-pressed="true"] .icon-show { display: none; }' in html
-    assert '.auth-password-toggle[aria-pressed="true"] .icon-hide { display: block; }' in html
+    assert '.auth-password-toggle[aria-pressed="true"] .icon-show { display: none; }' in css
+    assert '.auth-password-toggle[aria-pressed="true"] .icon-hide { display: block; }' in css
 
 
 def test_show_and_hide_labels_exist_in_both_dictionaries() -> None:

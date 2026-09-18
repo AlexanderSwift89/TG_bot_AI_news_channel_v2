@@ -10,14 +10,12 @@ and does not hand the gesture back to the page at either end.
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-INDEX_HTML = ROOT / "app" / "static" / "index.html"
+from tests import _frontend as fe
 
 
 def _index_html() -> str:
-    return INDEX_HTML.read_text(encoding="utf-8")
+    return fe.styles()
 
 
 def _rule(html: str, selector: str) -> str:
@@ -28,7 +26,7 @@ def _rule(html: str, selector: str) -> str:
 
 def _breakpoint_block(html: str, query: str) -> str:
     start = html.index(query)
-    return html[start : html.index("\n    }", start)]
+    return html[start : html.index("\n}", start)]
 
 
 # --------------------------------------------------------------------------- the column

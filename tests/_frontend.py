@@ -20,6 +20,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 STATIC_DIR = ROOT / "app" / "static"
 INDEX_HTML = STATIC_DIR / "index.html"
+STYLES_CSS = STATIC_DIR / "styles.css"
 
 _CYRILLIC = re.compile(r"[А-Яа-яЁё]")
 
@@ -34,6 +35,12 @@ def document() -> str:
     """The whole moderator/public document as shipped."""
 
     return INDEX_HTML.read_text(encoding="utf-8")
+
+
+def styles() -> str:
+    """The stylesheet, which left the document in F2 (`app/static/styles.css`)."""
+
+    return STYLES_CSS.read_text(encoding="utf-8")
 
 
 def script() -> str:

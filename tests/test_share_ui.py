@@ -189,12 +189,12 @@ def test_hashchange_keeps_desk_login_and_scrolls_to_a_card() -> None:
 
 
 def test_mobile_share_button_does_not_stretch_full_width() -> None:
-    html = fe.document()
-    block = html[html.index("@media (max-width: 680px)"):html.index("@media (max-width: 390px)")]
+    css = fe.styles()
+    block = css[css.index("@media (max-width: 680px)"):css.index("@media (max-width: 390px)")]
 
     assert ".btn { width: 100%; }" in block
     assert ".share-btn { width: 44px; min-width: 44px; }" in block
-    assert "scroll-margin-top: 24px" in html
-    assert ".archive-item.is-shared-target" in html
-    assert ".archive-item-head" in html
-    assert "justify-content: space-between" in html
+    assert "scroll-margin-top: 24px" in css
+    assert ".archive-item.is-shared-target" in css
+    assert ".archive-item-head" in css
+    assert "justify-content: space-between" in css

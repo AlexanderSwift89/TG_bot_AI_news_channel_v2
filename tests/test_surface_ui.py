@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from tests import _frontend as fe
+
 INDEX = Path(__file__).resolve().parents[1] / "app" / "static" / "index.html"
 
 
@@ -149,10 +151,9 @@ def test_every_styled_class_the_document_uses_actually_exists(document: str) -> 
     misspelled or invented.
     """
 
-    style = re.search(r"<style>(.*?)</style>", document, re.DOTALL).group(1)
-    defined = set(re.findall(r"\.([A-Za-z][\w-]*)", style))
+    defined = set(re.findall(r"\.([A-Za-z][\w-]*)", fe.styles()))
 
-    markup = document.split("<style>")[0] + document.split("</style>", 1)[1].split("<script>")[0]
+    markup = document.split("<script>")[0]
     used: set[str] = set()
     for attr in re.findall(r'class="([^"]+)"', markup):
         used.update(attr.split())
@@ -272,7 +273,7 @@ def test_the_editor_opens_on_the_text_that_will_go_out(document: str) -> None:
 
 def test_a_refused_save_is_visible_beyond_the_counter(document: str) -> None:
     assert 'surfaceEditCounter.classList.add("is-error");' in document
-    assert "surface-counter.is-error" in document
+    assert "surface-counter.is-error" in fe.styles()
 
 
 def test_the_digest_tab_carries_its_own_surface_panel(document: str) -> None:

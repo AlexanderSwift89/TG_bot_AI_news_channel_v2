@@ -42,7 +42,9 @@ BRAND_ASSETS: dict[str, str] = {
 # are served `no-store` like the document itself, because this origin is
 # local development and a stale stylesheet next to a fresh document is exactly
 # the confusion a developer should never have to debug.
-DOCUMENT_ASSETS: dict[str, str] = {}
+DOCUMENT_ASSETS: dict[str, str] = {
+    "styles.css": "text/css",
+}
 
 
 def _static_asset(static_dir: Path, filename: str, media_type: str, cache_control: str = "public, max-age=86400") -> FileResponse:
