@@ -6,7 +6,7 @@ import threading
 import uuid
 from datetime import UTC, date, datetime, time, timedelta
 from functools import wraps
-from typing import Any, Callable, TypeVar, cast
+from typing import Any, Callable, TypeVar
 from zoneinfo import ZoneInfo
 
 from app import usage_rate_sync
@@ -56,15 +56,21 @@ from app.editorial_settings import (  # noqa: F401 -- the setting keys are re-ex
     EditorialSettings,
 )  # noqa: F401 -- `synchronized` is re-exported for the tests
 from app.http_client import configure_tls
-from app.material import (
+from app.material import (  # noqa: F401 -- MAX_MODERATOR_NOTE_CHARS and normalize_source_links are re-exported
     EDITORIAL_REVIEW_VERDICT_KEYS,
     ENTITY_DIGEST,
     ENTITY_POST,
+    MAX_MODERATOR_NOTE_CHARS,
+    apply_note_metadata,
+    clean_moderator_note,
     editorial_review_metadata,
+    event_for_request,
     merge_prompt_logs,
+    normalize_source_links,
     parse_metadata,
+    resolve_source_links_json,
 )
-from app.models import Draft, DraftState, Language, RawNewsItem, SourceLink
+from app.models import Draft, DraftState, RawNewsItem, SourceLink
 from app.security_audit import (
     EVENT_ACCOUNT_BOOTSTRAPPED,
     EVENT_ACCOUNT_RESET_FROM_ENV,
@@ -76,11 +82,12 @@ from app.security_audit import (
 )
 from app.sources import SourceClient
 from app.state_machine import (
-    allowed_actions,
-    allowed_publication_actions,
+    actions_for_publication,
+    actions_for_state,
     can_transition,
-    ensure_transition,
     is_final_state,
+    normalize_state,
+    transition_state,
 )
 from app.surface_service import SurfaceService
 from app.time_utils import (
@@ -121,12 +128,8 @@ MAX_MANUAL_REVIEW_ROUNDS = 5
 # or a scripted client, not an editor.
 MAX_MANUAL_BODY_CHARS = 20_000
 
-# Ceiling for one free-text recommendation and for a hand-written image prompt.
-# The recommendation is repeated into every editor and author prompt of a review,
-# so an unbounded one multiplies across the whole loop; the image prompt is cut to
-# the provider's own limit anyway (`_fit_yandex_prompt`), and storing far more than
-# that would only hide the truncation.
-MAX_MODERATOR_NOTE_CHARS = 4_000
+# `MAX_MODERATOR_NOTE_CHARS` lives in `app.material` with the helper that
+# enforces it, and is re-exported here.
 
 # `metadata_json` keys holding the moderator's standing instructions for a material.
 # They outlive one action on purpose: a recommendation typed once applies to every
@@ -201,33 +204,6 @@ def generating(method: ServiceMethod) -> ServiceMethod:
 
     return wrapper  # type: ignore[return-value]
 
-
-def normalize_source_links(raw: object) -> list[SourceLink]:
-    if not isinstance(raw, list):
-        return []
-    links: list[SourceLink] = []
-    for item in raw:
-        if isinstance(item, str) and item.strip():
-            url = item.strip()
-            links.append({"title": url, "url": url})
-            continue
-        if isinstance(item, dict):
-            url = str(item.get("url") or "").strip()
-            if not url:
-                continue
-            title = str(item.get("title") or "").strip() or url
-            link: SourceLink = {"title": title, "url": url}
-            # Optional keys are carried through untouched: dropping them here
-            # would strip the English titles from every stored publication on
-            # the next read.
-            title_en = str(item.get("title_en") or "").strip()
-            if title_en:
-                link["title_en"] = title_en
-            language = str(item.get("language") or "").strip().lower()
-            if language in {"ru", "en"}:
-                link["language"] = cast(Language, language)
-            links.append(link)
-    return unique_source_links(links)
 
 
 class AINewsService:
@@ -592,62 +568,15 @@ class AINewsService:
         self.db.conn.commit()
 
     def resolve_source_links_json(self, value: str | None) -> list[SourceLink]:
-        if not value:
-            return []
-        try:
-            raw = json.loads(value)
-        except json.JSONDecodeError:
-            return []
-        links = normalize_source_links(raw)
-        resolved: list[SourceLink] = []
-        for link in links:
-            title = link["title"]
-            if title == link["url"]:
-                row = self.db.conn.execute(
-                    """
-                    SELECT title
-                    FROM news_normalized
-                    WHERE canonical_url = ?
-                    ORDER BY id DESC
-                    LIMIT 1
-                    """,
-                    (link["url"],),
-                ).fetchone()
-                if row is None:
-                    row = self.db.conn.execute(
-                        """
-                        SELECT title
-                        FROM news_raw
-                        WHERE url = ? OR rtrim(url, '/') = rtrim(?, '/')
-                        ORDER BY id DESC
-                        LIMIT 1
-                        """,
-                        (link["url"], link["url"]),
-                    ).fetchone()
-                if row is not None and row["title"]:
-                    title = str(row["title"])
-            recovered: SourceLink = {**link, "title": title}
-            resolved.append(recovered)
-        return unique_source_links(resolved)
+        return resolve_source_links_json(self.db, value)
 
-    @staticmethod
-    def normalize_state(state: str) -> DraftState:
-        normalized = "superseded" if state == "suspended" else state
-        return cast(DraftState, normalized)
-
-    def actions_for_state(self, state: str) -> tuple[str, ...]:
-        return allowed_actions(self.normalize_state(state))
-
-    def actions_for_publication(
-        self,
-        state: str,
-        visibility: str | None,
-        *,
-        scheduled: bool = False,
-    ) -> tuple[str, ...]:
-        return allowed_publication_actions(
-            self.normalize_state(state), visibility, scheduled=scheduled
-        )
+    # The four state helpers are module functions of `app.state_machine`; the
+    # facade keeps them as methods because the routes and the serializers call
+    # them here.
+    normalize_state = staticmethod(normalize_state)
+    actions_for_state = staticmethod(actions_for_state)
+    actions_for_publication = staticmethod(actions_for_publication)
+    transition_state = staticmethod(transition_state)
 
     def _ensure_draft_image(self, draft_id: str) -> str:
         """Generate and persist a missing cover before approval or publication."""
@@ -670,7 +599,7 @@ class AINewsService:
         comment_text: str | None = None,
     ) -> dict[str, str]:
         """Replace only the cover of a draft; `body_ru` and its sources stay untouched."""
-        existing = self._event_for_request(request_id)
+        existing = event_for_request(self.db, request_id)
         if existing is not None:
             row = self.db.conn.execute(
                 "SELECT state, image_url FROM post_drafts WHERE draft_id = ?",
@@ -930,35 +859,6 @@ class AINewsService:
             "translation_error": translation_error,
         }
 
-    @staticmethod
-    def _clean_moderator_note(value: str | None, *, field: str) -> str | None:
-        """One free-text field of the edit form, or `None` when it was not sent.
-
-        An empty string is not the same as an absent one and must not be folded
-        into it: absent means "leave the stored instruction alone", empty means
-        "withdraw it". Without that distinction a moderator could type a
-        recommendation but never take it back, and it would keep steering every
-        later review of the post.
-        """
-
-        if value is None:
-            return None
-        cleaned = value.strip()
-        if len(cleaned) > MAX_MODERATOR_NOTE_CHARS:
-            raise ValueError(
-                f"{field} must be at most {MAX_MODERATOR_NOTE_CHARS} characters"
-            )
-        return cleaned
-
-    @staticmethod
-    def _apply_note_metadata(metadata: dict[str, str], key: str, value: str | None) -> None:
-        if value is None:
-            return
-        if value:
-            metadata[key] = value
-        else:
-            metadata.pop(key, None)
-
     @generating
     @usage_scoped("edit")
     @synchronized
@@ -1011,7 +911,7 @@ class AINewsService:
                 f"review rounds must be between 1 and {MAX_MANUAL_REVIEW_ROUNDS}"
             )
 
-        existing = self._event_for_request(request_id)
+        existing = event_for_request(self.db, request_id)
         if existing is not None:
             return self._draft_edit_result(existing["draft_id"])
 
@@ -1036,9 +936,9 @@ class AINewsService:
         if not isinstance(metadata, dict):
             metadata = {}
 
-        text_guidance = self._clean_moderator_note(text_guidance, field="text_guidance")
-        image_guidance = self._clean_moderator_note(image_guidance, field="image_guidance")
-        image_prompt = self._clean_moderator_note(image_prompt, field="image_prompt")
+        text_guidance = clean_moderator_note(text_guidance, field="text_guidance")
+        image_guidance = clean_moderator_note(image_guidance, field="image_guidance")
+        image_prompt = clean_moderator_note(image_prompt, field="image_prompt")
 
         stored_ru = str(row["body_ru"] or "")
         stored_en = str(row["body_en"] or "")
@@ -1073,9 +973,9 @@ class AINewsService:
             metadata.pop("translation_fallback", None)
             metadata.pop("translation_inherited_from", None)
 
-        self._apply_note_metadata(metadata, TEXT_GUIDANCE_METADATA_KEY, text_guidance)
-        self._apply_note_metadata(metadata, IMAGE_GUIDANCE_METADATA_KEY, image_guidance)
-        self._apply_note_metadata(metadata, IMAGE_PROMPT_METADATA_KEY, image_prompt)
+        apply_note_metadata(metadata, TEXT_GUIDANCE_METADATA_KEY, text_guidance)
+        apply_note_metadata(metadata, IMAGE_GUIDANCE_METADATA_KEY, image_guidance)
+        apply_note_metadata(metadata, IMAGE_PROMPT_METADATA_KEY, image_prompt)
 
         final_ru = new_ru if body_changed else stored_ru
         final_en = new_en if translation_edited else (stored_en or None)
@@ -1195,7 +1095,7 @@ class AINewsService:
                 f"review rounds must be between 1 and {MAX_MANUAL_REVIEW_ROUNDS}"
             )
 
-        existing = self._event_for_request(request_id)
+        existing = event_for_request(self.db, request_id)
         if existing is not None:
             row = self.db.conn.execute(
                 "SELECT state, body_ru, metadata_json FROM post_drafts WHERE draft_id = ?",
@@ -1259,7 +1159,7 @@ class AINewsService:
         comment_text: str | None = None,
     ) -> dict[str, str]:
         """Replace only the English edition; `body_ru`, cover and sources stay put."""
-        existing = self._event_for_request(request_id)
+        existing = event_for_request(self.db, request_id)
         if existing is not None:
             row = self.db.conn.execute(
                 "SELECT state, body_en FROM post_drafts WHERE draft_id = ?",
@@ -1713,10 +1613,6 @@ class AINewsService:
             "manual_day_post": "true" if manual_day else "",
         }
 
-    def transition_state(self, current: DraftState, target: DraftState) -> DraftState:
-        ensure_transition(current, target)
-        return target
-
     @synchronized
     def moderation_deadline_action(self, draft_id: str) -> str:
         row = self.db.conn.execute(
@@ -1820,7 +1716,7 @@ class AINewsService:
         actor: str,
         comment_text: str | None = None,
     ) -> dict[str, str | None]:
-        existing = self._event_for_request(request_id)
+        existing = event_for_request(self.db, request_id)
         if existing is not None:
             row = self.db.conn.execute(
                 "SELECT state FROM post_drafts WHERE draft_id = ?",
@@ -2332,21 +2228,6 @@ class AINewsService:
         self.db.conn.commit()
         return "published"
 
-    def _event_for_request(self, request_id: str) -> Any:
-        """The moderation event already recorded for `request_id`, if any.
-
-        Every reversible action is idempotent by `request_id`: a repeat must
-        return the current state rather than act twice. Eight call sites used to
-        inline this lookup with three different column lists for the same
-        question, which is how they drifted -- some returned `state`, some
-        `visibility`, for what is one contract.
-        """
-
-        return self.db.conn.execute(
-            "SELECT draft_id, action FROM moderation_events WHERE request_id = ?",
-            (request_id,),
-        ).fetchone()
-
     @synchronized
     def select_draft_cover(
         self,
@@ -2370,7 +2251,7 @@ class AINewsService:
         database be pinned to any post.
         """
 
-        existing = self._event_for_request(request_id)
+        existing = event_for_request(self.db, request_id)
         if existing is not None:
             row = self.db.conn.execute(
                 "SELECT state, image_url FROM post_drafts WHERE draft_id = ?",
@@ -2467,7 +2348,7 @@ class AINewsService:
     def _unpublish_locked(self, draft_id: str, request_id: str, actor: str) -> tuple[str, str | None]:
         """The state change alone; returns the post's date when the week's digest must follow."""
 
-        existing = self._event_for_request(request_id)
+        existing = event_for_request(self.db, request_id)
         if existing is not None:
             row = self.db.conn.execute(
                 "SELECT state FROM post_drafts WHERE draft_id = ?",
@@ -2528,7 +2409,7 @@ class AINewsService:
     def _hide_locked(self, draft_id: str, request_id: str, actor: str) -> tuple[str, str | None]:
         """The state change alone; returns the post's date when the week's digest must follow."""
 
-        existing = self._event_for_request(request_id)
+        existing = event_for_request(self.db, request_id)
         if existing is not None:
             row = self.db.conn.execute(
                 "SELECT visibility FROM published_posts WHERE draft_id = ?",
@@ -2565,7 +2446,7 @@ class AINewsService:
     def _restore_locked(self, draft_id: str, request_id: str, actor: str) -> tuple[str, str | None]:
         """The state change alone; returns the post's date when the week's digest must follow."""
 
-        existing = self._event_for_request(request_id)
+        existing = event_for_request(self.db, request_id)
         if existing is not None:
             row = self.db.conn.execute(
                 "SELECT visibility FROM published_posts WHERE draft_id = ?",
@@ -3358,9 +3239,9 @@ class AINewsService:
             raise ValueError("digest not found")
 
         metadata = self._digest_metadata(row["metadata_json"])
-        text_guidance = self._clean_moderator_note(text_guidance, field="text_guidance")
-        image_guidance = self._clean_moderator_note(image_guidance, field="image_guidance")
-        image_prompt = self._clean_moderator_note(image_prompt, field="image_prompt")
+        text_guidance = clean_moderator_note(text_guidance, field="text_guidance")
+        image_guidance = clean_moderator_note(image_guidance, field="image_guidance")
+        image_prompt = clean_moderator_note(image_prompt, field="image_prompt")
 
         stored_ru = str(row["body_ru"] or "")
         stored_en = str(row["body_en"] or "")
@@ -3389,9 +3270,9 @@ class AINewsService:
             metadata.pop("translation_fallback", None)
             metadata.pop("translation_inherited_from", None)
 
-        self._apply_note_metadata(metadata, TEXT_GUIDANCE_METADATA_KEY, text_guidance)
-        self._apply_note_metadata(metadata, IMAGE_GUIDANCE_METADATA_KEY, image_guidance)
-        self._apply_note_metadata(metadata, IMAGE_PROMPT_METADATA_KEY, image_prompt)
+        apply_note_metadata(metadata, TEXT_GUIDANCE_METADATA_KEY, text_guidance)
+        apply_note_metadata(metadata, IMAGE_GUIDANCE_METADATA_KEY, image_guidance)
+        apply_note_metadata(metadata, IMAGE_PROMPT_METADATA_KEY, image_prompt)
 
         final_ru = new_ru if body_changed else stored_ru
         final_en = new_en if translation_edited else (stored_en or None)
@@ -3523,7 +3404,7 @@ class AINewsService:
         }
 
     def _digest_event(self, request_id: str) -> str | None:
-        row = self._event_for_request(request_id)
+        row = event_for_request(self.db, request_id)
         return str(row["draft_id"]) if row is not None else None
 
     def _record_digest_event(

@@ -17,7 +17,10 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
+
+from app.dedup import unique_source_links
+from app.models import Language, SourceLink
 
 ENTITY_POST = "post"
 ENTITY_DIGEST = "digest"
@@ -175,3 +178,125 @@ def parse_editorial_review(metadata: dict[str, str]) -> dict[str, object] | None
     except json.JSONDecodeError:
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+# Ceiling for one free-text recommendation and for a hand-written image prompt.
+# The recommendation is repeated into every editor and author prompt of a review,
+# so an unbounded one multiplies across the whole loop; the image prompt is cut to
+# the provider's own limit anyway (`_fit_yandex_prompt`), and storing far more than
+# that would only hide the truncation. Shared by the draft and the digest desk.
+MAX_MODERATOR_NOTE_CHARS = 4_000
+
+
+def clean_moderator_note(value: str | None, *, field: str) -> str | None:
+    """One free-text field of the edit form, or `None` when it was not sent.
+
+    An empty string is not the same as an absent one and must not be folded
+    into it: absent means "leave the stored instruction alone", empty means
+    "withdraw it". Without that distinction a moderator could type a
+    recommendation but never take it back, and it would keep steering every
+    later review of the post.
+    """
+
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if len(cleaned) > MAX_MODERATOR_NOTE_CHARS:
+        raise ValueError(f"{field} must be at most {MAX_MODERATOR_NOTE_CHARS} characters")
+    return cleaned
+
+
+def apply_note_metadata(metadata: dict[str, str], key: str, value: str | None) -> None:
+    """Set, keep or withdraw a standing instruction, by the rule `clean_moderator_note` states."""
+    if value is None:
+        return
+    if value:
+        metadata[key] = value
+    else:
+        metadata.pop(key, None)
+
+
+def normalize_source_links(raw: object) -> list[SourceLink]:
+    """Stored `source_links_json` as a clean list: strings become links, dicts keep their optional keys."""
+    if not isinstance(raw, list):
+        return []
+    links: list[SourceLink] = []
+    for item in raw:
+        if isinstance(item, str) and item.strip():
+            url = item.strip()
+            links.append({"title": url, "url": url})
+            continue
+        if isinstance(item, dict):
+            url = str(item.get("url") or "").strip()
+            if not url:
+                continue
+            title = str(item.get("title") or "").strip() or url
+            link: SourceLink = {"title": title, "url": url}
+            # Optional keys are carried through untouched: dropping them here
+            # would strip the English titles from every stored publication on
+            # the next read.
+            title_en = str(item.get("title_en") or "").strip()
+            if title_en:
+                link["title_en"] = title_en
+            language = str(item.get("language") or "").strip().lower()
+            if language in {"ru", "en"}:
+                link["language"] = cast(Language, language)
+            links.append(link)
+    return unique_source_links(links)
+
+
+def event_for_request(db: Any, request_id: str) -> Any:
+    """The moderation event already recorded for `request_id`, if any.
+
+    Every reversible action is idempotent by `request_id`: a repeat must
+    return the current state rather than act twice. Eight call sites used to
+    inline this lookup with three different column lists for the same
+    question, which is how they drifted -- some returned `state`, some
+    `visibility`, for what is one contract.
+    """
+
+    return db.conn.execute(
+        "SELECT draft_id, action FROM moderation_events WHERE request_id = ?",
+        (request_id,),
+    ).fetchone()
+
+
+def resolve_source_links_json(db: Any, value: str | None) -> list[SourceLink]:
+    """Stored source links with the headline recovered for a link saved as a bare URL."""
+    if not value:
+        return []
+    try:
+        raw = json.loads(value)
+    except json.JSONDecodeError:
+        return []
+    links = normalize_source_links(raw)
+    resolved: list[SourceLink] = []
+    for link in links:
+        title = link["title"]
+        if title == link["url"]:
+            row = db.conn.execute(
+                """
+                SELECT title
+                FROM news_normalized
+                WHERE canonical_url = ?
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (link["url"],),
+            ).fetchone()
+            if row is None:
+                row = db.conn.execute(
+                    """
+                    SELECT title
+                    FROM news_raw
+                    WHERE url = ? OR rtrim(url, '/') = rtrim(?, '/')
+                    ORDER BY id DESC
+                    LIMIT 1
+                    """,
+                    (link["url"], link["url"]),
+                ).fetchone()
+            if row is not None and row["title"]:
+                title = str(row["title"])
+        recovered: SourceLink = {**link, "title": title}
+        resolved.append(recovered)
+    return unique_source_links(resolved)
