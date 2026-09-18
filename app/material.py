@@ -21,6 +21,7 @@ from typing import Any, cast
 
 from app.dedup import unique_source_links
 from app.models import Language, SourceLink
+from app.time_utils import utc_now_naive
 
 ENTITY_POST = "post"
 ENTITY_DIGEST = "digest"
@@ -279,6 +280,19 @@ def event_for_request(db: Any, request_id: str) -> Any:
         "SELECT draft_id, action FROM moderation_events WHERE request_id = ?",
         (request_id,),
     ).fetchone()
+
+
+def record_moderation_event(
+    db: Any, draft_id: str, request_id: str, action: str, actor: str, comment_text: str | None = None
+) -> None:
+    """The row `event_for_request` looks for: one per reversible action, keyed by the client's request id."""
+    db.conn.execute(
+        """
+        INSERT INTO moderation_events(draft_id, request_id, action, actor, comment_text, created_at)
+        VALUES(?, ?, ?, ?, ?, ?)
+        """,
+        (draft_id, request_id, action, actor, comment_text, utc_now_naive().isoformat()),
+    )
 
 
 def resolve_source_links_json(db: Any, value: str | None) -> list[SourceLink]:
