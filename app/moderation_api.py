@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import logging
-import secrets
 from collections.abc import Callable
-from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from time import time_ns
@@ -12,7 +10,6 @@ from zoneinfo import ZoneInfo
 from fastapi import (
     Depends,
     FastAPI,
-    Header,
     HTTPException,
     Query,
     Request,
@@ -24,6 +21,8 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from app import usage_rate_sync, usage_reports
+from app.api import auth as auth_module
+from app.api.auth import AuthContext
 from app.api.feeds import router as feeds_router
 from app.api.web import router as web_router
 from app.auth_accounts import (
@@ -59,7 +58,6 @@ from app.auth_challenges import (
 from app.auth_passwords import burn_password_comparison, hash_password, verify_password
 from app.auth_sessions import (
     issue_session,
-    resolve_session,
     serialize_session,
     serialize_session_admin,
 )
@@ -80,7 +78,6 @@ from app.generation_models import merged_catalogue
 from app.material import parse_editorial_review, parse_metadata, parse_prompt_logs
 from app.security_audit import (
     EVENT_ACCESS_DECLINED,
-    EVENT_ACCESS_DENIED,
     EVENT_ACCESS_GRANTED,
     EVENT_ACCESS_REQUESTED,
     EVENT_ACCOUNT_CREATED,
@@ -120,7 +117,6 @@ from app.security_audit import (
     list_events,
     login_throttle_state,
     record_event,
-    resolve_client_ip,
 )
 from app.service import (
     DESK_DATE_SQL,
@@ -499,31 +495,6 @@ class UnlinkIdentityRequest(BaseModel):
     current_password: str = Field(min_length=1, max_length=256)
 
 
-@dataclass(slots=True)
-class AuthContext:
-    """Who is making the request.
-
-    `actor` keeps the two constants it has always held, so a caller can still ask
-    *how* a request authenticated. What gets written to a trail is `audit_actor`,
-    which names the person: `admin:alexa` rather than `moderator_web_user`. Rows
-    written before accounts existed keep their old value, and the events endpoint
-    renders whatever is stored.
-    """
-
-    actor: str
-    account_id: str | None = None
-    login: str | None = None
-    role: str = ROLE_MODERATOR
-    session_id: str | None = None
-    auth_method: str = "session"
-
-    @property
-    def audit_actor(self) -> str:
-        if self.login:
-            return f"{self.role}:{self.login}"
-        return self.actor
-
-
 def digest_window_bounds(week_key: str) -> tuple[str | None, str | None]:
     """Monday-Saturday window a digest covers, as ISO dates.
 
@@ -600,18 +571,15 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         return response
 
-    def _client_ip(request: Request) -> str | None:
-        return resolve_client_ip(
-            request.client.host if request.client else None,
-            request.headers.get("x-forwarded-for"),
-            settings.trusted_proxy_ips,
-        )
-
-    def _user_agent(request: Request) -> str | None:
-        agent = request.headers.get("user-agent")
-        # Long enough to identify a browser, short enough that a crafted header
-        # cannot be used to bulk up the journal.
-        return agent[:400] if agent else None
+    # The gates and their helpers live in `app.api.auth` and read `settings`
+    # and `service` from `app.state`. The local names stay so the routes below
+    # keep reading as they did; `_set_session_cookie` binds the request the
+    # module-level helper needs.
+    _client_ip = auth_module.client_ip
+    _user_agent = auth_module.user_agent
+    _authorize_via_session = auth_module.authorize_via_session
+    _verify_browser_origin = auth_module.verify_browser_origin
+    _deny = auth_module.deny
 
     def _set_session_cookie(response: Response, cookie_value: str) -> None:
         response.set_cookie(
@@ -625,136 +593,10 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             path="/",
         )
 
-    def _authorize_via_session(request: Request) -> AuthContext | None:
-        token = request.cookies.get(settings.session_cookie_name)
-        if not token:
-            return None
-        row = resolve_session(service.db, settings, token)
-        if row is None:
-            return None
-        return AuthContext(
-            actor="moderator_web_user",
-            account_id=str(row["account_id"]),
-            login=str(row["login"]),
-            role=str(row["role"]),
-            session_id=str(row["session_id"]),
-            auth_method=str(row["auth_method"]),
-        )
-
-    def _verify_browser_origin(request: Request) -> None:
-        """Reject a cross-site request that rides the session cookie.
-
-        An absent `Origin` used to pass. That was the hole: a form posted from
-        another site can be crafted without one, and the cookie would still be
-        attached. Browsers always send `Origin` on a cross-origin POST and
-        `Sec-Fetch-Site` on every fetch, so requiring one of them costs a real
-        browser nothing.
-
-        Enforced only in production because `TestClient` sends neither, and a
-        local `curl` against a dev instance should stay convenient. The
-        production posture is what matters, and it is covered by its own test.
-        """
-
-        origin = request.headers.get("origin")
-        if not origin:
-            fetch_site = request.headers.get("sec-fetch-site")
-            if production and fetch_site not in {"same-origin", "same-site", "none"}:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="origin is not allowed",
-                )
-            return
-        request_origin = f"{request.url.scheme}://{request.url.netloc}"
-        if origin == request_origin or origin in settings.cors_allow_origins:
-            return
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="origin is not allowed")
-
-    def _deny(request: Request, auth: AuthContext | None, reason: str, detail: str):
-        record_event(
-            service.db,
-            EVENT_ACCESS_DENIED,
-            OUTCOME_DENIED,
-            account_id=auth.account_id if auth else None,
-            auth_method=auth.auth_method if auth else None,
-            session_id=auth.session_id if auth else None,
-            ip=_client_ip(request),
-            user_agent=_user_agent(request),
-            reason=reason,
-            payload={"path": request.url.path, "role": auth.role if auth else None},
-        )
-        return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
-
-    def account_auth(
-        request: Request, x_moderator_token: str = Header(default="")
-    ) -> AuthContext:
-        """Any signed-in account, whatever its role.
-
-        This is the widest gate, and the only one a `guest` account passes: a
-        registered person with no rights yet still needs their own sessions,
-        password and access request. The shared operations token is refused here
-        -- it has no owner, so none of those actions could be attributed.
-        """
-
-        session_auth = _authorize_via_session(request)
-        if session_auth is None:
-            if x_moderator_token and secrets.compare_digest(
-                x_moderator_token, settings.moderator_token
-            ):
-                raise _deny(request, None, "account_session_required", "a signed-in account is required")
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="unauthorized")
-        if request.method not in {"GET", "HEAD", "OPTIONS"}:
-            _verify_browser_origin(request)
-        return session_auth
-
-    def moderator_auth(request: Request, x_moderator_token: str = Header(default="")) -> AuthContext:
-        """Editorial rights: the gate on every content route.
-
-        A `guest` account is signed in but holds no permissions, so it is refused
-        here and sees exactly what an anonymous visitor sees.
-        """
-
-        session_auth = _authorize_via_session(request)
-        if session_auth is not None:
-            if request.method not in {"GET", "HEAD", "OPTIONS"}:
-                _verify_browser_origin(request)
-            if not has_permission(session_auth.role, ROLE_MODERATOR):
-                raise _deny(
-                    request, session_auth, "moderator_role_required", "moderator rights are required"
-                )
-            return session_auth
-        if x_moderator_token and secrets.compare_digest(x_moderator_token, settings.moderator_token):
-            # The operations token is held by whoever can already reach the
-            # database file over SSH, so it carries admin rights -- and it stays
-            # the break-glass path when nobody can sign in.
-            return AuthContext(actor="moderator_api_user", role=ROLE_ADMIN, auth_method="api_token")
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="unauthorized")
-
-    def moderator_account_auth(
-        request: Request,
-        auth: AuthContext = Depends(account_auth),
-    ) -> AuthContext:
-        """A named human with editorial rights."""
-
-        if not has_permission(auth.role, ROLE_MODERATOR):
-            raise _deny(request, auth, "moderator_role_required", "moderator rights are required")
-        return auth
-
-    def admin_auth(
-        request: Request,
-        auth: AuthContext = Depends(account_auth),
-    ) -> AuthContext:
-        """An administrator, and a named one.
-
-        Built on `moderator_account_auth` rather than `moderator_auth`, so the
-        shared operations token cannot reach these routes even though it carries
-        admin rights elsewhere. Granting console access, changing someone's role,
-        and reading the addresses in the journal all have to be attributable to a
-        person; a static secret with no owner cannot be.
-        """
-
-        if not has_permission(auth.role, ROLE_ADMIN):
-            raise _deny(request, auth, "admin_role_required", "administrator role is required")
-        return auth
+    account_auth = auth_module.account_auth
+    moderator_auth = auth_module.moderator_auth
+    moderator_account_auth = auth_module.moderator_account_auth
+    admin_auth = auth_module.admin_auth
 
     def public_cover_url(value: str | None) -> str | None:
         """Absolute URL for a stored cover, relative reference for anything else.
