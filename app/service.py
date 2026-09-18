@@ -57,7 +57,7 @@ from app.generation_profile import (
     effective_text_preset,
     hydrate_preset_for_editor,
     image_parameter_specs,
-    parse_profile,
+    read_stored_profile,
     serialize_profile,
     text_parameter_specs,
     validate_profile_payload,
@@ -670,10 +670,21 @@ class AINewsService:
         which keeps `_apply_stored_provider_settings()` the single path that
         decides which network runs, restart or not.
         """
-        self._generation_profile = parse_profile(
+        stored = read_stored_profile(
             self.db.read_runtime_setting(GENERATION_PROFILE_SETTING_KEY),
             self.settings,
         )
+        self._generation_profile = stored.profile
+        # Kept for the console and logged here: a preset a stricter validator
+        # no longer accepts used to disappear without a word, and the next save
+        # wrote the loss back over the row.
+        self._generation_profile_error = stored.error
+        if stored.error:
+            logger.warning(
+                "stored generation profile not applied as saved (%s dropped): %s",
+                ", ".join(stored.dropped) or "nothing",
+                stored.error,
+            )
         self.generator.set_generation_profile(self._generation_profile)
 
     def generation_profile(self) -> dict[str, object]:
@@ -722,6 +733,8 @@ class AINewsService:
             "updated_by": (
                 str(row["updated_by"]) if row is not None and row["updated_by"] else None
             ),
+            # Why the stored document is not what the console shows, or `None`.
+            "profile_error": self._generation_profile_error,
         }
 
     @synchronized

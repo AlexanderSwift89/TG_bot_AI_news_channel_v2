@@ -35,6 +35,7 @@ from app.generation_profile import (
     effective_text_preset,
     hydrate_preset_for_editor,
     parse_profile,
+    read_stored_profile,
     resolve_text_params,
     thinking_on_for_call,
     validate_profile_payload,
@@ -292,6 +293,24 @@ def test_a_retired_penalty_is_refused_rather_than_quietly_ignored() -> None:
         )
 
 
+def test_top_p_below_deepseeks_floor_is_refused_rather_than_raised_quietly() -> None:
+    """DeepSeek V4 lifts any `top_p` under 0.95 to 0.95 without saying so, and
+    ignores the field entirely with thinking off. The console must not offer a
+    value the provider will not honour."""
+    settings = tuning_settings()
+
+    with pytest.raises(ValueError, match="0.95"):
+        validate_profile_payload(
+            {"presets": [preset_payload(content_provider="deepseek", text_params={"top_p": 0.3})]},
+            settings,
+        )
+    accepted = validate_profile_payload(
+        {"presets": [preset_payload(content_provider="gigachat", text_params={"top_p": 0.3})]},
+        settings,
+    )
+    assert accepted.presets[0].text_params["top_p"] == 0.3
+
+
 def test_the_twenty_sixth_preset_is_refused() -> None:
     settings = tuning_settings()
     presets = [
@@ -346,6 +365,86 @@ def test_a_corrupt_stored_profile_falls_back_instead_of_failing_startup() -> Non
     assert parse_profile("{not json", settings).active_preset_id == DEFAULT_PRESET_ID
     assert parse_profile('{"presets": 7}', settings).presets == []
     assert parse_profile(None, settings).active_preset_id == DEFAULT_PRESET_ID
+
+
+def test_a_corrupt_stored_profile_says_why_it_was_not_taken() -> None:
+    """The fallback used to be silent: a stored document that a stricter
+    validator no longer accepted vanished from the console with no trace, and
+    the moderator's next save wrote the empty profile over it."""
+    settings = tuning_settings()
+
+    stored = read_stored_profile("{not json", settings)
+    assert stored.profile.presets == []
+    assert stored.error is not None and "JSON" in stored.error
+    assert stored.dropped == ()
+
+    untouched = read_stored_profile(None, settings)
+    assert untouched.error is None and untouched.dropped == ()
+
+
+def test_one_invalid_preset_does_not_take_the_valid_ones_with_it() -> None:
+    """A stored document with three presets, one of which fails today's
+    validator, keeps the two good ones; the bad one is named, not lost quietly."""
+    settings = tuning_settings()
+    document = json.dumps(
+        {
+            "active_preset_id": "warm",
+            "presets": [
+                preset_payload(id="warm", name="Тёплый"),
+                preset_payload(id="broken", name="Сломанный", text_params={"frequency_penalty": 1.0}),
+                preset_payload(id="cold", name="Холодный"),
+            ],
+        }
+    )
+
+    stored = read_stored_profile(document, settings)
+
+    assert [preset.id for preset in stored.profile.presets] == ["warm", "cold"]
+    assert stored.profile.active_preset_id == "warm"
+    assert stored.dropped == ("Сломанный",)
+    assert stored.error is not None and "Сломанный" in stored.error
+    # The compatibility reader hands out the same salvaged profile.
+    assert [preset.id for preset in parse_profile(document, settings).presets] == ["warm", "cold"]
+
+
+def test_dropping_the_active_preset_falls_back_to_the_standard_one() -> None:
+    settings = tuning_settings()
+    document = json.dumps(
+        {
+            "active_preset_id": "broken",
+            "presets": [preset_payload(id="broken", name="Сломанный", content_provider="nowhere")],
+        }
+    )
+
+    stored = read_stored_profile(document, settings)
+
+    assert stored.profile.presets == []
+    assert stored.profile.active_preset_id == DEFAULT_PRESET_ID
+    assert stored.dropped == ("Сломанный",)
+
+
+def test_the_console_is_told_when_the_stored_profile_was_not_taken_as_is(caplog) -> None:
+    """`profile_error` in the profile payload, and a warning in the log, so the
+    loss is visible in both places a person looks."""
+    settings = tuning_settings()
+    service = build_service(settings)
+    service.db.write_runtime_setting(
+        GENERATION_PROFILE_SETTING_KEY,
+        json.dumps({"presets": [preset_payload(text_params={"frequency_penalty": 1.0})]}),
+        "tester",
+    )
+
+    with caplog.at_level("WARNING", logger="app.service"):
+        service._apply_stored_generation_profile()
+    payload = service.generation_profile()
+
+    assert payload["presets"] == []
+    assert payload["profile_error"] and "Тёплый черновик" in payload["profile_error"]
+    assert any("generation profile" in record.message for record in caplog.records)
+
+    # A clean save clears it.
+    service.update_generation_profile({"presets": [preset_payload()]}, actor="tester")
+    assert service.generation_profile()["profile_error"] is None
 
 
 # --- Storage and the endpoints --------------------------------------------

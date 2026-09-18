@@ -659,6 +659,8 @@ to parse.
   `reasoning_effort`, GigaChat's `repetition_penalty`, and for the cover the size, the style and the
   prompt length. `presence_penalty` and `frequency_penalty` are deliberately absent -- DeepSeek
   documents both as no longer supported, so they would move in the console and change nothing.
+  For DeepSeek `top_p` is floored at 0.95 for the same reason: V4 lifts a lower value to 0.95
+  without saying so, and ignores the field with thinking off.
 - **Bounds live in one table.** The API returns the parameter specs and the console builds its
   `min`/`max`/`step` from them, so the range it enforces and the range the server enforces cannot
   drift apart. An out-of-range value is refused with a moderator-readable Russian `detail`.
