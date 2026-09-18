@@ -13,6 +13,7 @@ from app.content_generation import ContentGenerator
 from app.db import Database
 from app.moderation_api import build_app
 from app.service import AINewsService
+from tests import _frontend as fe
 
 
 def _production_settings() -> Settings:
@@ -45,6 +46,9 @@ def test_web_ui_has_accessible_editorial_controls(settings, service) -> None:
     response = client.get("/")
 
     assert response.status_code == 200
+    # The served document is the file on disk; the script it links is read
+    # through the helper below, where the behavioural assertions look.
+    assert response.text.replace("\r\n", "\n") == fe.index()
     assert 'lang="ru"' in response.text
     assert "AI News Desk" in response.text
     assert "Signal Desk" not in response.text
@@ -55,19 +59,19 @@ def test_web_ui_has_accessible_editorial_controls(settings, service) -> None:
     assert 'role="tablist"' in response.text
     assert 'aria-live="polite"' in response.text
     assert 'role="listbox"' in response.text
-    assert "renderEditorialText" in response.text
+    assert "renderEditorialText" in fe.document()  # the script the document links
     # The demo sign-in shipped `moderator`/`stage1-demo` as literals in the
     # bundle that is published to the static host, hidden only by a client-side
     # flag. It is gone rather than gated.
     assert 'id="demoAccessBtn"' not in response.text
-    assert "stage1-demo" not in response.text
+    assert "stage1-demo" not in fe.document()
     assert 'id="dailySummaryGuest"' not in response.text
     assert 'id="tab-moderation" data-tab="moderation"' in response.text
     assert 'class="tab restricted hidden" id="tab-moderation"' in response.text
     assert 'class="tabs hidden" id="primaryTabs"' in response.text
     assert ">Editorial desk</button>" in response.text
     assert ">Release control</button>" in response.text
-    assert "alert(" not in response.text
+    assert "alert(" not in fe.document()
     assert 'rel="icon"' in response.text
     assert 'href="/icon-192.png"' in response.text
     assert 'sizes="192x192"' in response.text

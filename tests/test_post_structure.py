@@ -9,7 +9,6 @@ a bulleted list, and the closing heading glued to the previous sentence.
 
 from __future__ import annotations
 
-import pathlib
 from datetime import UTC, datetime
 
 from app.config import Settings
@@ -32,6 +31,7 @@ from app.editorial_review import (
 from app.ingestion import normalize_items
 from app.models import RawNewsItem
 from app.sources import SourceClient
+from tests import _frontend as fe
 
 GIGACHAT_ANSWER = (
     "Использование ИИ-агентов ускоряет разработку программного обеспечения, "
@@ -325,7 +325,7 @@ def test_the_offline_writer_produces_a_body_that_satisfies_the_contract(
 
 
 def test_the_console_repairs_the_same_layout_for_bodies_stored_before_the_contract() -> None:
-    page = pathlib.Path("app/static/index.html").read_text(encoding="utf-8")
+    page = fe.document()
 
     assert "function normalizeDisplayStructure" in page
     assert "return normalizeDisplayStructure(stripped);" in page

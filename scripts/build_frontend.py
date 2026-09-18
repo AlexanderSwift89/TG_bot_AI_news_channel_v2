@@ -16,6 +16,7 @@ STATIC_ASSETS = (
     "index.html",
     "styles.css",
     "i18n.js",
+    "app.js",
     "favicon.ico",
     "apple-touch-icon.png",
     "icon-192.png",
@@ -33,7 +34,7 @@ STATIC_ASSETS = (
 # an unchanged one stays cached. `app.api.web.DOCUMENT_ASSETS` is the same
 # list, served `no-store` for local development; `tests/test_frontend_gates.py`
 # keeps the two equal.
-DOCUMENT_ASSETS: tuple[str, ...] = ("styles.css", "i18n.js")
+DOCUMENT_ASSETS: tuple[str, ...] = ("styles.css", "i18n.js", "app.js")
 
 # Assets that make up the English edition served from `<site>/en/`.
 EN_DIR = "en"

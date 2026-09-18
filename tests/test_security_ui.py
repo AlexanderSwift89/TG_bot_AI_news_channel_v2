@@ -63,8 +63,17 @@ SECURITY_KEYS = (
 )
 
 
-def _page(settings, service) -> str:  # the document alone; the stylesheet is `fe.styles()`
-    return TestClient(build_app(settings=settings, service=service)).get("/").text
+def _page(settings, service) -> str:
+    """The document as the browser sees it, after checking the API serves the file as is.
+
+    The markup assertions below hold on the served text; the script ones hold
+    on `app.js`, which the browser loads next -- `fe.document()` splices it
+    back so both read from one string. The stylesheet is `fe.styles()`.
+    """
+
+    served = TestClient(build_app(settings=settings, service=service)).get("/").text
+    assert served.replace("\r\n", "\n") == fe.index()
+    return fe.document()
 
 
 def test_the_access_tab_ships_and_starts_hidden(settings, service) -> None:

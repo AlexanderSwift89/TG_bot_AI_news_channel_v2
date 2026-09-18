@@ -12,20 +12,21 @@ from fastapi.testclient import TestClient
 
 from app.moderation_api import build_app
 from scripts.build_frontend import build_frontend
+from tests import _frontend as fe
 from tests.test_production_config import production_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def _week_archive_helper() -> str:
-    html = (ROOT / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    html = fe.document()
     start = html.index("function weekArchiveEntries(data)")
     end = html.index("\n    async function loadPublicWeek")
     return html[start:end]
 
 
 def test_public_week_feed_orders_digest_above_daily_posts() -> None:
-    html = (ROOT / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    html = fe.document()
     helper = _week_archive_helper()
     assert "data.digest.week_key" in helper
     assert "item.post_date" in helper

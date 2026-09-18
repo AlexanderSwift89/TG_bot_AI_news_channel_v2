@@ -324,8 +324,9 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # three have to be anonymous because Dzen crawls them as an anonymous reader
     # would. HEAD on the cover route is skipped by this inventory (same as
     # other HEAD methods) and is pinned in `test_cover_delivery`. Plus one per
-    # file that left the document: `/styles.css`, `/i18n.js` (DOCUMENT_ASSETS).
-    assert counts[frozenset()] == 33
+    # file that left the document: `/styles.css`, `/i18n.js`, `/app.js`
+    # (DOCUMENT_ASSETS).
+    assert counts[frozenset()] == 34
     assert counts[frozenset({"account_auth"})] == 12
     # 16 = 9 plus the four surface-credential routes, plus the three that change
     # what the console reports as money: repricing the spend ledger, entering a

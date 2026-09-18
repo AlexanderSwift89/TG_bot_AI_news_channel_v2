@@ -32,6 +32,7 @@ def sha256_prefix(data: bytes, length: int = 10) -> str:
 
 
 I18N_JS = STATIC_DIR / "i18n.js"
+APP_JS = STATIC_DIR / "app.js"
 
 
 def index() -> str:
@@ -46,24 +47,33 @@ def i18n() -> str:
     return I18N_JS.read_text(encoding="utf-8")
 
 
+def app_js() -> str:
+    """The application script, which left the document in F4 (`app/static/app.js`)."""
+
+    return APP_JS.read_text(encoding="utf-8")
+
+
+def _indent(script: str, newline: str) -> str:
+    return newline.join(("    " + line) if line else line for line in script.replace("\r\n", "\n").split("\n")).rstrip()
+
+
 def document() -> str:
     """The document as the browser sees it: `index.html` with the scripts it links spliced in.
 
-    `i18n.js` (and later `app.js`) are loaded by `<script src>` tags; here they
-    are put back where the tag stands, re-indented by the four spaces a script
-    block carries, so the text reads exactly as it did when everything lived
-    in one file. The tests are text-level: they look for a key in the
-    dictionary, a function body, a line of markup -- what the browser
-    executes, not which file it came from.
+    `i18n.js` and `app.js` are loaded by `<script src>` tags; here they are
+    put back as one inline block where the tags stand, re-indented by the
+    four spaces a script block carries, so the text reads exactly as it did
+    when everything lived in one file. The tests are text-level: they look
+    for a key in the dictionary, a function body, a line of markup -- what
+    the browser executes, not which file it came from.
     """
 
     html = index()
     newline = "\r\n" if "\r\n" in html else "\n"
-    tag = '  <script src="/i18n.js"></script>' + newline + "  <script>" + newline
-    if tag in html:
-        script = i18n().replace("\r\n", "\n")
-        indented = newline.join(("    " + line) if line else line for line in script.split("\n"))
-        html = html.replace(tag, "  <script>" + newline + indented.rstrip() + newline, 1)
+    tags = '  <script src="/i18n.js"></script>' + newline + '  <script src="/app.js"></script>' + newline
+    if tags in html:
+        block = "  <script>" + newline + _indent(i18n(), newline) + newline + newline + _indent(app_js(), newline) + newline + "  </script>" + newline
+        html = html.replace(tags, block, 1)
     return html
 
 
@@ -132,7 +142,9 @@ def body_before_script(html: str) -> str:
     before any JavaScript runs -- and what a crawler indexes."""
 
     start = html.index("<body")
-    end = html.rindex("<script>")
+    # The application's tags stand at the end of the body: inline before the
+    # split, `<script src="/i18n.js">` and `<script src="/app.js">` after it.
+    end = html.index('<script src="/i18n.js') if '<script src="/i18n.js' in html else html.rindex("<script>")
     return html[start:end]
 
 

@@ -148,6 +148,7 @@ jobs:
           put dist/frontend/sitemap.xml sitemap.xml
           put dist/frontend/styles.css styles.css
           put dist/frontend/i18n.js i18n.js
+          put dist/frontend/app.js app.js
           -mkdir en
           put dist/frontend/en/site.webmanifest en/site.webmanifest
           put dist/frontend/en/index.html en/index.html

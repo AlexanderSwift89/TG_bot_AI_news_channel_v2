@@ -45,6 +45,7 @@ BRAND_ASSETS: dict[str, str] = {
 DOCUMENT_ASSETS: dict[str, str] = {
     "styles.css": "text/css",
     "i18n.js": "application/javascript",
+    "app.js": "application/javascript",
 }
 
 
