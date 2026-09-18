@@ -441,3 +441,39 @@ def test_smoke_explains_a_403_on_the_console_sign_in() -> None:
     script = _deploy_script("smoke-test.sh")
 
     assert "CORS_ALLOW_ORIGINS on the server must list the console origin" in script
+
+
+def test_the_static_upload_ends_with_the_document_and_then_its_config() -> None:
+    """An interrupted SFTP upload must never leave a new runtime-config.js next to
+    an old index.html, or a new document pointing at assets not yet uploaded.
+    Assets go first, then the documents, then the config that binds the
+    document to the API -- last, because it is the smallest and the most
+    consequential file."""
+
+    workflow = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+    order = [
+        line.strip()
+        for line in workflow.splitlines()
+        if line.strip().startswith("put dist/frontend/")
+    ]
+    assert order[-1] == "put dist/frontend/runtime-config.js runtime-config.js"
+    assert order[-2] == "put dist/frontend/index.html index.html"
+    assert order.index("put dist/frontend/icon-192.png icon-192.png") < order.index(
+        "put dist/frontend/en/index.html en/index.html"
+    )
+
+
+def test_the_smoke_test_checks_content_feed_and_cover_caching() -> None:
+    smoke_test = (ROOT / "deploy" / "smoke-test.sh").read_text(encoding="utf-8")
+    assert "SMOKE_EXPECT_CONTENT" in smoke_test
+    assert "payload.get('item') is not None" in smoke_test
+    assert "ET.parse('/tmp/smoke-feed.xml')" in smoke_test
+    assert '"immutable"' in smoke_test
+
+
+def test_rollback_keeps_the_release_before_the_previous_one() -> None:
+    deploy = (ROOT / "deploy" / "deploy-backend.sh").read_text(encoding="utf-8")
+    rollback = (ROOT / "deploy" / "rollback-backend.sh").read_text(encoding="utf-8")
+    assert 'OLDER_IMAGE_FILE="$APP_DIR/.previous-image.2"' in deploy
+    assert 'cp "$PREVIOUS_IMAGE_FILE" "$OLDER_IMAGE_FILE"' in deploy
+    assert 'mv "$OLDER_IMAGE_FILE" "$PREVIOUS_IMAGE_FILE"' in rollback

@@ -31,8 +31,12 @@ curl --fail --silent --show-error --max-time 20 --retry 3 \
   "$API_BASE_URL/api/auth/session" | python -c \
   "import json,sys; payload=json.load(sys.stdin); assert payload == {'authenticated': False, 'role': 'guest'}"
 
+# A release on a service that publishes daily must have a latest post; a
+# `null` item here is a regression (empty archive, broken serializer) that a
+# 200 hides. A brand-new instance has nothing yet: SMOKE_EXPECT_CONTENT=false.
 curl --fail --silent --show-error --max-time 20 --retry 3 \
-  "$API_BASE_URL/api/public/posts/latest" >/dev/null
+  "$API_BASE_URL/api/public/posts/latest" | python -c \
+  "import json,os,sys; payload=json.load(sys.stdin); assert os.environ.get('SMOKE_EXPECT_CONTENT','true') == 'false' or payload.get('item') is not None, 'posts/latest returned no item'"
 
 # The checks above prove the process is up and serving static content. These
 # three prove the product is assembled -- each one used to pass while the service
@@ -112,6 +116,13 @@ curl --silent --show-error --max-time 20 --retry 3 --head "$API_BASE_URL/news/pr
   grep --ignore-case --fixed-strings "x-robots-tag: all" >/dev/null
 curl --fail --silent --show-error --max-time 20 --retry 3 "$API_BASE_URL/robots.txt" |
   grep --fixed-strings "Allow: /feeds/" >/dev/null
+# When a Dzen surface is configured the feed answers 200 and must be XML that
+# parses; Dzen drops a malformed feed without saying so. 404 (no surface) is fine.
+feed_status=$(curl --silent --show-error --max-time 20 --output /tmp/smoke-feed.xml \
+  --write-out '%{http_code}' "$API_BASE_URL/feeds/dzen.xml")
+if [ "$feed_status" = "200" ]; then
+  python -c "import xml.etree.ElementTree as ET; ET.parse('/tmp/smoke-feed.xml')"
+fi
 
 # 3b. Messengers fetch covers from `/api/images/{id}`. `Disallow: /` without
 #     an Allow, or HEAD 405, is what Bot API reports as
@@ -125,7 +136,13 @@ curl --silent --show-error --max-time 20 --retry 3 --head "$API_BASE_URL/api/ima
 cover_head_status=$(curl --silent --show-error --max-time 20 --output /dev/null \
   --write-out '%{http_code}' --head "$API_BASE_URL/api/images/1")
 case "$cover_head_status" in
-  200|404) : ;;
+  200)
+    # Content-addressed covers are cached forever by messengers and browsers;
+    # losing `immutable` means every message fetch hits the API again.
+    curl --silent --show-error --max-time 20 --head "$API_BASE_URL/api/images/1" |
+      grep --ignore-case --fixed-strings "immutable" >/dev/null
+    ;;
+  404) : ;;
   405)
     echo "FAIL: HEAD /api/images/1 answered 405; Telegram sendPhoto treats that as a failed cover fetch" >&2
     exit 1

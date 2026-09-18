@@ -6,6 +6,7 @@ COMPOSE_FILE="$APP_DIR/compose.production.yml"
 RELEASE_ENV="$APP_DIR/.release.env"
 CURRENT_IMAGE_FILE="$APP_DIR/.current-image"
 PREVIOUS_IMAGE_FILE="$APP_DIR/.previous-image"
+OLDER_IMAGE_FILE="$APP_DIR/.previous-image.2"
 FAILED_IMAGE_FILE="$APP_DIR/.failed-image"
 
 cd "$APP_DIR"
@@ -46,4 +47,9 @@ do
 done
 
 printf '%s\n' "$PREVIOUS_IMAGE" > "$CURRENT_IMAGE_FILE"
+# Shift the history so a second rollback goes one release further back
+# instead of re-deploying the image that is already running.
+if [ -s "$OLDER_IMAGE_FILE" ]; then
+  mv "$OLDER_IMAGE_FILE" "$PREVIOUS_IMAGE_FILE"
+fi
 echo "Rolled back to $PREVIOUS_IMAGE"

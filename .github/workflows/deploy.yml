@@ -137,8 +137,6 @@ jobs:
           sshpass -e sftp -oBatchMode=no -P "$REG_RU_PORT" \
             "$REG_RU_USER@$REG_RU_HOST" <<EOF
           cd $REG_RU_REMOTE_PATH
-          put dist/frontend/runtime-config.js runtime-config.js
-          put dist/frontend/index.html index.html
           put dist/frontend/favicon.ico favicon.ico
           put dist/frontend/apple-touch-icon.png apple-touch-icon.png
           put dist/frontend/icon-192.png icon-192.png
@@ -147,8 +145,10 @@ jobs:
           put dist/frontend/robots.txt robots.txt
           put dist/frontend/sitemap.xml sitemap.xml
           -mkdir en
-          put dist/frontend/en/index.html en/index.html
           put dist/frontend/en/site.webmanifest en/site.webmanifest
+          put dist/frontend/en/index.html en/index.html
+          put dist/frontend/index.html index.html
+          put dist/frontend/runtime-config.js runtime-config.js
           bye
           EOF
 

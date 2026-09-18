@@ -12,6 +12,9 @@ COMPOSE_FILE="$APP_DIR/compose.production.yml"
 RELEASE_ENV="$APP_DIR/.release.env"
 CURRENT_IMAGE_FILE="$APP_DIR/.current-image"
 PREVIOUS_IMAGE_FILE="$APP_DIR/.previous-image"
+# The image before the previous one. With a single .previous-image a release
+# whose rollback also failed left nothing to fall back to.
+OLDER_IMAGE_FILE="$APP_DIR/.previous-image.2"
 FAILED_IMAGE_FILE="$APP_DIR/.failed-image"
 
 compose() {
@@ -98,6 +101,9 @@ if ! mountpoint -q "$APP_DIR/data"; then
   exit 1
 fi
 
+if [ -s "$PREVIOUS_IMAGE_FILE" ]; then
+  cp "$PREVIOUS_IMAGE_FILE" "$OLDER_IMAGE_FILE"
+fi
 if [ -f "$CURRENT_IMAGE_FILE" ]; then
   cp "$CURRENT_IMAGE_FILE" "$PREVIOUS_IMAGE_FILE"
 fi
