@@ -168,6 +168,7 @@ if [ -n "$FRONTEND_URL" ]; then
   curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/favicon.ico" >/dev/null
   # The stylesheet left the document; a 404 here is a page without a face.
   curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/styles.css" | grep --fixed-strings ":root" >/dev/null
+  curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/i18n.js" | grep --fixed-strings "const I18N" >/dev/null
   curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/icon-192.png" >/dev/null
   # grep without --quiet: --quiet exits on the first match and curl then reports
   # (23) write error. Reading the whole body keeps the pipeline quiet and honest.

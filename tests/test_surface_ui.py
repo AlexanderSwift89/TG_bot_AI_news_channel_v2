@@ -10,18 +10,15 @@ key referenced by the script and never defined.
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 import pytest
 
 from tests import _frontend as fe
 
-INDEX = Path(__file__).resolve().parents[1] / "app" / "static" / "index.html"
-
 
 @pytest.fixture(scope="module")
 def document() -> str:
-    return INDEX.read_text(encoding="utf-8")
+    return fe.document()
 
 
 @pytest.fixture(scope="module")

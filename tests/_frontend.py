@@ -31,10 +31,40 @@ def sha256_prefix(data: bytes, length: int = 10) -> str:
     return hashlib.sha256(data).hexdigest()[:length]
 
 
-def document() -> str:
-    """The whole moderator/public document as shipped."""
+I18N_JS = STATIC_DIR / "i18n.js"
+
+
+def index() -> str:
+    """`index.html` exactly as shipped, without the files it links."""
 
     return INDEX_HTML.read_text(encoding="utf-8")
+
+
+def i18n() -> str:
+    """The interface dictionary, which left the document in F3 (`app/static/i18n.js`)."""
+
+    return I18N_JS.read_text(encoding="utf-8")
+
+
+def document() -> str:
+    """The document as the browser sees it: `index.html` with the scripts it links spliced in.
+
+    `i18n.js` (and later `app.js`) are loaded by `<script src>` tags; here they
+    are put back where the tag stands, re-indented by the four spaces a script
+    block carries, so the text reads exactly as it did when everything lived
+    in one file. The tests are text-level: they look for a key in the
+    dictionary, a function body, a line of markup -- what the browser
+    executes, not which file it came from.
+    """
+
+    html = index()
+    newline = "\r\n" if "\r\n" in html else "\n"
+    tag = '  <script src="/i18n.js"></script>' + newline + "  <script>" + newline
+    if tag in html:
+        script = i18n().replace("\r\n", "\n")
+        indented = newline.join(("    " + line) if line else line for line in script.split("\n"))
+        html = html.replace(tag, "  <script>" + newline + indented.rstrip() + newline, 1)
+    return html
 
 
 def styles() -> str:

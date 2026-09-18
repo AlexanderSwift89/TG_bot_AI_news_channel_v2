@@ -137,8 +137,8 @@ def test_a_language_switch_redraws_the_access_tab(settings, service) -> None:
     assert "renderAdminSessions();" in rerender
 
 
-def test_every_new_label_exists_in_both_dictionaries(settings, service) -> None:
-    page = _page(settings, service)
+def test_every_new_label_exists_in_both_dictionaries() -> None:
+    page = fe.document()
     ru_block = page[page.index("      ru: {") : page.index("      en: {")]
     en_block = page[page.index("      en: {") :]
     en_block = en_block[: en_block.index("\n      },")]
@@ -167,6 +167,7 @@ def test_the_console_knows_every_event_type_the_server_writes(settings, service)
 
     assert set(EVENT_TYPES) == listed
 
+    page = fe.document()
     ru_block = page[page.index("      ru: {") : page.index("      en: {")]
     en_block = page[page.index("      en: {") :]
     en_block = en_block[: en_block.index("\n      },")]

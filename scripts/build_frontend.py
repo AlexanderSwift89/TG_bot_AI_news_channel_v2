@@ -15,6 +15,7 @@ DEFAULT_SITE_URL = "https://ainewsdesk.ru"
 STATIC_ASSETS = (
     "index.html",
     "styles.css",
+    "i18n.js",
     "favicon.ico",
     "apple-touch-icon.png",
     "icon-192.png",
@@ -32,7 +33,7 @@ STATIC_ASSETS = (
 # an unchanged one stays cached. `app.api.web.DOCUMENT_ASSETS` is the same
 # list, served `no-store` for local development; `tests/test_frontend_gates.py`
 # keeps the two equal.
-DOCUMENT_ASSETS: tuple[str, ...] = ("styles.css",)
+DOCUMENT_ASSETS: tuple[str, ...] = ("styles.css", "i18n.js")
 
 # Assets that make up the English edition served from `<site>/en/`.
 EN_DIR = "en"

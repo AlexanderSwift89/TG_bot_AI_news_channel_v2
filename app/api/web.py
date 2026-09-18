@@ -44,6 +44,7 @@ BRAND_ASSETS: dict[str, str] = {
 # the confusion a developer should never have to debug.
 DOCUMENT_ASSETS: dict[str, str] = {
     "styles.css": "text/css",
+    "i18n.js": "application/javascript",
 }
 
 
