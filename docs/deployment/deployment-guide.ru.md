@@ -585,17 +585,31 @@ docker compose --env-file .release.env -f compose.production.yml exec -T api pyt
 "import sqlite3; source=sqlite3.connect('/app/data/service.sqlite3'); target=sqlite3.connect('/app/data/backups/manual.sqlite3'); source.backup(target); target.close(); source.close()"
 ```
 
-Восстановление требует остановки API:
+Восстановление — только скриптом, а не ручным `cp`: он проверяет целостность копии тем же
+sqlite, что и сервис, останавливает `api`, удаляет остаточные `-wal`/`-shm` (иначе SQLite
+накатит их поверх восстановленного файла), выставляет владельца `10001` (пользователь контейнера)
+и после старта ждёт `/readyz`:
 
 ```bash
 cd /opt/signal-desk
-docker compose --env-file .release.env -f compose.production.yml stop api
-cp data/service.sqlite3 data/service.sqlite3.before-restore
-cp data/backups/<backup>.sqlite3 data/service.sqlite3
-docker compose --env-file .release.env -f compose.production.yml start api
+bash deploy/restore-backend.sh data/backups/<backup>.sqlite3          # только проверка
+bash deploy/restore-backend.sh data/backups/<backup>.sqlite3 --yes    # восстановление
 ```
 
+Скрипт лежит в репозитории (`deploy/restore-backend.sh`); на ВМ его кладёт workflow вместе
+с остальными файлами `deploy/`. Учётные данные поверхностей в БД зашифрованы
+`SURFACE_SECRET_KEY` из `/opt/signal-desk/.env` — восстановленная база без того же `.env`
+показывает поверхности, которые никто не может прочитать. Держите копию `.env` вне ВМ.
+
 После восстановления выполните smoke-check. Не восстанавливайте БД автоматически при обычном rollback кода: публикации, созданные после прошлого deployment, являются данными пользователя и не должны исчезать.
+
+### 11.1 Учение по восстановлению
+
+Учение ни разу не проводилось (на 2026-09-18). Протокол уровня A — на той же ВМ, в отдельном
+каталоге и compose-проекте, без Caddy и портов, с выключенным планировщиком и `local`-провайдерами,
+без риска для прода — записан в `docs/review/findings/stage1.1/11-sre.md`, Приложение A
+(≈ 40 минут). Результат учения (дата, длительность, размер файла, что не сошлось) записывается
+сюда, в этот раздел. Пока запись пуста, бэкап считается непроверенным.
 
 ## 12. Rollback
 
