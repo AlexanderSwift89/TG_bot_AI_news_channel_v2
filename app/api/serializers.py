@@ -1,0 +1,401 @@
+"""Response shapes: how a post, a draft, a digest and the pipeline status look on the wire.
+
+Moved out of `build_app()` as written. The functions were closures over
+`settings` (the public API origin, the timezone) and `service` (source-link
+resolution, the quota in force, the allowed actions), so they became methods
+of one object bound to the same two; the router modules read that object from
+`app.state`, the routes still inside `build_app()` keep calling it by the old
+names. No shape changed: `tests/test_api_shapes.py` pins them.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+
+from app.calendar_logic import digest_window_dates, draft_generation_time
+from app.config import Settings
+from app.content_generation import digest_headline, generated_by_label
+from app.dedup import source_link_language
+from app.material import parse_editorial_review, parse_metadata, parse_prompt_logs
+from app.service import AINewsService
+from app.time_utils import format_local_datetime
+
+
+def digest_window_bounds(week_key: str) -> tuple[str | None, str | None]:
+    """Monday-Saturday window a digest covers, as ISO dates.
+
+    A `week_key` written before the Sunday rule, or otherwise unparsable, yields
+    `(None, None)` instead of an exception: a card without a readable week still
+    has to render its headline.
+    """
+
+    try:
+        sunday = date.fromisoformat(str(week_key))
+        window = digest_window_dates(sunday)
+    except (TypeError, ValueError):
+        return None, None
+    return window[0].isoformat(), sunday.isoformat()
+
+
+class Serializers:
+    """The response shapes, bound to the settings and service they read."""
+
+    def __init__(self, settings: Settings, service: AINewsService) -> None:
+        self.settings = settings
+        self.service = service
+
+    def public_cover_url(self, value: str | None) -> str | None:
+        """Absolute URL for a stored cover, relative reference for anything else.
+
+        Covers are kept in the database as `/api/images/<id>` so the rows stay
+        portable -- no hostname baked into data that gets backed up and restored.
+        The browser cannot use that as-is: in production the console is served
+        from the static host while the API answers on another origin, and the
+        frontend assigns `image_url` straight to `img.src` without the prefix it
+        puts on `fetch`. Left relative, every cover would 404 in production and
+        nowhere else, because a single-origin local run resolves it correctly.
+
+        Anything that is not a stored reference -- an external provider URL, a
+        legacy `data:` URI, `None` -- passes through untouched.
+        """
+
+        if not value or not value.startswith("/api/images/"):
+            return value
+        return f"{self.settings.public_api_base_url.rstrip('/')}{value}"
+
+    def parse_source_links(self, value: str | None) -> list[dict[str, str]]:
+        """Public shape of a source link.
+
+        `title` stays the original headline, `title_en` is its English rendering
+        when the original is not English, and `language` lets the page mark a
+        Russian-language source for the reader of the English edition.
+        """
+        links: list[dict[str, str]] = []
+        for item in self.service.resolve_source_links_json(value):
+            link = {
+                "title": item["title"],
+                "url": item["url"],
+                "language": source_link_language(item),
+            }
+            title_en = item.get("title_en")
+            if title_en:
+                link["title_en"] = title_en
+            links.append(link)
+        return links
+
+    def moderation_label(self, state: str) -> str:
+        labels = {
+            "awaiting_moderation": "Awaiting decision",
+            "approved": "Approved — ready to publish",
+            "published": "Published — unpublish available",
+            "rejected": "Rejected — reopen available",
+            "expired_sla": "SLA expired — reopen available",
+            "skipped": "Skipped — reopen available",
+            "superseded": "Superseded by regeneration",
+        }
+        return labels.get(state, state)
+
+    def build_day_summary(self, row: object | None) -> dict[str, str] | None:
+        if row is None:
+            return None
+        metadata = parse_metadata(row["metadata_json"])
+        links = self.parse_source_links(row["source_links_json"])
+        topic = metadata.get("topic_label") or metadata.get("topic") or "n/a"
+        rss_count = metadata.get("rss_count", "n/a")
+        gnews_count = metadata.get("gnews_count", "n/a")
+        # The share was hard-coded here, so a service running any other ratio -- and
+        # every service once the moderator can set one -- reported a quota it was not
+        # using. It is read from the setting in force instead, and a fallback names
+        # what was actually available rather than only that it happened.
+        quota_reason = metadata.get("quota_fallback_reason", "")
+        # The quota this material was built under, not the one in force now: the two
+        # differ as soon as the moderator changes the setting, and the stored fallback
+        # reason belongs to the former. Material generated before the snapshot existed
+        # falls back to the current setting.
+        try:
+            quota_ru = int(str(metadata.get("quota_ru_percent") or self.service.ru_percent))
+        except ValueError:
+            quota_ru = self.service.ru_percent
+        quota_label = f"RU {quota_ru}% / EN {100 - quota_ru}%"
+        quota = f"{quota_label} (met)" if not quota_reason else f"{quota_label} (fallback)"
+        if quota_reason:
+            quota = f"{quota} · {quota_reason[:200]}"
+        selected = metadata.get("selected_count") or str(len(links))
+        selected_ru = metadata.get("selected_ru")
+        if selected_ru is not None:
+            quota = (
+                f"{quota} · selected RU {selected_ru} / EN {metadata.get('selected_en', '?')}"
+                f" · pool RU {metadata.get('pool_ru', '?')} / EN {metadata.get('pool_en', '?')}"
+                f" · feed RU {metadata.get('feed_ru', '?')} / EN {metadata.get('feed_en', '?')}"
+            )
+        sources = f"RSS: {rss_count} · GNews: {gnews_count} · Selected: {selected}"
+        warnings = (metadata.get("source_warnings") or "").strip()
+        if warnings:
+            sources = f"{sources} · {warnings[:240]}"
+        # A post now carries only sources relevant to its topic, so a thin day
+        # shows fewer than `items_per_post`. Without the reason next to the count
+        # that looks like a silent failure, and the moderator cannot tell a quiet
+        # day apart from a topic vocabulary that needs widening.
+        selection_reason = (metadata.get("topic_selection_reason") or "").strip()
+        if selection_reason:
+            sources = f"{sources} · {selection_reason[:240]}"
+        return {
+            "topic": topic,
+            "topic_label_en": metadata.get("topic_label_en") or topic,
+            "sources": sources,
+            "quota": quota,
+            # `moderation` keeps the ready-made English label for compatibility;
+            # `moderation_state` is the raw key the console localises itself.
+            "moderation": self.moderation_label(row["state"]),
+            "moderation_state": row["state"],
+        }
+
+    def build_title(self, text: str | None, language: str = "ru") -> str:
+        fallback = "Общий пост дня" if language == "ru" else "Daily story"
+        stripped = (text or "").strip()
+        line = stripped.splitlines()[0] if stripped else fallback
+        line = line.replace("**", "").replace("__", "").replace("`", "").lstrip("# ")
+        return line[:140]
+
+    def serialize_post(self, row: object) -> dict[str, object]:
+        post_id = row["id"]
+        post_date = row["post_date"]
+        row_keys = set(row.keys())  # type: ignore[attr-defined]
+        body_en = row["body_en"] if "body_en" in row_keys else None
+        # Public queries join the source draft so the subtitle can credit the networks.
+        metadata = parse_metadata(
+            row["draft_metadata_json"] if "draft_metadata_json" in row_keys else None
+        )
+        content_provider = metadata.get("content_provider")
+        image_provider = metadata.get("image_provider")
+        return {
+            "id": post_id,
+            "draft_id": row["draft_id"],
+            "title": self.build_title(row["body_ru"]),
+            "title_ru": self.build_title(row["body_ru"]),
+            "title_en": self.build_title(body_en, "en") if body_en else None,
+            "body_ru": row["body_ru"],
+            "body_en": body_en,
+            "image_url": self.public_cover_url(row["image_url"]),
+            "source_links": self.parse_source_links(row["source_links_json"]),
+            "post_date": post_date,
+            "published_at": row["created_at"],
+            "public_url": f"/news/{post_id}",
+            "visibility": row["visibility"],
+            "content_provider": content_provider,
+            "image_provider": image_provider,
+            "generated_by": generated_by_label(content_provider, image_provider),
+        }
+
+    def serialize_draft(self, row: object) -> dict[str, object]:
+        row_keys = set(row.keys())  # type: ignore[attr-defined]
+        metadata = parse_metadata(row["metadata_json"] if "metadata_json" in row_keys else None)
+        visibility = row["publication_visibility"] if "publication_visibility" in row_keys else None
+        draft_body_en = row["body_en"] if "body_en" in row_keys else None
+        scheduled_publish_at = (
+            row["scheduled_publish_at"] if "scheduled_publish_at" in row_keys else None
+        )
+        actions = self.service.actions_for_publication(
+            row["state"], visibility, scheduled=bool(scheduled_publish_at)
+        )
+        return {
+            "draft_id": row["draft_id"],
+            "state": row["state"],
+            "title": self.build_title(row["body_ru"]),
+            "title_en": self.build_title(draft_body_en, "en") if draft_body_en else None,
+            "topic": metadata.get("topic"),
+            "topic_label": metadata.get("topic_label"),
+            "topic_label_en": metadata.get("topic_label_en"),
+            "body_ru": row["body_ru"],
+            "body_en": draft_body_en,
+            "body_length": len(row["body_ru"]),
+            "body_en_length": len(draft_body_en or ""),
+            "image_url": self.public_cover_url(row["image_url"]),
+            "content_provider": metadata.get("content_provider"),
+            "image_provider": metadata.get("image_provider"),
+            "generated_by": generated_by_label(
+                metadata.get("content_provider"), metadata.get("image_provider")
+            ),
+            "translation_provider": metadata.get("translation_provider"),
+            "translation_error": metadata.get("translation_error"),
+            "translation_fallback": metadata.get("translation_fallback"),
+            "translation_inherited_from": metadata.get("translation_inherited_from"),
+            "image_generation_error": metadata.get("image_generation_error"),
+            "content_generation_error": metadata.get("content_generation_error"),
+            "image_fallback": metadata.get("image_fallback"),
+            "image_inherited_from": metadata.get("image_inherited_from"),
+            # The prompt behind the cover in force, and who wrote it. The console
+            # prefills the edit form from these, so a moderator adjusting a prompt
+            # starts from the one that produced what they are looking at.
+            "image_prompt": metadata.get("image_prompt"),
+            "image_prompt_source": metadata.get("image_prompt_source"),
+            # Standing moderator instructions. They survive the action that set
+            # them and steer every later review or cover regeneration.
+            "text_guidance": metadata.get("moderator_text_guidance"),
+            "image_guidance": metadata.get("moderator_image_guidance"),
+            "image_prompt_override": metadata.get("moderator_image_prompt"),
+            "manual_edit_at": metadata.get("manual_edit_at"),
+            "manual_edit_by": metadata.get("manual_edit_by"),
+            "manual_edit_count": metadata.get("manual_edit_count"),
+            "manual_day_post": metadata.get("manual_day_post") == "true",
+            "source_links": self.parse_source_links(row["source_links_json"]),
+            "allowed_actions": list(actions),
+            "created_at": row["created_at"],
+            "moderation_deadline_at": row["moderation_deadline_at"],
+            "regenerate_attempts": row["regenerate_attempts"],
+            "skip_reason": row["skip_reason"],
+            "parent_draft_id": row["parent_draft_id"],
+            "scheduled_post_date": row["scheduled_post_date"] if "scheduled_post_date" in row_keys else None,
+            # The console renders the moment in service local time and posts it back in
+            # the same form, so the browser timezone never enters the round trip.
+            "scheduled_publish_at": scheduled_publish_at,
+            "scheduled_publish_at_local": format_local_datetime(
+                datetime.fromisoformat(str(scheduled_publish_at)) if scheduled_publish_at else None,
+                self.settings.timezone,
+            ),
+            "timezone": self.settings.timezone,
+            "prompt_logs": parse_prompt_logs(metadata),
+            "editorial_review": parse_editorial_review(metadata),
+            "publication_id": row["publication_id"] if "publication_id" in row_keys else None,
+            "publication_visibility": visibility,
+            "publication_post_date": row["publication_post_date"] if "publication_post_date" in row_keys else None,
+        }
+
+    def load_pipeline_status(self, run_id: str) -> dict[str, object]:
+        row = self.service.db.conn.execute(
+            """
+            SELECT draft_id, state, image_url, created_at, moderation_deadline_at, scheduled_post_date,
+                   scheduled_publish_at, metadata_json, source_links_json
+            FROM post_drafts
+            ORDER BY created_at DESC
+            LIMIT 1
+            """
+        ).fetchone()
+        last_error = self.service.last_pipeline_error
+        if row is None:
+            window_opens_at = draft_generation_time(
+                self.service.publish_time, self.settings.draft_lead_time_hours
+            ).strftime("%H:%M")
+            waiting_result = (
+                f"waiting for the draft window that opens at {window_opens_at} "
+                f"({self.settings.timezone}); publication at {self.service.publish_time}"
+            )
+            return {
+                "run_id": run_id,
+                "summary": None,
+                "prompt_logs": [],
+                "last_error": last_error,
+                "stages": [
+                    {"name": "scheduler", "status": "failed", "result": f"last generation failed: {last_error}"}
+                    if last_error
+                    else {"name": "scheduler", "status": "pending", "result": waiting_result},
+                    {"name": "ingestion", "status": "pending", "result": "no data yet"},
+                    {"name": "dedup", "status": "pending", "result": "no data yet"},
+                    {"name": "LLM", "status": "pending", "result": "no data yet"},
+                    {"name": "image", "status": "pending", "result": "no data yet"},
+                    {"name": "moderation", "status": "pending", "result": "no draft queued"},
+                    {"name": "publish", "status": "pending", "result": "no approved draft"},
+                ],
+            }
+
+        publish_row = self.service.db.conn.execute(
+            "SELECT created_at FROM published_posts WHERE draft_id = ?",
+            (row["draft_id"],),
+        ).fetchone()
+        moderation_status = "running"
+        moderation_result = "awaiting moderator decision"
+        if row["state"] == "approved":
+            moderation_status = "done"
+            moderation_result = "approved before SLA"
+        elif row["state"] in {"rejected", "expired_sla", "skipped"}:
+            moderation_status = "failed"
+            moderation_result = f"{row['state']} -> skipped"
+        elif row["state"] == "published":
+            moderation_status = "done"
+            moderation_result = "approved and published"
+        elif row["state"] == "superseded":
+            moderation_status = "degraded"
+            moderation_result = "superseded by regenerate"
+
+        publish_status = "pending"
+        publish_result = "planned for publish_time after approve"
+        if row["scheduled_publish_at"]:
+            # A manual moment replaces PUBLISH_TIME for this draft, so the release
+            # control must show the time the moderator actually chose.
+            local_moment = format_local_datetime(
+                datetime.fromisoformat(str(row["scheduled_publish_at"])), self.settings.timezone
+            )
+            publish_result = f"scheduled by moderator for {local_moment} ({self.settings.timezone})"
+        if publish_row is not None:
+            publish_status = "done"
+            publish_result = f"published at {publish_row['created_at']}"
+        elif row["state"] in {"rejected", "expired_sla", "skipped"}:
+            publish_status = "skipped"
+            publish_result = "publication skipped by moderation outcome"
+
+        metadata = parse_metadata(row["metadata_json"])
+        return {
+            "run_id": run_id,
+            "draft_id": row["draft_id"],
+            "scheduled_post_date": row["scheduled_post_date"],
+            "scheduled_publish_at": row["scheduled_publish_at"],
+            "summary": self.build_day_summary(row),
+            "prompt_logs": parse_prompt_logs(metadata),
+            "editorial_review": parse_editorial_review(metadata),
+            "last_error": last_error,
+            "stages": [
+                {
+                    "name": "scheduler",
+                    "status": "failed" if last_error else "done",
+                    "result": (
+                        f"last generation failed: {last_error}"
+                        if last_error
+                        else f"run planned for {row['scheduled_post_date'] or date.today().isoformat()}"
+                    ),
+                },
+                {"name": "ingestion", "status": "done", "result": "rss/gnews collected"},
+                {"name": "dedup", "status": "done", "result": "strict URL + signature check complete"},
+                {"name": "LLM", "status": "done", "result": "draft generated"},
+                {
+                    "name": "image",
+                    "status": "done" if row["image_url"] else "failed",
+                    "result": "cover generated" if row["image_url"] else "image is missing",
+                },
+                {
+                    "name": "moderation",
+                    "status": moderation_status,
+                    "result": moderation_result,
+                    "deadline_at": row["moderation_deadline_at"],
+                },
+                {"name": "publish", "status": publish_status, "result": publish_result},
+            ],
+        }
+
+    def serialize_digest(self, row: object) -> dict[str, object]:
+        row_keys = set(row.keys())  # type: ignore[attr-defined]
+        metadata = parse_metadata(
+            row["metadata_json"] if "metadata_json" in row_keys else None
+        )
+        content_provider = metadata.get("content_provider")
+        image_provider = metadata.get("image_provider")
+        body_en = row["body_en"] if "body_en" in row_keys else None
+        # The covered week travels with the digest so a card can render it as a
+        # subtitle without reloading the week it belongs to.
+        window_start, window_end = digest_window_bounds(row["week_key"])
+        return {
+            "week_key": row["week_key"],
+            "window_start": window_start,
+            "window_end": window_end,
+            "body_ru": row["body_ru"],
+            "body_en": body_en,
+            "image_url": self.public_cover_url(row["image_url"]),
+            "source_links": self.parse_source_links(row["source_links_json"]),
+            "published_at": row["created_at"],
+            "title": digest_headline(row["body_ru"]),
+            "title_ru": digest_headline(row["body_ru"]),
+            "title_en": digest_headline(body_en, "en") if body_en else None,
+            "public_url": f"/news/digest/{row['week_key']}",
+            "content_provider": content_provider,
+            "image_provider": image_provider,
+            "generated_by": generated_by_label(content_provider, image_provider),
+        }

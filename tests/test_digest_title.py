@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 
+from app.api.serializers import digest_window_bounds
 from app.calendar_logic import week_key_for_date
 from app.content_generation import (
     WEEKLY_DIGEST_HEADER,
@@ -14,7 +15,7 @@ from app.content_generation import (
     digest_headline,
 )
 from app.models import RawNewsItem
-from app.moderation_api import build_app, digest_window_bounds
+from app.moderation_api import build_app
 from app.service import AINewsService
 
 INDEX_HTML = Path(__file__).resolve().parents[1] / "app" / "static" / "index.html"

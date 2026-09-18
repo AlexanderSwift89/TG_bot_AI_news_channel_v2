@@ -16,6 +16,7 @@ from pathlib import Path
 
 from fastapi import Request
 
+from app.api.serializers import Serializers
 from app.config import Settings
 from app.service import AINewsService
 
@@ -34,3 +35,7 @@ def get_static_dir(request: Request) -> Path:
 
 def get_web_ui_path(request: Request) -> Path:
     return request.app.state.web_ui_path
+
+
+def get_serializers(request: Request) -> Serializers:
+    return request.app.state.serializers
