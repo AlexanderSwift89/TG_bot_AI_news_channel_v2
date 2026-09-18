@@ -50,9 +50,6 @@ dev = [
 testpaths = ["tests"]
 pythonpath = ["."]
 
-[tool.flake8]
-max-line-length = 130
-
 [tool.setuptools.packages.find]
 include = ["app*"]
 
