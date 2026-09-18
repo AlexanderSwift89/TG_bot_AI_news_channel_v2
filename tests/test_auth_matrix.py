@@ -437,15 +437,19 @@ def test_every_route_in_the_inventory_has_a_distinct_endpoint_name(app) -> None:
     `route.name`; FastAPI keeps both, but `url_path_for` and the OpenAPI
     operation ids collide, and a split into routers copies the wrong one."""
 
-    # One function under two paths (stacked decorators, e.g. `/en` and `/en/`)
-    # is fine; two *different* functions under one name is the defect.
-    seen: dict[str, tuple[int, str]] = {}
+    # One function under two paths (stacked decorators, `/en` and `/en/`) and
+    # one definition instantiated in a loop (the asset table in `api/web.py`)
+    # are fine: same name, same source line. Two definitions -- two source
+    # lines -- under one name is the defect.
+    seen: dict[str, tuple[tuple[str, int], str]] = {}
     for route in _all_routes(app):
         endpoint = getattr(route, "endpoint", None)
-        if endpoint is None:
+        code = getattr(endpoint, "__code__", None)
+        if code is None:
             continue
-        name = getattr(endpoint, "__name__", "")
+        name = endpoint.__name__
+        origin = (code.co_filename, code.co_firstlineno)
         previous = seen.get(name)
-        if previous is not None and previous[0] != id(endpoint):
+        if previous is not None and previous[0] != origin:
             raise AssertionError(f"endpoint name {name!r} used for {previous[1]} and {route.path}")
-        seen[name] = (id(endpoint), route.path)
+        seen[name] = (origin, route.path)
