@@ -20,10 +20,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from app import usage_rate_sync, usage_reports
 from app.api import auth as auth_module
 from app.api.auth import AuthContext
 from app.api.feeds import router as feeds_router
+from app.api.usage import router as usage_router
 from app.api.web import router as web_router
 from app.auth_accounts import (
     ASSIGNABLE_ROLES,
@@ -108,9 +108,6 @@ from app.security_audit import (
     EVENT_TWO_FACTOR_DISABLED,
     EVENT_TWO_FACTOR_ENABLED,
     EVENT_TYPES,
-    EVENT_USAGE_RATE_ADDED,
-    EVENT_USAGE_RATES_CHECKED,
-    EVENT_USAGE_REPRICED,
     OUTCOME_DENIED,
     OUTCOME_FAILURE,
     OUTCOME_SUCCESS,
@@ -155,7 +152,6 @@ logger = logging.getLogger(__name__)
 
 # No ledger row can predate the feature; an anchor before this is a typo, not a
 # request for history, and a bound keeps a period query from spanning decades.
-USAGE_EARLIEST_DAY = date(2024, 1, 1)
 
 # What a surface route may raise and still be answering a caller rather than
 # failing. `SurfaceSecretError` is in the list because it is *not* a
@@ -180,26 +176,6 @@ class LoginRequest(BaseModel):
 class ModerationActionRequest(BaseModel):
     request_id: str | None = None
     comment_text: str | None = None
-
-
-class UsageRateRequest(BaseModel):
-    """A price entered by hand for one provider, model, unit and billing window."""
-
-    provider: str = Field(min_length=1, max_length=32)
-    model: str = Field(min_length=1, max_length=128)
-    unit: str = Field(min_length=1, max_length=16)
-    window: str = Field(default="any", max_length=16)
-    currency: str = Field(min_length=3, max_length=3)
-    price: str = Field(min_length=1, max_length=32)
-    effective_from: str = Field(min_length=10, max_length=25)
-    note: str = Field(default="", max_length=200)
-
-
-class UsageRepriceRequest(BaseModel):
-    """Day range to recompute spend for, after a late price-list change."""
-
-    from_day: str = Field(alias="from", min_length=10, max_length=10)
-    to_day: str = Field(alias="to", min_length=10, max_length=10)
 
 
 class GenerateDraftRequest(BaseModel):
@@ -1025,6 +1001,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     # treatment as the document routes above rather than joining the closures
     # below, which exist only because they need `moderator_auth`.
     app.include_router(feeds_router)
+    app.include_router(usage_router)
 
     @app.post("/api/auth/login")
     def auth_login(payload: LoginRequest, request: Request, response: Response) -> dict[str, object]:
@@ -3764,278 +3741,6 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
 
     # --- Spend ---------------------------------------------------------------
     #
-    # Money is the owner's data. Both gates below are named-account gates: the
-    # shared operations token, which passes `moderator_auth` everywhere else,
-    # cannot read a budget or trigger a repricing. A moderator sees only the
-    # calls they started by hand; the filter comes from the session, and the
-    # `actor` query parameter is honoured for administrators alone.
-
-    def _usage_actor_filter(auth: AuthContext, requested: str | None) -> str | None:
-        if has_permission(auth.role, ROLE_ADMIN):
-            return (requested or "").strip() or None
-        return auth.audit_actor
-
-    def _usage_anchor(value: str | None) -> date:
-        text = (value or "").strip()
-        if not text:
-            return date.fromisoformat(desk_today())
-        try:
-            anchor = date.fromisoformat(text)
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="anchor must be in YYYY-MM-DD format",
-            ) from exc
-        today = date.fromisoformat(desk_today())
-        if anchor < USAGE_EARLIEST_DAY or anchor > today + timedelta(days=1):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"anchor must be between {USAGE_EARLIEST_DAY.isoformat()} and tomorrow",
-            )
-        return anchor
-
-    @app.get("/api/moderation/usage/overview")
-    def moderation_usage_overview(
-        auth: AuthContext = Depends(moderator_account_auth),
-    ) -> dict[str, object]:
-        with service.db.lock:
-            return usage_reports.overview(
-                service.db,
-                date.fromisoformat(desk_today()),
-                _usage_actor_filter(auth, None),
-            )
-
-    def _usage_range_bounds(from_at: str, to_at: str) -> tuple[datetime, datetime]:
-        """Local `from` / `to` fields as naive-UTC bounds; the defaults are the last 30 days."""
-
-        now_utc = utc_now_naive()
-        try:
-            end = parse_local_datetime(to_at, settings.timezone) if to_at.strip() else now_utc + timedelta(minutes=1)
-            start = (
-                parse_local_datetime(from_at, settings.timezone)
-                if from_at.strip()
-                else end - timedelta(days=30)
-            )
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="from and to must be local moments in YYYY-MM-DDTHH:MM format",
-            ) from exc
-        if to_at.strip() and len(to_at.strip()) == 10:
-            # A bare date means the whole of that day.
-            end = end + timedelta(days=1)
-        earliest = datetime.combine(USAGE_EARLIEST_DAY, datetime.min.time())
-        if start < earliest or end > now_utc + timedelta(days=1) or end <= start:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"the range must run forward, from {USAGE_EARLIEST_DAY.isoformat()} at the earliest to tomorrow",
-            )
-        return start, end
-
-    def _usage_bucket(bucket: str) -> str:
-        if bucket and bucket not in usage_reports.SERIES_BUCKETS:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="bucket must be one of hour, day, month, year",
-            )
-        return bucket
-
-    def _usage_points_within_limit(start: datetime, end: datetime, bucket: str) -> None:
-        if usage_reports.series_points(start, end, bucket, settings.timezone) > usage_reports.SERIES_MAX_POINTS:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"too many points: at most {usage_reports.SERIES_MAX_POINTS} buckets per chart",
-            )
-
-    @app.get("/api/moderation/usage/summary")
-    def moderation_usage_summary(
-        granularity: str = Query(default=""),
-        anchor: str | None = Query(default=None, max_length=10),
-        from_at: str = Query(default="", alias="from", max_length=19),
-        to_at: str = Query(default="", alias="to", max_length=19),
-        bucket: str = Query(default=""),
-        actor: str | None = Query(default=None, max_length=128),
-        auth: AuthContext = Depends(moderator_account_auth),
-    ) -> dict[str, object]:
-        """The tab's summary for one range: totals, chart buckets, breakdowns, unpriced reasons.
-
-        The range is either a calendar period (`granularity` + `anchor`: a tile
-        or an arrow; the current period ends now) or the chart's own `from` /
-        `to` fields (local moments, `YYYY-MM-DDTHH:MM` or dates). `bucket`
-        picks the breakdown -- hour, day, month or year -- and defaults per
-        period: a day by the hour, a week or a month by the day, a year by the
-        month. The response names the resolved range, so the fields can show it.
-        """
-
-        bucket = _usage_bucket(bucket)
-        now_utc = utc_now_naive()
-        today = date.fromisoformat(desk_today())
-        if from_at.strip() or to_at.strip():
-            if granularity:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    detail="pass either granularity and anchor or from and to, not both",
-                )
-            start, end = _usage_range_bounds(from_at, to_at)
-            spend_range = usage_reports.range_between(
-                start, end, bucket=bucket or "day", timezone=settings.timezone, now_utc=now_utc,
-            )
-        else:
-            granularity = granularity or "month"
-            if granularity not in usage_reports.GRANULARITIES:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    detail="granularity must be one of day, week, month, year",
-                )
-            period = usage_reports.period_for(granularity, _usage_anchor(anchor))
-            with service.db.lock:
-                since = service.db.usage_tracking_since()
-            spend_range = usage_reports.range_for_period(
-                period, bucket=bucket or None, timezone=settings.timezone,
-                now_utc=now_utc, today=today, since=since,
-            )
-        _usage_points_within_limit(spend_range.from_utc, spend_range.to_utc, spend_range.bucket)
-        is_admin = has_permission(auth.role, ROLE_ADMIN)
-        with service.db.lock:
-            return usage_reports.summary(
-                service.db,
-                spend_range,
-                actor=_usage_actor_filter(auth, actor),
-                timezone=settings.timezone,
-                include_actors=is_admin and not (actor or "").strip(),
-            )
-
-    @app.get("/api/moderation/usage/series")
-    def moderation_usage_series(
-        bucket: str = Query(default="day"),
-        from_at: str = Query(default="", alias="from", max_length=19),
-        to_at: str = Query(default="", alias="to", max_length=19),
-        actor: str | None = Query(default=None, max_length=128),
-        auth: AuthContext = Depends(moderator_account_auth),
-    ) -> dict[str, object]:
-        """Spend over time alone, in local hours, days, months or years.
-
-        The same buckets the summary carries in `by_period`, for a caller that
-        wants only the chart. `from`/`to` are local wall-clock moments
-        (`YYYY-MM-DDTHH:MM`) or dates; the defaults are the last 30 days. The
-        number of buckets is capped before any query runs, so an hourly year is
-        a 422, not a stall.
-        """
-
-        bucket = _usage_bucket(bucket) or "day"
-        start, end = _usage_range_bounds(from_at, to_at)
-        _usage_points_within_limit(start, end, bucket)
-        with service.db.lock:
-            return usage_reports.series(
-                service.db, start, end, bucket,
-                actor=_usage_actor_filter(auth, actor),
-                timezone=settings.timezone,
-            )
-
-    @app.get("/api/moderation/usage/rates", dependencies=[Depends(moderator_account_auth)])
-    def moderation_usage_rates() -> dict[str, object]:
-        configured = {
-            "deepseek": settings.deepseek_model,
-            "gigachat": settings.gigachat_model,
-            "yandexart": settings.yandex_art_model,
-        }
-        with service.db.lock:
-            rates = service.db.list_usage_rates()
-            return {
-                "rates": usage_reports.rates_payload(rates),
-                "models": usage_reports.model_choices(service.db, rates, configured),
-                "checks": usage_rate_sync.freshness(service.db, settings),
-                "sync_hours": settings.usage_rates_sync_hours,
-                "stale_hours": settings.usage_rates_stale_hours,
-            }
-
-    @app.post("/api/moderation/usage/rates")
-    def moderation_usage_rate_add(
-        payload: UsageRateRequest,
-        request: Request,
-        auth: AuthContext = Depends(admin_auth),
-    ) -> dict[str, object]:
-        try:
-            result = service.add_usage_rate(payload.model_dump(), actor=auth.audit_actor)
-        except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
-        rate = result["rate"]
-        record_event(
-            service.db,
-            EVENT_USAGE_RATE_ADDED,
-            OUTCOME_SUCCESS,
-            account_id=auth.account_id,
-            session_id=auth.session_id,
-            ip=_client_ip(request),
-            user_agent=_user_agent(request),
-            payload={
-                "provider": rate.provider, "model": rate.model, "unit": rate.unit, "window": rate.window,
-                "currency": rate.currency, "price_micros": rate.price_micros,
-                "effective_from": rate.effective_from, "repriced": result["repriced"],
-            },
-        )
-        return {
-            "message": "rate added",
-            "rate_id": result["rate_id"],
-            "repriced": result["repriced"],
-            "superseded_from": result["superseded_from"],
-        }
-
-    @app.post("/api/moderation/usage/rates/sync")
-    def moderation_usage_rates_sync(
-        request: Request,
-        auth: AuthContext = Depends(admin_auth),
-    ) -> dict[str, object]:
-        checks = service.sync_usage_rates(actor=auth.audit_actor)
-        record_event(
-            service.db,
-            EVENT_USAGE_RATES_CHECKED,
-            OUTCOME_SUCCESS,
-            account_id=auth.account_id,
-            session_id=auth.session_id,
-            ip=_client_ip(request),
-            user_agent=_user_agent(request),
-            payload={check.provider: check.status for check in checks},
-        )
-        with service.db.lock:
-            freshness = usage_rate_sync.freshness(service.db, settings)
-        return {
-            "message": "price list checked",
-            "checks": [
-                {"provider": c.provider, "status": c.status, "detail": c.detail,
-                 "rates_found": c.rates_found, "rates_added": c.rates_added}
-                for c in checks
-            ],
-            "freshness": freshness,
-        }
-
-    @app.post("/api/moderation/usage/reprice")
-    def moderation_usage_reprice(
-        payload: UsageRepriceRequest,
-        request: Request,
-        auth: AuthContext = Depends(admin_auth),
-    ) -> dict[str, object]:
-        from_day = _usage_anchor(payload.from_day)
-        to_day = _usage_anchor(payload.to_day)
-        if to_day < from_day or (to_day - from_day).days > 366:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="the range must run forward and cover at most a year",
-            )
-        with service.db.lock:
-            changed = service.db.reprice_usage(from_day.isoformat(), to_day.isoformat())
-        record_event(
-            service.db,
-            EVENT_USAGE_REPRICED,
-            OUTCOME_SUCCESS,
-            account_id=auth.account_id,
-            session_id=auth.session_id,
-            ip=_client_ip(request),
-            user_agent=_user_agent(request),
-            payload={"from": from_day.isoformat(), "to": to_day.isoformat(), "changed": changed},
-        )
-        return {"message": "usage repriced", "changed": changed}
-
     @app.get("/api/moderation/topics", dependencies=[Depends(moderator_auth)])
     def moderation_topics() -> dict[str, object]:
         return service.topic_plan()
