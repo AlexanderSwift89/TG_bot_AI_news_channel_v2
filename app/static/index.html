@@ -4234,6 +4234,7 @@
         "tuning.hintImageOnly": "Пресет «{name}»: текст стандартный, обложка из пресета.",
         "tuning.bothLockedHint": "Пресет «{name}» не меняет ни текст, ни обложку — оба движка остаются стандартными.",
         "tuning.localReviewHint": "Провайдер текста — Local: редакторская проверка выполняться не будет.",
+        "tuning.storedError": "Сохранённый профиль применён не полностью: {detail}. Проверьте пресеты перед сохранением.",
         "tuning.thinkingBudgetHint": "При включённом рассуждении сервис поднимет max_tokens минимум до {min}: иначе модель потратит бюджет на thinking и редакторский цикл не стартует.",
         "tuning.thinkingDefaultOn": "У DeepSeek V4 рассуждение включено по умолчанию. Авторский вызов ждёт до бюджета обложки, иначе сеть обрывается по таймауту и проверка не стартует.",
         "tuning.loadFailed": "Не удалось загрузить пресеты.",
@@ -5092,6 +5093,7 @@
         "tuning.hintImageOnly": "Preset {name}: text stays standard; the cover comes from the preset.",
         "tuning.bothLockedHint": "Preset {name} changes neither text nor cover — both engines stay standard.",
         "tuning.localReviewHint": "The text provider is Local: editorial review will not run.",
+        "tuning.storedError": "The stored profile was not applied in full: {detail}. Check the presets before saving.",
         "tuning.thinkingBudgetHint": "With reasoning on, the service raises max_tokens to at least {min}: otherwise the model spends the budget on thinking and editorial review never starts.",
         "tuning.thinkingDefaultOn": "DeepSeek V4 keeps thinking on by default. The authoring call waits up to the cover timeout; a 40s cut-off returns TimeoutError and skips review.",
         "tuning.loadFailed": "Could not load the presets.",
@@ -10357,6 +10359,16 @@
     }
 
     function writeTuningHint() {
+      writeTuningHintBase();
+      // The stored document was not taken as saved (a preset dropped by a
+      // stricter validator, an unreadable row): said before anything else,
+      // because the next save would otherwise write the loss back.
+      if (tuningProfile && tuningProfile.profile_error) {
+        tuningHint.textContent = `${t("tuning.storedError", { detail: tuningProfile.profile_error })} ${tuningHint.textContent}`;
+      }
+    }
+
+    function writeTuningHintBase() {
       if (!tuningProfile) {
         tuningHint.textContent = isModeratorAuthorized
           ? t("tuning.loadFailed")
