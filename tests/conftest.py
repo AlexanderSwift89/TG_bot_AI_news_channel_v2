@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime
 
 import pytest
@@ -13,14 +14,25 @@ from app.service import AINewsService
 from app.surface_secrets import generate_key
 
 
-@pytest.fixture(scope="session", autouse=True)
-def isolate_settings_from_local_env() -> None:
-    """Build every Settings() in the suite from code defaults, never from the local .env.
+def pytest_configure(config: pytest.Config) -> None:
+    """Isolate the suite from the developer's environment *before* collection.
 
-    Schedule-dependent assertions (publish time, draft lead time, SLA) must not change
-    with the developer's own configuration.
+    This used to be a session-scoped autouse fixture, which runs at the setup of
+    the first test -- after every test module has been imported. One module
+    imports `app.main`, and `app.main` builds `Settings()` and opens
+    `Database(settings.sqlite_path)` at import time; so the suite read the local
+    `.env` and wrote into `data/service.sqlite3` on every run, and the isolation
+    below never applied to it. A hook runs before collection; that is the whole
+    difference.
+
+    Schedule-dependent assertions (publish time, draft lead time, SLA) must not
+    change with the developer's own configuration, and no test may touch the
+    developer's database.
     """
+
     Settings.model_config["env_file"] = None
+    os.environ.setdefault("SQLITE_PATH", ":memory:")
+    os.environ.setdefault("SCHEDULER_ENABLED", "false")
 
 
 @pytest.fixture()

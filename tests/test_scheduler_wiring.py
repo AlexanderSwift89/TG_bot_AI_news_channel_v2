@@ -42,3 +42,18 @@ def test_scheduler_is_wired_to_the_application_lifecycle() -> None:
     for handler in app.router.on_shutdown:
         handler()
     assert runtime.stopped == 1
+
+
+def test_importing_main_does_not_touch_the_developer_database() -> None:
+    """`app.main` builds the real application at import time.
+
+    The suite imports it (this module does), so the import must see the
+    isolated configuration from `conftest.pytest_configure`: an in-memory
+    database and no scheduler thread. Before the hook existed the import ran
+    with the developer's `.env` and opened `data/service.sqlite3`.
+    """
+
+    from app import main
+
+    assert main.settings.sqlite_path == ":memory:"
+    assert main.scheduler_runtime is None
