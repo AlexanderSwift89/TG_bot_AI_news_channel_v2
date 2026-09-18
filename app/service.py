@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import json
 import logging
 import threading
@@ -32,6 +31,14 @@ from app.content_generation import (
     WEEKLY_DIGEST_TOPIC,
     ContentGenerator,
     ensure_prefixed_headline,
+)
+from app.covers import (  # noqa: F401 -- the owner kinds are re-exported for the routers and the tests
+    IMAGE_GUIDANCE_METADATA_KEY,
+    IMAGE_OWNER_DIGEST,
+    IMAGE_OWNER_DRAFT,
+    IMAGE_PROMPT_METADATA_KEY,
+    IMAGE_PROMPT_SOURCE_INHERITED,
+    CoverStore,
 )
 from app.db import Database, lock_state, synchronized
 from app.dedup import (
@@ -126,22 +133,7 @@ MAX_MODERATOR_NOTE_CHARS = 4_000
 # later review of that text, and an image prompt typed once applies to every later
 # cover, until the moderator clears it.
 TEXT_GUIDANCE_METADATA_KEY = "moderator_text_guidance"
-IMAGE_GUIDANCE_METADATA_KEY = "moderator_image_guidance"
-IMAGE_PROMPT_METADATA_KEY = "moderator_image_prompt"
-
-# `post_image_links.owner_kind` values. A daily post is owned by its draft -- the
-# publication shares the draft id, so both sides of one material resolve to the
-# same history -- and a weekly digest by its week key.
-IMAGE_OWNER_DRAFT = "draft"
-IMAGE_OWNER_DIGEST = "digest"
-
-# `post_image_links.prompt_source` for a cover a material did not commission.
-# A regeneration whose image provider failed keeps its parent's cover, and that
-# cover is genuinely the new draft's -- it is what readers will see under it --
-# but it was not generated from its text. The binding is written either way, so
-# the gallery can account for every cover a post displays; this value is what
-# stops it from claiming the post's own text produced one of them.
-IMAGE_PROMPT_SOURCE_INHERITED = "inherited"
+# The two image ones live with the covers (`app.covers`), which read them.
 
 # The calendar day a material is filed under, as seen by the editorial desk. It is the
 # same rule `_publication_post_date()` applies when a post is published: a manual
@@ -282,6 +274,8 @@ class AINewsService:
         # keeps one-line delegates so the routes and the tests read as before.
         self.editorial = EditorialSettings(settings, db, generator)
         self.editorial.load()
+        # Covers: the bytes, their binding to a draft or a digest, the history.
+        self.covers = CoverStore(settings, db, generator, default_topic=self.resolve_topic_for_date)
         self._bootstrap_moderator_account()
 
     def _store_usage(self, record: UsageRecord) -> None:
@@ -657,95 +651,13 @@ class AINewsService:
 
     def _ensure_draft_image(self, draft_id: str) -> str:
         """Generate and persist a missing cover before approval or publication."""
-        return self._apply_draft_cover(draft_id, force=False)
+        return self.covers.apply_draft_cover(draft_id, force=False)
 
-    @usage_owned(IMAGE_OWNER_DRAFT, "draft_id")
-    def _apply_draft_cover(self, draft_id: str, *, force: bool) -> str:
-        """Generate a cover from the stored `body_ru` and persist it on the draft.
+    def cover_history(self, owner_kind: str, owner_id: str) -> list[dict[str, object]]:
+        return self.covers.history(owner_kind, owner_id)
 
-        With `force=False` an existing cover is kept as-is. With `force=True` the
-        moderator asked for a new cover for unchanged text: the previous cover is
-        replaced only when the provider returns a new one, so a provider failure
-        never leaves the draft without an image.
-
-        A moderator's recommendation for the cover and a hand-written image prompt
-        are read from the draft's own metadata rather than passed in, so every
-        route that regenerates a cover -- the button, an approval that repairs a
-        missing one, a save from the edit form -- obeys them without having to
-        remember to forward them.
-        """
-        row = self.db.conn.execute(
-            """
-            SELECT body_ru, image_url, metadata_json
-            FROM post_drafts
-            WHERE draft_id = ?
-            """,
-            (draft_id,),
-        ).fetchone()
-        if row is None:
-            raise ValueError("draft not found")
-        if row["image_url"] and not force:
-            return str(row["image_url"])
-
-        try:
-            metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
-        except json.JSONDecodeError:
-            metadata = {}
-        if not isinstance(metadata, dict):
-            metadata = {}
-        topic = str(metadata.get("topic") or self.resolve_topic_for_date())
-
-        self.generator.drain_prompt_logs()
-        image_url = self._persist_cover(
-            self.generator.generate_image(
-                row["body_ru"],
-                topic=topic,
-                guidance=metadata.get(IMAGE_GUIDANCE_METADATA_KEY),
-                prompt_override=metadata.get(IMAGE_PROMPT_METADATA_KEY),
-            ),
-            owner_kind=IMAGE_OWNER_DRAFT,
-            owner_id=draft_id,
-        )
-        new_logs = self.generator.drain_prompt_logs()
-        merge_prompt_logs(metadata, new_logs)
-        metadata["image_provider"] = (
-            self.generator.last_image_provider or self.generator.resolve_image_provider()
-        )
-        # The prompt that produced the cover in force, so the console can show it
-        # beside the image without joining against the history table.
-        if self.generator.last_image_prompt:
-            metadata["image_prompt"] = self.generator.last_image_prompt
-            metadata["image_prompt_source"] = self.generator.last_image_prompt_source or ""
-
-        if not image_url:
-            detail = self.generator.last_image_error or "unknown provider error"
-            metadata["image_generation_error"] = detail
-            self.db.conn.execute(
-                "UPDATE post_drafts SET metadata_json = ? WHERE draft_id = ?",
-                (json.dumps(metadata, ensure_ascii=False), draft_id),
-            )
-            self.db.conn.commit()
-            raise ValueError(f"image generation failed: {detail}")
-
-        metadata.pop("image_generation_error", None)
-        # A freshly generated cover is no longer an inherited one.
-        metadata.pop("image_fallback", None)
-        metadata.pop("image_inherited_from", None)
-        self.db.conn.execute(
-            """
-            UPDATE post_drafts
-            SET image_url = ?, metadata_json = ?
-            WHERE draft_id = ?
-            """,
-            (image_url, json.dumps(metadata, ensure_ascii=False), draft_id),
-        )
-        # Keep an existing publication of the same draft in sync with its cover.
-        self.db.conn.execute(
-            "UPDATE published_posts SET image_url = ? WHERE draft_id = ?",
-            (image_url, draft_id),
-        )
-        self.db.conn.commit()
-        return image_url
+    def current_cover_url(self, owner_kind: str, owner_id: str) -> str | None:
+        return self.covers.current_url(owner_kind, owner_id)
 
     @generating
     @usage_scoped("regenerate_image")
@@ -782,7 +694,7 @@ class AINewsService:
         if "regenerate_image" not in self.actions_for_state(current):
             raise ValueError(f"action 'regenerate_image' is unavailable for status '{current}'")
 
-        image_url = self._apply_draft_cover(draft_id, force=True)
+        image_url = self.covers.apply_draft_cover(draft_id, force=True)
         self.db.conn.execute(
             """
             INSERT INTO moderation_events(draft_id, request_id, action, actor, comment_text, created_at)
@@ -1215,7 +1127,7 @@ class AINewsService:
 
         if regenerate_image:
             try:
-                self._apply_draft_cover(draft_id, force=True)
+                self.covers.apply_draft_cover(draft_id, force=True)
             except ValueError as exc:
                 image_error = str(exc)
 
@@ -1513,7 +1425,7 @@ class AINewsService:
                 # edition rather than losing the language entirely.
                 body_en = fallback_body_en
                 translation_inherited = True
-            image_url = self._persist_cover(
+            image_url = self.covers.persist(
                 self.generator.generate_image(body, topic=resolved_topic),
                 owner_kind=IMAGE_OWNER_DRAFT,
                 owner_id=draft_id,
@@ -1527,7 +1439,7 @@ class AINewsService:
                 image_inherited = True
                 # The new draft did not commission this cover, but it is the cover
                 # it will be published with, so it belongs in its history.
-                self._link_inherited_cover(
+                self.covers.link_inherited(
                     image_url, owner_kind=IMAGE_OWNER_DRAFT, owner_id=draft_id
                 )
             else:
@@ -2435,135 +2347,6 @@ class AINewsService:
             (request_id,),
         ).fetchone()
 
-    def _persist_cover(
-        self,
-        image_url: str | None,
-        *,
-        owner_kind: str,
-        owner_id: str,
-    ) -> str | None:
-        """Store a freshly generated cover and bind it to the material it is for.
-
-        The generator hands back a `data:` URI because that is what a provider
-        returns and because it has no business knowing about the database. This
-        is the one place that decides where those bytes live, so every path --
-        daily draft, digest, either regeneration -- stores them the same way, and
-        it is therefore also the one place that can record *whose* cover this is.
-
-        `post_images` is keyed by content hash and deliberately anonymous; the
-        owner, the prompt and the provider go into `post_image_links`, which
-        keeps the full history of covers a material has had rather than only the
-        one its `image_url` currently points at.
-
-        Anything that is not a `data:` URI passes through untouched: an already
-        converted `/api/images/...` reference, an external URL, or `None` when
-        generation failed. None of those are bytes this service produced, so
-        none of them are linked.
-        """
-
-        if not image_url or not image_url.startswith("data:"):
-            return image_url
-        header, _, payload = image_url.partition(",")
-        media_type = header[5:].split(";")[0] or "application/octet-stream"
-        try:
-            raw = base64.b64decode("".join(payload.split()), validate=True)
-        except Exception:
-            # Undecodable bytes are not a cover. Returning the value unchanged
-            # keeps the existing failure path -- the caller still sees a string
-            # and reports it -- rather than inventing a new one here.
-            return image_url
-        image_id = self.db.store_image(raw, media_type)
-        self.db.link_image(
-            image_id,
-            owner_kind=owner_kind,
-            owner_id=owner_id,
-            image_prompt=self.generator.last_image_prompt,
-            prompt_source=self.generator.last_image_prompt_source,
-            provider=self.generator.last_image_provider,
-        )
-        return f"/api/images/{image_id}"
-
-    def _link_inherited_cover(
-        self,
-        image_url: str | None,
-        *,
-        owner_kind: str,
-        owner_id: str,
-    ) -> None:
-        """Bind a cover a material inherited rather than generated.
-
-        Without this the gallery of a regenerated draft is empty while a cover is
-        on screen under it -- the one state in which "every cover is bound to its
-        post" stops being true. The prompt is copied from the binding those bytes
-        already have, because the prompt describes the bytes; `prompt_source`
-        says the draft inherited them rather than commissioning them.
-        """
-
-        if not image_url or not image_url.startswith("/api/images/"):
-            return
-        suffix = image_url.rsplit("/", 1)[-1]
-        if not suffix.isdigit():
-            return
-        image_id = int(suffix)
-        origin = self.db.image_origin(image_id)
-        self.db.link_image(
-            image_id,
-            owner_kind=owner_kind,
-            owner_id=owner_id,
-            image_prompt=origin["image_prompt"] if origin is not None else None,
-            prompt_source=IMAGE_PROMPT_SOURCE_INHERITED,
-            provider=origin["provider"] if origin is not None else None,
-        )
-
-    def current_cover_url(self, owner_kind: str, owner_id: str) -> str | None:
-        """The cover a material is wearing right now, as the stored reference."""
-
-        if owner_kind == IMAGE_OWNER_DIGEST:
-            row = self.db.conn.execute(
-                "SELECT image_url FROM weekly_summaries WHERE week_key = ?",
-                (owner_id,),
-            ).fetchone()
-        else:
-            row = self.db.conn.execute(
-                "SELECT image_url FROM post_drafts WHERE draft_id = ?",
-                (owner_id,),
-            ).fetchone()
-        if row is None or not row["image_url"]:
-            return None
-        return str(row["image_url"])
-
-    def cover_history(self, owner_kind: str, owner_id: str) -> list[dict[str, object]]:
-        """Every cover generated for one material, newest first.
-
-        This is everything that was ever tried, with the prompt each attempt came
-        from, and `is_current` marks the one the material is wearing. A moderator
-        rejecting a cover reads the prompt to see what the generator was actually
-        asked for -- the difference between rewriting the prompt and rolling the
-        dice again -- and picks a better one from the same list instead of
-        regenerating in the hope of getting the earlier one back.
-
-        `is_current` is decided here rather than by comparing URLs in the console,
-        because the console sees absolutised URLs and the rows store relative
-        ones; a comparison across that boundary would silently stop matching the
-        day `PUBLIC_API_BASE_URL` changes.
-        """
-
-        current = self.current_cover_url(owner_kind, owner_id)
-        return [
-            {
-                "image_id": int(row["image_id"]),
-                "image_url": f"/api/images/{int(row['image_id'])}",
-                "image_prompt": row["image_prompt"] or "",
-                "prompt_source": row["prompt_source"] or "",
-                "provider": row["provider"] or "",
-                "media_type": row["media_type"],
-                "byte_size": int(row["byte_size"] or 0),
-                "created_at": row["created_at"],
-                "is_current": f"/api/images/{int(row['image_id'])}" == current,
-            }
-            for row in self.db.images_for_owner(owner_kind, owner_id)
-        ]
-
     @synchronized
     def select_draft_cover(
         self,
@@ -2915,7 +2698,7 @@ class AINewsService:
             detail = self.generator.last_translation_error or "translation provider returned no text"
             raise ValueError(f"digest translation failed: {detail}")
         if force_image or not image_url:
-            new_image = self._persist_cover(
+            new_image = self.covers.persist(
                 self.generator.generate_image(
                     body,
                     topic=WEEKLY_DIGEST_TOPIC,
@@ -2951,7 +2734,7 @@ class AINewsService:
                     inherited = self._latest_post_cover(rows)
                     if inherited is not None:
                         image_url, source_draft = inherited
-                        self._link_inherited_cover(
+                        self.covers.link_inherited(
                             image_url, owner_kind=IMAGE_OWNER_DIGEST, owner_id=week_key
                         )
                         metadata["image_fallback"] = "inherited_post_cover"
@@ -3280,64 +3063,6 @@ class AINewsService:
         self._record_digest_event(week_key, request_id, "regenerate_digest", actor, comment_text)
         return self._digest_result(week_key)
 
-    @usage_owned(IMAGE_OWNER_DIGEST, "week_key")
-    def _apply_digest_cover(self, week_key: str, *, force: bool) -> str:
-        """Generate a cover from the stored digest text and persist it.
-
-        Same contract as `_apply_draft_cover`: `force=False` keeps an existing
-        cover, `force=True` asks the provider for a new one and only replaces the
-        stored URL when it answers. Standing image guidance and a hand-written
-        prompt are read from this week's metadata so every cover path -- the
-        regenerate-image button, a save from the edit form -- obeys them.
-        """
-        row = self.db.conn.execute(
-            "SELECT body_ru, image_url, metadata_json FROM weekly_summaries WHERE week_key = ?",
-            (week_key,),
-        ).fetchone()
-        if row is None:
-            raise ValueError("digest not found")
-        if row["image_url"] and not force:
-            return str(row["image_url"])
-
-        metadata = self._digest_metadata(row["metadata_json"])
-        self.generator.drain_prompt_logs()
-        image_url = self._persist_cover(
-            self.generator.generate_image(
-                row["body_ru"],
-                topic=WEEKLY_DIGEST_TOPIC,
-                guidance=metadata.get(IMAGE_GUIDANCE_METADATA_KEY),
-                prompt_override=metadata.get(IMAGE_PROMPT_METADATA_KEY),
-            ),
-            owner_kind=IMAGE_OWNER_DIGEST,
-            owner_id=week_key,
-        )
-        merge_prompt_logs(metadata, self.generator.drain_prompt_logs())
-        metadata["image_provider"] = (
-            self.generator.last_image_provider or self.generator.resolve_image_provider()
-        )
-        if self.generator.last_image_prompt:
-            metadata["image_prompt"] = self.generator.last_image_prompt
-            metadata["image_prompt_source"] = self.generator.last_image_prompt_source or ""
-        if not image_url:
-            detail = self.generator.last_image_error or "image provider returned no cover"
-            metadata["image_generation_error"] = detail
-            self.db.conn.execute(
-                "UPDATE weekly_summaries SET metadata_json = ? WHERE week_key = ?",
-                (json.dumps(metadata, ensure_ascii=False), week_key),
-            )
-            self.db.conn.commit()
-            raise ValueError(f"digest image generation failed: {detail}")
-        metadata.pop("image_generation_error", None)
-        # A cover of its own replaces the one borrowed from a post of the week.
-        metadata.pop("image_fallback", None)
-        metadata.pop("image_inherited_from", None)
-        self.db.conn.execute(
-            "UPDATE weekly_summaries SET image_url = ?, metadata_json = ? WHERE week_key = ?",
-            (image_url, json.dumps(metadata, ensure_ascii=False), week_key),
-        )
-        self.db.conn.commit()
-        return image_url
-
     @generating
     @usage_scoped("regenerate_digest_image")
     @synchronized
@@ -3354,7 +3079,7 @@ class AINewsService:
             return self._digest_result(week_key)
         self._validate_digest_week_key(week_key)
         self._ensure_digest_action(week_key, "regenerate_image")
-        self._apply_digest_cover(week_key, force=True)
+        self.covers.apply_digest_cover(week_key, force=True)
         self._record_digest_event(
             week_key, request_id, "regenerate_digest_image", actor, comment_text
         )
@@ -3699,7 +3424,7 @@ class AINewsService:
 
         if regenerate_image:
             try:
-                self._apply_digest_cover(week_key, force=True)
+                self.covers.apply_digest_cover(week_key, force=True)
             except ValueError as exc:
                 image_error = str(exc)
 
