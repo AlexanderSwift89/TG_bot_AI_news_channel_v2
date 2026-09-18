@@ -39,6 +39,7 @@ from app.dedup import (
     unique_news_items,
 )
 from app.digest_desk import DigestDesk
+from app.draft_store import DraftStore
 from app.editorial_settings import (  # noqa: F401 -- the setting keys are re-exported for the tests
     CONTENT_PROVIDER_SETTING_KEY,
     GENERATION_PROFILE_SETTING_KEY,
@@ -80,8 +81,6 @@ from app.sources import SourceClient
 from app.state_machine import (
     actions_for_publication,
     actions_for_state,
-    can_transition,
-    is_final_state,
     normalize_state,
     transition_state,
 )
@@ -199,6 +198,8 @@ class AINewsService:
         self.covers = CoverStore(settings, db, generator, default_topic=self.resolve_topic_for_date)
         # The Sunday digest: built from the week's public posts, moderated, edited.
         self.digests = DigestDesk(settings, db, generator, self.surfaces, self.covers, generation_lock=self.generation_lock)
+        # The rows of `post_drafts`: saved, moved between states, looked up by day.
+        self.draft_store = DraftStore(settings, db, self.surfaces)
         self._bootstrap_moderator_account()
 
     def _store_usage(self, record: UsageRecord) -> None:
@@ -587,21 +588,6 @@ class AINewsService:
         )
         self.db.conn.commit()
         return {"draft_id": draft_id, "state": current, "image_url": image_url}
-
-    def _draft_translation(self, draft_id: str) -> str | None:
-        """English edition of an existing draft, including the published copy."""
-        row = self.db.conn.execute(
-            """
-            SELECT COALESCE(NULLIF(d.body_en, ''), NULLIF(p.body_en, '')) AS body_en
-            FROM post_drafts d
-            LEFT JOIN published_posts p ON p.draft_id = d.draft_id
-            WHERE d.draft_id = ?
-            """,
-            (draft_id,),
-        ).fetchone()
-        if row is None or not row["body_en"]:
-            return None
-        return str(row["body_en"])
 
     def _ensure_draft_translation(self, draft_id: str) -> str:
         """Translate a draft that has no English text yet, before publication."""
@@ -1851,33 +1837,6 @@ class AINewsService:
             fallback_body_en=fallback_body_en,
         )
 
-    def _scheduled_publish_at(self, draft_id: str) -> datetime | None:
-        row = self.db.conn.execute(
-            "SELECT scheduled_publish_at FROM post_drafts WHERE draft_id = ?",
-            (draft_id,),
-        ).fetchone()
-        if row is None or not row["scheduled_publish_at"]:
-            return None
-        return datetime.fromisoformat(str(row["scheduled_publish_at"]))
-
-    def _publication_post_date(self, row: object, fallback: date) -> str:
-        """Calendar date a publication is filed under.
-
-        A manual publish moment moves *when* the material goes public, not the day it
-        reports on, so the draft's own `scheduled_post_date` still wins. `fallback` is
-        used only by legacy rows that carry neither a planned date nor a publication.
-        """
-        planned = row["scheduled_post_date"]
-        if planned:
-            return str(planned)
-        publication = self.db.conn.execute(
-            "SELECT post_date FROM published_posts WHERE draft_id = ?",
-            (row["draft_id"],),
-        ).fetchone()
-        if publication is not None and publication["post_date"]:
-            return str(publication["post_date"])
-        return fallback.isoformat()
-
     def scheduled_publication_result(self, draft_id: str) -> dict[str, str]:
         """Schedule fields shared by every schedule-related response."""
         row = self.db.conn.execute(
@@ -2579,34 +2538,10 @@ class AINewsService:
     ) -> dict[str, str]:
         return self.digests.select_digest_cover(week_key, image_id, request_id, actor, comment_text)
 
+    # --- Draft rows: delegated to `DraftStore` ------------------------------
+
     def _save_draft(self, draft: Draft) -> None:
-        self.db.conn.execute(
-            """
-            INSERT INTO post_drafts(
-              draft_id, state, body_ru, body_en, image_url, source_links_json, created_at,
-              moderation_deadline_at, regenerate_attempts, skip_reason, metadata_json, scheduled_post_date,
-              scheduled_publish_at, parent_draft_id
-            )
-            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                draft.draft_id,
-                draft.state,
-                draft.body_ru,
-                draft.body_en,
-                draft.image_url,
-                json.dumps(draft.source_links, ensure_ascii=False),
-                draft.created_at.isoformat(),
-                draft.moderation_deadline_at.isoformat(),
-                draft.regenerate_attempts,
-                draft.skip_reason,
-                json.dumps(draft.metadata, ensure_ascii=False),
-                draft.scheduled_post_date,
-                draft.scheduled_publish_at.isoformat() if draft.scheduled_publish_at else None,
-                draft.parent_draft_id,
-            ),
-        )
-        self.db.conn.commit()
+        self.draft_store.save(draft)
 
     def _set_state(
         self,
@@ -2617,34 +2552,36 @@ class AINewsService:
         refresh_deadline: bool = False,
         update_skip_reason: bool = False,
     ) -> None:
-        fields = ["state = ?"]
-        params: list[object] = [state]
-        if state != "approved":
-            # A manual publish moment belongs to the approved material it was armed for.
-            # Rejecting, reopening or superseding that material disarms it, so a later
-            # tick can never publish a version the moderator has taken back.
-            fields.append("scheduled_publish_at = NULL")
-        if update_skip_reason or skip_reason is not None or is_final_state(state):
-            fields.append("skip_reason = ?")
-            params.append(skip_reason)
-        if refresh_deadline:
-            fields.append("moderation_deadline_at = ?")
-            params.append(
-                (
-                    utc_now_naive() + timedelta(minutes=self.settings.moderation_sla_minutes)
-                ).isoformat()
-            )
-        params.append(draft_id)
-        # Leaving the publishable states takes the material's scheduled surface
-        # publications off the calendar too; see `SurfaceService.disarm_if_unpublishable`.
-        disarm_surfaces = state not in ("approved", "published")
-        self.db.conn.execute(
-            f"UPDATE post_drafts SET {', '.join(fields)} WHERE draft_id = ?",
-            tuple(params),
+        self.draft_store.set_state(
+            draft_id, state, skip_reason, refresh_deadline=refresh_deadline, update_skip_reason=update_skip_reason
         )
-        self.db.conn.commit()
-        if disarm_surfaces:
-            self.surfaces.disarm_if_unpublishable(ENTITY_POST, draft_id)
+
+    def _draft_state(self, draft_id: str) -> str:
+        return self.draft_store.state(draft_id)
+
+    def _supersede_draft(self, draft_id: str) -> str:
+        return self.draft_store.supersede(draft_id)
+
+    def _existing_daily_draft(self, post_date: str) -> str | None:
+        return self.draft_store.existing_daily(post_date)
+
+    def _approved_daily_draft(self, post_date: str) -> str | None:
+        return self.draft_store.approved_daily(post_date)
+
+    def _is_post_published_for_date(self, post_date: str) -> bool:
+        return self.draft_store.is_post_published_for_date(post_date)
+
+    def _draft_cover_url(self, draft_id: str) -> str | None:
+        return self.draft_store.cover_url(draft_id)
+
+    def _draft_translation(self, draft_id: str) -> str | None:
+        return self.draft_store.translation(draft_id)
+
+    def _scheduled_publish_at(self, draft_id: str) -> datetime | None:
+        return self.draft_store.scheduled_publish_at(draft_id)
+
+    def _publication_post_date(self, row: object, fallback: date) -> str:
+        return self.draft_store.publication_post_date(row, fallback)
 
     def _resolve_local_now(self, now: datetime | None) -> datetime:
         if now is None:
@@ -2652,54 +2589,6 @@ class AINewsService:
         if now.tzinfo is None:
             return now.replace(tzinfo=ZoneInfo(self.settings.timezone))
         return now.astimezone(ZoneInfo(self.settings.timezone))
-
-    def _is_post_published_for_date(self, post_date: str) -> bool:
-        row = self.db.conn.execute(
-            "SELECT 1 FROM published_posts WHERE post_date = ? AND visibility = 'public' LIMIT 1",
-            (post_date,),
-        ).fetchone()
-        return row is not None
-
-    def _draft_state(self, draft_id: str) -> str:
-        row = self.db.conn.execute(
-            "SELECT state FROM post_drafts WHERE draft_id = ?",
-            (draft_id,),
-        ).fetchone()
-        return row["state"] if row else "unknown"
-
-    def _existing_daily_draft(self, post_date: str) -> str | None:
-        row = self.db.conn.execute(
-            """
-            SELECT draft_id FROM post_drafts
-            WHERE scheduled_post_date = ?
-              AND state != 'superseded'
-            ORDER BY created_at DESC
-            LIMIT 1
-            """,
-            (post_date,),
-        ).fetchone()
-        return row["draft_id"] if row else None
-
-    def _approved_daily_draft(self, post_date: str) -> str | None:
-        """The version of the day cleared for publication, whatever its position.
-
-        `_existing_daily_draft` names the newest version, which is right for
-        "is there a draft to moderate". It is wrong for "is there something to
-        publish": a moderator may reopen and approve an older version while a
-        newer one is still awaiting moderation, and the tick then waited on the
-        newer one instead of publishing the approved one.
-        """
-        row = self.db.conn.execute(
-            """
-            SELECT draft_id FROM post_drafts
-            WHERE scheduled_post_date = ?
-              AND state = 'approved'
-            ORDER BY created_at DESC
-            LIMIT 1
-            """,
-            (post_date,),
-        ).fetchone()
-        return row["draft_id"] if row else None
 
     def _manual_day_publication(
         self, today: date, now_local: datetime, publish_time: time
@@ -2744,33 +2633,6 @@ class AINewsService:
             self.settings.timezone,
         )
         return publish_moment.astimezone(UTC).replace(tzinfo=None)
-
-    def _draft_cover_url(self, draft_id: str) -> str | None:
-        """Cover of an existing draft, including the one kept by its publication."""
-        row = self.db.conn.execute(
-            """
-            SELECT COALESCE(NULLIF(d.image_url, ''), NULLIF(p.image_url, '')) AS image_url
-            FROM post_drafts d
-            LEFT JOIN published_posts p ON p.draft_id = d.draft_id
-            WHERE d.draft_id = ?
-            """,
-            (draft_id,),
-        ).fetchone()
-        if row is None or not row["image_url"]:
-            return None
-        return str(row["image_url"])
-
-    def _supersede_draft(self, draft_id: str) -> str:
-        """Mark a replaced draft as `superseded`; the moderator can still reopen it."""
-        current = self.normalize_state(self._draft_state(draft_id))
-        if current == "superseded":
-            return current
-        if not can_transition(current, "superseded"):
-            # Legacy or unknown row: the newer draft already wins by created_at, so keep the
-            # old state instead of failing a generation that has produced a valid draft.
-            return current
-        self._set_state(draft_id, "superseded")
-        return "superseded"
 
     @usage_scoped("scheduled")
     def _create_daily_draft(
