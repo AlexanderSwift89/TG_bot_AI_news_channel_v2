@@ -33,7 +33,7 @@
 MODERATOR_LOGIN=moderator
 MODERATOR_PASSWORD=<реальный пароль, не значение по умолчанию>
 MODERATOR_PASSWORD_HASH=<результат команды ниже>
-ADMIN_EMAIL=alexander.lyapunov89@yandex.ru
+ADMIN_EMAIL=<адрес администратора>
 ```
 
 Хеш получается командой на сервере:
@@ -205,7 +205,7 @@ curl -s https://api.ainewsdesk.ru/healthz
 curl -s -X POST https://api.ainewsdesk.ru/api/auth/login \
   -H 'Content-Type: application/json' \
   -d '{"login":"moderator","password":"<пароль>"}'
-# Ожидается: {"status":"2fa_required", ..., "destination_masked":"a***@yandex.ru"}
+# Ожидается: {"status":"2fa_required", ..., "destination_masked":"a***@<домен>"}
 
 # 3. Флаг Yandex ID доехал до статики (если включали)
 curl -s https://ainewsdesk.ru/runtime-config.js

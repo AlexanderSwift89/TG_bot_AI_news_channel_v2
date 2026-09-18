@@ -171,7 +171,8 @@ class Settings(BaseSettings):
     # адреса. Значение вынесено в настройку, а не зашито в код, чтобы личный
     # адрес не попадал в историю репозитория и в опубликованный образ; сменить
     # его может только тот, кто и так владеет сервером.
-    admin_email: str = "alexander.lyapunov89@yandex.ru"
+    # The default is a placeholder on purpose: production refuses it below.
+    admin_email: str = "admin@example.com"
     # Re-seeds the bootstrap account's credentials from this file at startup.
     # The escape hatch for an operator who can restart the container but cannot
     # get a shell inside it; production configuration refuses it.
@@ -432,6 +433,10 @@ class Settings(BaseSettings):
                 raise ValueError("moderator_password must be changed in production")
             if self.moderator_bootstrap_reset:
                 raise ValueError("moderator_bootstrap_reset must be false in production")
+            # The address pins the only administrator role; the placeholder is
+            # published in this repository, so pinning it would pin nobody.
+            if self.admin_email.strip().lower() == "admin@example.com":
+                raise ValueError("admin_email must be set to the administrator's address in production")
             # Behind a reverse proxy the socket peer is always the proxy. Without
             # this list every caller shares one throttle bucket, so a single
             # attacker could lock out the whole editorial team.

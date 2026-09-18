@@ -39,6 +39,7 @@ def production_settings(**overrides) -> Settings:
         smtp_from="desk@ainewsdesk.example",
         frontend_base_url="https://ainewsdesk.example",
         scheduler_enabled=True,
+        admin_email="desk-admin@ainewsdesk.example",
     )
     values.update(overrides)
     return Settings(**values)
@@ -59,6 +60,7 @@ def test_a_complete_production_configuration_is_accepted() -> None:
         ({"moderator_token": "change-me-token"}, "moderator_token must be changed"),
         ({"moderator_password": "stage1-demo"}, "moderator_password must be changed"),
         ({"moderator_bootstrap_reset": True}, "moderator_bootstrap_reset must be false"),
+        ({"admin_email": "admin@example.com"}, "admin_email must be set"),
         ({"trusted_proxy_ips": []}, "trusted_proxy_ips must list the reverse proxy"),
         ({"smtp_host": "", "smtp_from": ""}, "an SMTP transport must be configured"),
         ({"frontend_base_url": "http://ainewsdesk.example"}, "must be an https origin"),
