@@ -317,6 +317,13 @@ CSP — Metrika остаётся инлайновым скриптом.
 лимиты формы); (4) `DigestDesk` (`app/digest_desk.py`, 1 059 строк — весь дайджест). `service.py`:
 4 607 → 2 865 строк; формы (`test_api_shapes`) и матрица прав не менялись.
 
-**Не сделано:** шаг 5 `DraftDesk` и шаг 6 `SitePublisher` — публикация, расписание, hide/restore,
-`_set_state`/`_save_draft`, тик и `ingest_and_prepare` остаются в фасаде; `app/queries/*` (N-24);
-`app/edition.py` (5.4, точка развязки Stage 2).
+Затем (5a) `DraftStore` (`app/draft_store.py`: `save`, `set_state` с обоими побочными эффектами,
+`state`, `supersede`, дневные выборки) — шов для двух следующих; (6) `SitePublisher`
+(`app/site_publisher.py`, 525 строк: `publish_if_approved` в двух фазах, расписание, `unpublish/hide/
+restore`); (5) `DraftDesk` (`app/draft_desk.py`, 1 081 строка; регенерация дня, тема и SLA-пол приходят
+callable'ами от фасада, потому что генерацию дня держит тик). `service.py`: 4 607 → 1 398 строк —
+конструктор-проводка, генерация дня, тик, леджер, делегаты. Заплатка: `_record_publication_event` стал
+`material.record_moderation_event` — парой к `event_for_request`.
+
+**Не сделано:** `app/queries/*` (N-24, SELECT остаются в столах и роутерах); `app/edition.py` (5.4);
+делегаты фасада — временные, маршруты могут ходить в `service.drafts/digests/publisher` напрямую.

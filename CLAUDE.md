@@ -21,6 +21,22 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
 4. На поверхность публикуется материал в состоянии `approved` или `published` — по расписанию,
    заданному для этого поста, либо вручную. Ничего в `awaiting_moderation`/`rejected` в канал не уходит.
 
+## Карта кода (после рефакторинга Stage 1.1)
+
+- `app/moderation_api.py` — только `build_app()`: middleware, `app.state`, десять роутеров из `app/api/*`
+  (`web`, `public`, `feeds`, `usage`, `settings`, `surfaces`, `drafts`, `digests`, `accounts`, `ops`);
+  формы ответов — `app/api/serializers.py`, модели запросов — `app/api/requests.py`, гейты — `app/api/auth.py`.
+- `app/service.py` — фасад `AINewsService`: конструктор, генерация дня, тик планировщика, леджер, делегаты.
+  Домены — коллабораторы: `editorial_settings.py` (настройки модератора), `covers.py` (обложки),
+  `draft_store.py` (строки черновика), `draft_desk.py` (действия над постом), `digest_desk.py`
+  (воскресный дайджест), `site_publisher.py` (публикация на сайт), `surface_service.py` (каналы).
+  Общее для столов — `material.py` (кодек `metadata_json`, лимиты формы, события) и `state_machine.py`.
+- Замки: `db.lock` — только база; `generation_lock` — каждый разговор с моделями (`@generating`,
+  порядок «генератор → база», старт генерации под `db.lock` — `RuntimeError`); фоновые задания —
+  три потока `PeriodicJob` (`runtime_scheduler.py`), метки — в `/readyz`.
+- Фронтенд: `app/static/index.html` — разметка; `styles.css`, `i18n.js`, `app.js` — рядом, со штампом
+  `?v=<hash>` в сборке. Тесты читают документ через `tests/_frontend.document()` (склеивает скрипты обратно).
+
 ## Где правда, где ловушки
 
 - Актуальный код — только `app/`, `tests/`, `scripts/`, `deploy/`. **Не читать и не искать** в `build/lib/`,
@@ -69,7 +85,7 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
 
 - `pytest -q` из корня (`pyproject.toml` задаёт `pythonpath`): ~1400 тестов, ~3 минуты. Точечно —
   `pytest tests/test_x.py -q`. Полный прогон — перед коммитом, не после каждой правки.
-- После правки `index.html`: `python scripts/build_frontend.py --api-base-url https://api.example.test`
+- После правки `index.html`, `styles.css`, `i18n.js`, `app.js`: `python scripts/build_frontend.py --api-base-url https://api.example.test`
   (артефакт в `dist/frontend/`, туда же смотрит деплой на REG.RU).
 - После правки `app/main.py` или `app/config.py`: `python -c "import app.main"`.
 - Скрипты вне репозитория — только с `PYTHONPATH=.`: в site-packages лежит устаревшая копия пакета.
