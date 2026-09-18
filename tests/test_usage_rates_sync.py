@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from app.db import Database
 from app.moderation_api import build_app
 from app.service import AINewsService
-from app.usage_pricing import Rate, select_rates
+from app.usage_pricing import select_rates
 from app.usage_rate_sync import (
     CHECK_FAILED,
     CHECK_OK,

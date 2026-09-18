@@ -20,7 +20,6 @@ from app.moderation_api import build_app
 from app.service import (
     IMAGE_GUIDANCE_METADATA_KEY,
     IMAGE_OWNER_DRAFT,
-    IMAGE_PROMPT_METADATA_KEY,
     TEXT_GUIDANCE_METADATA_KEY,
     AINewsService,
 )
