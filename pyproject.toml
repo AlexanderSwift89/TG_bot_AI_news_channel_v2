@@ -35,7 +35,7 @@ dependencies = [
   # copy of the database, so `app/surface_secrets.py` seals them with AES-GCM.
   # There is no AEAD in the standard library, and hand-rolling one is the worse
   # trade: this is the single dependency that buys it.
-  "cryptography>=44.0.0,<49",
+  "cryptography>=50,<51",
 ]
 
 [project.optional-dependencies]
