@@ -65,7 +65,7 @@ def test_an_anonymous_caller_sees_nothing(client: TestClient) -> None:
     assert client.post("/api/surfaces", json={"kind": "telegram", "title": "x"}).status_code == 401
 
 
-def test_the_shared_token_can_publish_but_cannot_hold_the_credentials(
+def test_the_shared_token_can_read_but_neither_publishes_nor_holds_the_credentials(
     client: TestClient, surface_service: AINewsService, telegram_surface: str, approved_draft
 ) -> None:
     """The split that makes the two gates worth having.
@@ -79,11 +79,14 @@ def test_the_shared_token_can_publish_but_cannot_hold_the_credentials(
     headers = _token(surface_service.settings)
 
     assert client.get("/api/surfaces", headers=headers).status_code == 200
-    assert client.post(
+    # Since surface-moderation-gate-v1 / registry N-12 the token does not
+    # publish either: posting to a channel is attributable editorial work.
+    refused = client.post(
         f"/api/moderation/{approved_draft.draft_id}/surfaces/publish",
         json={"entity_kind": "post"},
         headers=headers,
-    ).status_code == 200
+    )
+    assert refused.status_code in {401, 403}, refused.text
 
     for method, path in (
         ("post", "/api/surfaces"),
@@ -199,9 +202,9 @@ def test_max_rejects_a_named_chat_id_on_save(admin: TestClient) -> None:
 
 
 def test_publishing_reports_each_surface_separately(
-    client: TestClient, surface_service: AINewsService, telegram_surface: str, approved_draft
+    admin: TestClient, surface_service: AINewsService, telegram_surface: str, approved_draft
 ) -> None:
-    response = client.post(
+    response = admin.post(
         f"/api/moderation/{approved_draft.draft_id}/surfaces/publish",
         json={"entity_kind": "post", "surface_ids": []},
         headers=_token(surface_service.settings),
@@ -214,9 +217,9 @@ def test_publishing_reports_each_surface_separately(
 
 
 def test_scheduling_in_the_past_is_refused(
-    client: TestClient, surface_service: AINewsService, telegram_surface: str, approved_draft
+    admin: TestClient, surface_service: AINewsService, telegram_surface: str, approved_draft
 ) -> None:
-    response = client.post(
+    response = admin.post(
         f"/api/moderation/{approved_draft.draft_id}/surfaces/publish",
         json={"entity_kind": "post", "publish_at": "2020-01-01T09:00"},
         headers=_token(surface_service.settings),
@@ -227,9 +230,9 @@ def test_scheduling_in_the_past_is_refused(
 
 
 def test_publishing_with_no_configured_surface_says_so(
-    client: TestClient, surface_service: AINewsService, approved_draft
+    admin: TestClient, surface_service: AINewsService, approved_draft
 ) -> None:
-    response = client.post(
+    response = admin.post(
         f"/api/moderation/{approved_draft.draft_id}/surfaces/publish",
         json={"entity_kind": "post"},
         headers=_token(surface_service.settings),
@@ -240,9 +243,9 @@ def test_publishing_with_no_configured_surface_says_so(
 
 
 def test_an_empty_version_clears_the_override_instead_of_publishing_nothing(
-    client: TestClient, surface_service: AINewsService, telegram_surface: str, approved_draft
+    admin: TestClient, surface_service: AINewsService, telegram_surface: str, approved_draft
 ) -> None:
-    client.put(
+    admin.put(
         f"/api/moderation/{approved_draft.draft_id}/surfaces/{telegram_surface}/content",
         json={"entity_kind": "post", "body": "Своя версия."},
         headers=_token(surface_service.settings),
@@ -251,10 +254,9 @@ def test_an_empty_version_clears_the_override_instead_of_publishing_nothing(
         telegram_surface, "post", approved_draft.draft_id
     )["has_override"]
 
-    client.put(
+    admin.put(
         f"/api/moderation/{approved_draft.draft_id}/surfaces/{telegram_surface}/content",
         json={"entity_kind": "post", "body": "  "},
-        headers=_token(surface_service.settings),
     )
 
     described = surface_service.surfaces.describe(
@@ -293,29 +295,26 @@ def test_the_dispatch_ops_route_exists_for_an_external_scheduler(
 
 
 def test_a_shared_version_is_edited_where_it_lives(
-    client: TestClient, surface_service: AINewsService,
+    admin: TestClient, surface_service: AINewsService,
     telegram_surface: str, max_surface: str, approved_draft,
 ) -> None:
     """MAX carries the Telegram version; a version written to MAX would never go out."""
 
-    response = client.put(
+    response = admin.put(
         f"/api/moderation/{approved_draft.draft_id}/surfaces/{max_surface}/content",
         json={"entity_kind": "post", "body": "Своя версия MAX."},
-        headers=_token(surface_service.settings),
     )
     assert response.status_code == 400
     assert "общая с Telegram" in response.json()["detail"]
 
-    response = client.post(
+    response = admin.post(
         f"/api/moderation/{approved_draft.draft_id}/surfaces/{max_surface}/adapt",
         json={"entity_kind": "post"},
-        headers=_token(surface_service.settings),
     )
     assert response.status_code == 400
 
-    listed = client.get(
+    listed = admin.get(
         f"/api/moderation/{approved_draft.draft_id}/surfaces?entity_kind=post",
-        headers=_token(surface_service.settings),
     ).json()["surfaces"]
     by_kind = {entry["kind"]: entry for entry in listed}
     assert by_kind["max"]["shared_from"]["surface_id"] == telegram_surface
@@ -336,7 +335,7 @@ def _messenger_override() -> str:
 
 
 def test_extra_messenger_review_cycles_are_idempotent(
-    client: TestClient,
+    admin: TestClient,
     surface_service: AINewsService,
     telegram_surface: str,
     approved_draft,
@@ -371,11 +370,9 @@ def test_extra_messenger_review_cycles_are_idempotent(
         return approval
 
     surface_service.generator._complete_text = complete  # type: ignore[method-assign]
-    headers = _token(surface_service.settings)
-    first = client.post(
+    first = admin.post(
         f"/api/moderation/{approved_draft.draft_id}/surfaces/{telegram_surface}/review",
         json={"entity_kind": "post", "rounds": 2, "request_id": "surface-review-1"},
-        headers=headers,
     )
     assert first.status_code == 200, first.text
     payload = first.json()
@@ -386,10 +383,9 @@ def test_extra_messenger_review_cycles_are_idempotent(
     assert "messenger_editorial_review" in calls
 
     before = list(calls)
-    second = client.post(
+    second = admin.post(
         f"/api/moderation/{approved_draft.draft_id}/surfaces/{telegram_surface}/review",
         json={"entity_kind": "post", "rounds": 2, "request_id": "surface-review-1"},
-        headers=headers,
     )
     assert second.status_code == 200, second.text
     assert second.json()["request_id"] == "surface-review-1"

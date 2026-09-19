@@ -267,7 +267,6 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"
 APP_ENV=production
 CORS_ALLOW_ORIGINS=["https://ainewsdesk.ru"]
 PUBLIC_API_BASE_URL=https://api.ainewsdesk.ru
-DEMO_LOGIN_ENABLED=false
 
 MODERATOR_LOGIN=moderator
 MODERATOR_PASSWORD=unused-when-hash-is-configured
@@ -330,6 +329,25 @@ nslookup api.ainewsdesk.ru
 ```
 
 Caddy получает и обновляет TLS-сертификат автоматически. Для этого DNS должен уже указывать на VM, а порты 80/443 должны быть доступны.
+
+### 6.1 Исходящий TLS: корень НУЦ Минцифры
+
+`platform-api2.max.ru` (MAX) и `gigachat.devices.sberbank.ru` (Сбер) отдают цепочки, подписанные
+НУЦ Минцифры; в образе `python:3.11-slim` этого корня нет. Пока его нет, адаптеры MAX и GigaChat
+повторяют запрос без проверки сертификата (`TLS_INSECURE_RETRY=true`, лог старта предупреждает).
+
+Чтобы закрыть это:
+
+1. Скачайте корневой сертификат «Russian Trusted Root CA» с портала Госуслуг (PEM) и положите
+   его в репозиторий как `app/certs/russian_trusted_root_ca.crt` (см. `app/certs/README.md`).
+   `Dockerfile` при сборке добавит его в системное хранилище образа.
+2. После деплоя пересобранного образа задайте в `/opt/signal-desk/.env` `TLS_INSECURE_RETRY=false`
+   и пересоздайте контейнер. С этого момента MAX и GigaChat, как и весь остальной трафик,
+   отказывают на чужой цепочке.
+3. Проверка: `docker compose ... exec api python -c "import ssl,urllib.request; urllib.request.urlopen('https://platform-api2.max.ru', timeout=10)"`
+   должна завершиться HTTP-ошибкой от сервера (401/404), а не `CERTIFICATE_VERIFY_FAILED`.
+
+Для локального venv тот же файл указывается через `TLS_CA_BUNDLE=app/certs/russian_trusted_root_ca.crt`.
 
 ## 7. Подготовка REG.RU
 
@@ -514,6 +532,27 @@ Smoke, среди прочего, читает `https://ainewsdesk.ru/runtime-co
     содержат `X-Robots-Tag: noindex, nofollow`, кроме ленты и страниц Дзена
     (`all`). `HEAD /api/images/<id>` — `200` или `404`, не `405`.
 
+14. `GET /readyz` отвечает `{"status":"ok","jobs":{...}}`: у каждого из трёх фоновых
+    заданий (`surface_dispatch`, `price_check`, `editorial_tick`) есть `last_finished_at`
+    не старше пары интервалов планировщика и `last_error: null`.
+
+### 10.0 Внешняя проба и что делать по её тревоге
+
+`HEALTHCHECK` контейнера и `health_uri` Caddy — ярлык «процесс жив» для `depends_on`,
+не автолечение: перезапуск посреди генерации — оплаченный вызов модели в мусор. Слепоту
+«пост не вышел — узнал читатель» закрывает внешняя проба (любой uptime-сервис или
+Yandex Monitoring), без правок кода:
+
+- `GET https://api.ainewsdesk.ru/readyz` раз в 5 минут; тревога — нет ответа 15 минут
+  подряд, либо `jobs.editorial_tick.last_finished_at` старше 45 минут;
+- `GET /api/public/posts/latest` раз в час; тревога — `item.post_date` старше двух дней
+  (ловит и мёртвый планировщик, и переставшего модерировать человека).
+
+По тревоге: «зависло» (`last_started_at` есть, `last_finished_at` старше него более чем на
+30 минут) — `docker compose logs --tail=200 api`, чаще всего это провайдер, который не
+отвечает; «мертво» (`last_finished_at` старше `3 × SCHEDULER_INTERVAL_SECONDS + 30 мин`) —
+`docker compose up -d --force-recreate api` руками. Это сознательный выбор для одной реплики.
+
 Проверка VM:
 
 ```bash
@@ -544,13 +583,43 @@ findmnt /opt/signal-desk/data
 
 ## 11. Backup и восстановление SQLite
 
-Перед каждым backend deploy `deploy-backend.sh` вызывает SQLite backup API внутри работающего контейнера. Файлы сохраняются:
+Бэкап делает `deploy/backup-backend.sh` внутри работающего контейнера: `VACUUM INTO` (компактная
+копия без свободных страниц — после миграции обложек треть файла была freelist, и каждая из 14 копий
+несла её), затем `quick_check` копии. Перед каждым backend deploy его вызывает `deploy-backend.sh`;
+ночью — таймер systemd (ниже). Файлы:
 
 ```text
-/opt/signal-desk/data/backups/service-YYYYmmddTHHMMSSZ.sqlite3
+/opt/signal-desk/data/backups/service-YYYYmmddTHHMMSSZ-<pre-deploy|nightly>.sqlite3
 ```
 
-Хранятся 14 последних pre-deploy backups. Настройте также:
+Ретенция — по возрасту: копии моложе `BACKUP_RETENTION_DAYS` (30) хранятся, самые свежие
+`BACKUP_KEEP_MIN` (3) хранятся всегда. Ночной таймер на ВМ (один раз, от root):
+
+```bash
+sudo tee /etc/systemd/system/signal-desk-backup.service >/dev/null <<'UNIT'
+[Unit]
+Description=AI News Desk nightly SQLite backup
+[Service]
+Type=oneshot
+Environment=APP_DIR=/opt/signal-desk
+ExecStart=/bin/sh /opt/signal-desk/deploy/backup-backend.sh nightly
+UNIT
+sudo tee /etc/systemd/system/signal-desk-backup.timer >/dev/null <<'UNIT'
+[Unit]
+Description=Run the AI News Desk backup nightly, outside PUBLISH_TIME
+[Timer]
+OnCalendar=*-*-* 02:30:00
+Persistent=true
+[Install]
+WantedBy=timers.target
+UNIT
+sudo systemctl daemon-reload && sudo systemctl enable --now signal-desk-backup.timer
+systemctl list-timers signal-desk-backup.timer
+```
+
+Время 02:30 по часам ВМ (UTC → 05:30 МСК) — вне `PUBLISH_TIME` и окна подготовки черновика.
+Бэкапы лежат на том же диске, что и база: этого достаточно против ошибки оператора, но не против
+потери диска. Настройте также:
 
 - ежедневный Yandex Cloud **Cloud Backup** на ВМ (предпочтительно, если уже
   включён при создании) **или** расписание снимков диска `signal-desk-data`
@@ -567,17 +636,31 @@ docker compose --env-file .release.env -f compose.production.yml exec -T api pyt
 "import sqlite3; source=sqlite3.connect('/app/data/service.sqlite3'); target=sqlite3.connect('/app/data/backups/manual.sqlite3'); source.backup(target); target.close(); source.close()"
 ```
 
-Восстановление требует остановки API:
+Восстановление — только скриптом, а не ручным `cp`: он проверяет целостность копии тем же
+sqlite, что и сервис, останавливает `api`, удаляет остаточные `-wal`/`-shm` (иначе SQLite
+накатит их поверх восстановленного файла), выставляет владельца `10001` (пользователь контейнера)
+и после старта ждёт `/readyz`:
 
 ```bash
 cd /opt/signal-desk
-docker compose --env-file .release.env -f compose.production.yml stop api
-cp data/service.sqlite3 data/service.sqlite3.before-restore
-cp data/backups/<backup>.sqlite3 data/service.sqlite3
-docker compose --env-file .release.env -f compose.production.yml start api
+sh deploy/restore-backend.sh data/backups/<backup>.sqlite3          # только проверка
+sh deploy/restore-backend.sh data/backups/<backup>.sqlite3 --yes    # восстановление
 ```
 
+Скрипт лежит в репозитории (`deploy/restore-backend.sh`); на ВМ его кладёт workflow вместе
+с остальными файлами `deploy/`. Учётные данные поверхностей в БД зашифрованы
+`SURFACE_SECRET_KEY` из `/opt/signal-desk/.env` — восстановленная база без того же `.env`
+показывает поверхности, которые никто не может прочитать. Держите копию `.env` вне ВМ.
+
 После восстановления выполните smoke-check. Не восстанавливайте БД автоматически при обычном rollback кода: публикации, созданные после прошлого deployment, являются данными пользователя и не должны исчезать.
+
+### 11.1 Учение по восстановлению
+
+Учение ни разу не проводилось (на 2026-09-18). Протокол уровня A — на той же ВМ, в отдельном
+каталоге и compose-проекте, без Caddy и портов, с выключенным планировщиком и `local`-провайдерами,
+без риска для прода — записан в `docs/review/findings/stage1.1/11-sre.md`, Приложение A
+(≈ 40 минут). Результат учения (дата, длительность, размер файла, что не сошлось) записывается
+сюда, в этот раздел. Пока запись пуста, бэкап считается непроверенным.
 
 ## 12. Rollback
 
@@ -778,7 +861,11 @@ python -m scripts.manage_moderator hash-password
 
 **Если войти не может никто:**
 
-1. `X-Moderator-Token` продолжает работать на операционных эндпойнтах.
+1. `X-Moderator-Token` продолжает работать на операционных эндпойнтах (`/ops/*`), на чтении и на
+   `reject`/`reopen`/`regenerate`. Решения, меняющие сайт (`approve`, `publish`, `unpublish`, `hide`,
+   `edit` поста и дайджеста), настройки стола и записи в каналы — только под учётной записью
+   (сужение N-12, ярусы 1–2); аварийный путь токена — `POST /ops/publish-approved`, он публикует
+   только уже одобренное.
 2. `MODERATOR_BOOTSTRAP_RESET=true` при старте пересевает учётку из `.env` и завершает её
    сессии. В production валидатор конфигурации этот флаг отвергает, поэтому его применение —
    осознанный двухшаговый манёвр.

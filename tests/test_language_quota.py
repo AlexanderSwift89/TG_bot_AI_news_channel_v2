@@ -7,7 +7,6 @@ half covers the setting the moderator changes in the console.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -26,9 +25,9 @@ from app.ingestion import normalize_items
 from app.models import RawNewsItem
 from app.moderation_api import build_app
 from app.service import LANGUAGE_QUOTA_SETTING_KEY, AINewsService
+from tests import _frontend as fe
 
 AUTH = {"X-Moderator-Token": "test-token"}
-INDEX_HTML = Path(__file__).resolve().parents[1] / "app" / "static" / "index.html"
 
 
 def _service(settings: Settings, path: str = ":memory:") -> AINewsService:
@@ -223,7 +222,7 @@ def test_an_unreadable_stored_quota_falls_back_instead_of_stopping_the_service(
     service = _service(settings)
     service.db.write_runtime_setting(LANGUAGE_QUOTA_SETTING_KEY, "not-a-number")
 
-    service._apply_stored_language_quota()
+    service.editorial._apply_stored_language_quota()
 
     assert service.ru_ratio == settings.ru_ratio
 
@@ -382,7 +381,7 @@ QUOTA_I18N_KEYS = (
 
 
 def _index_html() -> str:
-    return INDEX_HTML.read_text(encoding="utf-8")
+    return fe.document()
 
 
 @pytest.mark.parametrize("language", ["ru", "en"])

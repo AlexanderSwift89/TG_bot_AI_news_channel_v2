@@ -609,7 +609,7 @@ def test_scheduled_generation_is_billed_to_the_scheduler(settings) -> None:
     assert [(r["actor"], r["trigger"]) for r in rows] == [("scheduler", "scheduled")]
 
 
-def test_ops_ingest_and_publish_name_the_person_not_unknown(settings, monkeypatch) -> None:
+def test_ops_ingest_and_publish_name_the_person_not_unknown(settings, monkeypatch, signed_client) -> None:
     """A publication may still buy a cover or a translation; `/ops/*` and Publish
     used to run the model under `actor=unknown`."""
 
@@ -630,16 +630,14 @@ def test_ops_ingest_and_publish_name_the_person_not_unknown(settings, monkeypatc
 
     monkeypatch.setattr(service, "publish_if_approved", fake_publish)
     app = build_app(settings=settings, service=service)
-    client = _Client(app)
-    headers = {"X-Moderator-Token": settings.moderator_token}
-    response = client.post(
-        f"/api/moderation/{draft.draft_id}/publish", json={"request_id": "r1"}, headers=headers
-    )
+    # The console's Publish is a named person's act (registry N-12, tier 2)...
+    client = signed_client(app, service)
+    response = client.post(f"/api/moderation/{draft.draft_id}/publish", json={"request_id": "r1"})
     assert response.status_code == 200, response.text
-    assert seen["actor"] == "moderator_api_user"
-    response = client.post(
-        "/ops/publish-approved", json={"draft_id": draft.draft_id}, headers=headers
-    )
+    assert seen["actor"] == "admin:moderator"
+    # ...while `/ops/publish-approved` stays the operations token's break-glass path.
+    headers = {"X-Moderator-Token": settings.moderator_token}
+    response = _Client(app).post("/ops/publish-approved", json={"draft_id": draft.draft_id}, headers=headers)
     assert response.status_code == 200, response.text
     assert seen["actor"] == "moderator_api_user"
 

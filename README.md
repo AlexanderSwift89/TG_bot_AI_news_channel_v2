@@ -1,4 +1,4 @@
-# AI News Desk (Stage 1 MVP)
+# AI News Desk
 
 Local-first implementation of OpenSpec change `ai-news-web-service-v1`.
 
@@ -71,7 +71,9 @@ messengers may fetch them; the API host is not an image-search origin.
 The artifact ships two locales: the Russian document at the site root and the
 English one at `/en/`, cross-linked with `hreflang` and both listed in
 `sitemap.xml`. The English document is derived from the same `index.html` at
-build time, so the markup never exists as two copies that can drift apart.
+build time -- its head metadata replaced and its body translated from the
+`i18n.js` dictionary -- so the markup never exists as two copies that can drift
+apart, and a crawler of `/en/` reads English rather than the Russian defaults.
 
 Stage 1 exposes the archive as a single client-rendered HTML page per locale. The
 sitemap therefore contains only the two locale roots. Share links keep the reader
@@ -104,6 +106,9 @@ Canonical Stage 1 API:
   `PUT .../surfaces/{id}/content` stores a version (an empty body
   restores inheritance), `POST .../surfaces/{id}/adapt` writes one with the model, and
   `POST .../surfaces/publish` publishes or schedules on one, several or every surface.
+  These six writes (`content`, `adapt`, `review`, `publish`, `unschedule`, `retract`) take a
+  signed-in moderator session; the shared `X-Moderator-Token` reads the state but cannot
+  change what a channel shows.
   Every new daily draft, regeneration and digest build queues an automatic adaptation
   for every enabled surface that keeps a version of its own (`SURFACE_AUTO_ADAPT=true`
   by default); it runs on a worker thread after the generation returns, and the
@@ -126,8 +131,9 @@ Canonical Stage 1 API:
   `GET /api/admin/security/sessions` is the session history of every account -- filtered by
   `status` (`all|active|revoked|expired`), `account_id` and a `date_from`/`date_to` period, paged
   with `limit`/`offset` -- and `POST /api/admin/security/sessions/{id}/revoke` ends one of them.
-- `GET /healthz` - liveness, and deliberately does not touch SQLite: publication holds `db.lock` for as long as the image provider takes, and a probe waiting on the same connection turns a slow cover into a container restart mid-publication. This is the endpoint the Docker/compose restart policy and Caddy's active check are wired to.
+- `GET /healthz` - liveness, and deliberately does not touch SQLite: a probe that waited on the database would turn a busy moment into a container restart mid-publication. This is the endpoint the Docker/compose restart policy and Caddy's active check are wired to.
 - `GET /readyz` - readiness; runs `SELECT 1`. Must **not** be wired to a restart policy: it is allowed to wait. The deploy script polls it after `/healthz`, because `/healthz` alone cannot tell a working release from one whose database is unreachable; the smoke test treats a timeout here as "busy publishing", not as a failure.
+  The body also reports the three background jobs (`surface_dispatch`, `price_check`, `editorial_tick`): `last_started_at`, `last_finished_at`, `last_duration_s`, `last_error`, `runs`. The status stays `ok` whatever they say; the marks are for an external probe -- a job whose `last_finished_at` is older than its `last_started_at` by more than 30 minutes is hung, one whose `last_finished_at` is older than three intervals plus 30 minutes is dead. Neither restarts anything: an operator reads `docker compose logs api` and, if the process is truly stuck, recreates the container by hand.
 - `GET|HEAD /api/images/{image_id}` - cover bytes, public and unauthenticated because the cover is already part of every published post. Cached `immutable` with an `ETag`: the id addresses fixed content, so a regenerated cover gets a new id rather than changing an old one. HEAD is registered explicitly (`@app.get` on this stack answers 405): Telegram `sendPhoto` by URL may probe HEAD before GET, and a 405 is reported in the cabinet as `failed to get HTTP URL content` even when GET of the same id is 200.
 - `GET /api/public/posts/latest`, `GET /api/public/posts/{post_id}` - latest post or post by numeric ID. Every public payload carries both language editions (`body_ru`/`body_en`, `title_ru`/`title_en`).
 - `GET /api/public/weeks/current`, `GET /api/public/weeks/{week_key}` - weekly archive page; `week_key` is the Sunday ISO date.
@@ -154,7 +160,7 @@ Canonical Stage 1 API:
 - `GET /api/moderation/{draft_id}/prompts` - content/image prompt audit log for a draft.
 - `GET /api/pipeline/status/latest`, `GET /api/pipeline/status/{run_id}` - stage status. Stage 1 limitation: `run_id` is echoed, but status is reconstructed from the newest draft; runs are not persisted or looked up by ID.
 
-Compatibility/operations endpoints: `GET /feed`, `GET /moderation/drafts`, `GET /moderation/events/{draft_id}`, `POST /moderation/decision`, `POST /ops/ingest`, `POST /ops/publish-approved`, and `POST /ops/scheduler/tick`. All moderation and ops calls accept the same `MODERATOR_TOKEN` via `X-Moderator-Token`; the example/default value is `change-me-token`.
+Compatibility/operations endpoints: `GET /feed`, `GET /moderation/drafts`, `GET /moderation/events/{draft_id}`, `POST /moderation/decision`, `POST /ops/ingest`, `POST /ops/publish-approved`, and `POST /ops/scheduler/tick`. The ops calls, the reads and the legacy routes accept `MODERATOR_TOKEN` via `X-Moderator-Token` (example/default `change-me-token`). The editorial decisions that change what the site shows -- `approve`, `publish`, `unpublish`, `hide` and `edit` of a draft and of a digest -- and the desk's settings (`providers`, `generation/profile*`, `topics*`) take a signed-in moderator session and refuse the token with `403`, like the six surface writes above; the token's break-glass path is `POST /ops/publish-approved`, which publishes only what a person has already approved.
 
 ## Access and audit
 
@@ -216,7 +222,7 @@ grants them rights.
 - **Registration grants nothing.** A registered account is a `guest` until an administrator acts
   on its request, and every editorial route requires the `moderator` permission rather than just
   a session.
-- Locked out? `X-Moderator-Token` still reaches the operations endpoints, and
+- Locked out? `X-Moderator-Token` still reaches the operations endpoints (`/ops/*`, the reads, `reject`/`reopen`/`regenerate`), and
   `python -m scripts.manage_moderator` works directly against the database on the server.
 
 Everything that has to be set by hand — the administrator's password hash, the Postbox
@@ -546,7 +552,7 @@ list and one moderation decision. There is no second editorial queue.
 
 Three layers make up the feature:
 
-- **Interface.** `app/static/index.html` carries an `I18N` dictionary and a
+- **Interface.** `app/static/i18n.js` carries the `I18N` dictionary and `app/static/index.html` a
   `RU | EN` switch in the top bar. The choice is stored in `localStorage`, can be
   forced with `?lang=ru|en`, and is inferred from the `/en/` path otherwise.
   Switching redraws from data already in memory — no request is repeated.
@@ -556,8 +562,10 @@ Three layers make up the feature:
   Russian text and marks it as Russian-only.
 - **Distribution.** `scripts/build_frontend.py` derives a second document at
   `<site>/en/index.html` from the same `index.html`, with its own
-  `title`/`description`/`og:*`/Schema.org metadata, `lang="en"` and a
-  `canonical` of `/en/`. Both documents cross-link with `hreflang`, and
+  `title`/`description`/`og:*`/Schema.org metadata, `lang="en"`, a
+  `canonical` of `/en/`, and every `data-i18n*` label already in English (the
+  same substitution `applyStaticTranslations` makes at run time, done once in
+  the build). Both documents cross-link with `hreflang`, and
   `sitemap.xml` lists both locales.
 
 Behavior:
@@ -656,6 +664,8 @@ to parse.
   `reasoning_effort`, GigaChat's `repetition_penalty`, and for the cover the size, the style and the
   prompt length. `presence_penalty` and `frequency_penalty` are deliberately absent -- DeepSeek
   documents both as no longer supported, so they would move in the console and change nothing.
+  For DeepSeek `top_p` is floored at 0.95 for the same reason: V4 lifts a lower value to 0.95
+  without saying so, and ignores the field with thinking off.
 - **Bounds live in one table.** The API returns the parameter specs and the console builds its
   `min`/`max`/`step` from them, so the range it enforces and the range the server enforces cannot
   drift apart. An out-of-range value is refused with a moderator-readable Russian `detail`.
@@ -825,9 +835,11 @@ next tick, whenever it comes.
 ## Publication surfaces: Telegram, Dzen and MAX
 
 The website is not the only place a post can go. A service with
-`SURFACES_ENABLED=true` also publishes to a Telegram channel, a Dzen channel
+`SURFACES_ENABLED=true` can also publish to a Telegram channel, a Dzen channel
 and a MAX channel -- either together at one moment, or each on its own schedule
-with its own version of the text. Manual setup is documented in
+with its own version of the text. In production (`ainewsdesk.ru`) only MAX is
+connected as of 2026-09-18; Telegram and Dzen are implemented and covered by
+tests but not connected, by the owner's decision. Manual setup is documented in
 [docs/deployment/07-surfaces.ru.md](docs/deployment/07-surfaces.ru.md)
 (Telegram, Dzen and MAX) and
 [docs/deployment/08-max-surface-manual.ru.md](docs/deployment/08-max-surface-manual.ru.md)
@@ -1011,14 +1023,26 @@ VPN-with-policy-routing option that needs no configuration change at all.
 ### Delivery, retries, and the one case that stops
 
 Dispatch runs from `SchedulerRuntime._loop`, deliberately **outside**
-`run_scheduler_tick()`: that method is `@synchronized`, and dispatching from inside it
-would hold `db.lock` across every outbound call. The cycle is claim (under the lock),
-deliver (outside it), record (under it again) -- the same split
-`publish_if_approved` uses, pinned by `tests/test_surface_lock_contention.py`.
+`run_scheduler_tick()`: a tick holds the generator lock, and a surface round trip has
+no business waiting for a digest to be written. The cycle is claim (under `db.lock`),
+deliver (outside it), record (under it again) -- the same split every model call in
+the service uses (`@generating` holds the generator lock, `db.lock` is taken only for
+reads and writes; lock order generator -> database), pinned by
+`tests/test_lock_contention.py` and `tests/test_surface_lock_contention.py`.
 
-- A transient failure (429, 502, a dropped connection) is retried up to
-  `SURFACE_MAX_ATTEMPTS` with an exponential delay. A permanent one (a bad token, a
-  missing channel) is not retried at all.
+- Nothing goes to a surface unless the material is `approved` (or already
+  `published` on the site): `schedule`, `publish_now`, the route (409) and the
+  dispatcher itself, at send time, all check it, and a material sent back to
+  moderation loses its scheduled surface publications.
+- Before the message has left -- a refused connection, a DNS failure, a 429 or
+  503 -- the delivery is retried up to `SURFACE_MAX_ATTEMPTS` with an
+  exponential delay. A timeout or a 500/502/504 *after* `POST /messages` is
+  not: it cannot tell "never sent" from "sent, reply lost", and the row ends
+  `failed` with a note to look at the channel. A permanent failure (a bad
+  token, a missing channel) is not retried either.
+- One delivery per click: a `schedule` over a row the dispatcher has already
+  claimed is refused (409), and a retried request carrying the same
+  `request_id` gets the first answer back instead of a second message.
 - **An interrupted dispatch is never retried automatically.** Telegram and MAX
   have no idempotency key, so a row left `claimed` past `SURFACE_CLAIM_LEASE_SECONDS`
   means the process died somewhere around the send, and nothing here can tell
@@ -1175,7 +1199,7 @@ seed used until they save a plan of their own.
 
 ## Notes
 
-- Runtime UI in `app/static/index.html` is the public **AI News Desk** weekly archive plus a moderator workspace. Guests see the feed without a login form; the moderator opens **Вход для редакции** in the footer (or `/#desk`). Previous/next controls jump only to weeks containing public posts or a public digest and are disabled at archive boundaries; empty weeks are not navigable. A single empty state remains only when the entire archive has no public content. Within a week the Sunday digest appears above the daily posts, because its `week_key` is later than Monday-Saturday `post_date` values. A digest card is titled with the headline of the week, exactly as a daily post is titled with its own headline; the kind of publication and the week it covers live in the subtitle under it, as `Воскресный дайджест · за неделю 24 августа — 30 августа 2026 · 23:44 · 30 августа 2026` (English: `Sunday digest · for the week of ...`). Neither card repeats its title in the body text. Publication headlines on the public cards, on **Editorial desk**, and on **Weekly digest** span the card; they do not stack into a narrow left-hand column after a moderator rewrite. Each public daily-post and Sunday-digest card has an icon-only **Share** control on the right of the meta line (it does not add a row below the byline). On a touch device it opens the system share sheet; otherwise it copies a client URL of the form `/?week=<Sunday ISO date>#post-{id}` or `#digest` (the English document uses `/en/` instead of `/`). That URL reopens the same week and scrolls to the card. It is not the API field `public_url` (`/news/{id}`), which is still a logical value without an HTML route. The review queue carries a **Generate today's draft** control for on-demand generation; it is disabled while another moderation action is running and reports provider failures as a toast. On a skipped day it asks for confirmation first and then repeats the call with `allow_skipped_day`.
+- Runtime UI: `app/static/index.html` is the markup; the stylesheet `styles.css`, the interface dictionary `i18n.js` and the application script `app.js` sit next to it, linked by absolute path and stamped `?v=<hash>` by the build. It is the public **AI News Desk** weekly archive plus a moderator workspace. Guests see the feed without a login form; the moderator opens **Вход для редакции** in the footer (or `/#desk`). Previous/next controls jump only to weeks containing public posts or a public digest and are disabled at archive boundaries; empty weeks are not navigable. A single empty state remains only when the entire archive has no public content. Within a week the Sunday digest appears above the daily posts, because its `week_key` is later than Monday-Saturday `post_date` values. A digest card is titled with the headline of the week, exactly as a daily post is titled with its own headline; the kind of publication and the week it covers live in the subtitle under it, as `Воскресный дайджест · за неделю 24 августа — 30 августа 2026 · 23:44 · 30 августа 2026` (English: `Sunday digest · for the week of ...`). Neither card repeats its title in the body text. Publication headlines on the public cards, on **Editorial desk**, and on **Weekly digest** span the card; they do not stack into a narrow left-hand column after a moderator rewrite. Each public daily-post and Sunday-digest card has an icon-only **Share** control on the right of the meta line (it does not add a row below the byline). On a touch device it opens the system share sheet; otherwise it copies a client URL of the form `/?week=<Sunday ISO date>#post-{id}` or `#digest` (the English document uses `/en/` instead of `/`). That URL reopens the same week and scrolls to the card. It is not the API field `public_url` (`/news/{id}`), which is still a logical value without an HTML route. The review queue carries a **Generate today's draft** control for on-demand generation; it is disabled while another moderation action is running and reports provider failures as a toast. On a skipped day it asks for confirmation first and then repeats the call with `allow_skipped_day`.
 - The **Editorial desk** decision block ends with **Время публикации**: the date-and-time field and the **Запланировать** / **Отменить план** pair that give an approved post its own publication moment instead of `PUBLISH_TIME`. The field is enabled only while `schedule` is among the backend-provided `allowed_actions`, a typed-but-unsent value survives a background refresh of the queue, and the planned moment is repeated in the queue item meta as `план: <moment>`.
 - The **Editorial desk** review queue is grouped and paged by the calendar day a material is filed under, one day per load. Above the queue sit `‹` / `›` steps, a date field and a **Сегодня** button, and below them the list of days that carry material with a count each. The desk opens on the service's today even when that day is still empty; the empty group then says so and invites another date. The step buttons walk that list, not the calendar, so they skip straight over weekends and gaps. A day typed into the date field is honoured even when it holds nothing. A day in the list opens on the press rather than on the release, and the list scrolls by whole rows: a row left clipped at an edge used to scroll itself into view under the pointer, which swallowed the click and made the list look dead while the date field still worked. Picking the day that is already open reloads it instead of doing nothing. Switching day reloads the counters together with the queue, so the count on a day chip always matches the number of posts listed under it -- refreshing only the queue left the chip quoting whatever the index held when it was last fetched, and a change made by another moderator, the scheduler or an API client showed up in one place but not the other. A day whose material could not be loaded says so instead of being drawn as an empty day under a chip that still counts material.
 - The moderator sidebar scrolls independently of the page: it is bounded to the viewport height and carries its own scrollbar, so the review queue at its bottom stays reachable on a short screen. Without that bound a sticky column taller than the viewport stops moving once it sticks, and everything below the fold becomes unreachable however far the page is scrolled. Reaching either end of the sidebar does not start scrolling the page, and the date list keeps its own capped scroll inside it. Below 1100px the layout drops to one column and the sidebar flows with the page again.

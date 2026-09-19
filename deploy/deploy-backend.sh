@@ -12,6 +12,9 @@ COMPOSE_FILE="$APP_DIR/compose.production.yml"
 RELEASE_ENV="$APP_DIR/.release.env"
 CURRENT_IMAGE_FILE="$APP_DIR/.current-image"
 PREVIOUS_IMAGE_FILE="$APP_DIR/.previous-image"
+# The image before the previous one. With a single .previous-image a release
+# whose rollback also failed left nothing to fall back to.
+OLDER_IMAGE_FILE="$APP_DIR/.previous-image.2"
 FAILED_IMAGE_FILE="$APP_DIR/.failed-image"
 
 compose() {
@@ -98,14 +101,18 @@ if ! mountpoint -q "$APP_DIR/data"; then
   exit 1
 fi
 
+if [ -s "$PREVIOUS_IMAGE_FILE" ]; then
+  cp "$PREVIOUS_IMAGE_FILE" "$OLDER_IMAGE_FILE"
+fi
 if [ -f "$CURRENT_IMAGE_FILE" ]; then
   cp "$CURRENT_IMAGE_FILE" "$PREVIOUS_IMAGE_FILE"
 fi
 
-if [ -f "$RELEASE_ENV" ] && compose ps --status running api | grep -q api; then
-  compose exec -T api python -c \
-    "import datetime,pathlib,sqlite3; source=sqlite3.connect('/app/data/service.sqlite3'); directory=pathlib.Path('/app/data/backups'); directory.mkdir(exist_ok=True); target=sqlite3.connect(directory / ('service-' + datetime.datetime.now(datetime.UTC).strftime('%Y%m%dT%H%M%SZ') + '.sqlite3')); source.backup(target); target.close(); source.close(); backups=sorted(directory.glob('service-*.sqlite3')); [item.unlink() for item in backups[:-14]]"
-fi
+# Pre-deploy backup: same script as the nightly timer (VACUUM INTO, retention by age).
+APP_DIR="$APP_DIR" sh "$APP_DIR/deploy/backup-backend.sh" pre-deploy || {
+  echo "pre-deploy backup failed; deployment aborted." >&2
+  exit 1
+}
 
 printf 'IMAGE_REF=%s\n' "$IMAGE_REF" > "$RELEASE_ENV"
 chmod 600 "$RELEASE_ENV"

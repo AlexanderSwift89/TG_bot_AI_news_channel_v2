@@ -8,8 +8,8 @@ from zoneinfo import ZoneInfo
 import pytest
 from fastapi.testclient import TestClient
 
-from app.moderation_api import build_app
 from app.models import RawNewsItem
+from app.moderation_api import build_app
 from app.service import AINewsService
 
 # 2026-08-03..07 is Monday-Friday, 2026-08-08 Saturday, 2026-08-09 Sunday.
@@ -380,17 +380,17 @@ def test_digest_moderation_api_lists_and_regenerates(
     ).status_code == 404
 
 
-def test_digest_moderation_lifecycle_matches_daily_post_actions(
-    settings,
+def test_digest_moderation_lifecycle_matches_daily_post_actions(settings,
     service: AINewsService,
     sample_raw_items,
     monkeypatch,
+    signed_client,
 ) -> None:
     publish_week(service, sample_raw_items, WEEKDAYS)
     service.run_scheduler_tick(
         now=datetime(2026, 8, 9, 10, 0, tzinfo=ZoneInfo(service.settings.timezone))
     )
-    client = TestClient(build_app(settings=settings, service=service))
+    client = signed_client(build_app(settings=settings, service=service), service)
     headers = {"X-Moderator-Token": settings.moderator_token}
 
     def act(action: str, request_id: str):

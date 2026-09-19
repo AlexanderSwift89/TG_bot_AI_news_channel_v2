@@ -5,16 +5,15 @@ import re
 from pathlib import Path
 
 from scripts.build_frontend import build_english_document, build_frontend
-
+from tests import _frontend as fe
 
 ROOT = Path(__file__).resolve().parents[1]
-INDEX_HTML = ROOT / "app" / "static" / "index.html"
 
 KEY_PATTERN = re.compile(r'"([a-zA-Z][\w.]*)":')
 
 
 def _index_html() -> str:
-    return INDEX_HTML.read_text(encoding="utf-8")
+    return fe.document()
 
 
 def _dictionaries() -> tuple[set[str], set[str]]:

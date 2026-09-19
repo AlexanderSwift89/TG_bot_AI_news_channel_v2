@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import cast
+
 from app.models import DraftState
 
 # Moderator-driven lifecycle: states are reversible work statuses, not irreversible finals.
@@ -131,3 +133,23 @@ def allowed_publication_actions(
     if scheduled:
         actions.add("unschedule")
     return tuple(sorted(actions))
+
+
+def normalize_state(state: str) -> DraftState:
+    """A stored state as a member of `DraftState`; the legacy `suspended` reads as `superseded`."""
+    normalized = "superseded" if state == "suspended" else state
+    return cast(DraftState, normalized)
+
+
+def actions_for_state(state: str) -> tuple[str, ...]:
+    return allowed_actions(normalize_state(state))
+
+
+def actions_for_publication(state: str, visibility: str | None, *, scheduled: bool = False) -> tuple[str, ...]:
+    return allowed_publication_actions(normalize_state(state), visibility, scheduled=scheduled)
+
+
+def transition_state(current: DraftState, target: DraftState) -> DraftState:
+    """`target`, once the transition from `current` is checked to be allowed."""
+    ensure_transition(current, target)
+    return target

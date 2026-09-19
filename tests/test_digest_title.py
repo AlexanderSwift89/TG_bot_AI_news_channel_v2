@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timedelta
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 
+from app.api.serializers import digest_window_bounds
 from app.calendar_logic import week_key_for_date
 from app.content_generation import (
     WEEKLY_DIGEST_HEADER,
@@ -14,11 +14,9 @@ from app.content_generation import (
     digest_headline,
 )
 from app.models import RawNewsItem
-from app.moderation_api import build_app, digest_window_bounds
+from app.moderation_api import build_app
 from app.service import AINewsService
-
-
-INDEX_HTML = Path(__file__).resolve().parents[1] / "app" / "static" / "index.html"
+from tests import _frontend as fe
 
 
 def test_digest_headline_reads_the_line_after_the_marker() -> None:
@@ -181,7 +179,7 @@ def test_unbuilt_moderation_digest_falls_back_to_a_neutral_title(
 
 
 def test_digest_card_shows_the_headline_and_moves_the_week_into_the_subtitle() -> None:
-    html = INDEX_HTML.read_text(encoding="utf-8")
+    html = fe.document()
     start = html.index("function createArchiveItem(")
     body = html[start:html.index("function weekArchiveEntries(", start)]
 

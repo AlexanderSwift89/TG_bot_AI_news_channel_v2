@@ -12,21 +12,21 @@ from fastapi.testclient import TestClient
 
 from app.moderation_api import build_app
 from scripts.build_frontend import build_frontend
+from tests import _frontend as fe
 from tests.test_production_config import production_settings
-
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def _week_archive_helper() -> str:
-    html = (ROOT / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    html = fe.document()
     start = html.index("function weekArchiveEntries(data)")
     end = html.index("\n    async function loadPublicWeek")
     return html[start:end]
 
 
 def test_public_week_feed_orders_digest_above_daily_posts() -> None:
-    html = (ROOT / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    html = fe.document()
     helper = _week_archive_helper()
     assert "data.digest.week_key" in helper
     assert "item.post_date" in helper
@@ -441,3 +441,84 @@ def test_smoke_explains_a_403_on_the_console_sign_in() -> None:
     script = _deploy_script("smoke-test.sh")
 
     assert "CORS_ALLOW_ORIGINS on the server must list the console origin" in script
+
+
+def test_the_static_upload_ends_with_the_document_and_then_its_config() -> None:
+    """An interrupted SFTP upload must never leave a new runtime-config.js next to
+    an old index.html, or a new document pointing at assets not yet uploaded.
+    Assets go first, then the documents, then the config that binds the
+    document to the API -- last, because it is the smallest and the most
+    consequential file."""
+
+    workflow = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+    order = [
+        line.strip()
+        for line in workflow.splitlines()
+        if line.strip().startswith("put dist/frontend/")
+    ]
+    assert order[-1] == "put dist/frontend/runtime-config.js runtime-config.js"
+    assert order[-2] == "put dist/frontend/index.html index.html"
+    assert order.index("put dist/frontend/icon-192.png icon-192.png") < order.index(
+        "put dist/frontend/en/index.html en/index.html"
+    )
+
+
+def test_the_smoke_test_checks_content_feed_and_cover_caching() -> None:
+    smoke_test = (ROOT / "deploy" / "smoke-test.sh").read_text(encoding="utf-8")
+    assert "SMOKE_EXPECT_CONTENT" in smoke_test
+    assert "payload.get('item') is not None" in smoke_test
+    assert "ET.parse('/tmp/smoke-feed.xml')" in smoke_test
+    assert '"immutable"' in smoke_test
+
+
+def test_rollback_keeps_the_release_before_the_previous_one() -> None:
+    deploy = (ROOT / "deploy" / "deploy-backend.sh").read_text(encoding="utf-8")
+    rollback = (ROOT / "deploy" / "rollback-backend.sh").read_text(encoding="utf-8")
+    assert 'OLDER_IMAGE_FILE="$APP_DIR/.previous-image.2"' in deploy
+    assert 'cp "$PREVIOUS_IMAGE_FILE" "$OLDER_IMAGE_FILE"' in deploy
+    assert 'mv "$OLDER_IMAGE_FILE" "$PREVIOUS_IMAGE_FILE"' in rollback
+
+
+def test_the_restore_script_ships_with_the_release_and_refuses_a_bad_backup() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+    script = (ROOT / "deploy" / "restore-backend.sh").read_text(encoding="utf-8")
+    assert "deploy/restore-backend.sh" in workflow
+    assert "pragma integrity_check" in script
+    assert 'rm -f "$DB_FILE-wal" "$DB_FILE-shm"' in script
+    assert 'chown "$APP_UID:$APP_UID" "$DB_FILE"' in script
+    assert "SURFACE_SECRET_KEY" in script
+
+
+def test_backups_are_compact_verified_and_kept_by_age() -> None:
+    script = (ROOT / "deploy" / "backup-backend.sh").read_text(encoding="utf-8")
+    deploy = (ROOT / "deploy" / "deploy-backend.sh").read_text(encoding="utf-8")
+    workflow = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+    assert 'source.execute("VACUUM INTO ?", (str(target),))' in script
+    assert 'pragma quick_check' in script
+    assert "BACKUP_RETENTION_DAYS" in script and "BACKUP_KEEP_MIN" in script
+    assert "backup-backend.sh\" pre-deploy" in deploy
+    assert "source.backup(target)" not in deploy
+    assert "deploy/backup-backend.sh" in workflow
+
+
+def test_the_image_and_ci_install_from_the_hashed_lock() -> None:
+    """Without a lock the image resolved PyPI afresh on every build and CI ran
+    on a different set than the image (the review found the venv and the
+    image on different FastAPI releases). The lock is the resolution; both
+    consumers must read it, and every declared runtime dependency must be in it."""
+
+    import re
+    import tomllib
+
+    lock = (ROOT / "requirements.lock").read_text(encoding="utf-8")
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "--require-hashes -r requirements.lock" in dockerfile
+    assert "pip install --no-cache-dir --no-deps ." in dockerfile
+    assert "--require-hashes -r requirements.lock" in workflow
+    assert (ROOT / "uv.lock").exists()
+    declared = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
+    pinned = {line.split("==")[0].lower() for line in lock.splitlines() if "==" in line and not line.startswith(" ")}
+    for requirement in declared:
+        name = re.split(r"[<>=!~\[ ]", requirement, 1)[0].lower()
+        assert name in pinned, f"{name} declared in pyproject but absent from requirements.lock"

@@ -7,10 +7,12 @@ and neither implies anything about the other or about the website.
 
 from __future__ import annotations
 
+from datetime import date, timedelta
+
 import pytest
 
-from app.service import AINewsService
 from app.calendar_logic import week_key_for_date
+from app.service import AINewsService
 from app.surface_service import (
     STATE_IDLE,
     STATE_PUBLISHED,
@@ -19,7 +21,6 @@ from app.surface_service import (
 )
 from app.surfaces.local import LocalPublisher
 from app.time_utils import utc_now_naive
-from datetime import date, timedelta
 
 
 @pytest.fixture()

@@ -9,8 +9,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from tests import _frontend as fe
+
 ROOT = Path(__file__).resolve().parents[1]
-INDEX_HTML = ROOT / "app" / "static" / "index.html"
 
 EDIT_KEYS = (
     "edit.title",
@@ -56,7 +57,7 @@ EDIT_KEYS = (
 
 
 def _index_html() -> str:
-    return INDEX_HTML.read_text(encoding="utf-8")
+    return fe.document()
 
 
 def _i18n_block(html: str, language: str) -> str:
@@ -74,7 +75,7 @@ def test_desk_headline_spans_the_card_like_archive_posts() -> None:
     selector weight, keeps a later `.title` rule from recapturing them.
     """
 
-    html = _index_html()
+    html = fe.styles()
     match = re.search(
         r"\.archive-item \.title,\s*#draftTitle,\s*#digestTitle\s*\{[^}]*max-width:\s*none",
         html,

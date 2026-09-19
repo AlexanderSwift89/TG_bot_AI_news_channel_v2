@@ -33,7 +33,7 @@
 MODERATOR_LOGIN=moderator
 MODERATOR_PASSWORD=<реальный пароль, не значение по умолчанию>
 MODERATOR_PASSWORD_HASH=<результат команды ниже>
-ADMIN_EMAIL=alexander.lyapunov89@yandex.ru
+ADMIN_EMAIL=<адрес администратора>
 ```
 
 Хеш получается командой на сервере:
@@ -205,7 +205,7 @@ curl -s https://api.ainewsdesk.ru/healthz
 curl -s -X POST https://api.ainewsdesk.ru/api/auth/login \
   -H 'Content-Type: application/json' \
   -d '{"login":"moderator","password":"<пароль>"}'
-# Ожидается: {"status":"2fa_required", ..., "destination_masked":"a***@yandex.ru"}
+# Ожидается: {"status":"2fa_required", ..., "destination_masked":"a***@<домен>"}
 
 # 3. Флаг Yandex ID доехал до статики (если включали)
 curl -s https://ainewsdesk.ru/runtime-config.js
@@ -247,9 +247,13 @@ curl -s https://ainewsdesk.ru/runtime-config.js
 
 Три пути, от мягкого к жёсткому.
 
-**1. Операционный токен.** `MODERATOR_TOKEN` из `.env` продолжает работать на `/ops/*` —
-второго фактора он не требует. В разделы `/api/security/*` и `/api/admin/*` он не допускается:
-у него нет владельца, и такие действия невозможно никому приписать.
+**1. Операционный токен.** `MODERATOR_TOKEN` из `.env` принимается без второго фактора.
+Сегодня он проходит маршруты модератора (`moderator_auth`) как администратор без владельца —
+включая модерацию и публикацию на сайт; не допускается в `/api/security/*`, `/api/admin/*`,
+в маршруты леджера и в шесть маршрутов, меняющих содержимое внешних каналов (версия,
+адаптация, публикация, отмена, отзыв на поверхности) — там нужен подписанный модератор.
+Дальнейшее сужение до `/ops/*` — находка N-12 реестра ревью Stage 1.1 (ярусы 2–3); пока оно
+не сделано, считайте токен полноправным модератором сайта и храните его соответственно.
 
 **2. CLI на сервере.**
 

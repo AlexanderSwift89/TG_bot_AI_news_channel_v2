@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from datetime import datetime
-from pathlib import Path
 
 from fastapi.testclient import TestClient
 
@@ -13,9 +12,8 @@ from app.content_generation import ContentGenerator, generated_by_label, provide
 from app.db import Database
 from app.models import RawNewsItem
 from app.service import AINewsService
+from tests import _frontend as fe
 
-
-INDEX_HTML = Path(__file__).resolve().parents[1] / "app" / "static" / "index.html"
 AUTH_HEADERS = {"X-Moderator-Token": "test-token"}
 
 
@@ -165,8 +163,8 @@ def test_provider_selection_is_persisted_and_restored_after_restart(tmp_path) ->
     assert restarted.provider_settings()["content_provider"] == "deepseek"
 
 
-def test_provider_without_credentials_is_rejected(settings, service) -> None:
-    client = TestClient(build_app_for(settings, service))
+def test_provider_without_credentials_is_rejected(settings, service, signed_client) -> None:
+    client = signed_client(build_app_for(settings, service), service)
 
     response = client.post(
         "/api/moderation/providers",
@@ -179,8 +177,8 @@ def test_provider_without_credentials_is_rejected(settings, service) -> None:
     assert service.generator.resolve_content_provider() == "local"
 
 
-def test_unsupported_provider_value_is_rejected(settings, service) -> None:
-    client = TestClient(build_app_for(settings, service))
+def test_unsupported_provider_value_is_rejected(settings, service, signed_client) -> None:
+    client = signed_client(build_app_for(settings, service), service)
 
     response = client.post(
         "/api/moderation/providers",
@@ -211,8 +209,8 @@ def test_provider_endpoint_reports_labels_and_credit_line(settings, service) -> 
     assert {item["value"]: item["label"] for item in payload["image_options"]}["yandexart"] == "Alice AI ART"
 
 
-def test_empty_provider_update_is_rejected(settings, service) -> None:
-    client = TestClient(build_app_for(settings, service))
+def test_empty_provider_update_is_rejected(settings, service, signed_client) -> None:
+    client = signed_client(build_app_for(settings, service), service)
 
     response = client.post("/api/moderation/providers", json={}, headers=AUTH_HEADERS)
 
@@ -316,7 +314,7 @@ def test_kept_digest_cover_keeps_the_provider_that_produced_it(
 
 
 def test_moderator_console_exposes_the_provider_controls() -> None:
-    html = INDEX_HTML.read_text(encoding="utf-8")
+    html = fe.document()
 
     assert 'id="contentProviderSelect"' in html
     assert 'id="imageProviderSelect"' in html
@@ -331,7 +329,7 @@ def test_moderator_console_exposes_the_provider_controls() -> None:
 
 def test_provider_controls_sit_in_the_editorial_desk_above_generate() -> None:
     """The selector decides what the next run uses, so it belongs next to Generate."""
-    html = INDEX_HTML.read_text(encoding="utf-8")
+    html = fe.document()
     panel_start = html.index('<section id="moderation"')
     panel_end = html.index('<section id="digest"', panel_start)
     panel = html[panel_start:panel_end]
@@ -343,7 +341,7 @@ def test_provider_controls_sit_in_the_editorial_desk_above_generate() -> None:
 
 def test_provider_save_reads_the_selection_before_the_busy_repaint() -> None:
     """The busy re-render repaints the option list, so it must not run first."""
-    html = INDEX_HTML.read_text(encoding="utf-8")
+    html = fe.document()
     start = html.index("async function saveProviderSettings(")
     body = html[start : html.index("async function submitModeration(", start)]
 

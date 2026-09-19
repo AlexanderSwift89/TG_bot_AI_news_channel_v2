@@ -16,6 +16,7 @@ from pathlib import Path
 
 from fastapi import Request
 
+from app.api.serializers import Serializers
 from app.config import Settings
 from app.service import AINewsService
 
@@ -34,3 +35,13 @@ def get_static_dir(request: Request) -> Path:
 
 def get_web_ui_path(request: Request) -> Path:
     return request.app.state.web_ui_path
+
+
+def get_serializers(request: Request) -> Serializers:
+    return request.app.state.serializers
+
+
+def get_scheduler_marks(request: Request) -> dict[str, dict[str, object]]:
+    """Marks of the background jobs, or `{}` when no scheduler is attached (tests, a one-off run)."""
+    runtime = getattr(request.app.state, "scheduler", None)
+    return runtime.marks() if runtime is not None else {}

@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import pytest
 from pydantic import ValidationError
+from test_production_config import production_settings
 
 from app.surface_secrets import generate_key
-from test_production_config import production_settings
 
 
 def _with_surfaces(**overrides):

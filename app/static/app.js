@@ -1,0 +1,8838 @@
+// The application script of the console and the public site: the archive,
+// the editorial desk, the digest desk, settings, surfaces, the security
+// console. One classic script, loaded at the end of the body after
+// `i18n.js` (it reads `I18N` from the global lexical scope) and after
+// `runtime-config.js` (it reads `window.SIGNAL_DESK_CONFIG`).
+//
+// Left the document in F4 of the front-end split (`docs/review/findings/
+// stage1.1/00-registry.md`, N-33). The split into modules by area (F10) and
+// a strict CSP come after; until then the file is what the inline script
+// block of the document was, dedented by four spaces.
+
+const LANGUAGE_STORAGE_KEY = "ainewsdesk.language";
+const DATE_LOCALES = { ru: "ru-RU", en: "en-GB" };
+
+function detectLanguage() {
+  // An explicit query wins, then the reader's stored choice, then the path
+  // the static build serves the English document from.
+  try {
+    const requested = new URLSearchParams(window.location.search).get("lang");
+    if (requested === "ru" || requested === "en") return requested;
+  } catch (error) { /* malformed query string: fall through */ }
+  try {
+    const stored = window.localStorage.getItem(LANGUAGE_STORAGE_KEY);
+    if (stored === "ru" || stored === "en") return stored;
+  } catch (error) { /* storage blocked: fall through */ }
+  return /^\/en(\/|$)/.test(window.location.pathname) ? "en" : "ru";
+}
+
+let currentLanguage = detectLanguage();
+
+function t(key, vars) {
+  const table = I18N[currentLanguage] || I18N.ru;
+  let value = table[key];
+  if (value === undefined) value = I18N.ru[key];
+  if (value === undefined) return key;
+  if (!vars) return value;
+  return value.replace(/\{(\w+)\}/g, (match, name) => (
+    Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match
+  ));
+}
+
+function dateLocale() {
+  return DATE_LOCALES[currentLanguage] || DATE_LOCALES.ru;
+}
+
+function applyStaticTranslations(root) {
+  const scope = root || document;
+  scope.querySelectorAll("[data-i18n]").forEach((node) => {
+    node.textContent = t(node.dataset.i18n);
+  });
+  scope.querySelectorAll("[data-i18n-aria]").forEach((node) => {
+    node.setAttribute("aria-label", t(node.dataset.i18nAria));
+  });
+  scope.querySelectorAll("[data-i18n-alt]").forEach((node) => {
+    node.setAttribute("alt", t(node.dataset.i18nAlt));
+  });
+  scope.querySelectorAll("[data-i18n-placeholder]").forEach((node) => {
+    node.setAttribute("placeholder", t(node.dataset.i18nPlaceholder));
+  });
+}
+
+// Pick the reader's language edition of a post or digest, falling back to the
+// other one when a legacy record carries only Russian.
+function localizedBody(item) {
+  if (!item) return { text: "", fallback: null };
+  const ru = String(item.body_ru || "").trim();
+  const en = String(item.body_en || "").trim();
+  const preferred = currentLanguage === "en" ? en : ru;
+  if (preferred) return { text: preferred, fallback: null };
+  const other = currentLanguage === "en" ? ru : en;
+  if (!other) return { text: "", fallback: null };
+  return {
+    text: other,
+    fallback: currentLanguage === "en" ? "common.onlyRussian" : "common.onlyEnglish",
+  };
+}
+
+function localizedTitle(item, fallbackKey) {
+  if (!item) return t(fallbackKey);
+  const preferred = currentLanguage === "en" ? item.title_en : (item.title_ru || item.title);
+  const other = currentLanguage === "en" ? (item.title_ru || item.title) : item.title_en;
+  return String(preferred || other || "").trim() || t(fallbackKey);
+}
+
+function setLanguage(language, options) {
+  const next = language === "en" ? "en" : "ru";
+  const persist = !options || options.persist !== false;
+  currentLanguage = next;
+  document.documentElement.lang = next;
+  if (persist) {
+    try {
+      window.localStorage.setItem(LANGUAGE_STORAGE_KEY, next);
+    } catch (error) { /* storage blocked: the choice lives for this page only */ }
+  }
+  document.querySelectorAll(".lang-btn").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.lang === next));
+  });
+  applyStaticTranslations();
+  rerenderForLanguage();
+}
+
+const runtimeConfig = window.SIGNAL_DESK_CONFIG || {};
+const apiBaseUrl = String(runtimeConfig.apiBaseUrl || "").replace(/\/+$/, "");
+const tabs = document.querySelectorAll(".tab");
+const panels = document.querySelectorAll(".panel");
+const restrictedTabs = document.querySelectorAll(".tab.restricted");
+const primaryTabs = document.getElementById("primaryTabs");
+const publicFeed = document.getElementById("public-feed");
+const authForm = document.getElementById("authForm");
+const authDialog = document.getElementById("authDialog");
+const authState = document.getElementById("authState");
+const signInBtn = document.getElementById("signInBtn");
+const signOutBtn = document.getElementById("signOutBtn");
+const openSignInBtn = document.getElementById("openSignInBtn");
+const closeAuthBtn = document.getElementById("closeAuthBtn");
+const sessionBar = document.getElementById("sessionBar");
+const topbar = document.querySelector(".topbar");
+const loginInput = document.getElementById("loginInput");
+const passwordInput = document.getElementById("passwordInput");
+const passwordToggleBtn = document.getElementById("passwordToggleBtn");
+const dailySummary = document.getElementById("dailySummary");
+const queueList = document.getElementById("queueList");
+const deskDateInput = document.getElementById("deskDateInput");
+const deskDateList = document.getElementById("deskDateList");
+const deskDatePrevBtn = document.getElementById("deskDatePrevBtn");
+const deskDateNextBtn = document.getElementById("deskDateNextBtn");
+const deskDateTodayBtn = document.getElementById("deskDateTodayBtn");
+const historyBox = document.getElementById("historyBox");
+const promptLogsBox = document.getElementById("promptLogsBox");
+const editorialReviewBox = document.getElementById("editorialReviewBox");
+const pipelinePromptLogs = document.getElementById("pipelinePromptLogs");
+const commentInput = document.getElementById("comment");
+const pipelineList = document.getElementById("pipelineList");
+const toastRegion = document.getElementById("toastRegion");
+const draftImageWarning = document.getElementById("draftImageWarning");
+const draftTranslationWarning = document.getElementById("draftTranslationWarning");
+const regenerateTranslationBtn = document.getElementById("regenerateTranslationBtn");
+const editBodyRu = document.getElementById("editBodyRu");
+const editBodyEn = document.getElementById("editBodyEn");
+const editTextGuidance = document.getElementById("editTextGuidance");
+const editImageGuidance = document.getElementById("editImageGuidance");
+const editImagePrompt = document.getElementById("editImagePrompt");
+const editRunReview = document.getElementById("editRunReview");
+const editRegenerateImage = document.getElementById("editRegenerateImage");
+const editSaveBtn = document.getElementById("editSaveBtn");
+const editRevertBtn = document.getElementById("editRevertBtn");
+const editStatus = document.getElementById("editStatus");
+const coverHistory = document.getElementById("coverHistory");
+const coverHistoryStatus = document.getElementById("coverHistoryStatus");
+const reviewAgainBtn = document.getElementById("reviewAgainBtn");
+const reviewRoundsInput = document.getElementById("reviewRoundsInput");
+const reviewAgainStatus = document.getElementById("reviewAgainStatus");
+const archiveList = document.getElementById("archiveList");
+const previousWeekBtn = document.getElementById("previousWeekBtn");
+const nextWeekBtn = document.getElementById("nextWeekBtn");
+const generateDraftBtn = document.getElementById("generateDraftBtn");
+const scheduleAtInput = document.getElementById("scheduleAtInput");
+const scheduleAtLabel = document.getElementById("scheduleAtLabel");
+const scheduleBtn = document.getElementById("scheduleBtn");
+const unscheduleBtn = document.getElementById("unscheduleBtn");
+const scheduleStatus = document.getElementById("scheduleStatus");
+const digestList = document.getElementById("digestList");
+const digestPromptLogs = document.getElementById("digestPromptLogs");
+const digestEditorialReview = document.getElementById("digestEditorialReview");
+const digestImageWarning = document.getElementById("digestImageWarning");
+const digestComment = document.getElementById("digestComment");
+const digestHistoryBox = document.getElementById("digestHistoryBox");
+const digestApproveBtn = document.getElementById("digestApproveBtn");
+const digestPublishBtn = document.getElementById("digestPublishBtn");
+const digestRejectBtn = document.getElementById("digestRejectBtn");
+const digestUnpublishBtn = document.getElementById("digestUnpublishBtn");
+const digestHideBtn = document.getElementById("digestHideBtn");
+const digestRestoreBtn = document.getElementById("digestRestoreBtn");
+const digestReopenBtn = document.getElementById("digestReopenBtn");
+const digestRegenerateBtn = document.getElementById("digestRegenerateBtn");
+const digestRegenerateImageBtn = document.getElementById("digestRegenerateImageBtn");
+const digestRegenerateTranslationBtn = document.getElementById("digestRegenerateTranslationBtn");
+const digestReviewAgainBtn = document.getElementById("digestReviewAgainBtn");
+const digestReviewRoundsInput = document.getElementById("digestReviewRoundsInput");
+const digestReviewAgainStatus = document.getElementById("digestReviewAgainStatus");
+const digestEditBodyRu = document.getElementById("digestEditBodyRu");
+const digestEditBodyEn = document.getElementById("digestEditBodyEn");
+const digestEditTextGuidance = document.getElementById("digestEditTextGuidance");
+const digestEditImageGuidance = document.getElementById("digestEditImageGuidance");
+const digestEditImagePrompt = document.getElementById("digestEditImagePrompt");
+const digestEditRunReview = document.getElementById("digestEditRunReview");
+const digestEditRegenerateImage = document.getElementById("digestEditRegenerateImage");
+const digestEditSaveBtn = document.getElementById("digestEditSaveBtn");
+const digestEditRevertBtn = document.getElementById("digestEditRevertBtn");
+const digestEditStatus = document.getElementById("digestEditStatus");
+const digestCoverHistory = document.getElementById("digestCoverHistory");
+const digestCoverHistoryStatus = document.getElementById("digestCoverHistoryStatus");
+const contentProviderSelect = document.getElementById("contentProviderSelect");
+const imageProviderSelect = document.getElementById("imageProviderSelect");
+const saveProvidersBtn = document.getElementById("saveProvidersBtn");
+const providerHint = document.getElementById("providerHint");
+const presetSelect = document.getElementById("presetSelect");
+const applyPresetBtn = document.getElementById("applyPresetBtn");
+const presetActive = document.getElementById("presetActive");
+const openTuningBtn = document.getElementById("openTuningBtn");
+const tuningDialog = document.getElementById("tuningDialog");
+const tuningPresetSelect = document.getElementById("tuningPresetSelect");
+const tuningNameInput = document.getElementById("tuningNameInput");
+const tuningSections = document.getElementById("tuningSections");
+const tuningHint = document.getElementById("tuningHint");
+const tuningSaveBtn = document.getElementById("tuningSaveBtn");
+const tuningSaveAsBtn = document.getElementById("tuningSaveAsBtn");
+const tuningDeleteBtn = document.getElementById("tuningDeleteBtn");
+const tuningResetBtn = document.getElementById("tuningResetBtn");
+const tuningActivateBtn = document.getElementById("tuningActivateBtn");
+const tuningRefreshModelsBtn = document.getElementById("tuningRefreshModelsBtn");
+const tuningCloseBtn = document.getElementById("tuningCloseBtn");
+const tuningCancelBtn = document.getElementById("tuningCancelBtn");
+const publishTimeHourSelect = document.getElementById("publishTimeHourSelect");
+const publishTimeMinuteSelect = document.getElementById("publishTimeMinuteSelect");
+const savePublishTimeBtn = document.getElementById("savePublishTimeBtn");
+const resetPublishTimeBtn = document.getElementById("resetPublishTimeBtn");
+const publishTimeHint = document.getElementById("publishTimeHint");
+// Hours 00-23 and minutes 00-59: a full civil day, independent of the OS
+// 12-hour clock that a native `type="time"` input would follow.
+const PUBLISH_TIME_HOUR_COUNT = 24;
+const PUBLISH_TIME_MINUTE_COUNT = 60;
+
+function padTimePart(value) {
+  return String(value).padStart(2, "0");
+}
+
+function fillPublishTimeSelect(select, count) {
+  const fragment = document.createDocumentFragment();
+  for (let value = 0; value < count; value += 1) {
+    const option = document.createElement("option");
+    const label = padTimePart(value);
+    option.value = label;
+    option.textContent = label;
+    fragment.appendChild(option);
+  }
+  select.replaceChildren(fragment);
+  select.selectedIndex = -1;
+}
+
+fillPublishTimeSelect(publishTimeHourSelect, PUBLISH_TIME_HOUR_COUNT);
+fillPublishTimeSelect(publishTimeMinuteSelect, PUBLISH_TIME_MINUTE_COUNT);
+
+function publishTimePickerBusy() {
+  return document.activeElement === publishTimeHourSelect
+    || document.activeElement === publishTimeMinuteSelect;
+}
+
+function readPublishTime() {
+  const hour = publishTimeHourSelect.value;
+  const minute = publishTimeMinuteSelect.value;
+  if (!hour || !minute) return "";
+  return `${hour}:${minute}`;
+}
+
+function writePublishTime(value) {
+  const match = /^(\d{2}):(\d{2})$/.exec((value || "").trim());
+  if (!match) {
+    publishTimeHourSelect.selectedIndex = -1;
+    publishTimeMinuteSelect.selectedIndex = -1;
+    return;
+  }
+  publishTimeHourSelect.value = match[1];
+  publishTimeMinuteSelect.value = match[2];
+}
+
+const quotaInput = document.getElementById("quotaInput");
+const saveQuotaBtn = document.getElementById("saveQuotaBtn");
+const resetQuotaBtn = document.getElementById("resetQuotaBtn");
+const quotaHint = document.getElementById("quotaHint");
+const topicsRows = document.getElementById("topicsRows");
+const topicsSchedule = document.getElementById("topicsSchedule");
+const addTopicBtn = document.getElementById("addTopicBtn");
+const saveTopicsBtn = document.getElementById("saveTopicsBtn");
+const resetTopicsBtn = document.getElementById("resetTopicsBtn");
+const topicsHint = document.getElementById("topicsHint");
+const adminOnlyNodes = document.querySelectorAll(".admin-only");
+const securitySessions = document.getElementById("securitySessions");
+const securitySessionsHint = document.getElementById("securitySessionsHint");
+const securityAccount = document.getElementById("securityAccount");
+const securityEvents = document.getElementById("securityEvents");
+const securityEventsHint = document.getElementById("securityEventsHint");
+const securityEventTypeSelect = document.getElementById("securityEventTypeSelect");
+const securityOutcomeSelect = document.getElementById("securityOutcomeSelect");
+const securityScopeSelect = document.getElementById("securityScopeSelect");
+const securityEventsMoreBtn = document.getElementById("securityEventsMoreBtn");
+const revokeOtherSessionsBtn = document.getElementById("revokeOtherSessionsBtn");
+const securityEmailInput = document.getElementById("securityEmailInput");
+const securityEmailSendBtn = document.getElementById("securityEmailSendBtn");
+const securityEmailCodeField = document.getElementById("securityEmailCodeField");
+const securityEmailCodeInput = document.getElementById("securityEmailCodeInput");
+const securityEmailConfirmActions = document.getElementById("securityEmailConfirmActions");
+const securityEmailConfirmBtn = document.getElementById("securityEmailConfirmBtn");
+const securityEmailHint = document.getElementById("securityEmailHint");
+const securityTwoFactorLabel = document.getElementById("securityTwoFactorLabel");
+const securityTwoFactorToggle = document.getElementById("securityTwoFactorToggle");
+const securityTwoFactorHint = document.getElementById("securityTwoFactorHint");
+const securityCurrentPassword = document.getElementById("securityCurrentPassword");
+const securityNewLogin = document.getElementById("securityNewLogin");
+const securityNewPassword = document.getElementById("securityNewPassword");
+const securityNewPasswordRepeat = document.getElementById("securityNewPasswordRepeat");
+const securityCredentialsSendBtn = document.getElementById("securityCredentialsSendBtn");
+const securityCredentialsCodeField = document.getElementById("securityCredentialsCodeField");
+const securityCredentialsCodeInput = document.getElementById("securityCredentialsCodeInput");
+const securityCredentialsConfirmActions = document.getElementById("securityCredentialsConfirmActions");
+const securityCredentialsConfirmBtn = document.getElementById("securityCredentialsConfirmBtn");
+const securityCredentialsHint = document.getElementById("securityCredentialsHint");
+const authCodeField = document.getElementById("authCodeField");
+const authCodeInput = document.getElementById("authCodeInput");
+const authCodeHint = document.getElementById("authCodeHint");
+const yandexSignInBtn = document.getElementById("yandexSignInBtn");
+const securityYandexHint = document.getElementById("securityYandexHint");
+const securityYandexLinkBtn = document.getElementById("securityYandexLinkBtn");
+const securityYandexUnlinkBtn = document.getElementById("securityYandexUnlinkBtn");
+const securityYandexUnlinkField = document.getElementById("securityYandexUnlinkField");
+const securityYandexPassword = document.getElementById("securityYandexPassword");
+const securityYandexConfirmActions = document.getElementById("securityYandexConfirmActions");
+const securityYandexConfirmBtn = document.getElementById("securityYandexConfirmBtn");
+const adminAccounts = document.getElementById("adminAccounts");
+const adminAccountsHint = document.getElementById("adminAccountsHint");
+const adminInviteLogin = document.getElementById("adminInviteLogin");
+const adminInviteEmail = document.getElementById("adminInviteEmail");
+const adminInviteRole = document.getElementById("adminInviteRole");
+const adminInviteBtn = document.getElementById("adminInviteBtn");
+const adminInviteHint = document.getElementById("adminInviteHint");
+const securitySessionsScopeSelect = document.getElementById("securitySessionsScopeSelect");
+const adminSessions = document.getElementById("adminSessions");
+const adminSessionsHint = document.getElementById("adminSessionsHint");
+const adminSessionStatusSelect = document.getElementById("adminSessionStatusSelect");
+const adminSessionAccountSelect = document.getElementById("adminSessionAccountSelect");
+const adminSessionFrom = document.getElementById("adminSessionFrom");
+const adminSessionTo = document.getElementById("adminSessionTo");
+const adminSessionsMoreBtn = document.getElementById("adminSessionsMoreBtn");
+const adminSessionResetBtn = document.getElementById("adminSessionResetBtn");
+const authInviteField = document.getElementById("authInviteField");
+const authInvitePassword = document.getElementById("authInvitePassword");
+const invitePasswordToggleBtn = document.getElementById("invitePasswordToggleBtn");
+const authDialogTitle = document.getElementById("authDialogTitle");
+const accountTabs = document.querySelectorAll(".tab.account-tab");
+const guestOnlyNodes = document.querySelectorAll(".guest-only");
+const authRegisterEmailField = document.getElementById("authRegisterEmailField");
+const authRegisterEmail = document.getElementById("authRegisterEmail");
+const toggleRegisterBtn = document.getElementById("toggleRegisterBtn");
+const accessRequestNote = document.getElementById("accessRequestNote");
+const accessRequestBtn = document.getElementById("accessRequestBtn");
+const accessRequestHint = document.getElementById("accessRequestHint");
+
+// Backend action names map to hyphenated endpoint paths.
+const actionPaths = {
+  regenerate_image: "regenerate-image",
+  regenerate_translation: "regenerate-translation",
+};
+
+// Mirrors MAX_MANUAL_REVIEW_ROUNDS in app/service.py. The server stays the
+// authority; this only keeps the moderator from spending a request on a value
+// it will refuse.
+const MAX_REVIEW_ROUNDS = 5;
+
+let isModeratorAuthorized = false;
+// Administrators additionally manage access, so a few controls are theirs
+// alone. The server enforces this; the flag only decides what to draw.
+let isAdmin = false;
+let securityAccountData = null;
+let securitySessionList = [];
+let securityEventList = [];
+let securityEventTotal = 0;
+let securityEventsLimit = 25;
+// Outstanding verification codes. Only the challenge id is kept -- the code
+// itself is typed by the reader and never stored.
+let emailChallenge = null;
+let credentialsChallenge = null;
+let pendingLoginChallenge = null;
+let yandexUnlinkArmed = false;
+let adminAccountList = [];
+// Filled from `GET /api/admin/accounts`. The server is the authority on which
+// roles it will accept, and hard-coding the list here is what let the console
+// keep offering `admin` long after the service stopped granting it.
+let adminAccountRoles = [];
+let adminSessionList = [];
+let adminSessionTotal = 0;
+let adminSessionsLimit = 25;
+// Set from `?invite=` in the address bar; it turns the sign-in dialog into
+// the invitation step.
+let pendingInvite = null;
+// Вошёл ли кто-нибудь вообще. Отличается от `isModeratorAuthorized`: гость
+// с учётной записью вошёл, но редакционных прав у него нет.
+let hasAccount = false;
+let registerMode = false;
+let pendingRegistration = null;
+
+// The service stores timestamps as naive UTC, so a bare `new Date(value)`
+// would read them as local time and mis-date the journal by the reader's
+// offset -- which matters more here than anywhere else in the console.
+function formatUtcStamp(value) {
+  if (!value) return t("security.unknown");
+  const text = String(value);
+  const normalized = /(Z|[+-]\d{2}:?\d{2})$/.test(text) ? text : `${text}Z`;
+  const parsed = new Date(normalized);
+  if (Number.isNaN(parsed.getTime())) return text;
+  return parsed.toLocaleString(dateLocale());
+}
+
+// The mirror of `formatUtcStamp`. Sessions and the journal are printed in the
+// reader's own zone, so a period filter has to be read in that zone too, and
+// converted here rather than on the server. This is deliberately unlike
+// `submitSchedule`, where the value is service local time by contract.
+function localInputToUtcIso(value) {
+  if (!value) return "";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return "";
+  return parsed.toISOString().slice(0, 19);
+}
+
+function readerTimezone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch (_) {
+    return "UTC";
+  }
+}
+let pendingDrafts = [];
+let selectedDraftId = null;
+// The desk pages by calendar day. `deskDateIndex` is the day list the sidebar
+// draws, `deskSelectedDate` the single day currently loaded into the queue, and
+// `deskToday` the service's own today -- never the browser's, which may sit in
+// another timezone than the one the material is filed under.
+let deskDateIndex = [];
+let deskSelectedDate = null;
+let deskToday = null;
+let deskTimezone = "";
+// Set when the selected day could not be read, so an unreadable day is never
+// drawn as an empty one.
+let deskDayError = "";
+let lastDaySummary = null;
+let actionInFlight = false;
+let generationInFlight = false;
+let currentWeekKey = null;
+let previousWeekKey = null;
+let nextWeekKey = null;
+let digestWeeks = [];
+let selectedDigestKey = null;
+let digestActionInFlight = false;
+let draftEditor = null;
+let digestEditor = null;
+let providerSettings = null;
+let publishTimeSettings = null;
+let publishTimeSaveInFlight = false;
+let languageQuota = null;
+let quotaSaveInFlight = false;
+
+// Mirrors MIN_RU_PERCENT / MAX_RU_PERCENT in app/dedup.py, which in turn mirror the
+// `.env` bounds: a post here is bilingual by definition, so neither language can be
+// switched off. The server stays the authority; this only spares a refused request.
+const MIN_RU_PERCENT = 1;
+const MAX_RU_PERCENT = 99;
+let providerSaveInFlight = false;
+// Working copy of the topic plan the moderator is editing, and the provenance
+// of the revision it was loaded from. The copy is mutated in place by the row
+// inputs, so a keystroke never costs a re-render of the field being typed in.
+let topicPlanDraft = null;
+let topicPlanMeta = null;
+let topicsSaveInFlight = false;
+// Set while the moderator is typing a moment, so a background refresh of the queue
+// does not overwrite a half-entered value in the datetime input.
+let scheduleInputDirty = false;
+let lastWeekData = null;
+
+function setPostFallback() {
+  currentWeekKey = null;
+  previousWeekKey = null;
+  nextWeekKey = null;
+  previousWeekBtn.disabled = true;
+  nextWeekBtn.disabled = true;
+  previousWeekBtn.setAttribute("aria-disabled", "true");
+  nextWeekBtn.setAttribute("aria-disabled", "true");
+  document.getElementById("weekTitle").textContent = t("week.archive");
+  document.getElementById("weekMeta").textContent = t("week.unavailable");
+  archiveList.replaceChildren();
+  const notice = document.createElement("div");
+  notice.className = "notice";
+  notice.textContent = t("week.loadFailed");
+  archiveList.appendChild(notice);
+}
+
+// What a failed request throws. `message` is still the service's `detail`,
+// so every caller that shows `error.message` reads as before; `status` is
+// what they lost until now -- a 401 of a dead session, a 409 of a state
+// conflict and a 502 of a proxy all arrived as the same string.
+class ApiError extends Error {
+  constructor(status, detail, payload) {
+    super(detail);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
+    this.payload = payload || {};
+  }
+}
+
+// The service has forgotten the session: revoked in another tab, timed
+// out, the cookie gone. Reset once, say it once, offer the door -- several
+// loaders fire together after a tab switch, and the first 401 clears
+// `hasAccount`, so the ones behind it stay quiet.
+function onSessionExpired() {
+  hasAccount = false;
+  isModeratorAuthorized = false;
+  isAdmin = false;
+  refreshAuthUi();
+  showToast(t("auth.sessionExpired"), "error");
+  openAuthDialog();
+}
+
+// A panel that fails to load must not look like a panel with nothing in it.
+// Eight loaders used to swallow the exception into their empty state, so a
+// service outage, a dead session and an empty archive drew the same screen.
+// Several panels load at once after a tab switch or a sign-in, so the toast
+// is one per burst; a dead session has already been announced by `apiFetch`.
+let loadFailureAnnouncedAt = 0;
+
+function reportLoadFailure(error) {
+  if (error && error.status === 401) return;
+  const now = Date.now();
+  if (now - loadFailureAnnouncedAt < 1000) return;
+  loadFailureAnnouncedAt = now;
+  const detail = error && error.message ? error.message : String(error);
+  showToast(t("common.loadFailed", { detail }), "error");
+}
+
+async function apiFetch(url, options = {}) {
+  let response;
+  try {
+    response = await fetch(`${apiBaseUrl}${url}`, {
+      credentials: "include",
+      ...options,
+      cache: "no-store",
+      headers: {
+        "Content-Type": "application/json",
+        ...(options.headers || {}),
+      },
+    });
+  } catch (error) {
+    // `TypeError: Failed to fetch`: the network, CORS, a refused
+    // connection. The browser's English sentence names neither the route
+    // nor the cause, and it used to land in a Russian toast as is.
+    throw new ApiError(0, t("common.networkFailed"), { cause: String((error && error.message) || error) });
+  }
+  const text = await response.text();
+  let payload = {};
+  try {
+    payload = text ? JSON.parse(text) : {};
+  } catch (_) {
+    payload = { raw: text };
+  }
+  if (!response.ok) {
+    // The sign-in routes answer 401 for a wrong password or code; the
+    // form shows that itself. Anywhere else a 401 means the session is gone.
+    if (response.status === 401 && hasAccount && !url.startsWith("/api/auth/")) {
+      onSessionExpired();
+    }
+    throw new ApiError(response.status, payload.detail || payload.raw || `HTTP ${response.status}`, payload);
+  }
+  return payload;
+}
+
+function formatDate(value) {
+  if (!value) return "n/a";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString(dateLocale());
+}
+
+// A desk day label. The stored value is a bare `YYYY-MM-DD`, so it is read at
+// noon UTC: any timezone the reader sits in still lands on the same calendar day.
+function formatDeskDay(dateValue) {
+  const text = String(dateValue || "");
+  if (!text) return t("desk.draftNone");
+  const parsed = new Date(`${text}T12:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return text;
+  return new Intl.DateTimeFormat(dateLocale(), {
+    weekday: "short",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(parsed);
+}
+
+function formatWeekRange(startValue, endValue) {
+  const start = new Date(`${startValue}T12:00:00Z`);
+  const end = new Date(`${endValue}T12:00:00Z`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    return `${startValue} — ${endValue}`;
+  }
+  const dayMonth = new Intl.DateTimeFormat(dateLocale(), {
+    day: "numeric",
+    month: "long",
+    timeZone: "Europe/Moscow",
+  });
+  const year = new Intl.DateTimeFormat(dateLocale(), {
+    year: "numeric",
+    timeZone: "Europe/Moscow",
+  }).format(end);
+  return `${dayMonth.format(start)} — ${dayMonth.format(end)} ${year}`;
+}
+
+// Subtitle fragment naming the week a digest covers. The API sends the
+// window with the digest; a card from an older payload simply omits it
+// rather than guessing the dates.
+function digestWeekLabel(item) {
+  const start = item && item.window_start;
+  const end = item && item.window_end;
+  if (!start || !end) return "";
+  return ` · ${t("digest.weekSubtitle", { range: formatWeekRange(start, end) })}`;
+}
+
+function formatPublishStamp(value) {
+  if (!value) return "n/a";
+  // published_at is UTC-naive ISO from the API; interpret as UTC and render in Europe/Moscow.
+  const raw = String(value).trim();
+  const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+  const date = new Date(hasZone ? raw : `${raw.replace(/ /, "T")}Z`);
+  if (Number.isNaN(date.getTime())) return String(value);
+  const parts = new Intl.DateTimeFormat(dateLocale(), {
+    timeZone: "Europe/Moscow",
+    hour: "2-digit",
+    minute: "2-digit",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    hour12: false,
+  }).formatToParts(date);
+  const get = (type) => parts.find((part) => part.type === type)?.value || "";
+  return `${get("hour")}:${get("minute")} · ${get("day")} ${get("month")} ${get("year")}`;
+}
+
+function showToast(message, tone = "info") {
+  const toast = document.createElement("div");
+  toast.className = `toast ${tone}`;
+  toast.setAttribute("role", tone === "error" ? "alert" : "status");
+  toast.textContent = message;
+  toastRegion.appendChild(toast);
+  window.setTimeout(() => toast.remove(), 5200);
+}
+
+// Mirrors `normalize_structure()` in app/editorial_review.py. Bodies stored
+// before the structure contract landed are still one wall of text, and this
+// renderer splits blocks on blank lines only -- running the same repair here
+// makes a legacy post read like a new one without rewriting the database.
+const DISPLAY_SUBHEADING_MAX = 70;
+const BULLET_PREFIX = /^[ \t]*(?:[-–—*•·]|\d{1,2}[.)])[ \t]+/;
+const CONCLUSION_LINE = /^что (?:это|всё это) значит(?: для [а-яё]+)?\s*[:?!.]*$/i;
+const CONCLUSION_AFTER_SENTENCE =
+  /([.!?…])[ \t]+(Что (?:это|всё это) значит(?: для [а-яё]+)?)[ \t]*[:?!.]*[ \t]*(?=\n|$|[А-ЯЁ])/g;
+const CONCLUSION_AT_LINE_START =
+  /^(Что (?:это|всё это) значит(?: для [а-яё]+)?)[ \t]*[:?!.]*[ \t]*(?=\n|$|[А-ЯЁ])/gm;
+const INLINE_HEADING = /^([^.!?:\n]{8,69}:)[ \t]+(\S[^\n]{40,})$/;
+
+function isDisplaySubheading(line) {
+  const value = line.trim();
+  if (!value) return false;
+  if (CONCLUSION_LINE.test(value)) return true;
+  return value.endsWith(":") && value.length <= DISPLAY_SUBHEADING_MAX;
+}
+
+function normalizeDisplayStructure(text) {
+  const source = text
+    .replace(CONCLUSION_AFTER_SENTENCE, "$1\n\n$2:\n\n")
+    .replace(CONCLUSION_AT_LINE_START, "$1:\n\n");
+  const blocks = [];
+  source.split(/\n{2,}/).forEach((rawBlock, blockIndex) => {
+    let sentences = [];
+    const flush = () => {
+      if (sentences.length) {
+        blocks.push(sentences.join(" "));
+        sentences = [];
+      }
+    };
+    rawBlock.split("\n").forEach((rawLine) => {
+      const line = rawLine.trim();
+      if (!line) return;
+      const bullet = line.match(BULLET_PREFIX);
+      if (bullet) {
+        const item = line.slice(bullet[0].length).trim();
+        if (item) {
+          flush();
+          blocks.push(`— ${item}`);
+        }
+        return;
+      }
+      if (isDisplaySubheading(line)) {
+        flush();
+        blocks.push(line);
+        return;
+      }
+      const inline = line.match(INLINE_HEADING);
+      if (inline && inline[1].replace(/:$/, "").includes(" ")) {
+        const remainder = inline[2].trim();
+        const keepHeadline = blockIndex === 0 && remainder && remainder[0] === remainder[0].toUpperCase();
+        if (!keepHeadline) {
+          flush();
+          blocks.push(inline[1].trim());
+          sentences.push(remainder);
+          return;
+        }
+      }
+      sentences.push(line);
+    });
+    flush();
+  });
+  return blocks.filter(Boolean).join("\n\n");
+}
+
+function cleanDisplayText(value) {
+  const stripped = String(value || "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/```(?:\w+)?/g, "")
+    .replace(/`/g, "")
+    .replace(/^\s{0,3}#{1,6}\s*/gm, "")
+    .replace(/\*\*([\s\S]+?)\*\*/g, "$1")
+    .replace(/__([\s\S]+?)__/g, "$1")
+    .replace(/(^|[^\*])\*([^*\n]+)\*(?!\*)/g, "$1$2")
+    .replace(/(^|[^_])_([^_\n]+)_(?!_)/g, "$1$2")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return normalizeDisplayStructure(stripped);
+}
+
+// Leading lines the body renderer drops because the card already carries them
+// above the text: a daily post hands over its headline, a digest hands over
+// the single first line `Недельный дайджест: <название>`.
+const POST_LEAD_LINES = 1;
+const DIGEST_LEAD_LINES = 1;
+
+function renderEditorialText(container, value, omitLeadingLines = 0) {
+  container.replaceChildren();
+  let text = cleanDisplayText(value);
+  if (!text) {
+    const paragraph = document.createElement("p");
+    paragraph.textContent = "No content is available.";
+    container.appendChild(paragraph);
+    return;
+  }
+  const leadLines = Number(omitLeadingLines) || 0;
+  for (let dropped = 0; dropped < leadLines; dropped += 1) {
+    const lines = text.split("\n");
+    const firstContentLine = lines.findIndex((line) => line.trim());
+    // Never strip the last remaining line: a card with a title and no body
+    // reads as broken content, not as a tidy card.
+    if (firstContentLine < 0 || lines.length <= firstContentLine + 1) break;
+    lines.splice(firstContentLine, 1);
+    text = lines.join("\n").trim();
+  }
+  const blocks = text.split(/\n{2,}/).map((block) => block.trim()).filter(Boolean);
+  blocks.forEach((block) => {
+    const isHeading = block.length <= 90 && (
+      block.endsWith(":")
+      || /^(что это значит|почему это важно|что изменилось|главное|контекст)/i.test(block)
+      || /^(what this means|why it matters|what changed|the main point|context)/i.test(block)
+    );
+    const node = document.createElement(isHeading ? "h3" : "p");
+    if (isHeading) node.className = "text-heading";
+    node.textContent = block;
+    container.appendChild(node);
+  });
+}
+
+function renderPromptLogs(container, logs, emptyMessage) {
+  container.replaceChildren();
+  const items = Array.isArray(logs) ? logs : [];
+  if (!items.length) {
+    const notice = document.createElement("div");
+    notice.className = "notice";
+    notice.textContent = emptyMessage;
+    container.appendChild(notice);
+    return;
+  }
+  items.forEach((log, index) => {
+    const card = document.createElement("div");
+    card.className = "prompt-log";
+    const meta = document.createElement("div");
+    meta.className = "prompt-log-meta";
+    const parts = [`#${index + 1}`, log.kind || "unknown", log.provider || "n/a"];
+    // Only the editorial review numbers its exchanges; single-shot calls
+    // send an empty round and render exactly as they did before.
+    if (log.round) parts.push(t("prompts.round", { round: log.round }));
+    parts.push(formatDate(log.created_at));
+    meta.textContent = parts.join(" · ");
+    card.append(meta);
+    const blocks = [
+      ["prompts.system", log.system_prompt],
+      ["prompts.user", log.user_prompt],
+      ["prompts.response", log.response],
+    ];
+    blocks.forEach(([key, value]) => {
+      // Drafts generated before responses were recorded have none: showing
+      // an empty "response" block for them would read as a failed call.
+      if (key === "prompts.response" && !value) return;
+      const label = document.createElement("div");
+      label.className = "label";
+      label.textContent = t(key);
+      const pre = document.createElement("pre");
+      pre.textContent = value || t("prompts.empty");
+      card.append(label, pre);
+    });
+    container.appendChild(card);
+  });
+}
+
+function renderEditorialReview(container, review, extras) {
+  container.replaceChildren();
+  extras = extras || {};
+  if (!review || !review.enabled) {
+    const notice = document.createElement("div");
+    notice.className = "notice";
+    if (extras.content_generation_error) {
+      notice.textContent = t("review.skippedNetwork", {
+        detail: extras.content_generation_error,
+      });
+    } else if (extras.content_provider === "local") {
+      notice.textContent = t("review.skippedLocal");
+    } else {
+      notice.textContent = t("review.empty");
+    }
+    container.appendChild(notice);
+    return;
+  }
+
+  const panel = document.createElement("div");
+  panel.className = "review-panel";
+
+  const head = document.createElement("div");
+  head.className = "review-head";
+  const badge = document.createElement("span");
+  badge.className = "review-badge";
+  if (review.error && !review.rounds) {
+    badge.classList.add("is-skipped");
+    badge.textContent = t("review.skipped");
+  } else if (review.ready) {
+    badge.classList.add("is-ready");
+    badge.textContent = t("review.ready");
+  } else {
+    badge.classList.add("is-attention");
+    badge.textContent = t("review.needsAttention");
+  }
+  head.appendChild(badge);
+  const meta = document.createElement("span");
+  meta.className = "review-meta";
+  const bits = [
+    t("review.rounds", { used: review.rounds || 0, max: review.max_rounds || 0 }),
+    t("review.revisions", { count: review.revisions_applied || 0 }),
+  ];
+  if (review.fact_check_ran) bits.push(t("review.factCheck"));
+  if (review.provider) bits.push(review.provider);
+  meta.textContent = bits.join(" · ");
+  head.appendChild(meta);
+  panel.appendChild(head);
+
+  if (review.summary) {
+    const summary = document.createElement("div");
+    summary.textContent = review.summary;
+    panel.appendChild(summary);
+  }
+
+  const scores = review.scores && typeof review.scores === "object" ? review.scores : {};
+  const scoreKeys = Object.keys(scores);
+  if (scoreKeys.length) {
+    const label = document.createElement("div");
+    label.className = "label";
+    label.textContent = t("review.scores");
+    const row = document.createElement("div");
+    row.className = "review-scores";
+    scoreKeys.forEach((key) => {
+      const chip = document.createElement("span");
+      chip.className = "review-score";
+      if (Number(scores[key]) < 4) chip.classList.add("is-low");
+      chip.textContent = `${key} ${scores[key]}/5`;
+      row.appendChild(chip);
+    });
+    panel.append(label, row);
+  }
+
+  const issues = Array.isArray(review.unresolved_issues) ? review.unresolved_issues : [];
+  if (issues.length) {
+    const label = document.createElement("div");
+    label.className = "label";
+    label.textContent = t("review.issues");
+    const list = document.createElement("ul");
+    list.className = "review-list";
+    issues.forEach((issue) => {
+      const item = document.createElement("li");
+      const severity = document.createElement("span");
+      severity.className = "review-severity";
+      severity.textContent = `${issue.severity || "minor"} · ${issue.criterion || "general"}`;
+      item.append(severity, document.createTextNode(issue.problem || ""));
+      if (issue.fix) item.append(document.createTextNode(` → ${issue.fix}`));
+      list.appendChild(item);
+    });
+    panel.append(label, list);
+  }
+
+  const notes = Array.isArray(review.advisory_notes) ? review.advisory_notes : [];
+  if (notes.length) {
+    const label = document.createElement("div");
+    label.className = "label";
+    label.textContent = t("review.advisory");
+    const list = document.createElement("ul");
+    list.className = "review-list";
+    notes.forEach((note) => {
+      const item = document.createElement("li");
+      item.textContent = note;
+      list.appendChild(item);
+    });
+    panel.append(label, list);
+  }
+
+  if (review.unreviewed_revision_dropped) {
+    const dropped = document.createElement("div");
+    dropped.className = "review-meta";
+    dropped.textContent = t("review.droppedRevision");
+    panel.appendChild(dropped);
+  }
+
+  if (review.error) {
+    const error = document.createElement("div");
+    error.className = "review-meta";
+    error.textContent = t("review.error", { detail: review.error });
+    panel.appendChild(error);
+  }
+
+  container.appendChild(panel);
+}
+
+function uniqueSourceLinks(links) {
+  const unique = [];
+  const seenUrls = new Set();
+  const seenTitles = new Set();
+  for (const link of links) {
+    let href = "";
+    let title = "";
+    if (link && typeof link === "object") {
+      href = String(link.url || "").trim();
+      title = String(link.title || "").trim();
+    } else {
+      href = String(link || "").trim();
+    }
+    let urlKey = href.replace(/\/+$/, "").toLowerCase();
+    try {
+      const parsed = new URL(href);
+      parsed.hash = "";
+      urlKey = parsed.href.replace(/\/+$/, "").toLowerCase();
+    } catch (_) {
+      // Keep the fallback key for non-URL values.
+    }
+    const titleKey = title.toLowerCase().replace(/\s+/g, " ").trim();
+    if (urlKey && seenUrls.has(urlKey)) continue;
+    if (titleKey && titleKey !== urlKey && seenTitles.has(titleKey)) continue;
+    if (urlKey) seenUrls.add(urlKey);
+    if (titleKey && titleKey !== urlKey) seenTitles.add(titleKey);
+    unique.push(link);
+  }
+  return unique;
+}
+
+const VISIBLE_SOURCE_LIMIT = 3;
+
+function formatMoreSourcesLabel(count) {
+  let category = "many";
+  try {
+    category = new Intl.PluralRules(dateLocale()).select(count);
+  } catch (error) { /* no Intl.PluralRules: keep the generic plural */ }
+  const key = `common.moreSources.${category === "one" ? "one" : category === "few" ? "few" : "many"}`;
+  return t(key, { count });
+}
+
+// Headline shown for a source link, plus whether the article behind it is in
+// a language the current reader does not get. The English edition shows the
+// translated headline; the note tells the reader the article itself is
+// still in Russian, which is true whether or not a translation was produced.
+function localizedSourceLink(link) {
+  if (!link || typeof link !== "object") {
+    return { href: String(link || "").trim(), title: "", note: null };
+  }
+  const original = String(link.title || "").trim();
+  const translated = String(link.title_en || "").trim();
+  const language = String(link.language || "").trim().toLowerCase();
+  const useEnglish = currentLanguage === "en" && Boolean(translated);
+  return {
+    href: String(link.url || "").trim(),
+    title: useEnglish ? translated : original,
+    note: currentLanguage === "en" && language === "ru" ? "sources.russianOriginal" : null,
+  };
+}
+
+function appendSourceListItem(list, link, idx) {
+  const item = document.createElement("li");
+  const { href, title, note } = localizedSourceLink(link);
+  try {
+    const url = new URL(href);
+    if (!["http:", "https:"].includes(url.protocol)) throw new Error("unsupported URL scheme");
+    const anchor = document.createElement("a");
+    anchor.href = url.href;
+    anchor.target = "_blank";
+    anchor.rel = "noopener noreferrer";
+    anchor.setAttribute("aria-label", `Source ${idx + 1}`);
+    anchor.textContent = title || url.href;
+    item.appendChild(anchor);
+    if (note) {
+      const badge = document.createElement("span");
+      badge.className = "source-note";
+      badge.textContent = t(note);
+      badge.title = t("sources.russianOriginalHint");
+      item.appendChild(badge);
+    }
+  } catch (_) {
+    item.textContent = `Invalid source link: ${title || href || String(link)}`;
+  }
+  list.appendChild(item);
+}
+
+function renderSourceList(links, startIndex) {
+  const list = document.createElement("ol");
+  list.className = "sources";
+  if (startIndex > 0) list.start = startIndex + 1;
+  links.forEach((link, offset) => appendSourceListItem(list, link, startIndex + offset));
+  return list;
+}
+
+function renderSourceLinks(container, links, emptyMessage) {
+  container.classList.add("sources-block");
+  container.replaceChildren();
+  const safeLinks = uniqueSourceLinks(Array.isArray(links) ? links : []);
+  if (!safeLinks.length) {
+    const list = renderSourceList([], 0);
+    const item = document.createElement("li");
+    item.textContent = emptyMessage;
+    list.appendChild(item);
+    container.appendChild(list);
+    return;
+  }
+  const visible = safeLinks.slice(0, VISIBLE_SOURCE_LIMIT);
+  const hidden = safeLinks.slice(VISIBLE_SOURCE_LIMIT);
+  container.appendChild(renderSourceList(visible, 0));
+  if (!hidden.length) return;
+  const details = document.createElement("details");
+  details.className = "sources-more";
+  const summary = document.createElement("summary");
+  summary.textContent = formatMoreSourcesLabel(hidden.length);
+  details.append(summary, renderSourceList(hidden, VISIBLE_SOURCE_LIMIT));
+  container.appendChild(details);
+}
+
+function updateActionButtons(draft) {
+  const actions = new Set(
+    draft && Array.isArray(draft.allowed_actions) ? draft.allowed_actions : [],
+  );
+  const approveBtn = document.getElementById("approveBtn");
+  const publishBtn = document.getElementById("publishBtn");
+  const unpublishBtn = document.getElementById("unpublishBtn");
+  const hideBtn = document.getElementById("hideBtn");
+  const restoreBtn = document.getElementById("restoreBtn");
+  const reopenBtn = document.getElementById("reopenBtn");
+  const rejectBtn = document.getElementById("rejectBtn");
+  const requestBtn = document.getElementById("requestBtn");
+  const regenerateImageBtn = document.getElementById("regenerateImageBtn");
+  const actionButtons = [
+    [approveBtn, "approve"],
+    [publishBtn, "publish"],
+    [unpublishBtn, "unpublish"],
+    [hideBtn, "hide"],
+    [restoreBtn, "restore"],
+    [reopenBtn, "reopen"],
+    [rejectBtn, "reject"],
+    [requestBtn, "regenerate"],
+    [regenerateImageBtn, "regenerate_image"],
+    [regenerateTranslationBtn, "regenerate_translation"],
+    [reviewAgainBtn, "review"],
+    [scheduleBtn, "schedule"],
+    [unscheduleBtn, "unschedule"],
+  ];
+  actionButtons.forEach(([button, action]) => {
+    const disabled = actionInFlight || !actions.has(action);
+    button.disabled = disabled;
+    button.setAttribute("aria-disabled", String(disabled));
+    button.setAttribute("aria-busy", String(actionInFlight));
+  });
+  const reviewDisabled = actionInFlight || !actions.has("review");
+  reviewRoundsInput.disabled = reviewDisabled;
+  reviewRoundsInput.setAttribute("aria-disabled", String(reviewDisabled));
+  // The whole correction form follows one action. A read-only draft still
+  // shows its text and its cover history -- that is worth reading -- but
+  // nothing in the form can be typed into or sent.
+  const editDisabled = actionInFlight || !actions.has("edit");
+  [
+    editBodyRu, editBodyEn, editTextGuidance, editImageGuidance, editImagePrompt,
+    editRunReview, editRegenerateImage,
+  ].forEach((node) => {
+    node.disabled = editDisabled;
+    node.setAttribute("aria-disabled", String(editDisabled));
+  });
+  syncEditSaveState(draft);
+  const scheduleDisabled = actionInFlight || !actions.has("schedule");
+  scheduleAtInput.disabled = scheduleDisabled;
+  scheduleAtInput.setAttribute("aria-disabled", String(scheduleDisabled));
+  generateDraftBtn.disabled = actionInFlight;
+  generateDraftBtn.setAttribute("aria-disabled", String(actionInFlight));
+  generateDraftBtn.setAttribute("aria-busy", String(generationInFlight));
+  generateDraftBtn.textContent = generationInFlight
+    ? t("desk.generating")
+    : t("desk.generate");
+  renderSchedule(draft);
+}
+
+// `scheduled_publish_at` is naive UTC, the schema's own representation. Mark it as
+// UTC explicitly, otherwise the browser would read it as its own local time.
+function scheduledMomentAsDate(value) {
+  if (!value) return null;
+  const text = String(value);
+  const utcText = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(text) ? text : `${text}Z`;
+  const parsed = new Date(utcText);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function formatScheduledMoment(localValue) {
+  return String(localValue || "").replace("T", " ");
+}
+
+function renderSchedule(draft) {
+  const actions = new Set(
+    draft && Array.isArray(draft.allowed_actions) ? draft.allowed_actions : [],
+  );
+  const timezone = (draft && draft.timezone) || "";
+  scheduleAtLabel.textContent = timezone
+    ? t("schedule.field", { timezone })
+    : t("schedule.fieldPlain");
+  ["surfaceBulkAtLabel", "digestSurfaceBulkAtLabel"].forEach((id) => {
+    const surfaceBulkAtLabel = document.getElementById(id);
+    if (surfaceBulkAtLabel) {
+      surfaceBulkAtLabel.textContent = timezone
+        ? t("surfaces.atZone", { timezone })
+        : t("surfaces.at");
+    }
+  });
+  const armedLocal = (draft && draft.scheduled_publish_at_local) || "";
+  if (!scheduleInputDirty) {
+    scheduleAtInput.value = armedLocal;
+  }
+  const moment = formatScheduledMoment(armedLocal);
+  if (armedLocal) {
+    const due = scheduledMomentAsDate(draft.scheduled_publish_at);
+    const overdue = due !== null && due.getTime() <= Date.now();
+    scheduleStatus.textContent = t(overdue ? "schedule.armedPast" : "schedule.armed", {
+      moment,
+      timezone,
+    });
+    scheduleStatus.classList.add("is-armed");
+  } else {
+    scheduleStatus.classList.remove("is-armed");
+    if (!draft) {
+      scheduleStatus.textContent = t("schedule.idle");
+    } else {
+      scheduleStatus.textContent = actions.has("schedule")
+        ? t("schedule.ready")
+        : t("schedule.unavailable");
+    }
+  }
+}
+
+function setActionBusy(busy) {
+  actionInFlight = busy;
+  const selected = pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null;
+  updateActionButtons(selected);
+}
+
+function openAuthDialog() {
+  if (isModeratorAuthorized || typeof authDialog.showModal !== "function") return;
+  if (!authDialog.open) authDialog.showModal();
+  loginInput.focus();
+}
+
+function closeAuthDialog() {
+  if (authDialog.open) authDialog.close();
+  if (typeof resetLoginCodeStep === "function") resetLoginCodeStep();
+  if (typeof setRegisterMode === "function" && registerMode) setRegisterMode(false);
+  if (typeof resetAuthPasswordVisibility === "function") resetAuthPasswordVisibility();
+}
+
+function refreshYandexSignInButton() {
+  const available = runtimeConfig.yandexLoginEnabled === true;
+  yandexSignInBtn.classList.toggle(
+    "hidden",
+    !available || isModeratorAuthorized || pendingLoginChallenge !== null,
+  );
+}
+
+function refreshAuthUi() {
+  authState.textContent = t(isAdmin ? "role.admin" : isModeratorAuthorized ? "auth.moderator" : "role.guest");
+  topbar.classList.toggle("is-moderator", isModeratorAuthorized);
+  sessionBar.classList.toggle("hidden", !hasAccount);
+  openSignInBtn.classList.toggle("hidden", hasAccount);
+  dailySummary.classList.toggle("hidden", !isModeratorAuthorized);
+  publicFeed.classList.toggle("moderator-view", isModeratorAuthorized);
+  // Панель вкладок появляется у любой учётной записи: гостю нужна вкладка
+  // «Доступ», чтобы запросить права и управлять своей учёткой.
+  primaryTabs.classList.toggle("hidden", !hasAccount);
+  restrictedTabs.forEach((tab) => tab.classList.toggle("hidden", !isModeratorAuthorized));
+  restrictedTabs.forEach((tab) => tab.setAttribute("aria-disabled", String(!isModeratorAuthorized)));
+  accountTabs.forEach((tab) => tab.classList.toggle("hidden", !hasAccount));
+  accountTabs.forEach((tab) => tab.setAttribute("aria-disabled", String(!hasAccount)));
+  adminOnlyNodes.forEach((node) => node.classList.toggle("hidden", !isAdmin));
+  if (isModeratorAuthorized) void loadSurfaceAccounts();
+  guestOnlyNodes.forEach((node) => node.classList.toggle("hidden", isModeratorAuthorized));
+  refreshYandexSignInButton();
+  if (isModeratorAuthorized) closeAuthDialog();
+}
+
+// --- Publication surfaces ------------------------------------------------
+//
+// The desk shows one row per configured surface, each with its own state,
+// its own moment and its own version of the text. The website is not one of
+// them: it keeps the Decision and Visibility groups above, because its
+// publication means something different -- a row in `published_posts`
+// rather than an outbound delivery.
+
+let surfaceKinds = [];
+let surfaceAccounts = [];
+let surfacesEnabled = false;
+// Starts non-empty: the credential form must be closed until a load has
+// actually reported that storage works. Starting empty means "everything is
+// fine" is the state shown before anything is known, and the state left
+// behind if the request fails.
+let surfaceStorageProblem = "unloaded";
+// The edit dialog is one for the whole console; this is the panel and the
+// row it was opened from, so Save knows which material and which surface.
+let surfaceEditContext = null;
+let surfaceAccountContext = null;
+
+const surfaceEditDialog = document.getElementById("surfaceEditDialog");
+const surfaceEditBody = document.getElementById("surfaceEditBody");
+const surfaceEditCounter = document.getElementById("surfaceEditCounter");
+const surfaceEditLede = document.getElementById("surfaceEditLede");
+const surfaceEditTitle = document.getElementById("surfaceEditTitle");
+const surfaceEditReview = document.getElementById("surfaceEditReview");
+const surfaceEditReviewGroup = document.getElementById("surfaceEditReviewGroup");
+const surfaceReviewRoundsInput = document.getElementById("surfaceReviewRoundsInput");
+const surfaceReviewAgainBtn = document.getElementById("surfaceReviewAgainBtn");
+const surfaceReviewStatus = document.getElementById("surfaceReviewStatus");
+const surfaceAccountDialog = document.getElementById("surfaceAccountDialog");
+const surfaceAccountFields = document.getElementById("surfaceAccountFields");
+const surfaceAccountHint = document.getElementById("surfaceAccountHint");
+const surfaceAdminHint = document.getElementById("surfaceAdminHint");
+
+function surfaceKindTitle(entry) {
+  const title = currentLanguage === "en" ? entry.kind_title_en : entry.kind_title_ru;
+  return title || entry.kind || "";
+}
+
+// "Telegram · Основной канал": the kind first, because that is what tells
+// one row from another when an administrator named both channels alike.
+// Every action, status line and confirmation names the surface this way.
+function surfaceLabel(entry) {
+  return surfaceKindTitle(entry) + " · " + entry.title;
+}
+
+function surfaceStateLabel(entry) {
+  if (entry.state === "scheduled") {
+    return t("surfaces.stateScheduled", {
+      when: entry.scheduled_at_local || entry.scheduled_at,
+    });
+  }
+  const key = {
+    idle: "surfaces.stateIdle",
+    claimed: "surfaces.stateClaimed",
+    published: "surfaces.statePublished",
+    failed: "surfaces.stateFailed",
+    retracted: "surfaces.stateRetracted",
+  }[entry.state];
+  return key ? t(key) : entry.state;
+}
+
+function surfaceVersionLabel(entry) {
+  if (entry.shared_from) {
+    return t("surfaces.sharedWith", {
+      surface: surfaceLabel(entry.shared_from),
+    });
+  }
+  if (entry.has_override) {
+    return t("surfaces.overridden", {
+      source: entry.adapted_by === "manual"
+        ? t("surfaces.sourceManual")
+        : entry.adapted_by,
+    });
+  }
+  return t("surfaces.inherited");
+}
+
+// One panel per material kind -- the daily post on the desk, the Sunday
+// digest on its own tab -- built from the same markup and the same code.
+// `entityKey` is the draft id or the week key; everything else is shared.
+// How often the console re-reads a material while its automatic
+// adaptation is running. Each surface is a model round trip of tens of
+// seconds, so a few seconds between reads is enough to move the bar.
+const SURFACE_ADAPT_POLL_MS = 3000;
+
+// One labelled `<progress>` block. `value` of null makes the bar
+// indeterminate (a single manual adaptation has no sub-steps to count);
+// a number draws `value` of `max`. `state` colours the label when the
+// work is over: "done" or "failed".
+function createSurfaceProgress(ids) {
+  const block = document.getElementById(ids.block);
+  const label = document.getElementById(ids.label);
+  const bar = document.getElementById(ids.bar);
+  function show(text, value, max, state) {
+    if (!block) return;
+    label.textContent = text;
+    if (value === null || value === undefined) {
+      bar.removeAttribute("value");
+    } else {
+      bar.max = Math.max(1, max || 1);
+      bar.value = Math.min(value, bar.max);
+    }
+    block.classList.toggle("is-done", state === "done");
+    block.classList.toggle("is-failed", state === "failed");
+    block.hidden = false;
+  }
+  function hide() {
+    if (!block) return;
+    block.hidden = true;
+    label.textContent = "";
+    block.classList.remove("is-done", "is-failed");
+  }
+  function outcome() {
+    if (!block || block.hidden) return null;
+    return {
+      text: label.textContent,
+      state: block.classList.contains("is-failed") ? "failed" : "done",
+    };
+  }
+  return { show: show, hide: hide, outcome: outcome };
+}
+
+function createSurfacePanel(entityKind, ids) {
+  const panel = {
+    entityKind: entityKind,
+    entityKey: null,
+    entries: [],
+    adaptation: null,
+    list: document.getElementById(ids.list),
+    status: document.getElementById(ids.status),
+    bulkAt: document.getElementById(ids.bulkAt),
+    progress: createSurfaceProgress({
+      block: ids.progress, label: ids.progressLabel, bar: ids.progressBar,
+    }),
+  };
+  let pollTimer = null;
+  // The material whose automatic adaptation this view has watched run.
+  // A finish line is drawn only for a job the view saw in progress: a
+  // material opened long after its adaptation ended shows its versions,
+  // not a stale "done".
+  let watchedKey = "";
+  // Set by a manual "Adapt" right before the reload that follows it, so
+  // the line saying how that call ended survives the reload's redraw.
+  let keepNotice = false;
+  // One request at a time per panel. A click that lands while the previous
+  // one is still in flight used to send a second POST -- and a second
+  // message into the channel, which nothing can take back.
+  let busy = false;
+
+  function setBusy(value) {
+    busy = value;
+    if (panel.list) {
+      panel.list.setAttribute("aria-busy", value ? "true" : "false");
+      panel.list.querySelectorAll("button").forEach((button) => { button.disabled = value; });
+    }
+    [ids.publishAll, ids.scheduleAll].forEach((id) => {
+      const button = document.getElementById(id);
+      if (button) button.disabled = value || !materialPublishable();
+    });
+  }
+
+  // The editorial gate, mirrored on the client: nothing goes to a channel
+  // until the desk has approved it. The server enforces the same rule; the
+  // mirror is here so the button is not drawn as a live, primary action on
+  // a draft that is still awaiting moderation.
+  function materialPublishable() {
+    return panel.materialState === null || panel.materialState === undefined
+      || panel.materialState === "approved" || panel.materialState === "published";
+  }
+
+  function setStatus(text) {
+    if (panel.status) panel.status.textContent = text;
+  }
+
+  function stopPolling() {
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function adaptationLabel(job, surfaceName) {
+    return job.current_surface || surfaceName || "";
+  }
+
+  // Draws the automatic adaptation the API reported for the material on
+  // screen: a determinate bar while it runs, a coloured line once it is
+  // over, nothing at all when the job is older than this view.
+  function renderAdaptation() {
+    const job = panel.adaptation;
+    if (!job || !panel.entityKey || job.entity_key !== panel.entityKey) {
+      if (keepNotice) keepNotice = false;
+      else panel.progress.hide();
+      return;
+    }
+    const active = job.status === "pending" || job.status === "running";
+    if (active) watchedKey = job.entity_key;
+    if (job.status === "pending") {
+      panel.progress.show(t("surfaces.autoAdaptPending", { total: job.total }), 0, job.total);
+    } else if (job.status === "running") {
+      panel.progress.show(
+        t("surfaces.autoAdaptRunning", {
+          surface: adaptationLabel(job), done: job.done + 1, total: job.total,
+        }),
+        job.done,
+        job.total,
+      );
+    } else if (watchedKey !== job.entity_key) {
+      if (keepNotice) keepNotice = false;
+      else panel.progress.hide();
+    } else {
+      const failed = Object.keys(job.errors || {}).length;
+      if (failed) {
+        panel.progress.show(
+          t("surfaces.autoAdaptFailed", { failed: failed, total: job.total }),
+          job.total, job.total, "failed",
+        );
+      } else {
+        panel.progress.show(
+          t("surfaces.autoAdaptDone", { done: job.done, total: job.total }),
+          job.total, job.total, "done",
+        );
+      }
+    }
+    if (job.status === "pending" || job.status === "running") {
+      stopPolling();
+      const key = panel.entityKey;
+      pollTimer = setTimeout(() => {
+        pollTimer = null;
+        if (panel.entityKey === key) load(key);
+      }, SURFACE_ADAPT_POLL_MS);
+    }
+  }
+
+  function render() {
+    if (!panel.list) return;
+    panel.list.replaceChildren();
+    if (!surfacesEnabled) {
+      const note = document.createElement("p");
+      note.className = "provider-hint";
+      note.textContent = t("surfaces.off");
+      panel.list.append(note);
+      return;
+    }
+    if (!panel.entries.length) {
+      const note = document.createElement("p");
+      note.className = "provider-hint";
+      note.textContent = t("surfaces.none");
+      panel.list.append(note);
+      setBusy(false);
+      return;
+    }
+
+    const publishable = materialPublishable();
+    if (!publishable) {
+      const note = document.createElement("p");
+      note.className = "provider-hint";
+      note.textContent = t("surfaces.needsApproval");
+      panel.list.append(note);
+    }
+
+    panel.entries.forEach((entry) => {
+      const row = document.createElement("div");
+      row.className = "surface-row";
+
+      const head = document.createElement("div");
+      head.className = "surface-row-head";
+      const kind = document.createElement("span");
+      kind.className = "surface-kind";
+      kind.textContent = surfaceKindTitle(entry);
+      const name = document.createElement("span");
+      name.className = "surface-name";
+      name.textContent = entry.title;
+      const badge = document.createElement("span");
+      badge.className = "surface-badge is-" + entry.state;
+      badge.textContent = surfaceStateLabel(entry);
+      head.append(kind, name, badge);
+      if (entry.external_url) {
+        const link = document.createElement("a");
+        link.href = entry.external_url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = entry.external_url;
+        head.append(link);
+      }
+      row.append(head);
+
+      const meta = document.createElement("p");
+      meta.className = "surface-meta";
+      const version = surfaceVersionLabel(entry);
+      // A pull surface cannot promise a minute, and this row is the only
+      // place a moderator would find that out before it matters.
+      meta.textContent = entry.delivery === "pull"
+        ? version + " · " + t("surfaces.pullNote")
+        : version;
+      if (entry.stale) {
+        // The site text changed after this version was made; "Adapt"
+        // rewrites it from the current text.
+        const stale = document.createElement("span");
+        stale.className = "surface-counter is-over";
+        stale.textContent = " · " + t("surfaces.stale");
+        meta.append(stale);
+      }
+      // The limit used to be discovered at send time -- for a scheduled
+      // publication, days later. The row knows the text and the budget now.
+      const limit = Number(entry.adapt_budget || entry.body_limit || 0);
+      const length = String(entry.effective_body || "").length;
+      if (limit > 0 && length > 0) {
+        const counter = document.createElement("span");
+        counter.className = "surface-counter" + (length > limit ? " is-over" : "");
+        counter.textContent = " · " + t("surfaces.counter", { count: length, limit: limit });
+        meta.append(counter);
+      }
+      row.append(meta);
+
+      if (entry.last_error) {
+        const error = document.createElement("p");
+        error.className = "surface-error";
+        error.textContent = entry.last_error;
+        row.append(error);
+      }
+      // The automatic adaptation could not write this row's version; the
+      // row still carries the inherited text and the "Adapt" button.
+      if (entry.adapt_error) {
+        const error = document.createElement("p");
+        error.className = "surface-error";
+        error.textContent = t("surfaces.adaptError", { detail: entry.adapt_error });
+        row.append(error);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "surface-row-actions";
+      const available = new Set(entry.actions || []);
+      const buttons = [
+        ["adapt", "surfaces.adapt"],
+        ["edit", "surfaces.edit"],
+        ["publish", "surfaces.publish"],
+        ["unschedule", "surfaces.unschedule"],
+        ["retract", "surfaces.retract"],
+      ];
+      buttons.forEach((pair) => {
+        const action = pair[0];
+        if (!available.has(action)) return;
+        if (action === "publish" && !publishable) return;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = action === "publish" ? "btn approve" : "btn";
+        // On a published row "publish" replaces the message in the channel,
+        // and the label says so before the confirmation does.
+        const labelKey = action === "publish" && entry.state === "published"
+          ? "surfaces.republish"
+          : pair[1];
+        button.textContent = t(labelKey);
+        // The visible text stays short; the surface the button acts on is
+        // in the tooltip and in what a screen reader announces. Adapting
+        // or editing a surface that carries another's version changes that
+        // shared version, and the tooltip names both ends.
+        const shared = entry.shared_from && (action === "adapt" || action === "edit");
+        const bound = shared
+          ? t("surfaces.actionForShared", {
+              action: t(labelKey),
+              holder: surfaceLabel(entry.shared_from),
+              surface: surfaceLabel(entry),
+            })
+          : t("surfaces.actionFor", { action: t(labelKey), surface: surfaceLabel(entry) });
+        button.title = bound;
+        button.setAttribute("aria-label", bound);
+        button.addEventListener("click", () => run(entry, action));
+        actions.append(button);
+      });
+      row.append(actions);
+      panel.list.append(row);
+    });
+    setBusy(false);
+  }
+
+  async function load(entityKey, materialState) {
+    if (entityKey !== panel.entityKey) {
+      stopPolling();
+      panel.adaptation = null;
+    }
+    panel.entityKey = entityKey || null;
+    panel.materialState = materialState === undefined ? null : materialState;
+    if (!entityKey || !isModeratorAuthorized) {
+      panel.entries = [];
+      panel.adaptation = null;
+      render();
+      renderAdaptation();
+      return;
+    }
+    try {
+      const payload = await apiFetch(
+        "/api/moderation/" + encodeURIComponent(entityKey)
+          + "/surfaces?entity_kind=" + encodeURIComponent(entityKind),
+      );
+      // A slower answer for a material that is no longer on screen must
+      // not overwrite the one that is.
+      if (panel.entityKey !== entityKey) return;
+      panel.entries = payload.surfaces || [];
+      panel.adaptation = payload.adaptation || null;
+      render();
+      renderAdaptation();
+    } catch (error) {
+      if (panel.entityKey !== entityKey) return;
+      panel.entries = [];
+      render();
+      setStatus(error.message);
+    }
+  }
+
+  // The row whose version this row publishes: itself, unless the version
+  // is shared -- then the holder, which is where adapting and editing go.
+  function versionHolder(entry) {
+    if (!entry.shared_from) return entry;
+    return panel.entries.find((other) => other.surface_id === entry.shared_from.surface_id) || entry;
+  }
+
+  async function run(entry, action) {
+    if (!panel.entityKey) return;
+    const base = "/api/moderation/" + encodeURIComponent(panel.entityKey) + "/surfaces";
+    const surface = surfaceLabel(entry);
+
+    if (action === "edit") {
+      openSurfaceEditor(panel, versionHolder(entry));
+      return;
+    }
+    // Publishing reaches subscribers and a retraction is bounded by the
+    // surface's own window, so both ask first. The generation buttons do not:
+    // they change a draft nobody outside the desk has seen. A republication
+    // is a publication with one more consequence -- the old message goes --
+    // and the question says that too.
+    if (action === "publish"
+      && !window.confirm(t(
+        entry.state === "published" ? "surfaces.confirmRepublish" : "surfaces.confirmPublish",
+        { title: surface },
+      ))) {
+      return;
+    }
+    if (action === "retract"
+      && !window.confirm(t("surfaces.confirmRetract", { title: surface }))) {
+      return;
+    }
+
+    if (busy) return;
+    setBusy(true);
+    const holder = action === "adapt" ? versionHolder(entry) : entry;
+    setStatus(t(action === "adapt" ? "surfaces.adaptingFor" : "surfaces.workingFor", {
+      surface: surfaceLabel(holder),
+    }));
+    if (action === "adapt") {
+      // A single adaptation has no sub-steps to count, so the bar is
+      // indeterminate; it turns into a coloured line when the call ends.
+      panel.progress.show(t("surfaces.adaptingFor", { surface: surfaceLabel(holder) }), null);
+    }
+    try {
+      if (action === "adapt") {
+        await apiFetch(base + "/" + encodeURIComponent(holder.surface_id) + "/adapt", {
+          method: "POST",
+          body: JSON.stringify({ entity_kind: entityKind }),
+        });
+        panel.progress.show(t("surfaces.adaptDone", { surface: surfaceLabel(holder) }), 1, 1, "done");
+        keepNotice = true;
+      } else if (action === "publish") {
+        // One id per click: a retried request with the same id is answered
+        // from the server's memory instead of sent to the channel again.
+        await apiFetch(base + "/publish", {
+          method: "POST",
+          body: JSON.stringify({
+            entity_kind: entityKind,
+            surface_ids: [entry.surface_id],
+            request_id: "web-surface-publish-" + Date.now(),
+          }),
+        });
+      } else if (action === "unschedule" || action === "retract") {
+        await apiFetch(
+          base + "/" + encodeURIComponent(entry.surface_id) + "/" + action,
+          { method: "POST", body: JSON.stringify({ entity_kind: entityKind }) },
+        );
+      }
+      setStatus(t("surfaces.hint"));
+    } catch (error) {
+      if (action === "adapt") {
+        panel.progress.show(
+          t("surfaces.adaptFailed", { surface: surfaceLabel(holder), detail: error.message }),
+          1, 1, "failed",
+        );
+        keepNotice = true;
+      }
+      setStatus(surface + ": " + error.message);
+    }
+    try {
+      await load(panel.entityKey, panel.materialState);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function publishAll(scheduled) {
+    if (!panel.entityKey || !panel.entries.length || busy) return;
+    if (!materialPublishable()) {
+      setStatus(t("surfaces.needsApproval"));
+      return;
+    }
+    const publishAt = scheduled && panel.bulkAt ? panel.bulkAt.value : "";
+    if (scheduled && !publishAt) {
+      setStatus(t("schedule.missingValue"));
+      return;
+    }
+    if (!scheduled && !window.confirm(
+      t("surfaces.confirmPublishAll", {
+        count: panel.entries.length,
+        surfaces: panel.entries.map(surfaceLabel).join(", "),
+      }),
+    )) {
+      return;
+    }
+    setBusy(true);
+    setStatus(t("surfaces.working"));
+    const body = {
+      entity_kind: entityKind,
+      surface_ids: [],
+      request_id: "web-surface-publish-all-" + Date.now(),
+    };
+    if (publishAt) body.publish_at = publishAt;
+    try {
+      await apiFetch(
+        "/api/moderation/" + encodeURIComponent(panel.entityKey) + "/surfaces/publish",
+        { method: "POST", body: JSON.stringify(body) },
+      );
+      setStatus(t("surfaces.hint"));
+    } catch (error) {
+      setStatus(error.message);
+    }
+    try {
+      await load(panel.entityKey, panel.materialState);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const publishAllBtn = document.getElementById(ids.publishAll);
+  if (publishAllBtn) publishAllBtn.addEventListener("click", () => publishAll(false));
+  const scheduleAllBtn = document.getElementById(ids.scheduleAll);
+  if (scheduleAllBtn) scheduleAllBtn.addEventListener("click", () => publishAll(true));
+
+  panel.load = load;
+  panel.run = run;
+  panel.render = render;
+  panel.setStatus = setStatus;
+  return panel;
+}
+
+const postSurfaces = createSurfacePanel("post", {
+  list: "surfaceList",
+  status: "surfaceStatus",
+  bulkAt: "surfaceBulkAt",
+  progress: "surfaceProgress",
+  progressLabel: "surfaceProgressLabel",
+  progressBar: "surfaceProgressBar",
+  publishAll: "surfacePublishAllBtn",
+  scheduleAll: "surfaceScheduleAllBtn",
+});
+const digestSurfaces = createSurfacePanel("digest", {
+  list: "digestSurfaceList",
+  status: "digestSurfaceStatus",
+  bulkAt: "digestSurfaceBulkAt",
+  progress: "digestSurfaceProgress",
+  progressLabel: "digestSurfaceProgressLabel",
+  progressBar: "digestSurfaceProgressBar",
+  publishAll: "digestSurfacePublishAllBtn",
+  scheduleAll: "digestSurfaceScheduleAllBtn",
+});
+const surfacePanels = [postSurfaces, digestSurfaces];
+
+// After credentials change, every panel that shows a material re-reads it.
+async function reloadSurfacePanels() {
+  for (const panel of surfacePanels) {
+    if (panel.entityKey) await panel.load(panel.entityKey, panel.materialState);
+  }
+}
+
+function updateSurfaceCounter() {
+  if (!surfaceEditContext) return;
+  const entry = surfaceEditContext.entry;
+  const limit = entry.adapt_budget || entry.body_limit || 0;
+  const count = surfaceEditBody.value.length;
+  const over = limit > 0 && count > limit;
+  surfaceEditCounter.textContent = t(over ? "surfaces.counterOver" : "surfaces.counter", {
+    count: count,
+    limit: limit,
+  });
+  surfaceEditCounter.classList.toggle("is-over", over);
+  surfaceEditCounter.classList.remove("is-error");
+}
+
+function fillSurfaceEditor(entry) {
+  const surface = surfaceLabel(entry);
+  surfaceEditTitle.textContent = t("surfaces.editTitleFor", { surface });
+  const panel = surfaceEditContext.panel;
+  const followers = panel.entries
+    .filter((other) => other.shared_from && other.shared_from.surface_id === entry.surface_id)
+    .map(surfaceLabel);
+  surfaceEditLede.textContent = followers.length
+    ? t("surfaces.editLedeShared", { limit: entry.adapt_budget || entry.body_limit, surfaces: followers.join(", ") })
+    : t("surfaces.editLede", { limit: entry.adapt_budget || entry.body_limit });
+  surfaceEditBody.value = entry.override_body || entry.effective_body || "";
+  const messenger = entry.kind === "telegram" || entry.kind === "max";
+  const canReview = messenger && Boolean(entry.has_override);
+  if (surfaceEditReviewGroup) surfaceEditReviewGroup.classList.toggle("hidden", !canReview);
+  if (surfaceEditReview) {
+    if (canReview) {
+      renderEditorialReview(surfaceEditReview, entry.editorial_review, {});
+    } else {
+      surfaceEditReview.replaceChildren();
+    }
+  }
+  if (surfaceReviewStatus) surfaceReviewStatus.textContent = t("surfaces.reviewHint");
+  updateSurfaceCounter();
+}
+
+// The dialog's own bar: indeterminate while the adaptation runs, a
+// coloured line when it ends, hidden again when the dialog is reopened.
+const surfaceEditProgress = createSurfaceProgress({
+  block: "surfaceEditProgress",
+  label: "surfaceEditProgressLabel",
+  bar: "surfaceEditProgressBar",
+});
+
+function openSurfaceEditor(panel, entry) {
+  surfaceEditContext = { panel: panel, entry: entry };
+  surfaceEditProgress.hide();
+  fillSurfaceEditor(entry);
+  surfaceEditDialog.showModal();
+}
+
+async function saveSurfaceVersion(body) {
+  if (!surfaceEditContext || !surfaceEditContext.panel.entityKey) return;
+  const panel = surfaceEditContext.panel;
+  const entry = surfaceEditContext.entry;
+  const path = "/api/moderation/" + encodeURIComponent(panel.entityKey)
+    + "/surfaces/" + encodeURIComponent(entry.surface_id) + "/content";
+  try {
+    await apiFetch(path, {
+      method: "PUT",
+      body: JSON.stringify({ entity_kind: panel.entityKind, body: body }),
+    });
+    surfaceEditDialog.close();
+    panel.setStatus(t(body ? "surfaces.savedFor" : "surfaces.clearedFor", { surface: surfaceLabel(entry) }));
+    await panel.load(panel.entityKey, panel.materialState);
+  } catch (error) {
+    // Shown where the moderator is looking -- under the field -- and on the
+    // panel behind the dialog, so a refused save is not mistaken for a
+    // saved one once the dialog closes.
+    surfaceEditCounter.textContent = error.message;
+    surfaceEditCounter.classList.add("is-error");
+    panel.setStatus(surfaceLabel(entry) + ": " + error.message);
+  }
+}
+
+// Kept as plain names for the callers that predate the panels.
+function loadSurfaces(draftId, state) {
+  return postSurfaces.load(draftId, state);
+}
+
+function loadDigestSurfaces(weekKey, state) {
+  return digestSurfaces.load(weekKey, state);
+}
+
+// --- Surface credentials (administrator only) ---------------------------
+
+function renderSurfaceAccounts() {
+  const box = document.getElementById("surfaceAccounts");
+  if (!box) return;
+  box.replaceChildren();
+  surfaceAccounts.forEach((account) => {
+    const row = document.createElement("div");
+    row.className = "surface-row";
+
+    const head = document.createElement("div");
+    head.className = "surface-row-head";
+    const name = document.createElement("span");
+    name.className = "surface-name";
+    name.textContent = account.title + " · " + account.kind;
+    const badge = document.createElement("span");
+    const statusKey = {
+      ok: "surfaces.statusOk",
+      failed: "surfaces.statusFailed",
+    }[account.status] || "surfaces.statusUnverified";
+    badge.className = account.status === "ok"
+      ? "surface-badge is-published"
+      : account.status === "failed"
+        ? "surface-badge is-failed"
+        : "surface-badge";
+    badge.textContent = t(statusKey);
+    head.append(name, badge);
+    if (!account.enabled) {
+      const off = document.createElement("span");
+      off.className = "surface-badge";
+      off.textContent = t("surfaces.disabledBadge");
+      head.append(off);
+    }
+    row.append(head);
+
+    if (account.status_detail) {
+      const detail = document.createElement("p");
+      detail.className = "surface-meta";
+      detail.textContent = account.status_detail;
+      row.append(detail);
+    }
+    if (account.feed_url) {
+      const feed = document.createElement("p");
+      feed.className = "surface-meta";
+      feed.textContent = t("surfaces.feedUrl", { url: account.feed_url });
+      row.append(feed);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "surface-row-actions";
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.className = "btn";
+    edit.textContent = t("surfaces.configure");
+    edit.addEventListener("click", () => openSurfaceAccountDialog(account.kind, account));
+    actions.append(edit);
+    row.append(actions);
+    box.append(row);
+  });
+}
+
+function surfaceStorageMessage() {
+  // The server's own wording names the setting but not the cure, and it is
+  // English inside an otherwise Russian console. Wrap it rather than show
+  // it raw -- the operator needs to know what to do, not only what failed.
+  return surfaceStorageProblem === "unloaded"
+    ? t("surfaces.storageUnknown")
+    : t("surfaces.storageBlocked", { reason: surfaceStorageProblem });
+}
+
+function renderSurfaceStorageState() {
+  // Credentials are sealed with SURFACE_SECRET_KEY. Without a usable one the
+  // form cannot save anything, and the failure used to arrive as a network
+  // error after the token had already been typed. Say so first, and take the
+  // Add button away rather than letting it lead nowhere.
+  const blocked = Boolean(surfaceStorageProblem);
+  const addBtn = document.getElementById("surfaceAddBtn");
+  if (addBtn) addBtn.disabled = blocked;
+  if (surfaceAdminHint) {
+    surfaceAdminHint.textContent = blocked ? surfaceStorageMessage() : "";
+    surfaceAdminHint.classList.toggle("surface-error", blocked);
+  }
+}
+
+function openSurfaceAccountDialog(kind, account) {
+  const spec = surfaceKinds.find((entry) => entry.kind === kind);
+  if (!spec) return;
+  // Guarded here as well as on the button. A disabled button is a hint, not
+  // a rule: it renders enabled until the first load returns, and this is the
+  // only check that holds if that load never happens.
+  if (surfaceStorageProblem) {
+    surfaceAdminHint.textContent = surfaceStorageMessage();
+    surfaceAdminHint.classList.add("surface-error");
+    return;
+  }
+  surfaceAccountContext = { kind: kind, account: account || null };
+  document.getElementById("surfaceAccountName").value = account ? account.title : "";
+  document.getElementById("surfaceAccountEnabled").checked = account ? account.enabled : true;
+  surfaceAccountHint.textContent = "";
+  surfaceAccountFields.replaceChildren();
+
+  // Which surface is being edited. The title is generic on purpose -- there
+  // is one dialog for every kind -- so without this line a Telegram form and
+  // a Dzen form are told apart only by their field labels.
+  const kindLine = document.getElementById("surfaceAccountKind");
+  if (kindLine) {
+    kindLine.textContent = currentLanguage === "en" ? spec.title_en : spec.title_ru;
+  }
+
+  spec.config_fields.concat(spec.secret_fields).forEach((field) => {
+    // One `.auth-field` per control, exactly like the markup of the sign-in
+    // dialog: that class is what stacks a label above its input. Appending
+    // the two as flat siblings leaves them inline and they wrap into each
+    // other as soon as a label is longer than the space beside its input.
+    const wrapper = document.createElement("div");
+    wrapper.className = "auth-field";
+
+    const label = document.createElement("label");
+    label.setAttribute("for", "surfaceField_" + field.name);
+    label.textContent = currentLanguage === "en" ? field.label_en : field.label_ru;
+
+    const input = document.createElement("input");
+    input.className = "auth-input";
+    input.id = "surfaceField_" + field.name;
+    input.dataset.fieldName = field.name;
+    input.dataset.secret = String(field.secret);
+    // A secret is never sent to the browser, so the field starts empty and
+    // an empty field means "keep what is stored" rather than "erase it".
+    input.type = field.secret ? "password" : "text";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.placeholder = field.placeholder || "";
+    if (!field.secret && account) {
+      input.value = (account.config || {})[field.name] || "";
+    }
+    wrapper.append(label, input);
+
+    if (field.secret && account && account.secret_hint) {
+      const hint = document.createElement("p");
+      hint.className = "auth-hint";
+      hint.textContent = t("surfaces.secretStored", { hint: account.secret_hint });
+      wrapper.append(hint);
+    }
+    surfaceAccountFields.append(wrapper);
+  });
+
+  document.getElementById("surfaceAccountDeleteBtn").classList.toggle("hidden", !account);
+  document.getElementById("surfaceAccountCheckBtn").classList.toggle("hidden", !account);
+  surfaceAccountDialog.showModal();
+}
+
+function collectSurfaceAccountForm() {
+  const config = {};
+  const secrets = {};
+  surfaceAccountFields.querySelectorAll("input[data-field-name]").forEach((input) => {
+    const value = input.value.trim();
+    if (input.dataset.secret === "true") {
+      if (value) secrets[input.dataset.fieldName] = value;
+    } else {
+      config[input.dataset.fieldName] = value;
+    }
+  });
+  const payload = {
+    kind: surfaceAccountContext.kind,
+    title: document.getElementById("surfaceAccountName").value.trim(),
+    enabled: document.getElementById("surfaceAccountEnabled").checked,
+    config: config,
+  };
+  // Omitted entirely rather than sent empty: the API reads a missing
+  // `secrets` as "leave the stored credential alone".
+  if (Object.keys(secrets).length) payload.secrets = secrets;
+  return payload;
+}
+
+async function loadSurfaceAccounts() {
+  if (!isModeratorAuthorized) return;
+  try {
+    const payload = await apiFetch("/api/surfaces");
+    surfaceAccounts = payload.surfaces || [];
+    surfaceKinds = payload.kinds || [];
+    surfacesEnabled = Boolean(payload.enabled);
+    surfaceStorageProblem = payload.storage_problem || "";
+    renderSurfaceAccounts();
+    renderSurfaceStorageState();
+    const select = document.getElementById("surfaceKindSelect");
+    if (select && !select.options.length) {
+      surfaceKinds.forEach((spec) => {
+        const option = document.createElement("option");
+        option.value = spec.kind;
+        option.textContent = currentLanguage === "en" ? spec.title_en : spec.title_ru;
+        select.append(option);
+      });
+    }
+  } catch (error) {
+    // A moderator without administrator rights simply has no panel here --
+    // but the form stays closed either way. Leaving the previous state in
+    // place would let a failed load read as "storage is fine".
+    surfaceStorageProblem = surfaceStorageProblem || "unloaded";
+    renderSurfaceStorageState();
+  }
+}
+
+function bindSurfaceControls() {
+  // The per-panel buttons ("publish everywhere", "schedule everywhere") are
+  // bound by createSurfacePanel; what is bound here is shared by both
+  // panels: the edit dialog and the credential form.
+  if (surfaceEditBody) surfaceEditBody.addEventListener("input", updateSurfaceCounter);
+
+  const saveBtn = document.getElementById("surfaceEditSaveBtn");
+  if (saveBtn) saveBtn.addEventListener("click", () => saveSurfaceVersion(surfaceEditBody.value));
+  const clearBtn = document.getElementById("surfaceEditClearBtn");
+  // Discards the adapted version and whatever is typed in the field, and
+  // nothing brings either back; the other two buttons in this row save.
+  if (clearBtn) clearBtn.addEventListener("click", () => {
+    if (!surfaceEditContext) return;
+    const entry = surfaceEditContext.entry;
+    const hasSomething = Boolean(entry.has_override) || Boolean((surfaceEditBody.value || "").trim());
+    if (hasSomething && !window.confirm(t("surfaces.confirmClear", { surface: surfaceLabel(entry) }))) {
+      return;
+    }
+    void saveSurfaceVersion("");
+  });
+  // Both the footer button and the × in the head close the dialog; the head
+   // control is what a reader reaches for, and every other dialog here has one.
+  ["surfaceEditCancelBtn", "surfaceEditCloseBtn"].forEach((id) => {
+    const node = document.getElementById(id);
+    if (node) node.addEventListener("click", () => surfaceEditDialog.close());
+  });
+
+  const adaptBtn = document.getElementById("surfaceEditAdaptBtn");
+  if (adaptBtn) {
+    adaptBtn.addEventListener("click", async () => {
+      if (!surfaceEditContext) return;
+      const context = surfaceEditContext;
+      surfaceEditCounter.textContent = t("surfaces.adaptingFor", {
+        surface: surfaceLabel(context.entry),
+      });
+      surfaceEditProgress.show(
+        t("surfaces.adaptingFor", { surface: surfaceLabel(context.entry) }), null,
+      );
+      adaptBtn.disabled = true;
+      try {
+        await context.panel.run(context.entry, "adapt");
+      } finally {
+        adaptBtn.disabled = false;
+      }
+      const refreshed = context.panel.entries.find(
+        (entry) => entry.surface_id === context.entry.surface_id,
+      );
+      if (refreshed) {
+        surfaceEditContext = { panel: context.panel, entry: refreshed };
+        fillSurfaceEditor(refreshed);
+      }
+      // The panel's bar already says how the call ended; the dialog
+      // repeats it where the moderator is looking.
+      const outcome = context.panel.progress.outcome();
+      if (outcome) surfaceEditProgress.show(outcome.text, 1, 1, outcome.state);
+      else surfaceEditProgress.hide();
+      updateSurfaceCounter();
+    });
+  }
+
+  if (surfaceReviewAgainBtn) {
+    surfaceReviewAgainBtn.addEventListener("click", async () => {
+      if (!surfaceEditContext) return;
+      const context = surfaceEditContext;
+      const rounds = Number(surfaceReviewRoundsInput && surfaceReviewRoundsInput.value);
+      if (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_REVIEW_ROUNDS) {
+        if (surfaceReviewStatus) {
+          surfaceReviewStatus.textContent = t("surfaces.reviewRange", { max: MAX_REVIEW_ROUNDS });
+        }
+        return;
+      }
+      if (surfaceReviewStatus) {
+        surfaceReviewStatus.textContent = t("surfaces.reviewRunning", { rounds: rounds });
+      }
+      const path = "/api/moderation/" + encodeURIComponent(context.panel.entityKey)
+        + "/surfaces/" + encodeURIComponent(context.entry.surface_id) + "/review";
+      surfaceReviewAgainBtn.disabled = true;
+      surfaceReviewAgainBtn.setAttribute("aria-busy", "true");
+      if (surfaceReviewRoundsInput) surfaceReviewRoundsInput.disabled = true;
+      try {
+        // The cycles run over the saved version. What is in the field is
+        // what the moderator means, so an unsaved edit is saved first
+        // rather than silently replaced by a review of the older text.
+        const typed = surfaceEditBody.value;
+        if (typed.trim() && typed !== (context.entry.override_body || "")) {
+          await apiFetch(
+            "/api/moderation/" + encodeURIComponent(context.panel.entityKey)
+              + "/surfaces/" + encodeURIComponent(context.entry.surface_id) + "/content",
+            {
+              method: "PUT",
+              body: JSON.stringify({ entity_kind: context.panel.entityKind, body: typed }),
+            },
+          );
+        }
+        const result = await apiFetch(path, {
+          method: "POST",
+          body: JSON.stringify({
+            entity_kind: context.panel.entityKind,
+            rounds: rounds,
+            request_id: "web-surface-review-" + Date.now(),
+          }),
+        });
+        await context.panel.load(context.panel.entityKey, context.panel.materialState);
+        const refreshed = context.panel.entries.find(
+          (entry) => entry.surface_id === context.entry.surface_id,
+        );
+        if (refreshed) {
+          surfaceEditContext = { panel: context.panel, entry: refreshed };
+          fillSurfaceEditor(refreshed);
+        }
+        const key = result.body_changed ? "surfaces.reviewRevised" : "surfaces.reviewUnchanged";
+        if (surfaceReviewStatus) {
+          surfaceReviewStatus.textContent = t(key, {
+            rounds: result.rounds || rounds,
+            verdict: result.verdict || "",
+          });
+        }
+      } catch (error) {
+        if (surfaceReviewStatus) {
+          surfaceReviewStatus.textContent = t("surfaces.reviewFailed", { detail: error.message });
+        }
+      } finally {
+        surfaceReviewAgainBtn.disabled = false;
+        surfaceReviewAgainBtn.removeAttribute("aria-busy");
+        if (surfaceReviewRoundsInput) surfaceReviewRoundsInput.disabled = false;
+      }
+    });
+  }
+
+  const addBtn = document.getElementById("surfaceAddBtn");
+  if (addBtn) {
+    addBtn.addEventListener("click", () => {
+      const select = document.getElementById("surfaceKindSelect");
+      if (select && select.value) openSurfaceAccountDialog(select.value, null);
+    });
+  }
+  ["surfaceAccountCancelBtn", "surfaceAccountCloseBtn"].forEach((id) => {
+    const node = document.getElementById(id);
+    if (node) node.addEventListener("click", () => surfaceAccountDialog.close());
+  });
+
+  const accountSave = document.getElementById("surfaceAccountSaveBtn");
+  if (accountSave) {
+    accountSave.addEventListener("click", async () => {
+      const payload = collectSurfaceAccountForm();
+      const account = surfaceAccountContext.account;
+      // Disabling cancels the scheduled publications; say how many.
+      if (account && account.enabled && !payload.enabled && (account.pending_count || 0) > 0
+        && !window.confirm(t("surfaces.confirmDisable", { count: account.pending_count }))) {
+        return;
+      }
+      const path = account
+        ? "/api/surfaces/" + encodeURIComponent(account.surface_id)
+        : "/api/surfaces";
+      try {
+        await apiFetch(path, {
+          method: account ? "PATCH" : "POST",
+          body: JSON.stringify(payload),
+        });
+        surfaceAccountDialog.close();
+        surfaceAdminHint.textContent = t("surfaces.saved");
+        await loadSurfaceAccounts();
+        await reloadSurfacePanels();
+      } catch (error) {
+        surfaceAccountHint.textContent = error.message.includes("SURFACE_SECRET_KEY")
+          ? t("surfaces.storageBlocked", { reason: error.message })
+          : error.message;
+      }
+    });
+  }
+
+  const accountCheck = document.getElementById("surfaceAccountCheckBtn");
+  if (accountCheck) {
+    accountCheck.addEventListener("click", async () => {
+      const account = surfaceAccountContext ? surfaceAccountContext.account : null;
+      if (!account) return;
+      surfaceAccountHint.textContent = t("surfaces.checking");
+      try {
+        const result = await apiFetch(
+          "/api/surfaces/" + encodeURIComponent(account.surface_id) + "/check",
+          { method: "POST" },
+        );
+        surfaceAccountHint.textContent = result.status_detail || t("surfaces.statusOk");
+        await loadSurfaceAccounts();
+      } catch (error) {
+        surfaceAccountHint.textContent = error.message;
+      }
+    });
+  }
+
+  const accountDelete = document.getElementById("surfaceAccountDeleteBtn");
+  if (accountDelete) {
+    accountDelete.addEventListener("click", async () => {
+      const account = surfaceAccountContext ? surfaceAccountContext.account : null;
+      if (!account) return;
+      if (!window.confirm(t("surfaces.confirmDelete", { title: account.title }))) return;
+      try {
+        await apiFetch("/api/surfaces/" + encodeURIComponent(account.surface_id), {
+          method: "DELETE",
+        });
+        surfaceAccountDialog.close();
+        surfaceAdminHint.textContent = t("surfaces.deleted");
+        await loadSurfaceAccounts();
+        await reloadSurfacePanels();
+      } catch (error) {
+        surfaceAccountHint.textContent = error.message;
+      }
+    });
+  }
+}
+
+async function checkAuth() {
+  try {
+    const session = await apiFetch("/api/auth/session");
+    // An administrator holds every moderator permission, so both roles open
+    // the console; only the access-management controls are narrower.
+    hasAccount = session.authenticated === true;
+    isModeratorAuthorized =
+      hasAccount && (session.role === "moderator" || session.role === "admin");
+    isAdmin = hasAccount && session.role === "admin";
+  } catch (_) {
+    hasAccount = false;
+    isModeratorAuthorized = false;
+    isAdmin = false;
+  }
+  refreshAuthUi();
+}
+
+const WEEK_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const SHARE_ICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg>';
+
+function isWeekKey(value) {
+  return typeof value === "string" && WEEK_KEY_PATTERN.test(value);
+}
+
+function requestedWeekKey() {
+  try {
+    const week = new URLSearchParams(window.location.search).get("week");
+    return isWeekKey(week) ? week : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+function publicationAnchor(item, isDigest) {
+  if (isDigest) return "digest";
+  if (item && item.id != null && item.id !== "") return `post-${item.id}`;
+  return "";
+}
+
+function isReservedHash(hash) {
+  const key = String(hash || "").replace(/^#/, "").toLowerCase();
+  return key === "desk" || key === "login";
+}
+
+// Shareable client URL for the static REG.RU document. Do not copy API
+// `public_url` (`/news/{id}`): that path is not a registered HTML route.
+function shareUrlFor(item, isDigest, weekKey) {
+  const origin = window.location.origin
+    || `${window.location.protocol}//${window.location.host}`;
+  const path = window.location.pathname || "/";
+  const url = new URL(path, origin);
+  const week = isWeekKey(weekKey)
+    ? weekKey
+    : (isDigest && item && isWeekKey(item.week_key) ? item.week_key : null);
+  if (week) url.searchParams.set("week", week);
+  url.hash = publicationAnchor(item, isDigest);
+  return url.toString();
+}
+
+function prefersNativeShare() {
+  try {
+    return Boolean(
+      navigator.share
+      && window.matchMedia
+      && window.matchMedia("(pointer: coarse)").matches
+    );
+  } catch (error) {
+    return false;
+  }
+}
+
+async function copyText(value) {
+  if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext !== false) {
+    await navigator.clipboard.writeText(value);
+    return;
+  }
+  const field = document.createElement("textarea");
+  field.value = value;
+  field.setAttribute("readonly", "");
+  field.style.position = "fixed";
+  field.style.left = "-9999px";
+  document.body.appendChild(field);
+  field.select();
+  const ok = document.execCommand("copy");
+  field.remove();
+  if (!ok) throw new Error("copy failed");
+}
+
+async function sharePublication(item, isDigest, weekKey) {
+  const url = shareUrlFor(item, isDigest, weekKey);
+  const title = localizedTitle(
+    item,
+    isDigest ? "digest.defaultTitle" : "desk.defaultTitle",
+  );
+  if (prefersNativeShare()) {
+    try {
+      await navigator.share({ title, text: title, url });
+      return;
+    } catch (error) {
+      if (error && error.name === "AbortError") return;
+    }
+  }
+  try {
+    await copyText(url);
+    showToast(t("share.copied"), "success");
+  } catch (error) {
+    showToast(t("share.failed"), "error");
+  }
+}
+
+function syncWeekUrl(weekKey) {
+  try {
+    const url = new URL(window.location.href);
+    if (isWeekKey(weekKey)) url.searchParams.set("week", weekKey);
+    else url.searchParams.delete("week");
+    const next = `${url.pathname}${url.search}${url.hash}`;
+    const now = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (next === now || !window.history || !window.history.replaceState) return;
+    window.history.replaceState(null, "", next);
+  } catch (error) { /* ignore malformed location */ }
+}
+
+function clearPublicationHash() {
+  if (isReservedHash(window.location.hash) || !window.location.hash) return;
+  try {
+    if (!window.history || !window.history.replaceState) return;
+    window.history.replaceState(
+      null,
+      "",
+      `${window.location.pathname}${window.location.search}`,
+    );
+  } catch (error) { /* ignore */ }
+}
+
+function applyPublicDeepLink() {
+  const hash = String(window.location.hash || "").replace(/^#/, "");
+  if (!hash || isReservedHash(hash)) return;
+  const target = document.getElementById(hash);
+  if (!target) {
+    showToast(t("share.missing"), "error");
+    return;
+  }
+  target.classList.add("is-shared-target");
+  if (typeof target.scrollIntoView === "function") {
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  window.setTimeout(() => target.classList.remove("is-shared-target"), 2400);
+}
+
+function createShareButton(item, isDigest, heading, weekKey) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "btn share-btn";
+  button.setAttribute("aria-label", t("share.aria", { title: heading }));
+  button.title = t("share.label");
+  const icon = document.createElement("span");
+  icon.className = "share-btn-icon";
+  icon.setAttribute("aria-hidden", "true");
+  icon.innerHTML = SHARE_ICON_SVG;
+  button.append(icon);
+  button.addEventListener("click", () => {
+    sharePublication(item, isDigest, weekKey);
+  });
+  return button;
+}
+
+function createArchiveItem(item, isDigest = false) {
+  const article = document.createElement("article");
+  article.className = `archive-item${isDigest ? " digest-item" : ""}`;
+  const anchor = publicationAnchor(item, isDigest);
+  if (anchor) article.id = anchor;
+  const title = document.createElement("h2");
+  title.className = "title";
+  const heading = localizedTitle(item, isDigest ? "digest.defaultTitle" : "desk.defaultTitle");
+  title.textContent = heading;
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  // Credit the networks that produced the text and the cover, e.g. "DeepSeek/Alice AI ART".
+  const credit = item.generated_by ? ` · ${t("common.aiCredit")}: ${item.generated_by}` : "";
+  const edition = localizedBody(item);
+  const shown = edition.fallback ? (currentLanguage === "en" ? "RU" : "EN") : currentLanguage.toUpperCase();
+  const digestWeek = isDigest ? digestWeekLabel(item) : "";
+  meta.textContent = isDigest
+    ? `${t("digest.label")}${digestWeek} · ${formatPublishStamp(item.published_at)}${credit}`
+    : `${item.post_date} · ${formatPublishStamp(item.published_at)} · ${shown}${credit}`;
+  if (edition.fallback) {
+    // A record written before the bilingual feature carries one language only.
+    const note = document.createElement("span");
+    note.className = "lang-note";
+    note.textContent = t(edition.fallback);
+    meta.appendChild(note);
+  }
+  const weekKey = isWeekKey(currentWeekKey)
+    ? currentWeekKey
+    : (isDigest && item ? item.week_key : null);
+  const head = document.createElement("div");
+  head.className = "archive-item-head";
+  head.append(meta, createShareButton(item, isDigest, heading, weekKey));
+  article.append(title, head);
+  if (item.image_url) {
+    const cover = document.createElement("img");
+    cover.className = "cover";
+    cover.src = item.image_url;
+    cover.alt = heading;
+    bindCoverFallback(cover);
+    article.appendChild(cover);
+  }
+  const body = document.createElement("div");
+  body.className = "post-text";
+  renderEditorialText(
+    body,
+    edition.text,
+    isDigest ? DIGEST_LEAD_LINES : POST_LEAD_LINES,
+  );
+  article.appendChild(body);
+  const sourceLabel = document.createElement("div");
+  sourceLabel.className = "label";
+  sourceLabel.textContent = t("common.sourceArticles");
+  const sources = document.createElement("div");
+  sources.className = "sources-block";
+  renderSourceLinks(sources, item.source_links, t("common.sourcesMissing"));
+  article.append(sourceLabel, sources);
+  return article;
+}
+
+function weekArchiveEntries(data) {
+  const posts = Array.isArray(data.posts) ? data.posts : [];
+  const entries = [];
+  if (data.digest) {
+    entries.push({ item: data.digest, isDigest: true, recency: data.digest.week_key });
+  }
+  posts.forEach((item) => {
+    entries.push({ item, isDigest: false, recency: item.post_date });
+  });
+  entries.sort((left, right) => String(right.recency || "").localeCompare(String(left.recency || "")));
+  return entries;
+}
+
+async function loadPublicWeek(weekKey = null, options = {}) {
+  try {
+    const data = await apiFetch(weekKey
+      ? `/api/public/weeks/${encodeURIComponent(weekKey)}`
+      : "/api/public/weeks/current");
+    lastWeekData = data;
+    renderPublicWeek(data);
+    if (options.applyDeepLink) {
+      window.requestAnimationFrame(() => applyPublicDeepLink());
+    }
+  } catch (_) {
+    if (weekKey) {
+      if (options.applyDeepLink) showToast(t("share.missing"), "error");
+      await loadPublicWeek(null, { applyDeepLink: false });
+      return;
+    }
+    setPostFallback();
+  }
+}
+
+function renderPublicWeek(data) {
+    currentWeekKey = data.week_key;
+    previousWeekKey = data.previous_week_key;
+    nextWeekKey = data.next_week_key;
+    previousWeekBtn.disabled = !previousWeekKey;
+    nextWeekBtn.disabled = !nextWeekKey;
+    previousWeekBtn.setAttribute("aria-disabled", String(!previousWeekKey));
+    nextWeekBtn.setAttribute("aria-disabled", String(!nextWeekKey));
+    document.getElementById("weekTitle").textContent = data.is_current
+      ? t("week.current")
+      : t("week.archive");
+    document.getElementById("weekMeta").textContent = formatWeekRange(
+      data.window_start,
+      data.window_end,
+    );
+    syncWeekUrl(currentWeekKey);
+    archiveList.replaceChildren();
+    const entries = weekArchiveEntries(data);
+    entries.forEach(({ item, isDigest }) => {
+      archiveList.appendChild(createArchiveItem(item, isDigest));
+    });
+    if (!entries.length) {
+      const notice = document.createElement("div");
+      notice.className = "notice";
+      notice.textContent = t("week.empty");
+      archiveList.appendChild(notice);
+    }
+}
+
+function applyDaySummary(summary) {
+  lastDaySummary = summary || null;
+  if (!summary) {
+    document.getElementById("summaryTopic").textContent = "n/a";
+    document.getElementById("summarySources").textContent = t("summary.sourcesPending");
+    document.getElementById("summaryQuota").textContent = "n/a";
+    document.getElementById("summaryModeration").textContent = t("state.awaiting_moderation");
+    return;
+  }
+  const topicLabel = currentLanguage === "en"
+    ? (summary.topic_label_en || summary.topic)
+    : summary.topic;
+  document.getElementById("summaryTopic").textContent = topicLabel || "n/a";
+  document.getElementById("summarySources").textContent = summary.sources || t("summary.sourcesPending");
+  const quota = document.getElementById("summaryQuota");
+  quota.textContent = summary.quota || "n/a";
+  quota.className = "value";
+  if (String(summary.quota || "").toLowerCase().includes("met")) quota.classList.add("ok");
+  else if (String(summary.quota || "").includes("fallback")) quota.classList.add("warn");
+  const moderation = document.getElementById("summaryModeration");
+  // The API sends the raw state key; the console renders its own label.
+  const state = summary.moderation_state || "";
+  moderation.textContent = state
+    ? t(`state.${state}`)
+    : (summary.moderation || t("state.awaiting_moderation"));
+  moderation.className = "value";
+  if (state === "approved" || state === "published") moderation.classList.add("ok");
+  else if (state === "skipped" || state === "rejected" || state === "expired_sla") {
+    moderation.classList.add("danger");
+  } else {
+    moderation.classList.add("warn");
+  }
+}
+
+function renderTranslationNotice(draft) {
+  if (!draftTranslationWarning) return;
+  let message = "";
+  if (!String(draft.body_en || "").trim()) {
+    message = t("desk.translationMissing");
+  } else if (draft.translation_fallback === "inherited_parent_translation") {
+    message = t("desk.translationInherited");
+  }
+  draftTranslationWarning.textContent = message;
+  draftTranslationWarning.classList.toggle("hidden", !message);
+}
+
+// Switching the language never refetches: the API already returned both
+// editions, so every view is rebuilt from the data already in memory.
+function rerenderForLanguage() {
+  if (typeof renderPublicWeek === "function" && lastWeekData) {
+    renderPublicWeek(lastWeekData);
+  }
+  if (typeof renderDeskDateNav === "function") {
+    renderDeskDateNav();
+  }
+  if (typeof renderTopicPlan === "function" && topicPlanDraft) {
+    renderTopicPlan();
+  }
+  if (typeof renderUsage === "function") {
+    // Tiles, rows and the rate list are all composed in JS.
+    renderUsage();
+  }
+  if (typeof renderLanguageQuota === "function") {
+    renderLanguageQuota(languageQuota);
+  }
+  if (typeof renderPublishTime === "function") {
+    // The hint is composed in JS, so `applyStaticTranslations()` would leave the
+    // element showing its markup default until the next reload.
+    renderPublishTime(publishTimeSettings);
+  }
+  if (typeof renderQueue === "function") {
+    renderQueue();
+  }
+  if (typeof fillSecurityFilters === "function") {
+    // Every label in this tab is composed in JS, so a language switch would
+    // otherwise leave the journal and the sessions list in the old language.
+    fillSecurityFilters();
+    // `renderSecurityAccount` redraws the email, two-factor and credentials
+    // panels as its last step, so they follow the language too.
+    renderSecurityAccount();
+    renderSecuritySessions();
+    fillAdminSessionFilters();
+    renderAdminSessions();
+    renderSecurityEvents();
+  }
+  if (typeof renderAccessRequest === "function") renderAccessRequest();
+  if (typeof renderAdminAccounts === "function") renderAdminAccounts();
+  if (typeof refreshYandexSignInButton === "function") refreshYandexSignInButton();
+  if (typeof applyDaySummary === "function") {
+    applyDaySummary(lastDaySummary);
+  }
+  if (typeof renderDigestList === "function" && digestWeeks.length) {
+    renderDigestList();
+    const selected = digestWeeks.find((item) => item.week_key === selectedDigestKey);
+    if (selected && typeof renderDigestDetails === "function") {
+      renderDigestDetails(selected);
+    }
+  }
+  if (selectedDraftId && typeof renderDraftDetails === "function") {
+    renderDraftDetails(pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null);
+  }
+}
+
+function bindCoverFallback(cover) {
+  cover.addEventListener("error", () => {
+    // A failed URL must not pin the node hidden: the next `applyDraftCover`
+    // assigns a different src, and that assignment has to be visible.
+    if (!cover.getAttribute("src")) return;
+    cover.removeAttribute("src");
+    cover.classList.add("hidden");
+  });
+}
+
+function applyDraftCover(url, alt) {
+  const cover = document.getElementById("draftCover");
+  if (!url) {
+    cover.removeAttribute("src");
+    cover.classList.add("hidden");
+    return;
+  }
+  cover.classList.remove("hidden");
+  if (alt) cover.alt = alt;
+  // The hero is a single persistent <img>. Assigning a new src without
+  // clearing the previous one is what left the old cover on screen until
+  // the moderator switched drafts (a different URL forced a reload).
+  if (cover.getAttribute("src") !== url) {
+    cover.removeAttribute("src");
+    cover.src = url;
+  }
+}
+
+function applyDigestCover(url, alt) {
+  const cover = document.getElementById("digestCover");
+  if (!url) {
+    cover.removeAttribute("src");
+    cover.classList.add("hidden");
+    return;
+  }
+  cover.classList.remove("hidden");
+  if (alt) cover.alt = alt;
+  if (cover.getAttribute("src") !== url) {
+    cover.removeAttribute("src");
+    cover.src = url;
+  }
+}
+
+function renderDraftDetails(draft) {
+  // Surfaces follow the selection. Fire-and-forget because this function is
+  // synchronous and the surface rows render on their own once they arrive;
+  // making the whole card wait on a network call would stall the text a
+  // moderator is here to read.
+  void loadSurfaces(draft ? draft.draft_id : null, draft ? draft.state : null);
+  if (!draft) {
+    document.getElementById("draftLabel").textContent = t("desk.draftNone");
+    document.getElementById("draftTitle").textContent = t("desk.draftTitle");
+    document.getElementById("draftMeta").textContent = t("desk.draftMetaEmpty");
+    renderEditorialText(
+      document.getElementById("draftBody"),
+      t("desk.selectDraft"),
+    );
+    const cover = document.getElementById("draftCover");
+    cover.removeAttribute("src");
+    cover.classList.add("hidden");
+    draftImageWarning.classList.add("hidden");
+    draftImageWarning.textContent = "";
+    renderSourceLinks(
+      document.getElementById("draftSources"),
+      [],
+      t("desk.selectDraftSources"),
+    );
+    historyBox.textContent = t("common.historyEmpty");
+    renderPromptLogs(
+      promptLogsBox,
+      [],
+      t("desk.promptsEmpty"),
+    );
+    renderEditorialReview(editorialReviewBox, null);
+    renderDraftEditor(null);
+    applyDaySummary(lastDaySummary);
+    updateActionButtons(null);
+    return;
+  }
+  document.getElementById("draftLabel").textContent = `Draft #${draft.draft_id}`;
+  document.getElementById("draftTitle").textContent = localizedTitle(draft, "desk.draftTitle");
+  const provider = draft.generated_by || draft.image_provider || "n/a";
+  const bodyLength = Number.isFinite(draft.body_length)
+    ? draft.body_length
+    : String(draft.body_ru || "").length;
+  const publicationMeta = draft.publication_visibility
+    ? ` · site: ${draft.publication_visibility} · post date: ${draft.publication_post_date || "n/a"}`
+    : "";
+  const manualMeta = draft.manual_day_post ? " · manual off-schedule post" : "";
+  document.getElementById("draftMeta").textContent = `${draft.state}${publicationMeta}${manualMeta} · ${bodyLength} characters · ${provider} · due ${formatDate(draft.moderation_deadline_at)}`;
+  const draftEdition = localizedBody(draft);
+  renderEditorialText(
+    document.getElementById("draftBody"),
+    draftEdition.text,
+    POST_LEAD_LINES,
+  );
+  renderTranslationNotice(draft);
+  if (draftEditor) draftEditor.ownerChanged(draft.draft_id);
+  const coverUrl = draftEditor ? draftEditor.heroCoverUrl(draft) : draft.image_url;
+  if (coverUrl) {
+    applyDraftCover(coverUrl, localizedTitle(draft, "desk.coverAlt"));
+    if (!(draftEditor && draftEditor.coverSelectionIsDirty()) && draft.image_fallback === "inherited_parent_cover") {
+      const detail = draft.image_generation_error
+        ? t("desk.coverInheritedReason", { reason: draft.image_generation_error })
+        : "";
+      draftImageWarning.textContent = t("desk.coverInherited", { detail });
+      draftImageWarning.classList.remove("hidden");
+    } else {
+      draftImageWarning.classList.add("hidden");
+      draftImageWarning.textContent = "";
+    }
+  } else {
+    applyDraftCover("", "");
+    const detail = draft.image_generation_error
+      ? ` Last attempt: ${draft.image_generation_error}.`
+      : "";
+    draftImageWarning.textContent = `This draft has no cover. The service will retry the image provider on the next approval or publication attempt.${detail}`;
+    draftImageWarning.classList.remove("hidden");
+  }
+  renderSourceLinks(
+    document.getElementById("draftSources"),
+    draft.source_links,
+    t("common.sourcesMissing"),
+  );
+  renderPromptLogs(
+    promptLogsBox,
+    draft.prompt_logs,
+    t("desk.promptsEmpty"),
+  );
+  renderEditorialReview(editorialReviewBox, draft.editorial_review, {
+    content_generation_error: draft.content_generation_error,
+    content_provider: draft.content_provider,
+  });
+  renderDraftEditor(draft);
+  updateActionButtons(draft);
+}
+
+async function loadDecisionEvents(subjectId, target) {
+  if (!subjectId) {
+    target.textContent = t("common.historyEmpty");
+    return;
+  }
+  try {
+    const data = await apiFetch(`/api/moderation/${encodeURIComponent(subjectId)}/events`);
+    const items = Array.isArray(data.items) ? data.items : [];
+    if (!items.length) {
+      target.textContent = t("common.historyNone");
+      return;
+    }
+    target.textContent = items.map((item) => {
+      const comment = item.comment_text ? ` · comment="${item.comment_text}"` : "";
+      return `${formatDate(item.created_at)} · ${item.action} · actor=${item.actor}${comment}`;
+    }).join("\n");
+  } catch (error) {
+    target.textContent = `Could not load decision history: ${error.message}`;
+  }
+}
+
+async function loadDraftEvents(draftId) {
+  return loadDecisionEvents(draftId, historyBox);
+}
+
+async function loadDigestEvents(weekKey) {
+  const subjectId = weekKey ? `digest:${weekKey}` : null;
+  return loadDecisionEvents(subjectId, digestHistoryBox);
+}
+
+// The step buttons walk the index, not the calendar: they land on the next day
+// that actually carries material, however far back that is.
+function deskNeighbourDate(direction) {
+  if (!deskDateIndex.length) return null;
+  const current = deskSelectedDate;
+  // The index is ordered newest first.
+  const candidates = direction < 0
+    ? deskDateIndex.filter((item) => !current || item.date < current)
+    : deskDateIndex.filter((item) => !current || item.date > current).slice().reverse();
+  return candidates.length ? candidates[0].date : null;
+}
+
+function renderDeskDateNav() {
+  if (!deskDateInput) return;
+  deskDateInput.value = deskSelectedDate || "";
+  deskDateInput.setAttribute(
+    "aria-label",
+    deskTimezone ? t("desk.datePick", { timezone: deskTimezone }) : t("desk.dateListAria"),
+  );
+  deskDatePrevBtn.disabled = deskNeighbourDate(-1) === null;
+  deskDateNextBtn.disabled = deskNeighbourDate(1) === null;
+  deskDateTodayBtn.disabled = !deskToday || deskSelectedDate === deskToday;
+
+  deskDateList.replaceChildren();
+  if (!deskDateIndex.length) {
+    const empty = document.createElement("p");
+    empty.className = "queue-date-empty";
+    empty.textContent = t("desk.dateNone");
+    deskDateList.appendChild(empty);
+    return;
+  }
+  deskDateIndex.forEach((entry) => {
+    const active = entry.date === deskSelectedDate;
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = `queue-date-item ${active ? "is-active" : ""}`;
+    item.dataset.deskDate = entry.date;
+    item.setAttribute("role", "option");
+    item.setAttribute("aria-selected", String(active));
+    const label = document.createElement("span");
+    label.className = "queue-date-label";
+    label.textContent = formatDeskDay(entry.date);
+    const count = document.createElement("span");
+    count.className = "queue-date-count";
+    count.textContent = t("desk.dayCount", { count: entry.total });
+    item.append(label, count);
+    // The click is handled once, on the list itself: these rows are thrown away
+    // and rebuilt on every render, so a listener per row is both wasteful and
+    // one more thing to lose track of.
+    deskDateList.appendChild(item);
+  });
+}
+
+async function selectDeskDate(dateValue) {
+  const next = String(dateValue || "");
+  if (!next) return;
+  // Picking the day that is already open reloads it rather than doing nothing:
+  // a silent no-op looks exactly like a broken control, and it leaves no way
+  // back when the previous load of this very day failed.
+  const sameDay = next === deskSelectedDate;
+  deskSelectedDate = next;
+  if (!sameDay) {
+    selectedDraftId = null;
+    scheduleInputDirty = false;
+  }
+  renderDeskDateNav();
+  // The day counters and the day itself are one view. Refreshing only the queue
+  // left the sidebar quoting a count from whenever the index was last fetched,
+  // so a change made anywhere else -- a second moderator, the scheduler, an API
+  // client -- showed up in the list of posts while the chip still claimed the
+  // old number. Both halves are reloaded, and `/api/moderation/dates` is built
+  // to be cheap enough for exactly that.
+  await Promise.all([loadDeskDates(), loadPendingDrafts()]);
+}
+
+async function loadDeskDates() {
+  if (!isModeratorAuthorized) {
+    deskDateIndex = [];
+    deskToday = null;
+    renderDeskDateNav();
+    return;
+  }
+  try {
+    const data = await apiFetch("/api/moderation/dates");
+    deskDateIndex = Array.isArray(data.items) ? data.items : [];
+    deskToday = data.today || deskToday;
+    deskTimezone = data.timezone || deskTimezone;
+  } catch (error) {
+    deskDateIndex = [];
+    reportLoadFailure(error);
+  }
+  // The desk opens on the service's today even when that day is still empty:
+  // an empty group is an honest answer, a silent jump to another day is not.
+  if (!deskSelectedDate) deskSelectedDate = deskToday;
+  renderDeskDateNav();
+}
+
+function deskGroupHeader() {
+  const header = document.createElement("div");
+  header.className = "queue-group-header";
+  const label = document.createElement("span");
+  label.textContent = formatDeskDay(deskSelectedDate);
+  header.append(label);
+  if (pendingDrafts.length && !deskDayError) {
+    const count = document.createElement("span");
+    count.className = "queue-group-count";
+    count.textContent = t("desk.dayCount", { count: pendingDrafts.length });
+    header.append(count);
+  }
+  return header;
+}
+
+// Which version a day opens on. The list is newest first, and the newest
+// version is the one still being worked on -- not the one that is on the
+// site or has been cleared for it. A moderator who opens a day wants to
+// see what went out (or will go out), so the public post wins, then an
+// approved one, then whatever is awaiting moderation; the newest of each
+// rank, since the list keeps that order.
+const DESK_OPEN_RANK = ["published", "approved", "awaiting_moderation", "expired_sla"];
+
+function defaultDraftForDay(drafts) {
+  const publicPost = drafts.find((draft) => draft.publication_visibility === "public");
+  if (publicPost) return publicPost;
+  for (const state of DESK_OPEN_RANK) {
+    const found = drafts.find((draft) => draft.state === state);
+    if (found) return found;
+  }
+  return drafts[0];
+}
+
+function renderQueue() {
+  if (!pendingDrafts.length) {
+    queueList.replaceChildren();
+    const empty = document.createElement("div");
+    empty.className = "notice";
+    // Three different states, and they must not be confused: the day could not be
+    // read, the day is genuinely empty, or the desk has nothing at all.
+    if (deskDayError) {
+      empty.textContent = t("desk.dayLoadFailed", {
+        date: formatDeskDay(deskSelectedDate),
+        detail: deskDayError,
+      });
+    } else {
+      empty.textContent = deskSelectedDate
+        ? t("desk.dayEmpty", { date: formatDeskDay(deskSelectedDate) })
+        : t("desk.queueEmpty");
+    }
+    if (deskSelectedDate) queueList.appendChild(deskGroupHeader());
+    queueList.appendChild(empty);
+    selectedDraftId = null;
+    renderDraftDetails(null);
+    return;
+  }
+  if (!selectedDraftId || !pendingDrafts.find((item) => item.draft_id === selectedDraftId)) {
+    selectedDraftId = defaultDraftForDay(pendingDrafts).draft_id;
+  }
+  queueList.replaceChildren();
+  if (deskSelectedDate) queueList.appendChild(deskGroupHeader());
+  pendingDrafts.forEach((draft) => {
+    const item = document.createElement("div");
+    item.className = `queue-item ${draft.draft_id === selectedDraftId ? "active" : ""}`;
+    item.dataset.draftId = draft.draft_id;
+    item.setAttribute("role", "option");
+    item.setAttribute("aria-selected", String(draft.draft_id === selectedDraftId));
+    item.tabIndex = draft.draft_id === selectedDraftId ? 0 : -1;
+    const title = document.createElement("h4");
+    title.textContent = `#${draft.draft_id} · ${localizedTitle(draft, "desk.defaultTitle")}`;
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const visibility = draft.publication_visibility
+      ? ` · site: ${draft.publication_visibility} · ${draft.publication_post_date || "n/a"}`
+      : "";
+    const planned = draft.scheduled_publish_at_local
+      ? ` · ${t("schedule.queueBadge", { moment: formatScheduledMoment(draft.scheduled_publish_at_local) })}`
+      : "";
+    meta.textContent = `status: ${draft.state}${visibility}${planned} · SLA: ${formatDate(draft.moderation_deadline_at)}`;
+    item.append(title, meta);
+    queueList.appendChild(item);
+  });
+  document.querySelectorAll(".queue-item").forEach((node) => {
+    const selectQueueItem = async () => {
+      if (node.dataset.draftId !== selectedDraftId) scheduleInputDirty = false;
+      selectedDraftId = node.dataset.draftId;
+      renderQueue();
+      const selected = pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null;
+      renderDraftDetails(selected);
+      await loadDraftEvents(selectedDraftId);
+    };
+    node.addEventListener("click", selectQueueItem);
+    node.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        selectQueueItem();
+      }
+    });
+  });
+  const selected = pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null;
+  renderDraftDetails(selected);
+  loadDraftEvents(selectedDraftId);
+}
+
+async function loadPendingDrafts() {
+  if (!isModeratorAuthorized) {
+    pendingDrafts = [];
+    deskDayError = "";
+    renderQueue();
+    return;
+  }
+  try {
+    // One calendar day is the unit of loading: the queue never pulls the whole
+    // archive, and material older than the endpoint's own cap stays reachable.
+    const query = deskSelectedDate
+      ? `?date=${encodeURIComponent(deskSelectedDate)}`
+      : "";
+    const data = await apiFetch(`/api/moderation/pending${query}`);
+    pendingDrafts = Array.isArray(data.items) ? data.items : [];
+    deskDayError = "";
+  } catch (error) {
+    // Drawing a failed load as an empty day is what makes the counters look
+    // wrong: the chip keeps the count the server really has while the list
+    // claims the day holds nothing. Say that the day could not be read.
+    pendingDrafts = [];
+    deskDayError = error.message || "unknown error";
+  }
+  renderQueue();
+}
+
+// --- Access tab --------------------------------------------------------
+
+function securityRow(title, badges, metaLines, action) {
+  const row = document.createElement("div");
+  row.className = "security-row";
+  const main = document.createElement("div");
+  main.className = "security-row-main";
+  const heading = document.createElement("div");
+  heading.className = "security-row-title";
+  const label = document.createElement("span");
+  label.textContent = title;
+  heading.appendChild(label);
+  badges.forEach((badge) => {
+    const chip = document.createElement("span");
+    chip.className = `security-badge${badge.tone ? ` is-${badge.tone}` : ""}`;
+    chip.textContent = badge.text;
+    heading.appendChild(chip);
+  });
+  main.appendChild(heading);
+  metaLines.filter(Boolean).forEach((line) => {
+    const meta = document.createElement("div");
+    meta.className = "security-meta";
+    meta.textContent = line;
+    main.appendChild(meta);
+  });
+  row.appendChild(main);
+  if (action) row.appendChild(action);
+  return row;
+}
+
+function securityNotice(container, message) {
+  const notice = document.createElement("div");
+  notice.className = "notice";
+  notice.textContent = message;
+  container.replaceChildren(notice);
+}
+
+function methodLabel(value) {
+  const key = `method.${value || "session"}`;
+  const label = t(key);
+  return label === key ? String(value || "") : label;
+}
+
+function renderSecurityAccount() {
+  if (!securityAccountData) {
+    securityAccount.replaceChildren();
+    return;
+  }
+  const account = securityAccountData;
+  const emailState = account.email_masked
+    ? `${account.email_masked} (${account.email_verified ? t("security.emailVerified") : t("security.emailUnverified")})`
+    : t("security.emailMissing");
+  if (!securityEmailInput.value && account.email_masked) {
+    // A masked value is a placeholder, not something to submit; it is shown
+    // only until the reader types a real address.
+    securityEmailInput.placeholder = account.email_masked;
+  }
+  const entries = [
+    [t("security.login"), account.login],
+    [t("security.role"), account.role],
+    [t("security.email"), emailState],
+    [t("security.twoFactor"), account.two_factor_enabled ? t("security.on") : t("security.off")],
+    [t("security.lastLogin"), formatUtcStamp(account.last_login_at)],
+  ];
+  securityAccount.replaceChildren();
+  entries.forEach(([label, value]) => {
+    const status = document.createElement("div");
+    status.className = "status";
+    const key = document.createElement("span");
+    key.className = "label";
+    key.textContent = label;
+    const cell = document.createElement("div");
+    cell.className = "value";
+    cell.textContent = value || "\u2014";
+    status.append(key, cell);
+    securityAccount.appendChild(status);
+  });
+  renderSecurityEmail();
+  renderSecurityTwoFactor();
+  renderSecurityYandex();
+  renderSecurityCredentials();
+  renderAccessRequest();
+}
+
+function renderSecurityEmail() {
+  const account = securityAccountData;
+  const verified = Boolean(account && account.email_verified);
+  securityEmailCodeField.classList.toggle("hidden", emailChallenge === null);
+  securityEmailConfirmActions.classList.toggle("hidden", emailChallenge === null);
+  if (emailChallenge) {
+    securityEmailHint.textContent = t("security.emailHintPending", { email: emailChallenge.destination_masked });
+  } else if (verified) {
+    securityEmailHint.textContent = t("security.emailHintVerified", { email: account.email_masked });
+  } else {
+    securityEmailHint.textContent = t("security.emailHintUnverified");
+  }
+}
+
+function renderSecurityYandex() {
+  const identities = (securityAccountData && securityAccountData.identities) || [];
+  const linked = identities.find((item) => item.provider === "yandex") || null;
+  const available = runtimeConfig.yandexLoginEnabled === true;
+
+  // With the provider switched off the controls would only ever produce a
+  // 503, so the card says nothing rather than offering a dead button.
+  securityYandexLinkBtn.classList.toggle("hidden", !available || Boolean(linked));
+  securityYandexUnlinkBtn.classList.toggle("hidden", !linked);
+  securityYandexUnlinkField.classList.toggle("hidden", !yandexUnlinkArmed);
+  securityYandexConfirmActions.classList.toggle("hidden", !yandexUnlinkArmed);
+
+  if (!available && !linked) {
+    securityYandexHint.textContent = t("security.yandexNotLinked");
+    return;
+  }
+  if (!linked) {
+    securityYandexHint.textContent = t("security.yandexNotLinked");
+    return;
+  }
+  securityYandexHint.textContent = linked.login_hint
+    ? t("security.yandexLinked", { login: linked.login_hint })
+    : t("security.yandexLinkedPlain");
+}
+
+function renderSecurityTwoFactor() {
+  const account = securityAccountData;
+  const verified = Boolean(account && account.email_verified);
+  // The server refuses to enable the factor without a verified address, so
+  // the control says why instead of offering an action that would 409.
+  securityTwoFactorToggle.disabled = !verified;
+  securityTwoFactorToggle.checked = Boolean(account && account.two_factor_enabled);
+  securityTwoFactorLabel.classList.toggle("is-disabled", !verified);
+  if (!verified) {
+    securityTwoFactorHint.textContent = t("security.twoFactorNeedsEmail");
+    return;
+  }
+  securityTwoFactorHint.textContent = securityTwoFactorToggle.checked
+    ? t("security.twoFactorOn")
+    : t("security.twoFactorOff");
+}
+
+function renderSecurityCredentials() {
+  const account = securityAccountData;
+  const verified = Boolean(account && account.email_verified);
+  securityCredentialsSendBtn.disabled = !verified;
+  securityCredentialsCodeField.classList.toggle("hidden", credentialsChallenge === null);
+  securityCredentialsConfirmActions.classList.toggle("hidden", credentialsChallenge === null);
+  if (credentialsChallenge) {
+    securityCredentialsHint.textContent = t("security.credentialsSent", {
+      email: credentialsChallenge.destination_masked,
+    });
+    return;
+  }
+  securityCredentialsHint.textContent = verified
+    ? t("security.credentialsReady")
+    : t("security.credentialsNeedsEmail");
+}
+
+function clearCredentialsForm() {
+  securityCurrentPassword.value = "";
+  securityNewLogin.value = "";
+  securityNewPassword.value = "";
+  securityNewPasswordRepeat.value = "";
+  securityCredentialsCodeInput.value = "";
+  credentialsChallenge = null;
+}
+
+function renderSecuritySessions() {
+  if (!hasAccount) {
+    securityNotice(securitySessions, t("security.authRequired"));
+    securitySessionsHint.textContent = t("security.authRequired");
+    revokeOtherSessionsBtn.disabled = true;
+    return;
+  }
+  if (!securitySessionList.length) {
+    securityNotice(securitySessions, t("security.sessionsEmpty"));
+    securitySessionsHint.textContent = t("security.sessionsEmpty");
+    revokeOtherSessionsBtn.disabled = true;
+    return;
+  }
+  const everyone = sessionScopeIsAll();
+  securitySessions.replaceChildren();
+  securitySessionList.forEach((item) => {
+    const badges = [];
+    if (everyone) badges.push({ text: t(`role.${item.role}`) });
+    badges.push({ text: methodLabel(item.auth_method) });
+    if (item.current) badges.push({ text: t("security.sessionCurrent"), tone: "current" });
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn";
+    button.textContent = item.current ? t("security.sessionRevokeSelf") : t("security.sessionRevoke");
+    button.addEventListener("click", () =>
+      everyone ? revokeUserSession(item.session_id) : revokeSession(item.session_id),
+    );
+    const address = `${t("security.address")}: ${item.ip || t("security.unknown")}`;
+    securitySessions.appendChild(
+      securityRow(
+        everyone ? `${item.login || "—"} · ${item.ip || t("security.unknown")}` : address,
+        badges,
+        [
+          `${t("security.since")}: ${formatUtcStamp(item.created_at)}`,
+          `${t("security.lastSeen")}: ${formatUtcStamp(item.last_seen_at)}`,
+          item.user_agent ? `${t("security.device")}: ${item.user_agent}` : "",
+        ],
+        button,
+      ),
+    );
+  });
+  securitySessionsHint.textContent = t("security.sessionsCount", { count: securitySessionList.length });
+  // Ending "the others" is an act on one's own sessions, and the service
+  // scopes it that way. Offering it over everybody else's list would promise
+  // something the button cannot do.
+  revokeOtherSessionsBtn.disabled = everyone || securitySessionList.length < 2;
+}
+
+function renderSecurityEvents() {
+  if (!hasAccount) {
+    securityNotice(securityEvents, t("security.authRequired"));
+    securityEventsHint.textContent = t("security.authRequired");
+    securityEventsMoreBtn.disabled = true;
+    return;
+  }
+  if (!securityEventList.length) {
+    securityNotice(securityEvents, t("security.eventsEmpty"));
+    securityEventsHint.textContent = t("security.eventsEmpty");
+    securityEventsMoreBtn.disabled = true;
+    return;
+  }
+  securityEvents.replaceChildren();
+  securityEventList.forEach((item) => {
+    const typeKey = `event.${item.event_type}`;
+    const typeLabel = t(typeKey) === typeKey ? item.event_type : t(typeKey);
+    const outcomeKey = `outcome.${item.outcome}`;
+    const outcomeLabel = t(outcomeKey) === outcomeKey ? item.outcome : t(outcomeKey);
+    const tone = item.outcome === "failure" ? "failure" : item.outcome === "denied" ? "denied" : "";
+    securityEvents.appendChild(
+      securityRow(
+        typeLabel,
+        [{ text: outcomeLabel, tone }],
+        [
+          formatUtcStamp(item.created_at),
+          `${t("security.address")}: ${item.ip || t("security.unknown")}`,
+          item.auth_method ? `${t("security.method")}: ${methodLabel(item.auth_method)}` : "",
+          item.login_attempted ? `${t("security.attemptedLogin")}: ${item.login_attempted}` : "",
+          item.reason ? `${t("security.reason")}: ${item.reason}` : "",
+        ],
+        null,
+      ),
+    );
+  });
+  securityEventsHint.textContent = t("security.eventsCount", {
+    shown: securityEventList.length,
+    total: securityEventTotal,
+  });
+  securityEventsMoreBtn.disabled = securityEventList.length >= securityEventTotal;
+}
+
+function fillSecurityFilters() {
+  // Mirrors `EVENT_TYPES` in `app/security_audit.py`; `test_security_ui.py`
+  // fails the build if the two lists drift apart.
+  const eventTypes = [
+    "login_succeeded",
+    "login_failed",
+    "login_throttled",
+    "logout",
+    "session_revoked",
+    "access_denied",
+    "account_bootstrapped",
+    "account_reset_from_env",
+    "admin_email_changed",
+    "login_2fa_challenged",
+    "challenge_failed",
+    "email_verification_requested",
+    "email_verified",
+    "credentials_change_requested",
+    "credentials_changed",
+    "two_factor_enabled",
+    "two_factor_disabled",
+    "email_send_failed",
+    "oauth_started",
+    "oauth_denied",
+    "oauth_failed",
+    "identity_linked",
+    "identity_unlinked",
+    "account_created",
+    "account_role_changed",
+    "account_disabled",
+    "account_enabled",
+    "invite_sent",
+    "invite_accepted",
+    "account_registered",
+    "registration_confirmed",
+    "access_requested",
+    "access_granted",
+    "access_declined",
+    "usage_repriced",
+    "usage_rate_added",
+    "usage_rates_checked",
+  ];
+  const selectedType = securityEventTypeSelect.value;
+  const selectedOutcome = securityOutcomeSelect.value;
+  const selectedScope = securityScopeSelect.value;
+  securityEventTypeSelect.replaceChildren();
+  securityOutcomeSelect.replaceChildren();
+  securityScopeSelect.replaceChildren();
+  const addOption = (select, value, label) => {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    select.appendChild(option);
+  };
+  addOption(securityEventTypeSelect, "", t("security.any"));
+  eventTypes.forEach((type) => {
+    const key = `event.${type}`;
+    addOption(securityEventTypeSelect, type, t(key) === key ? type : t(key));
+  });
+  addOption(securityOutcomeSelect, "", t("security.any"));
+  ["success", "failure", "denied"].forEach((outcome) => {
+    addOption(securityOutcomeSelect, outcome, t(`outcome.${outcome}`));
+  });
+  addOption(securityScopeSelect, "self", t("security.scopeSelf"));
+  addOption(securityScopeSelect, "all", t("security.scopeAll"));
+  securityEventTypeSelect.value = selectedType || "";
+  securityOutcomeSelect.value = selectedOutcome || "";
+  securityScopeSelect.value = selectedScope || "self";
+  fillSessionScopeSelect();
+}
+
+function fillSessionScopeSelect() {
+  const selected = securitySessionsScopeSelect.value;
+  securitySessionsScopeSelect.replaceChildren();
+  [
+    ["self", t("security.sessionsScopeSelf")],
+    ["all", t("security.sessionsScopeAll")],
+  ].forEach(([value, label]) => {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    securitySessionsScopeSelect.appendChild(option);
+  });
+  securitySessionsScopeSelect.value = selected || "self";
+}
+
+function sessionScopeIsAll() {
+  // The control only exists for an administrator, and the service refuses the
+  // wider listing to anyone else -- so a stale selection can never widen a
+  // demoted account's view.
+  return isAdmin && securitySessionsScopeSelect.value === "all";
+}
+
+function sessionStatusLabel(value) {
+  const key = `sessionStatus.${value || "any"}`;
+  const label = t(key);
+  return label === key ? String(value || "") : label;
+}
+
+function revokeReasonLabel(value) {
+  if (!value) return "";
+  const key = `revokeReason.${value}`;
+  const label = t(key);
+  // An unlisted reason renders as itself rather than vanishing: the journal is
+  // the last place to hide a value because nobody wrote a translation for it.
+  return label === key ? String(value) : label;
+}
+
+function fillAdminSessionFilters() {
+  const selectedStatus = adminSessionStatusSelect.value;
+  const selectedAccount = adminSessionAccountSelect.value;
+  const addOption = (select, value, label) => {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    select.appendChild(option);
+  };
+  adminSessionStatusSelect.replaceChildren();
+  ["", "active", "revoked", "expired"].forEach((status) => {
+    addOption(adminSessionStatusSelect, status, sessionStatusLabel(status || "any"));
+  });
+  adminSessionAccountSelect.replaceChildren();
+  addOption(adminSessionAccountSelect, "", t("adminSessions.allAccounts"));
+  adminAccountList.forEach((item) => {
+    addOption(adminSessionAccountSelect, item.account_id, item.login);
+  });
+  adminSessionStatusSelect.value = selectedStatus || "";
+  // The account may have gone from the list between two loads; falling back to
+  // "everyone" is better than filtering by an id no option carries any more.
+  adminSessionAccountSelect.value = selectedAccount || "";
+  if (!adminSessionAccountSelect.value) adminSessionAccountSelect.value = "";
+}
+
+function renderAdminSessions() {
+  if (!isAdmin) {
+    adminSessions.replaceChildren();
+    return;
+  }
+  if (!adminSessionList.length) {
+    securityNotice(adminSessions, t("adminSessions.empty"));
+    adminSessionsHint.textContent = t("adminSessions.empty");
+    adminSessionsMoreBtn.disabled = true;
+    return;
+  }
+  adminSessions.replaceChildren();
+  adminSessionList.forEach((item) => {
+    const tone =
+      item.status === "revoked" ? "failure" : item.status === "expired" ? "denied" : "";
+    const badges = [
+      { text: t(`role.${item.role}`) === `role.${item.role}` ? item.role || "—" : t(`role.${item.role}`) },
+      { text: sessionStatusLabel(item.status), tone },
+      { text: methodLabel(item.auth_method) },
+    ];
+    if (item.current) badges.push({ text: t("security.sessionCurrent"), tone: "current" });
+
+    let action = null;
+    if (item.status === "active") {
+      action = document.createElement("button");
+      action.type = "button";
+      action.className = "btn";
+      action.textContent = item.current
+        ? t("security.sessionRevokeSelf")
+        : t("security.sessionRevoke");
+      action.addEventListener("click", () => revokeUserSession(item.session_id));
+    }
+
+    const reason = revokeReasonLabel(item.revoke_reason);
+    adminSessions.appendChild(
+      securityRow(
+        // A row whose account has gone still belongs in a security log, so it
+        // renders without a login rather than being dropped from the listing.
+        `${item.login || "—"} · ${item.ip || t("security.unknown")}`,
+        badges,
+        [
+          `${t("security.since")}: ${formatUtcStamp(item.created_at)}`,
+          `${t("security.lastSeen")}: ${formatUtcStamp(item.last_seen_at)}`,
+          `${t("adminSessions.expires")}: ${formatUtcStamp(item.expires_at)}`,
+          item.revoked_at
+            ? `${t("adminSessions.revokedAt")}: ${formatUtcStamp(item.revoked_at)}`
+            : "",
+          item.revoked_by ? `${t("adminSessions.revokedBy")}: ${item.revoked_by}` : "",
+          reason ? `${t("security.reason")}: ${reason}` : "",
+          item.user_agent ? `${t("security.device")}: ${item.user_agent}` : "",
+        ],
+        action,
+      ),
+    );
+  });
+  adminSessionsHint.textContent = `${t("adminSessions.count", {
+    shown: adminSessionList.length,
+    total: adminSessionTotal,
+  })} ${t("adminSessions.filterHint", { timezone: readerTimezone() })}`;
+  adminSessionsMoreBtn.disabled = adminSessionList.length >= adminSessionTotal;
+}
+
+async function loadAdminSessions(options = {}) {
+  if (!isAdmin) {
+    adminSessionList = [];
+    adminSessionTotal = 0;
+    renderAdminSessions();
+    return;
+  }
+  if (!options.append) adminSessionsLimit = 25;
+  const params = new URLSearchParams({
+    limit: String(adminSessionsLimit),
+    status: adminSessionStatusSelect.value || "all",
+  });
+  if (adminSessionAccountSelect.value) params.set("account_id", adminSessionAccountSelect.value);
+  const from = localInputToUtcIso(adminSessionFrom.value);
+  const to = localInputToUtcIso(adminSessionTo.value);
+  if (from) params.set("date_from", from);
+  if (to) params.set("date_to", to);
+  try {
+    const data = await apiFetch(`/api/admin/security/sessions?${params.toString()}`);
+    adminSessionList = Array.isArray(data.items) ? data.items : [];
+    adminSessionTotal = Number(data.total) || adminSessionList.length;
+    renderAdminSessions();
+  } catch (error) {
+    adminSessionList = [];
+    adminSessionTotal = 0;
+    renderAdminSessions();
+    adminSessionsHint.textContent = t("security.loadFailed", { detail: error.message });
+  }
+}
+
+async function loadSecurityAccount() {
+  if (!hasAccount) {
+    securityAccountData = null;
+    renderSecurityAccount();
+    return;
+  }
+  try {
+    securityAccountData = await apiFetch("/api/security/account");
+  } catch (error) {
+    securityAccountData = null;
+    reportLoadFailure(error);
+  }
+  renderSecurityAccount();
+}
+
+async function loadSecuritySessions() {
+  if (!hasAccount) {
+    securitySessionList = [];
+    renderSecuritySessions();
+    return;
+  }
+  try {
+    // The service-wide listing is a separate, administrative route rather than
+    // a flag on this one, so a moderator's console cannot ask for it at all.
+    const data = await apiFetch(
+      sessionScopeIsAll()
+        ? "/api/admin/security/sessions?status=active&limit=200"
+        : "/api/security/sessions",
+    );
+    securitySessionList = Array.isArray(data.items) ? data.items : [];
+    renderSecuritySessions();
+  } catch (error) {
+    securitySessionList = [];
+    renderSecuritySessions();
+    securitySessionsHint.textContent = t("security.loadFailed", { detail: error.message });
+  }
+}
+
+async function loadSecurityEvents(options = {}) {
+  if (!hasAccount) {
+    securityEventList = [];
+    securityEventTotal = 0;
+    renderSecurityEvents();
+    return;
+  }
+  if (!options.append) securityEventsLimit = 25;
+  const params = new URLSearchParams({ limit: String(securityEventsLimit) });
+  if (securityEventTypeSelect.value) params.set("event_type", securityEventTypeSelect.value);
+  if (securityOutcomeSelect.value) params.set("outcome", securityOutcomeSelect.value);
+  // The server refuses `scope=all` to anyone but an administrator; asking for
+  // it from a moderator's console would only turn the panel into an error.
+  if (isAdmin && securityScopeSelect.value === "all") params.set("scope", "all");
+  try {
+    const data = await apiFetch(`/api/security/events?${params.toString()}`);
+    securityEventList = Array.isArray(data.items) ? data.items : [];
+    securityEventTotal = Number(data.total) || securityEventList.length;
+    renderSecurityEvents();
+  } catch (error) {
+    securityEventList = [];
+    securityEventTotal = 0;
+    renderSecurityEvents();
+    securityEventsHint.textContent = t("security.loadFailed", { detail: error.message });
+  }
+}
+
+async function loadSecurity() {
+  fillSecurityFilters();
+  emailChallenge = null;
+  credentialsChallenge = null;
+  yandexUnlinkArmed = false;
+  await loadSecurityAccount();
+  await loadSecuritySessions();
+  await loadSecurityEvents();
+  // The accounts come first: the history's user filter is built from them.
+  await loadAdminAccounts();
+  fillAdminSessionFilters();
+  await loadAdminSessions();
+}
+
+async function revokeUserSession(sessionId) {
+  try {
+    const result = await apiFetch(
+      `/api/admin/security/sessions/${encodeURIComponent(sessionId)}/revoke`,
+      { method: "POST", body: "{}" },
+    );
+    showToast(t("adminSessions.revoked"), "success");
+    if (result.self) {
+      // An administrator can end their own session from this list too, and the
+      // service clears the cookie when they do -- the console has to follow, or
+      // it keeps drawing a signed-in view that no longer authenticates.
+      isModeratorAuthorized = false;
+      isAdmin = false;
+      refreshAuthUi();
+      activateTab(document.querySelector('.tab[data-tab="public-feed"]'));
+      return;
+    }
+    await loadSecurity();
+  } catch (error) {
+    showToast(t("security.revokeFailed", { detail: error.message }), "error");
+  }
+}
+
+async function revokeSession(sessionId) {
+  try {
+    const result = await apiFetch(`/api/security/sessions/${encodeURIComponent(sessionId)}/revoke`, {
+      method: "POST",
+      body: "{}",
+    });
+    showToast(t("security.sessionRevoked"), "success");
+    if (result.self) {
+      // Ending the current session signs this browser out, so the whole
+      // console has to fall back to the guest view.
+      isModeratorAuthorized = false;
+      isAdmin = false;
+      refreshAuthUi();
+      activateTab(document.querySelector('.tab[data-tab="public-feed"]'));
+    }
+    await loadSecurity();
+  } catch (error) {
+    showToast(t("security.revokeFailed", { detail: error.message }), "error");
+  }
+}
+
+async function sendEmailCode() {
+  const email = securityEmailInput.value.trim();
+  securityEmailSendBtn.disabled = true;
+  try {
+    emailChallenge = await apiFetch("/api/security/email/start", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    });
+    renderSecurityEmail();
+    securityEmailCodeInput.focus();
+  } catch (error) {
+    emailChallenge = null;
+    renderSecurityEmail();
+    securityEmailHint.textContent = t("security.sendFailed", { detail: error.message });
+  } finally {
+    securityEmailSendBtn.disabled = false;
+  }
+}
+
+async function confirmEmailCode() {
+  if (!emailChallenge) return;
+  const code = securityEmailCodeInput.value.trim();
+  if (!code) {
+    securityEmailHint.textContent = t("security.codeRequired");
+    return;
+  }
+  securityEmailConfirmBtn.disabled = true;
+  try {
+    await apiFetch("/api/security/email/verify", {
+      method: "POST",
+      body: JSON.stringify({ challenge_id: emailChallenge.challenge_id, code }),
+    });
+    emailChallenge = null;
+    securityEmailCodeInput.value = "";
+    securityEmailInput.value = "";
+    showToast(t("security.emailConfirmed"), "success");
+    await loadSecurityAccount();
+  } catch (error) {
+    securityEmailHint.textContent = t("security.confirmFailed", { detail: error.message });
+  } finally {
+    securityEmailConfirmBtn.disabled = false;
+  }
+}
+
+async function toggleTwoFactor() {
+  const enabled = securityTwoFactorToggle.checked;
+  securityTwoFactorToggle.disabled = true;
+  try {
+    await apiFetch("/api/security/2fa", {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    });
+    await loadSecurityAccount();
+  } catch (error) {
+    securityTwoFactorHint.textContent = t("security.twoFactorFailed", { detail: error.message });
+    // Put the switch back where the server still has it.
+    await loadSecurityAccount();
+  }
+}
+
+async function sendCredentialsCode() {
+  const currentPassword = securityCurrentPassword.value;
+  const newLogin = securityNewLogin.value.trim();
+  const newPassword = securityNewPassword.value;
+  if (!currentPassword) {
+    securityCredentialsHint.textContent = t("security.currentPasswordRequired");
+    return;
+  }
+  if (!newLogin && !newPassword) {
+    securityCredentialsHint.textContent = t("security.nothingToChange");
+    return;
+  }
+  // Checked here as well as by length on the server: a typo repeated into
+  // both fields is the one mistake the server cannot catch.
+  if (newPassword && newPassword !== securityNewPasswordRepeat.value) {
+    securityCredentialsHint.textContent = t("security.passwordMismatch");
+    return;
+  }
+  securityCredentialsSendBtn.disabled = true;
+  try {
+    credentialsChallenge = await apiFetch("/api/security/credentials/start", {
+      method: "POST",
+      body: JSON.stringify({
+        current_password: currentPassword,
+        new_login: newLogin || null,
+        new_password: newPassword || null,
+      }),
+    });
+    renderSecurityCredentials();
+    securityCredentialsCodeInput.focus();
+  } catch (error) {
+    credentialsChallenge = null;
+    renderSecurityCredentials();
+    securityCredentialsHint.textContent = t("security.sendFailed", { detail: error.message });
+  } finally {
+    securityCredentialsSendBtn.disabled = false;
+  }
+}
+
+async function confirmCredentialsCode() {
+  if (!credentialsChallenge) return;
+  const code = securityCredentialsCodeInput.value.trim();
+  if (!code) {
+    securityCredentialsHint.textContent = t("security.codeRequired");
+    return;
+  }
+  securityCredentialsConfirmBtn.disabled = true;
+  try {
+    const result = await apiFetch("/api/security/credentials/verify", {
+      method: "POST",
+      body: JSON.stringify({ challenge_id: credentialsChallenge.challenge_id, code }),
+    });
+    clearCredentialsForm();
+    showToast(
+      t("security.credentialsChanged", { count: result.revoked_sessions }),
+      "success",
+    );
+    await loadSecurity();
+  } catch (error) {
+    securityCredentialsHint.textContent = t("security.confirmFailed", { detail: error.message });
+  } finally {
+    securityCredentialsConfirmBtn.disabled = false;
+  }
+}
+
+function renderAdminAccounts() {
+  if (!isAdmin) {
+    adminAccounts.replaceChildren();
+    return;
+  }
+  // `ASSIGNABLE_ROLES` as the service reports them. The list used to be
+  // hard-coded and still offered `admin`, a role the service pins to one
+  // configured address and refuses to grant here.
+  const roles = adminAccountRoles.length ? adminAccountRoles : ["moderator", "guest"];
+  const selectedRole = adminInviteRole.value;
+  adminInviteRole.replaceChildren();
+  roles.forEach((role) => {
+    const option = document.createElement("option");
+    option.value = role;
+    option.textContent = t(`role.${role}`);
+    adminInviteRole.appendChild(option);
+  });
+  adminInviteRole.value = selectedRole || "moderator";
+
+  if (!adminAccountList.length) {
+    securityNotice(adminAccounts, t("admin.accountsEmpty"));
+    adminAccountsHint.textContent = t("admin.accountsEmpty");
+    return;
+  }
+  adminAccounts.replaceChildren();
+  adminAccountList.forEach((item) => {
+    const self = securityAccountData && item.account_id === securityAccountData.account_id;
+    const badges = [{ text: t(`role.${item.role}`) }];
+    badges.push({
+      text: t(`status.${item.status}`),
+      tone: item.status === "disabled" ? "failure" : item.status === "invited" ? "denied" : "",
+    });
+    if (self) badges.push({ text: t("admin.you"), tone: "current" });
+
+    const actions = document.createElement("div");
+    actions.className = "security-actions";
+    const addAction = (labelKey, handler) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn";
+      button.textContent = t(labelKey);
+      button.addEventListener("click", handler);
+      actions.appendChild(button);
+    };
+    // The administrator's role follows ADMIN_EMAIL rather than any decision
+    // made here: the service answers 422 to granting it and 409 to taking it
+    // away, so the old toggle could only ever fail -- in both directions.
+    if (item.role !== "admin") {
+      addAction(
+        item.role === "moderator" ? "admin.makeGuest" : "admin.makeModerator",
+        () =>
+          setAccountRole(item.account_id, item.role === "moderator" ? "guest" : "moderator"),
+      );
+    }
+    addAction(
+      item.status === "disabled" ? "admin.enable" : "admin.disable",
+      () => setAccountStatus(item.account_id, item.status === "disabled"),
+    );
+    addAction("admin.revokeSessions", () => revokeAccountSessions(item.account_id));
+    if (item.status === "invited") {
+      addAction("admin.resend", () => resendInvite(item.account_id));
+    }
+    if (item.access_requested_at) {
+      badges.push({ text: t("admin.pending"), tone: "denied" });
+      addAction("admin.grant", () => grantAccess(item.account_id));
+      addAction("admin.decline", () => declineAccess(item.account_id));
+    }
+
+    adminAccounts.appendChild(
+      securityRow(
+        item.login,
+        badges,
+        [
+          item.email_masked ? `${t("security.email")}: ${item.email_masked}` : "",
+          item.access_request_note ? `${t("security.accessNote")}: ${item.access_request_note}` : "",
+          `${t("security.lastLogin")}: ${formatUtcStamp(item.last_login_at)}`,
+        ],
+        actions,
+      ),
+    );
+  });
+  adminAccountsHint.textContent = t("admin.accountsCount", {
+    count: adminAccountList.length,
+  });
+}
+
+function renderAccessRequest() {
+  const account = securityAccountData;
+  if (!account) return;
+  const requested = Boolean(account.access_requested_at);
+  accessRequestBtn.disabled = requested;
+  accessRequestNote.disabled = requested;
+  accessRequestHint.textContent = requested
+    ? t("security.accessPending", { stamp: formatUtcStamp(account.access_requested_at) })
+    : t("security.accessReady");
+}
+
+async function requestAccess() {
+  accessRequestBtn.disabled = true;
+  try {
+    await apiFetch("/api/security/access-request", {
+      method: "POST",
+      body: JSON.stringify({ note: accessRequestNote.value.trim() }),
+    });
+    showToast(t("security.accessSent"), "success");
+    await loadSecurityAccount();
+  } catch (error) {
+    accessRequestHint.textContent = t("security.accessFailed", { detail: error.message });
+    accessRequestBtn.disabled = false;
+  }
+}
+
+async function loadAdminAccounts() {
+  if (!isAdmin) {
+    adminAccountList = [];
+    renderAdminAccounts();
+    return;
+  }
+  try {
+    const data = await apiFetch("/api/admin/accounts");
+    adminAccountList = Array.isArray(data.items) ? data.items : [];
+    adminAccountRoles = Array.isArray(data.roles) ? data.roles : [];
+    renderAdminAccounts();
+  } catch (error) {
+    adminAccountList = [];
+    renderAdminAccounts();
+    // The failure used to be swallowed, so an unreachable service and an empty
+    // service looked exactly alike in the one panel that grants access.
+    adminAccountsHint.textContent = t("security.loadFailed", { detail: error.message });
+  }
+}
+
+async function adminAction(request, successKey, extra) {
+  try {
+    const result = await request();
+    showToast(t(successKey, extra ? extra(result) : undefined), "success");
+    await loadAdminAccounts();
+    await loadSecuritySessions();
+  } catch (error) {
+    showToast(t("admin.actionFailed", { detail: error.message }), "error");
+  }
+}
+
+function setAccountRole(accountId, role) {
+  return adminAction(
+    () => apiFetch(`/api/admin/accounts/${encodeURIComponent(accountId)}/role`, {
+      method: "POST",
+      body: JSON.stringify({ role }),
+    }),
+    "admin.roleChanged",
+  );
+}
+
+function setAccountStatus(accountId, active) {
+  return adminAction(
+    () => apiFetch(`/api/admin/accounts/${encodeURIComponent(accountId)}/status`, {
+      method: "POST",
+      body: JSON.stringify({ active }),
+    }),
+    "admin.statusChanged",
+  );
+}
+
+function revokeAccountSessions(accountId) {
+  return adminAction(
+    () => apiFetch(`/api/admin/accounts/${encodeURIComponent(accountId)}/revoke-sessions`, {
+      method: "POST",
+      body: "{}",
+    }),
+    "admin.sessionsRevoked",
+    (result) => ({ count: result.revoked }),
+  );
+}
+
+function grantAccess(accountId) {
+  return adminAction(
+    () => apiFetch(`/api/admin/accounts/${encodeURIComponent(accountId)}/role`, {
+      method: "POST",
+      body: JSON.stringify({ role: "moderator" }),
+    }),
+    "admin.granted",
+  );
+}
+
+function declineAccess(accountId) {
+  return adminAction(
+    () => apiFetch(
+      `/api/admin/accounts/${encodeURIComponent(accountId)}/access-request/decline`,
+      { method: "POST", body: "{}" },
+    ),
+    "admin.declined",
+  );
+}
+
+function resendInvite(accountId) {
+  return adminAction(
+    () => apiFetch(`/api/admin/accounts/${encodeURIComponent(accountId)}/invite`, {
+      method: "POST",
+      body: "{}",
+    }),
+    "admin.resent",
+  );
+}
+
+async function inviteAccount() {
+  const login = adminInviteLogin.value.trim();
+  const email = adminInviteEmail.value.trim();
+  if (!login || !email) {
+    adminInviteHint.textContent = t("admin.inviteIncomplete");
+    return;
+  }
+  adminInviteBtn.disabled = true;
+  try {
+    const result = await apiFetch("/api/admin/accounts", {
+      method: "POST",
+      body: JSON.stringify({ login, email, role: adminInviteRole.value }),
+    });
+    adminInviteLogin.value = "";
+    adminInviteEmail.value = "";
+    adminInviteHint.textContent = t("admin.inviteSent", { email: result.destination_masked });
+    showToast(t("admin.inviteSent", { email: result.destination_masked }), "success");
+    await loadAdminAccounts();
+  } catch (error) {
+    adminInviteHint.textContent = t("admin.inviteFailed", { detail: error.message });
+  } finally {
+    adminInviteBtn.disabled = false;
+  }
+}
+
+async function startYandexHandshake(mode) {
+  const target = `${window.location.origin}${window.location.pathname}`;
+  const query = new URLSearchParams({ mode, redirect_to: target.replace(/\/$/, "") });
+  try {
+    const data = await apiFetch(`/api/auth/yandex/start?${query.toString()}`);
+    // The endpoint returns a URL rather than redirecting, because `fetch`
+    // would swallow a redirect into an opaque response.
+    window.location.assign(data.authorize_url);
+  } catch (error) {
+    showToast(t("security.yandexFailed", { detail: error.message }), "error");
+  }
+}
+
+async function confirmYandexUnlink() {
+  const password = securityYandexPassword.value;
+  if (!password) {
+    securityYandexHint.textContent = t("security.currentPasswordRequired");
+    return;
+  }
+  securityYandexConfirmBtn.disabled = true;
+  try {
+    await apiFetch("/api/security/yandex/unlink", {
+      method: "POST",
+      body: JSON.stringify({ current_password: password }),
+    });
+    yandexUnlinkArmed = false;
+    securityYandexPassword.value = "";
+    showToast(t("security.yandexUnlinked"), "success");
+    await loadSecurity();
+  } catch (error) {
+    securityYandexHint.textContent = t("security.yandexFailed", { detail: error.message });
+  } finally {
+    securityYandexConfirmBtn.disabled = false;
+  }
+}
+
+// The handshake comes back as a fragment so the outcome never reaches a
+// server log. It is read once and then cleared from the address bar.
+function consumeAuthFragment() {
+  const outcome = (window.location.hash || "").replace(/^#auth=/, "");
+  if (!outcome || outcome === window.location.hash) return;
+  const messages = {
+    ok: ["auth.signedIn", "success"],
+    linked: ["security.yandexLinkedToast", "success"],
+    yandex_taken: ["security.yandexTakenToast", "error"],
+    yandex_not_linked: ["auth.yandexNotLinked", "error"],
+    denied: ["auth.yandexDenied", "error"],
+    error: ["auth.yandexError", "error"],
+  };
+  const entry = messages[outcome];
+  try {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  } catch (_) { /* a blocked history API must not swallow the message */ }
+  if (entry) showToast(t(entry[0]), entry[1]);
+}
+
+async function loadPipeline() {
+  if (!isModeratorAuthorized) {
+    pipelineList.innerHTML = "<div class='status'><span class='label'>Pipeline</span><div class='value'>Moderator sign-in required</div></div>";
+    renderPromptLogs(pipelinePromptLogs, [], "Moderator sign-in required");
+    return;
+  }
+  try {
+    const data = await apiFetch("/api/pipeline/status/latest");
+    const stages = Array.isArray(data.stages) ? data.stages : [];
+    pipelineList.replaceChildren();
+    applyDaySummary(data.summary || null);
+    renderPromptLogs(
+      pipelinePromptLogs,
+      data.prompt_logs,
+      "No prompt logs are available for the latest draft.",
+    );
+    stages.forEach((stage) => {
+      const styleClass = stage.status === "done"
+        ? "ok"
+        : (stage.status === "failed" ? "danger" : (stage.status === "degraded" || stage.status === "running" ? "warn" : ""));
+      const extra = stage.deadline_at ? ` · deadline: ${formatDate(stage.deadline_at)}` : "";
+      const item = document.createElement("div");
+      item.className = "status";
+      const label = document.createElement("span");
+      label.className = "label";
+      label.textContent = stage.name || "unknown";
+      const value = document.createElement("div");
+      value.className = `value ${styleClass}`;
+      value.textContent = `${stage.status || "unknown"}: ${stage.result || "n/a"}${extra}`;
+      item.append(label, value);
+      pipelineList.appendChild(item);
+    });
+  } catch (error) {
+    pipelineList.replaceChildren();
+    const item = document.createElement("div");
+    item.className = "status";
+    const label = document.createElement("span");
+    label.className = "label";
+    label.textContent = "Pipeline";
+    const value = document.createElement("div");
+    value.className = "value danger";
+    value.textContent = error.message;
+    item.append(label, value);
+    pipelineList.appendChild(item);
+    renderPromptLogs(pipelinePromptLogs, [], `Could not load prompt logs: ${error.message}`);
+  }
+}
+
+// "DeepSeek · deepseek-v4-flash": the network and the model id the
+// active preset makes it call, so switching a preset is visible in the
+// field itself and not only in the hint under it. `Auto` names the
+// network the configuration resolves to; Local has no model.
+function providerOptionLabel(option) {
+  return option.model ? option.label + " · " + option.model : option.label;
+}
+
+function fillProviderSelect(select, options, selected) {
+  select.replaceChildren();
+  const items = Array.isArray(options) ? options : [];
+  items.forEach((option) => {
+    const node = document.createElement("option");
+    node.value = option.value;
+    node.textContent = option.available
+      ? providerOptionLabel(option)
+      : t("providers.noKey", { label: providerOptionLabel(option) });
+    // A provider without credentials would fail the next generation run.
+    node.disabled = option.available === false;
+    node.selected = option.value === selected;
+    select.appendChild(node);
+  });
+}
+
+function renderProviderSettings(data) {
+  providerSettings = data || null;
+  const editable = isModeratorAuthorized && !providerSaveInFlight;
+  [contentProviderSelect, imageProviderSelect, saveProvidersBtn].forEach((node) => {
+    node.disabled = !editable;
+    node.setAttribute("aria-disabled", String(!editable));
+  });
+  if (!providerSettings) {
+    contentProviderSelect.replaceChildren();
+    imageProviderSelect.replaceChildren();
+    providerHint.textContent = isModeratorAuthorized
+      ? t("providers.loadFailed")
+      : t("providers.authRequired");
+    return;
+  }
+  fillProviderSelect(
+    contentProviderSelect,
+    providerSettings.content_options,
+    providerSettings.content_provider,
+  );
+  fillProviderSelect(
+    imageProviderSelect,
+    providerSettings.image_options,
+    providerSettings.image_provider,
+  );
+  writeProviderHint();
+  renderPresetChoice();
+}
+
+function renderPublishTime(data) {
+  publishTimeSettings = data || null;
+  const editable = isModeratorAuthorized && !publishTimeSaveInFlight;
+  [publishTimeHourSelect, publishTimeMinuteSelect, savePublishTimeBtn, resetPublishTimeBtn].forEach((node) => {
+    node.disabled = !editable;
+    node.setAttribute("aria-disabled", String(!editable));
+  });
+  if (!publishTimeSettings) {
+    writePublishTime("");
+    publishTimeHint.textContent = isModeratorAuthorized
+      ? t("publishTime.loadFailed")
+      : t("publishTime.authRequired");
+    return;
+  }
+  // Only overwrite the picker when it is not being edited, so a save that
+  // re-renders mid-choice does not fight the moderator for the field.
+  if (!publishTimePickerBusy()) {
+    writePublishTime(publishTimeSettings.publish_time || "");
+  }
+  // `reset` is only meaningful once there is something to reset.
+  resetPublishTimeBtn.disabled = !editable || !publishTimeSettings.is_custom;
+  const common = {
+    time: publishTimeSettings.publish_time || "n/a",
+    tz: publishTimeSettings.timezone || "n/a",
+    window: publishTimeSettings.draft_window_opens_at || "n/a",
+  };
+  publishTimeHint.textContent = publishTimeSettings.is_custom
+    ? t("publishTime.hintCustom", {
+        ...common,
+        actor: publishTimeSettings.updated_by || "n/a",
+        stamp: formatPlanStamp(publishTimeSettings.updated_at) || "n/a",
+      })
+    : t("publishTime.hintEnv", common);
+}
+
+async function loadPublishTime() {
+  if (!isModeratorAuthorized) {
+    renderPublishTime(null);
+    return;
+  }
+  try {
+    renderPublishTime(await apiFetch("/api/moderation/schedule"));
+  } catch (error) {
+    renderPublishTime(null);
+    reportLoadFailure(error);
+  }
+}
+
+async function savePublishTime() {
+  if (publishTimeSaveInFlight || !publishTimeSettings) return;
+  const value = readPublishTime();
+  // Both selects are filled 00-23 / 00-59; an empty value means nothing is chosen.
+  if (!/^\d{2}:\d{2}$/.test(value)) {
+    publishTimeHint.textContent = t("publishTime.invalid");
+    return;
+  }
+  publishTimeSaveInFlight = true;
+  renderPublishTime(publishTimeSettings);
+  try {
+    const data = await apiFetch("/api/moderation/schedule", {
+      method: "POST",
+      body: JSON.stringify({ publish_time: value }),
+    });
+    publishTimeSaveInFlight = false;
+    renderPublishTime(data);
+    showToast(t("publishTime.saved", { time: data.publish_time }), "success");
+    // The pipeline card states when the day's window opens, and that moved.
+    await loadPipeline();
+  } catch (error) {
+    publishTimeSaveInFlight = false;
+    // Restore the stored value so the console never shows an unsaved time.
+    await loadPublishTime();
+    showToast(t("publishTime.saveFailed", { detail: error.message }), "error");
+  }
+}
+
+async function resetPublishTime() {
+  if (publishTimeSaveInFlight) return;
+  publishTimeSaveInFlight = true;
+  renderPublishTime(publishTimeSettings);
+  try {
+    const data = await apiFetch("/api/moderation/schedule/reset", { method: "POST" });
+    publishTimeSaveInFlight = false;
+    renderPublishTime(data);
+    showToast(t("publishTime.resetDone", { time: data.publish_time }), "success");
+    await loadPipeline();
+  } catch (error) {
+    publishTimeSaveInFlight = false;
+    await loadPublishTime();
+    showToast(t("publishTime.saveFailed", { detail: error.message }), "error");
+  }
+}
+
+function renderLanguageQuota(data) {
+  languageQuota = data || null;
+  const editable = isModeratorAuthorized && !quotaSaveInFlight;
+  [quotaInput, saveQuotaBtn, resetQuotaBtn].forEach((node) => {
+    node.disabled = !editable;
+    node.setAttribute("aria-disabled", String(!editable));
+  });
+  if (!languageQuota) {
+    quotaInput.value = "";
+    quotaHint.textContent = isModeratorAuthorized
+      ? t("quota.loadFailed")
+      : t("quota.authRequired");
+    return;
+  }
+  if (document.activeElement !== quotaInput) {
+    quotaInput.value = String(languageQuota.ru_percent);
+  }
+  resetQuotaBtn.disabled = !editable || !languageQuota.is_custom;
+  const common = {
+    ru: languageQuota.ru_percent,
+    en: languageQuota.en_percent,
+    items: languageQuota.items_per_post,
+    ruItems: languageQuota.target_ru_items,
+    enItems: languageQuota.target_en_items,
+  };
+  quotaHint.textContent = languageQuota.is_custom
+    ? t("quota.hintCustom", {
+        ...common,
+        actor: languageQuota.updated_by || "n/a",
+        stamp: formatPlanStamp(languageQuota.updated_at) || "n/a",
+      })
+    : t("quota.hintEnv", common);
+}
+
+async function loadLanguageQuota() {
+  if (!isModeratorAuthorized) {
+    renderLanguageQuota(null);
+    return;
+  }
+  try {
+    renderLanguageQuota(await apiFetch("/api/moderation/quota"));
+  } catch (error) {
+    renderLanguageQuota(null);
+    reportLoadFailure(error);
+  }
+}
+
+async function saveLanguageQuota() {
+  if (quotaSaveInFlight || !languageQuota) return;
+  const percent = Number.parseInt(quotaInput.value, 10);
+  if (
+    !Number.isInteger(percent)
+    || percent < MIN_RU_PERCENT
+    || percent > MAX_RU_PERCENT
+  ) {
+    quotaHint.textContent = t("quota.invalid", {
+      min: MIN_RU_PERCENT,
+      max: MAX_RU_PERCENT,
+    });
+    return;
+  }
+  quotaSaveInFlight = true;
+  renderLanguageQuota(languageQuota);
+  try {
+    const data = await apiFetch("/api/moderation/quota", {
+      method: "POST",
+      body: JSON.stringify({ ru_percent: percent }),
+    });
+    quotaSaveInFlight = false;
+    renderLanguageQuota(data);
+    showToast(
+      t("quota.saved", { ru: data.ru_percent, en: data.en_percent }),
+      "success",
+    );
+    // The daily brief states the quota in force, and it just changed.
+    await loadPipeline();
+  } catch (error) {
+    quotaSaveInFlight = false;
+    // Restore the stored quota so the console never shows an unsaved value.
+    await loadLanguageQuota();
+    showToast(t("quota.saveFailed", { detail: error.message }), "error");
+  }
+}
+
+async function resetLanguageQuota() {
+  if (quotaSaveInFlight) return;
+  quotaSaveInFlight = true;
+  renderLanguageQuota(languageQuota);
+  try {
+    const data = await apiFetch("/api/moderation/quota/reset", { method: "POST" });
+    quotaSaveInFlight = false;
+    renderLanguageQuota(data);
+    showToast(
+      t("quota.resetDone", { ru: data.ru_percent, en: data.en_percent }),
+      "success",
+    );
+    await loadPipeline();
+  } catch (error) {
+    quotaSaveInFlight = false;
+    await loadLanguageQuota();
+    showToast(t("quota.saveFailed", { detail: error.message }), "error");
+  }
+}
+
+async function loadProviderSettings() {
+  if (!isModeratorAuthorized) {
+    renderProviderSettings(null);
+    return;
+  }
+  try {
+    renderProviderSettings(await apiFetch("/api/moderation/providers"));
+  } catch (error) {
+    renderProviderSettings(null);
+    reportLoadFailure(error);
+  }
+}
+
+async function saveProviderSettings() {
+  if (providerSaveInFlight || !providerSettings) return;
+  // Read the choice before the busy re-render repaints the option list.
+  const selection = {
+    content_provider: contentProviderSelect.value,
+    image_provider: imageProviderSelect.value,
+  };
+  providerSaveInFlight = true;
+  renderProviderSettings({ ...providerSettings, ...selection });
+  try {
+    const data = await apiFetch("/api/moderation/providers", {
+      method: "POST",
+      body: JSON.stringify(selection),
+    });
+    providerSaveInFlight = false;
+    renderProviderSettings(data);
+    showToast(t("providers.saved", { credit: data.generated_by || "n/a" }), "success");
+  } catch (error) {
+    providerSaveInFlight = false;
+    // Restore the stored selection so the console never shows an unsaved choice.
+    await loadProviderSettings();
+    await loadGenerationProfile();
+    showToast(t("providers.saveFailed", { detail: error.message }), "error");
+  }
+}
+
+
+// --- Generation fine tuning ------------------------------------------
+// Every bound rendered below comes from `parameter_specs` in the API
+// response. The console deliberately hardcodes no minimum, maximum or step:
+// the range it enforces and the range the server enforces have to be one
+// table read twice, not two tables kept in step by hand.
+let tuningProfile = null;
+let tuningDraft = null;
+let tuningSaveInFlight = false;
+let tuningModelOptions = null;
+
+function tuningEditable() {
+  return isModeratorAuthorized && !tuningSaveInFlight;
+}
+
+function tuningSpecs() {
+  if (!tuningProfile || !tuningProfile.parameter_specs) return { text: [], image: [] };
+  return tuningProfile.parameter_specs;
+}
+
+function tuningModelsFor(provider) {
+  const source = tuningModelOptions || (tuningProfile && tuningProfile.model_options) || {};
+  return Array.isArray(source[provider]) ? source[provider] : [];
+}
+
+function clonePreset(preset) {
+  return {
+    id: preset.id,
+    name: preset.name,
+    content_provider: preset.content_provider,
+    content_model: preset.content_model || "",
+    image_provider: preset.image_provider,
+    image_model: preset.image_model || "",
+    text_params: { ...(preset.text_params || {}) },
+    image_params: { ...(preset.image_params || {}) },
+    apply_text: preset.apply_text !== false,
+    apply_image: preset.apply_image !== false,
+  };
+}
+
+function tuningKnobProvider(named, side) {
+  if (named && named !== "auto") return named;
+  if (!providerSettings) return named || "";
+  return side === "text"
+    ? (providerSettings.effective_content_provider || named || "")
+    : (providerSettings.effective_image_provider || named || "");
+}
+
+function tuningEditorDefault(spec) {
+  if (spec.editor_default !== null && spec.editor_default !== undefined && spec.editor_default !== "") {
+    return spec.editor_default;
+  }
+  if (spec.default !== null && spec.default !== undefined) return spec.default;
+  return null;
+}
+
+function tuningCoerceParam(spec, raw) {
+  if (spec.kind === "int") return parseInt(raw, 10);
+  if (spec.kind === "float") return parseFloat(raw);
+  return raw;
+}
+
+function hydrateTuningDraft(draft) {
+  if (!draft || !tuningProfile) return draft;
+  const specs = tuningSpecs();
+  const textProvider = tuningKnobProvider(draft.content_provider, "text");
+  const imageProvider = tuningKnobProvider(draft.image_provider, "image");
+  const models = tuningProfile.effective_models || {};
+  if (!draft.content_model && textProvider && textProvider !== "local") {
+    draft.content_model = models[textProvider] || "";
+  }
+  if (!draft.image_model && imageProvider && imageProvider !== "local") {
+    draft.image_model = models[imageProvider] || "";
+  }
+  const fill = (specList, params, provider) => {
+    (specList || []).forEach((spec) => {
+      if (!provider || provider === "local") return;
+      if (spec.providers && spec.providers.length && spec.providers.indexOf(provider) < 0) {
+        return;
+      }
+      const current = params[spec.name];
+      if (current === undefined || current === null || current === "") {
+        const fallback = tuningEditorDefault(spec);
+        if (fallback !== null && fallback !== undefined && fallback !== "") {
+          params[spec.name] = tuningCoerceParam(spec, fallback);
+        }
+        return;
+      }
+      if (spec.kind === "float" || spec.kind === "int") {
+        const min = tuningEffectiveMinimum(spec, provider);
+        if (min !== null && min !== undefined && Number(params[spec.name]) < min) {
+          params[spec.name] = spec.kind === "int" ? parseInt(min, 10) : Number(min);
+        }
+      }
+    });
+  };
+  fill(specs.text, draft.text_params, textProvider);
+  fill(specs.image, draft.image_params, imageProvider);
+  return draft;
+}
+
+// A preset id has to satisfy `^[a-z0-9_]{2,40}$`, and the name is Cyrillic
+// far more often than not, so the id is derived the way a topic slug is
+// rather than asked for a second time.
+function tuningPresetId(name, taken) {
+  let base = slugifyTopic(name).slice(0, 40);
+  if (base.length < 2) base = `preset_${base}`.slice(0, 40);
+  let candidate = base;
+  let index = 2;
+  while (taken.has(candidate)) {
+    const suffix = `_${index}`;
+    candidate = `${base.slice(0, 40 - suffix.length)}${suffix}`;
+    index += 1;
+  }
+  return candidate;
+}
+
+// GigaChat refuses an exact 0 temperature that DeepSeek accepts; the shared
+// `spec.minimum` is the loosest floor across every provider a parameter can
+// apply to, so the network actually selected in this section overrides it
+// with its own floor when one is on record. Mirrors `ParameterSpec.minimum_for`
+// on the server, which is what the saved value is actually checked against.
+function tuningEffectiveMinimum(spec, provider) {
+  if (spec.minimum_by_provider && Object.prototype.hasOwnProperty.call(spec.minimum_by_provider, provider)) {
+    return spec.minimum_by_provider[provider];
+  }
+  return spec.minimum;
+}
+
+function tuningRangeText(spec, provider) {
+  const parts = [];
+  if (spec.providers && spec.providers.length === 1) {
+    parts.push(t("tuning.onlyFor", { provider: spec.providers[0] }));
+  }
+  const min = tuningEffectiveMinimum(spec, provider);
+  if (min !== null && spec.maximum !== null) {
+    parts.push(t("tuning.rangeNumber", { min, max: spec.maximum }));
+  }
+  const shown = tuningEditorDefault(spec);
+  if (shown !== null && shown !== undefined && shown !== "") {
+    parts.push(t("tuning.rangeDefault", { value: shown }));
+  }
+  const hint = currentLanguage === "en" ? spec.hint_en : spec.hint_ru;
+  if (hint) parts.push(hint);
+  return parts.join(" · ");
+}
+
+function assignTuningParam(spec, params, provider, input) {
+  const raw = input.value.trim();
+  if (!raw) {
+    const fallback = tuningEditorDefault(spec);
+    if (fallback === null || fallback === undefined || fallback === "") return;
+    params[spec.name] = tuningCoerceParam(spec, fallback);
+    const min = tuningEffectiveMinimum(spec, provider);
+    if ((spec.kind === "float" || spec.kind === "int") && min !== null && min !== undefined && Number(params[spec.name]) < min) {
+      params[spec.name] = spec.kind === "int" ? parseInt(min, 10) : Number(min);
+    }
+    input.value = String(params[spec.name]);
+    return;
+  }
+  if (spec.kind === "float" || spec.kind === "int") {
+    params[spec.name] = spec.kind === "int" ? parseInt(raw, 10) : parseFloat(raw);
+  } else {
+    params[spec.name] = raw;
+  }
+}
+
+function buildTuningParamField(spec, params, provider, enabled) {
+  if (enabled === undefined) enabled = tuningEditable();
+  const field = document.createElement("div");
+  field.className = "auth-field";
+  const id = `tuningParam-${spec.name}`;
+  const label = document.createElement("label");
+  label.setAttribute("for", id);
+  label.textContent = currentLanguage === "en" ? spec.label_en : spec.label_ru;
+
+  let input;
+  if (spec.kind === "enum") {
+    input = document.createElement("select");
+    (spec.choices || []).forEach((choice) => {
+      const option = document.createElement("option");
+      option.value = choice;
+      option.textContent = choice;
+      input.appendChild(option);
+    });
+  } else {
+    input = document.createElement("input");
+    input.type = spec.kind === "text" ? "text" : "number";
+    // The bounds are attributes as well as a check, so the browser's own
+    // spinner refuses to walk past them.
+    const effectiveMin = tuningEffectiveMinimum(spec, provider);
+    if (effectiveMin !== null && effectiveMin !== undefined) input.min = String(effectiveMin);
+    if (spec.maximum !== null && spec.maximum !== undefined) input.max = String(spec.maximum);
+    if (spec.step !== null && spec.step !== undefined) input.step = String(spec.step);
+    if (spec.max_chars) input.maxLength = spec.max_chars;
+    if (spec.choices && spec.choices.length) {
+      const listId = `${id}-list`;
+      const datalist = document.createElement("datalist");
+      datalist.id = listId;
+      spec.choices.forEach((choice) => {
+        const option = document.createElement("option");
+        option.value = choice;
+        datalist.appendChild(option);
+      });
+      field.appendChild(datalist);
+      input.setAttribute("list", listId);
+    }
+  }
+  input.className = "auth-input";
+  input.id = id;
+  input.disabled = !enabled;
+  const stored = params[spec.name];
+  const fallback = tuningEditorDefault(spec);
+  const allowed = spec.kind === "enum" ? (spec.choices || []) : null;
+  const usable = stored === undefined || stored === null || stored === ""
+    || (allowed && allowed.indexOf(String(stored)) < 0)
+    ? fallback
+    : stored;
+  input.value = usable === null || usable === undefined || usable === ""
+    ? ""
+    : String(usable);
+  if (
+    (stored === undefined || stored === null || stored === "" || (allowed && allowed.indexOf(String(stored)) < 0))
+    && usable !== null && usable !== undefined && usable !== ""
+  ) {
+    params[spec.name] = spec.kind === "enum" ? usable : tuningCoerceParam(spec, usable);
+  }
+
+  const range = document.createElement("p");
+  range.className = "tuning-range";
+  range.textContent = tuningRangeText(spec, provider);
+
+  input.addEventListener("input", () => {
+    if (!input.value.trim()) {
+      validateTuningDraft();
+      return;
+    }
+    assignTuningParam(spec, params, provider, input);
+    validateTuningDraft();
+  });
+  input.addEventListener("blur", () => {
+    assignTuningParam(spec, params, provider, input);
+    validateTuningDraft();
+  });
+  input.addEventListener("change", () => {
+    assignTuningParam(spec, params, provider, input);
+    validateTuningDraft();
+  });
+
+  field.append(label, input, range);
+  return field;
+}
+
+function buildTuningModelField(provider, current, onInput, enabled) {
+  if (enabled === undefined) enabled = tuningEditable();
+  const field = document.createElement("div");
+  field.className = "auth-field";
+  const id = `tuningModel-${provider}`;
+  const label = document.createElement("label");
+  label.setAttribute("for", id);
+  label.textContent = t("tuning.model");
+
+  const select = document.createElement("select");
+  select.className = "auth-input";
+  select.id = id;
+  select.disabled = !enabled;
+
+  const known = tuningModelsFor(provider);
+  known.forEach((model) => {
+    const option = document.createElement("option");
+    option.value = model.id;
+    option.textContent = model.label || model.id;
+    select.appendChild(option);
+  });
+
+  // A model id the provider ships after this release must not need a
+  // deploy, so anything not on the list can still be typed in.
+  const custom = document.createElement("option");
+  custom.value = "__custom__";
+  custom.textContent = t("tuning.modelCustom");
+  select.appendChild(custom);
+
+  const manual = document.createElement("input");
+  manual.className = "auth-input";
+  manual.type = "text";
+  manual.maxLength = 64;
+  manual.placeholder = t("tuning.modelCustomLabel");
+  manual.disabled = !enabled;
+
+  const models = (tuningProfile && tuningProfile.effective_models) || {};
+  const resolved = current || models[provider] || (known[0] && known[0].id) || "";
+  const listed = known.some((model) => model.id === resolved);
+  const isCustom = Boolean(resolved) && !listed;
+  select.value = isCustom ? "__custom__" : resolved;
+  manual.value = isCustom ? resolved : "";
+  manual.hidden = !isCustom;
+  if (!current && resolved) onInput(resolved);
+
+  select.addEventListener("change", () => {
+    if (select.value === "__custom__") {
+      if (!manual.value.trim()) {
+        manual.value = resolved || current || "";
+      }
+      manual.hidden = false;
+      onInput(manual.value.trim());
+    } else {
+      manual.hidden = true;
+      onInput(select.value);
+    }
+    validateTuningDraft();
+  });
+  manual.addEventListener("input", () => {
+    onInput(manual.value.trim());
+    validateTuningDraft();
+  });
+  manual.addEventListener("blur", () => {
+    if (!manual.value.trim() && resolved) {
+      manual.value = resolved;
+      onInput(resolved);
+    }
+    validateTuningDraft();
+  });
+
+  field.append(label, select, manual);
+  return field;
+}
+
+function buildTuningProviderField(provider, options, onInput, enabled) {
+  if (enabled === undefined) enabled = tuningEditable();
+  const field = document.createElement("div");
+  field.className = "auth-field";
+  const id = `tuningProvider-${provider}`;
+  const label = document.createElement("label");
+  label.setAttribute("for", id);
+  label.textContent = t("tuning.network");
+  const select = document.createElement("select");
+  select.className = "auth-input";
+  select.id = id;
+  select.disabled = !enabled;
+  fillProviderSelect(select, options, provider);
+  select.addEventListener("change", () => {
+    onInput(select.value);
+    renderTuningSections();
+  });
+  field.append(label, select);
+  return field;
+}
+
+function tuningSectionLocked(side) {
+  if (!tuningDraft || tuningDraft.is_default) return false;
+  return side === "text" ? !tuningDraft.apply_text : !tuningDraft.apply_image;
+}
+
+function buildTuningLockToggle(side) {
+  const wrap = document.createElement("label");
+  wrap.className = "edit-toggle";
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.id = side === "text" ? "tuningLockText" : "tuningLockImage";
+  input.checked = tuningSectionLocked(side);
+  input.disabled = !tuningEditable() || Boolean(tuningDraft && tuningDraft.is_default);
+  input.addEventListener("change", () => {
+    if (!tuningDraft) return;
+    if (side === "text") tuningDraft.apply_text = !input.checked;
+    else tuningDraft.apply_image = !input.checked;
+    renderTuningSections();
+    writeTuningHint();
+    writeProviderHint();
+  });
+  wrap.append(
+    input,
+    document.createTextNode(t(side === "text" ? "tuning.lockText" : "tuning.lockImage")),
+  );
+  return wrap;
+}
+
+function renderTuningSections() {
+  tuningSections.replaceChildren();
+  if (!tuningProfile || !tuningDraft) return;
+  const specs = tuningSpecs();
+  const editor = tuningProfile.editor_preset || tuningProfile.default_preset || {};
+  const textEnabled = tuningEditable() && !tuningSectionLocked("text");
+  const imageEnabled = tuningEditable() && !tuningSectionLocked("image");
+  const textLocked = tuningSectionLocked("text");
+  const imageLocked = tuningSectionLocked("image");
+  const shownTextProvider = textLocked
+    ? (editor.content_provider || tuningDraft.content_provider)
+    : tuningDraft.content_provider;
+  const shownImageProvider = imageLocked
+    ? (editor.image_provider || tuningDraft.image_provider)
+    : tuningDraft.image_provider;
+  const textKnob = tuningKnobProvider(shownTextProvider, "text");
+  const imageKnob = tuningKnobProvider(shownImageProvider, "image");
+  const textParamsSource = textLocked ? { ...(editor.text_params || {}) } : tuningDraft.text_params;
+  const imageParamsSource = imageLocked ? { ...(editor.image_params || {}) } : tuningDraft.image_params;
+  const textModel = textLocked ? (editor.content_model || "") : tuningDraft.content_model;
+  const imageModel = imageLocked ? (editor.image_model || "") : tuningDraft.image_model;
+
+  const text = document.createElement("div");
+  text.className = "tuning-section";
+  if (textLocked) text.classList.add("is-locked");
+  const textHead = document.createElement("div");
+  textHead.className = "tuning-section-head";
+  const textTitle = document.createElement("h3");
+  textTitle.className = "tuning-section-title";
+  textTitle.textContent = t("tuning.sectionText");
+  textHead.append(textTitle, buildTuningLockToggle("text"));
+  text.appendChild(textHead);
+  if (textLocked) {
+    const locked = document.createElement("p");
+    locked.className = "tuning-range";
+    locked.textContent = t("tuning.lockActive");
+    text.appendChild(locked);
+  }
+  text.appendChild(
+    buildTuningProviderField(
+      shownTextProvider,
+      providerSettings ? providerSettings.content_options : [],
+      (value) => {
+        tuningDraft.content_provider = value;
+        hydrateTuningDraft(tuningDraft);
+      },
+      textEnabled,
+    ),
+  );
+  if (!textKnob || textKnob === "local") {
+    const note = document.createElement("p");
+    note.className = "tuning-range";
+    note.textContent = t("tuning.localNoParams");
+    text.appendChild(note);
+  } else {
+    text.appendChild(
+      buildTuningModelField(
+        textKnob,
+        textModel,
+        (value) => {
+          if (!textLocked) tuningDraft.content_model = value;
+        },
+        textEnabled,
+      ),
+    );
+    const textParams = document.createElement("div");
+    textParams.className = "tuning-params";
+    (specs.text || []).forEach((spec) => {
+      if (!spec.providers || spec.providers.indexOf(textKnob) < 0) return;
+      textParams.appendChild(
+        buildTuningParamField(spec, textParamsSource, textKnob, textEnabled),
+      );
+    });
+    text.appendChild(textParams);
+  }
+
+  const image = document.createElement("div");
+  image.className = "tuning-section";
+  if (imageLocked) image.classList.add("is-locked");
+  const imageHead = document.createElement("div");
+  imageHead.className = "tuning-section-head";
+  const imageTitle = document.createElement("h3");
+  imageTitle.className = "tuning-section-title";
+  imageTitle.textContent = t("tuning.sectionImage");
+  imageHead.append(imageTitle, buildTuningLockToggle("image"));
+  image.appendChild(imageHead);
+  if (imageLocked) {
+    const locked = document.createElement("p");
+    locked.className = "tuning-range";
+    locked.textContent = t("tuning.lockActive");
+    image.appendChild(locked);
+  }
+  image.appendChild(
+    buildTuningProviderField(
+      shownImageProvider,
+      providerSettings ? providerSettings.image_options : [],
+      (value) => {
+        tuningDraft.image_provider = value;
+        hydrateTuningDraft(tuningDraft);
+      },
+      imageEnabled,
+    ),
+  );
+  if (!imageKnob || imageKnob === "local") {
+    const note = document.createElement("p");
+    note.className = "tuning-range";
+    note.textContent = t("tuning.localNoParams");
+    image.appendChild(note);
+  } else {
+    image.appendChild(
+      buildTuningModelField(
+        imageKnob,
+        imageModel,
+        (value) => {
+          if (!imageLocked) tuningDraft.image_model = value;
+        },
+        imageEnabled,
+      ),
+    );
+    const imageParams = document.createElement("div");
+    imageParams.className = "tuning-params";
+    (specs.image || []).forEach((spec) => {
+      if (!spec.providers || spec.providers.indexOf(imageKnob) < 0) return;
+      imageParams.appendChild(
+        buildTuningParamField(spec, imageParamsSource, imageKnob, imageEnabled),
+      );
+    });
+    image.appendChild(imageParams);
+  }
+
+  tuningSections.append(text, image);
+  validateTuningDraft();
+}
+
+// Runs on every keystroke rather than on submit: a value the server would
+// refuse should stop being savable the moment it is typed, and the reason
+// should sit under the field that caused it.
+function validateTuningDraft() {
+  if (!tuningDraft) return true;
+  const specs = tuningSpecs();
+  let ok = true;
+  const check = (spec, params, provider) => {
+    const node = document.getElementById(`tuningParam-${spec.name}`);
+    if (!node) return;
+    const value = params[spec.name];
+    const range = node.parentElement.querySelector(".tuning-range");
+    let bad = false;
+    if (value !== undefined && value !== null && value !== "") {
+      if (spec.kind === "float" || spec.kind === "int") {
+        const min = tuningEffectiveMinimum(spec, provider);
+        bad =
+          Number.isNaN(Number(value)) ||
+          (min !== null && min !== undefined && Number(value) < min) ||
+          (spec.maximum !== null && Number(value) > spec.maximum);
+      } else if (spec.pattern) {
+        bad = !new RegExp(spec.pattern).test(String(value));
+      }
+    }
+    node.classList.toggle("tuning-invalid", bad);
+    if (range) range.classList.toggle("is-error", bad);
+    if (bad) ok = false;
+  };
+  (specs.text || []).forEach((spec) => check(
+    spec,
+    tuningDraft.text_params,
+    tuningKnobProvider(tuningDraft.content_provider, "text"),
+  ));
+  (specs.image || []).forEach((spec) => check(
+    spec,
+    tuningDraft.image_params,
+    tuningKnobProvider(tuningDraft.image_provider, "image"),
+  ));
+  const named = Boolean(tuningNameInput.value.trim());
+  tuningSaveBtn.disabled = !tuningEditable() || tuningDraft.is_default || !ok || !named;
+  tuningSaveAsBtn.disabled = !tuningEditable() || !ok || !named;
+  writeTuningHint();
+  return ok;
+}
+
+function writeTuningHint() {
+  writeTuningHintBase();
+  // The stored document was not taken as saved (a preset dropped by a
+  // stricter validator, an unreadable row): said before anything else,
+  // because the next save would otherwise write the loss back.
+  if (tuningProfile && tuningProfile.profile_error) {
+    tuningHint.textContent = `${t("tuning.storedError", { detail: tuningProfile.profile_error })} ${tuningHint.textContent}`;
+  }
+}
+
+function writeTuningHintBase() {
+  if (!tuningProfile) {
+    tuningHint.textContent = isModeratorAuthorized
+      ? t("tuning.loadFailed")
+      : t("tuning.authRequired");
+    return;
+  }
+  if (!tuningDraft) {
+    tuningHint.textContent = t("tuning.standardHint");
+    return;
+  }
+  if (tuningDraft.is_default) {
+    tuningHint.textContent = `${t("tuning.standardHint")}${tuningThinkingBudgetNote()}${tuningThinkingDefaultNote()}`;
+    return;
+  }
+  if (!tuningDraft.apply_text && !tuningDraft.apply_image) {
+    tuningHint.textContent = t("tuning.bothLockedHint", { name: tuningDraft.name });
+    return;
+  }
+  let hint = t("tuning.customHint", { name: tuningDraft.name });
+  if (tuningDraft.apply_text && tuningDraft.content_provider === "local") {
+    hint = `${hint} ${t("tuning.localReviewHint")}`;
+  }
+  if (tuningStoredIsSparse(tuningDraft)) {
+    hint = `${hint} ${t("tuning.sparseSaveHint")}`;
+  }
+  tuningHint.textContent = `${hint}${tuningThinkingBudgetNote()}${tuningThinkingDefaultNote()}`;
+}
+
+function tuningStoredIsSparse(draft) {
+  if (!tuningProfile || !draft || draft.is_default) return false;
+  const stored = (tuningProfile.presets || []).find((preset) => preset.id === draft.id);
+  if (!stored) return false;
+  const specs = tuningSpecs();
+  const textProvider = tuningKnobProvider(stored.content_provider, "text");
+  const imageProvider = tuningKnobProvider(stored.image_provider, "image");
+  if (textProvider && textProvider !== "local" && !stored.content_model) return true;
+  if (imageProvider && imageProvider !== "local" && !stored.image_model) return true;
+  const missing = (specList, params, provider) =>
+    (specList || []).some((spec) => {
+      if (!provider || provider === "local") return false;
+      if (spec.providers && spec.providers.indexOf(provider) < 0) return false;
+      const value = params && params[spec.name];
+      return value === undefined || value === null || value === "";
+    });
+  return (
+    missing(specs.text, stored.text_params, textProvider)
+    || missing(specs.image, stored.image_params, imageProvider)
+  );
+}
+
+function tuningThinkingIsOn() {
+  if (!tuningDraft) return false;
+  if (tuningDraft.apply_text === false) return false;
+  if (tuningKnobProvider(tuningDraft.content_provider, "text") !== "deepseek") return false;
+  return String((tuningDraft.text_params && tuningDraft.text_params.thinking) || "") !== "disabled";
+}
+
+function tuningThinkingBudgetNote() {
+  if (!tuningDraft || !tuningProfile) return "";
+  if (!tuningThinkingIsOn()) return "";
+  const maxTokens = Number(tuningDraft.text_params && tuningDraft.text_params.max_tokens);
+  const floor = tuningProfile.limits && tuningProfile.limits.thinking_safe_max_tokens;
+  if (floor && Number.isFinite(maxTokens) && maxTokens > 0 && maxTokens < floor) {
+    return ` ${t("tuning.thinkingBudgetHint", { min: floor })}`;
+  }
+  return "";
+}
+
+function tuningThinkingDefaultNote() {
+  if (!tuningThinkingIsOn()) return "";
+  return ` ${t("tuning.thinkingDefaultOn")}`;
+}
+
+function activePresetSideHint() {
+  if (!tuningProfile || !tuningProfile.active_preset) return "";
+  const active = tuningProfile.active_preset;
+  if (!active.id || active.id === "default") return "";
+  const applyText = active.apply_text !== false;
+  const applyImage = active.apply_image !== false;
+  if (applyText && applyImage) return t("tuning.customHint", { name: active.name });
+  if (!applyText && !applyImage) return t("tuning.bothLockedHint", { name: active.name });
+  if (!applyText) return t("tuning.hintImageOnly", { name: active.name });
+  return t("tuning.hintTextOnly", { name: active.name });
+}
+
+function writeProviderHint() {
+  if (!providerSettings) {
+    providerHint.textContent = isModeratorAuthorized
+      ? t("providers.loadFailed")
+      : t("providers.authRequired");
+    return;
+  }
+  const credit = t("providers.hint", { credit: providerSettings.generated_by || "n/a" });
+  const side = activePresetSideHint();
+  providerHint.textContent = side ? `${credit} ${side}` : credit;
+}
+
+function renderTuningDialog() {
+  if (!tuningProfile) {
+    tuningHint.textContent = isModeratorAuthorized
+      ? t("tuning.loadFailed")
+      : t("tuning.authRequired");
+    return;
+  }
+  const presets = [tuningProfile.default_preset, ...tuningProfile.presets];
+  tuningPresetSelect.replaceChildren();
+  presets.forEach((preset) => {
+    const option = document.createElement("option");
+    option.value = preset.id;
+    option.textContent = preset.id === "default" ? t("tuning.standardName") : preset.name;
+    option.selected = tuningDraft && preset.id === tuningDraft.id;
+    tuningPresetSelect.appendChild(option);
+  });
+  tuningPresetSelect.disabled = !tuningEditable();
+  // Left empty rather than filled with the standard preset's name: the
+  // field is where a new preset is named, and the only route to a first
+  // preset is tuning the standard one and saving it under a name.
+  tuningNameInput.value = tuningDraft.is_default ? "" : tuningDraft.name;
+  tuningNameInput.placeholder = t("tuning.namePlaceholder");
+  tuningNameInput.disabled = !tuningEditable();
+  tuningDeleteBtn.disabled = !tuningEditable() || tuningDraft.is_default;
+  tuningActivateBtn.disabled =
+    !tuningEditable() || tuningDraft.id === tuningProfile.active_preset_id;
+  tuningResetBtn.disabled = !tuningEditable() || !tuningProfile.is_custom;
+  tuningRefreshModelsBtn.disabled = !tuningEditable();
+  writeTuningHint();
+  renderTuningSections();
+}
+
+function selectTuningPreset(presetId) {
+  if (!tuningProfile) return;
+  const isDefault = !presetId || presetId === "default";
+  const found = isDefault
+    ? (tuningProfile.editor_preset || tuningProfile.default_preset)
+    : tuningProfile.presets.find((preset) => preset.id === presetId);
+  tuningDraft = hydrateTuningDraft(
+    clonePreset(found || tuningProfile.editor_preset || tuningProfile.default_preset),
+  );
+  tuningDraft.is_default = isDefault || tuningDraft.id === "default";
+  renderTuningDialog();
+}
+
+function presetDisplayName(preset) {
+  if (!preset || !preset.id || preset.id === "default") return t("tuning.standardName");
+  return preset.name;
+}
+
+function providerLabelFor(provider) {
+  const options = providerSettings
+    ? [...(providerSettings.content_options || []), ...(providerSettings.image_options || [])]
+    : [];
+  const found = options.find((option) => option.value === provider);
+  return found ? found.label : provider;
+}
+
+// The engine a preset leaves on the standard settings is named as such;
+// otherwise the network and the model id it pins.
+function presetEngineLabel(preset, side) {
+  const applies = side === "text" ? preset.apply_text !== false : preset.apply_image !== false;
+  const provider = side === "text" ? preset.content_provider : preset.image_provider;
+  const model = side === "text" ? preset.content_model : preset.image_model;
+  if (!preset.id || preset.id === "default" || !applies || !provider) {
+    return t("tuning.activeStandard");
+  }
+  const label = providerLabelFor(provider);
+  return model ? label + " · " + model : label;
+}
+
+// The line under the list always names the preset that is in force; the
+// list itself may hold a different, not yet applied choice, and the
+// button is enabled exactly then.
+function renderPresetChoice() {
+  if (!tuningProfile) {
+    applyPresetBtn.disabled = true;
+    presetActive.textContent = isModeratorAuthorized
+      ? t("tuning.activeUnknown")
+      : t("tuning.authRequired");
+    return;
+  }
+  const active = tuningProfile.active_preset || tuningProfile.default_preset || {};
+  const pending = presetSelect.value && presetSelect.value !== tuningProfile.active_preset_id;
+  const editable = isModeratorAuthorized && !tuningSaveInFlight;
+  applyPresetBtn.disabled = !editable || !pending;
+  const line = t("tuning.activeLine", {
+    name: presetDisplayName(active),
+    text: presetEngineLabel(active, "text"),
+    image: presetEngineLabel(active, "image"),
+  });
+  if (pending) {
+    const chosen = [tuningProfile.default_preset, ...tuningProfile.presets]
+      .find((preset) => preset.id === presetSelect.value);
+    presetActive.textContent = line + " " + t("tuning.pendingChoice", {
+      name: presetDisplayName(chosen),
+    });
+  } else {
+    presetActive.textContent = line;
+  }
+}
+
+function renderPresetSelect() {
+  const editable = isModeratorAuthorized && !tuningSaveInFlight;
+  presetSelect.disabled = !editable;
+  openTuningBtn.disabled = !editable;
+  presetSelect.replaceChildren();
+  if (!tuningProfile) {
+    renderPresetChoice();
+    return;
+  }
+  [tuningProfile.default_preset, ...tuningProfile.presets].forEach((preset) => {
+    const option = document.createElement("option");
+    option.value = preset.id;
+    option.textContent = presetDisplayName(preset);
+    option.selected = preset.id === tuningProfile.active_preset_id;
+    presetSelect.appendChild(option);
+  });
+  renderPresetChoice();
+}
+
+// Switching the preset changes which network and model write the next
+// post, so the choice in the list is applied only by the button, after
+// a confirmation that names the preset.
+async function applyChosenPreset() {
+  if (!tuningProfile || applyPresetBtn.disabled) return;
+  const chosen = [tuningProfile.default_preset, ...tuningProfile.presets]
+    .find((preset) => preset.id === presetSelect.value);
+  if (!chosen || chosen.id === tuningProfile.active_preset_id) return;
+  if (!window.confirm(t("tuning.confirmActivate", { name: presetDisplayName(chosen) }))) {
+    renderPresetSelect();
+    return;
+  }
+  await activateTuningPreset(chosen.id);
+}
+
+async function loadGenerationProfile() {
+  if (!isModeratorAuthorized) {
+    tuningProfile = null;
+    renderPresetSelect();
+    return;
+  }
+  try {
+    tuningProfile = await apiFetch("/api/moderation/generation/profile");
+  } catch (error) {
+    tuningProfile = null;
+    reportLoadFailure(error);
+  }
+  renderPresetSelect();
+  writeProviderHint();
+}
+
+function tuningDocument(extraPreset) {
+  const presets = tuningProfile.presets.map(clonePreset);
+  if (extraPreset) {
+    const at = presets.findIndex((preset) => preset.id === extraPreset.id);
+    if (at >= 0) presets[at] = extraPreset;
+    else presets.push(extraPreset);
+  }
+  return { active_preset_id: tuningProfile.active_preset_id, presets };
+}
+
+async function submitTuningDocument(document_, successKey, vars) {
+  tuningSaveInFlight = true;
+  renderTuningDialog();
+  try {
+    tuningProfile = await apiFetch("/api/moderation/generation/profile", {
+      method: "POST",
+      body: JSON.stringify(document_),
+    });
+    tuningSaveInFlight = false;
+    selectTuningPreset(tuningProfile.active_preset_id);
+    renderPresetSelect();
+    writeProviderHint();
+    showToast(t(successKey, vars || {}), "success");
+  } catch (error) {
+    tuningSaveInFlight = false;
+    await loadGenerationProfile();
+    selectTuningPreset(tuningProfile ? tuningProfile.active_preset_id : "default");
+    showToast(t("tuning.saveFailed", { detail: error.message }), "error");
+  }
+}
+
+async function saveTuningPreset(asNew) {
+  if (!tuningProfile || !tuningDraft) return;
+  hydrateTuningDraft(tuningDraft);
+  if (!validateTuningDraft()) {
+    showToast(t("tuning.fixErrors"), "error");
+    return;
+  }
+  const name = tuningNameInput.value.trim();
+  if (asNew || tuningDraft.is_default) {
+    if (!name || name === t("tuning.standardName")) {
+      showToast(t("tuning.nameRequired"), "error");
+      return;
+    }
+    if (tuningProfile.presets.length >= tuningProfile.limits.max_presets) {
+      showToast(t("tuning.limitReached", { max: tuningProfile.limits.max_presets }), "error");
+      return;
+    }
+    const taken = new Set(tuningProfile.presets.map((preset) => preset.id));
+    const copy = clonePreset(tuningDraft);
+    copy.id = tuningPresetId(name, taken);
+    copy.name = name;
+    await submitTuningDocument(tuningDocument(copy), "tuning.saved");
+    return;
+  }
+  const edited = clonePreset(tuningDraft);
+  edited.name = name;
+  await submitTuningDocument(tuningDocument(edited), "tuning.saved");
+}
+
+async function deleteTuningPreset() {
+  if (!tuningProfile || !tuningDraft || tuningDraft.is_default) return;
+  if (!window.confirm(t("tuning.confirmDelete", { name: presetDisplayName(tuningDraft) }))) return;
+  const remaining = tuningProfile.presets.filter((preset) => preset.id !== tuningDraft.id);
+  const active =
+    tuningProfile.active_preset_id === tuningDraft.id
+      ? "default"
+      : tuningProfile.active_preset_id;
+  await submitTuningDocument({ active_preset_id: active, presets: remaining }, "tuning.deleted");
+}
+
+async function activateTuningPreset(presetId) {
+  if (!tuningProfile) return;
+  // The dialog renders from `tuningDraft`, which exists only once the
+  // dialog has been opened. Switching from the desk card before that
+  // used to throw here -- before the request was sent -- so the choice
+  // in the list never reached the server and was lost on reload.
+  if (!tuningDraft) selectTuningPreset(tuningProfile.active_preset_id);
+  tuningSaveInFlight = true;
+  renderTuningDialog();
+  renderPresetSelect();
+  try {
+    tuningProfile = await apiFetch("/api/moderation/generation/profile/activate", {
+      method: "POST",
+      body: JSON.stringify({ preset_id: presetId }),
+    });
+    tuningSaveInFlight = false;
+    selectTuningPreset(tuningProfile.active_preset_id);
+    // The providers card is re-read after the switch: the option labels
+    // carry the model ids the new preset pins, and the hint names it.
+    await loadProviderSettings();
+    renderPresetSelect();
+    showToast(t("tuning.activated", { name: presetDisplayName(tuningProfile.active_preset) }), "success");
+  } catch (error) {
+    tuningSaveInFlight = false;
+    await loadGenerationProfile();
+    selectTuningPreset(tuningProfile ? tuningProfile.active_preset_id : "default");
+    showToast(t("tuning.activateFailed", { detail: error.message }), "error");
+  }
+}
+
+async function activateTuningDraft() {
+  if (!tuningProfile || !tuningDraft) return;
+  if (!window.confirm(t("tuning.confirmActivate", { name: presetDisplayName(tuningDraft) }))) {
+    return;
+  }
+  await activateTuningPreset(tuningDraft.id);
+}
+
+async function resetTuningProfile() {
+  // Drops every saved preset, not just the open one, and sits next to Close.
+  const count = tuningProfile && Array.isArray(tuningProfile.presets)
+    ? tuningProfile.presets.filter((preset) => !preset.is_default).length
+    : 0;
+  if (!window.confirm(t("tuning.confirmReset", { count: count }))) return;
+  try {
+    tuningProfile = await apiFetch("/api/moderation/generation/profile/reset", {
+      method: "POST",
+    });
+    selectTuningPreset("default");
+    renderPresetSelect();
+    await loadProviderSettings();
+    showToast(t("tuning.resetDone"), "success");
+  } catch (error) {
+    showToast(t("tuning.resetFailed", { detail: error.message }), "error");
+  }
+}
+
+async function refreshTuningModels() {
+  try {
+    const data = await apiFetch("/api/moderation/generation/models/refresh", {
+      method: "POST",
+    });
+    tuningModelOptions = data.model_options;
+    renderTuningSections();
+    const failures = Object.values(data.errors || {});
+    if (failures.length) {
+      showToast(t("tuning.modelsRefreshFailed", { detail: failures.join("; ") }), "error");
+    } else {
+      showToast(t("tuning.modelsRefreshed"), "success");
+    }
+  } catch (error) {
+    showToast(t("tuning.modelsRefreshFailed", { detail: error.message }), "error");
+  }
+}
+
+function openTuningDialog() {
+  // The dialog is refused rather than merely hidden when the moderator is
+  // not signed in, the way the surface credential dialog is: a disabled
+  // button is a hint, not a gate.
+  if (!isModeratorAuthorized || !tuningProfile) return;
+  selectTuningPreset(tuningProfile.active_preset_id);
+  if (!tuningDialog.open) tuningDialog.showModal();
+}
+
+// Cyrillic names have to become `^[a-z0-9_]+$` slugs, because the slug is what
+// freezes into a published draft's metadata and addresses the topic forever after.
+const SLUG_TRANSLIT = {
+  "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+  "ж": "zh", "з": "z", "и": "i", "й": "i", "к": "k", "л": "l", "м": "m",
+  "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+  "ф": "f", "х": "h", "ц": "c", "ч": "ch", "ш": "sh", "щ": "sch", "ъ": "",
+  "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+};
+
+function slugifyTopic(name) {
+  const source = String(name || "").toLowerCase();
+  let out = "";
+  for (const char of source) {
+    if (Object.prototype.hasOwnProperty.call(SLUG_TRANSLIT, char)) {
+      out += SLUG_TRANSLIT[char];
+    } else if (/[a-z0-9]/.test(char)) {
+      out += char;
+    } else {
+      out += "_";
+    }
+  }
+  return out.replace(/_+/g, "_").replace(/^_|_$/g, "").slice(0, 40);
+}
+
+// Mirrors SLUG_PATTERN and RESERVED_SLUGS in app/topic_plan.py. The server stays
+// the authority -- this only lets the moderator see the problem while typing
+// instead of after a rejected save.
+const TOPIC_SLUG_PATTERN = /^[a-z0-9_]{2,40}$/;
+const RESERVED_TOPIC_SLUGS = new Set(["weekly_digest"]);
+
+function topicSlugProblem(slug, row) {
+  const value = String(slug || "");
+  if (!TOPIC_SLUG_PATTERN.test(value)) return t("topics.slugInvalid");
+  if (RESERVED_TOPIC_SLUGS.has(value)) {
+    return t("topics.slugReserved", { slug: value });
+  }
+  const clash = (topicPlanDraft ? topicPlanDraft.topics : [])
+    .some((other) => other !== row && other.slug === value);
+  return clash ? t("topics.slugDuplicate", { slug: value }) : "";
+}
+
+function topicPlanHasSlugProblem() {
+  return (topicPlanDraft ? topicPlanDraft.topics : [])
+    .some((row) => topicSlugProblem(row.slug, row));
+}
+
+function uniqueTopicSlug(base, ignoreRow) {
+  const taken = new Set(
+    (topicPlanDraft ? topicPlanDraft.topics : [])
+      .filter((row) => row !== ignoreRow)
+      .map((row) => row.slug),
+  );
+  // `topic` keeps a nameless row addressable: the slug pattern needs 2+ characters,
+  // and the server would otherwise reject the row before reaching the empty-name check.
+  let candidate = base && base.length >= 2 ? base : "topic";
+  let suffix = 2;
+  while (taken.has(candidate)) {
+    candidate = `${base && base.length >= 2 ? base : "topic"}_${suffix}`.slice(0, 40);
+    suffix += 1;
+  }
+  return candidate;
+}
+
+function topicRowLabel(row) {
+  if (!row) return "";
+  if (currentLanguage === "en") return row.label_en || row.label_ru || t("topics.unnamed");
+  return row.label_ru || t("topics.unnamed");
+}
+
+function weekdayName(weekday) {
+  const table = currentLanguage === "en"
+    ? (topicPlanMeta && topicPlanMeta.weekdays_en)
+    : (topicPlanMeta && topicPlanMeta.weekdays);
+  const found = (table || []).find((item) => Number(item.weekday) === Number(weekday));
+  return found ? found.label : String(weekday);
+}
+
+function scheduledWeekdays() {
+  const table = (topicPlanMeta && topicPlanMeta.weekdays) || [];
+  return table.map((item) => Number(item.weekday));
+}
+
+function topicsEditable() {
+  return isModeratorAuthorized && !topicsSaveInFlight;
+}
+
+function buildTopicField(labelKey, value, placeholderKey, onInput) {
+  const field = document.createElement("div");
+  field.className = "topic-field";
+  const label = document.createElement("label");
+  label.className = "label";
+  label.textContent = t(labelKey);
+  const input = document.createElement("input");
+  input.className = "auth-input";
+  input.type = "text";
+  input.value = value || "";
+  if (placeholderKey) input.placeholder = t(placeholderKey);
+  input.disabled = !topicsEditable();
+  const id = `topicField-${Math.random().toString(36).slice(2, 10)}`;
+  input.id = id;
+  label.setAttribute("for", id);
+  input.addEventListener("input", () => onInput(input.value));
+  field.append(label, input);
+  return field;
+}
+
+function renderTopicRows() {
+  topicsRows.replaceChildren();
+  if (!topicPlanDraft) return;
+  if (!topicPlanDraft.topics.length) {
+    const empty = document.createElement("div");
+    empty.className = "topics-empty";
+    empty.textContent = t("topics.empty");
+    topicsRows.appendChild(empty);
+    return;
+  }
+  topicPlanDraft.topics.forEach((row) => {
+    const card = document.createElement("div");
+    card.className = "topic-row";
+
+    const head = document.createElement("div");
+    head.className = "topic-row-head";
+    const slugField = buildTopicSlugField(row);
+    const remove = document.createElement("button");
+    remove.className = "btn reject";
+    remove.type = "button";
+    remove.textContent = t("topics.remove");
+    remove.disabled = !topicsEditable();
+    remove.addEventListener("click", () => removeTopicRow(row));
+    head.append(slugField.field, remove);
+
+    const fields = document.createElement("div");
+    fields.className = "topic-fields";
+    fields.appendChild(buildTopicField("topics.nameRu", row.label_ru, null, (value) => {
+      row.label_ru = value;
+      // A row that has never been saved still owns its slug, so the identifier
+      // keeps tracking the name -- until the moderator types one themselves, which
+      // sets `slug_touched` and makes their value authoritative. A saved row's slug
+      // is immutable: material already published under it must keep resolving.
+      if (row.is_new && !row.slug_touched) {
+        row.slug = uniqueTopicSlug(slugifyTopic(value), row);
+        slugField.sync();
+        retargetScheduleForRow(row);
+      }
+      renderTopicSchedule();
+    }));
+    fields.appendChild(buildTopicField("topics.nameEn", row.label_en, "topics.nameEnPlaceholder", (value) => {
+      row.label_en = value;
+      renderTopicSchedule();
+    }));
+    const keywords = buildTopicField("topics.keywords", row.keywords.join(", "), null, (value) => {
+      row.keywords = value.split(",").map((word) => word.trim()).filter(Boolean);
+    });
+    keywords.classList.add("wide");
+    fields.appendChild(keywords);
+
+    card.append(head, fields);
+    topicsRows.appendChild(card);
+  });
+}
+
+function buildTopicSlugField(row) {
+  const locked = !row.is_new;
+  const field = document.createElement("div");
+  field.className = "topic-field topic-slug-field";
+  const label = document.createElement("label");
+  label.className = "label";
+  label.textContent = t("topics.slug");
+  const input = document.createElement("input");
+  input.className = "auth-input";
+  input.type = "text";
+  input.value = row.slug || "";
+  input.spellcheck = false;
+  input.autocapitalize = "none";
+  input.disabled = locked || !topicsEditable();
+  const id = `topicSlug-${Math.random().toString(36).slice(2, 10)}`;
+  input.id = id;
+  label.setAttribute("for", id);
+
+  const hint = document.createElement("p");
+  hint.className = "topic-slug-hint";
+  hint.id = `${id}-hint`;
+  input.setAttribute("aria-describedby", hint.id);
+
+  function refreshHint() {
+    const problem = locked ? "" : topicSlugProblem(row.slug, row);
+    // A locked row explains why it cannot change; an editable one shows the
+    // constraint until it is broken, then the specific breach.
+    hint.textContent = locked ? t("topics.slugLocked") : (problem || t("topics.slugHint"));
+    hint.classList.toggle("is-error", Boolean(problem));
+    input.setAttribute("aria-invalid", String(Boolean(problem)));
+  }
+
+  function sync() {
+    input.value = row.slug || "";
+    refreshHint();
+  }
+
+  input.addEventListener("input", () => {
+    row.slug_touched = true;
+    const previous = row.slug;
+    row.slug = input.value.trim().toLowerCase();
+    // Keep the week schedule pointing at this row while its identifier changes,
+    // so a rename cannot silently drop the topic off a weekday.
+    scheduledWeekdays().forEach((day) => {
+      if (topicPlanDraft.schedule[day] === previous) {
+        topicPlanDraft.schedule[day] = row.slug;
+      }
+    });
+    // Only the hint is repainted while typing. Writing the normalised value back
+    // into the box on every keystroke would drag the caret to the end, so an
+    // edit in the middle of an identifier became impossible.
+    refreshHint();
+    renderTopicSchedule();
+  });
+
+  // Leaving the field is where the value is normalised on screen, so what the
+  // moderator sees is exactly what will be sent.
+  input.addEventListener("change", sync);
+
+  sync();
+  field.append(label, input, hint);
+  return { field, sync };
+}
+
+function retargetScheduleForRow(row) {
+  // The row's slug just changed under an assignment that still names the old one.
+  const known = new Set(topicPlanDraft.topics.map((item) => item.slug));
+  scheduledWeekdays().forEach((day) => {
+    if (!known.has(topicPlanDraft.schedule[day])) {
+      topicPlanDraft.schedule[day] = row.slug;
+    }
+  });
+}
+
+function renderTopicSchedule() {
+  topicsSchedule.replaceChildren();
+  if (!topicPlanDraft) return;
+  scheduledWeekdays().forEach((day) => {
+    const wrapper = document.createElement("div");
+    wrapper.className = "topics-schedule-row";
+    const label = document.createElement("label");
+    label.className = "label";
+    label.textContent = weekdayName(day);
+    const select = document.createElement("select");
+    select.className = "auth-input";
+    select.id = `topicsScheduleDay${day}`;
+    label.setAttribute("for", select.id);
+    select.disabled = !topicsEditable() || !topicPlanDraft.topics.length;
+    topicPlanDraft.topics.forEach((row) => {
+      const option = document.createElement("option");
+      option.value = row.slug;
+      option.textContent = topicRowLabel(row);
+      option.selected = row.slug === topicPlanDraft.schedule[day];
+      select.appendChild(option);
+    });
+    select.addEventListener("change", () => {
+      topicPlanDraft.schedule[day] = select.value;
+    });
+    wrapper.append(label, select);
+    topicsSchedule.appendChild(wrapper);
+  });
+}
+
+function formatPlanStamp(value) {
+  if (!value) return "";
+  // `updated_at` is a naive UTC stamp, as every other timestamp the service stores.
+  const parsed = new Date(`${value}Z`);
+  if (Number.isNaN(parsed.getTime())) return String(value);
+  return parsed.toLocaleString(dateLocale(), { dateStyle: "medium", timeStyle: "short" });
+}
+
+function renderTopicsHint() {
+  if (!isModeratorAuthorized) {
+    topicsHint.textContent = t("topics.authRequired");
+    return;
+  }
+  if (!topicPlanMeta) {
+    topicsHint.textContent = t("topics.loadFailed");
+    return;
+  }
+  if (!topicPlanMeta.is_custom) {
+    topicsHint.textContent = t("topics.hintDefault");
+    return;
+  }
+  topicsHint.textContent = t("topics.hintCustom", {
+    actor: topicPlanMeta.updated_by || "n/a",
+    stamp: formatPlanStamp(topicPlanMeta.updated_at) || "n/a",
+  });
+}
+
+function renderTopicPlan() {
+  const editable = topicsEditable();
+  [addTopicBtn, saveTopicsBtn, resetTopicsBtn].forEach((node) => {
+    node.disabled = !editable;
+    node.setAttribute("aria-disabled", String(!editable));
+  });
+  renderTopicRows();
+  renderTopicSchedule();
+  renderTopicsHint();
+}
+
+function adoptTopicPlan(data) {
+  topicPlanMeta = data || null;
+  if (!data) {
+    topicPlanDraft = null;
+    topicsRows.replaceChildren();
+    topicsSchedule.replaceChildren();
+    renderTopicPlan();
+    return;
+  }
+  topicPlanDraft = {
+    topics: (data.topics || []).map((row) => ({
+      slug: row.slug,
+      label_ru: row.label_ru || "",
+      label_en: row.label_en || "",
+      keywords: Array.isArray(row.keywords) ? row.keywords.slice() : [],
+      is_new: false,
+    })),
+    schedule: {},
+  };
+  const known = new Set(topicPlanDraft.topics.map((row) => row.slug));
+  const fallback = topicPlanDraft.topics.length ? topicPlanDraft.topics[0].slug : "";
+  ((data.weekdays) || []).forEach((item) => {
+    const day = Number(item.weekday);
+    const slug = (data.schedule || {})[String(day)];
+    topicPlanDraft.schedule[day] = known.has(slug) ? slug : fallback;
+  });
+  renderTopicPlan();
+}
+
+function addTopicRow() {
+  if (!topicPlanDraft || !topicsEditable()) return;
+  const row = {
+    slug: uniqueTopicSlug("topic", null),
+    label_ru: "",
+    label_en: "",
+    keywords: [],
+    is_new: true,
+  };
+  const wasEmpty = topicPlanDraft.topics.length === 0;
+  topicPlanDraft.topics.push(row);
+  if (wasEmpty) {
+    scheduledWeekdays().forEach((day) => {
+      topicPlanDraft.schedule[day] = row.slug;
+    });
+  }
+  renderTopicRows();
+  renderTopicSchedule();
+}
+
+function removeTopicRow(row) {
+  if (!topicPlanDraft || !topicsEditable()) return;
+  if (topicPlanDraft.topics.length <= 1) {
+    showToast(t("topics.removeLast"), "error");
+    return;
+  }
+  // Removing a topic a weekday still points at would leave the plan inconsistent,
+  // so the day has to be reassigned first -- and the message says which day.
+  const days = scheduledWeekdays().filter((day) => topicPlanDraft.schedule[day] === row.slug);
+  if (days.length) {
+    showToast(
+      t("topics.removeBlocked", {
+        label: topicRowLabel(row),
+        days: days.map((day) => weekdayName(day)).join(", "),
+      }),
+      "error",
+    );
+    return;
+  }
+  topicPlanDraft.topics = topicPlanDraft.topics.filter((item) => item !== row);
+  renderTopicRows();
+  renderTopicSchedule();
+}
+
+async function loadTopicPlan() {
+  if (!isModeratorAuthorized) {
+    adoptTopicPlan(null);
+    return;
+  }
+  try {
+    adoptTopicPlan(await apiFetch("/api/moderation/topics"));
+  } catch (error) {
+    adoptTopicPlan(null);
+    reportLoadFailure(error);
+  }
+}
+
+function topicPlanPayload() {
+  return {
+    topics: topicPlanDraft.topics.map((row) => ({
+      slug: row.slug,
+      label_ru: row.label_ru.trim(),
+      label_en: row.label_en.trim(),
+      keywords: row.keywords,
+    })),
+    schedule: Object.fromEntries(
+      scheduledWeekdays().map((day) => [String(day), topicPlanDraft.schedule[day]]),
+    ),
+  };
+}
+
+async function saveTopicPlan() {
+  if (topicsSaveInFlight || !topicPlanDraft) return;
+  if (!topicPlanDraft.topics.length) {
+    showToast(t("topics.nothingToSave"), "error");
+    return;
+  }
+  if (topicPlanHasSlugProblem()) {
+    showToast(t("topics.slugFixFirst"), "error");
+    return;
+  }
+  const payload = topicPlanPayload();
+  topicsSaveInFlight = true;
+  renderTopicPlan();
+  try {
+    const data = await apiFetch("/api/moderation/topics", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    topicsSaveInFlight = false;
+    adoptTopicPlan(data);
+    showToast(t("topics.saved"), "success");
+  } catch (error) {
+    topicsSaveInFlight = false;
+    // The edits stay on screen so the moderator can fix what the server named.
+    renderTopicPlan();
+    showToast(t("topics.saveFailed", { detail: error.message }), "error");
+  }
+}
+
+async function resetTopicPlan() {
+  if (topicsSaveInFlight) return;
+  topicsSaveInFlight = true;
+  renderTopicPlan();
+  try {
+    const data = await apiFetch("/api/moderation/topics/reset", {
+      method: "POST",
+      body: "{}",
+    });
+    topicsSaveInFlight = false;
+    adoptTopicPlan(data);
+    showToast(t("topics.resetDone"), "success");
+  } catch (error) {
+    topicsSaveInFlight = false;
+    renderTopicPlan();
+    showToast(t("topics.resetFailed", { detail: error.message }), "error");
+  }
+}
+
+function setReviewStatus(text, isError = false) {
+  reviewAgainStatus.textContent = text;
+  reviewAgainStatus.classList.toggle("is-error", Boolean(isError));
+}
+
+function reportReviewOutcome(data) {
+  const rounds = data.rounds || 0;
+  const verdict = data.verdict || "n/a";
+  const parts = [
+    t(data.body_changed ? "reviewAgain.revised" : "reviewAgain.unchanged", { rounds, verdict }),
+  ];
+  if (data.fact_check_ran) parts.push(t("reviewAgain.factCheck"));
+  if (data.translation_error) {
+    parts.push(t("reviewAgain.translationBehind", { detail: data.translation_error }));
+  }
+  const summary = parts.join(" ");
+  setReviewStatus(summary, Boolean(data.translation_error));
+  showToast(summary, data.translation_error ? "error" : "success");
+}
+
+async function runExtraReviewCycles() {
+  const rounds = Number.parseInt(reviewRoundsInput.value, 10);
+  if (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_REVIEW_ROUNDS) {
+    setReviewStatus(t("reviewAgain.range", { max: MAX_REVIEW_ROUNDS }), true);
+    return;
+  }
+  // Each round is two provider calls, so the wait is long enough to need saying.
+  setReviewStatus(t("reviewAgain.running", { rounds }));
+  try {
+    await submitModeration("review", { rounds });
+  } catch (error) {
+    setReviewStatus(t("reviewAgain.failed", { detail: error.message }), true);
+  }
+}
+
+function setEditStatus(message, isError = false) {
+  if (draftEditor) draftEditor.setStatus(message, isError);
+  else if (editStatus) {
+    editStatus.textContent = message;
+    editStatus.classList.toggle("is-error", Boolean(isError));
+  }
+}
+
+function createCorrectionEditor(config) {
+  const fields = config.fields;
+  const hintKey = config.hintKey || "edit.hint";
+  const coverHistoryKey = config.coverHistoryKey || "edit.coverHistory";
+  const coverHistoryEmptyKey = config.coverHistoryEmptyKey || "edit.coverHistoryEmpty";
+  let editFormSnapshot = null;
+  let editFormDraftId = null;
+  let editInFlight = false;
+  let coverHistoryItems = null;
+  let savedCoverImageId = null;
+  let pendingCoverImageId = null;
+
+  function setStatus(message, isError = false) {
+    fields.status.textContent = message;
+    fields.status.classList.toggle("is-error", Boolean(isError));
+  }
+
+  function editSnapshotOf(draft) {
+    return {
+      bodyRu: String((draft && draft.body_ru) || ""),
+      bodyEn: String((draft && draft.body_en) || ""),
+      textGuidance: String((draft && draft.text_guidance) || ""),
+      imageGuidance: String((draft && draft.image_guidance) || ""),
+      // The field is for the prompt a moderator writes, so it shows their own
+      // override when there is one. Falling back to the model's prompt would
+      // turn a machine-written prompt into a moderator override the moment the
+      // form was saved -- silently pinning every later cover to it.
+      imagePrompt: String((draft && draft.image_prompt_override) || ""),
+    };
+  }
+
+  function currentEditForm() {
+    return {
+      bodyRu: fields.bodyRu.value,
+      bodyEn: fields.bodyEn.value,
+      textGuidance: fields.textGuidance.value,
+      imageGuidance: fields.imageGuidance.value,
+      imagePrompt: fields.imagePrompt.value,
+    };
+  }
+
+  function applyEditSnapshot(snapshot) {
+    fields.bodyRu.value = snapshot.bodyRu;
+    fields.bodyEn.value = snapshot.bodyEn;
+    fields.textGuidance.value = snapshot.textGuidance;
+    fields.imageGuidance.value = snapshot.imageGuidance;
+    fields.imagePrompt.value = snapshot.imagePrompt;
+  }
+
+  function coverSelectionIsDirty() {
+    return pendingCoverImageId !== savedCoverImageId;
+  }
+
+  function coverItemById(imageId) {
+    if (!Array.isArray(coverHistoryItems) || imageId == null) return null;
+    return coverHistoryItems.find((item) => item.image_id === imageId) || null;
+  }
+
+  function editFormIsDirty() {
+    if (coverSelectionIsDirty()) return true;
+    if (!editFormSnapshot) return false;
+    const current = currentEditForm();
+    const fieldsDirty = Object.keys(editFormSnapshot).some(
+      (key) => current[key] !== editFormSnapshot[key],
+    );
+    const togglesDirty = fields.runReview.checked || fields.regenerateImage.checked;
+    return fieldsDirty || togglesDirty;
+  }
+
+  function syncEditSaveState(draft) {
+    const target = draft || config.getMaterial();
+    const actions = new Set(
+      target && Array.isArray(target.allowed_actions) ? target.allowed_actions : [],
+    );
+    const canEdit = !config.isBusy() && !editInFlight && actions.has("edit");
+    const dirty = editFormIsDirty();
+    const saveDisabled = !canEdit || !dirty;
+    fields.saveBtn.disabled = saveDisabled;
+    fields.saveBtn.setAttribute("aria-disabled", String(saveDisabled));
+    fields.saveBtn.setAttribute("aria-busy", String(editInFlight));
+    fields.saveBtn.title = canEdit && !dirty ? t("edit.saveIdle") : "";
+    fields.revertBtn.disabled = saveDisabled;
+    fields.revertBtn.setAttribute("aria-disabled", String(saveDisabled));
+  }
+
+  function renderDraftEditor(draft) {
+    const snapshot = editSnapshotOf(draft);
+    const draftId = draft ? config.ownerIdOf(draft) : null;
+    const sameDraft = draftId !== null && draftId === editFormDraftId;
+    // A different draft always reloads the form; the same draft only when the
+    // reader has not started typing into it.
+    if (!sameDraft) {
+      savedCoverImageId = null;
+      pendingCoverImageId = null;
+      fields.runReview.checked = false;
+      fields.regenerateImage.checked = false;
+    }
+    if (!sameDraft || !editFormIsDirty()) {
+      applyEditSnapshot(snapshot);
+      setStatus(t(hintKey));
+    }
+    editFormDraftId = draftId;
+    editFormSnapshot = snapshot;
+    // Redraw what is already known before the request goes out, so a refresh
+    // after a cover switch does not blank the gallery for a round trip.
+    renderCoverHistory(sameDraft ? coverHistoryItems : null, draft);
+    void loadCoverHistory(draftId, draft);
+    syncEditSaveState(draft);
+  }
+
+  function promptSourceLabel(source) {
+    const key = `edit.promptSource.${source}`;
+    const label = t(key);
+    return label === key ? source : source;
+  }
+
+  function renderCoverHistory(items, draft) {
+    coverHistoryItems = items;
+    fields.gallery.replaceChildren();
+    if (items === null || !items.length) {
+      fields.galleryStatus.textContent = t(coverHistoryEmptyKey);
+      fields.galleryStatus.classList.remove("is-error");
+      syncEditSaveState(draft);
+      return;
+    }
+    const currentItem = items.find((item) => item.is_current);
+    if (currentItem) savedCoverImageId = currentItem.image_id;
+    if (pendingCoverImageId == null) pendingCoverImageId = savedCoverImageId;
+    // Whether the moderator may change the cover at all. The server decides;
+    // this only keeps a button off a card that would answer 409.
+    const actions = new Set(
+      draft && Array.isArray(draft.allowed_actions) ? draft.allowed_actions : [],
+    );
+    const canSelect = actions.has("select_image") && !config.isBusy() && !editInFlight;
+    const pendingDirty = coverSelectionIsDirty();
+    items.forEach((item) => {
+      const card = document.createElement("div");
+      card.className = "cover-history-item";
+      const isPending = item.image_id === pendingCoverImageId;
+      const isSaved = Boolean(item.is_current);
+      if (isSaved && !pendingDirty) card.classList.add("is-current");
+      if (isPending && pendingDirty) card.classList.add("is-pending");
+      if (canSelect) card.classList.add("is-selectable");
+
+      const image = document.createElement("img");
+      image.src = item.image_url;
+      image.loading = "lazy";
+      image.alt = t(coverHistoryKey);
+      card.appendChild(image);
+
+      const meta = document.createElement("div");
+      meta.className = "cover-history-meta";
+      const parts = [formatDate(item.created_at)];
+      if (item.provider) parts.push(item.provider);
+      if (item.prompt_source) parts.push(promptSourceLabel(item.prompt_source));
+      meta.textContent = parts.join(" · ");
+      card.appendChild(meta);
+
+      const prompt = document.createElement("div");
+      prompt.className = "cover-history-prompt";
+      prompt.textContent = item.image_prompt || t("edit.coverPromptUnknown");
+      card.appendChild(prompt);
+
+      const actionsRow = document.createElement("div");
+      actionsRow.className = "cover-history-actions";
+      if (isPending && pendingDirty) {
+        const badge = document.createElement("span");
+        badge.className = "cover-history-badge is-pending";
+        badge.textContent = t("edit.coverPending");
+        actionsRow.appendChild(badge);
+      } else if (isSaved && !pendingDirty) {
+        // A badge rather than a disabled button: the card the post is already
+        // wearing has nothing to offer, and a greyed-out control would read as
+        // something temporarily unavailable.
+        const badge = document.createElement("span");
+        badge.className = "cover-history-badge";
+        badge.textContent = t("edit.coverCurrent");
+        actionsRow.appendChild(badge);
+      } else {
+        if (isSaved) {
+          const badge = document.createElement("span");
+          badge.className = "cover-history-badge";
+          badge.textContent = t("edit.coverCurrent");
+          actionsRow.appendChild(badge);
+        }
+        const pick = document.createElement("button");
+        pick.type = "button";
+        pick.className = "btn approve";
+        pick.textContent = t("edit.coverUse");
+        pick.disabled = !canSelect;
+        pick.setAttribute("aria-disabled", String(pick.disabled));
+        pick.addEventListener("click", (event) => {
+          event.stopPropagation();
+          previewCover(item.image_id);
+        });
+        actionsRow.appendChild(pick);
+      }
+      if (item.image_prompt) {
+        const use = document.createElement("button");
+        use.type = "button";
+        use.className = "btn";
+        use.dataset.coverPrompt = "true";
+        use.textContent = t("edit.coverUsePrompt");
+        use.addEventListener("click", (event) => {
+          event.stopPropagation();
+          fields.imagePrompt.value = item.image_prompt;
+          setStatus(t("edit.coverPromptTaken"));
+          syncEditSaveState(draft);
+        });
+        actionsRow.appendChild(use);
+      }
+      card.appendChild(actionsRow);
+      if (canSelect) {
+        // The picture is clickable so a mouse user need not hunt for the
+        // button, but the card itself is not a second button: a nested
+        // control would steal the keyboard and read as two actions.
+        // Keyboard users activate «Сделать обложкой»; badge-only cards
+        // (saved / pending, no inner button) keep role=button.
+        card.addEventListener("click", (event) => {
+          if (event.target.closest("button")) return;
+          previewCover(item.image_id);
+        });
+        if (!actionsRow.querySelector("button")) {
+          card.setAttribute("role", "button");
+          card.tabIndex = 0;
+          card.addEventListener("keydown", (event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              previewCover(item.image_id);
+            }
+          });
+        }
+      }
+      fields.gallery.appendChild(card);
+    });
+    const current = items.filter((item) => item.is_current).length;
+    fields.galleryStatus.textContent = t(
+      current ? "edit.coverHistoryCount" : "edit.coverHistoryCountNoCurrent",
+      { count: items.length },
+    );
+    fields.galleryStatus.classList.remove("is-error");
+    syncEditSaveState(draft);
+  }
+
+  function previewCover(imageId) {
+    if (config.isBusy() || editInFlight) return;
+    const draft = config.getMaterial();
+    const actions = new Set(
+      draft && Array.isArray(draft.allowed_actions) ? draft.allowed_actions : [],
+    );
+    if (!actions.has("select_image")) return;
+    const item = coverItemById(imageId);
+    if (!item) return;
+    pendingCoverImageId = imageId;
+    if (fields.regenerateImage.checked) fields.regenerateImage.checked = false;
+    config.applyHero(item.image_url, config.coverAlt(draft));
+    if (config.warningEl && coverSelectionIsDirty()) {
+      config.warningEl.classList.add("hidden");
+      config.warningEl.textContent = "";
+    }
+    renderCoverHistory(coverHistoryItems, draft);
+    setStatus(
+      coverSelectionIsDirty() ? t("edit.coverPreviewed") : t(hintKey),
+    );
+  }
+
+  async function persistPendingCover() {
+    if (!coverSelectionIsDirty()) return true;
+    const selectedDraftId = config.getSelectedId();
+    if (!selectedDraftId || pendingCoverImageId == null) return true;
+    const imageId = pendingCoverImageId;
+    const data = await apiFetch(
+      `${config.apiRoot}/${encodeURIComponent(selectedDraftId)}/select-image`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          request_id: `${config.selectRequestPrefix}-${Date.now()}`,
+          image_id: imageId,
+          comment_text: config.commentValue(),
+        }),
+      },
+    );
+    savedCoverImageId = imageId;
+    pendingCoverImageId = imageId;
+    if (Array.isArray(coverHistoryItems)) {
+      coverHistoryItems = coverHistoryItems.map((item) => ({
+        ...item,
+        is_current: item.image_id === imageId,
+      }));
+    }
+    const selected = config.getMaterial();
+    if (selected && data.image_url) selected.image_url = data.image_url;
+    return true;
+  }
+
+  async function loadCoverHistory(draftId, draft) {
+    if (!draftId) {
+      renderCoverHistory(null, null);
+      return;
+    }
+    try {
+      const data = await apiFetch(
+        `${config.apiRoot}/${encodeURIComponent(draftId)}/images`,
+      );
+      // The selection may have moved on while the request was in flight; a late
+      // answer must not repaint the gallery of a draft nobody is looking at.
+      const selectedDraftId = config.getSelectedId();
+      if (draftId !== selectedDraftId) return;
+      renderCoverHistory(Array.isArray(data.items) ? data.items : [], draft);
+    } catch (error) {
+      const selectedDraftId = config.getSelectedId();
+      if (draftId !== selectedDraftId) return;
+      fields.gallery.replaceChildren();
+      fields.galleryStatus.textContent = t("edit.coverHistoryFailed", {
+        detail: error.message,
+      });
+      fields.galleryStatus.classList.add("is-error");
+    }
+  }
+
+  // A body is never legitimately empty, so a blank field means "not editing
+  // this one"; a recommendation can be empty, and blank is how it is withdrawn.
+  // The two therefore travel differently: an untouched body is omitted, an
+  // emptied recommendation is sent as "".
+  function bodyFieldForSave(value, stored) {
+    const next = value.trim();
+    if (!next || next === stored.trim()) return null;
+    return next;
+  }
+
+  function noteFieldForSave(value, stored) {
+    const next = value.trim();
+    return next === stored.trim() ? null : next;
+  }
+
+  async function saveDraftEdits() {
+    if (config.isBusy() || editInFlight) return;
+    if (!config.getSelectedId()) {
+      showToast(config.selectFirstMessage(), "error");
+      return;
+    }
+    if (!editFormIsDirty()) {
+      setStatus(t("edit.nothingToSave"), true);
+      return;
+    }
+    const snapshot = editFormSnapshot || editSnapshotOf(null);
+    const form = currentEditForm();
+    const rounds = Number.parseInt(config.roundsValue(), 10);
+    const runReview = fields.runReview.checked;
+    if (runReview && (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_REVIEW_ROUNDS)) {
+      setStatus(t("reviewAgain.range", { max: MAX_REVIEW_ROUNDS }), true);
+      return;
+    }
+    const payload = {
+      request_id: `${config.editRequestPrefix}-${Date.now()}`,
+      comment_text: config.commentValue(),
+      body_ru: bodyFieldForSave(form.bodyRu, snapshot.bodyRu),
+      body_en: bodyFieldForSave(form.bodyEn, snapshot.bodyEn),
+      text_guidance: noteFieldForSave(form.textGuidance, snapshot.textGuidance),
+      image_guidance: noteFieldForSave(form.imageGuidance, snapshot.imageGuidance),
+      image_prompt: noteFieldForSave(form.imagePrompt, snapshot.imagePrompt),
+      run_review: runReview,
+      rounds: Number.isInteger(rounds) ? rounds : 1,
+      regenerate_image: fields.regenerateImage.checked,
+    };
+    const touched = [
+      payload.body_ru,
+      payload.body_en,
+      payload.text_guidance,
+      payload.image_guidance,
+      payload.image_prompt,
+    ].some((value) => value !== null);
+    const coverDirty = coverSelectionIsDirty();
+    if (!touched && !runReview && !payload.regenerate_image && !coverDirty) {
+      setStatus(t("edit.nothingToSave"), true);
+      return;
+    }
+    const needsEdit = touched || runReview || payload.regenerate_image;
+    editInFlight = true;
+    config.setBusy(true);
+    setStatus(
+      runReview ? t("edit.savingWithReview", { rounds: payload.rounds }) : t("edit.saving"),
+    );
+    try {
+      if (coverDirty) {
+        setStatus(t("edit.coverSwitching"));
+        await persistPendingCover();
+      }
+      let data = { ok: true, body_changed: false };
+      if (needsEdit) {
+        data = await apiFetch(
+          `${config.apiRoot}/${encodeURIComponent(config.getSelectedId())}/edit`,
+          { method: "POST", body: JSON.stringify(payload) },
+        );
+      }
+      // The save is authoritative from here on, so the form is no longer dirty
+      // relative to it and the redraw below may refill every field.
+      editFormSnapshot = null;
+      config.clearComment();
+      fields.runReview.checked = false;
+      fields.regenerateImage.checked = false;
+      await config.onSaved(data, { needsEdit });
+      const failed = data.ok === false;
+      const summary = data.message
+        || (needsEdit
+          ? t(data.body_changed ? "edit.saved" : "edit.savedNoChange")
+          : t("edit.coverSwitched"));
+      setStatus(summary, failed);
+      showToast(summary, failed ? "error" : "success");
+    } catch (error) {
+      const coverStillDirty = coverSelectionIsDirty();
+      const coverFailed = coverStillDirty && error && /cover|image|select/i.test(String(error.message || ""));
+      const message = coverStillDirty && !needsEdit
+        ? t("edit.coverSwitchFailed", { detail: error.message })
+        : (coverFailed
+          ? t("edit.coverSwitchFailed", { detail: error.message })
+          : t("edit.failed", { detail: error.message }));
+      setStatus(message, true);
+      showToast(message, "error");
+    } finally {
+      editInFlight = false;
+      config.setBusy(false);
+    }
+  }
+
+  function revertDraftEdits() {
+    if (!editFormSnapshot && !coverSelectionIsDirty()) return;
+    if (editFormSnapshot) applyEditSnapshot(editFormSnapshot);
+    fields.runReview.checked = false;
+    fields.regenerateImage.checked = false;
+    pendingCoverImageId = savedCoverImageId;
+    const draft = config.getMaterial();
+    const saved = coverItemById(savedCoverImageId);
+    if (saved) {
+      config.applyHero(saved.image_url, config.coverAlt(draft));
+    } else if (draft) {
+      config.applyHero(draft.image_url, config.coverAlt(draft));
+    }
+    renderCoverHistory(coverHistoryItems, draft);
+    setStatus(t("edit.reverted"));
+    syncEditSaveState(draft);
+  }
+
+  async function flushPendingCoverForDecision() {
+    if (!coverSelectionIsDirty()) return;
+    setStatus(t("edit.coverSwitching"));
+    await persistPendingCover();
+    const draft = config.getMaterial();
+    renderCoverHistory(coverHistoryItems, draft);
+  }
+
+  function disableForm(disabled) {
+    [
+      fields.bodyRu, fields.bodyEn, fields.textGuidance, fields.imageGuidance,
+      fields.imagePrompt, fields.runReview, fields.regenerateImage,
+    ].forEach((node) => {
+      node.disabled = disabled;
+      node.setAttribute("aria-disabled", String(disabled));
+    });
+  }
+
+  function bind() {
+    fields.saveBtn.addEventListener("click", () => saveDraftEdits());
+    fields.revertBtn.addEventListener("click", () => revertDraftEdits());
+    [
+      fields.bodyRu, fields.bodyEn, fields.textGuidance, fields.imageGuidance, fields.imagePrompt,
+    ].forEach((node) => {
+      node.addEventListener("input", () => syncEditSaveState());
+    });
+    fields.runReview.addEventListener("change", () => syncEditSaveState());
+    fields.regenerateImage.addEventListener("change", () => {
+      if (fields.regenerateImage.checked && coverSelectionIsDirty()) {
+        pendingCoverImageId = savedCoverImageId;
+        const draft = config.getMaterial();
+        const saved = coverItemById(savedCoverImageId);
+        if (saved) {
+          config.applyHero(saved.image_url, config.coverAlt(draft));
+        }
+        renderCoverHistory(coverHistoryItems, draft);
+      }
+      syncEditSaveState();
+    });
+  }
+
+  function heroCoverUrl(draft) {
+    const pendingItem = coverSelectionIsDirty() && Array.isArray(coverHistoryItems)
+      ? coverHistoryItems.find((item) => item.image_id === pendingCoverImageId)
+      : null;
+    return (pendingItem && pendingItem.image_url) || (draft && draft.image_url) || "";
+  }
+
+  function ownerChanged(draftId) {
+    if (draftId !== editFormDraftId) {
+      savedCoverImageId = null;
+      pendingCoverImageId = null;
+    }
+  }
+
+  return {
+    setStatus,
+    syncSaveState: syncEditSaveState,
+    render: renderDraftEditor,
+    save: saveDraftEdits,
+    revert: revertDraftEdits,
+    persistPendingCover,
+    flushPendingCoverForDecision,
+    coverSelectionIsDirty,
+    disableForm,
+    bind,
+    heroCoverUrl,
+    ownerChanged,
+    isInFlight: () => editInFlight,
+  };
+}
+
+function syncEditSaveState(draft) {
+  if (draftEditor) draftEditor.syncSaveState(draft);
+}
+
+function renderDraftEditor(draft) {
+  if (draftEditor) draftEditor.render(draft);
+}
+
+async function flushPendingCoverForDecision() {
+  if (draftEditor) await draftEditor.flushPendingCoverForDecision();
+}
+
+async function saveDraftEdits() {
+  if (draftEditor) await draftEditor.save();
+}
+
+function revertDraftEdits() {
+  if (draftEditor) draftEditor.revert();
+}
+
+function coverSelectionIsDirty() {
+  return Boolean(draftEditor && draftEditor.coverSelectionIsDirty());
+}
+
+async function submitModeration(action, extras = null) {
+  if (actionInFlight) return;
+  if (!selectedDraftId) {
+    showToast(t("desk.selectFirst"), "error");
+    return;
+  }
+  const payload = {
+    request_id: `web-${action}-${Date.now()}`,
+    comment_text: commentInput.value.trim() || null,
+    ...(extras || {}),
+  };
+  setActionBusy(true);
+  try {
+    if (
+      action === "approve"
+      || action === "regenerate"
+      || action === "regenerate_image"
+      || action === "regenerate_translation"
+      || action === "review"
+    ) {
+      await flushPendingCoverForDecision();
+    }
+    const path = actionPaths[action] || action;
+    const data = await apiFetch(`/api/moderation/${encodeURIComponent(selectedDraftId)}/${path}`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    if (data.effective_draft_id && data.effective_draft_id !== selectedDraftId) {
+      selectedDraftId = data.effective_draft_id;
+    }
+    // A decision changes the day's state counters, so the index is refreshed
+    // alongside the queue. The selected day itself is deliberately kept.
+    await loadDeskDates();
+    await loadPendingDrafts();
+    await loadPublicWeek(currentWeekKey);
+    await loadPipeline();
+    commentInput.value = "";
+    const messages = {
+      approve: "Draft approved.",
+      reject: "Draft rejected.",
+      regenerate: "A new variant was generated.",
+      regenerate_image: "A new cover was generated; the text is unchanged.",
+      reopen: "Draft reopened.",
+      unpublish: "Story unpublished.",
+      hide: "Story hidden from the public site.",
+      restore: "Story restored on the public site.",
+    };
+    if (action === "review") {
+      reportReviewOutcome(data);
+    } else {
+      showToast(messages[action] || "Action completed.", "success");
+    }
+  } catch (error) {
+    showToast(t("desk.actionFailed", { detail: error.message }), "error");
+  } finally {
+    setActionBusy(false);
+  }
+}
+
+async function generateDraftNow(allowSkippedDay = false) {
+  if (actionInFlight) return;
+  generationInFlight = true;
+  setActionBusy(true);
+  showToast(t("desk.generateStarted"), "info");
+  try {
+    const data = await apiFetch("/api/moderation/generate", {
+      method: "POST",
+      body: JSON.stringify({ allow_skipped_day: allowSkippedDay }),
+    });
+    selectedDraftId = data.draft_id || selectedDraftId;
+    // The new draft is filed under today, so the desk follows it there rather
+    // than leaving the moderator staring at the day they were browsing.
+    await loadDeskDates();
+    if (deskToday) deskSelectedDate = deskToday;
+    renderDeskDateNav();
+    await loadPendingDrafts();
+    showToast(
+      data.previous_draft_id
+        ? "New draft generated. The previous version is kept as superseded."
+        : "Draft generated and queued for moderation.",
+      "success",
+    );
+  } catch (error) {
+    // Saturday carries no scheduled post: offer the explicit manual off-schedule run.
+    if (!allowSkippedDay && /daily post is not scheduled for/.test(error.message)) {
+      generationInFlight = false;
+      setActionBusy(false);
+      const confirmed = window.confirm(
+        `${error.message}.\n\n${t("desk.skippedDayConfirm")}`,
+      );
+      if (confirmed) {
+        await generateDraftNow(true);
+        return;
+      }
+      showToast(t("desk.generateCancelled"), "info");
+      await loadPipeline();
+      return;
+    }
+    showToast(t("desk.generateFailed", { detail: error.message }), "error");
+  } finally {
+    generationInFlight = false;
+    setActionBusy(false);
+  }
+  await loadPipeline();
+}
+
+async function submitPublishNow() {
+  if (actionInFlight) return;
+  if (!selectedDraftId) {
+    showToast(t("desk.selectFirst"), "error");
+    return;
+  }
+  setActionBusy(true);
+  try {
+    await flushPendingCoverForDecision();
+    await apiFetch(`/api/moderation/${encodeURIComponent(selectedDraftId)}/publish`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    await loadDeskDates();
+    await loadPendingDrafts();
+    await loadPublicWeek(currentWeekKey);
+    await loadPipeline();
+    showToast(t("desk.published"), "success");
+  } catch (error) {
+    showToast(t("desk.publishFailed", { detail: error.message }), "error");
+  } finally {
+    setActionBusy(false);
+  }
+}
+
+async function submitSchedule() {
+  if (actionInFlight) return;
+  if (!selectedDraftId) {
+    showToast(t("desk.selectFirst"), "error");
+    return;
+  }
+  const publishAt = scheduleAtInput.value.trim();
+  if (!publishAt) {
+    showToast(t("schedule.missingValue"), "error");
+    scheduleAtInput.focus();
+    return;
+  }
+  setActionBusy(true);
+  try {
+    // The value is service local time, exactly as the label states; the backend
+    // reads it in TIMEZONE, so the browser's own zone never enters the round trip.
+    const data = await apiFetch(`/api/moderation/${encodeURIComponent(selectedDraftId)}/schedule`, {
+      method: "POST",
+      body: JSON.stringify({
+        publish_at: publishAt,
+        request_id: `web-schedule-${Date.now()}`,
+        comment_text: commentInput.value.trim() || null,
+      }),
+    });
+    scheduleInputDirty = false;
+    commentInput.value = "";
+    await loadPendingDrafts();
+    await loadDraftEvents(selectedDraftId);
+    await loadPipeline();
+    showToast(
+      t("schedule.saved", {
+        moment: formatScheduledMoment(data.scheduled_publish_at_local),
+        timezone: data.timezone || "",
+      }),
+      "success",
+    );
+  } catch (error) {
+    showToast(t("schedule.failed", { detail: error.message }), "error");
+  } finally {
+    setActionBusy(false);
+  }
+}
+
+async function submitUnschedule() {
+  if (actionInFlight) return;
+  if (!selectedDraftId) {
+    showToast(t("desk.selectFirst"), "error");
+    return;
+  }
+  setActionBusy(true);
+  try {
+    await apiFetch(`/api/moderation/${encodeURIComponent(selectedDraftId)}/unschedule`, {
+      method: "POST",
+      body: JSON.stringify({
+        request_id: `web-unschedule-${Date.now()}`,
+        comment_text: commentInput.value.trim() || null,
+      }),
+    });
+    scheduleInputDirty = false;
+    scheduleAtInput.value = "";
+    commentInput.value = "";
+    await loadPendingDrafts();
+    await loadDraftEvents(selectedDraftId);
+    await loadPipeline();
+    showToast(t("schedule.cancelled"), "success");
+  } catch (error) {
+    showToast(t("schedule.cancelFailed", { detail: error.message }), "error");
+  } finally {
+    setActionBusy(false);
+  }
+}
+
+function updateDigestButtons(digest) {
+  const actions = new Set(
+    digest && Array.isArray(digest.allowed_actions) ? digest.allowed_actions : [],
+  );
+  [
+    [digestApproveBtn, "approve"],
+    [digestPublishBtn, "publish"],
+    [digestRejectBtn, "reject"],
+    [digestUnpublishBtn, "unpublish"],
+    [digestHideBtn, "hide"],
+    [digestRestoreBtn, "restore"],
+    [digestReopenBtn, "reopen"],
+    [digestRegenerateBtn, "regenerate"],
+    [digestRegenerateImageBtn, "regenerate_image"],
+    [digestRegenerateTranslationBtn, "regenerate_translation"],
+    [digestReviewAgainBtn, "review"],
+  ].forEach(([button, action]) => {
+    const disabled = digestActionInFlight || !actions.has(action);
+    button.disabled = disabled;
+    button.setAttribute("aria-disabled", String(disabled));
+    button.setAttribute("aria-busy", String(digestActionInFlight));
+  });
+  const editDisabled = digestActionInFlight || !actions.has("edit");
+  if (digestEditor) {
+    digestEditor.disableForm(editDisabled);
+    digestEditor.syncSaveState(digest);
+  }
+}
+
+function setDigestBusy(busy) {
+  digestActionInFlight = busy;
+  updateDigestButtons(digestWeeks.find((item) => item.week_key === selectedDigestKey) || null);
+}
+
+function renderDigestDetails(digest) {
+  const label = document.getElementById("digestLabel");
+  const title = document.getElementById("digestTitle");
+  const meta = document.getElementById("digestMeta");
+  if (!digest) {
+    label.textContent = t("digest.none");
+    title.textContent = t("digest.title");
+    meta.textContent = "week: n/a";
+    applyDigestCover("", "");
+    digestImageWarning.classList.add("hidden");
+    digestImageWarning.textContent = "";
+    renderEditorialText(
+      document.getElementById("digestBody"),
+      "Select a week to review its Sunday digest.",
+    );
+    renderSourceLinks(
+      document.getElementById("digestSources"),
+      [],
+      "Select a week to review its sources.",
+    );
+    renderPromptLogs(
+      digestPromptLogs,
+      [],
+      t("digest.promptsEmpty"),
+    );
+    renderEditorialReview(digestEditorialReview, null);
+    digestHistoryBox.textContent = t("common.historyEmpty");
+    if (digestEditor) digestEditor.render(null);
+    updateDigestButtons(null);
+    void loadDigestSurfaces(null);
+    return;
+  }
+  label.textContent = `Digest ${digest.week_key}`;
+  title.textContent = localizedTitle(digest, "digest.title");
+  const state = digest.body_ru
+    ? `${digest.state || "unknown"} · site: ${digest.visibility || "unknown"}`
+    : "not built yet";
+  meta.textContent = `${digest.window_start} — ${digest.window_end} · ${state} · `
+    + `${digest.post_count} public posts · `
+    + `${digest.generated_by || digest.image_provider || "n/a"}`;
+  if (digestEditor) digestEditor.ownerChanged(digest.week_key);
+  const coverUrl = digestEditor ? digestEditor.heroCoverUrl(digest) : digest.image_url;
+  applyDigestCover(coverUrl, localizedTitle(digest, "digest.coverAlt"));
+  if (digestEditor && digestEditor.coverSelectionIsDirty()) {
+    digestImageWarning.classList.add("hidden");
+    digestImageWarning.textContent = "";
+  } else if (digest.image_fallback === "inherited_post_cover") {
+    const detail = digest.image_generation_error
+      ? t("digest.coverInheritedReason", { reason: digest.image_generation_error })
+      : "";
+    digestImageWarning.textContent = t("digest.coverInherited", { detail });
+    digestImageWarning.classList.remove("hidden");
+  } else if (digest.image_generation_error) {
+    digestImageWarning.textContent = t("digest.coverFailed", { reason: digest.image_generation_error });
+    digestImageWarning.classList.remove("hidden");
+  } else {
+    digestImageWarning.classList.add("hidden");
+    digestImageWarning.textContent = "";
+  }
+  const digestEdition = localizedBody(digest);
+  renderEditorialText(
+    document.getElementById("digestBody"),
+    digestEdition.text
+      || (digest.post_count ? t("digest.notBuilt") : t("digest.noPosts")),
+    digestEdition.text ? DIGEST_LEAD_LINES : 0,
+  );
+  renderSourceLinks(
+    document.getElementById("digestSources"),
+    digest.source_links,
+    t("common.sourcesMissing"),
+  );
+  renderPromptLogs(
+    digestPromptLogs,
+    digest.prompt_logs,
+    t("digest.promptsEmpty"),
+  );
+  renderEditorialReview(digestEditorialReview, digest.editorial_review, {
+    content_generation_error: digest.content_generation_error,
+    content_provider: digest.content_provider,
+  });
+  if (digestEditor) digestEditor.render(digest);
+  updateDigestButtons(digest);
+  // A week that has no digest yet has nothing to send; the panel stays
+  // empty rather than offering to publish a material that does not exist.
+  void loadDigestSurfaces(digest.body_ru ? digest.week_key : null, digest.state);
+}
+
+function renderDigestList() {
+  if (!digestWeeks.length) {
+    digestList.replaceChildren();
+    const notice = document.createElement("div");
+    notice.className = "notice";
+    notice.textContent = t("digest.weeksEmpty");
+    digestList.appendChild(notice);
+    selectedDigestKey = null;
+    renderDigestDetails(null);
+    return;
+  }
+  if (!selectedDigestKey || !digestWeeks.find((item) => item.week_key === selectedDigestKey)) {
+    selectedDigestKey = digestWeeks[0].week_key;
+  }
+  digestList.replaceChildren();
+  digestWeeks.forEach((digest) => {
+    const item = document.createElement("div");
+    item.className = `queue-item ${digest.week_key === selectedDigestKey ? "active" : ""}`;
+    item.dataset.weekKey = digest.week_key;
+    item.setAttribute("role", "option");
+    item.setAttribute("aria-selected", String(digest.week_key === selectedDigestKey));
+    item.tabIndex = digest.week_key === selectedDigestKey ? 0 : -1;
+    const title = document.createElement("h4");
+    title.textContent = t("digest.week", { start: digest.window_start, end: digest.window_end });
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const digestState = digest.body_ru
+      ? `${digest.state || "unknown"} · site: ${digest.visibility || "unknown"}`
+      : "not built";
+    meta.textContent = `digest: ${digestState}`
+      + ` · posts: ${digest.post_count}`
+      + ` · cover: ${digest.image_url ? "yes" : "no"}`;
+    item.append(title, meta);
+    const select = () => {
+      selectedDigestKey = item.dataset.weekKey;
+      renderDigestList();
+    };
+    item.addEventListener("click", select);
+    item.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        select();
+      }
+    });
+    digestList.appendChild(item);
+  });
+  renderDigestDetails(
+    digestWeeks.find((item) => item.week_key === selectedDigestKey) || null,
+  );
+  loadDigestEvents(selectedDigestKey);
+}
+
+async function loadDigests() {
+  if (!isModeratorAuthorized) {
+    digestWeeks = [];
+    renderDigestList();
+    return;
+  }
+  try {
+    const data = await apiFetch("/api/moderation/digests");
+    digestWeeks = Array.isArray(data.items) ? data.items : [];
+  } catch (error) {
+    digestWeeks = [];
+    reportLoadFailure(error);
+  }
+  renderDigestList();
+}
+
+async function runExtraDigestReviewCycles() {
+  const rounds = Number.parseInt(digestReviewRoundsInput.value, 10);
+  if (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_REVIEW_ROUNDS) {
+    digestReviewAgainStatus.textContent = t("reviewAgain.range", { max: MAX_REVIEW_ROUNDS });
+    digestReviewAgainStatus.classList.add("is-error");
+    return;
+  }
+  digestReviewAgainStatus.classList.remove("is-error");
+  digestReviewAgainStatus.textContent = t("reviewAgain.running", { rounds });
+  await submitDigestAction("review", { rounds });
+  // The digest list is reloaded by the submitter; the verdict itself is read from
+  // the refreshed card, so the status line only reports what was spent.
+  digestReviewAgainStatus.textContent = t("reviewAgain.digestDone", { rounds });
+}
+
+async function submitDigestAction(action, extras = null) {
+  if (digestActionInFlight) return;
+  if (!selectedDigestKey) {
+    showToast(t("digest.selectWeek"), "error");
+    return;
+  }
+  const path = actionPaths[action] || action;
+  setDigestBusy(true);
+  if (action === "regenerate" || action === "regenerate_image") {
+    showToast(t("digest.rebuildStarted"), "info");
+  }
+  try {
+    if (
+      action === "approve"
+      || action === "publish"
+      || action === "regenerate"
+      || action === "regenerate_image"
+      || action === "regenerate_translation"
+      || action === "review"
+    ) {
+      if (digestEditor) await digestEditor.flushPendingCoverForDecision();
+    }
+    await apiFetch(
+      `/api/moderation/digests/${encodeURIComponent(selectedDigestKey)}/${path}`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          request_id: `web-digest-${action}-${Date.now()}`,
+          comment_text: digestComment.value || null,
+          ...(extras || {}),
+        }),
+      },
+    );
+    await loadDigests();
+    await loadPublicWeek(currentWeekKey);
+    digestComment.value = "";
+    const messages = {
+      approve: "Digest approved.",
+      publish: "Digest published.",
+      reject: "Digest rejected.",
+      unpublish: "Digest unpublished and returned to moderation.",
+      hide: "Digest hidden from the public site.",
+      restore: "Digest restored on the public site.",
+      reopen: "Digest reopened for moderation.",
+      regenerate: "The digest was rebuilt and returned to moderation.",
+      regenerate_image: "A new digest cover was generated; the digest text is unchanged.",
+    };
+    showToast(messages[action] || "Digest action completed.", "success");
+  } catch (error) {
+    showToast(t("digest.actionFailed", { detail: error.message }), "error");
+  } finally {
+    setDigestBusy(false);
+  }
+}
+
+// --- Spend ----------------------------------------------------------------
+//
+// Four tiles for the current day, week, month and year; the blocks below
+// follow the chosen granularity and can be paged into the past. Sums arrive
+// as fixed-point strings per currency and are never added across currencies:
+// DeepSeek bills in dollars, GigaChat and Alice AI ART in roubles.
+
+const USAGE_GRANULARITIES = ["day", "week", "month", "year"];
+const USAGE_PROVIDER_LABELS = { deepseek: "DeepSeek", gigachat: "GigaChat", yandexart: "Alice AI ART" };
+const USAGE_TIMELINE_PAGE_SIZES = [5, 10, 15, 20, 25];
+const USAGE_TIMELINE_PAGE_SIZE_KEY = "ai-news-usage-rows";
+const USAGE_CUSTOM_MODEL = "__custom__";
+const usageTilesBox = document.getElementById("usageTiles");
+const usageBody = document.getElementById("usageBody");
+const usageRatesBox = document.getElementById("usageRates");
+const usageHowBox = document.getElementById("usageHow");
+const usagePeriodKind = document.getElementById("usagePeriodKind");
+const usagePeriodLabel = document.getElementById("usagePeriodLabel");
+const usagePrevBtn = document.getElementById("usagePrevBtn");
+const usageNextBtn = document.getElementById("usageNextBtn");
+const usageCurrentBtn = document.getElementById("usageCurrentBtn");
+const usageLede = document.getElementById("usageLede");
+const usageChartCanvas = document.getElementById("usageChartCanvas");
+const usageChartTip = document.getElementById("usageChartTip");
+const usageChartNotice = document.getElementById("usageChartNotice");
+const usageChartSummary = document.getElementById("usageChartSummary");
+const usageChartFrom = document.getElementById("usageChartFrom");
+const usageChartTo = document.getElementById("usageChartTo");
+const usageChartBucket = document.getElementById("usageChartBucket");
+const usageChartLineBtn = document.getElementById("usageChartLineBtn");
+const usageChartBarsBtn = document.getElementById("usageChartBarsBtn");
+const usageChartPresets = document.getElementById("usageChartPresets");
+const usageChartCurrencyBox = document.getElementById("usageChartCurrency");
+const usageChartApplyBtn = document.getElementById("usageChartApplyBtn");
+const usageFreshnessBox = document.getElementById("usageFreshness");
+const usageRatesSyncBtn = document.getElementById("usageRatesSyncBtn");
+const usageRateForm = document.getElementById("usageRateForm");
+const usageRateProvider = document.getElementById("usageRateProvider");
+const usageRateModel = document.getElementById("usageRateModel");
+const usageRateModelCustomField = document.getElementById("usageRateModelCustomField");
+const usageRateModelCustom = document.getElementById("usageRateModelCustom");
+const usageRateUnit = document.getElementById("usageRateUnit");
+const usageRateWindow = document.getElementById("usageRateWindow");
+const usageRateCurrency = document.getElementById("usageRateCurrency");
+const usageRatePrice = document.getElementById("usageRatePrice");
+const usageRateFromField = document.getElementById("usageRateFrom");
+const usageRateNote = document.getElementById("usageRateNote");
+const usageRateSaveBtn = document.getElementById("usageRateSaveBtn");
+const usageRateHint = document.getElementById("usageRateHint");
+
+// One period drives everything under the tiles: the chart, the rows per
+// bucket and the breakdowns by kind, model and initiator. It is either a
+// calendar period (a tile or an arrow; `usageAnchor` null means the current
+// one, resolved by the server in its own timezone) or the range the reader
+// typed into the chart's from / to fields (`usageGranularity === "range"`).
+// Whichever way it was named, the fields show the range actually used.
+let usageGranularity = "month";
+let usageAnchor = null;
+let usageRangeQuery = null;
+let usageOverview = null;
+let usageSummary = null;
+let usageRates = null;
+let usageModelChoices = {};
+let usageError = "";
+// The tiles and the rate list load separately from the period summary; a
+// failure there is remembered so the tiles say so instead of "counting".
+let usageOverviewError = "";
+let usageLoadSeq = 0;
+let usageTimelinePage = 0;
+let usageTimelinePageSize = USAGE_TIMELINE_PAGE_SIZES[0];
+try {
+  const stored = Number(window.localStorage.getItem(USAGE_TIMELINE_PAGE_SIZE_KEY));
+  if (USAGE_TIMELINE_PAGE_SIZES.includes(stored)) usageTimelinePageSize = stored;
+} catch (_) {
+  // Private mode or blocked storage: the default page size is fine.
+}
+let usageFreshness = null;
+let usageRatesBusy = false;
+let usageChartType = "line";
+let usageChartCurrency = "RUB";
+let usageChartData = null;
+let usageChartHover = -1;
+
+function usageProviderLabel(provider) {
+  return USAGE_PROVIDER_LABELS[provider] || provider || "";
+}
+
+function usageMoney(amount, currency) {
+  const value = Number(amount);
+  if (!Number.isFinite(value)) return "";
+  // Cents for anything a person would round; four places for the sub-cent
+  // sums a single dollar-priced call produces.
+  const fraction = value !== 0 && Math.abs(value) < 0.01 ? 4 : 2;
+  try {
+    return new Intl.NumberFormat(dateLocale(), {
+      style: "currency",
+      currency,
+      currencyDisplay: "narrowSymbol",
+      minimumFractionDigits: fraction,
+      maximumFractionDigits: fraction,
+    }).format(value);
+  } catch (_) {
+    return `${value.toFixed(fraction)} ${currency}`;
+  }
+}
+
+// "1 240 ₽ · $3,18"; roubles first, and a currency with nothing in it is not
+// written as a zero.
+function usageTotals(totals) {
+  const parts = [];
+  ["RUB", "USD"].forEach((currency) => {
+    if (totals && totals[currency] !== undefined) parts.push(usageMoney(totals[currency], currency));
+  });
+  Object.keys(totals || {}).forEach((currency) => {
+    if (!["RUB", "USD"].includes(currency)) parts.push(usageMoney(totals[currency], currency));
+  });
+  return parts.join(" · ");
+}
+
+function usageTokens(value) {
+  const number = Number(value) || 0;
+  const locale = dateLocale();
+  if (number >= 1_000_000) return `${new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(number / 1_000_000)}${t("usage.tokens.million")}`;
+  if (number >= 1_000) return `${new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(number / 1_000)}${t("usage.tokens.thousand")}`;
+  return new Intl.NumberFormat(locale).format(number);
+}
+
+function usagePlural(count, base) {
+  const rules = new Intl.PluralRules(currentLanguage === "en" ? "en" : "ru");
+  return t(`${base}.${rules.select(count)}`, { count: new Intl.NumberFormat(dateLocale()).format(count) });
+}
+
+// A local wall-clock moment (`YYYY-MM-DDTHH:MM`, as the API writes them)
+// formatted with UTC parts, so the browser's own timezone never shifts it.
+function usageMomentLabel(value) {
+  const date = new Date(`${String(value || "").slice(0, 16)}:00Z`);
+  if (Number.isNaN(date.getTime())) return String(value || "");
+  return new Intl.DateTimeFormat(dateLocale(), {
+    timeZone: "UTC", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).format(date);
+}
+
+function usagePeriodTitle(period) {
+  if (!period) return "";
+  if (period.granularity === "range") {
+    const year = new Date(`${String(period.to_at || "").slice(0, 16)}:00Z`);
+    const suffix = Number.isNaN(year.getTime()) ? "" : ` · ${new Intl.DateTimeFormat(dateLocale(), { year: "numeric", timeZone: "UTC" }).format(year)}`;
+    return `${usageMomentLabel(period.from_at)} — ${usageMomentLabel(period.to_at)}${suffix}`;
+  }
+  if (period.granularity === "day") return formatDeskDay(period.key);
+  if (period.granularity === "week") return formatWeekRange(usageShiftDay(period.key, -6), period.key);
+  const anchor = new Date(`${usageCalendarStart(period)}T12:00:00Z`);
+  if (Number.isNaN(anchor.getTime())) return period.key || "";
+  if (period.granularity === "month") {
+    const text = new Intl.DateTimeFormat(dateLocale(), { month: "long", year: "numeric", timeZone: "UTC" }).format(anchor);
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+  return new Intl.DateTimeFormat(dateLocale(), { year: "numeric", timeZone: "UTC" }).format(anchor);
+}
+
+// The calendar start of a period from its key: the server may have moved
+// `from` forward to the day tracking began, and the previous-period arrow
+// must step from the calendar boundary, not from there.
+function usageCalendarStart(period) {
+  if (period.granularity === "week") return usageShiftDay(period.key, -6);
+  if (period.granularity === "month") return `${period.key}-01`;
+  if (period.granularity === "year") return `${period.key}-01-01`;
+  return period.key;
+}
+
+// "пт, 18 сентября, 12:00–13:00" for an hour; the weekday matters inside a week or a month.
+function usageBucketLabel(point, bucket) {
+  const start = new Date(`${point.from}:00Z`);
+  if (Number.isNaN(start.getTime())) return point.key;
+  const locale = dateLocale();
+  const utc = { timeZone: "UTC" };
+  if (bucket === "hour") {
+    const end = new Date(`${point.to}:00Z`);
+    const time = new Intl.DateTimeFormat(locale, { ...utc, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    const day = new Intl.DateTimeFormat(locale, { ...utc, weekday: "short", day: "numeric", month: "long" }).format(start);
+    return `${day}, ${time.format(start)}–${time.format(end)}`;
+  }
+  if (bucket === "day") {
+    return new Intl.DateTimeFormat(locale, { ...utc, weekday: "short", day: "numeric", month: "long", year: "numeric" }).format(start);
+  }
+  if (bucket === "month") {
+    const text = new Intl.DateTimeFormat(locale, { ...utc, month: "long", year: "numeric" }).format(start);
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+  return new Intl.DateTimeFormat(locale, { ...utc, year: "numeric" }).format(start);
+}
+
+function usageDateLabel(iso) {
+  const parsed = new Date(`${iso}T12:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  return new Intl.DateTimeFormat(dateLocale(), { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(parsed);
+}
+
+function usageShiftDay(iso, days) {
+  const date = new Date(`${iso}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function renderUsageTiles() {
+  usageTilesBox.replaceChildren();
+  const shifted = Boolean(usageSummary && usageSummary.period && !usageSummary.period.is_current);
+  USAGE_GRANULARITIES.forEach((granularity) => {
+    const period = usageOverview && usageOverview.periods ? usageOverview.periods[granularity] : null;
+    const tile = document.createElement("button");
+    tile.type = "button";
+    tile.className = "usage-tile";
+    const active = granularity === usageGranularity;
+    tile.classList.toggle("is-active", active);
+    tile.classList.toggle("is-shifted", active && shifted);
+    tile.setAttribute("aria-pressed", String(active));
+    tile.dataset.granularity = granularity;
+
+    const label = document.createElement("div");
+    label.className = "label";
+    label.textContent = t(`usage.tile.${granularity}`);
+    tile.append(label);
+
+    const main = document.createElement("div");
+    main.className = "usage-tile-main";
+    const second = document.createElement("div");
+    second.className = "usage-tile-second";
+    const meta = document.createElement("div");
+    meta.className = "usage-tile-meta";
+    if (!period) {
+      main.textContent = "—";
+      meta.textContent = usageOverviewError ? t("usage.tile.failed") : t("usage.calculating");
+    } else {
+      const totals = period.totals || {};
+      const rub = totals.RUB !== undefined ? usageMoney(totals.RUB, "RUB") : "";
+      const usd = totals.USD !== undefined ? usageMoney(totals.USD, "USD") : "";
+      // Calls without a priced sum are "no data", never a zero; a period with
+      // no calls at all is a real zero.
+      main.textContent = rub || usd || (Number(period.calls) > 0 ? "—" : usageMoney("0", "RUB"));
+      second.textContent = rub && usd ? usd : "";
+      meta.textContent = usagePlural(Number(period.calls) || 0, "usage.calls");
+    }
+    tile.append(main);
+    if (second.textContent) tile.append(second);
+    tile.append(meta);
+    tile.addEventListener("click", () => {
+      usageGranularity = granularity;
+      usageAnchor = null;
+      usageRangeQuery = null;
+      usageSummary = null;
+      renderUsage();
+      void loadUsageSummary();
+    });
+    usageTilesBox.append(tile);
+  });
+}
+
+// A badge is a string or `{text, tip, prefill}`: the tip opens on hover and
+// focus, and `prefill` lets an administrator click the badge to have the
+// rate form filled with what the tip says is missing.
+function usageRow(name, totals, metaText, badges) {
+  const row = document.createElement("div");
+  row.className = "usage-row";
+  const title = document.createElement("div");
+  title.className = "usage-row-name";
+  title.textContent = name;
+  (badges || []).forEach((badge) => {
+    const spec = typeof badge === "string" ? { text: badge } : badge;
+    const chip = document.createElement(spec.prefill && isAdmin ? "button" : "span");
+    chip.className = "usage-badge";
+    chip.textContent = spec.text;
+    if (spec.tip) {
+      chip.classList.add("has-tip");
+      chip.dataset.tip = spec.tip;
+      chip.setAttribute("aria-describedby", "usageTipBox");
+      if (chip.tagName === "BUTTON") {
+        chip.type = "button";
+        chip.addEventListener("click", () => prefillUsageRate(spec.prefill));
+      } else {
+        chip.tabIndex = 0;
+      }
+    }
+    title.append(chip);
+  });
+  const money = document.createElement("div");
+  money.className = "usage-row-money";
+  money.textContent = usageTotals(totals) || "—";
+  row.append(title, money);
+  if (metaText) {
+    const meta = document.createElement("div");
+    meta.className = "usage-row-meta";
+    meta.textContent = metaText;
+    row.append(meta);
+  }
+  return row;
+}
+
+function usageGroup(titleKey, rows) {
+  const group = document.createElement("div");
+  group.className = "usage-group";
+  const label = document.createElement("div");
+  label.className = "label";
+  label.textContent = t(titleKey);
+  group.append(label, ...rows);
+  return group;
+}
+
+function usageTokenLine(entry) {
+  const parts = [usagePlural(Number(entry.calls) || 0, "usage.calls")];
+  const input = Number(entry.input_tokens) || 0;
+  const output = Number(entry.output_tokens) || 0;
+  if (input || output) {
+    const cached = Number(entry.input_cached_tokens) || 0;
+    let tokens = t("usage.tokens", { in: usageTokens(input), out: usageTokens(output) });
+    if (cached && input) tokens += t("usage.cacheShare", { share: Math.round((cached / input) * 100) });
+    parts.push(tokens);
+  }
+  if (Number(entry.images) > 0) parts.push(usagePlural(Number(entry.images), "usage.images"));
+  return parts.join(" · ");
+}
+
+// --- Why a call has no price: the badge explains, the click fills the form ------
+
+function usageUnitList(units) {
+  const names = (units || []).map((unit) => t(`usage.rates.unit.${unit}`));
+  if (!names.length) return "";
+  try {
+    return new Intl.ListFormat(dateLocale(), { type: "conjunction" }).format(names);
+  } catch (_) {
+    return names.join(", ");
+  }
+}
+
+function usageReasonText(reason) {
+  const firstDate = String(reason.first_at || "").slice(0, 10);
+  const rateFrom = String(reason.rate_from || "").slice(0, 10);
+  return t(`usage.unpriced.${reason.reason}`, {
+    provider: usageProviderLabel(reason.provider),
+    model: reason.model || "—",
+    units: usageUnitList(reason.units),
+    calls: usagePlural(Number(reason.calls) || 0, "usage.calls"),
+    when: reason.first_at === reason.last_at
+      ? usageMomentLabel(reason.first_at)
+      : `${usageMomentLabel(reason.first_at)} — ${usageMomentLabel(reason.last_at)}`,
+    firstDate: usageDateLabel(firstDate),
+    rateFrom: rateFrom ? usageDateLabel(rateFrom) : "—",
+    window: reason.window ? t(`usage.rates.window.${reason.window}`) : "",
+  });
+}
+
+function usageUnpricedBadge(reasons) {
+  const lines = [t("usage.unpriced.title")];
+  if (!reasons.length) {
+    lines.push(t("usage.unpriced.generic"));
+  } else {
+    reasons.slice(0, 3).forEach((reason) => lines.push(`• ${usageReasonText(reason)}`));
+    if (reasons.length > 3) lines.push(t("usage.unpriced.more", { count: reasons.length - 3 }));
+    if (isAdmin) lines.push(t("usage.unpriced.prefill"));
+  }
+  const first = reasons[0];
+  const prefill = first && first.reason !== "no_tokens" ? {
+    provider: first.provider,
+    model: first.model,
+    unit: (first.units && first.units[0]) || (first.category === "image" ? "image" : "input"),
+    window: first.window || "any",
+    effective_from: String(first.first_at || "").slice(0, 10),
+  } : null;
+  return { text: t("usage.badge.unpriced"), tip: lines.join("\n"), prefill };
+}
+
+function usageReasons() {
+  return usageSummary && Array.isArray(usageSummary.unpriced_reasons) ? usageSummary.unpriced_reasons : [];
+}
+
+function usageBadgesFor(entry, match) {
+  const badges = [];
+  if (Number(entry.no_usage) > 0) badges.push(t("usage.badge.noUsage"));
+  if (Number(entry.unpriced) > 0) badges.push(usageUnpricedBadge(usageReasons().filter(match)));
+  if (Number(entry.failed) > 0) badges.push(t("usage.badge.failed", { count: entry.failed }));
+  return badges;
+}
+
+// One tooltip box for every badge, fixed to the viewport so no card clips it.
+const usageTipBox = document.createElement("div");
+usageTipBox.id = "usageTipBox";
+usageTipBox.className = "usage-tip hidden";
+usageTipBox.setAttribute("role", "tooltip");
+document.body.append(usageTipBox);
+
+function showUsageTip(badge) {
+  usageTipBox.textContent = badge.dataset.tip || "";
+  usageTipBox.classList.remove("hidden");
+  const rect = badge.getBoundingClientRect();
+  const width = Math.min(360, window.innerWidth - 24);
+  usageTipBox.style.width = `${width}px`;
+  usageTipBox.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))}px`;
+  const below = rect.bottom + 8;
+  const height = usageTipBox.offsetHeight;
+  usageTipBox.style.top = `${below + height > window.innerHeight - 8 ? Math.max(8, rect.top - height - 8) : below}px`;
+}
+
+function hideUsageTip() {
+  usageTipBox.classList.add("hidden");
+}
+
+usageBody.addEventListener("mouseover", (event) => {
+  const badge = event.target.closest(".usage-badge.has-tip");
+  if (badge) showUsageTip(badge);
+});
+usageBody.addEventListener("mouseout", (event) => {
+  const badge = event.target.closest(".usage-badge.has-tip");
+  if (badge && !badge.contains(event.relatedTarget)) hideUsageTip();
+});
+usageBody.addEventListener("focusin", (event) => {
+  const badge = event.target.closest(".usage-badge.has-tip");
+  if (badge) showUsageTip(badge);
+});
+usageBody.addEventListener("focusout", (event) => {
+  if (event.target.closest(".usage-badge.has-tip")) hideUsageTip();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") hideUsageTip();
+});
+window.addEventListener("scroll", hideUsageTip, { passive: true });
+
+function usageActorLabel(entry) {
+  if (entry.actor === "scheduler") return t("usage.actor.scheduler");
+  if (entry.actor === "moderator_api_user") return t("usage.actor.token");
+  if (entry.actor === "unknown") return t("usage.actor.unknown");
+  return entry.label || entry.actor;
+}
+
+// The rows per bucket -- hours, days, months or years, whichever the
+// aggregation select says -- newest first, a page at a time.
+function renderUsageTimeline() {
+  const period = usageSummary.period || {};
+  const bucket = period.bucket || "day";
+  const points = (Array.isArray(usageSummary.by_period) ? usageSummary.by_period : []).slice().reverse();
+  if (!points.length) return null;
+  const size = usageTimelinePageSize;
+  const pages = Math.max(1, Math.ceil(points.length / size));
+  usageTimelinePage = Math.min(Math.max(0, usageTimelinePage), pages - 1);
+  const start = usageTimelinePage * size;
+  const slice = points.slice(start, start + size);
+  const rows = slice.map((point) => {
+    const badges = Number(point.unpriced) > 0
+      ? [usageUnpricedBadge(usageReasons().filter((r) => r.first_at < point.to && r.last_at >= point.from))]
+      : [];
+    const meta = Number(point.calls) > 0 ? usagePlural(Number(point.calls), "usage.calls") : t("usage.timeline.idle");
+    const row = usageRow(usageBucketLabel(point, bucket), point.totals, meta, badges);
+    if (!Number(point.calls)) row.classList.add("usage-row-idle");
+    return row;
+  });
+  const group = usageGroup(`usage.chart.bucket.${bucket}`, rows);
+
+  const pager = document.createElement("div");
+  pager.className = "usage-pager";
+  const sizeLabel = document.createElement("label");
+  sizeLabel.className = "usage-pager-size";
+  const sizeText = document.createElement("span");
+  sizeText.textContent = t("usage.timeline.pageSize");
+  const sizeSelect = document.createElement("select");
+  sizeSelect.className = "auth-input";
+  USAGE_TIMELINE_PAGE_SIZES.forEach((value) => {
+    const option = document.createElement("option");
+    option.value = String(value);
+    option.textContent = String(value);
+    option.selected = value === size;
+    sizeSelect.append(option);
+  });
+  sizeSelect.addEventListener("change", () => {
+    usageTimelinePageSize = Number(sizeSelect.value) || USAGE_TIMELINE_PAGE_SIZES[0];
+    usageTimelinePage = 0;
+    try {
+      window.localStorage.setItem(USAGE_TIMELINE_PAGE_SIZE_KEY, String(usageTimelinePageSize));
+    } catch (_) {
+      // Storage is a convenience; the choice still holds for this page.
+    }
+    renderUsageSummary();
+  });
+  sizeLabel.append(sizeText, sizeSelect);
+
+  const nav = document.createElement("div");
+  nav.className = "usage-pager-nav";
+  const newer = document.createElement("button");
+  newer.type = "button";
+  newer.className = "btn usage-chip";
+  newer.textContent = t("usage.timeline.newer");
+  newer.disabled = usageTimelinePage === 0;
+  newer.addEventListener("click", () => { usageTimelinePage -= 1; renderUsageSummary(); });
+  const older = document.createElement("button");
+  older.type = "button";
+  older.className = "btn usage-chip";
+  older.textContent = t("usage.timeline.older");
+  older.disabled = usageTimelinePage >= pages - 1;
+  older.addEventListener("click", () => { usageTimelinePage += 1; renderUsageSummary(); });
+  const position = document.createElement("span");
+  position.className = "usage-pager-position";
+  position.setAttribute("role", "status");
+  position.textContent = t("usage.timeline.pageOf", {
+    from: start + 1, to: Math.min(start + size, points.length), total: points.length,
+  });
+  nav.append(newer, position, older);
+  pager.append(sizeLabel, nav);
+  group.insertBefore(pager, group.children[1]);
+  return group;
+}
+
+function renderUsageSummary() {
+  const period = usageSummary ? usageSummary.period : null;
+  usagePeriodKind.textContent = t(`usage.period.${usageGranularity}`);
+  usagePeriodLabel.textContent = period ? usagePeriodTitle(period) : usageError ? "—" : t("common.loading");
+  usageCurrentBtn.classList.toggle("hidden", !period || usageGranularity === "range" || Boolean(period.is_current));
+  usageNextBtn.disabled = !period || Boolean(period.is_current);
+  // Mirrors USAGE_EARLIEST_DAY on the server: paging past it would only earn a 422.
+  usagePrevBtn.disabled = !period || String(period.from) <= "2024-01-01";
+
+  hideUsageTip();
+  usageBody.replaceChildren();
+  if (usageError) {
+    const notice = document.createElement("div");
+    notice.className = "notice usage-notice";
+    notice.setAttribute("role", "alert");
+    notice.textContent = t("usage.loadFailed", { detail: usageError });
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "btn usage-current-btn";
+    retry.textContent = t("usage.retry");
+    retry.addEventListener("click", () => void loadUsage());
+    notice.append(document.createElement("br"), retry);
+    usageBody.append(notice);
+    return;
+  }
+  if (!usageSummary) {
+    const notice = document.createElement("div");
+    notice.className = "notice";
+    notice.setAttribute("role", "status");
+    notice.textContent = t("usage.calculating");
+    usageBody.append(notice);
+    return;
+  }
+  const calls = usageSummary.calls || {};
+  if (!usageSummary.tracking_since) {
+    const notice = document.createElement("div");
+    notice.className = "notice";
+    notice.textContent = t("usage.emptyAll");
+    usageBody.append(notice);
+    return;
+  }
+  if (!Number(calls.total)) {
+    const notice = document.createElement("div");
+    notice.className = "notice";
+    notice.textContent = t("usage.emptyPeriod", { period: usagePeriodTitle(period) });
+    usageBody.append(notice);
+    return;
+  }
+  const partial = [];
+  if (Number(calls.no_usage) > 0) partial.push(usagePlural(Number(calls.no_usage), "usage.partial.noUsage"));
+  if (Number(calls.unpriced) > 0) partial.push(usagePlural(Number(calls.unpriced), "usage.partial.unpriced"));
+  if (Number(calls.failed) > 0) partial.push(usagePlural(Number(calls.failed), "usage.partial.failed"));
+  if (partial.length) {
+    const notice = document.createElement("div");
+    notice.className = "notice usage-notice";
+    notice.textContent = `${partial.join(" · ")}. ${t("usage.partial.tail")}`;
+    usageBody.append(notice);
+  }
+
+  const timeline = renderUsageTimeline();
+  if (timeline) usageBody.append(timeline);
+
+  // Text before covers: the order a reader expects, not the alphabet's.
+  const categoryOrder = { text: 0, image: 1 };
+  const categories = (usageSummary.by_category || [])
+    .slice()
+    .sort((a, b) => (categoryOrder[a.category] ?? 9) - (categoryOrder[b.category] ?? 9))
+    .map((entry) => usageRow(
+      t(`usage.category.${entry.category}`),
+      entry.totals,
+      usageTokenLine(entry),
+      usageBadgesFor(entry, (reason) => reason.category === entry.category),
+    ));
+  if (categories.length) usageBody.append(usageGroup("usage.group.category", categories));
+
+  const models = (usageSummary.by_model || []).map((entry) => usageRow(
+    `${usageProviderLabel(entry.provider)} · ${entry.model || "—"}`,
+    entry.totals,
+    usageTokenLine(entry),
+    usageBadgesFor(entry, (reason) => reason.provider === entry.provider && reason.model === entry.model),
+  ));
+  if (models.length) usageBody.append(usageGroup("usage.group.model", models));
+
+  if (Array.isArray(usageSummary.by_actor)) {
+    const actors = usageSummary.by_actor
+      .slice()
+      .sort((a, b) => Number(b.calls) - Number(a.calls))
+      .map((entry) => usageRow(usageActorLabel(entry), entry.totals, usagePlural(Number(entry.calls) || 0, "usage.calls")));
+    if (actors.length) usageBody.append(usageGroup("usage.group.actor", actors));
+  }
+}
+
+function usageRateUnitLabel(unit) {
+  return t(`usage.rates.unit.${unit}`);
+}
+
+function renderUsageRates() {
+  usageRatesBox.replaceChildren();
+  if (!usageRates) {
+    const hint = document.createElement("p");
+    hint.className = "provider-hint";
+    hint.textContent = usageOverviewError ? t("usage.rates.loadFailed") : t("usage.rates.loading");
+    usageRatesBox.append(hint);
+    return;
+  }
+  // Newest row per (provider, model, unit, window); the list is append-only
+  // and older prices stay in it for repricing.
+  const latest = new Map();
+  usageRates.forEach((rate) => {
+    // The provider-wide fallback prices a model id that appears tomorrow;
+    // it is not a line a person needs to read.
+    if (rate.model === "*") return;
+    const key = `${rate.provider}|${rate.model}|${rate.unit}|${rate.window}`;
+    const known = latest.get(key);
+    if (!known || rate.effective_from > known.effective_from) latest.set(key, rate);
+  });
+  const byModel = new Map();
+  latest.forEach((rate) => {
+    const key = `${rate.provider}|${rate.model}`;
+    if (!byModel.has(key)) byModel.set(key, []);
+    byModel.get(key).push(rate);
+  });
+  Array.from(byModel.entries()).sort(([a], [b]) => a.localeCompare(b)).forEach(([key, rates]) => {
+    const [provider, model] = key.split("|");
+    const box = document.createElement("div");
+    box.className = "usage-rate";
+    const title = document.createElement("div");
+    title.className = "usage-rate-model";
+    title.textContent = `${usageProviderLabel(provider)} · ${model === "*" ? t("usage.rates.anyModel") : model}`;
+    box.append(title);
+    const lines = document.createElement("div");
+    lines.className = "usage-rate-lines";
+    const units = ["input", "input_cached", "output", "image"];
+    const pieces = [];
+    units.forEach((unit) => {
+      const forUnit = rates.filter((rate) => rate.unit === unit);
+      if (!forUnit.length) return;
+      const peak = forUnit.find((rate) => rate.window === "peak");
+      const off = forUnit.find((rate) => rate.window === "offpeak");
+      const any = forUnit.find((rate) => rate.window === "any");
+      let price;
+      if (peak && off) price = `${usageMoney(peak.price, peak.currency)} / ${usageMoney(off.price, off.currency)}`;
+      else price = usageMoney((any || peak || off).price, (any || peak || off).currency);
+      pieces.push(unit === "image" ? price : `${usageRateUnitLabel(unit)} ${price}`);
+    });
+    const hasImage = rates.some((rate) => rate.unit === "image");
+    const hasWindows = rates.some((rate) => rate.window !== "any");
+    let suffix = hasImage ? t("usage.rates.perImage") : t("usage.rates.perMillion");
+    if (hasWindows) suffix += t("usage.rates.windows");
+    lines.textContent = `${pieces.join(" · ")} ${suffix}`;
+    box.append(lines);
+    const since = rates.map((rate) => rate.effective_from).sort().pop();
+    const meta = document.createElement("div");
+    meta.className = "usage-rate-lines";
+    meta.textContent = t("usage.rates.since", { date: usageDateLabel(String(since || "").slice(0, 10)) });
+    box.append(meta);
+    usageRatesBox.append(box);
+  });
+}
+
+function renderUsageHow() {
+  usageHowBox.replaceChildren();
+  const since = usageSummary && usageSummary.tracking_since
+    ? usageSummary.tracking_since
+    : usageOverview && usageOverview.tracking_since;
+  const items = [
+    since ? t("usage.how.since", { date: formatDeskDay(since) }) : t("usage.how.notYet"),
+    t("usage.how.range"),
+    t("usage.how.currency"),
+    t("usage.how.images"),
+    t("usage.how.noUsage"),
+    t("usage.how.windows"),
+    t("usage.how.periods", { timezone: deskTimezone || "Europe/Moscow" }),
+    t("usage.how.autoCheck"),
+  ];
+  if (!isAdmin) items.unshift(t("usage.how.own"));
+  items.forEach((text) => {
+    const item = document.createElement("li");
+    item.textContent = text;
+    usageHowBox.append(item);
+  });
+}
+
+function renderUsage() {
+  usageLede.textContent = isAdmin ? t("usage.lede") : `${t("usage.lede")} ${t("usage.ledeOwn")}`;
+  renderUsageTiles();
+  renderUsageSummary();
+  renderUsageRates();
+  renderUsageRateModels();
+  renderUsageFreshness();
+  renderUsageHow();
+  renderUsageChartFrame();
+}
+
+// The fields always show the range the summary was computed for -- also
+// after a tile or an arrow, which name a calendar period the server resolves.
+function syncUsageRangeFields(period) {
+  if (!period) return;
+  usageChartFrom.value = String(period.from_at || "").slice(0, 16);
+  usageChartTo.value = String(period.to_at || "").slice(0, 16);
+  if (period.bucket) usageChartBucket.value = period.bucket;
+  const preset = usageRangeQuery ? usageRangeQuery.preset : "";
+  usageChartPresets.querySelectorAll("[data-preset]").forEach((button) => {
+    const active = Boolean(preset) && button.dataset.preset === preset;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+}
+
+async function loadUsageSummary() {
+  const seq = ++usageLoadSeq;
+  const params = new URLSearchParams();
+  if (usageGranularity === "range" && usageRangeQuery) {
+    if (usageRangeQuery.from) params.set("from", usageRangeQuery.from);
+    if (usageRangeQuery.to) params.set("to", usageRangeQuery.to);
+    if (usageRangeQuery.bucket) params.set("bucket", usageRangeQuery.bucket);
+  } else {
+    params.set("granularity", usageGranularity);
+    if (usageAnchor) params.set("anchor", usageAnchor);
+  }
+  usageChartData = null;
+  usageChartHover = -1;
+  try {
+    const summary = await apiFetch(`/api/moderation/usage/summary?${params.toString()}`);
+    if (seq !== usageLoadSeq) return;
+    usageSummary = summary;
+    usageError = "";
+    usageTimelinePage = 0;
+    const period = summary.period || {};
+    usageChartData = { bucket: period.bucket, points: Array.isArray(summary.by_period) ? summary.by_period : [] };
+    if (usageGranularity === "range") {
+      usageRangeQuery = { ...(usageRangeQuery || {}), from: period.from_at, to: period.to_at, bucket: period.bucket };
+    }
+    syncUsageRangeFields(period);
+  } catch (error) {
+    if (seq !== usageLoadSeq) return;
+    usageError = error.message || String(error);
+  }
+  renderUsage();
+}
+
+// The chart's own fields name the range; a preset fills them first.
+function loadUsageRange(preset) {
+  usageGranularity = "range";
+  usageAnchor = null;
+  usageRangeQuery = {
+    from: usageChartFrom.value,
+    to: usageChartTo.value,
+    bucket: usageChartBucket.value,
+    preset: preset || "",
+  };
+  usageSummary = null;
+  renderUsage();
+  void loadUsageSummary();
+}
+
+async function loadUsage() {
+  if (!isModeratorAuthorized) {
+    usageOverview = null;
+    usageSummary = null;
+    usageRates = null;
+    usageModelChoices = {};
+    usageFreshness = null;
+    usageChartData = null;
+    usageError = "";
+    usageOverviewError = "";
+    renderUsage();
+    return;
+  }
+  try {
+    const [overview, rates] = await Promise.all([
+      apiFetch("/api/moderation/usage/overview"),
+      apiFetch("/api/moderation/usage/rates"),
+    ]);
+    usageOverview = overview;
+    usageRates = rates.rates || [];
+    usageModelChoices = rates.models && typeof rates.models === "object" ? rates.models : {};
+    usageFreshness = Array.isArray(rates.checks) ? rates.checks : null;
+    usageOverviewError = "";
+  } catch (error) {
+    usageOverviewError = error.message || String(error);
+  }
+  await loadUsageSummary();
+}
+
+// Arrows step a calendar period by its own kind and a named range by its own length.
+function usageShiftRange(direction) {
+  const period = usageSummary && usageSummary.period;
+  if (!period) return;
+  if (usageGranularity === "range") {
+    const from = new Date(`${period.from_at}:00Z`);
+    const to = new Date(`${period.to_at}:00Z`);
+    if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return;
+    const span = Math.max(60_000, to.getTime() - from.getTime());
+    usageRangeQuery = {
+      from: new Date(from.getTime() + direction * span).toISOString().slice(0, 16),
+      to: new Date(to.getTime() + direction * span).toISOString().slice(0, 16),
+      bucket: period.bucket,
+      preset: "",
+    };
+  } else if (direction < 0) {
+    usageAnchor = usageShiftDay(usageCalendarStart(period), -1);
+  } else {
+    if (period.is_current) return;
+    usageAnchor = usageShiftDay(period.to, 1);
+  }
+  void loadUsageSummary();
+}
+
+usagePrevBtn.addEventListener("click", () => usageShiftRange(-1));
+usageNextBtn.addEventListener("click", () => usageShiftRange(1));
+usageCurrentBtn.addEventListener("click", () => {
+  usageAnchor = null;
+  usageSummary = null;
+  renderUsage();
+  void loadUsageSummary();
+});
+document.getElementById("tab-usage").addEventListener("click", () => {
+  if (isModeratorAuthorized) void loadUsage();
+});
+
+// --- Spend chart ---------------------------------------------------------------
+//
+// A line or a histogram of the summary's buckets -- the same hours, days,
+// months or years the rows under it list. One currency at a time: dollars
+// and roubles are never on the same axis.
+
+// The desk's wall clock as `YYYY-MM-DDTHH:MM`, the value a datetime-local field takes.
+function usageLocalNow() {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: deskTimezone || "Europe/Moscow",
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+  }).formatToParts(new Date());
+  const get = (type) => parts.find((part) => part.type === type)?.value || "00";
+  return `${get("year")}-${get("month")}-${get("day")}T${get("hour") === "24" ? "00" : get("hour")}:${get("minute")}`;
+}
+
+function usageShiftLocal(value, { days = 0, months = 0 } = {}) {
+  const date = new Date(`${value}:00Z`);
+  if (Number.isNaN(date.getTime())) return value;
+  date.setUTCMonth(date.getUTCMonth() + months);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 16);
+}
+
+function applyUsageChartPreset(preset) {
+  const now = usageLocalNow();
+  const plans = {
+    day: { from: usageShiftLocal(now, { days: -1 }), bucket: "hour" },
+    week: { from: usageShiftLocal(now, { days: -7 }), bucket: "day" },
+    month: { from: usageShiftLocal(now, { days: -30 }), bucket: "day" },
+    year: { from: usageShiftLocal(now, { months: -12 }), bucket: "month" },
+  };
+  const plan = plans[preset] || plans.month;
+  usageChartFrom.value = plan.from;
+  usageChartTo.value = now;
+  usageChartBucket.value = plan.bucket;
+}
+
+function usageChartValue(point) {
+  const raw = point && point.totals ? point.totals[usageChartCurrency] : undefined;
+  return raw === undefined ? 0 : Number(raw) || 0;
+}
+
+function usageChartLabel(point, bucket, { long = false } = {}) {
+  const date = new Date(`${point.from}:00Z`);
+  if (Number.isNaN(date.getTime())) return point.key;
+  const locale = dateLocale();
+  const utc = { timeZone: "UTC" };
+  if (bucket === "hour") {
+    const time = new Intl.DateTimeFormat(locale, { ...utc, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date);
+    return long ? `${new Intl.DateTimeFormat(locale, { ...utc, day: "numeric", month: "short" }).format(date)} ${time}` : time;
+  }
+  if (bucket === "day") return new Intl.DateTimeFormat(locale, { ...utc, day: "numeric", month: long ? "long" : "short" }).format(date);
+  if (bucket === "month") return new Intl.DateTimeFormat(locale, { ...utc, month: long ? "long" : "short", year: long ? "numeric" : "2-digit" }).format(date);
+  return new Intl.DateTimeFormat(locale, { ...utc, year: "numeric" }).format(date);
+}
+
+function usageChartGeometry() {
+  const width = usageChartCanvas.clientWidth || 600;
+  const height = usageChartCanvas.clientHeight || 260;
+  return { width, height, left: 56, right: 12, top: 14, bottom: 30 };
+}
+
+function drawUsageChart() {
+  const ctx = usageChartCanvas.getContext("2d");
+  if (!ctx) return;
+  const dpr = window.devicePixelRatio || 1;
+  const { width, height, left, right, top, bottom } = usageChartGeometry();
+  usageChartCanvas.width = Math.round(width * dpr);
+  usageChartCanvas.height = Math.round(height * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  const styles = getComputedStyle(document.documentElement);
+  const ink = styles.getPropertyValue("--ink-soft").trim() || "#4f5c58";
+  const accent = styles.getPropertyValue("--accent").trim() || "#1257d5";
+  const border = styles.getPropertyValue("--border").trim() || "#d8d3c8";
+  const points = usageChartData && Array.isArray(usageChartData.points) ? usageChartData.points : [];
+  if (!points.length) return;
+  const bucket = usageChartData.bucket;
+  const values = points.map(usageChartValue);
+  const maxValue = Math.max(...values, 0);
+  const plotW = width - left - right;
+  const plotH = height - top - bottom;
+  // A "nice" top for the axis: 1, 2, 5 × 10^n above the maximum.
+  const rough = maxValue > 0 ? maxValue / 4 : 1;
+  const magnitude = Math.pow(10, Math.floor(Math.log10(rough)));
+  const step = [1, 2, 5, 10].map((m) => m * magnitude).find((candidate) => candidate >= rough) || magnitude;
+  const axisTop = maxValue > 0 ? Math.ceil(maxValue / step) * step : step * 4;
+  const y = (value) => top + plotH - (value / axisTop) * plotH;
+  const slot = plotW / points.length;
+  const x = (index) => left + slot * index + slot / 2;
+
+  ctx.font = "11px Manrope, 'Segoe UI', sans-serif";
+  ctx.fillStyle = ink;
+  ctx.strokeStyle = border;
+  ctx.lineWidth = 1;
+  for (let tick = 0; tick <= axisTop + 1e-9; tick += step) {
+    const yy = y(tick);
+    ctx.beginPath();
+    ctx.moveTo(left, yy);
+    ctx.lineTo(width - right, yy);
+    ctx.stroke();
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    ctx.fillText(usageMoney(tick, usageChartCurrency).replace(/[\s ]/g, " "), left - 6, yy);
+  }
+  const labelEvery = Math.max(1, Math.ceil(points.length / Math.max(2, Math.floor(plotW / 70))));
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+  let lastLabelAt = -Infinity;
+  points.forEach((point, index) => {
+    const isLast = index === points.length - 1;
+    if (index % labelEvery !== 0 && !isLast) return;
+    // The last label is worth drawing only when it does not sit on the previous one.
+    if (isLast && index - lastLabelAt < labelEvery * 0.6) return;
+    lastLabelAt = index;
+    ctx.fillText(usageChartLabel(point, bucket), x(index), top + plotH + 8);
+  });
+
+  if (usageChartType === "bars") {
+    const barW = Math.max(2, Math.min(slot * 0.68, 48));
+    points.forEach((point, index) => {
+      const value = values[index];
+      const h = value > 0 ? Math.max(1, y(0) - y(value)) : 0;
+      ctx.fillStyle = index === usageChartHover ? accent : `${accent}cc`;
+      if (h > 0) ctx.fillRect(x(index) - barW / 2, y(value), barW, h);
+      else if (point.calls > 0) {
+        // Calls without a priced sum: a hairline so the gap is visibly "no data", not "nothing".
+        ctx.fillStyle = border;
+        ctx.fillRect(x(index) - barW / 2, y(0) - 1, barW, 1);
+      }
+    });
+  } else {
+    ctx.beginPath();
+    points.forEach((point, index) => {
+      const px = x(index);
+      const py = y(values[index]);
+      if (index === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2;
+    ctx.lineJoin = "round";
+    ctx.stroke();
+    ctx.lineTo(x(points.length - 1), y(0));
+    ctx.lineTo(x(0), y(0));
+    ctx.closePath();
+    ctx.fillStyle = `${accent}22`;
+    ctx.fill();
+    points.forEach((point, index) => {
+      if (points.length > 120 && index !== usageChartHover) return;
+      ctx.beginPath();
+      ctx.arc(x(index), y(values[index]), index === usageChartHover ? 4.5 : 2.5, 0, Math.PI * 2);
+      ctx.fillStyle = accent;
+      ctx.fill();
+    });
+  }
+}
+
+function renderUsageChartFrame() {
+  usageChartNotice.classList.add("hidden");
+  usageChartTip.classList.add("hidden");
+  const points = usageChartData && Array.isArray(usageChartData.points) ? usageChartData.points : [];
+  const currencies = new Set();
+  points.forEach((point) => Object.keys(point.totals || {}).forEach((code) => currencies.add(code)));
+  usageChartCurrencyBox.classList.toggle("hidden", currencies.size < 2);
+  if (currencies.size && !currencies.has(usageChartCurrency)) usageChartCurrency = currencies.has("RUB") ? "RUB" : Array.from(currencies)[0];
+  usageChartCurrencyBox.querySelectorAll("[data-currency]").forEach((button) => {
+    const active = button.dataset.currency === usageChartCurrency;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+  usageChartLineBtn.classList.toggle("is-active", usageChartType === "line");
+  usageChartLineBtn.setAttribute("aria-pressed", String(usageChartType === "line"));
+  usageChartBarsBtn.classList.toggle("is-active", usageChartType === "bars");
+  usageChartBarsBtn.setAttribute("aria-pressed", String(usageChartType === "bars"));
+
+  if (usageError) {
+    usageChartNotice.textContent = t("usage.chart.failed", { detail: usageError });
+    usageChartNotice.classList.remove("hidden");
+    usageChartSummary.textContent = "";
+    drawUsageChart();
+    return;
+  }
+  if (!usageChartData) {
+    usageChartNotice.textContent = t("usage.calculating");
+    usageChartNotice.classList.remove("hidden");
+    usageChartSummary.textContent = "";
+    drawUsageChart();
+    return;
+  }
+  const calls = points.reduce((sum, point) => sum + (Number(point.calls) || 0), 0);
+  if (!calls) {
+    usageChartNotice.textContent = t("usage.chart.empty");
+    usageChartNotice.classList.remove("hidden");
+  }
+  const totals = {};
+  points.forEach((point) => Object.entries(point.totals || {}).forEach(([code, amount]) => {
+    totals[code] = (totals[code] || 0) + (Number(amount) || 0);
+  }));
+  const parts = Object.keys(totals).sort((a, b) => (a === "RUB" ? -1 : b === "RUB" ? 1 : a.localeCompare(b)))
+    .map((code) => usageMoney(totals[code], code));
+  usageChartSummary.textContent = t("usage.chart.summary", {
+    points: points.length,
+    bucket: t(`usage.chart.bucket.${usageChartData.bucket}`).toLowerCase(),
+    total: parts.join(" · ") || "—",
+    calls: usagePlural(calls, "usage.calls"),
+  });
+  drawUsageChart();
+}
+
+usageChartLineBtn.addEventListener("click", () => { usageChartType = "line"; renderUsageChartFrame(); });
+usageChartBarsBtn.addEventListener("click", () => { usageChartType = "bars"; renderUsageChartFrame(); });
+usageChartPresets.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-preset]");
+  if (!button) return;
+  applyUsageChartPreset(button.dataset.preset);
+  loadUsageRange(button.dataset.preset);
+});
+usageChartCurrencyBox.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-currency]");
+  if (!button) return;
+  usageChartCurrency = button.dataset.currency;
+  renderUsageChartFrame();
+});
+usageChartApplyBtn.addEventListener("click", () => loadUsageRange(""));
+usageChartCanvas.addEventListener("mousemove", (event) => {
+  const points = usageChartData && Array.isArray(usageChartData.points) ? usageChartData.points : [];
+  if (!points.length) return;
+  const rect = usageChartCanvas.getBoundingClientRect();
+  const { width, left, right } = usageChartGeometry();
+  const slot = (width - left - right) / points.length;
+  const index = Math.min(points.length - 1, Math.max(0, Math.floor((event.clientX - rect.left - left) / slot)));
+  if (index !== usageChartHover) {
+    usageChartHover = index;
+    drawUsageChart();
+  }
+  const point = points[index];
+  const money = usageTotals(point.totals) || (Number(point.calls) > 0 ? t("usage.badge.noUsage") : "—");
+  usageChartTip.textContent = `${usageChartLabel(point, usageChartData.bucket, { long: true })} · ${money} · ${usagePlural(Number(point.calls) || 0, "usage.calls")}`;
+  usageChartTip.style.left = `${left + slot * index + slot / 2 + 8}px`;
+  usageChartTip.style.top = "14px";
+  usageChartTip.classList.remove("hidden");
+});
+usageChartCanvas.addEventListener("mouseleave", () => {
+  usageChartHover = -1;
+  usageChartTip.classList.add("hidden");
+  drawUsageChart();
+});
+window.addEventListener("resize", () => { if (usageChartData) drawUsageChart(); });
+applyUsageChartPreset("month");
+
+// --- Price list upkeep --------------------------------------------------------
+//
+// Per provider: when the prices were last confirmed by a source, or that
+// there is none and a person entered them. A failed check is shown with
+// its reason, never hidden behind a price that merely looks current.
+
+function usageStamp(value) {
+  if (!value) return "";
+  return formatPublishStamp(value);
+}
+
+function renderUsageFreshness() {
+  usageFreshnessBox.replaceChildren();
+  if (!Array.isArray(usageFreshness)) return;
+  usageFreshness.forEach((entry) => {
+    const row = document.createElement("div");
+    row.className = "usage-freshness-row";
+    const name = document.createElement("b");
+    name.textContent = usageProviderLabel(entry.provider);
+    const badge = document.createElement("span");
+    badge.className = `usage-freshness-badge is-${entry.status}`;
+    badge.textContent = t(`usage.fresh.${entry.status}`);
+    row.append(name, badge, document.createElement("br"));
+    let text = "";
+    if (entry.status === "fresh" || entry.status === "stale") {
+      text = entry.last_ok_at
+        ? t("usage.fresh.confirmed", { stamp: usageStamp(entry.last_ok_at) })
+        : t("usage.fresh.never");
+    } else if (entry.status === "failed") {
+      text = entry.last_ok_at
+        ? t("usage.fresh.lastGood", { stamp: usageStamp(entry.last_ok_at) })
+        : t("usage.fresh.never");
+    } else {
+      text = entry.manual_at
+        ? t("usage.fresh.manualAt", { stamp: usageStamp(entry.manual_at), by: entry.manual_by || "" })
+        : t("usage.fresh.manualNone");
+    }
+    row.append(document.createTextNode(text));
+    if (entry.status === "failed" && entry.detail) {
+      const detail = document.createElement("span");
+      detail.className = "usage-freshness-detail";
+      detail.textContent = t("usage.fresh.failedDetail", { detail: entry.detail, stamp: usageStamp(entry.last_checked_at) });
+      row.append(detail);
+    }
+    usageFreshnessBox.append(row);
+  });
+}
+
+// The model list of the rate form: what the service is configured to call,
+// what the ledger has billed and what the price list already names -- plus
+// the provider-wide `*` and a free-text escape hatch for an id none of them know.
+function renderUsageRateModels(preferred) {
+  const provider = usageRateProvider.value;
+  const wanted = preferred !== undefined ? preferred : usageRateModel.value;
+  usageRateModel.replaceChildren();
+  const known = Array.isArray(usageModelChoices[provider]) ? usageModelChoices[provider] : [];
+  known.forEach((model) => {
+    const option = document.createElement("option");
+    option.value = model;
+    option.textContent = model;
+    usageRateModel.append(option);
+  });
+  const any = document.createElement("option");
+  any.value = "*";
+  any.textContent = t("usage.rates.anyModelOption");
+  const custom = document.createElement("option");
+  custom.value = USAGE_CUSTOM_MODEL;
+  custom.textContent = t("usage.rates.customModel");
+  usageRateModel.append(any, custom);
+  const values = Array.from(usageRateModel.options).map((option) => option.value);
+  if (wanted && values.includes(wanted)) usageRateModel.value = wanted;
+  else if (wanted && wanted !== USAGE_CUSTOM_MODEL) {
+    usageRateModel.value = USAGE_CUSTOM_MODEL;
+    usageRateModelCustom.value = wanted;
+  } else usageRateModel.value = values[0];
+  usageRateModelCustomField.classList.toggle("hidden", usageRateModel.value !== USAGE_CUSTOM_MODEL);
+}
+
+usageRateProvider.addEventListener("change", () => {
+  renderUsageRateModels("");
+  // The provider says what it sells and in which currency; the reader can still override.
+  usageRateUnit.value = usageRateProvider.value === "yandexart" ? "image" : "input";
+  usageRateCurrency.value = usageRateProvider.value === "deepseek" ? "USD" : "RUB";
+  usageRateWindow.value = "any";
+});
+usageRateModel.addEventListener("change", () => {
+  const custom = usageRateModel.value === USAGE_CUSTOM_MODEL;
+  usageRateModelCustomField.classList.toggle("hidden", !custom);
+  if (custom) usageRateModelCustom.focus();
+});
+
+// Fill the form with what a "no rate" badge says is missing; the price is for the reader.
+function prefillUsageRate(spec) {
+  if (!spec || !isAdmin) return;
+  hideUsageTip();
+  usageRateProvider.value = spec.provider;
+  renderUsageRateModels(spec.model);
+  usageRateUnit.value = spec.unit || "input";
+  usageRateWindow.value = spec.window || "any";
+  usageRateCurrency.value = spec.provider === "deepseek" ? "USD" : "RUB";
+  if (spec.effective_from) usageRateFromField.value = spec.effective_from;
+  usageRateForm.open = true;
+  usageRateHint.textContent = t("usage.rates.prefilled", {
+    provider: usageProviderLabel(spec.provider),
+    model: spec.model === "*" ? t("usage.rates.anyModel") : spec.model,
+    unit: usageRateUnitLabel(usageRateUnit.value),
+  });
+  usageRateForm.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  usageRatePrice.focus();
+}
+
+async function syncUsageRates() {
+  if (usageRatesBusy) return;
+  usageRatesBusy = true;
+  usageRatesSyncBtn.disabled = true;
+  try {
+    const result = await apiFetch("/api/moderation/usage/rates/sync", { method: "POST" });
+    const failed = (result.checks || []).filter((check) => check.status === "failed");
+    showToast(failed.length ? t("usage.rates.syncFailed", { count: failed.length }) : t("usage.rates.synced"), failed.length ? "error" : "success");
+    await loadUsage();
+  } catch (error) {
+    showToast(t("usage.rates.syncError", { detail: error.message || String(error) }), "error");
+  } finally {
+    usageRatesBusy = false;
+    usageRatesSyncBtn.disabled = false;
+  }
+}
+
+async function saveUsageRate() {
+  if (usageRatesBusy) return;
+  const model = usageRateModel.value === USAGE_CUSTOM_MODEL ? usageRateModelCustom.value.trim() : usageRateModel.value;
+  const payload = {
+    provider: usageRateProvider.value,
+    model,
+    unit: usageRateUnit.value,
+    window: usageRateWindow.value,
+    currency: usageRateCurrency.value,
+    price: usageRatePrice.value.trim(),
+    effective_from: usageRateFromField.value,
+    note: usageRateNote.value.trim(),
+  };
+  if (!payload.model) {
+    usageRateHint.textContent = t("usage.rates.fillModel");
+    usageRateModelCustom.focus();
+    return;
+  }
+  if (!payload.price || !payload.effective_from) {
+    usageRateHint.textContent = t("usage.rates.fillFields");
+    return;
+  }
+  usageRatesBusy = true;
+  usageRateSaveBtn.disabled = true;
+  usageRateHint.textContent = "";
+  try {
+    const result = await apiFetch("/api/moderation/usage/rates", { method: "POST", body: JSON.stringify(payload) });
+    usageRateHint.textContent = t("usage.rates.saved", { repriced: result.repriced });
+    if (result.superseded_from) {
+      usageRateHint.textContent += ` ${t("usage.rates.superseded", { date: usageDateLabel(String(result.superseded_from).slice(0, 10)) })}`;
+    }
+    showToast(t("usage.rates.saved", { repriced: result.repriced }), "success");
+    usageRatePrice.value = "";
+    await loadUsage();
+  } catch (error) {
+    usageRateHint.textContent = t("usage.rates.saveFailed", { detail: error.message || String(error) });
+  } finally {
+    usageRatesBusy = false;
+    usageRateSaveBtn.disabled = false;
+  }
+}
+
+usageRatesSyncBtn.addEventListener("click", () => void syncUsageRates());
+usageRateSaveBtn.addEventListener("click", () => void saveUsageRate());
+usageRateFromField.value = usageLocalNow().slice(0, 10);
+renderUsageRateModels("");
+
+function activateTab(tab) {
+  if (tab.classList.contains("restricted") && !isModeratorAuthorized) {
+    showToast(t("auth.required"), "error");
+    return;
+  }
+  // Вкладка «Доступ» открыта любой учётной записи, но не посетителю без неё.
+  if (tab.classList.contains("account-tab") && !hasAccount) {
+    showToast(t("auth.required"), "error");
+    return;
+  }
+  tabs.forEach((item) => {
+    const active = item === tab;
+    item.classList.toggle("active", active);
+    item.setAttribute("aria-selected", String(active));
+    item.tabIndex = active ? 0 : -1;
+  });
+  panels.forEach((panel) => {
+    const active = panel.id === tab.dataset.tab;
+    panel.classList.toggle("active", active);
+    panel.hidden = !active;
+  });
+}
+
+tabs.forEach((tab) => {
+  tab.addEventListener("click", () => {
+    activateTab(tab);
+  });
+  tab.addEventListener("keydown", (event) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const availableTabs = Array.from(tabs).filter((item) => {
+      if (item.classList.contains("restricted")) return isModeratorAuthorized;
+      if (item.classList.contains("account-tab")) return hasAccount;
+      return true;
+    });
+    const currentIndex = availableTabs.indexOf(tab);
+    let nextIndex = currentIndex;
+    if (event.key === "ArrowRight") nextIndex = (currentIndex + 1) % availableTabs.length;
+    if (event.key === "ArrowLeft") nextIndex = (currentIndex - 1 + availableTabs.length) % availableTabs.length;
+    if (event.key === "Home") nextIndex = 0;
+    if (event.key === "End") nextIndex = availableTabs.length - 1;
+    availableTabs[nextIndex].focus();
+    activateTab(availableTabs[nextIndex]);
+  });
+});
+
+// Revealing a password is a glance, not a preference. The field returns
+// to `type=password` when the dialog closes or a submit clears the value,
+// so a shared screen does not keep showing the secret.
+function bindPasswordVisibilityToggle(input, button) {
+  if (!input || !button) {
+    return function hidePassword() {};
+  }
+  function sync(visible) {
+    input.type = visible ? "text" : "password";
+    button.setAttribute("aria-pressed", String(visible));
+    const key = visible ? "auth.hidePassword" : "auth.showPassword";
+    button.setAttribute("data-i18n-aria", key);
+    button.setAttribute("aria-label", t(key));
+  }
+  button.addEventListener("click", () => {
+    sync(input.type === "password");
+  });
+  sync(false);
+  return function hidePassword() {
+    sync(false);
+  };
+}
+
+const hidePasswordInput = bindPasswordVisibilityToggle(passwordInput, passwordToggleBtn);
+const hideInvitePassword = bindPasswordVisibilityToggle(authInvitePassword, invitePasswordToggleBtn);
+
+function resetAuthPasswordVisibility() {
+  hidePasswordInput();
+  hideInvitePassword();
+}
+
+// The dialog is one form in two steps. The password field carries `required`,
+// so leaving it in the form while the code step is showing would make the
+// browser refuse to submit an otherwise complete second step.
+function setLoginCodeStep(active) {
+  const passwordField = passwordInput.closest(".auth-field");
+  authCodeField.classList.toggle("hidden", !active);
+  authCodeHint.classList.toggle("hidden", !active);
+  if (passwordField) passwordField.classList.toggle("hidden", active);
+  passwordInput.required = !active;
+  authCodeInput.required = active;
+  loginInput.readOnly = active;
+  refreshYandexSignInButton();
+}
+
+// An invitation is redeemed in the same dialog, but it asks for a code and a
+// new password instead of a login and an existing one.
+function setInviteStep(active) {
+  const loginField = loginInput.closest(".auth-field");
+  const passwordField = passwordInput.closest(".auth-field");
+  if (loginField) loginField.classList.toggle("hidden", active);
+  if (passwordField) passwordField.classList.toggle("hidden", active);
+  authInviteField.classList.toggle("hidden", !active);
+  authCodeField.classList.toggle("hidden", !active);
+  authCodeHint.classList.toggle("hidden", !active);
+  loginInput.required = !active;
+  passwordInput.required = !active;
+  authInvitePassword.required = active;
+  authCodeInput.required = active;
+  if (active) {
+    authDialogTitle.textContent = t("auth.inviteTitle");
+    authCodeHint.textContent = t("auth.inviteHint");
+  }
+  // Регистрироваться посреди принятия приглашения незачем.
+  toggleRegisterBtn.classList.toggle("hidden", active);
+  refreshYandexSignInButton();
+}
+
+async function submitInvite() {
+  const code = authCodeInput.value.trim();
+  const password = authInvitePassword.value;
+  if (!code) {
+    showToast(t("auth.codeRequired"), "error");
+    return false;
+  }
+  await apiFetch("/api/auth/invite/accept", {
+    method: "POST",
+    body: JSON.stringify({ challenge_id: pendingInvite, code, password }),
+  });
+  return true;
+}
+
+// `?invite=<challenge_id>` is half the invitation; the code from the same
+// message is the other half, so a forwarded link on its own is inert.
+function consumeInviteParam() {
+  let challengeId = "";
+  try {
+    challengeId = new URLSearchParams(window.location.search).get("invite") || "";
+  } catch (_) {
+    return;
+  }
+  if (!challengeId) return;
+  pendingInvite = challengeId;
+  try {
+    window.history.replaceState(null, "", window.location.pathname);
+  } catch (_) { /* a blocked history API must not stop the flow */ }
+  setInviteStep(true);
+  if (typeof authDialog.showModal === "function" && !authDialog.open) authDialog.showModal();
+  authCodeInput.focus();
+}
+
+function resetLoginCodeStep() {
+  pendingLoginChallenge = null;
+  authCodeInput.value = "";
+  setLoginCodeStep(false);
+}
+
+// Регистрация живёт в том же диалоге: те же логин и пароль плюс адрес, на
+// который придёт код. Отдельная страница ради трёх полей не нужна.
+function setRegisterMode(active) {
+  registerMode = active;
+  pendingRegistration = null;
+  authRegisterEmailField.classList.toggle("hidden", !active);
+  authRegisterEmail.required = active;
+  authCodeField.classList.add("hidden");
+  authCodeHint.classList.toggle("hidden", !active);
+  authCodeInput.required = false;
+  authCodeInput.value = "";
+  authDialogTitle.textContent = t(active ? "auth.registerTitle" : "auth.title");
+  signInBtn.textContent = t(active ? "auth.registerSubmit" : "auth.submit");
+  toggleRegisterBtn.textContent = t(active ? "auth.toSignIn" : "auth.toRegister");
+  if (active) authCodeHint.textContent = t("auth.registerHint");
+  passwordInput.autocomplete = active ? "new-password" : "current-password";
+  refreshYandexSignInButton();
+}
+
+async function submitRegistration() {
+  const payload = await apiFetch("/api/auth/register", {
+    method: "POST",
+    body: JSON.stringify({
+      login: loginInput.value.trim(),
+      email: authRegisterEmail.value.trim(),
+      password: passwordInput.value,
+    }),
+  });
+  pendingRegistration = payload;
+  // Второй шаг: адрес и пароль уже приняты, остаётся код.
+  authRegisterEmailField.classList.add("hidden");
+  authRegisterEmail.required = false;
+  passwordInput.closest(".auth-field").classList.add("hidden");
+  passwordInput.required = false;
+  passwordInput.value = "";
+  loginInput.readOnly = true;
+  authCodeField.classList.remove("hidden");
+  authCodeInput.required = true;
+  authCodeHint.classList.remove("hidden");
+  authCodeHint.textContent = t("auth.registerCodeHint", {
+    email: payload.destination_masked,
+  });
+  authCodeInput.focus();
+  return false;
+}
+
+async function submitRegistrationCode() {
+  const code = authCodeInput.value.trim();
+  if (!code) {
+    showToast(t("auth.codeRequired"), "error");
+    return false;
+  }
+  await apiFetch("/api/auth/register/verify", {
+    method: "POST",
+    body: JSON.stringify({ challenge_id: pendingRegistration.challenge_id, code }),
+  });
+  return true;
+}
+
+// `apiFetch` throws on a non-2xx and returns the parsed body otherwise, so a
+// 202 arrives here as an ordinary payload carrying `status`.
+async function submitCredentials() {
+  const payload = await apiFetch("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({
+      login: loginInput.value.trim(),
+      password: passwordInput.value,
+    }),
+  });
+  if (payload && payload.status === "2fa_required") {
+    pendingLoginChallenge = payload;
+    passwordInput.value = "";
+    setLoginCodeStep(true);
+    authCodeHint.textContent = t("auth.codeHint", { email: payload.destination_masked });
+    authCodeInput.focus();
+    return false;
+  }
+  return true;
+}
+
+async function submitLoginCode() {
+  const code = authCodeInput.value.trim();
+  if (!code) {
+    showToast(t("auth.codeRequired"), "error");
+    return false;
+  }
+  await apiFetch("/api/auth/login/verify", {
+    method: "POST",
+    body: JSON.stringify({ challenge_id: pendingLoginChallenge.challenge_id, code }),
+  });
+  return true;
+}
+
+authForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  signInBtn.disabled = true;
+  signInBtn.setAttribute("aria-busy", "true");
+  try {
+    const acceptedInvite = pendingInvite !== null;
+    const registered = registerMode;
+    let signedIn;
+    if (registerMode) {
+      signedIn = pendingRegistration
+        ? await submitRegistrationCode()
+        : await submitRegistration();
+    } else if (pendingInvite) {
+      signedIn = await submitInvite();
+    } else if (pendingLoginChallenge) {
+      signedIn = await submitLoginCode();
+    } else {
+      signedIn = await submitCredentials();
+    }
+    if (!signedIn) return;
+    if (registered) {
+      setRegisterMode(false);
+      loginInput.readOnly = false;
+      passwordInput.closest(".auth-field").classList.remove("hidden");
+      passwordInput.required = true;
+    }
+    if (pendingInvite) {
+      pendingInvite = null;
+      setInviteStep(false);
+      authDialogTitle.textContent = t("auth.title");
+      authInvitePassword.value = "";
+      authCodeInput.value = "";
+    }
+    resetLoginCodeStep();
+    // Роль читается у сервера, а не предполагается: только что
+    // зарегистрировавшийся входит гостем, и редакционные разделы ему
+    // показывать нельзя.
+    await checkAuth();
+    await loadDeskDates();
+    await loadPendingDrafts();
+    await loadDigests();
+    await loadProviderSettings();
+    await loadGenerationProfile();
+    await loadTopicPlan();
+    await loadPublishTime();
+    await loadLanguageQuota();
+    await loadPipeline();
+    await loadSecurity();
+    await loadUsage();
+    passwordInput.value = "";
+    showToast(
+      t(registered ? "auth.registered" : acceptedInvite ? "auth.inviteAccepted" : "auth.signedIn"),
+      "success",
+    );
+  } catch (error) {
+    passwordInput.value = "";
+    if (registerMode) {
+      authCodeInput.value = "";
+      showToast(t("auth.registerFailed", { detail: error.message }), "error");
+    } else if (pendingInvite) {
+      authCodeInput.value = "";
+      showToast(t("auth.inviteFailed", { detail: error.message }), "error");
+    } else if (pendingLoginChallenge) {
+      // A code can be mistyped, but a spent or expired one cannot be retried:
+      // fall back to the password step rather than leaving a dead field.
+      authCodeInput.value = "";
+      const retryable = error.message === "verification code is not valid";
+      if (!retryable) resetLoginCodeStep();
+      showToast(t("auth.codeFailed", { detail: error.message }), "error");
+    } else {
+      const detail = error.message === "invalid credentials"
+        ? t("auth.badCredentials")
+        : error.message;
+      showToast(t("auth.failed", { detail }), "error");
+    }
+  } finally {
+    signInBtn.disabled = false;
+    signInBtn.setAttribute("aria-busy", "false");
+    resetAuthPasswordVisibility();
+  }
+});
+
+accessRequestBtn.addEventListener("click", requestAccess);
+adminInviteBtn.addEventListener("click", inviteAccount);
+toggleRegisterBtn.addEventListener("click", () => {
+  resetLoginCodeStep();
+  loginInput.readOnly = false;
+  passwordInput.closest(".auth-field").classList.remove("hidden");
+  passwordInput.required = true;
+  setRegisterMode(!registerMode);
+});
+
+yandexSignInBtn.addEventListener("click", () => startYandexHandshake("login"));
+securityYandexLinkBtn.addEventListener("click", () => startYandexHandshake("link"));
+securityYandexUnlinkBtn.addEventListener("click", () => {
+  yandexUnlinkArmed = true;
+  renderSecurityYandex();
+  securityYandexPassword.focus();
+});
+securityYandexConfirmBtn.addEventListener("click", confirmYandexUnlink);
+
+securityEmailSendBtn.addEventListener("click", sendEmailCode);
+securityEmailConfirmBtn.addEventListener("click", confirmEmailCode);
+securityTwoFactorToggle.addEventListener("change", toggleTwoFactor);
+securityCredentialsSendBtn.addEventListener("click", sendCredentialsCode);
+securityCredentialsConfirmBtn.addEventListener("click", confirmCredentialsCode);
+
+securityEventTypeSelect.addEventListener("change", () => loadSecurityEvents());
+securityOutcomeSelect.addEventListener("change", () => loadSecurityEvents());
+securityScopeSelect.addEventListener("change", () => loadSecurityEvents());
+
+securityEventsMoreBtn.addEventListener("click", () => {
+  securityEventsLimit += 25;
+  loadSecurityEvents({ append: true });
+});
+
+securitySessionsScopeSelect.addEventListener("change", () => loadSecuritySessions());
+
+[
+  adminSessionStatusSelect,
+  adminSessionAccountSelect,
+  adminSessionFrom,
+  adminSessionTo,
+].forEach((control) => control.addEventListener("change", () => loadAdminSessions()));
+
+adminSessionsMoreBtn.addEventListener("click", () => {
+  adminSessionsLimit += 25;
+  loadAdminSessions({ append: true });
+});
+
+adminSessionResetBtn.addEventListener("click", () => {
+  adminSessionStatusSelect.value = "";
+  adminSessionAccountSelect.value = "";
+  adminSessionFrom.value = "";
+  adminSessionTo.value = "";
+  loadAdminSessions();
+});
+
+revokeOtherSessionsBtn.addEventListener("click", async () => {
+  revokeOtherSessionsBtn.disabled = true;
+  try {
+    const result = await apiFetch("/api/security/sessions/revoke-others", {
+      method: "POST",
+      body: "{}",
+    });
+    showToast(t("security.revokedOthers", { count: result.revoked }), "success");
+    await loadSecurity();
+  } catch (error) {
+    showToast(t("security.revokeFailed", { detail: error.message }), "error");
+  } finally {
+    revokeOtherSessionsBtn.disabled = false;
+  }
+});
+
+signOutBtn.addEventListener("click", async () => {
+  try {
+    await apiFetch("/api/auth/logout", { method: "POST", body: "{}" });
+  } catch (_) {}
+  isModeratorAuthorized = false;
+  refreshAuthUi();
+  deskDateIndex = [];
+  deskSelectedDate = null;
+  deskToday = null;
+  deskDayError = "";
+  activateTab(document.querySelector('.tab[data-tab="public-feed"]'));
+  await loadDeskDates();
+  await loadPendingDrafts();
+  await loadDigests();
+  await loadProviderSettings();
+  await loadGenerationProfile();
+  await loadTopicPlan();
+  await loadPublishTime();
+  await loadLanguageQuota();
+  await loadPipeline();
+  await loadSecurity();
+  await loadUsage();
+  showToast(t("auth.signedOut"), "success");
+});
+
+deskDateInput.addEventListener("change", () => {
+  // A hand-typed day that carries nothing is a valid choice: the queue answers
+  // with an empty group for it instead of silently snapping elsewhere.
+  if (deskDateInput.value) selectDeskDate(deskDateInput.value);
+  else deskDateInput.value = deskSelectedDate || "";
+});
+
+// Pressing a row that is clipped by an edge of this scroller focuses it, the
+// browser scrolls it into view, and the row leaves the pointer before the button
+// comes back up -- so no `click` is ever fired and the day silently refuses to
+// open. Committing on the press happens before any of that and cannot be stolen.
+//
+// `click` stays wired all the same, because not every activation is preceded by a
+// pointer press: keyboard Enter, assistive technology and scripted clicks arrive
+// as a click alone. Whichever comes first wins; `deskDatePressed` swallows the
+// second so one press does not reload the day twice.
+let deskDatePressedDate = "";
+let deskDatePressedAt = 0;
+
+function pickDeskDate(chip, fromPointer) {
+  if (!chip) return;
+  const date = chip.dataset.deskDate || "";
+  const now = Date.now();
+  if (!fromPointer && date === deskDatePressedDate && now - deskDatePressedAt < 700) return;
+  deskDatePressedDate = fromPointer ? date : "";
+  deskDatePressedAt = fromPointer ? now : 0;
+  selectDeskDate(date);
+}
+
+deskDateList.addEventListener("pointerdown", (event) => {
+  pickDeskDate(event.target.closest(".queue-date-item"), true);
+});
+
+deskDateList.addEventListener("click", (event) => {
+  pickDeskDate(event.target.closest(".queue-date-item"), false);
+});
+
+deskDatePrevBtn.addEventListener("click", () => {
+  const target = deskNeighbourDate(-1);
+  if (target) selectDeskDate(target);
+});
+
+deskDateNextBtn.addEventListener("click", () => {
+  const target = deskNeighbourDate(1);
+  if (target) selectDeskDate(target);
+});
+
+deskDateTodayBtn.addEventListener("click", () => {
+  if (deskToday) selectDeskDate(deskToday);
+});
+
+openSignInBtn.addEventListener("click", openAuthDialog);
+closeAuthBtn.addEventListener("click", closeAuthDialog);
+authDialog.addEventListener("close", () => {
+  resetAuthPasswordVisibility();
+});
+authDialog.addEventListener("click", (event) => {
+  if (event.target === authDialog) closeAuthDialog();
+});
+window.addEventListener("hashchange", () => {
+  const hash = (location.hash || "").toLowerCase();
+  if (hash === "#desk" || hash === "#login") {
+    openAuthDialog();
+    return;
+  }
+  applyPublicDeepLink();
+});
+
+document.getElementById("approveBtn").addEventListener("click", () => submitModeration("approve"));
+document.getElementById("publishBtn").addEventListener("click", () => submitPublishNow());
+scheduleBtn.addEventListener("click", () => submitSchedule());
+unscheduleBtn.addEventListener("click", () => submitUnschedule());
+scheduleAtInput.addEventListener("input", () => {
+  scheduleInputDirty = true;
+});
+document.getElementById("unpublishBtn").addEventListener("click", () => submitModeration("unpublish"));
+document.getElementById("hideBtn").addEventListener("click", () => submitModeration("hide"));
+document.getElementById("restoreBtn").addEventListener("click", () => submitModeration("restore"));
+document.getElementById("reopenBtn").addEventListener("click", () => submitModeration("reopen"));
+document.getElementById("rejectBtn").addEventListener("click", () => submitModeration("reject"));
+document.getElementById("requestBtn").addEventListener("click", () => submitModeration("regenerate"));
+document.getElementById("regenerateImageBtn").addEventListener("click", () => submitModeration("regenerate_image"));
+regenerateTranslationBtn.addEventListener("click", () => submitModeration("regenerate_translation"));
+reviewAgainBtn.addEventListener("click", () => runExtraReviewCycles());
+reviewRoundsInput.addEventListener("input", () => setReviewStatus(t("reviewAgain.hint")));
+generateDraftBtn.addEventListener("click", () => generateDraftNow());
+saveProvidersBtn.addEventListener("click", () => saveProviderSettings());
+openTuningBtn.addEventListener("click", () => openTuningDialog());
+presetSelect.addEventListener("change", () => renderPresetChoice());
+applyPresetBtn.addEventListener("click", () => applyChosenPreset());
+tuningPresetSelect.addEventListener("change", () => selectTuningPreset(tuningPresetSelect.value));
+tuningNameInput.addEventListener("input", () => validateTuningDraft());
+tuningSaveBtn.addEventListener("click", () => saveTuningPreset(false));
+tuningSaveAsBtn.addEventListener("click", () => saveTuningPreset(true));
+tuningDeleteBtn.addEventListener("click", () => deleteTuningPreset());
+tuningActivateBtn.addEventListener("click", () => activateTuningDraft());
+tuningResetBtn.addEventListener("click", () => resetTuningProfile());
+tuningRefreshModelsBtn.addEventListener("click", () => refreshTuningModels());
+tuningCloseBtn.addEventListener("click", () => tuningDialog.close());
+tuningCancelBtn.addEventListener("click", () => tuningDialog.close());
+savePublishTimeBtn.addEventListener("click", () => savePublishTime());
+resetPublishTimeBtn.addEventListener("click", () => resetPublishTime());
+saveQuotaBtn.addEventListener("click", () => saveLanguageQuota());
+resetQuotaBtn.addEventListener("click", () => resetLanguageQuota());
+addTopicBtn.addEventListener("click", () => addTopicRow());
+saveTopicsBtn.addEventListener("click", () => saveTopicPlan());
+resetTopicsBtn.addEventListener("click", () => resetTopicPlan());
+digestApproveBtn.addEventListener("click", () => submitDigestAction("approve"));
+digestPublishBtn.addEventListener("click", () => submitDigestAction("publish"));
+digestRejectBtn.addEventListener("click", () => submitDigestAction("reject"));
+digestUnpublishBtn.addEventListener("click", () => submitDigestAction("unpublish"));
+digestHideBtn.addEventListener("click", () => submitDigestAction("hide"));
+digestRestoreBtn.addEventListener("click", () => submitDigestAction("restore"));
+digestReopenBtn.addEventListener("click", () => submitDigestAction("reopen"));
+digestRegenerateBtn.addEventListener("click", () => submitDigestAction("regenerate"));
+digestRegenerateImageBtn.addEventListener("click", () => submitDigestAction("regenerate_image"));
+digestRegenerateTranslationBtn.addEventListener("click", () => submitDigestAction("regenerate_translation"));
+digestReviewAgainBtn.addEventListener("click", () => runExtraDigestReviewCycles());
+digestReviewRoundsInput.addEventListener("input", () => {
+  digestReviewAgainStatus.textContent = t("reviewAgain.digestHint");
+  digestReviewAgainStatus.classList.remove("is-error");
+});
+
+document.querySelectorAll(".lang-btn").forEach((button) => {
+  button.addEventListener("click", () => setLanguage(button.dataset.lang));
+});
+
+draftEditor = createCorrectionEditor({
+  fields: {
+    bodyRu: editBodyRu,
+    bodyEn: editBodyEn,
+    textGuidance: editTextGuidance,
+    imageGuidance: editImageGuidance,
+    imagePrompt: editImagePrompt,
+    runReview: editRunReview,
+    regenerateImage: editRegenerateImage,
+    saveBtn: editSaveBtn,
+    revertBtn: editRevertBtn,
+    status: editStatus,
+    gallery: coverHistory,
+    galleryStatus: coverHistoryStatus,
+  },
+  apiRoot: "/api/moderation",
+  getMaterial: () => pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null,
+  getSelectedId: () => selectedDraftId,
+  ownerIdOf: (draft) => (draft ? draft.draft_id : null),
+  isBusy: () => actionInFlight,
+  setBusy: (busy) => setActionBusy(busy),
+  applyHero: applyDraftCover,
+  coverAlt: (draft) => localizedTitle(draft, "desk.coverAlt"),
+  warningEl: draftImageWarning,
+  commentValue: () => commentInput.value.trim() || null,
+  clearComment: () => { commentInput.value = ""; },
+  roundsValue: () => reviewRoundsInput.value,
+  selectFirstMessage: () => t("desk.selectFirst"),
+  editRequestPrefix: "web-edit",
+  selectRequestPrefix: "web-select-cover",
+  async onSaved() {
+    await loadDeskDates();
+    await loadPendingDrafts();
+    await loadPublicWeek(currentWeekKey);
+    await loadPipeline();
+    if (selectedDraftId) await loadDraftEvents(selectedDraftId);
+  },
+});
+draftEditor.bind();
+
+digestEditor = createCorrectionEditor({
+  fields: {
+    bodyRu: digestEditBodyRu,
+    bodyEn: digestEditBodyEn,
+    textGuidance: digestEditTextGuidance,
+    imageGuidance: digestEditImageGuidance,
+    imagePrompt: digestEditImagePrompt,
+    runReview: digestEditRunReview,
+    regenerateImage: digestEditRegenerateImage,
+    saveBtn: digestEditSaveBtn,
+    revertBtn: digestEditRevertBtn,
+    status: digestEditStatus,
+    gallery: digestCoverHistory,
+    galleryStatus: digestCoverHistoryStatus,
+  },
+  apiRoot: "/api/moderation/digests",
+  hintKey: "digest.editHint",
+  coverHistoryKey: "digest.coverHistory",
+  coverHistoryEmptyKey: "digest.coverHistoryEmpty",
+  getMaterial: () => digestWeeks.find((item) => item.week_key === selectedDigestKey) || null,
+  getSelectedId: () => selectedDigestKey,
+  ownerIdOf: (digest) => (digest ? digest.week_key : null),
+  isBusy: () => digestActionInFlight,
+  setBusy: (busy) => setDigestBusy(busy),
+  applyHero: applyDigestCover,
+  coverAlt: (digest) => localizedTitle(digest, "digest.coverAlt"),
+  warningEl: digestImageWarning,
+  commentValue: () => (digestComment.value || "").trim() || null,
+  clearComment: () => { digestComment.value = ""; },
+  roundsValue: () => digestReviewRoundsInput.value,
+  selectFirstMessage: () => t("digest.selectWeek"),
+  editRequestPrefix: "web-digest-edit",
+  selectRequestPrefix: "web-digest-select-cover",
+  async onSaved() {
+    await loadDigests();
+    await loadPublicWeek(currentWeekKey);
+    if (selectedDigestKey) await loadDigestEvents(selectedDigestKey);
+  },
+});
+digestEditor.bind();
+
+updateActionButtons(null);
+updateDigestButtons(null);
+renderProviderSettings(null);
+
+bindCoverFallback(document.getElementById("draftCover"));
+bindCoverFallback(document.getElementById("digestCover"));
+
+previousWeekBtn.addEventListener("click", () => {
+  if (!previousWeekKey) return;
+  clearPublicationHash();
+  loadPublicWeek(previousWeekKey);
+});
+nextWeekBtn.addEventListener("click", () => {
+  if (!nextWeekKey) return;
+  clearPublicationHash();
+  loadPublicWeek(nextWeekKey);
+});
+
+async function bootstrap() {
+  // Paint the chosen language before the first request so the page never
+  // flashes the Russian defaults baked into the markup.
+  setLanguage(currentLanguage, { persist: false });
+  refreshAuthUi();
+  // Before the session check, so the controls are live by the time
+  // `checkAuth` reveals the desk to a moderator who is already signed in.
+  bindSurfaceControls();
+  // The Yandex handshake returns here carrying its outcome in the fragment,
+  // and the cookie it set is already in place -- so this runs before the
+  // session check, and the fragment is cleared before the deep-link test
+  // below reads `location.hash`.
+  await checkAuth();
+  consumeAuthFragment();
+  consumeInviteParam();
+  const hash = (location.hash || "").toLowerCase();
+  if (hash === "#desk" || hash === "#login") openAuthDialog();
+  await loadPublicWeek(requestedWeekKey(), { applyDeepLink: true });
+  await loadDeskDates();
+  await loadPendingDrafts();
+  await loadDigests();
+  await loadProviderSettings();
+  await loadGenerationProfile();
+  await loadTopicPlan();
+  await loadPublishTime();
+  await loadLanguageQuota();
+  await loadPipeline();
+  await loadSecurity();
+  await loadUsage();
+}
+
+bootstrap();

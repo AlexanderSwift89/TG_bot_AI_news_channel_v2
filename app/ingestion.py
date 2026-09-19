@@ -9,7 +9,18 @@ from app.time_utils import as_utc_naive, utc_now_naive
 
 
 def canonicalize_url(url: str) -> str:
-    parsed = urlsplit(url)
+    """Normalise a source URL; anything that is not http(s) canonicalises to "".
+
+    Feeds and GNews are untrusted input, and a source link ends up as an
+    `href` on the public site and inside messenger posts. `html.escape` on the
+    attribute does nothing against `javascript:` or `data:` -- the scheme is the
+    only thing that decides whether the link is a link. An empty canonical URL
+    makes `normalize_items` drop the item, which is the intended fate.
+    """
+
+    parsed = urlsplit(url.strip())
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        return ""
     query = parse_qs(parsed.query)
     cleaned = {k: v for k, v in query.items() if not k.lower().startswith("utm_")}
     new_query = urlencode(cleaned, doseq=True)

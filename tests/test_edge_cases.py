@@ -80,7 +80,7 @@ def test_failed_regenerate_keeps_parent_workable(
 ) -> None:
     draft = service.ingest_and_prepare(sample_raw_items)
     monkeypatch.setattr(
-        service,
+        service.drafts,
         "_regenerate_from_sources",
         lambda **kwargs: (_ for _ in ()).throw(ValueError("image generation failed")),
     )

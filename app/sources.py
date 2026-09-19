@@ -157,7 +157,7 @@ def _item_url(node: ET.Element) -> str:
         if _localname(child.tag) != "link":
             continue
         href = (child.attrib.get("href") or "").strip() or (child.text or "").strip()
-        if not href:
+        if not _is_web_url(href):
             continue
         rel = child.attrib.get("rel", "alternate")
         any_links.append(href)
@@ -172,9 +172,15 @@ def _item_url(node: ET.Element) -> str:
             continue
         permalink = child.attrib.get("isPermaLink", "true").lower() != "false"
         text = (child.text or "").strip()
-        if permalink and text.startswith(("http://", "https://")):
+        if permalink and _is_web_url(text):
             return text
     return ""
+
+
+def _is_web_url(value: str) -> bool:
+    # The same rule as `ingestion.canonicalize_url`, applied at the edge so a
+    # `javascript:` link never becomes a RawNewsItem in the first place.
+    return value.lower().startswith(("http://", "https://"))
 
 
 def _item_summary(node: ET.Element) -> str:
@@ -324,7 +330,7 @@ class SourceClient:
                 continue
             title = (article.get("title") or "").strip()
             url = (article.get("url") or "").strip()
-            if not title or not url or _looks_like_feed_url(url):
+            if not title or not _is_web_url(url) or _looks_like_feed_url(url):
                 continue
             published_at = self._parse_datetime(str(article.get("publishedAt") or ""))
             summary = _plain_text(str(article.get("description") or article.get("content") or ""))

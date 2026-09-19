@@ -7,7 +7,6 @@ around the text -- translation, cover, sources, history -- stays coherent afterw
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,13 +16,13 @@ from app.content_generation import ContentGenerator
 from app.db import Database
 from app.moderation_api import build_app
 from app.service import MAX_MANUAL_REVIEW_ROUNDS, AINewsService
-
+from tests import _frontend as fe
 from tests.test_editorial_review import (
     Answers,
     _approval,
     _long_body,
-    _revision_request,
     _reviewing_generator,
+    _revision_request,
 )
 
 AUTH = {"X-Moderator-Token": "test-token"}
@@ -454,7 +453,6 @@ def test_the_endpoint_reports_a_missing_editor_as_a_conflict(settings: Settings)
 
 # --- Console ----------------------------------------------------------------
 
-INDEX_HTML = Path(__file__).resolve().parents[1] / "app" / "static" / "index.html"
 
 REVIEW_I18N_KEYS = (
     "action.reviewAgain",
@@ -475,7 +473,7 @@ REVIEW_I18N_KEYS = (
 
 
 def _index_html() -> str:
-    return INDEX_HTML.read_text(encoding="utf-8")
+    return fe.document()
 
 
 @pytest.mark.parametrize("language", ["ru", "en"])

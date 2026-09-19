@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.surfaces.base import SurfacePayload, SurfaceError
+from app.surfaces.base import SurfaceError, SurfacePayload
 from app.surfaces.telegram import TelegramPublisher, visible_length
 
 

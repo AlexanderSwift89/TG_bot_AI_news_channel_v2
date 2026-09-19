@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.moderation_api import build_app
 from app.security_audit import EVENT_TYPES
+from tests import _frontend as fe
 
 # Labels the access tab composes in JavaScript. Every one has to exist in both
 # dictionaries, or a reader switching language is left with the other one's text.
@@ -63,7 +64,16 @@ SECURITY_KEYS = (
 
 
 def _page(settings, service) -> str:
-    return TestClient(build_app(settings=settings, service=service)).get("/").text
+    """The document as the browser sees it, after checking the API serves the file as is.
+
+    The markup assertions below hold on the served text; the script ones hold
+    on `app.js`, which the browser loads next -- `fe.document()` splices it
+    back so both read from one string. The stylesheet is `fe.styles()`.
+    """
+
+    served = TestClient(build_app(settings=settings, service=service)).get("/").text
+    assert served.replace("\r\n", "\n") == fe.index()
+    return fe.document()
 
 
 def test_the_access_tab_ships_and_starts_hidden(settings, service) -> None:
@@ -136,8 +146,8 @@ def test_a_language_switch_redraws_the_access_tab(settings, service) -> None:
     assert "renderAdminSessions();" in rerender
 
 
-def test_every_new_label_exists_in_both_dictionaries(settings, service) -> None:
-    page = _page(settings, service)
+def test_every_new_label_exists_in_both_dictionaries() -> None:
+    page = fe.document()
     ru_block = page[page.index("      ru: {") : page.index("      en: {")]
     en_block = page[page.index("      en: {") :]
     en_block = en_block[: en_block.index("\n      },")]
@@ -166,6 +176,7 @@ def test_the_console_knows_every_event_type_the_server_writes(settings, service)
 
     assert set(EVENT_TYPES) == listed
 
+    page = fe.document()
     ru_block = page[page.index("      ru: {") : page.index("      en: {")]
     en_block = page[page.index("      en: {") :]
     en_block = en_block[: en_block.index("\n      },")]
@@ -227,8 +238,8 @@ def test_the_user_list_shares_the_sessions_column(settings, service) -> None:
     # enough to push it off the fold and made it wider than the card above it. It
     # is now a card in the same stack, so the two match in width and in behaviour.
     assert '<div class="security-column">' in page
-    assert ".security-column {" in page
-    assert "#securityAccountsCard {" not in page
+    assert ".security-column {" in fe.styles()
+    assert "#securityAccountsCard {" not in fe.styles()
 
     # The sidebar has to stay a direct child of the grid, or it loses its column.
     order = [
@@ -241,13 +252,11 @@ def test_the_user_list_shares_the_sessions_column(settings, service) -> None:
     assert order == sorted(order)
 
 
-def test_one_column_keeps_the_reader_own_card_next_to_their_sessions(settings, service) -> None:
-    page = _page(settings, service)
-
+def test_one_column_keeps_the_reader_own_card_next_to_their_sessions() -> None:
     # Flattened to one column the stack would otherwise push the account card --
     # email, second factor, password, journal -- below two administrative panels.
-    assert ".security-column { display: contents; }" in page
-    assert "#security aside.card { order: 1; }" in page
+    assert ".security-column { display: contents; }" in fe.styles()
+    assert "#security aside.card { order: 1; }" in fe.styles()
 
 
 def test_the_session_history_is_admin_only(settings, service) -> None:

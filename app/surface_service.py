@@ -29,17 +29,26 @@ import json
 import logging
 import threading
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from functools import wraps
-from typing import Any, Callable, TypeVar, cast
+from typing import Any
 from urllib.parse import urlsplit
 
 from app.calendar_logic import week_key_for_date
 from app.config import Settings
 from app.content_generation import LLM_TEXT_PROVIDERS, generated_by_label
-from app.db import Database
+from app.db import Database, synchronized
+from app.material import (
+    EDITORIAL_REVIEW_METADATA_KEYS,
+    ENTITY_DIGEST,
+    ENTITY_POST,
+    editorial_review_metadata,
+    load_material,
+    merge_prompt_logs,
+    parse_editorial_review,
+    row_metadata,
+)
 from app.security_audit import (
     EVENT_SURFACE_CHECKED,
     EVENT_SURFACE_DELETED,
@@ -78,13 +87,16 @@ logger = logging.getLogger(__name__)
 def _surface_owner(arguments: dict[str, Any]) -> str:
     return f"{arguments.get('surface_id')}:{arguments.get('entity_kind')}:{arguments.get('entity_key')}"
 
-ServiceMethod = TypeVar("ServiceMethod", bound=Callable[..., Any])
 
-ENTITY_POST = "post"
-ENTITY_DIGEST = "digest"
 # Messengers send a reader to the SPA archive. Dzen needs a resolvable
 # `/news/{slug}` page of its own, so it does not share this set.
 MESSENGER_KINDS = frozenset({TELEGRAM_SPEC.kind, MAX_SPEC.kind})
+
+# The editorial gate, as the owner set it (2026-09-18): a material may reach a
+# channel once the desk has approved it, or once it is already on the site.
+# Checked where a publication is armed *and* again at the moment of sending --
+# a schedule set while approved must not fire after the material was reopened.
+PUBLISHABLE_STATES = frozenset({"approved", "published"})
 
 STATE_IDLE = "idle"
 STATE_SCHEDULED = "scheduled"
@@ -92,16 +104,6 @@ STATE_CLAIMED = "claimed"
 STATE_PUBLISHED = "published"
 STATE_FAILED = "failed"
 STATE_RETRACTED = "retracted"
-
-EDITORIAL_REVIEW_METADATA_KEYS = (
-    "editorial_review_json",
-    "editorial_review_verdict",
-    "editorial_review_rounds",
-    "editorial_review_ready",
-    "editorial_review_error",
-    "editorial_review_manual_cycles",
-    "editorial_review_request_id",
-)
 
 
 ADAPTATION_PENDING = "pending"
@@ -170,47 +172,30 @@ class AdaptationJob:
         }
 
 
-def _content_metadata(row: Any) -> dict[str, str]:
-    if row is None:
-        return {}
-    try:
-        parsed = json.loads(row["metadata_json"] or "{}")
-    except (TypeError, json.JSONDecodeError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
+def _canonical_fingerprint(entity: Any) -> str:
+    """Hash of the site text a surface version was made from.
+
+    Stored on the version when it is written and compared on every read: an
+    adaptation made from a draft that was corrected on the site afterwards is
+    stale, and the console must say so before the stale text goes to a channel.
+    """
+
+    if entity is None:
+        return ""
+    body = str(entity["body_ru"] or "")
+    return hashlib.sha256(body.encode("utf-8")).hexdigest() if body else ""
 
 
-def _review_metadata(review: dict[str, object] | None) -> dict[str, str]:
-    if not review or not review.get("enabled"):
-        return {}
-    return {
-        "editorial_review_json": json.dumps(review, ensure_ascii=False),
-        "editorial_review_verdict": str(review.get("verdict") or ""),
-        "editorial_review_rounds": str(review.get("rounds") or 0),
-        "editorial_review_ready": "true" if review.get("ready") else "false",
-        "editorial_review_error": str(review.get("error") or ""),
-    }
+def _version_is_stale(override: Any, entity: Any) -> bool:
+    if override is None or not override["body_override"] or entity is None:
+        return False
+    recorded = str(row_metadata(override).get("canonical_sha256") or "")
+    if not recorded:
+        # Versions written before fingerprints existed: nothing to compare,
+        # and claiming "stale" for every old version would be noise.
+        return False
+    return recorded != _canonical_fingerprint(entity)
 
-
-def _parse_editorial_review(metadata: dict[str, str]) -> dict[str, object] | None:
-    raw = metadata.get("editorial_review_json")
-    if not raw:
-        return None
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError:
-        return None
-    return parsed if isinstance(parsed, dict) else None
-
-
-def _merge_prompt_logs(metadata: dict[str, str], new_logs: list[object]) -> None:
-    try:
-        previous = json.loads(str(metadata.get("prompt_logs_json") or "[]"))
-    except json.JSONDecodeError:
-        previous = []
-    if not isinstance(previous, list):
-        previous = []
-    metadata["prompt_logs_json"] = json.dumps([*previous, *new_logs], ensure_ascii=False)
 
 # What a moderator may do to a surface publication in each state. Mirrors the
 # shape of `app/state_machine.py` for drafts: the console asks rather than
@@ -227,18 +212,12 @@ SURFACE_ACTIONS: dict[str, tuple[str, ...]] = {
     STATE_SCHEDULED: ("unschedule", "publish", "adapt", "edit"),
     STATE_CLAIMED: (),
     STATE_PUBLISHED: ("publish", "schedule", "retract", "adapt", "edit"),
-    STATE_FAILED: ("publish", "schedule", "retry", "adapt", "edit"),
+    # No "retry" here: a failed dispatch is retried by the scheduler while
+    # `next_attempt_at` is set, or re-armed by "publish"/"schedule". A separate
+    # action existed in this table only -- no route, no button, no test.
+    STATE_FAILED: ("publish", "schedule", "adapt", "edit"),
     STATE_RETRACTED: ("publish", "schedule", "adapt", "edit"),
 }
-
-
-def synchronized(method: ServiceMethod) -> ServiceMethod:
-    @wraps(method)
-    def wrapper(self: "SurfaceService", *args: Any, **kwargs: Any) -> Any:
-        with self.db.lock:
-            return method(self, *args, **kwargs)
-
-    return cast(ServiceMethod, wrapper)
 
 
 def publication_slug(post_date: str, key: str) -> str:
@@ -290,7 +269,14 @@ class SurfaceService:
     no state of its own beyond its collaborators: the database is the truth.
     """
 
-    def __init__(self, settings: Settings, db: Database, generator: Any) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        db: Database,
+        generator: Any,
+        *,
+        generation_lock: threading.RLock | None = None,
+    ) -> None:
         self.settings = settings
         self.db = db
         self.generator = generator
@@ -299,9 +285,17 @@ class SurfaceService:
         # console can draw its progress and read what went wrong. `_adapt_call`
         # serialises the model calls themselves: the generator keeps per-call
         # state (prompt log, last editorial review), and a moderator's manual
-        # "adapt" must not interleave with the worker's.
+        # "adapt" must not interleave with the worker's -- nor with a draft or
+        # digest being written, which is why the service hands over the one
+        # lock it holds for every conversation with the models.
         self._adapt_state = threading.Lock()
-        self._adapt_call = threading.Lock()
+        self._adapt_call = generation_lock if generation_lock is not None else threading.RLock()
+        # Answers already given to a `request_id`, so a retried click is the
+        # same click. Process-local on purpose: the service runs as one
+        # replica, a retry comes within seconds, and a table for this would be
+        # a schema change the freeze does not allow yet.
+        self._recent_requests: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._recent_requests_lock = threading.Lock()
         self._adapt_queue: deque[AdaptationJob] = deque()
         self._adapt_jobs: dict[tuple[str, str], AdaptationJob] = {}
         self._adapt_thread: threading.Thread | None = None
@@ -518,6 +512,9 @@ class SurfaceService:
             "has_secret": bool(row["secret_ciphertext"]),
             "status": str(row["status"] or "unverified"),
             "status_detail": str(row["status_detail"] or ""),
+            # Scheduled publications waiting on this surface: what "disable"
+            # would cancel, and what the console asks about before it does.
+            "pending_count": self._pending_count(str(row["surface_id"])),
             "status_checked_at": str(row["status_checked_at"] or ""),
             "delivery": spec.delivery if spec else "push",
             "body_limit": spec.body_limit if spec else 0,
@@ -549,9 +546,9 @@ class SurfaceService:
         title = (title or "").strip()
         if not title:
             raise ValueError("surface title is required")
-        for field in spec.config_fields:
-            if field.required and not (config.get(field.name) or "").strip():
-                raise ValueError(f"'{field.label_ru}' is required for {spec.title_ru}")
+        for config_field in spec.config_fields:
+            if config_field.required and not (config.get(config_field.name) or "").strip():
+                raise ValueError(f"'{config_field.label_ru}' is required for {spec.title_ru}")
         if kind == "max":
             # MAX rejects `@name` at the API. Catch it at save so the form
             # does not store a value that every later check and publish will
@@ -606,6 +603,8 @@ class SurfaceService:
                  now if secrets is not None else existing["secret_updated_at"],
                  now, 1 if secrets is not None else 0, target_id),
             )
+        if not enabled:
+            self._disarm_surface(target_id)
         self.db.conn.commit()
         record_event(
             self.db, EVENT_SURFACE_SAVED, OUTCOME_SUCCESS, account_id=actor,
@@ -613,6 +612,33 @@ class SurfaceService:
             payload={"surface_id": target_id, "credentials_changed": secrets is not None},
         )
         return self.serialize_account(self.account(target_id))
+
+    def _pending_count(self, surface_id: str) -> int:
+        row = self.db.conn.execute(
+            "SELECT COUNT(*) FROM surface_publications WHERE surface_id = ? AND state = ?",
+            (surface_id, STATE_SCHEDULED),
+        ).fetchone()
+        return int(row[0]) if row else 0
+
+    def _disarm_surface(self, surface_id: str) -> int:
+        """Cancel every scheduled publication on one surface.
+
+        Disabling used to hide the surface from the desk while its rows stayed
+        `scheduled`; re-enabling a week later fired every overdue one at once
+        (`_due_ids` is `scheduled_at <= now`). "Disable" now means stop.
+        """
+
+        now = utc_now_naive().isoformat()
+        cursor = self.db.conn.execute(
+            """
+            UPDATE surface_publications
+            SET state = CASE WHEN external_id IS NULL OR external_id = '' THEN ? ELSE ? END,
+                scheduled_at = NULL, next_attempt_at = NULL, updated_at = ?
+            WHERE surface_id = ? AND state = ?
+            """,
+            (STATE_IDLE, STATE_PUBLISHED, now, surface_id, STATE_SCHEDULED),
+        )
+        return cursor.rowcount or 0
 
     @synchronized
     def delete_account(self, surface_id: str, actor: str) -> None:
@@ -665,13 +691,51 @@ class SurfaceService:
     # -- content -------------------------------------------------------------
 
     def _entity_row(self, entity_kind: str, entity_key: str) -> Any:
-        if entity_kind == ENTITY_DIGEST:
-            return self.db.conn.execute(
-                "SELECT * FROM weekly_summaries WHERE week_key = ?", (entity_key,)
-            ).fetchone()
-        return self.db.conn.execute(
-            "SELECT * FROM post_drafts WHERE draft_id = ?", (entity_key,)
-        ).fetchone()
+        return load_material(self.db.conn, entity_kind, entity_key)
+
+    def _ensure_publishable(self, entity_kind: str, entity_key: str) -> Any:
+        """The material row, or a `ValueError` naming why it may not go out.
+
+        One function for both moments -- arming and sending -- so the two can
+        never drift apart the way the site's own gate and the surfaces' did.
+        """
+
+        entity = self._entity_row(entity_kind, entity_key)
+        if entity is None:
+            raise ValueError("material not found")
+        state = str(entity["state"] or "")
+        if state not in PUBLISHABLE_STATES:
+            raise ValueError(
+                f"material is not approved for publication on surfaces (state: {state})"
+            )
+        return entity
+
+    def disarm_if_unpublishable(self, entity_kind: str, entity_key: str) -> int:
+        """Take a material's scheduled publications off the calendar when it
+        leaves the publishable states.
+
+        Called by the desk after every state change. A row armed while the
+        material was approved goes back to what the channel shows -- `published`
+        if a message is out there, `idle` otherwise -- exactly like an explicit
+        "unschedule". Returns the number of rows disarmed.
+        """
+
+        with self.db.lock:
+            entity = self._entity_row(entity_kind, entity_key)
+            if entity is not None and str(entity["state"] or "") in PUBLISHABLE_STATES:
+                return 0
+            now = utc_now_naive().isoformat()
+            cursor = self.db.conn.execute(
+                """
+                UPDATE surface_publications
+                SET state = CASE WHEN external_id IS NULL OR external_id = '' THEN ? ELSE ? END,
+                    scheduled_at = NULL, next_attempt_at = NULL, updated_at = ?
+                WHERE entity_kind = ? AND entity_key = ? AND state = ?
+                """,
+                (STATE_IDLE, STATE_PUBLISHED, now, entity_kind, entity_key, STATE_SCHEDULED),
+            )
+            self.db.conn.commit()
+            return cursor.rowcount or 0
 
     def _override(self, surface_id: str, entity_kind: str, entity_key: str) -> Any:
         return self.db.conn.execute(
@@ -836,7 +900,7 @@ class SurfaceService:
     ) -> dict[str, Any]:
         now = utc_now_naive().isoformat()
         existing = self._override(surface_id, entity_kind, entity_key)
-        stored = _content_metadata(existing) if merge_metadata else {}
+        stored = row_metadata(existing) if merge_metadata else {}
         if metadata:
             stored.update(metadata)
         if strip_review is None:
@@ -844,6 +908,12 @@ class SurfaceService:
         if strip_review:
             for key in EDITORIAL_REVIEW_METADATA_KEYS:
                 stored.pop(key, None)
+        if body is not None:
+            # Which site text this version answers to. `None` body means
+            # "restore inheritance": nothing to fingerprint.
+            stored["canonical_sha256"] = _canonical_fingerprint(
+                self._entity_row(entity_kind, entity_key)
+            )
         payload = json.dumps(stored, ensure_ascii=False)
         self.db.conn.execute(
             """
@@ -903,7 +973,7 @@ class SurfaceService:
                 limit_chars=spec.adapt_budget,
                 topic_label=payload.topic_label,
             )
-            metadata = _review_metadata(self.generator.last_editorial_review)
+            metadata = editorial_review_metadata(self.generator.last_editorial_review)
             logs = self.generator.drain_prompt_logs()
         if logs:
             metadata["prompt_logs_json"] = json.dumps(logs, ensure_ascii=False)
@@ -1080,7 +1150,7 @@ class SurfaceService:
             if spec.kind not in {"telegram", "max"}:
                 raise ValueError("editorial review is only for messenger surfaces")
             override = self._override(surface_id, entity_kind, entity_key)
-            stored = _content_metadata(override)
+            stored = row_metadata(override)
             if (
                 request_id
                 and stored.get("editorial_review_request_id") == request_id
@@ -1112,20 +1182,25 @@ class SurfaceService:
             payload = self.build_payload(row, entity_kind, entity_key)
             previous_cycles = int(str(stored.get("editorial_review_manual_cycles") or 0) or 0)
 
-        self.generator.drain_prompt_logs()
-        reviewed = self.generator.run_messenger_editorial_review(
-            body,
-            canonical=canonical,
-            topic_label=payload.topic_label,
-            limit_chars=spec.adapt_budget,
-            max_rounds=rounds,
-        )
-        reviewed = self.generator.fit_messenger_limit(reviewed, spec.adapt_budget)
-        protocol = dict(self.generator.last_editorial_review)
-        metadata = _review_metadata(protocol)
-        logs = self.generator.drain_prompt_logs()
+        # Same discipline as `adapt()`: the generator keeps per-call state
+        # (`_prompt_logs`, `last_editorial_review`), and the adaptation worker
+        # thread uses the same instance. Without the lock a manual review could
+        # drain the worker's prompt logs into this material's metadata.
+        with self._adapt_call:
+            self.generator.drain_prompt_logs()
+            reviewed = self.generator.run_messenger_editorial_review(
+                body,
+                canonical=canonical,
+                topic_label=payload.topic_label,
+                limit_chars=spec.adapt_budget,
+                max_rounds=rounds,
+            )
+            reviewed = self.generator.fit_messenger_limit(reviewed, spec.adapt_budget)
+            protocol = dict(self.generator.last_editorial_review)
+            logs = self.generator.drain_prompt_logs()
+        metadata = editorial_review_metadata(protocol)
         if logs:
-            _merge_prompt_logs(stored, logs)
+            merge_prompt_logs(stored, logs)
             metadata["prompt_logs_json"] = stored["prompt_logs_json"]
         metadata["editorial_review_manual_cycles"] = str(previous_cycles + 1)
         metadata["editorial_review_request_id"] = request_id
@@ -1222,7 +1297,10 @@ class SurfaceService:
             # when it succeeded or never ran. Kept apart from `last_error`, which
             # is about delivery.
             "adapt_error": self.adaptation_error(surface_id, entity_kind, entity_key),
-            "editorial_review": _parse_editorial_review(_content_metadata(override)),
+            "editorial_review": parse_editorial_review(row_metadata(override)),
+            # The version was made from a site text that has since changed: a
+            # correction on the desk does not reach the channel by itself.
+            "stale": _version_is_stale(override, entity),
         }
 
     @synchronized
@@ -1245,7 +1323,12 @@ class SurfaceService:
     ) -> dict[str, Any]:
         """Arm a surface's own moment. `None` means "as soon as the next pass runs"."""
 
-        self._ensure_record(surface_id, entity_kind, entity_key)
+        self._ensure_publishable(entity_kind, entity_key)
+        row = self._ensure_record(surface_id, entity_kind, entity_key)
+        if str(row["state"]) == STATE_CLAIMED:
+            # The dispatcher is mid-send. Overwriting the row here used to turn
+            # a second click into a second message in the channel.
+            raise ValueError("surface publication is claimed: отправка уже идёт, дождитесь результата")
         moment = publish_at or (now or utc_now_naive())
         self.db.conn.execute(
             "UPDATE surface_publications SET state = ?, scheduled_at = ?, next_attempt_at = NULL, "
@@ -1400,6 +1483,8 @@ class SurfaceService:
         self.db.conn.commit()
 
     def _prepare_dispatch(self, record: Any) -> tuple[Any, Any, Any]:
+        with self.db.lock:
+            self._ensure_publishable(str(record["entity_kind"]), str(record["entity_key"]))
         account = self.account(str(record["surface_id"]))
         if account is None:
             raise SurfaceError("поверхность удалена")
@@ -1501,10 +1586,11 @@ class SurfaceService:
     def dispatch_due(self, now: datetime | None = None) -> list[dict[str, Any]]:
         """Every surface publication whose moment has come.
 
-        Called from `SchedulerRuntime._loop`, **not** from `run_scheduler_tick`:
-        that method is `@synchronized`, and running these outbound calls inside
-        it would put every Telegram round trip under `db.lock` -- exactly the
-        regression `tests/test_lock_contention.py` exists to prevent.
+        Called by the `surface_dispatch` job of `SchedulerRuntime`, on its own
+        thread, **not** from `run_scheduler_tick`: a tick holds the generator
+        lock for the length of a generation, and a Telegram round trip has no
+        business waiting for a digest to be written. Nothing here runs under
+        `db.lock` either -- `tests/test_surface_lock_contention.py`.
         """
 
         if not self.settings.surfaces_enabled:
@@ -1512,6 +1598,23 @@ class SurfaceService:
         moment = now or utc_now_naive()
         self._release_expired_claims(moment)
         return [self.dispatch_one(record_id, moment) for record_id in self._due_ids(moment)]
+
+    def recall_request(self, request_id: str) -> dict[str, Any] | None:
+        """The answer already given to this `request_id`, if any."""
+
+        if not request_id:
+            return None
+        with self._recent_requests_lock:
+            return self._recent_requests.get(request_id)
+
+    def remember_request(self, request_id: str, answer: dict[str, Any]) -> None:
+        if not request_id:
+            return
+        with self._recent_requests_lock:
+            self._recent_requests[request_id] = answer
+            self._recent_requests.move_to_end(request_id)
+            while len(self._recent_requests) > 256:
+                self._recent_requests.popitem(last=False)
 
     def publish_now(
         self, *, surface_id: str, entity_kind: str, entity_key: str, actor: str,

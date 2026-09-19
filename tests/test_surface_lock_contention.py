@@ -17,8 +17,6 @@ from __future__ import annotations
 import threading
 from datetime import timedelta
 
-import pytest
-
 from app.service import AINewsService
 from app.surfaces.base import PublicationReceipt, RenderedPost
 from app.time_utils import utc_now_naive
@@ -76,25 +74,6 @@ def test_a_hanging_surface_does_not_hold_the_database_lock(
         worker.join(timeout=10)
 
 
-def test_the_scheduler_loop_drives_dispatch_outside_the_synchronized_tick() -> None:
-    """`run_scheduler_tick` is `@synchronized`; the dispatch must not be inside it.
-
-    Asserted on the source rather than by timing, because the failure it guards
-    against is a refactor that moves one line, and a timing test for that would
-    be a slow test that passes for the wrong reason on a fast machine.
-    """
-
-    import inspect
-
-    from app.runtime_scheduler import SchedulerRuntime
-    from app.service import AINewsService as Service
-
-    loop = inspect.getsource(SchedulerRuntime._loop)
-    assert "surfaces.dispatch_due()" in loop, (
-        "the scheduler loop must drive surface dispatch itself"
-    )
-    tick = inspect.getsource(Service.run_scheduler_tick)
-    assert "dispatch_due" not in tick, (
-        "run_scheduler_tick is @synchronized: dispatching from inside it would "
-        "hold db.lock across every outbound surface call"
-    )
+# The order and lock discipline of the loop itself are asserted behaviourally in
+# `tests/test_runtime_scheduler.py`; the source-text check that stood here passed
+# or failed on how the line was spelled, not on what it did.

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import html as html_module
 import json
+import re
 import shutil
 from pathlib import Path
 from urllib.parse import urlparse
-
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC_DIR = ROOT / "app" / "static"
@@ -14,6 +16,9 @@ DEFAULT_SITE_URL = "https://ainewsdesk.ru"
 
 STATIC_ASSETS = (
     "index.html",
+    "styles.css",
+    "i18n.js",
+    "app.js",
     "favicon.ico",
     "apple-touch-icon.png",
     "icon-192.png",
@@ -22,6 +27,16 @@ STATIC_ASSETS = (
     "robots.txt",
     "sitemap.xml",
 )
+
+# Files the document links to by absolute path (`/styles.css`, `/app.js`).
+# They are cached -- `max-age=86400` on the API origin, the browser's own
+# heuristics on the static host -- while the document is `no-store`, so a new
+# document would load the old file. The build therefore stamps every
+# reference with `?v=<sha256 of the file>[:10]`: a changed file is a new URL,
+# an unchanged one stays cached. `app.api.web.DOCUMENT_ASSETS` is the same
+# list, served `no-store` for local development; `tests/test_frontend_gates.py`
+# keeps the two equal.
+DOCUMENT_ASSETS: tuple[str, ...] = ("styles.css", "i18n.js", "app.js")
 
 # Assets that make up the English edition served from `<site>/en/`.
 EN_DIR = "en"
@@ -90,16 +105,103 @@ EN_HEAD_REPLACEMENTS: tuple[tuple[str, str], ...] = (
 )
 
 
+# One dictionary entry per line, `"key": "value",` -- the shape `i18n.js` has
+# kept since the dictionary was written, and what lets the build read it
+# without a JavaScript engine. Values use JSON escapes only (`\u2014`).
+_DICTIONARY_PAIR = re.compile(r'^\s+"((?:[^"\\]|\\.)*)": "((?:[^"\\]|\\.)*)",?$')
+_I18N_ATTRIBUTES = (
+    ("data-i18n-aria", "aria-label"),
+    ("data-i18n-alt", "alt"),
+    ("data-i18n-placeholder", "placeholder"),
+)
+
+
+def load_dictionary(language: str, source: Path = STATIC_DIR / "i18n.js") -> dict[str, str]:
+    """The `I18N[language]` map of `app/static/i18n.js`, read as text."""
+    text = source.read_text(encoding="utf-8")
+    start = text.index(f"\n  {language}: {{\n")
+    end = text.index("\n  },", start)
+    table: dict[str, str] = {}
+    for line in text[start:end].splitlines():
+        match = _DICTIONARY_PAIR.match(line)
+        if match:
+            table[json.loads(f'"{match.group(1)}"')] = json.loads(f'"{match.group(2)}"')
+    if not table:
+        raise ValueError(f"no {language} dictionary in {source}")
+    return table
+
+
+def translate_markup(html: str, table: dict[str, str]) -> str:
+    """Apply the dictionary to the markup the way `applyStaticTranslations` does at run time.
+
+    `data-i18n` replaces the element's text (text-only elements: the client
+    sets `textContent`, and every such element in the document holds text
+    alone), the three attribute forms replace the named attribute. A key the
+    table lacks leaves the Russian default, which is what the client does too.
+    Static labels carry no `{placeholders}`; `tests/test_surface_ui.py` pins it.
+    """
+
+    html = re.sub(r'(<[a-z][^>]*\bdata-i18n="([^"]+)"[^>]*>)([^<]*)(<)', lambda m: _text(m, table), html)
+    for data_attribute, attribute in _I18N_ATTRIBUTES:
+        html = re.sub(
+            rf'<[a-z][^>]*\b{data_attribute}="([^"]+)"[^>]*>',
+            lambda m, attribute=attribute: _attribute(m, attribute, table),
+            html,
+        )
+    return html
+
+
+def _text(match: re.Match[str], table: dict[str, str]) -> str:
+    value = table.get(match.group(2))
+    if value is None:
+        return match.group(0)
+    return f"{match.group(1)}{html_module.escape(value, quote=False)}{match.group(4)}"
+
+
+def _attribute(match: re.Match[str], attribute: str, table: dict[str, str]) -> str:
+    tag = match.group(0)
+    value = table.get(match.group(1))
+    if value is None:
+        return tag
+    escaped = html_module.escape(value, quote=True)
+    # `(?<![\w-])`, not `\b`: a word boundary sits after the hyphen of
+    # `data-i18n-alt=`, and `alt=` would match inside the marker it serves.
+    if re.search(rf'(?<![\w-]){attribute}="', tag):
+        return re.sub(rf'(?<![\w-]){attribute}="[^"]*"', f'{attribute}="{escaped}"', tag, count=1)
+    return tag[:-1].rstrip("/").rstrip() + f' {attribute}="{escaped}"' + (" />" if tag.endswith("/>") else ">")
+
+
 def build_english_document(html: str) -> str:
     """Derive the English document from the Russian one.
 
-    Every replacement must apply: a silently skipped one would ship an English
-    page still advertising itself to crawlers as Russian.
+    Every head replacement must apply: a silently skipped one would ship an
+    English page still advertising itself to crawlers as Russian. The body is
+    then translated from the dictionary, so a crawler of `/en/` -- and a
+    reader before the script runs -- sees English rather than the Russian
+    defaults the markup carries.
     """
     for old, new in EN_HEAD_REPLACEMENTS:
         if old not in html:
             raise ValueError(f"English metadata anchor is missing in index.html: {old[:60]}")
         html = html.replace(old, new, 1)
+    return translate_markup(html, load_dictionary("en"))
+
+
+def stamp_document_assets(html: str, assets_dir: Path, assets: tuple[str, ...] = DOCUMENT_ASSETS) -> str:
+    """Rewrite `/name` references to `/name?v=<hash>` for every document asset.
+
+    Every asset must be referenced, in one of the two attributes a document
+    uses: a file listed here but not linked is either dead or, worse, linked
+    under a spelling the stamp misses -- and then it is served stale.
+    """
+    for name in assets:
+        digest = hashlib.sha256((assets_dir / name).read_bytes()).hexdigest()[:10]
+        stamped = html
+        for attribute in ("href", "src"):
+            stamped = stamped.replace(f'{attribute}="/{name}"', f'{attribute}="/{name}?v={digest}"')
+        if stamped == html:
+            raise ValueError(f"document asset is not referenced by the document: {name}")
+        html = stamped
     return html
 
 
@@ -153,10 +255,10 @@ def build_frontend(
     ):
         output_path = output_dir / filename
         content = output_path.read_text(encoding="utf-8")
-        output_path.write_text(
-            content.replace(DEFAULT_SITE_URL, normalized_site_url),
-            encoding="utf-8",
-        )
+        content = content.replace(DEFAULT_SITE_URL, normalized_site_url)
+        if filename.endswith("index.html"):
+            content = stamp_document_assets(content, output_dir)
+        output_path.write_text(content, encoding="utf-8")
     # This file is the only configuration the static artifact gets: the console
     # served from REG.RU never reaches the API's own `/runtime-config.js`. A flag
     # added on the backend but not here simply never reaches the deployed page.

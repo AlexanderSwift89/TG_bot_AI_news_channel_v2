@@ -1,0 +1,92 @@
+# AI News Desk — контекст для агентов и новых участников
+
+Одна страница. Это не спека и не README: здесь только то, без чего первая правка выйдет неверной.
+При расхождении с любым документом **побеждают `app/*.py` и `tests/`**.
+
+## Что это
+
+Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедневный пост RU/EN с обложкой → **обязательная ручная
+модерация** → публикация на сайт → адаптация и доставка во внешние каналы (Telegram, MAX, Дзен) →
+леджер расходов на модели. Четыре имени одной вещи: репозиторий `TG_bot_AI_news_channel_v2`
+(историческое, бота нет — Telegram здесь только поверхность публикации), инфраструктура `signal-desk`
+(`/opt/signal-desk`, compose), пакет и образ `ai-news-web-service`, продукт **AI News Desk**.
+Не переименовывать.
+
+## Факты от владельца (в коде их нет)
+
+1. В проде подключена **только поверхность MAX**; публикации в этот канал идут. Telegram и Дзен
+   реализованы и покрыты тестами, но не подключены. Пробного канала нет — продовый MAX-канал единственный.
+2. Telegram недоступен с ВМ; обход — HTTP-прокси на Timeweb, `TELEGRAM_PROXY_URL` только в `.env` на ВМ.
+3. Учение по восстановлению из бэкапа **не проводилось ни разу**. Схему БД не менять до учения.
+4. На поверхность публикуется материал в состоянии `approved` или `published` — по расписанию,
+   заданному для этого поста, либо вручную. Ничего в `awaiting_moderation`/`rejected` в канал не уходит.
+
+## Карта кода (после рефакторинга Stage 1.1)
+
+- `app/moderation_api.py` — только `build_app()`: middleware, `app.state`, десять роутеров из `app/api/*`
+  (`web`, `public`, `feeds`, `usage`, `settings`, `surfaces`, `drafts`, `digests`, `accounts`, `ops`);
+  формы ответов — `app/api/serializers.py`, модели запросов — `app/api/requests.py`, гейты — `app/api/auth.py`.
+- `app/service.py` — фасад `AINewsService`: конструктор, генерация дня, тик планировщика, леджер, делегаты.
+  Домены — коллабораторы: `editorial_settings.py` (настройки модератора), `covers.py` (обложки),
+  `draft_store.py` (строки черновика), `draft_desk.py` (действия над постом), `digest_desk.py`
+  (воскресный дайджест), `site_publisher.py` (публикация на сайт), `surface_service.py` (каналы).
+  Общее для столов — `material.py` (кодек `metadata_json`, лимиты формы, события) и `state_machine.py`.
+- Замки: `db.lock` — только база; `generation_lock` — каждый разговор с моделями (`@generating`,
+  порядок «генератор → база», старт генерации под `db.lock` — `RuntimeError`); фоновые задания —
+  три потока `PeriodicJob` (`runtime_scheduler.py`), метки — в `/readyz`.
+- Фронтенд: `app/static/index.html` — разметка; `styles.css`, `i18n.js`, `app.js` — рядом, со штампом
+  `?v=<hash>` в сборке. Тесты читают документ через `tests/_frontend.document()` (склеивает скрипты обратно).
+
+## Где правда, где ловушки
+
+- Актуальный код — только `app/`, `tests/`, `scripts/`, `deploy/`. **Не читать и не искать** в `build/lib/`,
+  `dist/`, `app/__pycache__/`, `.venv/` — там копия от 2026-08-22 без `surfaces/` и `api/`.
+- Starlette 1.4: `include_router` **не** кладёт маршруты в `app.routes` — они в `original_router`
+  (`tests/test_auth_matrix.py`); `add_event_handler` удалён, `router.on_startup` в `app/main.py` —
+  рабочий код; `httpx2` — правильная зависимость. Гейт роутера — только `Depends(...)` на маршруте
+  или `APIRouter(dependencies=…)`, никогда `include_router(dependencies=…)`.
+- DeepSeek: `deepseek-chat` мёртв с 2026-07-24; идентификаторы моделей — `app/generation_models.py`.
+- Переводы строк пофайловые: часть файлов CRLF (`git ls-files --eol`). Не нормализовать «заодно»;
+  скриптовые правки писать байтами, не `write_text`.
+- Опровергнутое прошлыми ревью не поднимать заново: `docs/review/findings/stage1.1/00-registry.md`,
+  раздел «Опровергнутое».
+
+## Что необратимо
+
+- Сообщение в канал MAX не откатывается деплоем. Правка `app/surface_service.py`, `app/surfaces/*`,
+  `app/runtime_scheduler.py` — только с тестом-ожиданием, написанным до правки.
+- Сеть никогда не под `db.lock`: вызовы моделей идут под `generation_lock` (`@generating`, порядок
+  блокировок «генератор → база», старт генерации под `db.lock` — RuntimeError), `dispatch_due()` и
+  `sync_usage_rates_if_due()` — вне обеих, каждое на своём потоке (`PeriodicJob` в
+  `runtime_scheduler.py`; метки заданий — в `/readyz`). Защищают
+  `tests/test_lock_contention.py` и `tests/test_surface_lock_contention.py`. Сетевой вызов под
+  `@synchronized` — регрессия.
+- Учётные данные поверхностей — AES-GCM под `SURFACE_SECRET_KEY` из `.env` на ВМ; потеря ключа = ввод заново.
+
+## Правила изменений
+
+- Одно изменение — один коммит; в сообщении — модель-автор и строка `Registry: <ID>` (ID находки
+  из реестра) или `Registry: none`.
+- Change OpenSpec нужен, когда меняются требования, контракт или схема. Рефакторинг без изменения
+  поведения — коммит `refactor(...)` + запись в `docs/review/refactoring-log-stage1.1.md`
+  (что, почему, ID находки, защищающие тесты). Если рефакторинг задел спеку — остановиться и разделить.
+- Не смешивать: вынос роутера ↔ правка сериализаторов; разделение `index.html` ↔ UI-исправления;
+  архивация changes ↔ слияние канона; ввод линтера ↔ исправления; lock-файл ↔ обновление зависимостей;
+  миграция схемы ↔ код, который её использует.
+- Перед фичей — один пункт из очереди `docs/review/findings/stage1.1/00-registry.md`
+  («Очередь на ближайшую сессию»).
+- Документация: история изменений → `CHANGELOG.md`; поведение → OpenSpec-дельта/канон; «почему» →
+  комментарий в коде (образцы: `app/surfaces/__init__.py`, `app/migrations.py`, `app/surface_secrets.py`,
+  `pyproject.toml`). Ни один факт не записывается во второй документ — только ссылка.
+- Язык: документация, спеки, отчёты — русский; идентификаторы, env-имена, пути API, логи, комментарии
+  в коде, сообщения коммитов — английский. Внутри файла не смешивать.
+
+## Как проверять
+
+- `pytest -q` из корня (`pyproject.toml` задаёт `pythonpath`): ~1400 тестов, ~3 минуты. Точечно —
+  `pytest tests/test_x.py -q`. Полный прогон — перед коммитом, не после каждой правки.
+- После правки `index.html`, `styles.css`, `i18n.js`, `app.js`: `python scripts/build_frontend.py --api-base-url https://api.example.test`
+  (артефакт в `dist/frontend/`, туда же смотрит деплой на REG.RU).
+- После правки `app/main.py` или `app/config.py`: `python -c "import app.main"`.
+- Скрипты вне репозитория — только с `PYTHONPATH=.`: в site-packages лежит устаревшая копия пакета.
+- `openspec validate --all` — после любой правки `openspec/`.

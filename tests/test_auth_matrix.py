@@ -123,7 +123,8 @@ def test_public_routes_are_open_to_everyone(
 
 def test_health_probes_are_open_and_readyz_touches_the_database(anonymous_client) -> None:
     assert anonymous_client.get("/healthz").json() == {"status": "ok"}
-    assert anonymous_client.get("/readyz").json() == {"status": "ok"}
+    ready = anonymous_client.get("/readyz").json()
+    assert ready["status"] == "ok" and ready["jobs"] == {}  # no scheduler attached in tests
 
 
 # --- account_auth: the widest gate ------------------------------------------
@@ -311,15 +312,27 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # provider selector, which has always been moderator-level rather than
     # admin-level. Editing a draft or a digest is the most editorial act there
     # is, so it sits with them.
-    assert counts[frozenset({"moderator_auth"})] == 70
+    # 64: the six surface routes that change what a channel shows (version,
+    # adapt, review, publish, unschedule, retract) moved to the named-moderator
+    # gate -- registry N-12, tier 1. A shared secret in .env must not be able
+    # to post to, or delete from, a public channel.
+    # 48: tier 2 -- the editorial decisions that change what the site shows
+    # (approve, publish, unpublish, hide and edit of a draft and of a digest)
+    # and the desk's settings (providers, the tuning profile with activate and
+    # reset, the topic plan with reset) moved to the named-moderator gate too.
+    # The break-glass path is `/ops/publish-approved`, which publishes only
+    # what a person has already approved.
+    assert counts[frozenset({"moderator_auth"})] == 48
     # 31 ungated: the public feed, the health probes, the static assets,
     # `/api/images/{image_id}` -- which serves cover bytes (GET and HEAD) and is
     # deliberately open, the cover being part of every published post -- and the
     # three added for Dzen: the two feed addresses and `/news/{slug}`. Those
     # three have to be anonymous because Dzen crawls them as an anonymous reader
     # would. HEAD on the cover route is skipped by this inventory (same as
-    # other HEAD methods) and is pinned in `test_cover_delivery`.
-    assert counts[frozenset()] == 31
+    # other HEAD methods) and is pinned in `test_cover_delivery`. Plus one per
+    # file that left the document: `/styles.css`, `/i18n.js`, `/app.js`
+    # (DOCUMENT_ASSETS).
+    assert counts[frozenset()] == 34
     assert counts[frozenset({"account_auth"})] == 12
     # 16 = 9 plus the four surface-credential routes, plus the three that change
     # what the console reports as money: repricing the spend ledger, entering a
@@ -331,8 +344,9 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     assert counts[frozenset({"account_auth", "admin_auth"})] == 16
     # The four spend reads (tiles, summary, chart series, rates) are the first
     # routes on the named-moderator gate: a moderator sees their own bill, the
-    # ownerless operations token sees none.
-    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 4
+    # ownerless operations token sees none. 26 = 10 plus the sixteen tier-2
+    # routes named above.
+    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 26
 
 
 def test_the_admin_gate_always_carries_its_base_gate(app) -> None:
@@ -397,3 +411,55 @@ def test_literal_paths_are_registered_before_the_parameterised_ones(app) -> None
             assert not matches(other_path, path), (
                 f"{path} is registered after {other_path} and would be shadowed by it"
             )
+
+
+def test_included_routers_are_flat_and_declare_no_gate_at_inclusion(app) -> None:
+    """Two ways to lose a gate silently when `build_app()` is split into routers.
+
+    (1) A router included inside another router shows up as an `_IncludedRouter`
+    *inside* `original_router.routes`, which `_all_routes` does not descend into:
+    every route under it would vanish from the inventory. (2) A gate passed as
+    `app.include_router(router, dependencies=[...])` is merged into the
+    *effective* route FastAPI builds, not into `original_router.routes[i].dependant`
+    -- the inventory reads the latter and would file the route as ungated.
+    Both are refused here so the split can only use `Depends(...)` on the
+    route or `APIRouter(dependencies=...)`, which `add_api_route` records on
+    the `APIRoute` itself.
+    """
+
+    for route in app.routes:
+        inner = getattr(route, "original_router", None)
+        if inner is None:
+            continue
+        for nested in getattr(inner, "routes", []):
+            assert getattr(nested, "original_router", None) is None, (
+                f"nested include_router under {getattr(route, 'path', route)!r}: "
+                "the gate inventory cannot see it"
+            )
+        assert not getattr(route, "dependencies", None), (
+            f"include_router(dependencies=...) at {getattr(route, 'path', route)!r}: "
+            "declare the gate on the route or on APIRouter(...) instead"
+        )
+
+
+def test_every_route_in_the_inventory_has_a_distinct_endpoint_name(app) -> None:
+    """Two routes registered under one function name are two routes with the same
+    `route.name`; FastAPI keeps both, but `url_path_for` and the OpenAPI
+    operation ids collide, and a split into routers copies the wrong one."""
+
+    # One function under two paths (stacked decorators, `/en` and `/en/`) and
+    # one definition instantiated in a loop (the asset table in `api/web.py`)
+    # are fine: same name, same source line. Two definitions -- two source
+    # lines -- under one name is the defect.
+    seen: dict[str, tuple[tuple[str, int], str]] = {}
+    for route in _all_routes(app):
+        endpoint = getattr(route, "endpoint", None)
+        code = getattr(endpoint, "__code__", None)
+        if code is None:
+            continue
+        name = endpoint.__name__
+        origin = (code.co_filename, code.co_firstlineno)
+        previous = seen.get(name)
+        if previous is not None and previous[0] != origin:
+            raise AssertionError(f"endpoint name {name!r} used for {previous[1]} and {route.path}")
+        seen[name] = (origin, route.path)

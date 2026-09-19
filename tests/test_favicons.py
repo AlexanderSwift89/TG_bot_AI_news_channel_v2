@@ -7,8 +7,8 @@ from fastapi.testclient import TestClient
 
 from app.moderation_api import build_app
 from scripts.generate_favicons import (
-    ICON_ROLES,
     ICO_SIZE,
+    ICON_ROLES,
     SOURCE_PNG,
     assemble_canonical_favicons,
     decode_png,
@@ -19,10 +19,10 @@ from scripts.generate_favicons import (
     trim_white_matte,
     write_ico,
 )
+from tests import _frontend as fe
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC_DIR = ROOT / "app" / "static"
-INDEX_HTML = STATIC_DIR / "index.html"
 USED_FAVICON_FILES = {
     "apple-touch-icon.png",
     "favicon.ico",
@@ -45,7 +45,7 @@ def _luma(color: tuple[int, int, int]) -> float:
 
 
 def test_homepage_exposes_png_favicon_for_search_crawlers() -> None:
-    html = INDEX_HTML.read_text(encoding="utf-8")
+    html = fe.document()
     png_index = html.index(SEARCH_ICON_LINK)
     ico_index = html.index('<link rel="icon" href="/favicon.ico" type="image/x-icon" />')
     apple_index = html.index(

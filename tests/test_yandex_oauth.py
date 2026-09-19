@@ -11,11 +11,8 @@ from fastapi.testclient import TestClient
 from app.auth_accounts import ROLE_MODERATOR, new_account_id
 from app.auth_passwords import hash_password
 from app.config import Settings
-from app.content_generation import ContentGenerator
-from app.db import Database
 from app.moderation_api import build_app
 from app.security_audit import EVENT_IDENTITY_LINKED, EVENT_OAUTH_DENIED
-from app.service import AINewsService
 from app.yandex_oauth import (
     YandexOAuthError,
     authorize_url,

@@ -185,12 +185,15 @@ TEXT_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
         kind="float",
         label_ru="Top-p (ядерная выборка)",
         label_en="Top-p (nucleus sampling)",
-        hint_ru="Доля наиболее вероятных продолжений, из которых выбирается слово. В режиме рассуждения DeepSeek параметр не влияет на генерацию.",
-        hint_en="Share of the likeliest continuations a word is drawn from. In DeepSeek thinking mode this parameter has no effect.",
+        hint_ru="Доля наиболее вероятных продолжений, из которых выбирается слово. Для DeepSeek действует только при включённом рассуждении и не ниже 0,95; без рассуждения игнорируется.",
+        hint_en="Share of the likeliest continuations a word is drawn from. For DeepSeek it applies only with thinking on and not below 0.95; with thinking off it is ignored.",
         minimum=0.01,
         maximum=1.0,
         step=0.01,
         editor_default=1.0,
+        # DeepSeek V4 raises anything under 0.95 to 0.95 without saying so; a
+        # value the provider will not honour must not be accepted from the form.
+        minimum_by_provider={"deepseek": 0.95},
     ),
     ParameterSpec(
         name="max_tokens",
@@ -621,23 +624,76 @@ def serialize_profile(profile: GenerationProfile) -> str:
     return json.dumps(profile.as_dict(), ensure_ascii=False)
 
 
-def parse_profile(raw: str | None, settings: "Settings") -> GenerationProfile:
-    """Read a stored profile, falling back to the default on anything unreadable.
+@dataclass(frozen=True)
+class StoredProfile:
+    """What a stored document yielded, and what it did not.
+
+    `error` is `None` when the document was taken as is. Otherwise it says, in
+    the console's language, why not: the reader salvages every preset that still
+    validates and names the ones it had to drop, because the validator has been
+    tightened more than once and a preset saved under the old rules must not
+    vanish from the console without a trace -- the moderator's next save would
+    then write the loss back over the row.
+    """
+
+    profile: GenerationProfile
+    error: str | None = None
+    dropped: tuple[str, ...] = ()
+
+
+def read_stored_profile(raw: str | None, settings: "Settings") -> StoredProfile:
+    """Read a stored profile, keeping as much of it as still validates.
 
     A corrupt row must not take the service down on startup, and it must not
-    silently change which network runs either: an unparsable value is treated as
-    "nothing saved yet", which is the safe, previously-working state.
+    silently change which network runs either: an unreadable value is treated as
+    "nothing saved yet", the safe, previously-working state -- but it is reported,
+    not swallowed.
     """
     if not raw:
-        return default_profile(settings)
+        return StoredProfile(default_profile(settings))
     try:
         payload = json.loads(raw)
-    except (TypeError, json.JSONDecodeError):
-        return default_profile(settings)
+    except (TypeError, json.JSONDecodeError) as exc:
+        return StoredProfile(default_profile(settings), error=f"сохранённый профиль не читается как JSON: {exc}")
     try:
-        return validate_profile_payload(payload, settings)
-    except ValueError:
-        return default_profile(settings)
+        return StoredProfile(validate_profile_payload(payload, settings))
+    except ValueError as exc:
+        whole_error = str(exc)
+    if not isinstance(payload, dict) or not isinstance(payload.get("presets"), list):
+        return StoredProfile(default_profile(settings), error=whole_error)
+
+    # Preset by preset: each candidate is validated together with the ones
+    # already accepted, so the cross-preset rules (duplicate ids and names,
+    # the cap) still hold for what is kept.
+    accepted: list[dict[str, Any]] = []
+    dropped: list[str] = []
+    reasons: list[str] = []
+    for entry in payload["presets"]:
+        try:
+            validate_profile_payload({"presets": [*accepted, entry]}, settings)
+        except ValueError as exc:
+            label = entry.get("name") if isinstance(entry, dict) else None
+            dropped.append(str(label or (entry.get("id") if isinstance(entry, dict) else None) or "?"))
+            reasons.append(str(exc))
+            continue
+        accepted.append(entry)
+
+    raw_active = payload.get("active_preset_id")
+    active = raw_active.strip().lower() if isinstance(raw_active, str) and raw_active.strip() else DEFAULT_PRESET_ID
+    kept_ids = {str(entry.get("id", "")).strip().lower() for entry in accepted}
+    if active != DEFAULT_PRESET_ID and active not in kept_ids:
+        reasons.append(f"активный пресет «{active}» не сохранён — действует стандартный")
+        active = DEFAULT_PRESET_ID
+    try:
+        profile = validate_profile_payload({"presets": accepted, "active_preset_id": active}, settings)
+    except ValueError as exc:  # pragma: no cover - every entry was validated on the way in
+        return StoredProfile(default_profile(settings), error=str(exc), dropped=tuple(dropped))
+    return StoredProfile(profile, error="; ".join(reasons) or whole_error, dropped=tuple(dropped))
+
+
+def parse_profile(raw: str | None, settings: "Settings") -> GenerationProfile:
+    """The profile a stored document yields; `read_stored_profile()` also says what was lost."""
+    return read_stored_profile(raw, settings).profile
 
 
 def _provider_choices() -> tuple[tuple[str, ...], tuple[str, ...]]:

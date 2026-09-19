@@ -24,8 +24,8 @@ from zoneinfo import ZoneInfo
 import pytest
 from fastapi.testclient import TestClient
 
-from app.moderation_api import build_app
 from app.models import RawNewsItem
+from app.moderation_api import build_app
 from app.service import AINewsService
 from app.surface_service import (
     ADAPTATION_DONE,

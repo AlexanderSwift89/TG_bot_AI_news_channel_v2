@@ -14,7 +14,7 @@
       Причина: DeepSeek ввёл тарификацию по часу суток; планировщик работает в пик.
       Проверка: `::test_deepseek_bills_peak_on_weekday_mornings_and_off_peak_otherwise`.
 
-- [ ] T3. Сверить цены GigaChat с `developers.sber.ru`; при расхождении добавить новую строку
+- [ ] T3. *(перенесено в DoD Stage 1.1 п. 4, владелец; два допустимых исхода — ревью 2026-09-18, 02-1.1-09)* Сверить цены GigaChat с `developers.sber.ru`; при расхождении добавить новую строку
       `Rate` и выполнить `POST /api/moderation/usage/reprice`. **Открыто: владелец.**
 
 ## Леджер и перехват (этап 1)

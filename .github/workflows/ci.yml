@@ -12,20 +12,52 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.11 is the image; 3.13 is the developer venv. The suite has to be
+        # green on both, or the two environments quietly diverge.
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install --require-hashes -r requirements.lock
+          pip install .[dev]
+      - name: Lint (rules the codebase already satisfies)
+        run: ruff check app tests scripts
+      - name: Run tests with coverage floor
+        env:
+          CI: "true"
+        run: pytest -q --cov=app --cov-report=term --cov-fail-under=89
+      - name: Build production frontend artifact
+        run: python scripts/build_frontend.py --api-base-url https://api.example.test
+
+  audit:
+    # Advisory: known vulnerabilities in the resolved dependency set. It does
+    # not block a release yet -- the floor is a lock file with hashes (registry
+    # N-28); until then the report is read, not enforced.
+    runs-on: ubuntu-latest
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
-          cache: pip
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
-          pip install .[dev]
-      - name: Run tests
-        run: pytest -q
-      - name: Build production frontend artifact
-        run: python scripts/build_frontend.py --api-base-url https://api.example.test
+          pip install .[dev] pip-audit
+      - name: pip-audit
+        run: pip-audit --strict --desc
 
   docker-image:
     runs-on: ubuntu-latest

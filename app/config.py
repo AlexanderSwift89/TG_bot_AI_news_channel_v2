@@ -113,6 +113,11 @@ class Settings(BaseSettings):
     # vs `/api/v1`), so any string surgery on the URL above is wrong for one of
     # them the day it is written.
     deepseek_models_url: str = "https://api.deepseek.com/v1/models"
+    # Budget for an authoring call that reasons (DeepSeek V4 with thinking on,
+    # or left at its default). It used to borrow the cover provider's timeout,
+    # so raising the cover budget silently raised this one too -- and this one
+    # is held under `db.lock` whenever the scheduler tick generates.
+    llm_thinking_timeout_seconds: int = Field(default=120, ge=10, le=600)
     gigachat_api_key: str = ""
     gigachat_base_url: str = "https://gigachat.devices.sberbank.ru/api/v1/chat/completions"
     gigachat_oauth_url: str = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
@@ -171,7 +176,8 @@ class Settings(BaseSettings):
     # адреса. Значение вынесено в настройку, а не зашито в код, чтобы личный
     # адрес не попадал в историю репозитория и в опубликованный образ; сменить
     # его может только тот, кто и так владеет сервером.
-    admin_email: str = "alexander.lyapunov89@yandex.ru"
+    # The default is a placeholder on purpose: production refuses it below.
+    admin_email: str = "admin@example.com"
     # Re-seeds the bootstrap account's credentials from this file at startup.
     # The escape hatch for an operator who can restart the container but cannot
     # get a shell inside it; production configuration refuses it.
@@ -286,6 +292,26 @@ class Settings(BaseSettings):
     # unlike Telegram, MAX is reachable from the networks this service runs on,
     # and a shared HTTPS_PROXY would still be the wrong tool.
     max_api_base_url: str = "https://platform-api2.max.ru"
+    # An additional CA file (PEM) loaded next to the system store: the root of
+    # Минцифры's НУЦ, which `platform-api2.max.ru` and Sber's endpoints chain to
+    # and `python:3.11-slim` does not ship. In the image the same root goes into
+    # the system store from `app/certs/` (see Dockerfile), so this is for a venv.
+    tls_ca_bundle: str = ""
+    # While the root is absent the MAX and GigaChat adapters retry a failed
+    # certificate check without verification -- every production call to MAX
+    # ran that way (review finding N-11). Off once the root is in place; on is
+    # reported as a production warning so it cannot go unnoticed.
+    tls_insecure_retry: bool = True
+    # An additional CA file (PEM) loaded next to the system store: the root of
+    # Минцифры's НУЦ, which `platform-api2.max.ru` and Sber's endpoints chain to
+    # and `python:3.11-slim` does not ship. In the image the same root goes into
+    # the system store from `app/certs/` (see Dockerfile), so this is for a venv.
+    tls_ca_bundle: str = ""
+    # While the root is absent the MAX and GigaChat adapters retry a failed
+    # certificate check without verification -- every production call to MAX
+    # ran that way (review finding N-11). Off once the root is in place; on is
+    # reported as a production warning so it cannot go unnoticed.
+    tls_insecure_retry: bool = True
     # Dzen reads the whole feed on every poll and gives up after 10 seconds and
     # 10 MB, so the window is bounded by item count rather than by history.
     dzen_feed_max_items: int = Field(default=50, ge=1, le=500)
@@ -432,6 +458,10 @@ class Settings(BaseSettings):
                 raise ValueError("moderator_password must be changed in production")
             if self.moderator_bootstrap_reset:
                 raise ValueError("moderator_bootstrap_reset must be false in production")
+            # The address pins the only administrator role; the placeholder is
+            # published in this repository, so pinning it would pin nobody.
+            if self.admin_email.strip().lower() == "admin@example.com":
+                raise ValueError("admin_email must be set to the administrator's address in production")
             # Behind a reverse proxy the socket peer is always the proxy. Without
             # this list every caller shares one throttle bucket, so a single
             # attacker could lock out the whole editorial team.
@@ -497,6 +527,24 @@ class Settings(BaseSettings):
                         "is sent to it"
                     )
         return self
+
+    def tls_notice(self) -> str | None:
+        """The one TLS compromise still in force, for the start-up log.
+
+        Not a `production_warnings` item on purpose: `app.preflight` refuses a
+        release on those, and every release today runs with the unverified
+        fallback because the Минцифры root is not in the image yet. Refusing
+        would block deployments without making anything safer; logging keeps
+        the fact visible on every start until the root lands.
+        """
+
+        if not self.tls_insecure_retry:
+            return None
+        return (
+            "tls_insecure_retry is on: MAX and GigaChat calls fall back to an unverified "
+            "TLS connection when the Минцифры root is missing -- put the root into "
+            "app/certs/ (or TLS_CA_BUNDLE) and set TLS_INSECURE_RETRY=false"
+        )
 
     def production_warnings(self) -> list[str]:
         """Production settings that are wrong but must not stop the process.

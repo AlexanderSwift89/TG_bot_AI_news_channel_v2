@@ -16,8 +16,8 @@ from app.service import AINewsService
 from app.surface_service import (
     STATE_CLAIMED,
     STATE_FAILED,
+    STATE_IDLE,
     STATE_PUBLISHED,
-    STATE_SCHEDULED,
 )
 from app.surfaces.base import (
     PublicationReceipt,
@@ -266,4 +266,7 @@ def test_a_disabled_surface_is_never_dispatched(
 
     assert publisher.deliveries == 0
     record = surface_service.surfaces._record(telegram_surface, "post", approved_draft.draft_id)
-    assert record["state"] == STATE_SCHEDULED
+    # Disabling takes the schedule off the calendar (registry N-20): the row
+    # goes back to idle, and re-enabling does not fire the overdue moment.
+    assert record["state"] == STATE_IDLE
+    assert record["scheduled_at"] is None

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ai-news-web-service"
 version = "0.1.0"
-description = "Stage 1 MVP for AI news moderation and publication flow"
+description = "AI News Desk: AI news collection, moderated daily posts and delivery to the site and messenger surfaces"
 readme = "README.md"
 requires-python = ">=3.11"
 # Upper bounds are not pessimism: `app/main.py` already depends on Starlette
@@ -13,7 +13,10 @@ requires-python = ">=3.11"
 # and `app/config.py` is built entirely on pydantic v2 `model_validator`. Without
 # a ceiling the next major of any of these lands in the production image on the
 # next rebuild, because the image resolves dependencies afresh on every build.
-# The ceiling is the cheap half; a lock file with hashes is the other half.
+# The ceiling is the cheap half; the lock file is the other: `uv.lock` is the
+# resolution, `requirements.lock` its hashed export for the image and CI.
+# Refresh both together, and only in a commit that is about dependencies:
+#   uv lock && uv export --frozen --no-dev --no-emit-project --format requirements.txt -o requirements.lock
 dependencies = [
   "fastapi>=0.116.0,<1",
   "pydantic>=2.11.0,<3",
@@ -44,14 +47,38 @@ dev = [
   # pytest 9, so that ceiling made a fresh `pip install -e ".[dev]"` install a
   # major version older than the one anything is tested against.
   "pytest>=8.4.0,<10",
+  # The gates CI runs (see .github/workflows/ci.yml): the linter with the
+  # rules the codebase already satisfies, and coverage with a floor at the
+  # level measured on 2026-09-18 minus one point.
+  "ruff>=0.16,<1",
+  "pytest-cov>=6,<8",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
 
-[tool.flake8]
-max-line-length = 130
+# The linter is a gate, not a style guide: only rules the whole codebase
+# already satisfies are selected, so the gate can only stop regressions.
+# Widening the selection is its own change, made after the findings are fixed.
+[tool.ruff]
+line-length = 160
+target-version = "py311"
+extend-exclude = ["build", "dist", ".venv"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.coverage.run]
+source = ["app"]
+branch = false
+
+[tool.coverage.report]
+# 90.03 % measured on 2d959cb; the floor sits one point below so a small
+# refactor cannot fail CI by rounding, and it is raised after each rise.
+fail_under = 89
+show_missing = false
+skip_covered = false
 
 [tool.setuptools.packages.find]
 include = ["app*"]

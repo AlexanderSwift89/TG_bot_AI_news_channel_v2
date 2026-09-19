@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from urllib.parse import urlencode
 
 from app.config import Settings
-from app.http_client import get_json, post_bytes, short_error
+from app.http_client import get_json, post_bytes
 
 PROVIDER_YANDEX = "yandex"
 

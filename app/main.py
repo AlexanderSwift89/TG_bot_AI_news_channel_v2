@@ -28,6 +28,8 @@ settings = get_settings()
 # site, so it starts and says so instead.
 for _problem in settings.production_warnings():
     logging.getLogger(__name__).warning("configuration: %s", _problem)
+if settings.tls_notice():
+    logging.getLogger(__name__).warning("configuration: %s", settings.tls_notice())
 database = Database(settings.sqlite_path)
 generator = ContentGenerator(settings=settings)
 service = AINewsService(settings, database, generator)
@@ -68,6 +70,7 @@ def attach_scheduler(app_obj: FastAPI, runtime: SchedulerRuntime) -> None:
     importing `main` for its side effects; it previously had no test at all.
     """
 
+    app_obj.state.scheduler = runtime
     app_obj.router.on_startup.append(runtime.start)
     app_obj.router.on_shutdown.append(runtime.stop)
 

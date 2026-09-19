@@ -15,7 +15,6 @@ from app.db import Database
 from app.service import AINewsService
 from app.surfaces.max import API_BASE_URL, MaxPublisher
 
-
 MIRROR = "https://max.example.ru"
 
 
@@ -94,17 +93,27 @@ def test_request_timeout_is_taken_from_settings(surface_settings: Settings) -> N
     assert publisher._timeout == 45
 
 
-def test_the_adapter_opts_into_the_mincifry_retry() -> None:
-    publisher = _publisher()
-    assert publisher._allow_insecure_retry is True
+def test_the_adapter_follows_the_process_tls_policy() -> None:
+    """The Минцифры retry is opt-in on this adapter and governed by the policy:
+    on while the root is missing from the image, off once it is there."""
+
+    from app import http_client
+
+    try:
+        http_client.configure_tls(credential_insecure_retry=True)
+        assert _publisher()._allow_insecure_retry is True
+        http_client.configure_tls(credential_insecure_retry=False)
+        assert _publisher()._allow_insecure_retry is False
+    finally:
+        http_client.configure_tls(credential_insecure_retry=True)
 
 
 @pytest.mark.parametrize("value", ["http://max.example.ru", "max.example.ru"])
 def test_production_refuses_a_plaintext_api_host(value: str) -> None:
     from pydantic import ValidationError
+    from test_production_config import production_settings
 
     from app.surface_secrets import generate_key
-    from test_production_config import production_settings
 
     with pytest.raises(ValidationError, match="max_api_base_url"):
         production_settings(

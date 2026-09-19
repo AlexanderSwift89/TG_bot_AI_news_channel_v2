@@ -11,20 +11,8 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
-
 from app.config import Settings
 from app.dedup import source_link_language, unique_news_items, unique_source_links
-from app.generation_profile import (
-    GenerationPreset,
-    GenerationProfile,
-    apply_thinking_token_floor,
-    default_preset,
-    effective_image_preset,
-    effective_text_preset,
-    resolve_image_value,
-    resolve_text_params,
-    thinking_on_for_call,
-)
 from app.editorial_review import (
     CONCLUSION_HEADING,
     CONCLUSION_HEADING_EN,
@@ -32,6 +20,9 @@ from app.editorial_review import (
     FACT_CHECK_SYSTEM_PROMPT,
     HEADLINE_MAX_CHARS,
     MAX_SEMANTIC_BLOCKS,
+    MESSENGER_EDITOR_SYSTEM_PROMPT,
+    MESSENGER_QUALITY_CRITERIA,
+    MESSENGER_REVISION_SYSTEM_PROMPT,
     MIN_SEMANTIC_BLOCKS,
     MODERATOR_REVISION_SYSTEM_PROMPT,
     PARAGRAPH_MAX_CHARS,
@@ -39,9 +30,6 @@ from app.editorial_review import (
     SUBHEADING_MAX_CHARS,
     ReviewCandidate,
     ReviewVerdict,
-    MESSENGER_EDITOR_SYSTEM_PROMPT,
-    MESSENGER_QUALITY_CRITERIA,
-    MESSENGER_REVISION_SYSTEM_PROMPT,
     build_editor_prompt,
     build_fact_check_prompt,
     build_messenger_editor_prompt,
@@ -54,17 +42,29 @@ from app.editorial_review import (
     messenger_blockers,
     messenger_deterministic_checks,
     normalize_messenger_layout,
-    render_messenger_structure_template,
-    trim_messenger_to_limit,
     normalize_moderator_notes,
     normalize_structure,
     parse_fact_check,
     parse_review,
     pick_best,
+    render_messenger_structure_template,
     render_structure_template,
+    trim_messenger_to_limit,
+)
+from app.generation_profile import (
+    GenerationPreset,
+    GenerationProfile,
+    apply_thinking_token_floor,
+    default_preset,
+    effective_image_preset,
+    effective_text_preset,
+    resolve_image_value,
+    resolve_text_params,
+    thinking_on_for_call,
 )
 from app.http_client import (
     TRANSIENT_ERROR_MARKERS,
+    credential_insecure_retry_allowed,
     is_transient_error,
     post_bytes,
     post_json,
@@ -588,8 +588,8 @@ def chat_completion_timeout_seconds(
 
     Structured kinds stay on the historic 40s budget and send thinking off, so
     the editor does not inherit V4's default reasoning. An authoring call that
-    will actually think — including DeepSeek V4 with the knob left unset — is
-    allowed the same budget as a cover. Checking only an explicit
+    will actually think — including DeepSeek V4 with the knob left unset — gets
+    its own budget, `llm_thinking_timeout_seconds`. Checking only an explicit
     `thinking=enabled` left the default-on case on 40s, which aborted the body
     and skipped editorial review.
     """
@@ -597,7 +597,7 @@ def chat_completion_timeout_seconds(
         return CHAT_COMPLETION_TIMEOUT_SECONDS
     network = provider or preset.content_provider
     if thinking_on_for_call(preset, network):
-        return int(settings.yandex_art_request_timeout_seconds)
+        return int(settings.llm_thinking_timeout_seconds)
     return CHAT_COMPLETION_TIMEOUT_SECONDS
 
 
@@ -1747,10 +1747,14 @@ class ContentGenerator:
                 f"({len(cleaned)}). Сократи его, сохранив факты и вывод."
             )
         if not cleaned:
-            cleaned = (
-                self.clean_messenger_text(text or source)
-                if messenger
-                else self.clean_editorial_text(text or source)
+            # Both attempts came back empty. The docstring promises to raise here,
+            # and for a while the code did the opposite: it substituted the
+            # canonical site text, and the worker recorded the job as done with
+            # an empty `adapt_error` -- a 1400-character post silently saved as
+            # the messenger version. The worker knows how to store an exception.
+            raise ValueError(
+                self._last_completion_error
+                or f"{provider} не вернул короткую версию для {surface_kind}"
             )
         if messenger:
             cleaned = self.run_messenger_editorial_review(
@@ -2613,9 +2617,9 @@ class ContentGenerator:
                 },
                 timeout=20,
                 # Sber's chain is signed by Минцифры НУЦ; Python's default CA
-                # store often lacks it. check_sources.py already uses the same
-                # insecure retry for this host.
-                allow_insecure_retry=True,
+                # store often lacks it. Governed by the process TLS policy:
+                # off once the root is in the image or in TLS_CA_BUNDLE.
+                allow_insecure_retry=credential_insecure_retry_allowed(),
             )
             data = json.loads(raw.decode("utf-8"))
         except Exception as exc:
@@ -3136,7 +3140,7 @@ class ContentGenerator:
                 payload,
                 headers={"Authorization": f"Bearer {access_token}"},
                 timeout=timeout,
-                allow_insecure_retry=True,
+                allow_insecure_retry=credential_insecure_retry_allowed(),
             )
         self._last_completion_error = f"unknown provider {provider!r}"
         return None

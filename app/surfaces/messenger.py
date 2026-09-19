@@ -68,15 +68,49 @@ def request_timeout(config: dict[str, str], default: int) -> int:
         return default
 
 
-def api_error(exc: BaseException) -> SurfaceError:
+# Failures that prove the request never reached the other side. Only these may
+# be retried after a *send*: a timeout or a 5xx on `POST /messages` says nothing
+# about whether the message was posted, and neither Telegram nor MAX offers an
+# idempotency key to ask. Retrying those is how a channel gets two copies.
+_NEVER_LEFT_MARKERS = (
+    "Connection refused",
+    "ECONNREFUSED",
+    "Errno 111",
+    "getaddrinfo",
+    "Name or service not known",
+    "nodename nor servname",
+    "Temporary failure in name resolution",
+    "No route to host",
+    "Network is unreachable",
+)
+_SAFE_AFTER_SEND_STATUSES = ("HTTP 429", "HTTP 503")
+
+
+def api_error(exc: BaseException, *, phase: str = "query") -> SurfaceError:
     """Turn a transport failure into the right kind of surface error.
 
-    The classification is shared with the image provider (`is_transient_error`),
-    so a 429 from Telegram, from MAX and from the image API are retried on the
-    same rule rather than on lists that drift apart.
+    `phase="query"` (credentials check, message lookup, deletion) keeps the
+    classification shared with the image provider (`is_transient_error`), so a
+    429 from Telegram, from MAX and from the image API are retried on the same
+    rule. `phase="send"` is stricter: transient only when the failure shows the
+    request never left, or the server refused it before handling (429, 503).
+    Everything else -- timeouts, 500/502/504 -- is final, with a note to look
+    at the channel by hand.
     """
 
     message = short_error(exc)
+    if phase == "send":
+        never_left = message.startswith("URLError") and any(
+            marker in message for marker in _NEVER_LEFT_MARKERS
+        )
+        if never_left or any(code in message for code in _SAFE_AFTER_SEND_STATUSES):
+            return TransientSurfaceError(message)
+        if is_transient_error(message):
+            return SurfaceError(
+                f"{message} — отправка прервана: неизвестно, дошла ли публикация; "
+                "проверьте канал вручную"
+            )
+        return SurfaceError(message)
     if is_transient_error(message):
         return TransientSurfaceError(message)
     return SurfaceError(message)

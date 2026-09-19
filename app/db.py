@@ -5,14 +5,72 @@ import json
 import sqlite3
 import threading
 from datetime import datetime
+from functools import wraps
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Callable, Iterable, TypeVar
 
 from app.migrations import apply_pending
 from app.models import NormalizedNewsItem
 from app.time_utils import as_utc_naive, local_date_from_utc, utc_now_naive
 from app.usage_pricing import BUILTIN_RATES, Rate, cost_for, select_rates
 from app.usage_tracking import UsageRecord
+
+LockedMethod = TypeVar("LockedMethod", bound=Callable[..., Any])
+
+# Per-thread depth of `db.lock` (here) and of the service's generator lock
+# (`app.service.generating`), so a generation *starting* under `db.lock` can be
+# told from a nested call and refused: the lock order is generator -> database.
+lock_state = threading.local()
+
+
+def synchronized(method: LockedMethod) -> LockedMethod:
+    """Run the method under `self.db.lock`: the database, and nothing slower.
+
+    For any object with a `db` attribute holding a `Database`. One definition
+    for the service and its collaborators, so the rule it carries -- no
+    network call under this lock -- is read in one place.
+    """
+
+    @wraps(method)
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        with self.db.lock:
+            lock_state.db_depth = getattr(lock_state, "db_depth", 0) + 1
+            try:
+                return method(self, *args, **kwargs)
+            finally:
+                lock_state.db_depth -= 1
+
+    return wrapper  # type: ignore[return-value]
+
+
+def generating(method: LockedMethod) -> LockedMethod:
+    """Run the method under `generation_lock`: one model conversation at a time.
+
+    The generator keeps per-call state (the prompt log, the last editorial
+    review, the last error), so two generations must not interleave. Until now
+    `db.lock` did that job by accident, at the price of stopping every reader
+    of SQLite for the minutes a digest takes to write. The lock order is
+    generator -> database: a generating method may take `db.lock` for its
+    reads and its commit, a `@synchronized` method must never be the one to
+    start a generation. That is refused here rather than left to deadlock.
+    """
+
+    @wraps(method)
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        depth = getattr(lock_state, "gen_depth", 0)
+        if depth == 0 and getattr(lock_state, "db_depth", 0) > 0:
+            raise RuntimeError(
+                f"{method.__name__}: a generation must not start under db.lock; "
+                "the lock order is generation_lock -> db.lock"
+            )
+        with self.generation_lock:
+            lock_state.gen_depth = depth + 1
+            try:
+                return method(self, *args, **kwargs)
+            finally:
+                lock_state.gen_depth = depth
+
+    return wrapper  # type: ignore[return-value]
 
 
 class Database:
@@ -1217,6 +1275,32 @@ class Database:
         user_agent: str | None = None,
         reason: str | None = None,
         payload_json: str = "{}",
+    ) -> None:
+        # Called from HTTP threads for every anonymous 401/403 and login attempt,
+        # i.e. without any lock of the caller's. `commit()` on the shared
+        # connection commits whatever transaction the scheduler thread has
+        # half-written under `db.lock` -- so this write takes the lock itself.
+        # `RLock`: callers that already hold it are unaffected.
+        with self.lock:
+            self._insert_security_event(
+                event_id, event_type, outcome, account_id, target_account_id,
+                login_attempted, auth_method, session_id, ip, user_agent, reason, payload_json,
+            )
+
+    def _insert_security_event(
+        self,
+        event_id: str,
+        event_type: str,
+        outcome: str,
+        account_id: str | None,
+        target_account_id: str | None,
+        login_attempted: str | None,
+        auth_method: str | None,
+        session_id: str | None,
+        ip: str | None,
+        user_agent: str | None,
+        reason: str | None,
+        payload_json: str,
     ) -> None:
         self.conn.execute(
             """

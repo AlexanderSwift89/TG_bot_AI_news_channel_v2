@@ -10,8 +10,8 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.content_generation import TOPIC_LABELS_EN, TOPIC_LABELS_RU, ContentGenerator
 from app.db import Database
-from app.moderation_api import build_app
 from app.models import RawNewsItem
+from app.moderation_api import build_app
 from app.service import TOPIC_PLAN_SETTING_KEY, AINewsService
 from app.topic_plan import (
     RESERVED_SLUGS,
@@ -20,8 +20,8 @@ from app.topic_plan import (
     parse_plan,
     validate_plan_payload,
 )
+from tests import _frontend as fe
 
-INDEX_HTML = Path(__file__).resolve().parents[1] / "app" / "static" / "index.html"
 AUTH_HEADERS = {"X-Moderator-Token": "test-token"}
 
 # 2026-09-07 is a Monday, so the offsets below walk Monday through Sunday.
@@ -335,24 +335,34 @@ def client() -> TestClient:
     return TestClient(build_app(settings, build_service(settings)))
 
 
+@pytest.fixture()
+def editor(signed_client) -> TestClient:
+    """Signed in as the administrator: saving or resetting the plan is a named
+    person's act (registry N-12, tier 2), the operations token no longer does it."""
+
+    settings = plan_settings()
+    service = build_service(settings)
+    return signed_client(build_app(settings, service), service)
+
+
 def test_the_topics_endpoints_require_a_moderator(client: TestClient) -> None:
     assert client.get("/api/moderation/topics").status_code == 401
     assert client.post("/api/moderation/topics", json=custom_plan_payload()).status_code == 401
     assert client.post("/api/moderation/topics/reset", json={}).status_code == 401
 
 
-def test_saving_a_plan_over_http_returns_the_stored_revision(client: TestClient) -> None:
-    response = client.post(
+def test_saving_a_plan_over_http_returns_the_stored_revision(editor: TestClient) -> None:
+    response = editor.post(
         "/api/moderation/topics", json=custom_plan_payload(), headers=AUTH_HEADERS
     )
 
     assert response.status_code == 200
     body = response.json()
     assert body["is_custom"] is True
-    assert body["updated_by"] == "moderator_api_user"
+    assert body["updated_by"] == "admin:moderator"
     assert body["schedule"]["0"] == "ai_ethics"
     # Reading it back returns the same revision, minus the write-only confirmation.
-    stored = client.get("/api/moderation/topics", headers=AUTH_HEADERS).json()
+    stored = editor.get("/api/moderation/topics", headers=AUTH_HEADERS).json()
     assert stored == {key: value for key, value in body.items() if key != "message"}
 
 
@@ -369,20 +379,20 @@ def test_the_response_carries_the_weekday_rows_the_console_renders(client: TestC
     ]
 
 
-def test_an_invalid_plan_is_refused_with_422(client: TestClient) -> None:
+def test_an_invalid_plan_is_refused_with_422(editor: TestClient) -> None:
     payload = custom_plan_payload()
     payload["schedule"]["0"] = "ghost"
 
-    response = client.post("/api/moderation/topics", json=payload, headers=AUTH_HEADERS)
+    response = editor.post("/api/moderation/topics", json=payload, headers=AUTH_HEADERS)
 
     assert response.status_code == 422
     assert "отсутствует в справочнике" in response.json()["detail"]
 
 
-def test_resetting_over_http_restores_the_configuration(client: TestClient) -> None:
-    client.post("/api/moderation/topics", json=custom_plan_payload(), headers=AUTH_HEADERS)
+def test_resetting_over_http_restores_the_configuration(editor: TestClient) -> None:
+    editor.post("/api/moderation/topics", json=custom_plan_payload(), headers=AUTH_HEADERS)
 
-    response = client.post("/api/moderation/topics/reset", json={}, headers=AUTH_HEADERS)
+    response = editor.post("/api/moderation/topics/reset", json={}, headers=AUTH_HEADERS)
 
     assert response.status_code == 200
     assert response.json()["is_custom"] is False
@@ -422,7 +432,7 @@ TOPIC_I18N_KEYS = (
 
 
 def _index_html() -> str:
-    return INDEX_HTML.read_text(encoding="utf-8")
+    return fe.document()
 
 
 def _i18n_block(html: str, language: str) -> str:

@@ -20,7 +20,6 @@ from app.moderation_api import build_app
 from app.service import (
     IMAGE_GUIDANCE_METADATA_KEY,
     IMAGE_OWNER_DRAFT,
-    IMAGE_PROMPT_METADATA_KEY,
     TEXT_GUIDANCE_METADATA_KEY,
     AINewsService,
 )
@@ -396,17 +395,19 @@ def test_an_oversized_recommendation_is_refused(
         )
 
 
-def test_the_console_edits_a_draft_over_http(
-    settings,
+def test_the_console_edits_a_draft_over_http(settings,
     service: AINewsService,
     sample_raw_items,
+    signed_client,
 ) -> None:
     draft = service.ingest_and_prepare(sample_raw_items)
-    client = TestClient(build_app(settings=settings, service=service))
+    client = signed_client(build_app(settings=settings, service=service), service)
     headers = {"X-Moderator-Token": settings.moderator_token}
     path = f"/api/moderation/{draft.draft_id}/edit"
 
-    assert client.post(path, json={}).status_code == 401
+    # Anonymous is refused; the operations token is too (registry N-12, tier 2): editing is a person's act.
+    assert TestClient(client.app).post(path, json={}).status_code == 401
+    assert TestClient(client.app).post(path, json={}, headers={"X-Moderator-Token": settings.moderator_token}).status_code == 403
 
     response = client.post(
         path,
@@ -436,11 +437,11 @@ def test_the_console_edits_a_draft_over_http(
     assert item["manual_edit_count"] == "1"
 
 
-def test_editing_an_unknown_draft_is_a_404(
-    settings,
+def test_editing_an_unknown_draft_is_a_404(settings,
     service: AINewsService,
+    signed_client,
 ) -> None:
-    client = TestClient(build_app(settings=settings, service=service))
+    client = signed_client(build_app(settings=settings, service=service), service)
     response = client.post(
         "/api/moderation/does-not-exist/edit",
         headers={"X-Moderator-Token": settings.moderator_token},

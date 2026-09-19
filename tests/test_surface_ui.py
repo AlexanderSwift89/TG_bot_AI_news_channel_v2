@@ -10,23 +10,25 @@ key referenced by the script and never defined.
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 import pytest
 
-INDEX = Path(__file__).resolve().parents[1] / "app" / "static" / "index.html"
+from tests import _frontend as fe
 
 
 @pytest.fixture(scope="module")
 def document() -> str:
-    return INDEX.read_text(encoding="utf-8")
+    return fe.document()
 
 
 @pytest.fixture(scope="module")
 def dictionaries(document: str) -> tuple[set[str], set[str]]:
     block = re.search(r"const I18N = \{(.*?)\n    \};", document, re.DOTALL).group(1)
     russian, english = block.split("\n      en: {", 1)
-    keys = lambda text: {m.group(1) for m in re.finditer(r'^\s+"([^"]+)":', text, re.M)}
+
+    def keys(text: str) -> set[str]:
+        return {m.group(1) for m in re.finditer(r'^\s+"([^"]+)":', text, re.M)}
+
     return keys(russian), keys(english)
 
 
@@ -146,10 +148,9 @@ def test_every_styled_class_the_document_uses_actually_exists(document: str) -> 
     misspelled or invented.
     """
 
-    style = re.search(r"<style>(.*?)</style>", document, re.DOTALL).group(1)
-    defined = set(re.findall(r"\.([A-Za-z][\w-]*)", style))
+    defined = set(re.findall(r"\.([A-Za-z][\w-]*)", fe.styles()))
 
-    markup = document.split("<style>")[0] + document.split("</style>", 1)[1].split("<script>")[0]
+    markup = document.split("<script>")[0]
     used: set[str] = set()
     for attr in re.findall(r'class="([^"]+)"', markup):
         used.update(attr.split())
@@ -269,7 +270,7 @@ def test_the_editor_opens_on_the_text_that_will_go_out(document: str) -> None:
 
 def test_a_refused_save_is_visible_beyond_the_counter(document: str) -> None:
     assert 'surfaceEditCounter.classList.add("is-error");' in document
-    assert "surface-counter.is-error" in document
+    assert "surface-counter.is-error" in fe.styles()
 
 
 def test_the_digest_tab_carries_its_own_surface_panel(document: str) -> None:
@@ -284,7 +285,24 @@ def test_the_digest_tab_carries_its_own_surface_panel(document: str) -> None:
     ):
         assert marker in document, marker
     assert 'createSurfacePanel("digest"' in document
-    assert "loadDigestSurfaces(digest.body_ru ? digest.week_key : null)" in document
+    assert "loadDigestSurfaces(digest.body_ru ? digest.week_key : null, digest.state)" in document
+
+
+def test_the_panel_mirrors_the_moderation_gate_and_serialises_requests(document: str) -> None:
+    """Two client-side guards for the surface panel.
+
+    A draft still awaiting moderation gets no "Publish" button and a hint
+    instead (the server refuses as well; the mirror keeps the button from
+    being drawn as a live primary action), and a panel serves one request at a
+    time so a second click during the first does not send a second message.
+    """
+
+    assert 'if (action === "publish" && !publishable) return;' in document
+    assert 'panel.materialState === "approved" || panel.materialState === "published"' in document
+    assert "loadSurfaces(draft ? draft.draft_id : null, draft ? draft.state : null)" in document
+    assert '"surfaces.needsApproval"' in document
+    assert "if (busy) return;" in document
+    assert 'panel.list.setAttribute("aria-busy"' in document
 
 
 def test_a_shared_version_says_where_it_is_edited(document: str) -> None:
@@ -311,3 +329,14 @@ def test_extra_cycles_save_what_is_in_the_field_first(document: str) -> None:
     handler = document.split('surfaceReviewAgainBtn.addEventListener("click"', 1)[1].split("finally")[0]
     assert "typed !== (context.entry.override_body || \"\")" in handler
     assert 'method: "PUT"' in handler
+
+
+def test_irreversible_panel_actions_ask_first_and_the_row_counts_characters(document: str) -> None:
+    """Restoring the shared text, deleting a preset and dropping every preset
+    each destroy something that does not come back; the row shows the length
+    against the budget before a publication is scheduled, not when it fails."""
+
+    assert '"surfaces.confirmClear"' in document
+    assert '"tuning.confirmDelete"' in document
+    assert '"tuning.confirmReset"' in document
+    assert 'counter.className = "surface-counter" + (length > limit ? " is-over" : "")' in document

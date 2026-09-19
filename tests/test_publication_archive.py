@@ -1,19 +1,19 @@
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import replace
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
-import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.calendar_logic import week_key_for_date
-from app.moderation_api import build_app
 from app.config import Settings
 from app.content_generation import ContentGenerator
 from app.db import Database
 from app.models import RawNewsItem
+from app.moderation_api import build_app
 from app.service import AINewsService
 
 
@@ -164,17 +164,17 @@ def test_unpublish_is_soft_and_private_by_direct_link(
     assert client.get("/api/public/posts/latest").json()["item"] is None
 
 
-def test_hide_restore_and_publish_keep_one_public_post_per_date(
-    service: AINewsService,
+def test_hide_restore_and_publish_keep_one_public_post_per_date(service: AINewsService,
     settings,
     sample_raw_items,
+    signed_client,
 ) -> None:
     first_id = publish_for_date(service, sample_raw_items, "2026-08-04", "first")
     post_id = service.db.conn.execute(
         "SELECT id FROM published_posts WHERE draft_id = ?",
         (first_id,),
     ).fetchone()["id"]
-    client = TestClient(build_app(settings=settings, service=service))
+    client = signed_client(build_app(settings=settings, service=service), service)
     headers = {"X-Moderator-Token": settings.moderator_token}
     hidden = client.post(
         f"/api/moderation/{first_id}/hide",

@@ -142,8 +142,8 @@ def test_production_refuses_a_plaintext_api_host(value: str) -> None:
     """
 
     from pydantic import ValidationError
-
     from test_production_config import production_settings
+
     from app.surface_secrets import generate_key
 
     with pytest.raises(ValidationError, match="telegram_api_base_url"):
@@ -159,6 +159,7 @@ def test_a_plaintext_proxy_is_accepted_in_production() -> None:
     """`http://` to the proxy is not a downgrade for an `https://` destination."""
 
     from test_production_config import production_settings
+
     from app.surface_secrets import generate_key
 
     settings = production_settings(
