@@ -36,7 +36,6 @@ dependencies = [
   # There is no AEAD in the standard library, and hand-rolling one is the worse
   # trade: this is the single dependency that buys it.
   "cryptography>=50,<51",
-  "cryptography>=44.0.0,<51",
 ]
 
 [project.optional-dependencies]
