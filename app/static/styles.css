@@ -1,25 +1,151 @@
+/* Design tokens -- Material Design 3 roles, `docs/design/material-guide.ru.md`.
+   The values are the palette the site already had; what changed is the
+   name: a component asks for `primary` or `surface-container`, and which
+   colour that is belongs to the theme. The old variables below the roles
+   are aliases, kept so nothing drawn before this block moves by a pixel. */
 :root {
-  --ink: #17201f;
-  --ink-soft: #4f5c58;
-  --paper: #f4f1ea;
-  --paper-deep: #ebe7de;
-  --surface: #fffdf8;
-  --surface-2: #f8f6f0;
-  --accent: #1257d5;
-  --accent-dark: #0a3d9d;
-  --accent-soft: #e9f0ff;
-  --ok: #13795b;
-  --ok-soft: #e4f4ed;
-  --warn: #9b5d00;
-  --warn-soft: #fff1d6;
-  --danger: #b3263e;
-  --danger-soft: #fde8ec;
-  --border: #d8d3c8;
-  --border-strong: #b9b2a5;
+  /* colour roles */
+  --md-sys-color-primary: #1257d5;
+  --md-sys-color-on-primary: #ffffff;
+  --md-sys-color-primary-container: #e9f0ff;
+  --md-sys-color-on-primary-container: #0a3d9d;
+  --md-sys-color-secondary: #4f5c58;
+  --md-sys-color-on-secondary: #ffffff;
+  --md-sys-color-secondary-container: #ebe7de;
+  --md-sys-color-on-secondary-container: #17201f;
+  --md-sys-color-tertiary: #13795b;
+  --md-sys-color-on-tertiary: #ffffff;
+  --md-sys-color-tertiary-container: #e4f4ed;
+  --md-sys-color-on-tertiary-container: #0b4a38;
+  --md-sys-color-error: #b3263e;
+  --md-sys-color-on-error: #ffffff;
+  --md-sys-color-error-container: #fde8ec;
+  --md-sys-color-on-error-container: #7a1328;
+  --md-sys-color-warning: #9b5d00;
+  --md-sys-color-warning-container: #fff1d6;
+  --md-sys-color-on-warning-container: #5c3700;
+  --md-sys-color-surface: #f4f1ea;
+  --md-sys-color-surface-container-lowest: #fffdf8;
+  --md-sys-color-surface-container-low: #f8f6f0;
+  --md-sys-color-surface-container: #ebe7de;
+  --md-sys-color-surface-container-high: #e3ded3;
+  --md-sys-color-surface-container-highest: #d8d3c8;
+  --md-sys-color-on-surface: #17201f;
+  --md-sys-color-on-surface-variant: #4f5c58;
+  --md-sys-color-outline: #b9b2a5;
+  --md-sys-color-outline-variant: #d8d3c8;
+  --md-sys-color-inverse-surface: #2d3533;
+  --md-sys-color-inverse-on-surface: #f4f1ea;
+  --md-sys-color-scrim: rgba(23, 32, 31, 0.38);
+
+  /* state layers (opacity of `currentColor` over the container) */
+  --md-sys-state-hover: 0.08;
+  --md-sys-state-focus: 0.12;
+  --md-sys-state-pressed: 0.12;
+  --md-sys-state-dragged: 0.16;
+  --md-sys-state-disabled-content: 0.38;
+  --md-sys-state-disabled-container: 0.12;
+
+  /* type scale: size / line-height / weight; the brand faces stay */
+  --md-sys-typescale-font-plain: "Manrope", "Segoe UI", sans-serif;
+  --md-sys-typescale-font-brand: "Source Serif 4", Georgia, serif;
+  --md-sys-typescale-display-small: 700 36px/44px var(--md-sys-typescale-font-brand);
+  --md-sys-typescale-headline-medium: 700 28px/36px var(--md-sys-typescale-font-brand);
+  --md-sys-typescale-headline-small: 700 24px/32px var(--md-sys-typescale-font-brand);
+  --md-sys-typescale-title-large: 700 22px/28px var(--md-sys-typescale-font-plain);
+  --md-sys-typescale-title-medium: 700 16px/24px var(--md-sys-typescale-font-plain);
+  --md-sys-typescale-title-small: 700 14px/20px var(--md-sys-typescale-font-plain);
+  --md-sys-typescale-body-large: 400 16px/24px var(--md-sys-typescale-font-plain);
+  --md-sys-typescale-body-medium: 400 14px/20px var(--md-sys-typescale-font-plain);
+  --md-sys-typescale-body-small: 400 12px/16px var(--md-sys-typescale-font-plain);
+  --md-sys-typescale-label-large: 700 14px/20px var(--md-sys-typescale-font-plain);
+  --md-sys-typescale-label-medium: 700 12px/16px var(--md-sys-typescale-font-plain);
+  --md-sys-typescale-label-small: 700 11px/16px var(--md-sys-typescale-font-plain);
+
+  /* shape */
+  --md-sys-shape-none: 0;
+  --md-sys-shape-extra-small: 4px;
+  --md-sys-shape-small: 8px;
+  --md-sys-shape-medium: 12px;
+  --md-sys-shape-large: 16px;
+  --md-sys-shape-extra-large: 28px;
+  --md-sys-shape-full: 999px;
+
+  /* elevation */
+  --md-sys-elevation-0: none;
+  --md-sys-elevation-1: 0 1px 2px rgba(23, 32, 31, 0.12), 0 1px 3px 1px rgba(23, 32, 31, 0.06);
+  --md-sys-elevation-2: 0 1px 2px rgba(23, 32, 31, 0.12), 0 2px 6px 2px rgba(23, 32, 31, 0.08);
+  --md-sys-elevation-3: 0 4px 8px 3px rgba(23, 32, 31, 0.08), 0 1px 3px rgba(23, 32, 31, 0.14);
+
+  /* motion */
+  --md-sys-motion-duration-short: 200ms;
+  --md-sys-motion-duration-medium: 300ms;
+  --md-sys-motion-duration-long: 500ms;
+  --md-sys-motion-easing-standard: cubic-bezier(0.2, 0, 0, 1);
+  --md-sys-motion-easing-emphasized-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --md-sys-motion-easing-emphasized-accelerate: cubic-bezier(0.3, 0, 0.8, 0.15);
+
+  /* aliases: the names the stylesheet was written in */
+  --ink: var(--md-sys-color-on-surface);
+  --ink-soft: var(--md-sys-color-on-surface-variant);
+  --paper: var(--md-sys-color-surface);
+  --paper-deep: var(--md-sys-color-surface-container);
+  --surface: var(--md-sys-color-surface-container-lowest);
+  --surface-2: var(--md-sys-color-surface-container-low);
+  --accent: var(--md-sys-color-primary);
+  --accent-dark: var(--md-sys-color-on-primary-container);
+  --accent-soft: var(--md-sys-color-primary-container);
+  --ok: var(--md-sys-color-tertiary);
+  --ok-soft: var(--md-sys-color-tertiary-container);
+  --warn: var(--md-sys-color-warning);
+  --warn-soft: var(--md-sys-color-warning-container);
+  --danger: var(--md-sys-color-error);
+  --danger-soft: var(--md-sys-color-error-container);
+  --border: var(--md-sys-color-outline-variant);
+  --border-strong: var(--md-sys-color-outline);
   --shadow: 0 18px 60px rgba(39, 43, 38, 0.08);
-  --radius-sm: 8px;
-  --radius: 12px;
-  --radius-lg: 12px;
+  --radius-sm: var(--md-sys-shape-small);
+  --radius: var(--md-sys-shape-medium);
+  --radius-lg: var(--md-sys-shape-medium);
+}
+
+/* The dark scheme, described so a component written against the roles
+   works there too. Nothing sets `data-theme` yet and the document declares
+   `color-scheme: light`: switching it on is its own change, with its own
+   screenshots and contrast pass. */
+:root[data-theme="dark"] {
+  --md-sys-color-primary: #adc6ff;
+  --md-sys-color-on-primary: #002e6b;
+  --md-sys-color-primary-container: #0a3d9d;
+  --md-sys-color-on-primary-container: #d8e2ff;
+  --md-sys-color-secondary: #bfc9c4;
+  --md-sys-color-on-secondary: #29322f;
+  --md-sys-color-secondary-container: #3f4845;
+  --md-sys-color-on-secondary-container: #dbe5e0;
+  --md-sys-color-tertiary: #7fd8b4;
+  --md-sys-color-on-tertiary: #00382a;
+  --md-sys-color-tertiary-container: #005140;
+  --md-sys-color-on-tertiary-container: #9cf4cf;
+  --md-sys-color-error: #ffb3b8;
+  --md-sys-color-on-error: #680019;
+  --md-sys-color-error-container: #8b1a35;
+  --md-sys-color-on-error-container: #ffdadb;
+  --md-sys-color-warning: #f5c07a;
+  --md-sys-color-warning-container: #6b4400;
+  --md-sys-color-on-warning-container: #ffddb3;
+  --md-sys-color-surface: #131615;
+  --md-sys-color-surface-container-lowest: #0e1110;
+  --md-sys-color-surface-container-low: #1b1e1d;
+  --md-sys-color-surface-container: #1f2321;
+  --md-sys-color-surface-container-high: #2a2e2c;
+  --md-sys-color-surface-container-highest: #353937;
+  --md-sys-color-on-surface: #e4e2dd;
+  --md-sys-color-on-surface-variant: #c2c8c4;
+  --md-sys-color-outline: #8c928e;
+  --md-sys-color-outline-variant: #424846;
+  --md-sys-color-inverse-surface: #e4e2dd;
+  --md-sys-color-inverse-on-surface: #2f3231;
+  --md-sys-color-scrim: rgba(0, 0, 0, 0.5);
 }
 
 * { box-sizing: border-box; }

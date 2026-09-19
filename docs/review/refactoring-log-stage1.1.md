@@ -346,3 +346,12 @@ callable'ами от фасада, потому что генерацию дня
 глотавших ошибку в пустое состояние, зовут `reportLoadFailure(error)`: один тост `common.loadFailed`
 на секундный залп, на 401 — ничего (сессию уже объявил `apiFetch`). Подсказка внутри каждой панели
 (рекомендация роли 6) отложена до F10.
+
+### Слой токенов Material — material-console-v1 T2
+
+`:root` в `styles.css` переписан в роли Material 3 (`--md-sys-color-*`, `-typescale-*`, `-shape-*`,
+`-elevation-*`, `-motion-*`, слои состояний); прежние переменные (`--accent`, `--paper`, `--ok`, `--border`…)
+— алиасы на роли с теми же значениями, `--shadow` и `--radius*` сохранены. Тёмный набор описан под
+`:root[data-theme="dark"]`, но ничего его не включает. Ни одно правило ниже блока не тронуто — визуальный
+дифф нулевой (стенд, лента). Смысл ролей и правила применения — `docs/design/material-guide.ru.md`.
+Защищают: `tests/test_material_console_gates.py`, `tests/test_frontend_gates.py`, UI-тесты.
