@@ -1817,6 +1817,12 @@ function createJobTracker(view) {
       view.hide();
       return null;
     },
+    // A job started without a key (the day's generation) learns it from
+    // the response: `finish` then reads the record by key, which the active
+    // list no longer lists once the job is over.
+    setKey: function (entityKey) {
+      if (current && entityKey && !current.entityKey) current.entityKey = String(entityKey);
+    },
     fail: function (message) {
       stopTimer();
       current = null;
@@ -2372,10 +2378,11 @@ const DESK_JOB_KINDS = {
 // request lost on the wire while the job goes on is followed to its end;
 // `onRecovered` then loads what the job produced, and the caller gets null
 // instead of the response it never received.
-async function trackJob(tracker, kind, entityKey, work, onRecovered) {
+async function trackJob(tracker, kind, entityKey, work, onRecovered, keyFromResult) {
   tracker.watch(kind, entityKey);
   try {
     const result = await work();
+    if (keyFromResult && result) tracker.setKey(keyFromResult(result));
     await tracker.finish(false);
     return result;
   } catch (error) {
@@ -7041,22 +7048,12 @@ async function submitModeration(action, extras = null) {
     await loadPublicWeek(currentWeekKey);
     await loadPipeline();
     commentInput.value = "";
-    const messages = {
-      approve: "Draft approved.",
-      reject: "Draft rejected.",
-      regenerate: "A new variant was generated.",
-      regenerate_image: "A new cover was generated; the text is unchanged.",
-      reopen: "Draft reopened.",
-      unpublish: "Story unpublished.",
-      hide: "Story hidden from the public site.",
-      restore: "Story restored on the public site.",
-    };
     if (data === null) {
       // Recovered through the job record: the lists above are fresh.
     } else if (action === "review") {
       reportReviewOutcome(data);
     } else {
-      showToast(messages[action] || "Action completed.", "success");
+      showToast(t(I18N.ru["desk.done." + action] ? "desk.done." + action : "desk.done.default"), "success");
     }
   } catch (error) {
     showToast(t("desk.actionFailed", { detail: error.message }), "error");
@@ -7080,6 +7077,7 @@ async function generateDraftNow(allowSkippedDay = false) {
         body: JSON.stringify({ allow_skipped_day: allowSkippedDay }),
       }),
       async (job) => { selectedDraftId = (job.result && job.result.draft_id) || selectedDraftId; },
+      (data) => data.post_date,
     ) || {};
     selectedDraftId = data.draft_id || selectedDraftId;
     // The new draft is filed under today, so the desk follows it there rather
@@ -7099,6 +7097,9 @@ async function generateDraftNow(allowSkippedDay = false) {
     if (!allowSkippedDay && error.code === "day_not_scheduled") {
       generationInFlight = false;
       setActionBusy(false);
+      // Not a failure of the job but a question to the moderator: the bar
+      // says nothing until the answer starts a run or the run is declined.
+      generateJobs.clear();
       const confirmed = window.confirm(
         `${error.message}.\n\n${t("desk.skippedDayConfirm")}`,
       );
@@ -7458,18 +7459,7 @@ async function submitDigestAction(action, extras = null) {
     await loadDigests();
     await loadPublicWeek(currentWeekKey);
     digestComment.value = "";
-    const messages = {
-      approve: "Digest approved.",
-      publish: "Digest published.",
-      reject: "Digest rejected.",
-      unpublish: "Digest unpublished and returned to moderation.",
-      hide: "Digest hidden from the public site.",
-      restore: "Digest restored on the public site.",
-      reopen: "Digest reopened for moderation.",
-      regenerate: "The digest was rebuilt and returned to moderation.",
-      regenerate_image: "A new digest cover was generated; the digest text is unchanged.",
-    };
-    showToast(messages[action] || "Digest action completed.", "success");
+    showToast(t(I18N.ru["digest.done." + action] ? "digest.done." + action : "digest.done.default"), "success");
   } catch (error) {
     showToast(t("digest.actionFailed", { detail: error.message }), "error");
   } finally {

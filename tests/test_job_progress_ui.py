@@ -184,3 +184,24 @@ def test_the_desk_actions_open_their_jobs(document: str = "") -> None:
         assert f'id="{prefix}Progress" hidden' in html
         assert f'id="{prefix}ProgressBar"' in html
         assert f'id="{prefix}ProgressMeta"' in html
+
+
+def test_a_keyless_job_learns_its_key_from_the_response() -> None:
+    """The day's generation opens under its `post_date`, which the console
+    learns only from the response; a job that finished before the first
+    poll is no longer in the active list, so `finish` reads it by key."""
+
+    script = _harness([
+        _job(status="done", percent=100, result={"draft_id": "d-9"}),
+    ]) + """
+tracker.watch("generate", "");
+(async () => {
+  tracker.setKey("2026-09-19");
+  const job = await tracker.finish(false);
+  console.log(JSON.stringify({ calls, status: job && job.status, label: el('l').textContent }));
+})();
+"""
+    out = json.loads(fe.run_node(script))
+    assert out["calls"] == ["/api/moderation/jobs/generate/2026-09-19"]
+    assert out["status"] == "done"
+    assert out["label"] == "jobs.done"
