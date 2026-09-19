@@ -827,9 +827,28 @@ function refreshExpansionStates() {
   setExpansionState("opsPromptsState", promptsState("pipelinePromptLogs"));
   setExpansionState("deskEditorialState", editorialState("editorialReviewBox"));
   setExpansionState("digestEditorialState", editorialState("digestEditorialReview"));
-  setExpansionState("deskScheduleState", textOf("scheduleStatus"));
-  setExpansionState("deskReviewState", textOf("reviewAgainStatus"));
-  setExpansionState("digestReviewState", textOf("digestReviewAgainStatus"));
+  const scheduleArmed = document.getElementById("scheduleStatus");
+  setExpansionState(
+    "deskScheduleState",
+    scheduleArmed && scheduleArmed.classList.contains("is-armed")
+      ? t("panel.scheduleArmed", { moment: formatScheduledMoment(scheduleAtInput.value) })
+      : t("panel.scheduleCalendar"),
+  );
+  function reviewState(id) {
+    const text = textOf(id);
+    return text === t("reviewAgain.idle") ? "" : text;
+  }
+  setExpansionState("deskReviewState", reviewState("reviewAgainStatus"));
+  setExpansionState("digestReviewState", reviewState("digestReviewAgainStatus"));
+  function firstSentence(id) {
+    const text = textOf(id);
+    const stop = text.indexOf(". ");
+    return stop > 0 ? text.slice(0, stop + 1) : text;
+  }
+  setExpansionState("opsPublishTimeState", firstSentence("publishTimeHint"));
+  setExpansionState("opsQuotaState", firstSentence("quotaHint"));
+  setExpansionState("usageChartState", textOf("usageChartSummary"));
+  setExpansionState("usageRatesState", textOf("usageFreshness") || t("panel.ratesFresh"));
   setExpansionState("deskProvidersState", textOf("presetActive"));
   setExpansionState("deskEditState", ...editState("editSaveBtn", "coverHistory"));
   setExpansionState("digestEditState", ...editState("digestEditSaveBtn", "digestCoverHistory"));
@@ -855,25 +874,27 @@ function refreshSurfacePanelState(stateId, panelId, entries, fallbackText) {
     setExpansionState(stateId, fallbackText || "");
     return;
   }
-  const parts = entries.map((entry) => surfaceLabel(entry) + ": " + surfaceStateLabel(entry));
+  const parts = entries.map((entry) => surfaceKindTitle(entry) + ": " + surfaceStateLabel(entry));
   const failed = entries.some((entry) => entry.state === "failed");
   setExpansionState(stateId, parts.join(" · "), failed ? "error" : "");
   if (failed) openExpansion(panelId);
 }
 
 // Redraws of the desk are many and come from a dozen functions; the state
-// lines follow them through one observer, coalesced to a frame.
+// lines follow them through one observer, coalesced to a short timer. A
+// timer rather than an animation frame: frames do not run in a hidden
+// tab, and the lines would wait there until the tab is looked at.
 function watchExpansionStates() {
   let scheduled = false;
   const observer = new MutationObserver(() => {
     if (scheduled) return;
     scheduled = true;
-    window.requestAnimationFrame(() => {
+    window.setTimeout(() => {
       scheduled = false;
       refreshExpansionStates();
-    });
+    }, 50);
   });
-  ["moderation", "digest", "ops", "security"].forEach((id) => {
+  ["moderation", "digest", "ops", "security", "usage"].forEach((id) => {
     const section = document.getElementById(id);
     if (section) {
       observer.observe(section, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["disabled"] });
@@ -7768,13 +7789,31 @@ function usageRow(name, totals, metaText, badges) {
   return row;
 }
 
+// One period of the spend tab as an expansion panel: the title, the number
+// of rows as its state line, the rows behind the chevron. Open or closed
+// is remembered like the console's other panels.
 function usageGroup(titleKey, rows) {
-  const group = document.createElement("div");
-  group.className = "usage-group";
-  const label = document.createElement("div");
-  label.className = "label";
-  label.textContent = t(titleKey);
-  group.append(label, ...rows);
+  const group = document.createElement("details");
+  group.className = "md-expansion usage-group";
+  group.id = "usageGroup-" + titleKey.replace(/[^a-z0-9]+/gi, "-");
+  const summary = document.createElement("summary");
+  summary.className = "md-expansion__summary";
+  const title = document.createElement("h3");
+  title.className = "md-expansion__title";
+  title.textContent = t(titleKey);
+  const state = document.createElement("p");
+  state.className = "md-expansion__state";
+  state.textContent = rows.length ? t("panel.rows", { count: rows.length }) : "";
+  summary.innerHTML = "";
+  summary.append(title, state);
+  summary.insertAdjacentHTML("beforeend", '<svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>');
+  const body = document.createElement("div");
+  body.className = "md-expansion__body";
+  body.append(...rows);
+  group.append(summary, body);
+  const remembered = readExpansionState(group.id);
+  group.open = remembered === null ? true : remembered === "1";
+  group.addEventListener("toggle", () => writeExpansionState(group.id, group.open));
   return group;
 }
 
@@ -9236,7 +9275,7 @@ document.getElementById("requestBtn").addEventListener("click", () => submitMode
 document.getElementById("regenerateImageBtn").addEventListener("click", () => submitModeration("regenerate_image"));
 regenerateTranslationBtn.addEventListener("click", () => submitModeration("regenerate_translation"));
 reviewAgainBtn.addEventListener("click", () => runExtraReviewCycles());
-reviewRoundsInput.addEventListener("input", () => setReviewStatus(t("reviewAgain.hint")));
+reviewRoundsInput.addEventListener("input", () => setReviewStatus(t("reviewAgain.idle")));
 generateDraftBtn.addEventListener("click", () => generateDraftNow());
 saveProvidersBtn.addEventListener("click", () => saveProviderSettings());
 openTuningBtn.addEventListener("click", () => openTuningDialog());
@@ -9271,7 +9310,7 @@ digestRegenerateImageBtn.addEventListener("click", () => submitDigestAction("reg
 digestRegenerateTranslationBtn.addEventListener("click", () => submitDigestAction("regenerate_translation"));
 digestReviewAgainBtn.addEventListener("click", () => runExtraDigestReviewCycles());
 digestReviewRoundsInput.addEventListener("input", () => {
-  digestReviewAgainStatus.textContent = t("reviewAgain.digestHint");
+  digestReviewAgainStatus.textContent = t("reviewAgain.idle");
   digestReviewAgainStatus.classList.remove("is-error");
 });
 

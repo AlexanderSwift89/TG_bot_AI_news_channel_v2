@@ -2473,8 +2473,10 @@ button.usage-badge.has-tip { cursor: pointer; }
 
 .usage-pager-size .auth-input {
   width: auto;
-  min-width: 0;
-  padding: 4px 8px;
+  min-width: 72px;
+  /* Room for the drawn arrow of the Material select: without it the arrow
+     sat over the value and "10" read as "+0". */
+  padding: 4px 32px 4px 8px;
   font-size: 12px;
 }
 
@@ -3352,6 +3354,9 @@ a:focus-visible, summary:focus-visible, dialog:focus-visible, [tabindex]:focus-v
 .md-expansion__body > .history { margin-top: 0; }
 .md-expansion__body > .provider-settings { margin-top: 0; }
 .md-expansion__body > .publish-time-settings { margin-top: 0; }
+.usage-group.md-expansion { border-top: 1px solid var(--md-sys-color-outline-variant); }
+.usage-group.md-expansion > .md-expansion__body { padding-bottom: 12px; }
+#usageChartPanel > .md-expansion__body { padding: 0 0 12px; }
 .md-expansion > .md-expansion__summary .label { margin: 0; }
 
 /* The overflow menu sits with the decision buttons. */
