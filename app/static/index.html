@@ -264,6 +264,7 @@
           <summary class="md-expansion__summary">
             <h3 class="md-expansion__title" data-i18n="reviewAgain.title">Дополнительные циклы</h3>
             <p class="md-expansion__state" id="deskReviewState"></p>
+            <span class="md-expansion__info"><span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="deskReviewTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="deskReviewTip"><p class="md-tooltip__text" data-i18n="reviewAgain.hint">Автор, редактор и фактчекер пройдут по тексту заново. Цикл останавливается раньше, если редактор одобрил текст. Источники и обложка не меняются, английская версия пересобирается за русской.</p></div></span></span>
             <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
           </summary>
           <div class="md-expansion__body">
@@ -276,10 +277,7 @@
               </div>
               <button class="btn" id="reviewAgainBtn" type="button" data-i18n="action.reviewAgain">Прогнать ещё раз</button>
             </div>
-            <p class="review-status" id="reviewAgainStatus" role="status" data-i18n="reviewAgain.hint">
-              Автор, редактор и фактчекер пройдут по тексту заново. Цикл останавливается
-              раньше, если редактор одобрил текст.
-            </p>
+            <p class="review-status" id="reviewAgainStatus" role="status" data-i18n="reviewAgain.idle">Итог прогона появится здесь.</p>
           </div>
           </div>
         </details>
@@ -287,6 +285,7 @@
           <summary class="md-expansion__summary">
             <h3 class="md-expansion__title" data-i18n="schedule.title">Publication time</h3>
             <p class="md-expansion__state" id="deskScheduleState"></p>
+            <span class="md-expansion__info"><span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="deskScheduleTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="deskScheduleTip"><p class="md-tooltip__text" data-i18n="schedule.about">Пост выходит по расписанию сервиса. Для одобренного поста можно назначить своё время — планировщик опубликует его тогда вместо PUBLISH_TIME.</p></div></span></span>
             <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
           </summary>
           <div class="md-expansion__body">
@@ -559,6 +558,7 @@
           <summary class="md-expansion__summary">
             <h3 class="md-expansion__title" data-i18n="reviewAgain.title">Дополнительные циклы</h3>
             <p class="md-expansion__state" id="digestReviewState"></p>
+            <span class="md-expansion__info"><span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="digestReviewTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="digestReviewTip"><p class="md-tooltip__text" data-i18n="reviewAgain.digestHint">Автор, редактор и фактчекер пройдут по дайджесту заново. Он сверяется с постами недели, из которых собран; цикл останавливается раньше при одобрении.</p></div></span></span>
             <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
           </summary>
           <div class="md-expansion__body">
@@ -571,9 +571,7 @@
               </div>
               <button class="btn" id="digestReviewAgainBtn" type="button" data-i18n="action.reviewAgain">Прогнать ещё раз</button>
             </div>
-            <p class="review-status" id="digestReviewAgainStatus" role="status" data-i18n="reviewAgain.digestHint">
-              Дайджест сверяется с постами недели, из которых он собран.
-            </p>
+            <p class="review-status" id="digestReviewAgainStatus" role="status" data-i18n="reviewAgain.idle">Итог прогона появится здесь.</p>
           </div>
           </div>
         </details>
@@ -669,7 +667,14 @@
         </div>
       </article>
       <aside class="card">
-        <div class="label" data-i18n="publishTime.title">Время публикации</div>
+        <details class="md-expansion" id="opsPublishTimePanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="publishTime.title">Время публикации</h3>
+            <p class="md-expansion__state" id="opsPublishTimeState"></p>
+            <span class="md-expansion__info"><span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="publishTimeTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="publishTimeTip"><p class="md-tooltip__text" data-i18n="publishTime.about">Настройка общая для всех постов; уже назначенное вручную время публикации она не меняет. Черновик дня готовится заранее, за DRAFT_LEAD_TIME_HOURS до выхода.</p></div></span></span>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
         <div class="publish-time-settings">
           <div class="publish-time-field">
             <div class="label" id="publishTimeFieldLabel" data-i18n="publishTime.field">Время выхода постов</div>
@@ -693,7 +698,16 @@
           <p class="provider-hint" id="publishTimeHint" role="status" data-i18n="publishTime.loading">Загружаем время публикации…</p>
         </div>
 
-        <div class="label" style="margin-top: 16px;" data-i18n="quota.title">Языковая квота</div>
+          </div>
+        </details>
+        <details class="md-expansion" id="opsQuotaPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="quota.title">Языковая квота</h3>
+            <p class="md-expansion__state" id="opsQuotaState"></p>
+            <span class="md-expansion__info"><span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="quotaTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="quotaTip"><p class="md-tooltip__text" data-i18n="quota.about">Доля русских источников в посте. Если материала одного языка не хватит, пост доберётся другим, а причина будет видна в сводке дня.</p></div></span></span>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
         <div class="publish-time-settings">
           <div class="publish-time-field">
             <label class="label" for="quotaInput" data-i18n="quota.field">Доля русских источников, %</label>
@@ -707,6 +721,8 @@
           <p class="provider-hint" id="quotaHint" role="status" data-i18n="quota.loading">Загружаем языковую квоту…</p>
         </div>
 
+          </div>
+        </details>
         <details class="md-expansion admin-only hidden" id="opsSurfacesPanel">
           <summary class="md-expansion__summary">
             <h3 class="md-expansion__title" data-i18n="surfaces.settingsTitle">Поверхности публикации</h3>
@@ -787,8 +803,14 @@
             </span>
           </button>
         </div>
+        <details class="md-expansion" id="usageChartPanel" open>
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="usage.chart.title">График расходов</h3>
+            <p class="md-expansion__state" id="usageChartState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
         <div class="usage-chart" id="usageChart">
-          <div class="label" data-i18n="usage.chart.title">График расходов</div>
           <div class="usage-chart-controls">
             <div class="usage-chart-group" role="group" data-i18n-aria="usage.chart.typeAria" aria-label="Вид графика">
               <button class="btn usage-chip is-active" id="usageChartLineBtn" type="button" aria-pressed="true" data-i18n="usage.chart.line">Линия</button>
@@ -832,12 +854,20 @@
           </div>
           <p class="provider-hint" id="usageChartSummary"></p>
         </div>
+          </div>
+        </details>
         <div id="usageBody">
           <div class="notice" data-i18n="usage.calculating">Считаем расходы…</div>
         </div>
       </article>
       <aside class="card">
-        <div class="label" data-i18n="usage.rates.title">Тарифы</div>
+        <details class="md-expansion" id="usageRatesPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="usage.rates.title">Тарифы</h3>
+            <p class="md-expansion__state" id="usageRatesState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
         <div class="usage-freshness" id="usageFreshness"></div>
         <div class="usage-rates-actions admin-only hidden">
           <button class="btn" id="usageRatesSyncBtn" type="button" data-i18n="usage.rates.sync">Проверить цены сейчас</button>
@@ -889,6 +919,8 @@
         <div class="usage-rates" id="usageRates">
           <p class="provider-hint" data-i18n="usage.rates.loading">Загружаем тарифы…</p>
         </div>
+          </div>
+        </details>
         <details class="md-expansion" id="usageHowPanel">
           <summary class="md-expansion__summary">
             <h3 class="md-expansion__title" data-i18n="usage.how.title">Как считаем</h3>
