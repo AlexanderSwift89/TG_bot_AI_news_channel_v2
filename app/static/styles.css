@@ -3329,6 +3329,42 @@ a:focus-visible, summary:focus-visible, dialog:focus-visible, [tabindex]:focus-v
   outline-offset: 2px;
 }
 
+/* Section heads and folded sections (stage 3 of material-console-v1) ------ */
+
+.md-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.md-section-head .title { margin-bottom: 0; }
+.md-tooltip__text { margin: 0; }
+.md-tooltip-trigger { width: 32px; height: 32px; }
+.md-tooltip-trigger svg { width: 20px; height: 20px; }
+
+/* Inside the action box the panels sit flush; the groups they hold keep
+   their own padding, so the panel body adds none. */
+.buttons > .md-expansion { border-top: 1px solid var(--md-sys-color-outline-variant); }
+.buttons > .md-expansion:first-of-type { border-top: 0; }
+.buttons > .md-expansion > .md-expansion__body { padding: 0 0 12px; }
+.buttons > .md-expansion > .md-expansion__body > [role="group"] { margin: 0; }
+.md-expansion__body > .history { margin-top: 0; }
+.md-expansion__body > .provider-settings { margin-top: 0; }
+.md-expansion__body > .publish-time-settings { margin-top: 0; }
+.md-expansion > .md-expansion__summary .label { margin: 0; }
+
+/* The overflow menu sits with the decision buttons. */
+.button-group > .md-menu-anchor { margin-left: auto; }
+.button-group > .md-menu-anchor > .md-icon-btn { width: 44px; height: 44px; border: 1px solid var(--md-sys-color-outline-variant); background: var(--md-sys-color-surface-container-lowest); }
+
+/* Materials first on a wide screen; on one column the queue (and the list
+   of weeks) comes before the card it fills -- on a phone the queue used to
+   sit nine thousand pixels below the decision buttons (R-47). */
+@media (max-width: 1100px) {
+  .moderation-layout aside.card { order: -1; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     scroll-behavior: auto !important;

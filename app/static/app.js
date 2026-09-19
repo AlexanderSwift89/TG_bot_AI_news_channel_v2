@@ -646,13 +646,285 @@ function formatPublishStamp(value) {
   return `${get("hour")}:${get("minute")} · ${get("day")} ${get("month")} ${get("year")}`;
 }
 
+// --- Material widgets ------------------------------------------------------
+//
+// Expansion panels, overflow menus, tooltips and the snackbar: the four
+// pieces that let the console fold twenty-odd sections into a screen. The
+// markup opts in by class (`docs/design/material-guide.ru.md` §7); the
+// script adds what CSS cannot -- memory, keyboard, timing.
+
+const EXPANSION_STORAGE_PREFIX = "md-expansion:";
+
+// A panel remembers whether the moderator left it open. Storage may be
+// absent (private window, blocked site data); then the markup's default
+// stands, and nothing else changes.
+function readExpansionState(id) {
+  try {
+    return window.localStorage.getItem(EXPANSION_STORAGE_PREFIX + id);
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeExpansionState(id, open) {
+  try {
+    window.localStorage.setItem(EXPANSION_STORAGE_PREFIX + id, open ? "1" : "0");
+  } catch (_) {
+    // nothing to do: the panel simply does not remember
+  }
+}
+
+function setupExpansions() {
+  document.querySelectorAll("details.md-expansion[id]").forEach((panel) => {
+    const remembered = readExpansionState(panel.id);
+    if (remembered !== null) panel.open = remembered === "1";
+    panel.addEventListener("toggle", () => writeExpansionState(panel.id, panel.open));
+  });
+}
+
+// The line in a panel's header that says its state while it is closed:
+// "25.09 10:00", "MAX: scheduled", "4 events". `tone` colours it.
+function setExpansionState(id, text, tone) {
+  const node = document.getElementById(id);
+  if (!node) return;
+  node.textContent = text || "";
+  node.classList.toggle("is-attention", tone === "attention");
+  node.classList.toggle("is-error", tone === "error");
+}
+
+// A panel with work in it, an error, or unsaved edits opens itself: what
+// the moderator must see is never behind a click.
+function openExpansion(id) {
+  const panel = document.getElementById(id);
+  if (panel && !panel.open) panel.open = true;
+}
+
+// Overflow menu: the button toggles it, a click outside or `Esc` closes
+// it, arrows move between items, and choosing an item closes it.
+function setupMenu(buttonId, menuId) {
+  const button = document.getElementById(buttonId);
+  const menu = document.getElementById(menuId);
+  if (!button || !menu) return;
+  const items = () => Array.from(menu.querySelectorAll('[role="menuitem"]')).filter((item) => !item.disabled && !item.hidden);
+  function close() {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    button.setAttribute("aria-expanded", "false");
+  }
+  function open() {
+    menu.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+    const first = items()[0];
+    if (first) first.focus();
+  }
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (menu.hidden) open();
+    else close();
+  });
+  menu.addEventListener("click", (event) => {
+    if (event.target.closest('[role="menuitem"]')) close();
+  });
+  menu.addEventListener("keydown", (event) => {
+    const list = items();
+    const index = list.indexOf(document.activeElement);
+    if (event.key === "Escape") {
+      close();
+      button.focus();
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      (list[index + 1] || list[0])?.focus();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      (list[index - 1] || list[list.length - 1])?.focus();
+    } else if (event.key === "Home") {
+      list[0]?.focus();
+    } else if (event.key === "End") {
+      list[list.length - 1]?.focus();
+    }
+  });
+  document.addEventListener("click", (event) => {
+    if (!menu.hidden && !menu.contains(event.target) && event.target !== button) close();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") close();
+  });
+}
+
+// Rich tooltips open on hover and focus by CSS; a tap toggles them (there
+// is no hover on a phone) and `Esc` closes whatever is open.
+function setupTooltips() {
+  document.querySelectorAll(".md-tooltip-trigger").forEach((trigger) => {
+    trigger.addEventListener("click", (event) => {
+      event.preventDefault();
+      const tip = document.getElementById(trigger.getAttribute("aria-describedby") || "");
+      if (!tip) return;
+      const opening = !tip.classList.contains("is-open");
+      document.querySelectorAll(".md-tooltip.is-open").forEach((node) => node.classList.remove("is-open"));
+      tip.classList.toggle("is-open", opening);
+    });
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      document.querySelectorAll(".md-tooltip.is-open").forEach((node) => node.classList.remove("is-open"));
+    }
+  });
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest(".md-tooltip-anchor")) {
+      document.querySelectorAll(".md-tooltip.is-open").forEach((node) => node.classList.remove("is-open"));
+    }
+  });
+}
+
+// The state lines of the desk's panels, read from what the panels show.
+// One reader instead of a call in every renderer: the panels' contents are
+// drawn by a dozen functions, and the line is a summary of the drawing.
+function refreshExpansionStates() {
+  function count(selector) {
+    return document.querySelectorAll(selector).length;
+  }
+  function textOf(id) {
+    const node = document.getElementById(id);
+    return node ? node.textContent.trim() : "";
+  }
+  function historyState(id) {
+    const text = textOf(id);
+    if (!text || text === t("common.historyEmpty")) return "";
+    if (text === t("common.historyNone")) return t("panel.historyNone");
+    return t("panel.historyCount", { count: text.split("\n").filter(Boolean).length });
+  }
+  function promptsState(id) {
+    const node = document.getElementById(id);
+    if (!node) return "";
+    const entries = node.querySelectorAll("details, .prompt-log, .prompt-entry").length;
+    return entries ? t("panel.prompts", { count: entries }) : "";
+  }
+  function editorialState(id) {
+    const node = document.getElementById(id);
+    if (!node) return "";
+    const first = node.querySelector(".review-verdict, .review-summary, .notice, p, div");
+    const text = first ? first.textContent.trim() : "";
+    return text.length > 90 ? text.slice(0, 87) + "…" : text;
+  }
+  function editState(saveBtnId, galleryId) {
+    const save = document.getElementById(saveBtnId);
+    if (save && !save.disabled) return [t("panel.editDirty"), "attention"];
+    const covers = count("#" + galleryId + " img, #" + galleryId + " .cover-history-item");
+    return [covers ? t("panel.covers", { count: covers }) : "", ""];
+  }
+  const sources = count("#draftSources a");
+  setExpansionState("deskSourcesState", sources ? t("panel.sources", { count: sources }) : "");
+  const digestSources = count("#digestSources a");
+  setExpansionState("digestSourcesState", digestSources ? t("panel.sources", { count: digestSources }) : "");
+  setExpansionState("deskHistoryState", historyState("historyBox"));
+  setExpansionState("digestHistoryState", historyState("digestHistoryBox"));
+  setExpansionState("deskPromptsState", promptsState("promptLogsBox"));
+  setExpansionState("digestPromptsState", promptsState("digestPromptLogs"));
+  setExpansionState("opsPromptsState", promptsState("pipelinePromptLogs"));
+  setExpansionState("deskEditorialState", editorialState("editorialReviewBox"));
+  setExpansionState("digestEditorialState", editorialState("digestEditorialReview"));
+  setExpansionState("deskScheduleState", textOf("scheduleStatus"));
+  setExpansionState("deskReviewState", textOf("reviewAgainStatus"));
+  setExpansionState("digestReviewState", textOf("digestReviewAgainStatus"));
+  setExpansionState("deskProvidersState", textOf("presetActive"));
+  setExpansionState("deskEditState", ...editState("editSaveBtn", "coverHistory"));
+  setExpansionState("digestEditState", ...editState("digestEditSaveBtn", "digestCoverHistory"));
+  if (document.getElementById("editSaveBtn") && !document.getElementById("editSaveBtn").disabled) {
+    openExpansion("deskEditPanel");
+  }
+  if (document.getElementById("digestEditSaveBtn") && !document.getElementById("digestEditSaveBtn").disabled) {
+    openExpansion("digestEditPanel");
+  }
+  setExpansionState("securityEmailState", textOf("securityEmailHint"));
+  setExpansionState("securityTwoFactorState", textOf("securityTwoFactorHint"));
+  setExpansionState("securityYandexState", textOf("securityYandexHint"));
+  setExpansionState("securityCredentialsState", textOf("securityCredentialsHint"));
+  setExpansionState("securityEventsState", textOf("securityEventsHint"));
+  setExpansionState("adminInviteState", textOf("adminInviteHint"));
+  setExpansionState("opsSurfacesState", textOf("surfaceAdminHint"));
+}
+
+// The surface panels know their rows; their state line is one word per
+// surface, and a failed or running row opens the panel.
+function refreshSurfacePanelState(stateId, panelId, entries, fallbackText) {
+  if (!entries || !entries.length) {
+    setExpansionState(stateId, fallbackText || "");
+    return;
+  }
+  const parts = entries.map((entry) => surfaceLabel(entry) + ": " + surfaceStateLabel(entry));
+  const failed = entries.some((entry) => entry.state === "failed");
+  setExpansionState(stateId, parts.join(" · "), failed ? "error" : "");
+  if (failed) openExpansion(panelId);
+}
+
+// Redraws of the desk are many and come from a dozen functions; the state
+// lines follow them through one observer, coalesced to a frame.
+function watchExpansionStates() {
+  let scheduled = false;
+  const observer = new MutationObserver(() => {
+    if (scheduled) return;
+    scheduled = true;
+    window.requestAnimationFrame(() => {
+      scheduled = false;
+      refreshExpansionStates();
+    });
+  });
+  ["moderation", "digest", "ops", "security"].forEach((id) => {
+    const section = document.getElementById(id);
+    if (section) {
+      observer.observe(section, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["disabled"] });
+    }
+  });
+  refreshExpansionStates();
+}
+
+// The snackbar: one message at a time, six seconds, a close button, paused
+// while the pointer or the focus is on it. `#toastRegion` keeps its name
+// and its `aria-live`; the messages themselves carry no `role` of their
+// own (two live announcements of one message was UX-17).
+const SNACKBAR_MS = 6000;
+let snackbarTimer = null;
+
 function showToast(message, tone = "info") {
-  const toast = document.createElement("div");
-  toast.className = `toast ${tone}`;
-  toast.setAttribute("role", tone === "error" ? "alert" : "status");
-  toast.textContent = message;
-  toastRegion.appendChild(toast);
-  window.setTimeout(() => toast.remove(), 5200);
+  if (!toastRegion) return;
+  if (snackbarTimer) {
+    clearTimeout(snackbarTimer);
+    snackbarTimer = null;
+  }
+  toastRegion.replaceChildren();
+  const bar = document.createElement("div");
+  bar.className = "md-snackbar" + (tone === "error" ? " is-error" : tone === "success" ? " is-success" : "");
+  const text = document.createElement("p");
+  text.className = "md-snackbar__text";
+  text.textContent = message;
+  const actions = document.createElement("span");
+  actions.className = "md-snackbar__actions";
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "md-icon-btn";
+  close.setAttribute("aria-label", t("common.close"));
+  close.innerHTML = '<svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>';
+  close.addEventListener("click", () => bar.remove());
+  actions.appendChild(close);
+  bar.append(text, actions);
+  toastRegion.appendChild(bar);
+  let remaining = SNACKBAR_MS;
+  let startedAt = Date.now();
+  function arm() {
+    startedAt = Date.now();
+    snackbarTimer = window.setTimeout(() => { snackbarTimer = null; bar.remove(); }, remaining);
+  }
+  function pause() {
+    if (!snackbarTimer) return;
+    clearTimeout(snackbarTimer);
+    snackbarTimer = null;
+    remaining = Math.max(1500, remaining - (Date.now() - startedAt));
+  }
+  bar.addEventListener("mouseenter", pause);
+  bar.addEventListener("focusin", pause);
+  bar.addEventListener("mouseleave", () => { if (!snackbarTimer && bar.isConnected) arm(); });
+  bar.addEventListener("focusout", () => { if (!snackbarTimer && bar.isConnected) arm(); });
+  arm();
 }
 
 // Mirrors `normalize_structure()` in app/editorial_review.py. Bodies stored
@@ -1624,7 +1896,10 @@ function createSurfacePanel(entityKind, ids) {
       return;
     }
     const active = job.status === "pending" || job.status === "running";
-    if (active) watchedKey = job.entity_key;
+    if (active) {
+      watchedKey = job.entity_key;
+      openExpansion(ids.panel);
+    }
     if (job.status === "pending") {
       panel.progress.show(t("surfaces.autoAdaptPending", { total: job.total }), 0, job.total);
     } else if (job.status === "running") {
@@ -1665,6 +1940,10 @@ function createSurfacePanel(entityKind, ids) {
   function render() {
     if (!panel.list) return;
     panel.list.replaceChildren();
+    refreshSurfacePanelState(
+      ids.stateLine, ids.panel, panel.entries,
+      !surfacesEnabled ? t("surfaces.off") : (panel.entries.length ? "" : t("surfaces.none")),
+    );
     if (!surfacesEnabled) {
       const note = document.createElement("p");
       note.className = "provider-hint";
@@ -1987,6 +2266,8 @@ const postSurfaces = createSurfacePanel("post", {
   progress: "surfaceProgress",
   progressLabel: "surfaceProgressLabel",
   progressBar: "surfaceProgressBar",
+  panel: "deskSurfacesPanel",
+  stateLine: "deskSurfacesState",
   publishAll: "surfacePublishAllBtn",
   scheduleAll: "surfaceScheduleAllBtn",
 });
@@ -1997,6 +2278,8 @@ const digestSurfaces = createSurfacePanel("digest", {
   progress: "digestSurfaceProgress",
   progressLabel: "digestSurfaceProgressLabel",
   progressBar: "digestSurfaceProgressBar",
+  panel: "digestSurfacesPanel",
+  stateLine: "digestSurfacesState",
   publishAll: "digestSurfacePublishAllBtn",
   scheduleAll: "digestSurfaceScheduleAllBtn",
 });
@@ -9104,6 +9387,11 @@ async function bootstrap() {
   // Before the session check, so the controls are live by the time
   // `checkAuth` reveals the desk to a moderator who is already signed in.
   bindSurfaceControls();
+  setupExpansions();
+  setupMenu("deskMoreBtn", "deskMoreMenu");
+  setupMenu("digestMoreBtn", "digestMoreMenu");
+  setupTooltips();
+  watchExpansionStates();
   // The Yandex handshake returns here carrying its outcome in the fragment,
   // and the cookie it set is already in place -- so this runs before the
   // session check, and the fragment is cleared before the deep-link test

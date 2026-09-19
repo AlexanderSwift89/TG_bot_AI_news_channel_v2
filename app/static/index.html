@@ -162,13 +162,21 @@
         </div>
         <div class="notice image-warning hidden" id="draftImageWarning" role="status"></div>
         <div class="notice image-warning hidden" id="draftTranslationWarning" role="status"></div>
-        <div class="label" data-i18n="common.sourceArticles">Source articles</div>
+        <details class="md-expansion" id="deskSourcesPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="common.sourceArticles">Source articles</h3>
+            <p class="md-expansion__state" id="deskSourcesState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
         <div class="sources-block" id="draftSources">
           <ol class="sources">
             <li data-i18n="desk.selectDraftSources">Select a draft to review its sources.</li>
           </ol>
         </div>
 
+          </div>
+        </details>
         <label for="comment" class="label" data-i18n="common.note">Moderator note (optional)</label>
         <textarea id="comment" data-i18n-placeholder="desk.notePlaceholder" placeholder="For example: paragraph 2 sounds too promotional."></textarea>
 
@@ -177,20 +185,28 @@
             <button class="btn approve" id="approveBtn" data-i18n="action.approve">Approve</button>
             <button class="btn approve" id="publishBtn" data-i18n="action.publish">Publish</button>
             <button class="btn reject" id="rejectBtn" data-i18n="action.reject">Reject</button>
+            <div class="md-menu-anchor">
+              <button class="md-icon-btn" id="deskMoreBtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="deskMoreMenu" data-i18n-aria="desk.moreAria" aria-label="More actions"><svg class="md-icon md-icon--filled" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" /></svg></button>
+              <ul class="md-menu" id="deskMoreMenu" role="menu" data-i18n-aria="desk.groupVisibility" aria-label="Visibility" hidden>
+                <li role="none"><button class="md-menu__item" id="unpublishBtn" role="menuitem" data-i18n="action.unpublish">Unpublish</button></li>
+                <li role="none"><button class="md-menu__item is-error" id="hideBtn" role="menuitem" data-i18n="action.hide">Hide from site</button></li>
+                <li role="none"><button class="md-menu__item" id="restoreBtn" role="menuitem" data-i18n="action.restore">Restore</button></li>
+                <li role="none"><button class="md-menu__item" id="reopenBtn" role="menuitem" data-i18n="action.reopen">Reopen</button></li>
+                <li class="md-menu__divider" role="separator" data-i18n-aria="desk.groupGeneration" aria-label="Generation"></li>
+                <li role="none"><button class="md-menu__item" id="requestBtn" role="menuitem" data-i18n="action.regenerate">Regenerate</button></li>
+                <li role="none"><button class="md-menu__item" id="regenerateImageBtn" role="menuitem" data-i18n="action.regenerateImage">Regenerate cover</button></li>
+                <li role="none"><button class="md-menu__item" id="regenerateTranslationBtn" role="menuitem" data-i18n="action.regenerateTranslation">Regenerate EN</button></li>
+              </ul>
+            </div>
           </div>
-          <div class="button-group" role="group" data-i18n-aria="desk.groupVisibility" aria-label="Visibility">
-            <button class="btn" id="unpublishBtn" data-i18n="action.unpublish">Unpublish</button>
-            <button class="btn hide-action" id="hideBtn" data-i18n="action.hide">Hide from site</button>
-            <button class="btn" id="restoreBtn" data-i18n="action.restore">Restore</button>
-            <button class="btn" id="reopenBtn" data-i18n="action.reopen">Reopen</button>
-          </div>
-          <div class="button-group" role="group" data-i18n-aria="desk.groupGeneration" aria-label="Generation">
-            <button class="btn" id="requestBtn" data-i18n="action.regenerate">Regenerate</button>
-            <button class="btn" id="regenerateImageBtn" data-i18n="action.regenerateImage">Regenerate cover</button>
-            <button class="btn" id="regenerateTranslationBtn" data-i18n="action.regenerateTranslation">Regenerate EN</button>
-          </div>
+        <details class="md-expansion" id="deskEditPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="edit.title">Правки черновика</h3>
+            <p class="md-expansion__state" id="deskEditState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
           <div class="edit-group" role="group" data-i18n-aria="edit.group" aria-label="Draft corrections">
-            <div class="label" data-i18n="edit.title">Правки черновика</div>
             <div class="edit-field">
               <label class="label" for="editBodyRu" data-i18n="edit.bodyRu">Текст поста (RU)</label>
               <textarea class="edit-body" id="editBodyRu" data-i18n-placeholder="edit.bodyRuPlaceholder"
@@ -242,8 +258,16 @@
               У этого поста ещё нет ни одной обложки.
             </p>
           </div>
+          </div>
+        </details>
+        <details class="md-expansion" id="deskReviewPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="reviewAgain.title">Дополнительные циклы</h3>
+            <p class="md-expansion__state" id="deskReviewState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
           <div class="review-group" role="group" data-i18n-aria="review.group" aria-label="Extra editorial cycles">
-            <div class="label" data-i18n="reviewAgain.title">Дополнительные циклы</div>
             <div class="review-controls">
               <div class="review-field">
                 <label class="label" for="reviewRoundsInput" data-i18n="reviewAgain.rounds">Циклов, не больше</label>
@@ -257,8 +281,16 @@
               раньше, если редактор одобрил текст.
             </p>
           </div>
+          </div>
+        </details>
+        <details class="md-expansion" id="deskSchedulePanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="schedule.title">Publication time</h3>
+            <p class="md-expansion__state" id="deskScheduleState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
           <div class="schedule-group" role="group" data-i18n-aria="schedule.group" aria-label="Publication schedule">
-            <div class="label" data-i18n="schedule.title">Publication time</div>
             <div class="schedule-controls">
               <div class="schedule-field">
                 <label class="label" for="scheduleAtInput" id="scheduleAtLabel" data-i18n="schedule.fieldPlain">Date and time</label>
@@ -272,8 +304,16 @@
               Publication follows the calendar rule. Approve the post to set your own time.
             </p>
           </div>
+          </div>
+        </details>
+        <details class="md-expansion" id="deskSurfacesPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="surfaces.title">Внешние поверхности</h3>
+            <p class="md-expansion__state" id="deskSurfacesState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
           <div class="surface-group" role="group" data-i18n-aria="surfaces.group" aria-label="Publication surfaces">
-            <div class="label" data-i18n="surfaces.title">Внешние поверхности</div>
             <div class="surface-list" id="surfaceList">
               <p class="provider-hint" data-i18n="surfaces.loading">Загружаем поверхности…</p>
             </div>
@@ -295,25 +335,58 @@
               Каждая поверхность публикуется независимо: со своей версией текста и в своё время.
             </p>
           </div>
+          </div>
+        </details>
         </div>
 
+        <details class="md-expansion" id="deskHistoryPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="desk.historyTitle">Decision history</h3>
+            <p class="md-expansion__state" id="deskHistoryState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
         <div class="history" id="historyBox" data-i18n="common.historyEmpty">
           Decision history: awaiting moderator action.
         </div>
 
-        <div class="label" style="margin-top: 16px;" data-i18n="review.title">Editorial review</div>
+          </div>
+        </details>
+        <details class="md-expansion" id="deskEditorialPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="review.title">Editorial review</h3>
+            <p class="md-expansion__state" id="deskEditorialState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
         <div id="editorialReviewBox">
           <div class="notice" data-i18n="review.empty">No editorial review ran for this material.</div>
         </div>
 
-        <div class="label" style="margin-top: 16px;" data-i18n="common.prompts">Generation prompts</div>
+          </div>
+        </details>
+        <details class="md-expansion" id="deskPromptsPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="common.prompts">Generation prompts</h3>
+            <p class="md-expansion__state" id="deskPromptsState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
         <div class="prompt-logs" id="promptLogsBox">
           <div class="notice" data-i18n="desk.promptsEmpty">Select a draft to inspect the prompts used to generate it.</div>
         </div>
+          </div>
+        </details>
       </article>
 
       <aside class="card">
-        <div class="label" data-i18n="providers.title">Нейросети генерации</div>
+        <details class="md-expansion" id="deskProvidersPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="providers.title">Нейросети генерации</h3>
+            <p class="md-expansion__state" id="deskProvidersState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
         <div class="provider-settings">
           <div class="provider-field">
             <label class="label" for="contentProviderSelect" data-i18n="providers.content">Текст поста (LLM)</label>
@@ -338,7 +411,12 @@
           <p class="provider-hint" id="providerHint" data-i18n="providers.loading">Загружаем настройки провайдеров…</p>
         </div>
 
-        <div class="label" data-i18n="desk.queue">Review queue</div>
+          </div>
+        </details>
+        <div class="md-section-head">
+          <h3 class="md-expansion__title" data-i18n="desk.queue">Review queue</h3>
+          <span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="generateHintTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="generateHintTip"><p class="md-tooltip__text" data-i18n="desk.generateHint">Готовит черновик дня из актуальных источников. Каждый запуск создаёт новую версию; предыдущая остаётся в очереди как superseded. Генерация может занять несколько минут.</p></div></span>
+        </div>
         <div class="queue-actions">
           <button class="btn" id="generateDraftBtn" type="button" data-i18n="desk.generate">Generate today's draft</button>
           <div class="md-progress" id="generateProgress" hidden>
@@ -346,9 +424,6 @@
             <progress class="md-progress-linear" id="generateProgressBar" max="100" value="0" aria-labelledby="generateProgressLabel"></progress>
             <p class="md-progress__meta" id="generateProgressMeta"></p>
           </div>
-          <p class="queue-actions-hint" data-i18n="desk.generateHint">
-            Готовит черновик дня из актуальных источников. Каждый запуск создаёт новую версию; предыдущая остаётся в очереди как superseded. Генерация может занять несколько минут.
-          </p>
         </div>
         <div class="queue-datebar">
           <div class="queue-datebar-row">
@@ -382,13 +457,21 @@
           Select a week to review its Sunday digest.
         </div>
         <div class="notice image-warning hidden" id="digestImageWarning" role="status"></div>
-        <div class="label" data-i18n="common.sourceArticles">Source articles</div>
+        <details class="md-expansion" id="digestSourcesPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="common.sourceArticles">Source articles</h3>
+            <p class="md-expansion__state" id="digestSourcesState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
         <div class="sources-block" id="digestSources">
           <ol class="sources">
             <li data-i18n="digest.selectSources">Select a week to review its sources.</li>
           </ol>
         </div>
 
+          </div>
+        </details>
         <label for="digestComment" class="label" data-i18n="common.note">Moderator note (optional)</label>
         <textarea id="digestComment" data-i18n-placeholder="digest.notePlaceholder" placeholder="For example: clarify the weekly conclusion."></textarea>
 
@@ -397,20 +480,28 @@
             <button class="btn approve" id="digestApproveBtn" data-i18n="action.approve">Approve</button>
             <button class="btn approve" id="digestPublishBtn" data-i18n="action.publish">Publish</button>
             <button class="btn reject" id="digestRejectBtn" data-i18n="action.reject">Reject</button>
+            <div class="md-menu-anchor">
+              <button class="md-icon-btn" id="digestMoreBtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="digestMoreMenu" data-i18n-aria="desk.moreAria" aria-label="More actions"><svg class="md-icon md-icon--filled" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" /></svg></button>
+              <ul class="md-menu" id="digestMoreMenu" role="menu" data-i18n-aria="digest.groupVisibility" aria-label="Visibility" hidden>
+                <li role="none"><button class="md-menu__item" id="digestUnpublishBtn" role="menuitem" data-i18n="action.unpublish">Unpublish</button></li>
+                <li role="none"><button class="md-menu__item is-error" id="digestHideBtn" role="menuitem" data-i18n="action.hide">Hide from site</button></li>
+                <li role="none"><button class="md-menu__item" id="digestRestoreBtn" role="menuitem" data-i18n="action.restore">Restore</button></li>
+                <li role="none"><button class="md-menu__item" id="digestReopenBtn" role="menuitem" data-i18n="action.reopen">Reopen</button></li>
+                <li class="md-menu__divider" role="separator" data-i18n-aria="digest.groupGeneration" aria-label="Generation"></li>
+                <li role="none"><button class="md-menu__item" id="digestRegenerateBtn" role="menuitem" data-i18n="action.regenerate">Regenerate</button></li>
+                <li role="none"><button class="md-menu__item" id="digestRegenerateImageBtn" role="menuitem" data-i18n="action.regenerateImage">Regenerate cover</button></li>
+                <li role="none"><button class="md-menu__item" id="digestRegenerateTranslationBtn" role="menuitem" data-i18n="action.regenerateTranslation">Regenerate EN</button></li>
+              </ul>
+            </div>
           </div>
-          <div class="button-group" role="group" data-i18n-aria="digest.groupVisibility" aria-label="Digest visibility">
-            <button class="btn" id="digestUnpublishBtn" data-i18n="action.unpublish">Unpublish</button>
-            <button class="btn hide-action" id="digestHideBtn" data-i18n="action.hide">Hide from site</button>
-            <button class="btn" id="digestRestoreBtn" data-i18n="action.restore">Restore</button>
-            <button class="btn" id="digestReopenBtn" data-i18n="action.reopen">Reopen</button>
-          </div>
-          <div class="button-group" role="group" data-i18n-aria="digest.groupGeneration" aria-label="Digest generation">
-            <button class="btn" id="digestRegenerateBtn" data-i18n="action.regenerate">Regenerate</button>
-            <button class="btn" id="digestRegenerateImageBtn" data-i18n="action.regenerateImage">Regenerate cover</button>
-            <button class="btn" id="digestRegenerateTranslationBtn" data-i18n="action.regenerateTranslation">Regenerate EN</button>
-          </div>
+        <details class="md-expansion" id="digestEditPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="digest.editTitle">Правки дайджеста</h3>
+            <p class="md-expansion__state" id="digestEditState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
           <div class="edit-group" role="group" data-i18n-aria="digest.editGroup" aria-label="Digest corrections">
-            <div class="label" data-i18n="digest.editTitle">Правки дайджеста</div>
             <div class="edit-field">
               <label class="label" for="digestEditBodyRu" data-i18n="digest.bodyRu">Текст дайджеста (RU)</label>
               <textarea class="edit-body" id="digestEditBodyRu" data-i18n-placeholder="edit.bodyRuPlaceholder"
@@ -462,8 +553,16 @@
               У этой недели ещё нет ни одной обложки.
             </p>
           </div>
+          </div>
+        </details>
+        <details class="md-expansion" id="digestReviewPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="reviewAgain.title">Дополнительные циклы</h3>
+            <p class="md-expansion__state" id="digestReviewState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
           <div class="review-group" role="group" data-i18n-aria="review.group" aria-label="Extra editorial cycles">
-            <div class="label" data-i18n="reviewAgain.title">Дополнительные циклы</div>
             <div class="review-controls">
               <div class="review-field">
                 <label class="label" for="digestReviewRoundsInput" data-i18n="reviewAgain.rounds">Циклов, не больше</label>
@@ -476,8 +575,16 @@
               Дайджест сверяется с постами недели, из которых он собран.
             </p>
           </div>
+          </div>
+        </details>
+        <details class="md-expansion" id="digestSurfacesPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="surfaces.title">Внешние поверхности</h3>
+            <p class="md-expansion__state" id="digestSurfacesState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
           <div class="surface-group" role="group" data-i18n-aria="surfaces.group" aria-label="Publication surfaces">
-            <div class="label" data-i18n="surfaces.title">Внешние поверхности</div>
             <div class="surface-list" id="digestSurfaceList">
               <p class="provider-hint" data-i18n="surfaces.loading">Загружаем поверхности…</p>
             </div>
@@ -499,29 +606,54 @@
               Каждая поверхность публикуется независимо: со своей версией текста и в своё время.
             </p>
           </div>
+          </div>
+        </details>
         </div>
 
+        <details class="md-expansion" id="digestHistoryPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="desk.historyTitle">Decision history</h3>
+            <p class="md-expansion__state" id="digestHistoryState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
         <div class="history" id="digestHistoryBox" data-i18n="common.historyEmpty">
           Decision history: awaiting moderator action.
         </div>
 
-        <div class="label" style="margin-top: 16px;" data-i18n="review.title">Editorial review</div>
+          </div>
+        </details>
+        <details class="md-expansion" id="digestEditorialPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="review.title">Editorial review</h3>
+            <p class="md-expansion__state" id="digestEditorialState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
         <div id="digestEditorialReview">
           <div class="notice" data-i18n="review.empty">No editorial review ran for this material.</div>
         </div>
 
-        <div class="label" style="margin-top: 16px;" data-i18n="common.prompts">Generation prompts</div>
+          </div>
+        </details>
+        <details class="md-expansion" id="digestPromptsPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="common.prompts">Generation prompts</h3>
+            <p class="md-expansion__state" id="digestPromptsState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
         <div class="prompt-logs" id="digestPromptLogs">
           <div class="notice" data-i18n="digest.promptsEmpty">Select a week to inspect the prompts used to generate its digest.</div>
         </div>
+          </div>
+        </details>
       </article>
 
       <aside class="card">
-        <div class="label" data-i18n="digest.weeks">Weeks</div>
-        <div class="queue-actions">
-          <p class="queue-actions-hint" data-i18n="digest.hint">
-            Дайджест собирается из публичных постов недели и проходит тот же цикл модерации, публикации и видимости, что и daily-пост.
-          </p>
+        <div class="md-section-head">
+          <h3 class="md-expansion__title" data-i18n="digest.weeks">Weeks</h3>
+          <span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="digestHintTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="digestHintTip"><p class="md-tooltip__text" data-i18n="digest.hint">Дайджест собирается из публичных постов недели и проходит тот же цикл модерации, публикации и видимости, что и daily-пост.</p></div></span>
         </div>
         <div id="digestList" role="listbox" data-i18n-aria="digest.weeksAria" aria-label="Digest weeks">
           <div class="notice" data-i18n="digest.weeksLoading">Loading weeks…</div>
@@ -575,11 +707,15 @@
           <p class="provider-hint" id="quotaHint" role="status" data-i18n="quota.loading">Загружаем языковую квоту…</p>
         </div>
 
-        <div class="label admin-only hidden" style="margin-top: 16px;" data-i18n="surfaces.settingsTitle">Поверхности публикации</div>
+        <details class="md-expansion admin-only hidden" id="opsSurfacesPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="surfaces.settingsTitle">Поверхности публикации</h3>
+            <p class="md-expansion__state" id="opsSurfacesState"></p>
+            <span class="md-expansion__info"><span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="surfaceSettingsTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="surfaceSettingsTip"><p class="md-tooltip__text" data-i18n="surfaces.settingsLede">Учётные данные хранятся в базе в зашифрованном виде и никогда не возвращаются наружу — в кабинете видны только последние знаки.</p></div></span></span>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
         <div class="admin-only hidden" id="surfaceAdminBox">
-          <p class="topics-lede" data-i18n="surfaces.settingsLede">
-            Учётные данные хранятся в базе в зашифрованном виде и никогда не возвращаются наружу — в кабинете видны только последние знаки.
-          </p>
           <div class="surface-accounts" id="surfaceAccounts"></div>
           <div class="surface-admin-actions">
             <select class="auth-input" id="surfaceKindSelect" data-i18n-aria="surfaces.kind" aria-label="Тип поверхности"></select>
@@ -588,7 +724,15 @@
           <p class="provider-hint" id="surfaceAdminHint" role="status"></p>
         </div>
 
-        <div class="label" style="margin-top: 16px;" data-i18n="ops.audit">Reliability and audit</div>
+          </div>
+        </details>
+        <details class="md-expansion" id="opsAuditPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="ops.audit">Reliability and audit</h3>
+            <p class="md-expansion__state" id="opsAuditState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
         <div class="post-text">
           <span data-i18n="ops.auditText">Every stage records events in SQLite:</span>
           <code>post_drafts</code>, <code>moderation_events</code>, <code>published_posts</code>.
@@ -598,17 +742,29 @@
           <div class="label" data-i18n="ops.idempotency">Idempotency</div>
           <div class="value" data-i18n="ops.idempotencyText">Repeating a decision request does not change the final state.</div>
         </div>
-        <div class="label" style="margin-top: 14px;" data-i18n="ops.latestPrompts">Latest draft prompts</div>
+          </div>
+        </details>
+        <details class="md-expansion" id="opsPromptsPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="ops.latestPrompts">Latest draft prompts</h3>
+            <p class="md-expansion__state" id="opsPromptsState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
         <div class="prompt-logs" id="pipelinePromptLogs">
           <div class="notice" data-i18n="ops.promptsLoading">Loading prompt logs…</div>
         </div>
+          </div>
+        </details>
       </aside>
     </section>
 
     <section id="usage" class="panel grid-main" role="tabpanel" aria-labelledby="tab-usage" hidden>
       <article class="card">
-        <h2 class="title" data-i18n="usage.title">Расходы на генерацию</h2>
-        <p class="topics-lede" id="usageLede" data-i18n="usage.lede">Токены и обложки. Суммы — в валюте провайдера: DeepSeek в долларах, GigaChat и Alice AI ART в рублях.</p>
+        <div class="md-section-head">
+          <h2 class="title" data-i18n="usage.title">Расходы на генерацию</h2>
+          <span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="usageLedeTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="usageLedeTip"><p class="md-tooltip__text" id="usageLede" data-i18n="usage.lede">Токены и обложки. Суммы — в валюте провайдера: DeepSeek в долларах, GigaChat и Alice AI ART в рублях.</p></div></span>
+        </div>
         <div class="usage-tiles" id="usageTiles" role="group" data-i18n-aria="usage.tilesAria" aria-label="Период"></div>
         <div class="week-nav usage-period-nav">
           <button class="btn" id="usagePrevBtn" type="button" data-i18n-aria="usage.period.prevAria" aria-label="Предыдущий период">
@@ -733,17 +889,25 @@
         <div class="usage-rates" id="usageRates">
           <p class="provider-hint" data-i18n="usage.rates.loading">Загружаем тарифы…</p>
         </div>
-        <div class="label" style="margin-top: 16px;" data-i18n="usage.how.title">Как считаем</div>
+        <details class="md-expansion" id="usageHowPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="usage.how.title">Как считаем</h3>
+            <p class="md-expansion__state" id="usageHowState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
         <ul class="usage-how" id="usageHow"></ul>
+          </div>
+        </details>
       </aside>
     </section>
 
     <section id="topics" class="panel grid-main" role="tabpanel" aria-labelledby="tab-topics" hidden>
       <article class="card">
-        <h2 class="title" data-i18n="topics.catalogueTitle">Справочник тем</h2>
-        <p class="topics-lede" data-i18n="topics.catalogueLede">
-          Названия попадают в карточку материала и в промпты генерации, ключевые слова — в запрос к источникам и в отбор новостей.
-        </p>
+        <div class="md-section-head">
+          <h2 class="title" data-i18n="topics.catalogueTitle">Справочник тем</h2>
+          <span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="topicsLedeTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="topicsLedeTip"><p class="md-tooltip__text" data-i18n="topics.catalogueLede">Названия попадают в карточку материала и в промпты генерации, ключевые слова — в запрос к источникам и в отбор новостей.</p></div></span>
+        </div>
         <div class="topics-rows" id="topicsRows"></div>
         <div class="topics-toolbar">
           <button class="btn" id="addTopicBtn" type="button" data-i18n="topics.add">Добавить тему</button>
@@ -766,11 +930,10 @@
     <section id="security" class="panel grid-main" role="tabpanel" aria-labelledby="tab-security" hidden>
       <div class="security-column">
         <article class="card">
-          <h2 class="title" data-i18n="security.sessionsTitle">Активные сессии</h2>
-          <p class="topics-lede" data-i18n="security.sessionsLede">
-            Каждый вход в кабинет создаёт сессию. Завершите ту, которую не узнаёте, — она перестанет
-            действовать немедленно, даже если браузер сохранил cookie.
-          </p>
+          <div class="md-section-head">
+            <h2 class="title" data-i18n="security.sessionsTitle">Активные сессии</h2>
+            <span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="sessionsLedeTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="sessionsLedeTip"><p class="md-tooltip__text" data-i18n="security.sessionsLede">Каждый вход в кабинет создаёт сессию. Завершите ту, которую не узнаёте, — она перестанет действовать немедленно, даже если браузер сохранил cookie.</p></div></span>
+          </div>
           <div class="security-filters admin-only hidden" id="securitySessionsScopeField">
             <div class="publish-time-unit">
               <label class="label" for="securitySessionsScopeSelect" data-i18n="security.filterScope">Область</label>
@@ -786,17 +949,22 @@
           <p class="provider-hint" id="securitySessionsHint" role="status" data-i18n="security.loading">Загружаем…</p>
         </article>
         <article class="card admin-only hidden" id="securityAccountsCard">
-          <h2 class="title" data-i18n="admin.title">Пользователи</h2>
-          <p class="topics-lede" data-i18n="admin.lede">
-            Приглашение открывает доступ, но не задаёт пароль: человек придумывает его сам по коду
-            из письма. Учётные записи не удаляются — их отключают.
-          </p>
+          <div class="md-section-head">
+            <h2 class="title" data-i18n="admin.title">Пользователи</h2>
+            <span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="adminLedeTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="adminLedeTip"><p class="md-tooltip__text" data-i18n="admin.lede">Приглашение открывает доступ, но не задаёт пароль: человек придумывает его сам по коду из письма. Учётные записи не удаляются — их отключают.</p></div></span>
+          </div>
           <div class="security-rows" id="adminAccounts">
             <div class="notice" data-i18n="security.loading">Загружаем…</div>
           </div>
           <p class="provider-hint" id="adminAccountsHint" role="status" data-i18n="security.loading">Загружаем…</p>
 
-          <div class="label" style="margin-top: 16px;" data-i18n="admin.inviteTitle">Пригласить</div>
+        <details class="md-expansion" id="adminInvitePanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="admin.inviteTitle">Пригласить</h3>
+            <p class="md-expansion__state" id="adminInviteState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
           <div class="publish-time-settings">
             <div class="publish-time-field">
               <label class="label" for="adminInviteLogin" data-i18n="admin.inviteLogin">Логин</label>
@@ -815,13 +983,14 @@
             </div>
             <p class="provider-hint" id="adminInviteHint" role="status" data-i18n="admin.inviteReady">Укажите логин, почту и роль.</p>
           </div>
+          </div>
+        </details>
         </article>
         <article class="card admin-only hidden" id="securitySessionsAdminCard">
-          <h2 class="title" data-i18n="adminSessions.title">История сессий</h2>
-          <p class="topics-lede" data-i18n="adminSessions.lede">
-            Каждый вход сервиса остаётся здесь и после того, как сессия завершена или истекла, —
-            чтобы происшествие можно было разобрать позже, а не только застать вживую.
-          </p>
+          <div class="md-section-head">
+            <h2 class="title" data-i18n="adminSessions.title">История сессий</h2>
+            <span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="adminSessionsLedeTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="adminSessionsLedeTip"><p class="md-tooltip__text" data-i18n="adminSessions.lede">Каждый вход сервиса остаётся здесь и после того, как сессия завершена или истекла, — чтобы происшествие можно было разобрать позже, а не только застать вживую.</p></div></span>
+          </div>
           <div class="security-filters">
             <div class="publish-time-unit">
               <label class="label" for="adminSessionStatusSelect" data-i18n="adminSessions.filterStatus">Статус</label>
@@ -868,7 +1037,13 @@
           <p class="provider-hint" id="accessRequestHint" role="status" data-i18n="security.accessReady">Доступ к редакционным разделам выдаёт администратор.</p>
         </div>
 
-        <div class="label" style="margin-top: 16px;" data-i18n="security.emailTitle">Электронная почта</div>
+        <details class="md-expansion" id="securityEmailPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="security.emailTitle">Электронная почта</h3>
+            <p class="md-expansion__state" id="securityEmailState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
         <div class="publish-time-settings">
           <div class="publish-time-field">
             <label class="label" for="securityEmailInput" data-i18n="security.emailField">Адрес для кодов подтверждения</label>
@@ -888,7 +1063,15 @@
           <p class="provider-hint" id="securityEmailHint" role="status" data-i18n="security.emailHintUnverified">Адрес не подтверждён.</p>
         </div>
 
-        <div class="label" style="margin-top: 16px;" data-i18n="security.twoFactorTitle">Двухфакторный вход</div>
+          </div>
+        </details>
+        <details class="md-expansion" id="securityTwoFactorPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="security.twoFactorTitle">Двухфакторный вход</h3>
+            <p class="md-expansion__state" id="securityTwoFactorState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
         <div class="publish-time-settings">
           <label class="security-toggle" id="securityTwoFactorLabel">
             <input type="checkbox" id="securityTwoFactorToggle" />
@@ -897,7 +1080,15 @@
           <p class="provider-hint" id="securityTwoFactorHint" role="status" data-i18n="security.twoFactorNeedsEmail">Сначала подтвердите адрес почты.</p>
         </div>
 
-        <div class="label" style="margin-top: 16px;" data-i18n="security.yandexTitle">Yandex ID</div>
+          </div>
+        </details>
+        <details class="md-expansion" id="securityYandexPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="security.yandexTitle">Yandex ID</h3>
+            <p class="md-expansion__state" id="securityYandexState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
         <div class="publish-time-settings">
           <p class="provider-hint" id="securityYandexHint" role="status" data-i18n="security.yandexNotLinked">Аккаунт Яндекса не привязан.</p>
           <div class="publish-time-actions">
@@ -913,7 +1104,15 @@
           </div>
         </div>
 
-        <div class="label" style="margin-top: 16px;" data-i18n="security.credentialsTitle">Логин и пароль</div>
+          </div>
+        </details>
+        <details class="md-expansion" id="securityCredentialsPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="security.credentialsTitle">Логин и пароль</h3>
+            <p class="md-expansion__state" id="securityCredentialsState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
         <div class="publish-time-settings">
           <div class="publish-time-field">
             <label class="label" for="securityCurrentPassword" data-i18n="security.currentPassword">Текущий пароль</label>
@@ -945,7 +1144,15 @@
           <p class="provider-hint" id="securityCredentialsHint" role="status" data-i18n="security.credentialsNeedsEmail">Смена учётных данных подтверждается кодом с почты — сначала подтвердите адрес.</p>
         </div>
 
-        <div class="label" style="margin-top: 16px;" data-i18n="security.eventsTitle">Журнал входов</div>
+          </div>
+        </details>
+        <details class="md-expansion" id="securityEventsPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="security.eventsTitle">Журнал входов</h3>
+            <p class="md-expansion__state" id="securityEventsState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
         <div class="security-filters">
           <div class="publish-time-unit">
             <label class="label" for="securityEventTypeSelect" data-i18n="security.filterType">Тип события</label>
@@ -967,6 +1174,8 @@
           <button class="btn" id="securityEventsMoreBtn" type="button" data-i18n="security.more">Показать ещё</button>
         </div>
         <p class="provider-hint" id="securityEventsHint" role="status" data-i18n="security.loading">Загружаем…</p>
+          </div>
+        </details>
       </aside>
     </section>
   </div>

@@ -52,7 +52,9 @@ def test_digest_save_and_revert_start_disabled_in_markup() -> None:
 
 def test_digest_form_uses_digest_labels_not_the_desk_draft_wording() -> None:
     html = _index_html()
-    form = html[html.index('id="digestEditBodyRu"') - 400 : html.index('id="digestReviewAgainBtn"')]
+    # The title sits in the panel's summary now, a chevron and a state line
+    # above the first field, so the window reaches further back.
+    form = html[html.index('id="digestEditBodyRu"') - 1200 : html.index('id="digestReviewAgainBtn"')]
     assert 'data-i18n="digest.editTitle"' in form
     assert 'data-i18n="digest.bodyRu"' in form
     assert 'data-i18n="digest.coverHistory"' in form
