@@ -62,7 +62,6 @@ from app.generation_profile import (
     resolve_text_params,
     thinking_on_for_call,
 )
-from app.job_progress import report_prompt
 from app.http_client import (
     TRANSIENT_ERROR_MARKERS,
     credential_insecure_retry_allowed,
@@ -71,6 +70,7 @@ from app.http_client import (
     post_json,
     short_error,
 )
+from app.job_progress import report_prompt
 from app.models import NormalizedNewsItem, SourceLink
 from app.time_utils import utc_now_naive
 from app.usage_tracking import (

@@ -39,6 +39,7 @@ from app.calendar_logic import week_key_for_date
 from app.config import Settings
 from app.content_generation import LLM_TEXT_PROVIDERS, generated_by_label
 from app.db import Database, synchronized
+from app.job_progress import STAGES_SURFACE_ADAPT, JobRegistry, job_progress
 from app.material import (
     EDITORIAL_REVIEW_METADATA_KEYS,
     ENTITY_DIGEST,
@@ -78,7 +79,6 @@ from app.surfaces.base import (
     SurfacePayload,
     TransientSurfaceError,
 )
-from app.job_progress import STAGES_SURFACE_ADAPT, JobRegistry, job_progress
 from app.time_utils import format_local_datetime, utc_now_naive
 from app.usage_tracking import usage_owned, usage_scope, usage_scoped
 

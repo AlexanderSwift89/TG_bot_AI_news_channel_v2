@@ -50,6 +50,15 @@ from app.editorial_settings import (  # noqa: F401 -- the setting keys are re-ex
     EditorialSettings,
 )
 from app.http_client import configure_tls
+from app.job_progress import (
+    STAGE_SAVE,
+    STAGE_SOURCES,
+    STAGES_GENERATE,
+    JobRegistry,
+    job_progress,
+    report_stage,
+    set_result,
+)
 from app.material import (  # noqa: F401 -- MAX_MODERATOR_NOTE_CHARS and normalize_source_links are re-exported
     EDITORIAL_REVIEW_VERDICT_KEYS,
     ENTITY_DIGEST,
@@ -87,15 +96,6 @@ from app.state_machine import (
     transition_state,
 )
 from app.surface_service import SurfaceService
-from app.job_progress import (
-    STAGE_SAVE,
-    STAGE_SOURCES,
-    STAGES_GENERATE,
-    JobRegistry,
-    job_progress,
-    report_stage,
-    set_result,
-)
 from app.time_utils import (
     format_local_datetime,
     local_date_from_utc,

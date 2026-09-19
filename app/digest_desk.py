@@ -31,6 +31,7 @@ from app.content_generation import (
 from app.covers import IMAGE_GUIDANCE_METADATA_KEY, IMAGE_OWNER_DIGEST, IMAGE_PROMPT_METADATA_KEY, CoverStore
 from app.db import Database, generating, synchronized
 from app.dedup import unique_source_links
+from app.draft_desk import _edit_stages
 from app.job_progress import (
     STAGES_DIGEST_BUILD,
     STAGES_REGENERATE_IMAGE,
@@ -39,7 +40,6 @@ from app.job_progress import (
     JobRegistry,
     job_tracked,
 )
-from app.draft_desk import _edit_stages
 from app.material import (
     EDITORIAL_REVIEW_VERDICT_KEYS,
     ENTITY_DIGEST,
