@@ -3365,6 +3365,304 @@ a:focus-visible, summary:focus-visible, dialog:focus-visible, [tabindex]:focus-v
   .moderation-layout aside.card { order: -1; }
 }
 
+/* ---------------------------------------------------------------------------
+   Stage 4 of material-console-v1: the classes the markup already carries
+   (`.btn`, `.auth-input`, `.tab`, `.card`, the three toggles, the chips, the
+   dialogs, the top bar) take the Material component look through the
+   tokens. Written after the component block so it wins on equal
+   specificity; the markup is unchanged except where a button's meaning
+   changed (Publish is tonal now, one filled action per screen).
+   --------------------------------------------------------------------------- */
+
+/* Buttons: `.btn` is outlined; `.approve` filled; `.tonal` tonal; `.reject`
+   outlined error; `.hide-action` tonal warning. The state layer replaces the
+   translateY hover of the old style. */
+.btn, .auth-btn {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 20px;
+  border: 1px solid var(--md-sys-color-outline);
+  border-radius: var(--md-sys-shape-full);
+  background: transparent;
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-label-large);
+  letter-spacing: 0.01em;
+  transition: box-shadow var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+    background var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
+}
+.btn::before, .auth-btn::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: currentColor;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
+}
+.btn:hover:not(:disabled), .auth-btn:hover:not(:disabled) {
+  border-color: var(--md-sys-color-outline);
+  transform: none;
+}
+.btn:hover:not(:disabled)::before, .auth-btn:hover:not(:disabled)::before { opacity: var(--md-sys-state-hover); }
+.btn:focus-visible::before, .auth-btn:focus-visible::before { opacity: var(--md-sys-state-focus); }
+.btn:active:not(:disabled)::before, .auth-btn:active:not(:disabled)::before { opacity: var(--md-sys-state-pressed); }
+.btn.approve, .auth-btn.approve {
+  border-color: transparent;
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+}
+.btn.approve:hover:not(:disabled), .auth-btn.approve:hover:not(:disabled) {
+  border-color: transparent;
+  box-shadow: var(--md-sys-elevation-1);
+}
+.btn.tonal, .auth-btn.tonal {
+  border-color: transparent;
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+.btn.reject {
+  border-color: var(--md-sys-color-outline);
+  background: transparent;
+  color: var(--md-sys-color-error);
+}
+.btn.hide-action {
+  border-color: transparent;
+  background: var(--md-sys-color-warning-container);
+  color: var(--md-sys-color-on-warning-container);
+}
+.btn:disabled, .auth-btn:disabled, .btn[aria-disabled="true"] {
+  opacity: 1;
+  color: rgba(23, 32, 31, var(--md-sys-state-disabled-content));
+  border-color: rgba(23, 32, 31, var(--md-sys-state-disabled-container));
+  background: transparent;
+  box-shadow: none;
+  transform: none;
+}
+.btn.approve:disabled, .btn.tonal:disabled, .btn.hide-action:disabled, .auth-btn.approve:disabled,
+.btn.approve[aria-disabled="true"], .btn.tonal[aria-disabled="true"] {
+  background: rgba(23, 32, 31, var(--md-sys-state-disabled-container));
+  border-color: transparent;
+}
+.btn[aria-busy="true"], .auth-btn[aria-busy="true"] { cursor: progress; }
+.week-nav .btn, .usage-period-nav .btn, .queue-date-step, .queue-date-today { padding: 0 14px; }
+.usage-chip.btn { min-height: 32px; }
+.footer-signin { border-radius: var(--md-sys-shape-full); }
+
+/* Fields: outlined, 4 px, primary on focus. */
+.auth-input, textarea, select.auth-input {
+  border: 1px solid var(--md-sys-color-outline);
+  border-radius: var(--md-sys-shape-extra-small);
+  background: var(--md-sys-color-surface-container-lowest);
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-body-large);
+  transition: border-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+    box-shadow var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
+}
+.auth-input:focus-visible, textarea:focus-visible {
+  border-color: var(--md-sys-color-primary);
+  box-shadow: inset 0 0 0 1px var(--md-sys-color-primary);
+  outline: none;
+}
+select.auth-input {
+  appearance: none;
+  padding-right: 40px;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M7 10l5 5 5-5z' fill='%234f5c58'/></svg>");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 24px;
+}
+.auth-input:disabled, textarea:disabled {
+  color: rgba(23, 32, 31, var(--md-sys-state-disabled-content));
+  border-color: rgba(23, 32, 31, var(--md-sys-state-disabled-container));
+  background: var(--md-sys-color-surface-container-low);
+}
+.label, .auth-field label {
+  font: var(--md-sys-typescale-label-small);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.provider-hint, .review-status, .schedule-status, .surface-status, .queue-actions-hint, .auth-hint {
+  font: var(--md-sys-typescale-body-small);
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+/* Switches: the three boolean toggles of the console. A checkbox stays a
+   checkbox only inside lists of several items. */
+.edit-toggle, .security-toggle, .surface-toggle {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  font: var(--md-sys-typescale-body-medium);
+  color: var(--md-sys-color-on-surface);
+  cursor: pointer;
+}
+.edit-toggle input, .security-toggle input, .surface-toggle input {
+  appearance: none;
+  flex: none;
+  width: 52px;
+  height: 32px;
+  margin: 0;
+  border: 2px solid var(--md-sys-color-outline);
+  border-radius: var(--md-sys-shape-full);
+  background: var(--md-sys-color-surface-container-highest);
+  position: relative;
+  cursor: pointer;
+  transition: background var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+    border-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
+}
+.edit-toggle input::after, .security-toggle input::after, .surface-toggle input::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 6px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--md-sys-color-outline);
+  transform: translateY(-50%);
+  transition: transform var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-emphasized-decelerate),
+    width var(--md-sys-motion-duration-short), height var(--md-sys-motion-duration-short),
+    background var(--md-sys-motion-duration-short);
+}
+.edit-toggle input:checked, .security-toggle input:checked, .surface-toggle input:checked {
+  background: var(--md-sys-color-primary);
+  border-color: var(--md-sys-color-primary);
+}
+.edit-toggle input:checked::after, .security-toggle input:checked::after, .surface-toggle input:checked::after {
+  left: 4px;
+  width: 24px;
+  height: 24px;
+  background: var(--md-sys-color-on-primary);
+  transform: translate(20px, -50%);
+}
+.edit-toggle input:disabled, .security-toggle input:disabled, .surface-toggle input:disabled {
+  opacity: var(--md-sys-state-disabled-content);
+  cursor: not-allowed;
+}
+
+/* Chips: the spend tab's period, chart type and currency. */
+.usage-chip, .usage-chip.btn {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--md-sys-color-outline);
+  border-radius: var(--md-sys-shape-small);
+  background: transparent;
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-label-medium);
+}
+.usage-chip.is-active, .usage-chip[aria-pressed="true"] {
+  border-color: transparent;
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+.lang-switch { border-radius: var(--md-sys-shape-full); padding: 3px; }
+.lang-btn { border-radius: var(--md-sys-shape-full); font: var(--md-sys-typescale-label-medium); padding: 6px 12px; min-height: 30px; }
+.chip, .auth-state { font: var(--md-sys-typescale-label-medium); letter-spacing: 0.04em; }
+
+/* Tabs: primary tabs with the 3 px indicator. */
+.tabs { gap: 0; border-bottom: 1px solid var(--md-sys-color-outline-variant); }
+.tab {
+  position: relative;
+  isolation: isolate;
+  min-height: 48px;
+  padding: 14px 16px;
+  font: var(--md-sys-typescale-label-large);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.tab::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: currentColor;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
+}
+.tab:hover::before { opacity: var(--md-sys-state-hover); }
+.tab.active { color: var(--md-sys-color-primary); }
+.tab.active::after { left: 16px; right: 16px; background: var(--md-sys-color-primary); }
+
+/* Cards: the material's card is elevated, the sidebar's is filled, the
+   queue's items are outlined. */
+.card {
+  border: 0;
+  background: var(--md-sys-color-surface-container-lowest);
+  border-radius: var(--md-sys-shape-large);
+  box-shadow: var(--md-sys-elevation-1);
+}
+aside.card {
+  background: var(--md-sys-color-surface-container);
+  border-radius: var(--md-sys-shape-medium);
+  box-shadow: none;
+}
+.queue-item, .notice, .history, .buttons, .surface-row, .security-row, .usage-tile {
+  border-radius: var(--md-sys-shape-medium);
+}
+.queue-item { border: 1px solid var(--md-sys-color-outline-variant); background: var(--md-sys-color-surface-container-lowest); }
+.queue-item.active { border-color: var(--md-sys-color-primary); background: var(--md-sys-color-primary-container); }
+.buttons { border: 0; background: var(--md-sys-color-surface-container-low); }
+aside.card .buttons, aside.card .notice, aside.card .queue-datebar { background: var(--md-sys-color-surface-container-lowest); }
+.history { border-color: transparent; background: var(--md-sys-color-surface-container-low); font: var(--md-sys-typescale-body-small); color: var(--md-sys-color-on-surface-variant); }
+.notice { border-color: transparent; background: var(--md-sys-color-surface-container-low); font: var(--md-sys-typescale-body-medium); }
+.notice.image-warning { background: var(--md-sys-color-warning-container); color: var(--md-sys-color-on-warning-container); }
+
+/* Dialogs: 28 px, actions to the right, the main one last. */
+.auth-dialog {
+  border: 0;
+  border-radius: var(--md-sys-shape-extra-large);
+  background: var(--md-sys-color-surface-container-lowest);
+  box-shadow: var(--md-sys-elevation-3);
+}
+.auth-dialog::backdrop { background: var(--md-sys-color-scrim); }
+.auth-box { padding: 24px; gap: 16px; }
+.auth-dialog-title { font: var(--md-sys-typescale-headline-small); }
+.auth-actions { justify-content: flex-end; gap: 8px; }
+.auth-close { border-radius: var(--md-sys-shape-full); }
+.auth-close:hover { background: var(--md-sys-color-surface-container); }
+
+/* Top app bar: the brand, the language, the session; a shadow once the
+   page has scrolled under it. */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 25;
+  padding: 12px 0;
+  margin: 0 -16px;
+  padding-left: 16px;
+  padding-right: 16px;
+  border-bottom: 1px solid transparent;
+  background: var(--md-sys-color-surface);
+  transition: box-shadow var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+    background var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
+}
+.topbar.is-scrolled {
+  box-shadow: var(--md-sys-elevation-2);
+  border-bottom-color: var(--md-sys-color-outline-variant);
+}
+.brand { font: var(--md-sys-typescale-display-small); font-size: clamp(22px, 3vw, 30px); letter-spacing: -0.03em; }
+
+/* Headings: the material's title and the section titles on the type scale. */
+.title { font: var(--md-sys-typescale-headline-medium); font-size: clamp(26px, 3.6vw, 40px); line-height: 1.1; letter-spacing: -0.02em; }
+.archive-item .title, #draftTitle, #digestTitle { font: var(--md-sys-typescale-headline-medium); font-size: clamp(28px, 4vw, 48px); line-height: 1.05; letter-spacing: -0.03em; }
+.week-range { font-family: var(--md-sys-typescale-font-brand); }
+
+/* Progress bars of the surface panels: on the token already; nothing here. */
+
+@media (max-width: 680px) {
+  .btn, .auth-btn { padding: 0 16px; }
+  /* Three rows tall on a phone -- brand, chip, language -- the bar would
+     keep a third of the screen; it scrolls away with the page there. */
+  .topbar { position: static; margin: 0; padding-left: 0; padding-right: 0; box-shadow: none; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     scroll-behavior: auto !important;

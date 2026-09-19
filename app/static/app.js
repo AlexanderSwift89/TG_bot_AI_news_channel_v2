@@ -878,6 +878,15 @@ function watchExpansionStates() {
   refreshExpansionStates();
 }
 
+// The top app bar is sticky; the shadow says the page is under it.
+function setupTopBarShadow() {
+  const bar = document.querySelector(".topbar");
+  if (!bar) return;
+  const sync = () => bar.classList.toggle("is-scrolled", window.scrollY > 4);
+  window.addEventListener("scroll", sync, { passive: true });
+  sync();
+}
+
 // The snackbar: one message at a time, six seconds, a close button, paused
 // while the pointer or the focus is on it. `#toastRegion` keeps its name
 // and its `aria-live`; the messages themselves carry no `role` of their
@@ -9388,6 +9397,7 @@ async function bootstrap() {
   // `checkAuth` reveals the desk to a moderator who is already signed in.
   bindSurfaceControls();
   setupExpansions();
+  setupTopBarShadow();
   setupMenu("deskMoreBtn", "deskMoreMenu");
   setupMenu("digestMoreBtn", "digestMoreMenu");
   setupTooltips();
