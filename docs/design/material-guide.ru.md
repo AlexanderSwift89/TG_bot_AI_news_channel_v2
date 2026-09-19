@@ -158,6 +158,25 @@ long 500 мс (смена вкладки, диалог). Кривые: `standard
 Высота 40 px, горизонтальные поля 24 px (16 при иконке), `label-large`, цель нажатия
 не меньше 44 px. Ряд действий диалога — справа, главное — последним.
 
+Существующая разметка носит прежние классы; они дают тот же вид через те же токены
+(`styles.css`, блок «Stage 4») и читаются как синонимы:
+
+| Прежний класс | Компонент |
+|---|---|
+| `btn` | `md-btn--outlined` |
+| `btn approve`, `auth-btn approve` | `md-btn--filled` |
+| `btn tonal` | `md-btn--tonal` |
+| `btn reject` | `md-btn--error` |
+| `btn hide-action` | `md-btn--tonal-warning` |
+| `auth-input`, `textarea` | `md-field` |
+| `edit-toggle`, `security-toggle`, `surface-toggle` | `md-switch` |
+| `usage-chip` | `md-chip--filter` |
+| `tab` | `md-tabs` |
+| `article.card` / `aside.card` / `queue-item` | `md-card--elevated` / `--filled` / `--outlined` |
+| `auth-dialog` | `md-dialog` |
+| `topbar` | `md-top-app-bar` |
+| `surface-progress` | `md-progress` |
+
 ### 7.2 Поля
 
 `md-field` — outlined text field: контур `outline`, при фокусе `primary` 2 px, подпись

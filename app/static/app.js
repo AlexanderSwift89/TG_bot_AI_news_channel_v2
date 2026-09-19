@@ -687,7 +687,11 @@ function setupExpansions() {
 function setExpansionState(id, text, tone) {
   const node = document.getElementById(id);
   if (!node) return;
-  node.textContent = text || "";
+  // Written only on change: the observer that calls the refresh watches
+  // these nodes too, and rewriting an unchanged text is still a mutation
+  // -- a refresh on every frame otherwise.
+  const next = text || "";
+  if (node.textContent !== next) node.textContent = next;
   node.classList.toggle("is-attention", tone === "attention");
   node.classList.toggle("is-error", tone === "error");
 }
