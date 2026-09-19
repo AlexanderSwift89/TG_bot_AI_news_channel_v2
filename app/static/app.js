@@ -1315,15 +1315,33 @@ function surfaceVersionLabel(entry) {
 // seconds, so a few seconds between reads is enough to move the bar.
 const SURFACE_ADAPT_POLL_MS = 3000;
 
-// One labelled `<progress>` block. `value` of null makes the bar
-// indeterminate (a single manual adaptation has no sub-steps to count);
-// a number draws `value` of `max`. `state` colours the label when the
-// work is over: "done" or "failed".
+// Kept under its old name: the surface panels and their tests read it.
 function createSurfaceProgress(ids) {
+  return createProgressBlock(ids);
+}
+
+// --- Job progress ----------------------------------------------------------
+//
+// A long action -- a day's generation, a regeneration, editorial rounds, a
+// cover, a translation -- is one synchronous request that takes minutes. The
+// service keeps a record of where it is (`/api/moderation/jobs/*`), and the
+// console polls that record next to the request it is waiting for. What is
+// drawn is a stage in words, an estimated percent (the service caps it below
+// the end of the current stage; the console adds "≈") and the remaining
+// time; when the request itself is lost to a proxy, the poll still sees the
+// job finish and the result it carries.
+
+const JOB_POLL_MS = 2000;
+
+// One labelled progress block: `<p>` for the words, `<progress>` for the
+// bar, an optional line for percent and remaining time. `value` of null makes
+// the bar indeterminate; `state` colours the block when the work is over.
+function createProgressBlock(ids) {
   const block = document.getElementById(ids.block);
   const label = document.getElementById(ids.label);
   const bar = document.getElementById(ids.bar);
-  function show(text, value, max, state) {
+  const meta = ids.meta ? document.getElementById(ids.meta) : null;
+  function show(text, value, max, state, metaText) {
     if (!block) return;
     label.textContent = text;
     if (value === null || value === undefined) {
@@ -1332,6 +1350,7 @@ function createSurfaceProgress(ids) {
       bar.max = Math.max(1, max || 1);
       bar.value = Math.min(value, bar.max);
     }
+    if (meta) meta.textContent = metaText || "";
     block.classList.toggle("is-done", state === "done");
     block.classList.toggle("is-failed", state === "failed");
     block.hidden = false;
@@ -1340,6 +1359,7 @@ function createSurfaceProgress(ids) {
     if (!block) return;
     block.hidden = true;
     label.textContent = "";
+    if (meta) meta.textContent = "";
     block.classList.remove("is-done", "is-failed");
   }
   function outcome() {
@@ -1350,6 +1370,184 @@ function createSurfaceProgress(ids) {
     };
   }
   return { show: show, hide: hide, outcome: outcome };
+}
+
+function formatJobEta(seconds) {
+  const value = Math.max(0, Number(seconds) || 0);
+  if (value >= 90) return t("jobs.etaMinutes", { minutes: Math.round(value / 60) });
+  return t("jobs.etaSeconds", { seconds: Math.max(5, Math.round(value / 5) * 5) });
+}
+
+function formatJobElapsed(seconds) {
+  const value = Math.max(0, Number(seconds) || 0);
+  if (value >= 90) return t("jobs.elapsedMinutes", { minutes: Math.round(value / 60) });
+  return t("jobs.elapsedSeconds", { seconds: Math.round(value) });
+}
+
+// The words for one snapshot of a job, as the label and the meta line.
+function describeJob(job) {
+  if (!job) return { text: t("jobs.starting"), meta: "" };
+  if (job.status === "done") {
+    return { text: t("jobs.done"), meta: formatJobElapsed(job.elapsed_seconds) };
+  }
+  if (job.status === "failed") {
+    return { text: t("jobs.failed", { error: job.error || "" }), meta: "" };
+  }
+  const stage = job.stage ? t("jobs.stage." + job.stage) : t("jobs.starting");
+  const parts = [stage];
+  if (job.rounds > 0 && job.round > 0 && job.stage === "review") {
+    parts.push(t("jobs.round", { round: job.round, rounds: job.rounds }));
+  }
+  parts.push(t("jobs.step", { index: Math.min(job.stage_index + 1, job.stage_total), total: job.stage_total }));
+  return {
+    text: parts.join(" · "),
+    meta: t("jobs.percent", { percent: job.percent }) + " · " + formatJobEta(job.eta_seconds),
+  };
+}
+
+// Watches one job and draws it into `view` (a progress block). `kind` and
+// `entityKey` name the job; a generation has no key the console knows before
+// it starts, so it is found through the active list by kind instead.
+function createJobTracker(view) {
+  let timer = null;
+  let current = null;
+  let terminal = null;
+  let resolveTerminal = null;
+  let paused = false;
+
+  function draw(job) {
+    const words = describeJob(job);
+    if (!job) {
+      view.show(words.text, null, 1, undefined, "");
+      return;
+    }
+    if (job.status === "done" || job.status === "failed") {
+      view.show(words.text, 100, 100, job.status, words.meta);
+      return;
+    }
+    view.show(words.text, job.percent, 100, undefined, words.meta);
+  }
+
+  function stopTimer() {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+
+  function settle(job) {
+    stopTimer();
+    terminal = job;
+    draw(job);
+    if (resolveTerminal) {
+      const done = resolveTerminal;
+      resolveTerminal = null;
+      done(job);
+    }
+  }
+
+  async function read() {
+    if (!current) return null;
+    if (current.entityKey) {
+      return apiFetch(
+        "/api/moderation/jobs/" + encodeURIComponent(current.kind) + "/" + current.entityKey,
+      );
+    }
+    const data = await apiFetch("/api/moderation/jobs/active?kind=" + encodeURIComponent(current.kind));
+    const job = (data.jobs || [])[0] || null;
+    if (job) current.entityKey = job.entity_key;
+    return job;
+  }
+
+  async function tick() {
+    timer = null;
+    if (!current || terminal) return;
+    if (document.hidden) {
+      paused = true;
+      return;
+    }
+    try {
+      const job = await read();
+      if (!current || terminal) return;
+      if (job && (job.status === "done" || job.status === "failed")) {
+        settle(job);
+        return;
+      }
+      draw(job);
+    } catch (error) {
+      // A 404 before the service registered the job, or a blip: the next
+      // poll answers. A dead session has been announced by `apiFetch`.
+      if (error && error.status === 401) {
+        settle(null);
+        return;
+      }
+    }
+    timer = setTimeout(tick, JOB_POLL_MS);
+  }
+
+  function resume() {
+    if (paused && current && !terminal && !timer) {
+      paused = false;
+      tick();
+    }
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) resume(); });
+
+  return {
+    // Start watching; the first poll goes out after one interval, which
+    // gives the request time to reach the service and open the job.
+    watch: function (kind, entityKey) {
+      stopTimer();
+      current = { kind: kind, entityKey: entityKey || "" };
+      terminal = null;
+      paused = false;
+      draw(null);
+      timer = setTimeout(tick, JOB_POLL_MS);
+      return this;
+    },
+    // The request came back (or failed): read the record once more so the
+    // block shows how the job actually ended, and stop polling. A request
+    // that failed on the wire while the job is still running keeps polling
+    // and resolves when the service says the job is over.
+    finish: async function (requestFailed) {
+      if (!current) return null;
+      if (terminal) return terminal;
+      stopTimer();
+      let job = null;
+      try {
+        job = await read();
+      } catch (_) {
+        job = null;
+      }
+      if (job && (job.status === "done" || job.status === "failed")) {
+        settle(job);
+        return job;
+      }
+      if (requestFailed && job && (job.status === "running" || job.status === "pending")) {
+        return new Promise((resolve) => {
+          resolveTerminal = resolve;
+          timer = setTimeout(tick, JOB_POLL_MS);
+        });
+      }
+      // No record (the job never opened, or answered before the first
+      // poll): the request's own outcome is the truth, and the block is
+      // cleared rather than left saying "starting".
+      current = null;
+      view.hide();
+      return null;
+    },
+    fail: function (message) {
+      stopTimer();
+      current = null;
+      view.show(t("jobs.failed", { error: message || "" }), 100, 100, "failed", "");
+    },
+    clear: function () {
+      stopTimer();
+      current = null;
+      terminal = null;
+      view.hide();
+    },
+  };
 }
 
 function createSurfacePanel(entityKind, ids) {
@@ -1856,7 +2054,55 @@ const surfaceEditProgress = createSurfaceProgress({
   block: "surfaceEditProgress",
   label: "surfaceEditProgressLabel",
   bar: "surfaceEditProgressBar",
+  meta: "surfaceEditProgressMeta",
 });
+const surfaceEditJobs = createJobTracker(surfaceEditProgress);
+const deskJobs = createJobTracker(createProgressBlock({
+  block: "deskProgress", label: "deskProgressLabel", bar: "deskProgressBar", meta: "deskProgressMeta",
+}));
+const digestJobs = createJobTracker(createProgressBlock({
+  block: "digestProgress", label: "digestProgressLabel", bar: "digestProgressBar", meta: "digestProgressMeta",
+}));
+const generateJobs = createJobTracker(createProgressBlock({
+  block: "generateProgress", label: "generateProgressLabel", bar: "generateProgressBar", meta: "generateProgressMeta",
+}));
+
+// Which job a desk action opens on the service, by the action's name; the
+// digest desk prefixes its own. Actions not listed are quick and draw no bar.
+const DESK_JOB_KINDS = {
+  regenerate: "regenerate",
+  regenerate_image: "regenerate_image",
+  regenerate_translation: "regenerate_translation",
+  review: "review",
+};
+
+// Runs `work` (the request) with `tracker` watching the job it opens. A
+// request lost on the wire while the job goes on is followed to its end;
+// `onRecovered` then loads what the job produced, and the caller gets null
+// instead of the response it never received.
+async function trackJob(tracker, kind, entityKey, work, onRecovered) {
+  tracker.watch(kind, entityKey);
+  try {
+    const result = await work();
+    await tracker.finish(false);
+    return result;
+  } catch (error) {
+    if (error && error.status === 0) {
+      const job = await tracker.finish(true);
+      if (job && job.status === "done") {
+        if (onRecovered) await onRecovered(job);
+        showToast(t("jobs.recovered"), "info");
+        return null;
+      }
+      if (job && job.status === "failed") {
+        throw new ApiError(0, job.error || error.message, {});
+      }
+    } else {
+      tracker.fail(error.message);
+    }
+    throw error;
+  }
+}
 
 function openSurfaceEditor(panel, entry) {
   surfaceEditContext = { panel: panel, entry: entry };
@@ -2139,8 +2385,14 @@ function bindSurfaceControls() {
         t("surfaces.adaptingFor", { surface: surfaceLabel(context.entry) }), null,
       );
       adaptBtn.disabled = true;
+      const jobKey = context.panel.entityKind + "/" + context.panel.entityKey + "/" + context.entry.surface_id;
       try {
-        await context.panel.run(context.entry, "adapt");
+        await trackJob(
+          surfaceEditJobs, "surface_adapt", jobKey,
+          () => context.panel.run(context.entry, "adapt"),
+        );
+      } catch (_) {
+        // `run()` reports its own failure on the panel; the tracker drew it.
       } finally {
         adaptBtn.disabled = false;
       }
@@ -2152,10 +2404,12 @@ function bindSurfaceControls() {
         fillSurfaceEditor(refreshed);
       }
       // The panel's bar already says how the call ended; the dialog
-      // repeats it where the moderator is looking.
+      // repeats it where the moderator is looking -- unless the job
+      // record already drew the stages and the time it took.
       const outcome = context.panel.progress.outcome();
-      if (outcome) surfaceEditProgress.show(outcome.text, 1, 1, outcome.state);
-      else surfaceEditProgress.hide();
+      const jobOutcome = surfaceEditProgress.outcome();
+      if (outcome && !jobOutcome) surfaceEditProgress.show(outcome.text, 1, 1, outcome.state);
+      else if (!outcome && !jobOutcome) surfaceEditProgress.hide();
       updateSurfaceCounter();
     });
   }
@@ -6300,10 +6554,13 @@ function createCorrectionEditor(config) {
       }
       let data = { ok: true, body_changed: false };
       if (needsEdit) {
-        data = await apiFetch(
+        const send = () => apiFetch(
           `${config.apiRoot}/${encodeURIComponent(config.getSelectedId())}/edit`,
           { method: "POST", body: JSON.stringify(payload) },
         );
+        data = config.jobs
+          ? (await trackJob(config.jobs, config.jobKind, config.getSelectedId(), send)) || { ok: true, body_changed: true }
+          : await send();
       }
       // The save is authoritative from here on, so the form is no longer dirty
       // relative to it and the redraw below may refill every field.
@@ -6472,11 +6729,17 @@ async function submitModeration(action, extras = null) {
       await flushPendingCoverForDecision();
     }
     const path = actionPaths[action] || action;
-    const data = await apiFetch(`/api/moderation/${encodeURIComponent(selectedDraftId)}/${path}`, {
+    const send = () => apiFetch(`/api/moderation/${encodeURIComponent(selectedDraftId)}/${path}`, {
       method: "POST",
       body: JSON.stringify(payload),
     });
-    if (data.effective_draft_id && data.effective_draft_id !== selectedDraftId) {
+    const jobKind = DESK_JOB_KINDS[action];
+    const data = jobKind
+      ? await trackJob(deskJobs, jobKind, selectedDraftId, send, async (job) => {
+        if (job.result && job.result.draft_id) selectedDraftId = job.result.draft_id;
+      })
+      : await send();
+    if (data && data.effective_draft_id && data.effective_draft_id !== selectedDraftId) {
       selectedDraftId = data.effective_draft_id;
     }
     // A decision changes the day's state counters, so the index is refreshed
@@ -6496,7 +6759,9 @@ async function submitModeration(action, extras = null) {
       hide: "Story hidden from the public site.",
       restore: "Story restored on the public site.",
     };
-    if (action === "review") {
+    if (data === null) {
+      // Recovered through the job record: the lists above are fresh.
+    } else if (action === "review") {
       reportReviewOutcome(data);
     } else {
       showToast(messages[action] || "Action completed.", "success");
@@ -6514,10 +6779,16 @@ async function generateDraftNow(allowSkippedDay = false) {
   setActionBusy(true);
   showToast(t("desk.generateStarted"), "info");
   try {
-    const data = await apiFetch("/api/moderation/generate", {
-      method: "POST",
-      body: JSON.stringify({ allow_skipped_day: allowSkippedDay }),
-    });
+    // The job has no key the console knows before it opens: the tracker
+    // finds it in the active list by kind and follows it from there.
+    const data = await trackJob(
+      generateJobs, "generate", "",
+      () => apiFetch("/api/moderation/generate", {
+        method: "POST",
+        body: JSON.stringify({ allow_skipped_day: allowSkippedDay }),
+      }),
+      async (job) => { selectedDraftId = (job.result && job.result.draft_id) || selectedDraftId; },
+    ) || {};
     selectedDraftId = data.draft_id || selectedDraftId;
     // The new draft is filed under today, so the desk follows it there rather
     // than leaving the moderator staring at the day they were browsing.
@@ -6878,7 +7149,7 @@ async function submitDigestAction(action, extras = null) {
     ) {
       if (digestEditor) await digestEditor.flushPendingCoverForDecision();
     }
-    await apiFetch(
+    const send = () => apiFetch(
       `/api/moderation/digests/${encodeURIComponent(selectedDigestKey)}/${path}`,
       {
         method: "POST",
@@ -6889,6 +7160,9 @@ async function submitDigestAction(action, extras = null) {
         }),
       },
     );
+    const jobKind = DESK_JOB_KINDS[action];
+    if (jobKind) await trackJob(digestJobs, "digest_" + jobKind, selectedDigestKey, send);
+    else await send();
     await loadDigests();
     await loadPublicWeek(currentWeekKey);
     digestComment.value = "";
@@ -8735,6 +9009,8 @@ draftEditor = createCorrectionEditor({
     galleryStatus: coverHistoryStatus,
   },
   apiRoot: "/api/moderation",
+  jobs: deskJobs,
+  jobKind: "edit_apply",
   getMaterial: () => pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null,
   getSelectedId: () => selectedDraftId,
   ownerIdOf: (draft) => (draft ? draft.draft_id : null),
@@ -8775,6 +9051,8 @@ digestEditor = createCorrectionEditor({
     galleryStatus: digestCoverHistoryStatus,
   },
   apiRoot: "/api/moderation/digests",
+  jobs: digestJobs,
+  jobKind: "digest_edit_apply",
   hintKey: "digest.editHint",
   coverHistoryKey: "digest.coverHistory",
   coverHistoryEmptyKey: "digest.coverHistoryEmpty",

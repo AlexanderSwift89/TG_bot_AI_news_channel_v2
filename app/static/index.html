@@ -151,6 +151,11 @@
         <div class="label" id="draftLabel" data-i18n="desk.draftNone">Draft: none selected</div>
         <h2 class="title" id="draftTitle" data-i18n="desk.draftTitle">Pre-publication review</h2>
         <div class="meta" id="draftMeta" data-i18n="desk.draftMetaEmpty">deadline_at: n/a · now: n/a</div>
+        <div class="md-progress" id="deskProgress" hidden>
+          <p class="md-progress__label" id="deskProgressLabel" role="status" aria-live="polite"></p>
+          <progress class="md-progress-linear" id="deskProgressBar" max="100" value="0" aria-labelledby="deskProgressLabel"></progress>
+          <p class="md-progress__meta" id="deskProgressMeta"></p>
+        </div>
         <img class="cover hidden" id="draftCover" data-i18n-alt="desk.coverAlt" alt="Draft cover preview" />
         <div class="post-text" id="draftBody" data-i18n="desk.selectDraft">
           Select a draft from the review queue to enable moderation actions.
@@ -336,6 +341,11 @@
         <div class="label" data-i18n="desk.queue">Review queue</div>
         <div class="queue-actions">
           <button class="btn" id="generateDraftBtn" type="button" data-i18n="desk.generate">Generate today's draft</button>
+          <div class="md-progress" id="generateProgress" hidden>
+            <p class="md-progress__label" id="generateProgressLabel" role="status" aria-live="polite"></p>
+            <progress class="md-progress-linear" id="generateProgressBar" max="100" value="0" aria-labelledby="generateProgressLabel"></progress>
+            <p class="md-progress__meta" id="generateProgressMeta"></p>
+          </div>
           <p class="queue-actions-hint" data-i18n="desk.generateHint">
             Готовит черновик дня из актуальных источников. Каждый запуск создаёт новую версию; предыдущая остаётся в очереди как superseded. Генерация может занять несколько минут.
           </p>
@@ -362,6 +372,11 @@
         <div class="label" id="digestLabel" data-i18n="digest.none">Digest: no week selected</div>
         <h2 class="title" id="digestTitle" data-i18n="digest.title">Sunday digest</h2>
         <div class="meta" id="digestMeta" data-i18n="digest.metaEmpty">week: n/a</div>
+        <div class="md-progress" id="digestProgress" hidden>
+          <p class="md-progress__label" id="digestProgressLabel" role="status" aria-live="polite"></p>
+          <progress class="md-progress-linear" id="digestProgressBar" max="100" value="0" aria-labelledby="digestProgressLabel"></progress>
+          <p class="md-progress__meta" id="digestProgressMeta"></p>
+        </div>
         <img class="cover hidden" id="digestCover" data-i18n-alt="digest.coverAlt" alt="Digest cover preview" />
         <div class="post-text" id="digestBody" data-i18n="digest.select">
           Select a week to review its Sunday digest.
@@ -980,6 +995,7 @@
         <p class="surface-progress-label" id="surfaceEditProgressLabel" role="status" aria-live="polite"></p>
         <progress class="surface-progress-bar" id="surfaceEditProgressBar" max="1"
                   aria-labelledby="surfaceEditProgressLabel"></progress>
+        <p class="md-progress__meta" id="surfaceEditProgressMeta"></p>
       </div>
       <div id="surfaceEditReview"></div>
       <div class="review-group" id="surfaceEditReviewGroup" role="group" data-i18n-aria="surfaces.reviewTitle" aria-label="Дополнительные циклы">

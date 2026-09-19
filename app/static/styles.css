@@ -3129,6 +3129,23 @@ button.usage-badge.has-tip { cursor: pointer; }
 @keyframes md-spin { to { transform: rotate(360deg); } }
 .md-btn[aria-busy="true"] .md-progress-circular { width: 18px; height: 18px; border-width: 2px; border-top-color: currentColor; border-color: rgba(255, 255, 255, 0.3); border-top-color: currentColor; }
 
+/* The surface panels keep their `surface-progress` markup (the tests read
+   it); they draw with the same tokens as `md-progress`. */
+.surface-progress-bar {
+  height: 4px;
+  border: 0;
+  border-radius: var(--md-sys-shape-full);
+  background: var(--md-sys-color-surface-container-highest);
+}
+.surface-progress-bar::-webkit-progress-bar { background: var(--md-sys-color-surface-container-highest); border-radius: var(--md-sys-shape-full); }
+.surface-progress-bar::-webkit-progress-value { background: var(--md-sys-color-primary); border-radius: var(--md-sys-shape-full); transition: width var(--md-sys-motion-duration-medium) var(--md-sys-motion-easing-standard); }
+.surface-progress-bar::-moz-progress-bar { background: var(--md-sys-color-primary); border-radius: var(--md-sys-shape-full); }
+.surface-progress-label { font: var(--md-sys-typescale-body-small); color: var(--md-sys-color-on-surface-variant); }
+.surface-progress .md-progress__meta { font: var(--md-sys-typescale-label-medium); color: var(--md-sys-color-on-surface-variant); margin: 0; }
+.surface-progress .md-progress__meta:empty { display: none; }
+.surface-progress.is-done .md-progress__meta { color: var(--md-sys-color-tertiary); }
+.surface-progress.is-failed .md-progress__meta { color: var(--md-sys-color-error); }
+
 /* Snackbar ----------------------------------------------------------------- */
 
 .md-snackbar {
