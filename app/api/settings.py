@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from app.api.auth import AuthContext, moderator_account_auth, moderator_auth
 from app.api.deps import get_service, get_settings
-from app.api.errors import moderation_error_status
+from app.api.errors import moderation_error
 from app.config import Settings
 from app.content_generation import generated_by_label, provider_label
 from app.dedup import MAX_RU_PERCENT, MIN_RU_PERCENT
@@ -172,7 +172,7 @@ def moderation_schedule_update(
         result = service.update_publish_time(payload.publish_time, actor=auth.audit_actor)
     except ValueError as exc:
         detail = str(exc)
-        raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        raise moderation_error(detail) from exc
     return {"message": "publication time updated", **result}
 
 @router.post("/api/moderation/schedule/reset")
@@ -199,7 +199,7 @@ def moderation_quota_update(
         result = service.update_language_quota(payload.ru_percent, actor=auth.audit_actor)
     except ValueError as exc:
         detail = str(exc)
-        raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        raise moderation_error(detail) from exc
     return {"message": "language quota updated", **result}
 
 @router.post("/api/moderation/quota/reset")
@@ -235,7 +235,7 @@ def moderation_providers_update(
         )
     except ValueError as exc:
         detail = str(exc)
-        raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        raise moderation_error(detail) from exc
     return {
         "message": "generation providers updated",
         **serialize_provider_settings(result, service),
@@ -282,12 +282,10 @@ def moderation_generation_profile_activate(
         detail = str(exc)
         # A missing key is a state conflict the moderator can fix elsewhere;
         # anything else from here is a fault in the submitted preset id.
-        status_code = (
-            moderation_error_status(detail)
-            if detail.endswith("has no API key configured")
-            else status.HTTP_422_UNPROCESSABLE_CONTENT
-        )
-        raise HTTPException(status_code=status_code, detail=detail) from exc
+        error = moderation_error(detail)
+        if not detail.endswith("has no API key configured"):
+            error.status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
+        raise error from exc
     return {"message": "generation preset activated", **result}
 
 @router.post("/api/moderation/generation/profile/reset")

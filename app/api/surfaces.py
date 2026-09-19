@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from app.api.auth import AuthContext, admin_auth, moderator_account_auth, moderator_auth, verify_browser_origin
 from app.api.deps import get_service, get_settings
-from app.api.errors import moderation_error_status
+from app.api.errors import moderation_error
 from app.config import Settings
 from app.service import MAX_MANUAL_REVIEW_ROUNDS, AINewsService
 from app.surface_secrets import SurfaceSecretError
@@ -89,8 +89,7 @@ class SurfacePublishRequest(BaseModel):
 # stays on the token: it runs the pass, it decides nothing.
 
 def _surface_error(exc: Exception) -> HTTPException:
-    detail = str(exc)
-    return HTTPException(status_code=moderation_error_status(detail), detail=detail)
+    return moderation_error(str(exc))
 
 @router.get("/api/surfaces")
 def list_surfaces(

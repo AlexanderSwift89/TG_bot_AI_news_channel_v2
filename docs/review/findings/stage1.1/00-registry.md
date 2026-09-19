@@ -363,12 +363,11 @@
 5.12 (ярус 2). Журнал — `docs/review/refactoring-log-stage1.1.md`.
 
 1. 5.2 `app/queries/{public,desk,digests}.py` — SELECT из роутеров и десков — L по ≤ M — `Registry: N-24`
-2. 6.7 `code` рядом с `detail` + `t("error."+code)` поверх `ApiError` — M — `Registry: N-34`
-3. 5.10 Промпты: снапшот → константы → `app/prompts/` — M — `Registry: R-50`
-4. 5.11 F10 ES-модули по областям → строгая CSP (Metrika — инлайн) — L — `Registry: N-33`
-5. 5.12 Ярус 3 (`regenerate*`, `review` под учётной записью) — S — по решению владельца — `Registry: N-12`
-6. 6.1–6.2 OpenSpec: `spec-consolidation-v1`, архивация — L — `Registry: N-35, N-36, N-37`
-7. 6.4 `CHANGELOG.md`; README ≤ 200 строк RU — после решения владельца по языку — M — `Registry: N-38`
+2. 5.10 Промпты: снапшот → константы → `app/prompts/` — M — `Registry: R-50`
+3. 5.11 F10 ES-модули по областям → строгая CSP (Metrika — инлайн) — L — `Registry: N-33`
+4. 5.12 Ярус 3 (`regenerate*`, `review` под учётной записью) — S — по решению владельца — `Registry: N-12`
+5. 6.1–6.2 OpenSpec: `spec-consolidation-v1`, архивация — L — `Registry: N-35, N-36, N-37`
+6. 6.4 `CHANGELOG.md`; README ≤ 200 строк RU — после решения владельца по языку — M — `Registry: N-38`
 
 Пункт покидает очередь коммитом со строкой `Registry:`. **Владелец:** учение по восстановлению (3.1),
 M-01…M-10, escrow секретов, корень НУЦ в `app/certs/` и `TLS_INSECURE_RETRY=false`, слияние ветки.

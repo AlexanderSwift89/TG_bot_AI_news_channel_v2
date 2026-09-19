@@ -1,76 +1,102 @@
-"""HTTP status for a service-layer refusal, decided from its text.
+"""HTTP status and a stable code for a service-layer refusal, decided from its text.
 
 The service raises `ValueError` with a message; the transport turns the message
-into a status. The mapping used to live inside `build_app()`; it is a pure
-function of the text and every router needs it, so it lives here.
+into a status and a `code`. The mapping used to live inside `build_app()`; it is
+a pure function of the text and every router needs it, so it lives here.
 
-The `detail` strings themselves are the console's contract as well (registry
-N-34 proposes a `code` next to them); until then this table is the one place
-that knows which text means "conflict" and which means "bad input".
+The `detail` strings are English and carry the specifics (which action, which
+status, which limit); the console used to show them verbatim to a Russian
+moderator and, worse, to decide what to do next by matching their text
+(registry N-34). `code` is the contract now: the console translates
+`error.<code>` from its dictionary and branches on the code, and the text of a
+`detail` can change without breaking either. A refusal this table does not
+know gets `bad_request`, which the console shows as the detail it came with.
 """
 
 from __future__ import annotations
 
-from fastapi import status
+from collections.abc import Callable
+from typing import Any
 
+from fastapi import HTTPException, Request, status
+from fastapi.responses import JSONResponse
 
-def moderation_error_status(detail: str) -> int:
-    if detail.startswith("publication is already in status"):
-        return status.HTTP_409_CONFLICT
-    if detail.startswith("publication is already in visibility"):
-        return status.HTTP_409_CONFLICT
-    if detail.startswith("action ") and " is unavailable for status " in detail:
-        return status.HTTP_409_CONFLICT
-    if detail.startswith("daily post is not scheduled"):
-        return status.HTTP_409_CONFLICT
-    if detail.startswith("material is not approved") or detail.startswith(
-        "surface publication is claimed"
-    ):
-        return status.HTTP_409_CONFLICT
-    if detail.startswith("week_key must"):
-        return status.HTTP_422_UNPROCESSABLE_CONTENT
-    if detail.startswith("publish time must"):
-        return status.HTTP_422_UNPROCESSABLE_CONTENT
-    if detail == "publication has no scheduled publish time":
-        return status.HTTP_409_CONFLICT
-    if detail.startswith("unsupported content provider") or detail.startswith(
-        "unsupported image provider"
-    ):
-        return status.HTTP_422_UNPROCESSABLE_CONTENT
-    if detail.endswith("has no API key configured"):
-        return status.HTTP_409_CONFLICT
-    if detail.startswith("review rounds must be"):
-        return status.HTTP_422_UNPROCESSABLE_CONTENT
+CODE_BAD_REQUEST = "bad_request"
+
+# One row per refusal the service can voice: the predicate over the text,
+# the status, the code. Order matters only where predicates overlap.
+_RULES: list[tuple[Callable[[str], bool], int, str]] = [
+    (lambda d: d.startswith("publication is already in status"), status.HTTP_409_CONFLICT, "publication_status_conflict"),
+    (lambda d: d.startswith("publication is already in visibility"), status.HTTP_409_CONFLICT, "visibility_conflict"),
+    (lambda d: d.startswith("action ") and " is unavailable for status " in d, status.HTTP_409_CONFLICT, "action_unavailable"),
+    (lambda d: d.startswith("daily post is not scheduled"), status.HTTP_409_CONFLICT, "day_not_scheduled"),
+    (lambda d: d.startswith("material is not approved"), status.HTTP_409_CONFLICT, "material_not_approved"),
+    (lambda d: d.startswith("surface publication is claimed"), status.HTTP_409_CONFLICT, "publication_claimed"),
+    (lambda d: d.startswith("week_key must"), status.HTTP_422_UNPROCESSABLE_CONTENT, "week_key_invalid"),
+    (lambda d: d.startswith("publish time must") or d.startswith("publish time has"), status.HTTP_422_UNPROCESSABLE_CONTENT, "publish_time_invalid"),
+    (lambda d: d == "publication has no scheduled publish time", status.HTTP_409_CONFLICT, "no_scheduled_time"),
+    (lambda d: d.startswith("unsupported content provider") or d.startswith("unsupported image provider"), status.HTTP_422_UNPROCESSABLE_CONTENT, "provider_unsupported"),
+    (lambda d: d.endswith("has no API key configured"), status.HTTP_409_CONFLICT, "provider_no_api_key"),
+    (lambda d: d.startswith("review rounds must be"), status.HTTP_422_UNPROCESSABLE_CONTENT, "review_rounds_invalid"),
     # Oversized field of the edit form. Pydantic rejects one that arrives over
     # the wire, so this is the same limit reached from an internal caller --
     # and it is a malformed request either way, not a state conflict.
-    if " must be at most " in detail and detail.endswith(" characters"):
-        return status.HTTP_422_UNPROCESSABLE_CONTENT
-    if detail.startswith("publish time must") or detail.startswith("publish time has"):
-        return status.HTTP_422_UNPROCESSABLE_CONTENT
-    if detail.startswith("language quota must"):
-        return status.HTTP_422_UNPROCESSABLE_CONTENT
-    if detail.startswith("editorial review is disabled") or detail.startswith(
-        "editorial review needs a"
-    ):
-        return status.HTTP_409_CONFLICT
-    if detail in {
+    (lambda d: " must be at most " in d and d.endswith(" characters"), status.HTTP_422_UNPROCESSABLE_CONTENT, "field_too_long"),
+    (lambda d: d.startswith("language quota must"), status.HTTP_422_UNPROCESSABLE_CONTENT, "quota_invalid"),
+    (lambda d: d.startswith("editorial review is disabled") or d.startswith("editorial review needs a"), status.HTTP_409_CONFLICT, "review_unavailable"),
+    (lambda d: d in {
         "draft has no Russian text to review",
         "digest has no Russian text to review",
         "surface version has no text to review",
-    }:
-        return status.HTTP_409_CONFLICT
-    if detail.endswith("no public posts to build a digest from"):
-        return status.HTTP_409_CONFLICT
-    if detail in {"draft not found", "digest not found", "publication not found"}:
-        return status.HTTP_404_NOT_FOUND
+    }, status.HTTP_409_CONFLICT, "review_no_text"),
+    (lambda d: d.endswith("no public posts to build a digest from"), status.HTTP_409_CONFLICT, "digest_no_posts"),
+    (lambda d: d in {"draft not found", "digest not found", "publication not found"}, status.HTTP_404_NOT_FOUND, "not_found"),
     # The post exists and the image may exist too, but this post has no claim
     # on it. 404 is the honest answer *and* the discreet one: a 403 would
     # confirm that the id belongs to somebody else's material.
-    if detail in {
+    (lambda d: d in {
         "image is not in this post's cover history",
         "image is not in this digest's cover history",
-    }:
-        return status.HTTP_404_NOT_FOUND
-    return status.HTTP_400_BAD_REQUEST
+    }, status.HTTP_404_NOT_FOUND, "cover_not_in_history"),
+]
 
+
+def _classify(detail: str) -> tuple[int, str]:
+    for predicate, http_status, code in _RULES:
+        if predicate(detail):
+            return http_status, code
+    return status.HTTP_400_BAD_REQUEST, CODE_BAD_REQUEST
+
+
+def moderation_error_status(detail: str) -> int:
+    return _classify(detail)[0]
+
+
+def moderation_error_code(detail: str) -> str:
+    return _classify(detail)[1]
+
+
+class ModerationError(HTTPException):
+    """A refusal with a `code` next to its `detail`; `build_app` renders both."""
+
+    def __init__(self, detail: str) -> None:
+        http_status, code = _classify(detail)
+        super().__init__(status_code=http_status, detail=detail)
+        self.code = code
+
+
+def moderation_error(detail: str) -> ModerationError:
+    """The exception a router raises for a `ValueError` from the service."""
+
+    return ModerationError(detail)
+
+
+async def render_moderation_error(_request: Request, exc: Any) -> JSONResponse:
+    """`{"detail": ..., "code": ...}` -- `detail` stays a string, so every
+    reader of the old body still works; `code` is what the console reads."""
+
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail, "code": exc.code},
+        headers=getattr(exc, "headers", None),
+    )

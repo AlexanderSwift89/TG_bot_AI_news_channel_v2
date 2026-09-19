@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from app.api.auth import AuthContext, moderator_auth
 from app.api.deps import get_serializers, get_service
 from app.api.drafts import moderation_events_api
-from app.api.errors import moderation_error_status
+from app.api.errors import moderation_error
 from app.api.requests import ModerationRequest, PublishRequest
 from app.api.serializers import Serializers
 from app.service import AINewsService
@@ -102,7 +102,7 @@ def moderation_decision(
         )
     except ValueError as exc:
         detail = str(exc)
-        raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        raise moderation_error(detail) from exc
     return {
         "draft_id": payload.draft_id,
         "state": result["state"],

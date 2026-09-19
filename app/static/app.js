@@ -488,12 +488,26 @@ function setPostFallback() {
 // conflict and a 502 of a proxy all arrived as the same string.
 class ApiError extends Error {
   constructor(status, detail, payload) {
-    super(detail);
+    const code = payload && typeof payload.code === "string" ? payload.code : "";
+    super(errorMessageFor(code, detail));
     this.name = "ApiError";
     this.status = status;
     this.detail = detail;
+    this.code = code;
     this.payload = payload || {};
   }
+}
+
+// The service names a refusal twice: `detail`, English and specific, and
+// `code`, stable. What the moderator reads is the dictionary's line for the
+// code; a code the dictionary does not know (or no code at all: the auth
+// routes, a proxy) reads as the detail, exactly as before. Anything that
+// *decides* on an error branches on `code`, never on the text.
+function errorMessageFor(code, detail) {
+  if (!code || typeof I18N === "undefined") return detail;
+  const key = "error." + code;
+  if (I18N.ru[key] === undefined) return detail;
+  return t(key, { detail: detail });
 }
 
 // The service has forgotten the session: revoked in another tab, timed
@@ -2250,7 +2264,7 @@ function bindSurfaceControls() {
         await loadSurfaceAccounts();
         await reloadSurfacePanels();
       } catch (error) {
-        surfaceAccountHint.textContent = error.message.includes("SURFACE_SECRET_KEY")
+        surfaceAccountHint.textContent = String(error.detail || error.message).includes("SURFACE_SECRET_KEY")
           ? t("surfaces.storageBlocked", { reason: error.message })
           : error.message;
       }
@@ -6519,7 +6533,7 @@ async function generateDraftNow(allowSkippedDay = false) {
     );
   } catch (error) {
     // Saturday carries no scheduled post: offer the explicit manual off-schedule run.
-    if (!allowSkippedDay && /daily post is not scheduled for/.test(error.message)) {
+    if (!allowSkippedDay && error.code === "day_not_scheduled") {
       generationInFlight = false;
       setActionBusy(false);
       const confirmed = window.confirm(

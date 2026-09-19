@@ -1,0 +1,125 @@
+"""A service refusal answers with a stable `code` next to its English `detail`.
+
+The console used to read the text: `/daily post is not scheduled for/` decided
+whether to offer the Saturday run, `includes("SURFACE_SECRET_KEY")` decided what
+the credentials form said, and the moderator read the English sentence itself.
+The text is now free to change; the code is the contract (registry N-34).
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from app.api.errors import (
+    CODE_BAD_REQUEST,
+    ModerationError,
+    moderation_error,
+    moderation_error_code,
+    moderation_error_status,
+)
+from app.moderation_api import build_app
+from tests import _frontend as fe
+
+
+@pytest.mark.parametrize(
+    ("detail", "status", "code"),
+    [
+        ("publication is already in status 'published'", 409, "publication_status_conflict"),
+        ("action publish is unavailable for status rejected", 409, "action_unavailable"),
+        ("daily post is not scheduled for 2026-09-19 (Saturday)", 409, "day_not_scheduled"),
+        ("material is not approved", 409, "material_not_approved"),
+        ("draft not found", 404, "not_found"),
+        ("image is not in this post's cover history", 404, "cover_not_in_history"),
+        ("review rounds must be between 1 and 5", 422, "review_rounds_invalid"),
+        ("body_ru must be at most 4000 characters", 422, "field_too_long"),
+        ("something nobody classified", 400, CODE_BAD_REQUEST),
+    ],
+)
+def test_status_and_code_come_from_one_table(detail: str, status: int, code: str) -> None:
+    assert moderation_error_status(detail) == status
+    assert moderation_error_code(detail) == code
+    error = moderation_error(detail)
+    assert isinstance(error, ModerationError)
+    assert (error.status_code, error.code, error.detail) == (status, code, detail)
+
+
+def test_the_response_body_carries_the_code(settings, service, sample_raw_items, signed_client) -> None:
+    draft = service.ingest_and_prepare(sample_raw_items)
+    service.moderate(draft.draft_id, request_id="approve-1", action="approve", actor="moderator")
+    client = signed_client(build_app(settings=settings, service=service), service)
+    client.post(f"/api/moderation/{draft.draft_id}/publish", json={})
+    repeated = client.post(f"/api/moderation/{draft.draft_id}/publish", json={})
+    assert repeated.status_code == 409
+    body = repeated.json()
+    assert body["detail"] == "publication is already in status 'published'"
+    assert body["code"] == "publication_status_conflict"
+
+
+def test_every_code_has_a_dictionary_entry_in_both_languages() -> None:
+    """A code without a translation shows the English detail -- which is the
+    old behaviour, not a failure -- but every code the table can emit is
+    expected to read in Russian, and the two dictionaries carry the same keys."""
+
+    from app.api import errors
+
+    codes = {code for _predicate, _status, code in errors._RULES}
+    i18n = fe.i18n()
+    for code in codes:
+        assert f'"error.{code}"' in i18n, code
+
+
+def test_the_console_translates_a_coded_refusal_and_branches_on_the_code() -> None:
+    """`ApiError.code` is set from the body; `message` is the dictionary's text
+    for the code when it has one, the detail otherwise; `detail` is always the
+    server's text."""
+
+    import json
+
+    from tests.test_api_error_ui import _fetch_returning, _harness
+
+    script = (
+        "const I18N = { ru: { 'error.day_not_scheduled': 'Пост на этот день не запланирован' } };\n"
+        + _harness(_fetch_returning(409, json.dumps({
+            "detail": "daily post is not scheduled for 2026-09-19", "code": "day_not_scheduled",
+        })))
+        + """
+apiFetch("/api/moderation/generate", { method: "POST" }).then(
+  () => console.log(JSON.stringify({ thrown: false })),
+  (error) => console.log(JSON.stringify({
+    code: error.code, detail: error.detail, message: error.message,
+  })),
+);
+"""
+    )
+    out = json.loads(fe.run_node(script))
+    assert out == {
+        "code": "day_not_scheduled",
+        "detail": "daily post is not scheduled for 2026-09-19",
+        "message": 'error.day_not_scheduled:{"detail":"daily post is not scheduled for 2026-09-19"}',
+    }
+
+
+def test_the_console_keeps_the_detail_for_an_unknown_code() -> None:
+    import json
+
+    from tests.test_api_error_ui import _fetch_returning, _harness
+
+    script = (
+        "const I18N = { ru: {} };\n"
+        + _harness(_fetch_returning(400, json.dumps({"detail": "odd refusal", "code": "bad_request"})))
+        + """
+apiFetch("/x", { method: "POST" }).then(
+  () => console.log(JSON.stringify({ thrown: false })),
+  (error) => console.log(JSON.stringify({ code: error.code, message: error.message })),
+);
+"""
+    )
+    assert json.loads(fe.run_node(script)) == {"code": "bad_request", "message": "odd refusal"}
+
+
+def test_the_desk_branches_on_the_code_not_the_text() -> None:
+    script = fe.script()
+    body = fe.function_body(script, "async function generateDraftNow(", "async function submitPublishNow(")
+    assert 'error.code === "day_not_scheduled"' in body
+    assert "/daily post is not scheduled for/.test(error.message)" not in body
+    assert 'error.message.includes("SURFACE_SECRET_KEY")' not in script

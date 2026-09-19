@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from app.api.accounts import accounts_router
 from app.api.digests import router as digests_router
 from app.api.drafts import router as drafts_router
+from app.api.errors import ModerationError, render_moderation_error
 from app.api.feeds import router as feeds_router
 from app.api.ops import router as ops_router
 from app.api.public import router as public_router
@@ -92,6 +93,10 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     # Everything a router module needs is put on `app.state` and read back
     # through `app.api.deps`; the gates in `app.api.auth` read the same two
     # objects. `build_app()` itself no longer declares a route.
+    # A service refusal answers `{"detail", "code"}`: the text for a log, the
+    # code for the console's dictionary (`app.api.errors`).
+    app.add_exception_handler(ModerationError, render_moderation_error)
+
     app.state.settings = settings
     app.state.service = service
     app.state.serializers = Serializers(settings, service)
