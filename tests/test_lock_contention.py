@@ -356,3 +356,55 @@ def test_regenerate_from_the_desk_runs_outside_the_database_lock(
 
     assert outcome["effective_draft_id"] != draft.draft_id
     assert service._draft_state(draft.draft_id) == "superseded"
+
+
+def test_a_job_status_read_answers_while_the_generation_holds_its_lock(
+    settings, service: AINewsService, monkeypatch
+) -> None:
+    """The console polls `/api/moderation/jobs/*` next to the request it is
+    waiting for. The registry has a lock of its own, so the read answers while
+    `generate_daily_draft_now` sits inside a model call under
+    `generation_lock` -- and reports the stage that call belongs to."""
+
+    from fastapi.testclient import TestClient
+
+    from app.moderation_api import build_app
+
+    started, release = threading.Event(), threading.Event()
+    _slow_post_text(service, monkeypatch, started, release)
+    friday_morning = datetime(2026, 9, 11, 7, 0, tzinfo=ZoneInfo(service.settings.timezone))
+    worker = threading.Thread(
+        target=lambda: service.generate_daily_draft_now(now=friday_morning), daemon=True
+    )
+    worker.start()
+    assert started.wait(timeout=10)
+    assert not service.generation_lock.acquire(timeout=0.2), "the generation should hold its lock"
+
+    client = TestClient(build_app(settings=settings, service=service))
+    headers = {"X-Moderator-Token": settings.moderator_token}
+    active = client.get("/api/moderation/jobs/active", headers=headers)
+    assert active.status_code == 200, active.text
+    jobs = active.json()["jobs"]
+    assert [job["kind"] for job in jobs] == ["generate"]
+    job = jobs[0]
+    assert job["status"] == "running"
+    assert job["stage"] in {"select", "write"}
+    assert 0 <= job["percent"] < 100
+    assert job["eta_seconds"] > 0
+    assert set(job) >= {"stage_index", "stage_total", "round", "rounds", "result"}
+    # Nothing of the material travels with the status.
+    assert "prompt" not in active.text and "body" not in active.text
+
+    single = client.get(f"/api/moderation/jobs/generate/{job['entity_key']}", headers=headers)
+    assert single.status_code == 200
+    assert single.json()["entity_key"] == job["entity_key"]
+
+    release.set()
+    worker.join(timeout=20)
+    finished = client.get(f"/api/moderation/jobs/generate/{job['entity_key']}", headers=headers).json()
+    assert finished["status"] == "done"
+    assert finished["percent"] == 100
+    assert finished["result"]["draft_id"]
+    missing = client.get("/api/moderation/jobs/generate/never", headers=headers)
+    assert (missing.status_code, missing.json()["code"]) == (404, "not_found")
+    assert client.get("/api/moderation/jobs/active").status_code == 401

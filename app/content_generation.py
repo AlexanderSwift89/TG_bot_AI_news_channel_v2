@@ -70,6 +70,7 @@ from app.http_client import (
     post_json,
     short_error,
 )
+from app.job_progress import report_prompt
 from app.models import NormalizedNewsItem, SourceLink
 from app.time_utils import utc_now_naive
 from app.usage_tracking import (
@@ -1155,6 +1156,9 @@ class ContentGenerator:
             round=round,
         )
         self._prompt_logs.append(entry)
+        # The console's progress bar learns the stage from the same call the
+        # audit trail does; outside a job the report is a no-op.
+        report_prompt(kind, round)
         return entry
 
     def select_items_for_topic(

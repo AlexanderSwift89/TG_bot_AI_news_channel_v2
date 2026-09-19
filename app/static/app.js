@@ -488,12 +488,26 @@ function setPostFallback() {
 // conflict and a 502 of a proxy all arrived as the same string.
 class ApiError extends Error {
   constructor(status, detail, payload) {
-    super(detail);
+    const code = payload && typeof payload.code === "string" ? payload.code : "";
+    super(errorMessageFor(code, detail));
     this.name = "ApiError";
     this.status = status;
     this.detail = detail;
+    this.code = code;
     this.payload = payload || {};
   }
+}
+
+// The service names a refusal twice: `detail`, English and specific, and
+// `code`, stable. What the moderator reads is the dictionary's line for the
+// code; a code the dictionary does not know (or no code at all: the auth
+// routes, a proxy) reads as the detail, exactly as before. Anything that
+// *decides* on an error branches on `code`, never on the text.
+function errorMessageFor(code, detail) {
+  if (!code || typeof I18N === "undefined") return detail;
+  const key = "error." + code;
+  if (I18N.ru[key] === undefined) return detail;
+  return t(key, { detail: detail });
 }
 
 // The service has forgotten the session: revoked in another tab, timed
@@ -632,13 +646,298 @@ function formatPublishStamp(value) {
   return `${get("hour")}:${get("minute")} · ${get("day")} ${get("month")} ${get("year")}`;
 }
 
+// --- Material widgets ------------------------------------------------------
+//
+// Expansion panels, overflow menus, tooltips and the snackbar: the four
+// pieces that let the console fold twenty-odd sections into a screen. The
+// markup opts in by class (`docs/design/material-guide.ru.md` §7); the
+// script adds what CSS cannot -- memory, keyboard, timing.
+
+const EXPANSION_STORAGE_PREFIX = "md-expansion:";
+
+// A panel remembers whether the moderator left it open. Storage may be
+// absent (private window, blocked site data); then the markup's default
+// stands, and nothing else changes.
+function readExpansionState(id) {
+  try {
+    return window.localStorage.getItem(EXPANSION_STORAGE_PREFIX + id);
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeExpansionState(id, open) {
+  try {
+    window.localStorage.setItem(EXPANSION_STORAGE_PREFIX + id, open ? "1" : "0");
+  } catch (_) {
+    // nothing to do: the panel simply does not remember
+  }
+}
+
+function setupExpansions() {
+  document.querySelectorAll("details.md-expansion[id]").forEach((panel) => {
+    const remembered = readExpansionState(panel.id);
+    if (remembered !== null) panel.open = remembered === "1";
+    panel.addEventListener("toggle", () => writeExpansionState(panel.id, panel.open));
+  });
+}
+
+// The line in a panel's header that says its state while it is closed:
+// "25.09 10:00", "MAX: scheduled", "4 events". `tone` colours it.
+function setExpansionState(id, text, tone) {
+  const node = document.getElementById(id);
+  if (!node) return;
+  // Written only on change: the observer that calls the refresh watches
+  // these nodes too, and rewriting an unchanged text is still a mutation
+  // -- a refresh on every frame otherwise.
+  const next = text || "";
+  if (node.textContent !== next) node.textContent = next;
+  node.classList.toggle("is-attention", tone === "attention");
+  node.classList.toggle("is-error", tone === "error");
+}
+
+// A panel with work in it, an error, or unsaved edits opens itself: what
+// the moderator must see is never behind a click.
+function openExpansion(id) {
+  const panel = document.getElementById(id);
+  if (panel && !panel.open) panel.open = true;
+}
+
+// Overflow menu: the button toggles it, a click outside or `Esc` closes
+// it, arrows move between items, and choosing an item closes it.
+function setupMenu(buttonId, menuId) {
+  const button = document.getElementById(buttonId);
+  const menu = document.getElementById(menuId);
+  if (!button || !menu) return;
+  const items = () => Array.from(menu.querySelectorAll('[role="menuitem"]')).filter((item) => !item.disabled && !item.hidden);
+  function close() {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    button.setAttribute("aria-expanded", "false");
+  }
+  function open() {
+    menu.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+    const first = items()[0];
+    if (first) first.focus();
+  }
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (menu.hidden) open();
+    else close();
+  });
+  menu.addEventListener("click", (event) => {
+    if (event.target.closest('[role="menuitem"]')) close();
+  });
+  menu.addEventListener("keydown", (event) => {
+    const list = items();
+    const index = list.indexOf(document.activeElement);
+    if (event.key === "Escape") {
+      close();
+      button.focus();
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      (list[index + 1] || list[0])?.focus();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      (list[index - 1] || list[list.length - 1])?.focus();
+    } else if (event.key === "Home") {
+      list[0]?.focus();
+    } else if (event.key === "End") {
+      list[list.length - 1]?.focus();
+    }
+  });
+  document.addEventListener("click", (event) => {
+    if (!menu.hidden && !menu.contains(event.target) && event.target !== button) close();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") close();
+  });
+}
+
+// Rich tooltips open on hover and focus by CSS; a tap toggles them (there
+// is no hover on a phone) and `Esc` closes whatever is open.
+function setupTooltips() {
+  document.querySelectorAll(".md-tooltip-trigger").forEach((trigger) => {
+    trigger.addEventListener("click", (event) => {
+      event.preventDefault();
+      const tip = document.getElementById(trigger.getAttribute("aria-describedby") || "");
+      if (!tip) return;
+      const opening = !tip.classList.contains("is-open");
+      document.querySelectorAll(".md-tooltip.is-open").forEach((node) => node.classList.remove("is-open"));
+      tip.classList.toggle("is-open", opening);
+    });
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      document.querySelectorAll(".md-tooltip.is-open").forEach((node) => node.classList.remove("is-open"));
+    }
+  });
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest(".md-tooltip-anchor")) {
+      document.querySelectorAll(".md-tooltip.is-open").forEach((node) => node.classList.remove("is-open"));
+    }
+  });
+}
+
+// The state lines of the desk's panels, read from what the panels show.
+// One reader instead of a call in every renderer: the panels' contents are
+// drawn by a dozen functions, and the line is a summary of the drawing.
+function refreshExpansionStates() {
+  function count(selector) {
+    return document.querySelectorAll(selector).length;
+  }
+  function textOf(id) {
+    const node = document.getElementById(id);
+    return node ? node.textContent.trim() : "";
+  }
+  function historyState(id) {
+    const text = textOf(id);
+    if (!text || text === t("common.historyEmpty")) return "";
+    if (text === t("common.historyNone")) return t("panel.historyNone");
+    return t("panel.historyCount", { count: text.split("\n").filter(Boolean).length });
+  }
+  function promptsState(id) {
+    const node = document.getElementById(id);
+    if (!node) return "";
+    const entries = node.querySelectorAll("details, .prompt-log, .prompt-entry").length;
+    return entries ? t("panel.prompts", { count: entries }) : "";
+  }
+  function editorialState(id) {
+    const node = document.getElementById(id);
+    if (!node) return "";
+    const first = node.querySelector(".review-verdict, .review-summary, .notice, p, div");
+    const text = first ? first.textContent.trim() : "";
+    return text.length > 90 ? text.slice(0, 87) + "…" : text;
+  }
+  function editState(saveBtnId, galleryId) {
+    const save = document.getElementById(saveBtnId);
+    if (save && !save.disabled) return [t("panel.editDirty"), "attention"];
+    const covers = count("#" + galleryId + " img, #" + galleryId + " .cover-history-item");
+    return [covers ? t("panel.covers", { count: covers }) : "", ""];
+  }
+  const sources = count("#draftSources a");
+  setExpansionState("deskSourcesState", sources ? t("panel.sources", { count: sources }) : "");
+  const digestSources = count("#digestSources a");
+  setExpansionState("digestSourcesState", digestSources ? t("panel.sources", { count: digestSources }) : "");
+  setExpansionState("deskHistoryState", historyState("historyBox"));
+  setExpansionState("digestHistoryState", historyState("digestHistoryBox"));
+  setExpansionState("deskPromptsState", promptsState("promptLogsBox"));
+  setExpansionState("digestPromptsState", promptsState("digestPromptLogs"));
+  setExpansionState("opsPromptsState", promptsState("pipelinePromptLogs"));
+  setExpansionState("deskEditorialState", editorialState("editorialReviewBox"));
+  setExpansionState("digestEditorialState", editorialState("digestEditorialReview"));
+  setExpansionState("deskScheduleState", textOf("scheduleStatus"));
+  setExpansionState("deskReviewState", textOf("reviewAgainStatus"));
+  setExpansionState("digestReviewState", textOf("digestReviewAgainStatus"));
+  setExpansionState("deskProvidersState", textOf("presetActive"));
+  setExpansionState("deskEditState", ...editState("editSaveBtn", "coverHistory"));
+  setExpansionState("digestEditState", ...editState("digestEditSaveBtn", "digestCoverHistory"));
+  if (document.getElementById("editSaveBtn") && !document.getElementById("editSaveBtn").disabled) {
+    openExpansion("deskEditPanel");
+  }
+  if (document.getElementById("digestEditSaveBtn") && !document.getElementById("digestEditSaveBtn").disabled) {
+    openExpansion("digestEditPanel");
+  }
+  setExpansionState("securityEmailState", textOf("securityEmailHint"));
+  setExpansionState("securityTwoFactorState", textOf("securityTwoFactorHint"));
+  setExpansionState("securityYandexState", textOf("securityYandexHint"));
+  setExpansionState("securityCredentialsState", textOf("securityCredentialsHint"));
+  setExpansionState("securityEventsState", textOf("securityEventsHint"));
+  setExpansionState("adminInviteState", textOf("adminInviteHint"));
+  setExpansionState("opsSurfacesState", textOf("surfaceAdminHint"));
+}
+
+// The surface panels know their rows; their state line is one word per
+// surface, and a failed or running row opens the panel.
+function refreshSurfacePanelState(stateId, panelId, entries, fallbackText) {
+  if (!entries || !entries.length) {
+    setExpansionState(stateId, fallbackText || "");
+    return;
+  }
+  const parts = entries.map((entry) => surfaceLabel(entry) + ": " + surfaceStateLabel(entry));
+  const failed = entries.some((entry) => entry.state === "failed");
+  setExpansionState(stateId, parts.join(" · "), failed ? "error" : "");
+  if (failed) openExpansion(panelId);
+}
+
+// Redraws of the desk are many and come from a dozen functions; the state
+// lines follow them through one observer, coalesced to a frame.
+function watchExpansionStates() {
+  let scheduled = false;
+  const observer = new MutationObserver(() => {
+    if (scheduled) return;
+    scheduled = true;
+    window.requestAnimationFrame(() => {
+      scheduled = false;
+      refreshExpansionStates();
+    });
+  });
+  ["moderation", "digest", "ops", "security"].forEach((id) => {
+    const section = document.getElementById(id);
+    if (section) {
+      observer.observe(section, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["disabled"] });
+    }
+  });
+  refreshExpansionStates();
+}
+
+// The top app bar is sticky; the shadow says the page is under it.
+function setupTopBarShadow() {
+  const bar = document.querySelector(".topbar");
+  if (!bar) return;
+  const sync = () => bar.classList.toggle("is-scrolled", window.scrollY > 4);
+  window.addEventListener("scroll", sync, { passive: true });
+  sync();
+}
+
+// The snackbar: one message at a time, six seconds, a close button, paused
+// while the pointer or the focus is on it. `#toastRegion` keeps its name
+// and its `aria-live`; the messages themselves carry no `role` of their
+// own (two live announcements of one message was UX-17).
+const SNACKBAR_MS = 6000;
+let snackbarTimer = null;
+
 function showToast(message, tone = "info") {
-  const toast = document.createElement("div");
-  toast.className = `toast ${tone}`;
-  toast.setAttribute("role", tone === "error" ? "alert" : "status");
-  toast.textContent = message;
-  toastRegion.appendChild(toast);
-  window.setTimeout(() => toast.remove(), 5200);
+  if (!toastRegion) return;
+  if (snackbarTimer) {
+    clearTimeout(snackbarTimer);
+    snackbarTimer = null;
+  }
+  toastRegion.replaceChildren();
+  const bar = document.createElement("div");
+  bar.className = "md-snackbar" + (tone === "error" ? " is-error" : tone === "success" ? " is-success" : "");
+  const text = document.createElement("p");
+  text.className = "md-snackbar__text";
+  text.textContent = message;
+  const actions = document.createElement("span");
+  actions.className = "md-snackbar__actions";
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "md-icon-btn";
+  close.setAttribute("aria-label", t("common.close"));
+  close.innerHTML = '<svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>';
+  close.addEventListener("click", () => bar.remove());
+  actions.appendChild(close);
+  bar.append(text, actions);
+  toastRegion.appendChild(bar);
+  let remaining = SNACKBAR_MS;
+  let startedAt = Date.now();
+  function arm() {
+    startedAt = Date.now();
+    snackbarTimer = window.setTimeout(() => { snackbarTimer = null; bar.remove(); }, remaining);
+  }
+  function pause() {
+    if (!snackbarTimer) return;
+    clearTimeout(snackbarTimer);
+    snackbarTimer = null;
+    remaining = Math.max(1500, remaining - (Date.now() - startedAt));
+  }
+  bar.addEventListener("mouseenter", pause);
+  bar.addEventListener("focusin", pause);
+  bar.addEventListener("mouseleave", () => { if (!snackbarTimer && bar.isConnected) arm(); });
+  bar.addEventListener("focusout", () => { if (!snackbarTimer && bar.isConnected) arm(); });
+  arm();
 }
 
 // Mirrors `normalize_structure()` in app/editorial_review.py. Bodies stored
@@ -1301,15 +1600,33 @@ function surfaceVersionLabel(entry) {
 // seconds, so a few seconds between reads is enough to move the bar.
 const SURFACE_ADAPT_POLL_MS = 3000;
 
-// One labelled `<progress>` block. `value` of null makes the bar
-// indeterminate (a single manual adaptation has no sub-steps to count);
-// a number draws `value` of `max`. `state` colours the label when the
-// work is over: "done" or "failed".
+// Kept under its old name: the surface panels and their tests read it.
 function createSurfaceProgress(ids) {
+  return createProgressBlock(ids);
+}
+
+// --- Job progress ----------------------------------------------------------
+//
+// A long action -- a day's generation, a regeneration, editorial rounds, a
+// cover, a translation -- is one synchronous request that takes minutes. The
+// service keeps a record of where it is (`/api/moderation/jobs/*`), and the
+// console polls that record next to the request it is waiting for. What is
+// drawn is a stage in words, an estimated percent (the service caps it below
+// the end of the current stage; the console adds "≈") and the remaining
+// time; when the request itself is lost to a proxy, the poll still sees the
+// job finish and the result it carries.
+
+const JOB_POLL_MS = 2000;
+
+// One labelled progress block: `<p>` for the words, `<progress>` for the
+// bar, an optional line for percent and remaining time. `value` of null makes
+// the bar indeterminate; `state` colours the block when the work is over.
+function createProgressBlock(ids) {
   const block = document.getElementById(ids.block);
   const label = document.getElementById(ids.label);
   const bar = document.getElementById(ids.bar);
-  function show(text, value, max, state) {
+  const meta = ids.meta ? document.getElementById(ids.meta) : null;
+  function show(text, value, max, state, metaText) {
     if (!block) return;
     label.textContent = text;
     if (value === null || value === undefined) {
@@ -1318,6 +1635,7 @@ function createSurfaceProgress(ids) {
       bar.max = Math.max(1, max || 1);
       bar.value = Math.min(value, bar.max);
     }
+    if (meta) meta.textContent = metaText || "";
     block.classList.toggle("is-done", state === "done");
     block.classList.toggle("is-failed", state === "failed");
     block.hidden = false;
@@ -1326,6 +1644,7 @@ function createSurfaceProgress(ids) {
     if (!block) return;
     block.hidden = true;
     label.textContent = "";
+    if (meta) meta.textContent = "";
     block.classList.remove("is-done", "is-failed");
   }
   function outcome() {
@@ -1336,6 +1655,190 @@ function createSurfaceProgress(ids) {
     };
   }
   return { show: show, hide: hide, outcome: outcome };
+}
+
+function formatJobEta(seconds) {
+  const value = Math.max(0, Number(seconds) || 0);
+  if (value >= 90) return t("jobs.etaMinutes", { minutes: Math.round(value / 60) });
+  return t("jobs.etaSeconds", { seconds: Math.max(5, Math.round(value / 5) * 5) });
+}
+
+function formatJobElapsed(seconds) {
+  const value = Math.max(0, Number(seconds) || 0);
+  if (value >= 90) return t("jobs.elapsedMinutes", { minutes: Math.round(value / 60) });
+  return t("jobs.elapsedSeconds", { seconds: Math.round(value) });
+}
+
+// The words for one snapshot of a job, as the label and the meta line.
+function describeJob(job) {
+  if (!job) return { text: t("jobs.starting"), meta: "" };
+  if (job.status === "done") {
+    return { text: t("jobs.done"), meta: formatJobElapsed(job.elapsed_seconds) };
+  }
+  if (job.status === "failed") {
+    return { text: t("jobs.failed", { error: job.error || "" }), meta: "" };
+  }
+  const stage = job.stage ? t("jobs.stage." + job.stage) : t("jobs.starting");
+  const parts = [stage];
+  if (job.rounds > 0 && job.round > 0 && job.stage === "review") {
+    parts.push(t("jobs.round", { round: job.round, rounds: job.rounds }));
+  }
+  parts.push(t("jobs.step", { index: Math.min(job.stage_index + 1, job.stage_total), total: job.stage_total }));
+  return {
+    text: parts.join(" · "),
+    meta: t("jobs.percent", { percent: job.percent }) + " · " + formatJobEta(job.eta_seconds),
+  };
+}
+
+// Watches one job and draws it into `view` (a progress block). `kind` and
+// `entityKey` name the job; a generation has no key the console knows before
+// it starts, so it is found through the active list by kind instead.
+function createJobTracker(view) {
+  let timer = null;
+  let current = null;
+  let terminal = null;
+  let resolveTerminal = null;
+  let paused = false;
+
+  function draw(job) {
+    const words = describeJob(job);
+    if (!job) {
+      view.show(words.text, null, 1, undefined, "");
+      return;
+    }
+    if (job.status === "done" || job.status === "failed") {
+      view.show(words.text, 100, 100, job.status, words.meta);
+      return;
+    }
+    view.show(words.text, job.percent, 100, undefined, words.meta);
+  }
+
+  function stopTimer() {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+
+  function settle(job) {
+    stopTimer();
+    terminal = job;
+    draw(job);
+    if (resolveTerminal) {
+      const done = resolveTerminal;
+      resolveTerminal = null;
+      done(job);
+    }
+  }
+
+  async function read() {
+    if (!current) return null;
+    if (current.entityKey) {
+      return apiFetch(
+        "/api/moderation/jobs/" + encodeURIComponent(current.kind) + "/" + current.entityKey,
+      );
+    }
+    const data = await apiFetch("/api/moderation/jobs/active?kind=" + encodeURIComponent(current.kind));
+    const job = (data.jobs || [])[0] || null;
+    if (job) current.entityKey = job.entity_key;
+    return job;
+  }
+
+  async function tick() {
+    timer = null;
+    if (!current || terminal) return;
+    if (document.hidden) {
+      paused = true;
+      return;
+    }
+    try {
+      const job = await read();
+      if (!current || terminal) return;
+      if (job && (job.status === "done" || job.status === "failed")) {
+        settle(job);
+        return;
+      }
+      draw(job);
+    } catch (error) {
+      // A 404 before the service registered the job, or a blip: the next
+      // poll answers. A dead session has been announced by `apiFetch`.
+      if (error && error.status === 401) {
+        settle(null);
+        return;
+      }
+    }
+    timer = setTimeout(tick, JOB_POLL_MS);
+  }
+
+  function resume() {
+    if (paused && current && !terminal && !timer) {
+      paused = false;
+      tick();
+    }
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) resume(); });
+
+  return {
+    // Start watching; the first poll goes out after one interval, which
+    // gives the request time to reach the service and open the job.
+    watch: function (kind, entityKey) {
+      stopTimer();
+      current = { kind: kind, entityKey: entityKey || "" };
+      terminal = null;
+      paused = false;
+      draw(null);
+      timer = setTimeout(tick, JOB_POLL_MS);
+      return this;
+    },
+    // The request came back (or failed): read the record once more so the
+    // block shows how the job actually ended, and stop polling. A request
+    // that failed on the wire while the job is still running keeps polling
+    // and resolves when the service says the job is over.
+    finish: async function (requestFailed) {
+      if (!current) return null;
+      if (terminal) return terminal;
+      stopTimer();
+      let job = null;
+      try {
+        job = await read();
+      } catch (_) {
+        job = null;
+      }
+      if (job && (job.status === "done" || job.status === "failed")) {
+        settle(job);
+        return job;
+      }
+      if (requestFailed && job && (job.status === "running" || job.status === "pending")) {
+        return new Promise((resolve) => {
+          resolveTerminal = resolve;
+          timer = setTimeout(tick, JOB_POLL_MS);
+        });
+      }
+      // No record (the job never opened, or answered before the first
+      // poll): the request's own outcome is the truth, and the block is
+      // cleared rather than left saying "starting".
+      current = null;
+      view.hide();
+      return null;
+    },
+    // A job started without a key (the day's generation) learns it from
+    // the response: `finish` then reads the record by key, which the active
+    // list no longer lists once the job is over.
+    setKey: function (entityKey) {
+      if (current && entityKey && !current.entityKey) current.entityKey = String(entityKey);
+    },
+    fail: function (message) {
+      stopTimer();
+      current = null;
+      view.show(t("jobs.failed", { error: message || "" }), 100, 100, "failed", "");
+    },
+    clear: function () {
+      stopTimer();
+      current = null;
+      terminal = null;
+      view.hide();
+    },
+  };
 }
 
 function createSurfacePanel(entityKind, ids) {
@@ -1412,7 +1915,10 @@ function createSurfacePanel(entityKind, ids) {
       return;
     }
     const active = job.status === "pending" || job.status === "running";
-    if (active) watchedKey = job.entity_key;
+    if (active) {
+      watchedKey = job.entity_key;
+      openExpansion(ids.panel);
+    }
     if (job.status === "pending") {
       panel.progress.show(t("surfaces.autoAdaptPending", { total: job.total }), 0, job.total);
     } else if (job.status === "running") {
@@ -1453,6 +1959,10 @@ function createSurfacePanel(entityKind, ids) {
   function render() {
     if (!panel.list) return;
     panel.list.replaceChildren();
+    refreshSurfacePanelState(
+      ids.stateLine, ids.panel, panel.entries,
+      !surfacesEnabled ? t("surfaces.off") : (panel.entries.length ? "" : t("surfaces.none")),
+    );
     if (!surfacesEnabled) {
       const note = document.createElement("p");
       note.className = "provider-hint";
@@ -1775,6 +2285,8 @@ const postSurfaces = createSurfacePanel("post", {
   progress: "surfaceProgress",
   progressLabel: "surfaceProgressLabel",
   progressBar: "surfaceProgressBar",
+  panel: "deskSurfacesPanel",
+  stateLine: "deskSurfacesState",
   publishAll: "surfacePublishAllBtn",
   scheduleAll: "surfaceScheduleAllBtn",
 });
@@ -1785,6 +2297,8 @@ const digestSurfaces = createSurfacePanel("digest", {
   progress: "digestSurfaceProgress",
   progressLabel: "digestSurfaceProgressLabel",
   progressBar: "digestSurfaceProgressBar",
+  panel: "digestSurfacesPanel",
+  stateLine: "digestSurfacesState",
   publishAll: "digestSurfacePublishAllBtn",
   scheduleAll: "digestSurfaceScheduleAllBtn",
 });
@@ -1842,7 +2356,56 @@ const surfaceEditProgress = createSurfaceProgress({
   block: "surfaceEditProgress",
   label: "surfaceEditProgressLabel",
   bar: "surfaceEditProgressBar",
+  meta: "surfaceEditProgressMeta",
 });
+const surfaceEditJobs = createJobTracker(surfaceEditProgress);
+const deskJobs = createJobTracker(createProgressBlock({
+  block: "deskProgress", label: "deskProgressLabel", bar: "deskProgressBar", meta: "deskProgressMeta",
+}));
+const digestJobs = createJobTracker(createProgressBlock({
+  block: "digestProgress", label: "digestProgressLabel", bar: "digestProgressBar", meta: "digestProgressMeta",
+}));
+const generateJobs = createJobTracker(createProgressBlock({
+  block: "generateProgress", label: "generateProgressLabel", bar: "generateProgressBar", meta: "generateProgressMeta",
+}));
+
+// Which job a desk action opens on the service, by the action's name; the
+// digest desk prefixes its own. Actions not listed are quick and draw no bar.
+const DESK_JOB_KINDS = {
+  regenerate: "regenerate",
+  regenerate_image: "regenerate_image",
+  regenerate_translation: "regenerate_translation",
+  review: "review",
+};
+
+// Runs `work` (the request) with `tracker` watching the job it opens. A
+// request lost on the wire while the job goes on is followed to its end;
+// `onRecovered` then loads what the job produced, and the caller gets null
+// instead of the response it never received.
+async function trackJob(tracker, kind, entityKey, work, onRecovered, keyFromResult) {
+  tracker.watch(kind, entityKey);
+  try {
+    const result = await work();
+    if (keyFromResult && result) tracker.setKey(keyFromResult(result));
+    await tracker.finish(false);
+    return result;
+  } catch (error) {
+    if (error && error.status === 0) {
+      const job = await tracker.finish(true);
+      if (job && job.status === "done") {
+        if (onRecovered) await onRecovered(job);
+        showToast(t("jobs.recovered"), "info");
+        return null;
+      }
+      if (job && job.status === "failed") {
+        throw new ApiError(0, job.error || error.message, {});
+      }
+    } else {
+      tracker.fail(error.message);
+    }
+    throw error;
+  }
+}
 
 function openSurfaceEditor(panel, entry) {
   surfaceEditContext = { panel: panel, entry: entry };
@@ -2125,8 +2688,14 @@ function bindSurfaceControls() {
         t("surfaces.adaptingFor", { surface: surfaceLabel(context.entry) }), null,
       );
       adaptBtn.disabled = true;
+      const jobKey = context.panel.entityKind + "/" + context.panel.entityKey + "/" + context.entry.surface_id;
       try {
-        await context.panel.run(context.entry, "adapt");
+        await trackJob(
+          surfaceEditJobs, "surface_adapt", jobKey,
+          () => context.panel.run(context.entry, "adapt"),
+        );
+      } catch (_) {
+        // `run()` reports its own failure on the panel; the tracker drew it.
       } finally {
         adaptBtn.disabled = false;
       }
@@ -2138,10 +2707,12 @@ function bindSurfaceControls() {
         fillSurfaceEditor(refreshed);
       }
       // The panel's bar already says how the call ended; the dialog
-      // repeats it where the moderator is looking.
+      // repeats it where the moderator is looking -- unless the job
+      // record already drew the stages and the time it took.
       const outcome = context.panel.progress.outcome();
-      if (outcome) surfaceEditProgress.show(outcome.text, 1, 1, outcome.state);
-      else surfaceEditProgress.hide();
+      const jobOutcome = surfaceEditProgress.outcome();
+      if (outcome && !jobOutcome) surfaceEditProgress.show(outcome.text, 1, 1, outcome.state);
+      else if (!outcome && !jobOutcome) surfaceEditProgress.hide();
       updateSurfaceCounter();
     });
   }
@@ -2250,7 +2821,7 @@ function bindSurfaceControls() {
         await loadSurfaceAccounts();
         await reloadSurfacePanels();
       } catch (error) {
-        surfaceAccountHint.textContent = error.message.includes("SURFACE_SECRET_KEY")
+        surfaceAccountHint.textContent = String(error.detail || error.message).includes("SURFACE_SECRET_KEY")
           ? t("surfaces.storageBlocked", { reason: error.message })
           : error.message;
       }
@@ -6286,10 +6857,13 @@ function createCorrectionEditor(config) {
       }
       let data = { ok: true, body_changed: false };
       if (needsEdit) {
-        data = await apiFetch(
+        const send = () => apiFetch(
           `${config.apiRoot}/${encodeURIComponent(config.getSelectedId())}/edit`,
           { method: "POST", body: JSON.stringify(payload) },
         );
+        data = config.jobs
+          ? (await trackJob(config.jobs, config.jobKind, config.getSelectedId(), send)) || { ok: true, body_changed: true }
+          : await send();
       }
       // The save is authoritative from here on, so the form is no longer dirty
       // relative to it and the redraw below may refill every field.
@@ -6458,11 +7032,17 @@ async function submitModeration(action, extras = null) {
       await flushPendingCoverForDecision();
     }
     const path = actionPaths[action] || action;
-    const data = await apiFetch(`/api/moderation/${encodeURIComponent(selectedDraftId)}/${path}`, {
+    const send = () => apiFetch(`/api/moderation/${encodeURIComponent(selectedDraftId)}/${path}`, {
       method: "POST",
       body: JSON.stringify(payload),
     });
-    if (data.effective_draft_id && data.effective_draft_id !== selectedDraftId) {
+    const jobKind = DESK_JOB_KINDS[action];
+    const data = jobKind
+      ? await trackJob(deskJobs, jobKind, selectedDraftId, send, async (job) => {
+        if (job.result && job.result.draft_id) selectedDraftId = job.result.draft_id;
+      })
+      : await send();
+    if (data && data.effective_draft_id && data.effective_draft_id !== selectedDraftId) {
       selectedDraftId = data.effective_draft_id;
     }
     // A decision changes the day's state counters, so the index is refreshed
@@ -6472,20 +7052,12 @@ async function submitModeration(action, extras = null) {
     await loadPublicWeek(currentWeekKey);
     await loadPipeline();
     commentInput.value = "";
-    const messages = {
-      approve: "Draft approved.",
-      reject: "Draft rejected.",
-      regenerate: "A new variant was generated.",
-      regenerate_image: "A new cover was generated; the text is unchanged.",
-      reopen: "Draft reopened.",
-      unpublish: "Story unpublished.",
-      hide: "Story hidden from the public site.",
-      restore: "Story restored on the public site.",
-    };
-    if (action === "review") {
+    if (data === null) {
+      // Recovered through the job record: the lists above are fresh.
+    } else if (action === "review") {
       reportReviewOutcome(data);
     } else {
-      showToast(messages[action] || "Action completed.", "success");
+      showToast(t(I18N.ru["desk.done." + action] ? "desk.done." + action : "desk.done.default"), "success");
     }
   } catch (error) {
     showToast(t("desk.actionFailed", { detail: error.message }), "error");
@@ -6500,10 +7072,17 @@ async function generateDraftNow(allowSkippedDay = false) {
   setActionBusy(true);
   showToast(t("desk.generateStarted"), "info");
   try {
-    const data = await apiFetch("/api/moderation/generate", {
-      method: "POST",
-      body: JSON.stringify({ allow_skipped_day: allowSkippedDay }),
-    });
+    // The job has no key the console knows before it opens: the tracker
+    // finds it in the active list by kind and follows it from there.
+    const data = await trackJob(
+      generateJobs, "generate", "",
+      () => apiFetch("/api/moderation/generate", {
+        method: "POST",
+        body: JSON.stringify({ allow_skipped_day: allowSkippedDay }),
+      }),
+      async (job) => { selectedDraftId = (job.result && job.result.draft_id) || selectedDraftId; },
+      (data) => data.post_date,
+    ) || {};
     selectedDraftId = data.draft_id || selectedDraftId;
     // The new draft is filed under today, so the desk follows it there rather
     // than leaving the moderator staring at the day they were browsing.
@@ -6519,9 +7098,12 @@ async function generateDraftNow(allowSkippedDay = false) {
     );
   } catch (error) {
     // Saturday carries no scheduled post: offer the explicit manual off-schedule run.
-    if (!allowSkippedDay && /daily post is not scheduled for/.test(error.message)) {
+    if (!allowSkippedDay && error.code === "day_not_scheduled") {
       generationInFlight = false;
       setActionBusy(false);
+      // Not a failure of the job but a question to the moderator: the bar
+      // says nothing until the answer starts a run or the run is declined.
+      generateJobs.clear();
       const confirmed = window.confirm(
         `${error.message}.\n\n${t("desk.skippedDayConfirm")}`,
       );
@@ -6864,7 +7446,7 @@ async function submitDigestAction(action, extras = null) {
     ) {
       if (digestEditor) await digestEditor.flushPendingCoverForDecision();
     }
-    await apiFetch(
+    const send = () => apiFetch(
       `/api/moderation/digests/${encodeURIComponent(selectedDigestKey)}/${path}`,
       {
         method: "POST",
@@ -6875,21 +7457,13 @@ async function submitDigestAction(action, extras = null) {
         }),
       },
     );
+    const jobKind = DESK_JOB_KINDS[action];
+    if (jobKind) await trackJob(digestJobs, "digest_" + jobKind, selectedDigestKey, send);
+    else await send();
     await loadDigests();
     await loadPublicWeek(currentWeekKey);
     digestComment.value = "";
-    const messages = {
-      approve: "Digest approved.",
-      publish: "Digest published.",
-      reject: "Digest rejected.",
-      unpublish: "Digest unpublished and returned to moderation.",
-      hide: "Digest hidden from the public site.",
-      restore: "Digest restored on the public site.",
-      reopen: "Digest reopened for moderation.",
-      regenerate: "The digest was rebuilt and returned to moderation.",
-      regenerate_image: "A new digest cover was generated; the digest text is unchanged.",
-    };
-    showToast(messages[action] || "Digest action completed.", "success");
+    showToast(t(I18N.ru["digest.done." + action] ? "digest.done." + action : "digest.done.default"), "success");
   } catch (error) {
     showToast(t("digest.actionFailed", { detail: error.message }), "error");
   } finally {
@@ -8721,6 +9295,8 @@ draftEditor = createCorrectionEditor({
     galleryStatus: coverHistoryStatus,
   },
   apiRoot: "/api/moderation",
+  jobs: deskJobs,
+  jobKind: "edit_apply",
   getMaterial: () => pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null,
   getSelectedId: () => selectedDraftId,
   ownerIdOf: (draft) => (draft ? draft.draft_id : null),
@@ -8761,6 +9337,8 @@ digestEditor = createCorrectionEditor({
     galleryStatus: digestCoverHistoryStatus,
   },
   apiRoot: "/api/moderation/digests",
+  jobs: digestJobs,
+  jobKind: "digest_edit_apply",
   hintKey: "digest.editHint",
   coverHistoryKey: "digest.coverHistory",
   coverHistoryEmptyKey: "digest.coverHistoryEmpty",
@@ -8812,6 +9390,12 @@ async function bootstrap() {
   // Before the session check, so the controls are live by the time
   // `checkAuth` reveals the desk to a moderator who is already signed in.
   bindSurfaceControls();
+  setupExpansions();
+  setupTopBarShadow();
+  setupMenu("deskMoreBtn", "deskMoreMenu");
+  setupMenu("digestMoreBtn", "digestMoreMenu");
+  setupTooltips();
+  watchExpansionStates();
   // The Yandex handshake returns here carrying its outcome in the fragment,
   // and the cookie it set is already in place -- so this runs before the
   // session check, and the fragment is cleared before the deep-link test

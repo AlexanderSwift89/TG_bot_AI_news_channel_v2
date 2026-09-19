@@ -50,6 +50,15 @@ from app.editorial_settings import (  # noqa: F401 -- the setting keys are re-ex
     EditorialSettings,
 )
 from app.http_client import configure_tls
+from app.job_progress import (
+    STAGE_SAVE,
+    STAGE_SOURCES,
+    STAGES_GENERATE,
+    JobRegistry,
+    job_progress,
+    report_stage,
+    set_result,
+)
 from app.material import (  # noqa: F401 -- MAX_MODERATOR_NOTE_CHARS and normalize_source_links are re-exported
     EDITORIAL_REVIEW_VERDICT_KEYS,
     ENTITY_DIGEST,
@@ -158,12 +167,15 @@ class AINewsService:
         # Held for every conversation with the models, by this class and by the
         # surface adaptation worker alike; see `generating`.
         self.generation_lock = threading.RLock()
+        # Where each long job is, for the console's progress bar
+        # (`app/job_progress.py`); in memory, its own lock.
+        self.jobs = JobRegistry()
         self.sources = SourceClient(settings)
         # Publication to Telegram, Dzen and MAX. A collaborator rather than more
         # methods here: this class is already the largest in the service, and
         # surface publication shares nothing with draft generation but the
         # database handle -- and the generator lock.
-        self.surfaces = SurfaceService(settings, db, generator, generation_lock=self.generation_lock)
+        self.surfaces = SurfaceService(settings, db, generator, generation_lock=self.generation_lock, jobs=self.jobs)
         # One process, one TLS policy: every outbound call reads it from
         # `http_client`, and this constructor is the one place both `app.main`
         # and every test pass through.
@@ -192,7 +204,7 @@ class AINewsService:
         # Covers: the bytes, their binding to a draft or a digest, the history.
         self.covers = CoverStore(settings, db, generator, default_topic=self.resolve_topic_for_date)
         # The Sunday digest: built from the week's public posts, moderated, edited.
-        self.digests = DigestDesk(settings, db, generator, self.surfaces, self.covers, generation_lock=self.generation_lock)
+        self.digests = DigestDesk(settings, db, generator, self.surfaces, self.covers, generation_lock=self.generation_lock, jobs=self.jobs)
         # The rows of `post_drafts`: saved, moved between states, looked up by day.
         self.draft_store = DraftStore(settings, db, self.surfaces)
         # The draft desk: the moderator's actions over a post. A regeneration is
@@ -204,6 +216,7 @@ class AINewsService:
             topic_for_date=self.resolve_topic_for_date,
             deadline_floor=self._daily_moderation_deadline_floor,
             generation_lock=self.generation_lock,
+            jobs=self.jobs,
         )
         # Publication to the site: publish, schedule, unpublish, hide, restore.
         self.publisher = SitePublisher(
@@ -557,6 +570,7 @@ class AINewsService:
     ) -> Draft:
         topic = self.resolve_topic_for_date(scheduled_post_date)
         gnews_query = self._build_gnews_query_for_topic(topic)
+        report_stage(STAGE_SOURCES)
         rss_items = self.sources.fetch_rss(self.settings.rss_urls)
         source_warnings = list(self.sources.fetch_warnings)
         gnews_items = self.sources.fetch_gnews(
@@ -670,6 +684,7 @@ class AINewsService:
                 owner_id=draft_id,
             )
         image_error = self.generator.last_image_error
+        report_stage(STAGE_SAVE)
         prompt_logs = self.generator.drain_prompt_logs()
         image_inherited = False
         if self.settings.image_required and not image_url:
@@ -939,11 +954,17 @@ class AINewsService:
                 raise ValueError(f"daily post is not scheduled for {post_date}")
             manual_day = True
         previous_draft_id = self._existing_daily_draft(post_date)
-        draft_id = self._create_daily_draft(
-            post_date,
-            parent_draft_id=previous_draft_id,
-            extra_metadata={"manual_day_post": "true"} if manual_day else None,
-        )
+        with job_progress(
+            self.jobs, "generate", post_date, STAGES_GENERATE,
+            provider=self.generator.resolve_content_provider(),
+            rounds=self.settings.editorial_review_max_rounds,
+        ):
+            draft_id = self._create_daily_draft(
+                post_date,
+                parent_draft_id=previous_draft_id,
+                extra_metadata={"manual_day_post": "true"} if manual_day else None,
+            )
+            set_result(draft_id=draft_id)
         return {
             "draft_id": draft_id,
             "state": self._draft_state(draft_id),

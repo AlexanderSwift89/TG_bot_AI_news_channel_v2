@@ -39,6 +39,7 @@ from app.calendar_logic import week_key_for_date
 from app.config import Settings
 from app.content_generation import LLM_TEXT_PROVIDERS, generated_by_label
 from app.db import Database, synchronized
+from app.job_progress import STAGES_SURFACE_ADAPT, JobRegistry, job_progress
 from app.material import (
     EDITORIAL_REVIEW_METADATA_KEYS,
     ENTITY_DIGEST,
@@ -276,10 +277,14 @@ class SurfaceService:
         generator: Any,
         *,
         generation_lock: threading.RLock | None = None,
+        jobs: JobRegistry | None = None,
     ) -> None:
         self.settings = settings
         self.db = db
         self.generator = generator
+        # The console's progress registry (`app/job_progress.py`); a manual
+        # "adapt" is one job in it, keyed by material and surface.
+        self.jobs = jobs
         # Automatic adaptation. One worker thread drains `_adapt_queue` in
         # order; `_adapt_jobs` keeps the latest job per material so the
         # console can draw its progress and read what went wrong. `_adapt_call`
@@ -965,7 +970,11 @@ class SurfaceService:
             entity = self._entity_row(entity_kind, entity_key)
             canonical = str(entity["body_ru"])
 
-        with self._adapt_call:
+        with self._adapt_call, job_progress(
+            self.jobs, "surface_adapt", f"{entity_kind}/{entity_key}/{surface_id}",
+            STAGES_SURFACE_ADAPT, provider=str(self.generator.resolve_content_provider()),
+            rounds=int(self.settings.messenger_editorial_review_max_rounds),
+        ):
             self.generator.drain_prompt_logs()
             adapted = self.generator.adapt_for_surface(
                 canonical,

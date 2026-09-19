@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.auth import AuthContext, moderator_account_auth, moderator_auth
 from app.api.deps import get_serializers, get_service, get_settings
-from app.api.errors import moderation_error_status
+from app.api.errors import moderation_error
 from app.api.requests import (
     DraftEditRequest,
     GenerateDraftRequest,
@@ -52,7 +52,7 @@ def _apply_moderation_decision(
         )
     except ValueError as exc:
         detail = str(exc)
-        raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        raise moderation_error(detail) from exc
     return {
         "draft_id": draft_id,
         "request_id": request_id,
@@ -265,11 +265,40 @@ def moderation_prompts_api(
         (draft_id,),
     ).fetchone()
     if row is None:
-        raise HTTPException(status_code=404, detail="draft not found")
+        raise moderation_error("draft not found")
     return {
         "draft_id": row["draft_id"],
         "items": parse_prompt_logs(parse_metadata(row["metadata_json"])),
     }
+
+
+@router.get("/api/moderation/jobs/active", dependencies=[Depends(moderator_auth)])
+def moderation_jobs_active(
+    kind: str | None = Query(default=None),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """The long jobs running now -- a generation, a regeneration, a review --
+    for the console to attach its progress bar to. Read from the in-memory
+    registry with its own lock: it answers while the job holds the
+    generation lock (`tests/test_lock_contention.py`)."""
+
+    return {"jobs": service.jobs.active(kind)}
+
+
+@router.get("/api/moderation/jobs/{kind}/{entity_key:path}", dependencies=[Depends(moderator_auth)])
+def moderation_job_status(
+    kind: str,
+    entity_key: str,
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """One job: its stage, an estimated percent, the result once it is over.
+    Nothing of the material itself -- no prompt, no text -- only the names of
+    stages and the ids the console already holds."""
+
+    snapshot = service.jobs.get(kind, entity_key)
+    if snapshot is None:
+        raise moderation_error("job not found")
+    return snapshot
 
 
 @router.post("/api/moderation/generate")
@@ -287,7 +316,7 @@ def moderation_generate_now(
         )
     except ValueError as exc:
         detail = str(exc)
-        raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        raise moderation_error(detail) from exc
     previous_draft_id = result.get("previous_draft_id") or None
     manual_day_post = result.get("manual_day_post") == "true"
     kind = "manual off-schedule draft" if manual_day_post else "daily draft"
@@ -361,7 +390,7 @@ def moderation_regenerate_image(
         )
     except ValueError as exc:
         detail = str(exc)
-        raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        raise moderation_error(detail) from exc
     return {
         "draft_id": draft_id,
         "request_id": request_id,
@@ -394,7 +423,7 @@ def moderation_regenerate_translation(
         )
     except ValueError as exc:
         detail = str(exc)
-        raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        raise moderation_error(detail) from exc
     return {
         "draft_id": draft_id,
         "request_id": request_id,
@@ -419,7 +448,7 @@ def moderation_draft_images(
         (draft_id,),
     ).fetchone()
     if row is None:
-        raise HTTPException(status_code=404, detail="draft not found")
+        raise moderation_error("draft not found")
     return serializers.cover_history(IMAGE_OWNER_DRAFT, draft_id)
 
 
@@ -451,7 +480,7 @@ def moderation_select_image(
         )
     except ValueError as exc:
         detail = str(exc)
-        raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        raise moderation_error(detail) from exc
     return {
         "draft_id": draft_id,
         "request_id": request_id,
@@ -500,7 +529,7 @@ def moderation_edit_draft(
         )
     except ValueError as exc:
         detail = str(exc)
-        raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        raise moderation_error(detail) from exc
 
     parts: list[str] = []
     if result["body_changed"]:
@@ -553,7 +582,7 @@ def moderation_review_again(
         )
     except ValueError as exc:
         detail = str(exc)
-        raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        raise moderation_error(detail) from exc
     if result["body_changed"]:
         message = (
             f"editorial review ran {result['rounds']} round(s); the Russian text was revised"
@@ -608,25 +637,19 @@ def moderation_publish_now(
         (draft_id,),
     ).fetchone()
     if current is None:
-        raise HTTPException(status_code=404, detail="draft not found")
+        raise moderation_error("draft not found")
     current_state = service.normalize_state(current["state"])
     if current_state == "published":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="publication is already in status 'published'",
-        )
+        raise moderation_error("publication is already in status 'published'")
     post_date = payload.post_date or current["scheduled_post_date"] or date.today().isoformat()
     try:
         # A publication may still have to buy a cover or a translation; the
         # spend ledger names the person who pressed the button, not "unknown".
         state = service.publish_if_approved(draft_id, post_date, actor=auth.audit_actor)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise moderation_error(str(exc)) from exc
     if state != "published":
-        raise HTTPException(
-            status_code=400,
-            detail=f"cannot publish from state '{state}'; approve the draft first",
-        )
+        raise moderation_error(f"cannot publish from state '{state}'; approve the draft first")
     return {"draft_id": draft_id, "state": state, "post_date": post_date}
 
 
@@ -651,7 +674,7 @@ def moderation_schedule(
         )
     except ValueError as exc:
         detail = str(exc)
-        raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        raise moderation_error(detail) from exc
     return {
         "draft_id": draft_id,
         "request_id": request_id,
@@ -685,7 +708,7 @@ def moderation_unschedule(
         )
     except ValueError as exc:
         detail = str(exc)
-        raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        raise moderation_error(detail) from exc
     return {
         "draft_id": draft_id,
         "request_id": request_id,
@@ -710,10 +733,7 @@ def moderation_unpublish(
         state = service.unpublish(draft_id=draft_id, request_id=request_id, actor=auth.audit_actor)
     except ValueError as exc:
         detail = str(exc)
-        raise HTTPException(
-            status_code=moderation_error_status(detail),
-            detail=detail,
-        ) from exc
+        raise moderation_error(detail) from exc
     return {
         "draft_id": draft_id,
         "request_id": request_id,
@@ -737,7 +757,7 @@ def moderation_hide(
         visibility = service.hide(draft_id=draft_id, request_id=request_id, actor=auth.audit_actor)
     except ValueError as exc:
         detail = str(exc)
-        raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        raise moderation_error(detail) from exc
     return {"draft_id": draft_id, "request_id": request_id, "action": "hide", "visibility": visibility}
 
 
@@ -755,7 +775,7 @@ def moderation_restore(
         visibility = service.restore(draft_id=draft_id, request_id=request_id, actor=auth.audit_actor)
     except ValueError as exc:
         detail = str(exc)
-        raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        raise moderation_error(detail) from exc
     return {"draft_id": draft_id, "request_id": request_id, "action": "restore", "visibility": visibility}
 
 

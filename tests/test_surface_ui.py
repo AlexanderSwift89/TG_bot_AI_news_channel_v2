@@ -213,7 +213,7 @@ def test_the_blocked_message_is_localized_and_says_what_to_do(document: str) -> 
     assert "SURFACE_SECRET_KEY" in document
     assert "surfaceStorageMessage()" in document
     # The save dialog wraps the same failure rather than echoing the raw detail.
-    assert 'error.message.includes("SURFACE_SECRET_KEY")' in document
+    assert 'String(error.detail || error.message).includes("SURFACE_SECRET_KEY")' in document
 
 
 def test_publishing_and_retracting_ask_before_acting(document: str) -> None:

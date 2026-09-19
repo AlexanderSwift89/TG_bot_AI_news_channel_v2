@@ -11,11 +11,11 @@ from collections.abc import Callable
 from datetime import date
 from time import time_ns
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 
 from app.api.auth import AuthContext, moderator_account_auth, moderator_auth
 from app.api.deps import get_serializers, get_service
-from app.api.errors import moderation_error_status
+from app.api.errors import moderation_error
 from app.api.requests import DraftEditRequest, ModerationActionRequest, ReviewAgainRequest, SelectCoverRequest
 from app.api.serializers import Serializers
 from app.calendar_logic import week_key_for_date
@@ -82,7 +82,7 @@ def _digest_action_response(
             raise ValueError("unsupported action")
     except ValueError as exc:
         detail = str(exc)
-        raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        raise moderation_error(detail) from exc
     return {
         "request_id": request_id,
         "action": action,
@@ -171,9 +171,7 @@ def _register_digest_rebuild(
             )
         except ValueError as exc:
             detail = str(exc)
-            raise HTTPException(
-                status_code=moderation_error_status(detail), detail=detail
-            ) from exc
+            raise moderation_error(detail) from exc
         return {
             "request_id": request_id,
             "action": action,
@@ -208,7 +206,7 @@ def moderation_digest_select_image(
         )
     except ValueError as exc:
         detail = str(exc)
-        raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        raise moderation_error(detail) from exc
     return {
         "week_key": week_key,
         "request_id": request_id,
@@ -248,7 +246,7 @@ def moderation_digest_edit(
         )
     except ValueError as exc:
         detail = str(exc)
-        raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        raise moderation_error(detail) from exc
 
     parts: list[str] = []
     if result["body_changed"]:
@@ -299,7 +297,7 @@ def moderation_digest_review_again(
         )
     except ValueError as exc:
         detail = str(exc)
-        raise HTTPException(status_code=moderation_error_status(detail), detail=detail) from exc
+        raise moderation_error(detail) from exc
     translation_error = result.get("translation_error", "")
     message = f"editorial review ran {payload.rounds} round(s) over the digest"
     if translation_error:
@@ -328,5 +326,5 @@ def moderation_digest_images(
         (week_key,),
     ).fetchone()
     if row is None:
-        raise HTTPException(status_code=404, detail="digest not found")
+        raise moderation_error("digest not found")
     return serializers.cover_history(IMAGE_OWNER_DIGEST, week_key)
