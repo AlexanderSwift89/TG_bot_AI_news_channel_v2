@@ -42,11 +42,11 @@ jobs:
         run: python scripts/build_frontend.py --api-base-url https://api.example.test
 
   audit:
-    # Advisory: known vulnerabilities in the resolved dependency set. It does
-    # not block a release yet -- the floor is a lock file with hashes (registry
-    # N-28); until then the report is read, not enforced.
+    # Known vulnerabilities in the resolved dependency set. Enforced: the
+    # dependency set is a hashed lock file (registry N-28), so a red run means
+    # a package to bump -- one commit, `build(deps):`, lock re-exported --
+    # not a resolution that drifted on its own.
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
