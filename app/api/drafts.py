@@ -272,6 +272,35 @@ def moderation_prompts_api(
     }
 
 
+@router.get("/api/moderation/jobs/active", dependencies=[Depends(moderator_auth)])
+def moderation_jobs_active(
+    kind: str | None = Query(default=None),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """The long jobs running now -- a generation, a regeneration, a review --
+    for the console to attach its progress bar to. Read from the in-memory
+    registry with its own lock: it answers while the job holds the
+    generation lock (`tests/test_lock_contention.py`)."""
+
+    return {"jobs": service.jobs.active(kind)}
+
+
+@router.get("/api/moderation/jobs/{kind}/{entity_key:path}", dependencies=[Depends(moderator_auth)])
+def moderation_job_status(
+    kind: str,
+    entity_key: str,
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """One job: its stage, an estimated percent, the result once it is over.
+    Nothing of the material itself -- no prompt, no text -- only the names of
+    stages and the ids the console already holds."""
+
+    snapshot = service.jobs.get(kind, entity_key)
+    if snapshot is None:
+        raise moderation_error("job not found")
+    return snapshot
+
+
 @router.post("/api/moderation/generate")
 
 

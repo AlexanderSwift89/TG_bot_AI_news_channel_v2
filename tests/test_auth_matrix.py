@@ -322,7 +322,10 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # reset, the topic plan with reset) moved to the named-moderator gate too.
     # The break-glass path is `/ops/publish-approved`, which publishes only
     # what a person has already approved.
-    assert counts[frozenset({"moderator_auth"})] == 48
+    # 50: the two job-status reads (`/api/moderation/jobs/active`, `/jobs/{kind}/{key}`)
+    # sit with the pipeline status they extend -- the operations token may
+    # watch a generation it started.
+    assert counts[frozenset({"moderator_auth"})] == 50
     # 31 ungated: the public feed, the health probes, the static assets,
     # `/api/images/{image_id}` -- which serves cover bytes (GET and HEAD) and is
     # deliberately open, the cover being part of every published post -- and the

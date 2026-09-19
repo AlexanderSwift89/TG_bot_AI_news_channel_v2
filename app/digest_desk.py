@@ -31,6 +31,15 @@ from app.content_generation import (
 from app.covers import IMAGE_GUIDANCE_METADATA_KEY, IMAGE_OWNER_DIGEST, IMAGE_PROMPT_METADATA_KEY, CoverStore
 from app.db import Database, generating, synchronized
 from app.dedup import unique_source_links
+from app.job_progress import (
+    STAGES_DIGEST_BUILD,
+    STAGES_REGENERATE_IMAGE,
+    STAGES_REGENERATE_TRANSLATION,
+    STAGES_REVIEW,
+    JobRegistry,
+    job_tracked,
+)
+from app.draft_desk import _edit_stages
 from app.material import (
     EDITORIAL_REVIEW_VERDICT_KEYS,
     ENTITY_DIGEST,
@@ -65,6 +74,7 @@ class DigestDesk:
         covers: CoverStore,
         *,
         generation_lock: threading.RLock,
+        jobs: JobRegistry | None = None,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -72,6 +82,7 @@ class DigestDesk:
         self.surfaces = surfaces
         self.covers = covers
         self.generation_lock = generation_lock
+        self.jobs = jobs
 
     @generating
     @usage_scoped("digest")
@@ -474,6 +485,7 @@ class DigestDesk:
 
     @generating
     @usage_scoped("regenerate_digest")
+    @job_tracked("digest_regenerate", key="week_key", stages=STAGES_DIGEST_BUILD)
     def regenerate_weekly_digest(
         self,
         week_key: str,
@@ -509,6 +521,7 @@ class DigestDesk:
 
     @generating
     @usage_scoped("regenerate_digest_image")
+    @job_tracked("digest_regenerate_image", key="week_key", stages=STAGES_REGENERATE_IMAGE)
     @synchronized
     def regenerate_weekly_digest_image(
         self,
@@ -532,6 +545,7 @@ class DigestDesk:
 
     @generating
     @usage_scoped("regenerate_digest_translation")
+    @job_tracked("digest_regenerate_translation", key="week_key", stages=STAGES_REGENERATE_TRANSLATION)
     @synchronized
     def regenerate_weekly_digest_translation(
         self,
@@ -723,6 +737,7 @@ class DigestDesk:
 
     @generating
     @usage_scoped("digest_review")
+    @job_tracked("digest_review", key="week_key", stages=STAGES_REVIEW, rounds="rounds")
     @synchronized
     def review_weekly_digest_again(
         self,
@@ -755,6 +770,7 @@ class DigestDesk:
 
     @generating
     @usage_scoped("digest_edit")
+    @job_tracked("digest_edit_apply", key="week_key", stages=_edit_stages, rounds="rounds")
     @synchronized
     def edit_weekly_digest(
         self,

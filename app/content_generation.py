@@ -62,6 +62,7 @@ from app.generation_profile import (
     resolve_text_params,
     thinking_on_for_call,
 )
+from app.job_progress import report_prompt
 from app.http_client import (
     TRANSIENT_ERROR_MARKERS,
     credential_insecure_retry_allowed,
@@ -1155,6 +1156,9 @@ class ContentGenerator:
             round=round,
         )
         self._prompt_logs.append(entry)
+        # The console's progress bar learns the stage from the same call the
+        # audit trail does; outside a job the report is a no-op.
+        report_prompt(kind, round)
         return entry
 
     def select_items_for_topic(

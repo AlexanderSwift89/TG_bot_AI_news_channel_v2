@@ -26,6 +26,19 @@ from app.content_generation import LLM_TEXT_PROVIDERS, ContentGenerator
 from app.covers import IMAGE_GUIDANCE_METADATA_KEY, IMAGE_OWNER_DRAFT, IMAGE_PROMPT_METADATA_KEY, CoverStore
 from app.db import Database, generating, synchronized
 from app.draft_store import DraftStore
+from app.job_progress import (
+    STAGE_COVER,
+    STAGE_REVIEW,
+    STAGE_SAVE,
+    STAGE_TRANSLATE,
+    STAGES_GENERATE,
+    STAGES_REGENERATE_IMAGE,
+    STAGES_REGENERATE_TRANSLATION,
+    STAGES_REVIEW,
+    JobRegistry,
+    job_progress,
+    job_tracked,
+)
 from app.material import (
     EDITORIAL_REVIEW_VERDICT_KEYS,
     ENTITY_POST,
@@ -47,6 +60,20 @@ from app.time_utils import utc_now_naive
 from app.usage_tracking import usage_owned, usage_scoped
 
 
+def _edit_stages(arguments: dict[str, Any]) -> tuple[str, ...]:
+    """The stages an edit runs, from its flags: only what was asked for is drawn."""
+
+    stages: list[str] = []
+    if arguments.get("run_review"):
+        stages.append(STAGE_REVIEW)
+    if arguments.get("run_review") or (arguments.get("body_ru") and not arguments.get("body_en")):
+        stages.append(STAGE_TRANSLATE)
+    if arguments.get("regenerate_image"):
+        stages.append(STAGE_COVER)
+    stages.append(STAGE_SAVE)
+    return tuple(stages)
+
+
 class DraftDesk:
     """The moderator's actions over a post."""
 
@@ -63,6 +90,7 @@ class DraftDesk:
         topic_for_date: Callable[..., str],
         deadline_floor: Callable[[str], datetime],
         generation_lock: threading.RLock,
+        jobs: JobRegistry | None = None,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -76,6 +104,7 @@ class DraftDesk:
         self.topic_for_date = topic_for_date
         self.deadline_floor = deadline_floor
         self.generation_lock = generation_lock
+        self.jobs = jobs
 
     def ensure_image(self, draft_id: str) -> str:
         """Generate and persist a missing cover before approval or publication."""
@@ -83,6 +112,7 @@ class DraftDesk:
 
     @generating
     @usage_scoped("regenerate_image")
+    @job_tracked("regenerate_image", key="draft_id", stages=STAGES_REGENERATE_IMAGE)
     @synchronized
     def regenerate_draft_image(
         self,
@@ -339,6 +369,7 @@ class DraftDesk:
 
     @generating
     @usage_scoped("edit")
+    @job_tracked("edit_apply", key="draft_id", stages=_edit_stages, rounds="rounds")
     @synchronized
     def edit_draft(
         self,
@@ -558,6 +589,7 @@ class DraftDesk:
 
     @generating
     @usage_scoped("review")
+    @job_tracked("review", key="draft_id", stages=STAGES_REVIEW, rounds="rounds")
     @synchronized
     def review_draft_again(
         self,
@@ -628,6 +660,7 @@ class DraftDesk:
 
     @generating
     @usage_scoped("regenerate_translation")
+    @job_tracked("regenerate_translation", key="draft_id", stages=STAGES_REGENERATE_TRANSLATION)
     @synchronized
     def regenerate_draft_translation(
         self,
@@ -757,6 +790,22 @@ class DraftDesk:
         checked = self._moderate_locked(draft_id, request_id, action, actor, comment_text)
         if "state" in checked:
             return checked  # an already answered request_id
+        with job_progress(
+            self.jobs, "regenerate", draft_id, STAGES_GENERATE,
+            provider=self.generator.resolve_content_provider(),
+            rounds=self.settings.editorial_review_max_rounds,
+        ):
+            return self._moderate_regenerate(draft_id, request_id, action, actor, comment_text, checked)
+
+    def _moderate_regenerate(
+        self,
+        draft_id: str,
+        request_id: str,
+        action: str,
+        actor: str,
+        comment_text: str | None,
+        checked: dict[str, str | None],
+    ) -> dict[str, str | None]:
         new_draft = self._regenerate_from_sources(
             scheduled_post_date=str(checked["target_date"]),
             topic=str(checked["topic"]),
