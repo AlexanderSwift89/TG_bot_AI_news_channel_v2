@@ -946,11 +946,11 @@
         </div>
       </article>
       <aside class="card">
-        <div class="label" data-i18n="topics.scheduleTitle">Расписание недели</div>
+        <div class="md-section-head">
+          <h3 class="md-expansion__title" data-i18n="topics.scheduleTitle">Расписание недели</h3>
+          <span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="topicsScheduleTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="topicsScheduleTip"><p class="md-tooltip__text" data-i18n="topics.weekendNote">Суббота повторяет тему пятницы, воскресенье занято недельным дайджестом.</p><p class="md-tooltip__text" data-i18n="topics.about">Изменения применяются к следующей генерации; уже созданные материалы сохраняют свою тему.</p></div></span>
+        </div>
         <div class="topics-schedule" id="topicsSchedule"></div>
-        <p class="provider-hint" data-i18n="topics.weekendNote">
-          Суббота повторяет тему пятницы, воскресенье занято недельным дайджестом.
-        </p>
         <div class="topics-actions">
           <button class="btn approve" id="saveTopicsBtn" type="button" data-i18n="topics.save">Сохранить план</button>
           <button class="btn" id="resetTopicsBtn" type="button" data-i18n="topics.reset">Вернуть из конфигурации</button>
