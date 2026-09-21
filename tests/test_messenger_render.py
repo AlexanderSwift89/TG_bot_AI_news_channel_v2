@@ -71,14 +71,13 @@ def test_the_site_link_falls_back_when_no_host_is_configured(telegram: TelegramP
 
 # --- The reading link's label follows the material's owner ----------------------
 #
-# Written before `SurfacePayload` had the field (`owner-surfaces-v1`, T1): a
+# Written before `SurfacePayload` had the field (`owner-surfaces-v1`, T1-T2): a
 # moderator's post never reaches the site, so its messenger post links to the
 # technical article page with its own wording, while the administrator's post
 # keeps "Читать на <site>". The label is an input of the renderer, not a rule
 # it derives -- the service decides, the renderer only prints.
 
 
-@pytest.mark.xfail(strict=True, reason="expectation: SurfacePayload.link_label not implemented yet")
 def test_a_link_label_replaces_the_site_wording_on_both_messengers(
     telegram: TelegramPublisher, max_publisher: MaxPublisher
 ) -> None:
@@ -94,14 +93,12 @@ def test_a_link_label_replaces_the_site_wording_on_both_messengers(
         assert "Читать на" not in rendered.text
 
 
-@pytest.mark.xfail(strict=True, reason="expectation: SurfacePayload.link_label not implemented yet")
 def test_an_empty_label_keeps_the_site_wording(telegram: TelegramPublisher) -> None:
     rendered = telegram.render(_payload(POST, link_label=""))
 
     assert ">Читать на ainewsdesk.ru</a>" in rendered.text
 
 
-@pytest.mark.xfail(strict=True, reason="expectation: SurfacePayload.link_label not implemented yet")
 def test_the_label_is_escaped_like_any_other_text(telegram: TelegramPublisher) -> None:
     rendered = telegram.render(_payload(POST, link_label="Читать <полностью> & ещё"))
 

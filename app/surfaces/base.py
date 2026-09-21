@@ -235,6 +235,11 @@ class SurfacePayload:
     # The bare host of the public site ("ainewsdesk.ru"), for the "read on ..."
     # link text. Empty when the site has no public address configured.
     site_host: str = ""
+    # The reading link's text when it is not "read on <site>": a moderator's
+    # post never reaches the site, so its messenger post points at the
+    # technical article page and says so. Empty means the site wording. The
+    # service decides the label by the material's owner; renderers only print.
+    link_label: str = ""
 
 
 @dataclass(slots=True)
