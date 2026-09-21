@@ -129,6 +129,46 @@ IMAGE_PROVIDER_CHOICES = ("auto", "yandexart", "local")
 # and the image-prompt call are identical.
 LLM_TEXT_PROVIDERS = ("deepseek", "gigachat")
 
+
+# The four questions the providers card and the generator both ask, answered
+# from `Settings` and a selection alone. They are functions rather than
+# generator methods because the card must not read the generator: the
+# generator carries whichever owner's selection was applied last, and with
+# several owners that is not the selection of the one looking at the card
+# (`docs/platform/adr/ADR-002-single-generator-owner-settings.md`).
+def content_provider_configured(settings: Settings, provider: str) -> bool:
+    if provider == "deepseek":
+        return bool(settings.deepseek_api_key)
+    if provider == "gigachat":
+        return bool(settings.gigachat_api_key)
+    return provider in CONTENT_PROVIDER_CHOICES
+
+
+def image_provider_configured(settings: Settings, provider: str) -> bool:
+    if provider == "yandexart":
+        return bool(settings.yandex_art_api_key and settings.yandex_art_folder_id)
+    return provider in IMAGE_PROVIDER_CHOICES
+
+
+def resolve_content_provider_for(selection: str | None, settings: Settings) -> str:
+    """Provider for the next text call: the selection, then `.env`, then auto."""
+    chosen = selection or settings.content_provider
+    if chosen in {"deepseek", "gigachat", "local"}:
+        return chosen
+    if settings.deepseek_api_key:
+        return "deepseek"
+    if settings.gigachat_api_key:
+        return "gigachat"
+    return "local"
+
+
+def resolve_image_provider_for(selection: str | None, settings: Settings) -> str:
+    """Provider for the next cover: the selection, then `.env`, then auto."""
+    chosen = selection or settings.image_provider
+    if chosen in {"yandexart", "local"}:
+        return chosen
+    return "yandexart" if image_provider_configured(settings, "yandexart") else "local"
+
 # Chat calls that must not inherit a custom sampling profile. A warm preset with
 # thinking or a tiny max_tokens would otherwise break JSON the editor and the
 # translators have to return, or time out the author call and skip review.
@@ -1102,16 +1142,10 @@ class ContentGenerator:
         return list(self.settings.topic_keywords.get(topic, []))
 
     def content_provider_available(self, provider: str) -> bool:
-        if provider == "deepseek":
-            return bool(self.settings.deepseek_api_key)
-        if provider == "gigachat":
-            return bool(self.settings.gigachat_api_key)
-        return provider in CONTENT_PROVIDER_CHOICES
+        return content_provider_configured(self.settings, provider)
 
     def image_provider_available(self, provider: str) -> bool:
-        if provider == "yandexart":
-            return bool(self.settings.yandex_art_api_key and self.settings.yandex_art_folder_id)
-        return provider in IMAGE_PROVIDER_CHOICES
+        return image_provider_configured(self.settings, provider)
 
     def drain_prompt_logs(self) -> list[dict[str, str]]:
         logs = [entry.as_dict() for entry in self._prompt_logs]
@@ -2515,14 +2549,7 @@ class ContentGenerator:
 
     def resolve_content_provider(self) -> str:
         """Provider for the next text call: moderator choice, then `.env`, then auto."""
-        selection = self.content_provider_override or self.settings.content_provider
-        if selection in {"deepseek", "gigachat", "local"}:
-            return selection
-        if self.settings.deepseek_api_key:
-            return "deepseek"
-        if self.settings.gigachat_api_key:
-            return "gigachat"
-        return "local"
+        return resolve_content_provider_for(self.content_provider_override, self.settings)
 
     def resolve_review_provider(self) -> str:
         """Provider for the editor agent.
@@ -2540,10 +2567,7 @@ class ContentGenerator:
 
     def resolve_image_provider(self) -> str:
         """Provider for the next cover: moderator choice, then `.env`, then auto."""
-        selection = self.image_provider_override or self.settings.image_provider
-        if selection in {"yandexart", "local"}:
-            return selection
-        return "yandexart" if self.image_provider_available("yandexart") else "local"
+        return resolve_image_provider_for(self.image_provider_override, self.settings)
 
     def _generate_via_llm(
         self,

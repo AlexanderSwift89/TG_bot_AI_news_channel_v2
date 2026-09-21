@@ -1,10 +1,19 @@
 """The moderator's settings: what the console changes and the generation reads.
 
 Publication time, language quota, generation providers, tuning presets and
-the weekly topic plan -- five things kept in `runtime_settings`, each with
-its `.env` seed as the fallback, each restored at startup and after every
-save. Moved out of `AINewsService` as written: the most isolated of its
-domains, one table, no network, no material.
+the weekly topic plan -- five things kept in a `SettingsStore`
+(`app/owner_settings.py`; today `runtime_settings`), each with its `.env` seed
+as the fallback, each restored at startup and after every save. Moved out of
+`AINewsService` as written: the most isolated of its domains, one table, no
+network, no material.
+
+This object holds the values; the generator is told them. `load()` reads
+every setting into a field and `apply_to()` pushes the three the generator
+needs -- providers, profile, topic catalogue -- so the cards the console
+shows are computed from what is stored here and never from the generator's
+state. That distinction is invisible with one owner and decisive with
+several: the generator carries whichever owner's selection was applied last
+(`docs/platform/adr/ADR-002-single-generator-owner-settings.md`).
 
 `load()` runs once at startup. Each `update_*` writes its row under `db.lock`
 and re-reads it, so the value in force is always the stored one.
@@ -17,7 +26,14 @@ from typing import TYPE_CHECKING
 
 from app.calendar_logic import draft_generation_time, normalize_publish_time
 from app.config import Settings
-from app.content_generation import CONTENT_PROVIDER_CHOICES, IMAGE_PROVIDER_CHOICES
+from app.content_generation import (
+    CONTENT_PROVIDER_CHOICES,
+    IMAGE_PROVIDER_CHOICES,
+    content_provider_configured,
+    image_provider_configured,
+    resolve_content_provider_for,
+    resolve_image_provider_for,
+)
 from app.db import Database, synchronized
 from app.dedup import MAX_RU_PERCENT, MIN_RU_PERCENT, normalize_ru_percent, ru_percent_from_ratio
 from app.generation_profile import (
@@ -37,6 +53,7 @@ from app.generation_profile import (
     text_parameter_specs,
     validate_profile_payload,
 )
+from app.owner_settings import RuntimeSettingsStore, SettingsStore
 from app.topic_plan import TopicPlan, parse_plan, serialize_plan, validate_plan_payload, weekday_options
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -73,13 +90,23 @@ LANGUAGE_QUOTA_SETTING_KEY = "language_quota"
 
 
 class EditorialSettings:
-    """The five moderator settings, each restored from `runtime_settings` or its `.env` seed."""
+    """The five moderator settings, each restored from the store or its `.env` seed."""
 
-    def __init__(self, settings: Settings, db: Database, generator: "ContentGenerator") -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        db: Database,
+        generator: "ContentGenerator",
+        store: SettingsStore | None = None,
+    ) -> None:
         self.settings = settings
         self.db = db
         self.generator = generator
+        self.store: SettingsStore = store if store is not None else RuntimeSettingsStore(db)
         self._topic_plan: TopicPlan
+        # The provider selection as stored: `None` is "auto", i.e. `.env` decides.
+        self._content_provider: str | None = None
+        self._image_provider: str | None = None
 
     def load(self) -> None:
         """Restore every setting after a restart, in the order they depend on each other.
@@ -93,6 +120,21 @@ class EditorialSettings:
         self._apply_stored_topic_plan()
         self._apply_stored_publish_time()
         self._apply_stored_language_quota()
+
+    def apply_to(self, generator: "ContentGenerator") -> None:
+        """Tell `generator` the three things it reads from here.
+
+        Called after every load and every save, so the generator is never
+        behind the store. With several owners this is what runs at the start
+        of each generation: the generator serves one owner at a time under
+        the generation lock, and this is how it is told which.
+        """
+        generator.set_provider_overrides(
+            content_provider=self._content_provider,
+            image_provider=self._image_provider,
+        )
+        generator.set_generation_profile(self._generation_profile)
+        generator.set_topic_catalogue(self._topic_plan)
 
     @property
     def plan(self) -> TopicPlan:
@@ -109,7 +151,7 @@ class EditorialSettings:
         back to `.env` rather than stopping the service: the scheduler has to keep
         running even if the row was edited by hand into nonsense.
         """
-        stored = self.db.read_runtime_setting(PUBLISH_TIME_SETTING_KEY)
+        stored = self.store.read(PUBLISH_TIME_SETTING_KEY)
         if stored is None:
             self._publish_time = self.settings.publish_time
             return
@@ -129,10 +171,7 @@ class EditorialSettings:
 
     def publication_schedule(self) -> dict[str, object]:
         """Current publication time, where it came from, and what it implies."""
-        row = self.db.conn.execute(
-            "SELECT value, updated_at, updated_by FROM runtime_settings WHERE key = ?",
-            (PUBLISH_TIME_SETTING_KEY,),
-        ).fetchone()
+        row = self.store.row(PUBLISH_TIME_SETTING_KEY)
         return {
             "publish_time": self._publish_time,
             "env_publish_time": self.settings.publish_time,
@@ -152,7 +191,7 @@ class EditorialSettings:
     def update_publish_time(self, value: str, actor: str | None = None) -> dict[str, object]:
         """Persist the publication time for every following day."""
         normalized = normalize_publish_time(value)
-        self.db.write_runtime_setting(PUBLISH_TIME_SETTING_KEY, normalized, actor)
+        self.store.write(PUBLISH_TIME_SETTING_KEY, normalized, actor)
         self._apply_stored_publish_time()
         return self.publication_schedule()
 
@@ -160,10 +199,7 @@ class EditorialSettings:
     def reset_publish_time(self, actor: str | None = None) -> dict[str, object]:
         """Drop the moderator's time and fall back to `PUBLISH_TIME` from `.env`."""
         _ = actor
-        self.db.conn.execute(
-            "DELETE FROM runtime_settings WHERE key = ?", (PUBLISH_TIME_SETTING_KEY,)
-        )
-        self.db.conn.commit()
+        self.store.delete(PUBLISH_TIME_SETTING_KEY)
         self._apply_stored_publish_time()
         return self.publication_schedule()
 
@@ -176,7 +212,7 @@ class EditorialSettings:
         two can never be persisted into a state where they disagree. An unreadable
         stored value falls back to `.env` rather than stopping the service.
         """
-        stored = self.db.read_runtime_setting(LANGUAGE_QUOTA_SETTING_KEY)
+        stored = self.store.read(LANGUAGE_QUOTA_SETTING_KEY)
         if stored is None:
             self._ru_percent = ru_percent_from_ratio(self.settings.ru_ratio)
             return
@@ -202,10 +238,7 @@ class EditorialSettings:
 
     def language_quota(self) -> dict[str, object]:
         """Current quota, where it came from, and what it means for a post."""
-        row = self.db.conn.execute(
-            "SELECT value, updated_at, updated_by FROM runtime_settings WHERE key = ?",
-            (LANGUAGE_QUOTA_SETTING_KEY,),
-        ).fetchone()
+        row = self.store.row(LANGUAGE_QUOTA_SETTING_KEY)
         items = self.settings.items_per_post
         # The same arithmetic `select_items_with_ratio()` performs, so the console
         # promises exactly the split the selector will produce.
@@ -231,7 +264,7 @@ class EditorialSettings:
     def update_language_quota(self, ru_percent: object, actor: str | None = None) -> dict[str, object]:
         """Persist the language quota for every following generation."""
         normalized = normalize_ru_percent(ru_percent)
-        self.db.write_runtime_setting(LANGUAGE_QUOTA_SETTING_KEY, str(normalized), actor)
+        self.store.write(LANGUAGE_QUOTA_SETTING_KEY, str(normalized), actor)
         self._apply_stored_language_quota()
         return self.language_quota()
 
@@ -239,44 +272,56 @@ class EditorialSettings:
     def reset_language_quota(self, actor: str | None = None) -> dict[str, object]:
         """Drop the moderator's quota and fall back to `RU_RATIO`/`EN_RATIO` from `.env`."""
         _ = actor
-        self.db.conn.execute(
-            "DELETE FROM runtime_settings WHERE key = ?", (LANGUAGE_QUOTA_SETTING_KEY,)
-        )
-        self.db.conn.commit()
+        self.store.delete(LANGUAGE_QUOTA_SETTING_KEY)
         self._apply_stored_language_quota()
         return self.language_quota()
 
     # --- Generation providers selected by the moderator -------------------
 
+    @staticmethod
+    def _selection(value: str | None, choices: tuple[str, ...]) -> str | None:
+        """A stored provider choice as the generator understands it: `auto`, an
+        unknown value and an absent row all mean "let `.env` decide"."""
+        return value if value in choices and value != "auto" else None
+
     def _apply_stored_provider_settings(self) -> None:
         """Restore the moderator's provider selection after a restart."""
+        self._content_provider = self._selection(
+            self.store.read(CONTENT_PROVIDER_SETTING_KEY), CONTENT_PROVIDER_CHOICES
+        )
+        self._image_provider = self._selection(
+            self.store.read(IMAGE_PROVIDER_SETTING_KEY), IMAGE_PROVIDER_CHOICES
+        )
         self.generator.set_provider_overrides(
-            content_provider=self.db.read_runtime_setting(CONTENT_PROVIDER_SETTING_KEY),
-            image_provider=self.db.read_runtime_setting(IMAGE_PROVIDER_SETTING_KEY),
+            content_provider=self._content_provider,
+            image_provider=self._image_provider,
         )
 
     def provider_settings(self) -> dict[str, object]:
-        """Current selection, the provider it resolves to, and the available options."""
-        content_selection = self.generator.content_provider_override or "auto"
-        image_selection = self.generator.image_provider_override or "auto"
+        """Current selection, the provider it resolves to, and the available options.
+
+        Computed from this object's fields, not from the generator: the card
+        must show this owner's choice even right after another owner's
+        generation left a different selection on the shared generator.
+        """
         return {
-            "content_provider": content_selection,
-            "image_provider": image_selection,
-            "effective_content_provider": self.generator.resolve_content_provider(),
-            "effective_image_provider": self.generator.resolve_image_provider(),
+            "content_provider": self._content_provider or "auto",
+            "image_provider": self._image_provider or "auto",
+            "effective_content_provider": resolve_content_provider_for(self._content_provider, self.settings),
+            "effective_image_provider": resolve_image_provider_for(self._image_provider, self.settings),
             "env_content_provider": self.settings.content_provider,
             "env_image_provider": self.settings.image_provider,
             "content_options": [
                 {
                     "value": value,
-                    "available": self.generator.content_provider_available(value),
+                    "available": content_provider_configured(self.settings, value),
                 }
                 for value in CONTENT_PROVIDER_CHOICES
             ],
             "image_options": [
                 {
                     "value": value,
-                    "available": self.generator.image_provider_available(value),
+                    "available": image_provider_configured(self.settings, value),
                 }
                 for value in IMAGE_PROVIDER_CHOICES
             ],
@@ -297,7 +342,7 @@ class EditorialSettings:
                     f"unsupported content provider '{content_provider}'; "
                     f"allowed: {', '.join(CONTENT_PROVIDER_CHOICES)}"
                 )
-            if not self.generator.content_provider_available(content_provider):
+            if not content_provider_configured(self.settings, content_provider):
                 raise ValueError(
                     f"content provider '{content_provider}' has no API key configured"
                 )
@@ -307,18 +352,14 @@ class EditorialSettings:
                     f"unsupported image provider '{image_provider}'; "
                     f"allowed: {', '.join(IMAGE_PROVIDER_CHOICES)}"
                 )
-            if not self.generator.image_provider_available(image_provider):
+            if not image_provider_configured(self.settings, image_provider):
                 raise ValueError(
                     f"image provider '{image_provider}' has no API key configured"
                 )
         if content_provider is not None:
-            self.db.write_runtime_setting(
-                CONTENT_PROVIDER_SETTING_KEY, content_provider, actor
-            )
+            self.store.write(CONTENT_PROVIDER_SETTING_KEY, content_provider, actor)
         if image_provider is not None:
-            self.db.write_runtime_setting(
-                IMAGE_PROVIDER_SETTING_KEY, image_provider, actor
-            )
+            self.store.write(IMAGE_PROVIDER_SETTING_KEY, image_provider, actor)
         self._apply_stored_provider_settings()
         return self.provider_settings()
 
@@ -333,7 +374,7 @@ class EditorialSettings:
         decides which network runs, restart or not.
         """
         stored = read_stored_profile(
-            self.db.read_runtime_setting(GENERATION_PROFILE_SETTING_KEY),
+            self.store.read(GENERATION_PROFILE_SETTING_KEY),
             self.settings,
         )
         self._generation_profile = stored.profile
@@ -351,10 +392,7 @@ class EditorialSettings:
 
     def generation_profile(self) -> dict[str, object]:
         """Presets, the standard one, the specs to render them, and provenance."""
-        row = self.db.conn.execute(
-            "SELECT updated_at, updated_by FROM runtime_settings WHERE key = ?",
-            (GENERATION_PROFILE_SETTING_KEY,),
-        ).fetchone()
+        row = self.store.row(GENERATION_PROFILE_SETTING_KEY)
         active = self._generation_profile.active(self.settings)
         return {
             **self._generation_profile.as_dict(),
@@ -414,9 +452,7 @@ class EditorialSettings:
         the same request deleted.
         """
         profile = validate_profile_payload(payload, self.settings, hydrate=True)
-        self.db.write_runtime_setting(
-            GENERATION_PROFILE_SETTING_KEY, serialize_profile(profile), actor
-        )
+        self.store.write(GENERATION_PROFILE_SETTING_KEY, serialize_profile(profile), actor)
         self._apply_stored_generation_profile()
         # Saving may have edited the preset that is currently switched on, and
         # that preset carries the network, so the selection has to follow.
@@ -437,14 +473,10 @@ class EditorialSettings:
             return
         wrote = False
         if active.apply_text:
-            self.db.write_runtime_setting(
-                CONTENT_PROVIDER_SETTING_KEY, active.content_provider, actor
-            )
+            self.store.write(CONTENT_PROVIDER_SETTING_KEY, active.content_provider, actor)
             wrote = True
         if active.apply_image:
-            self.db.write_runtime_setting(
-                IMAGE_PROVIDER_SETTING_KEY, active.image_provider, actor
-            )
+            self.store.write(IMAGE_PROVIDER_SETTING_KEY, active.image_provider, actor)
             wrote = True
         if wrote:
             self._apply_stored_provider_settings()
@@ -475,14 +507,14 @@ class EditorialSettings:
         # written before its key is configured, but switching to one that cannot
         # run would break the next generation with no warning.
         if not candidate.is_default:
-            if candidate.apply_text and not self.generator.content_provider_available(
-                candidate.content_provider
+            if candidate.apply_text and not content_provider_configured(
+                self.settings, candidate.content_provider
             ):
                 raise ValueError(
                     f"content provider '{candidate.content_provider}' has no API key configured"
                 )
-            if candidate.apply_image and not self.generator.image_provider_available(
-                candidate.image_provider
+            if candidate.apply_image and not image_provider_configured(
+                self.settings, candidate.image_provider
             ):
                 raise ValueError(
                     f"image provider '{candidate.image_provider}' has no API key configured"
@@ -491,9 +523,7 @@ class EditorialSettings:
             active_preset_id=wanted,
             presets=list(self._generation_profile.presets),
         )
-        self.db.write_runtime_setting(
-            GENERATION_PROFILE_SETTING_KEY, serialize_profile(updated), actor
-        )
+        self.store.write(GENERATION_PROFILE_SETTING_KEY, serialize_profile(updated), actor)
         self._apply_stored_generation_profile()
         self._apply_preset_providers(actor=actor)
         return self.generation_profile()
@@ -506,10 +536,7 @@ class EditorialSettings:
         reporting that the configuration is what is in effect.
         """
         _ = actor
-        self.db.conn.execute(
-            "DELETE FROM runtime_settings WHERE key = ?", (GENERATION_PROFILE_SETTING_KEY,)
-        )
-        self.db.conn.commit()
+        self.store.delete(GENERATION_PROFILE_SETTING_KEY)
         self._apply_stored_generation_profile()
         return self.generation_profile()
 
@@ -522,17 +549,14 @@ class EditorialSettings:
         no weekly re-approval -- so this runs once at startup and after every save.
         """
         self._topic_plan = parse_plan(
-            self.db.read_runtime_setting(TOPIC_PLAN_SETTING_KEY),
+            self.store.read(TOPIC_PLAN_SETTING_KEY),
             self.settings,
         )
         self.generator.set_topic_catalogue(self._topic_plan)
 
     def topic_plan(self) -> dict[str, object]:
         """Current plan, the weekday rows to render it against, and its provenance."""
-        row = self.db.conn.execute(
-            "SELECT updated_at, updated_by FROM runtime_settings WHERE key = ?",
-            (TOPIC_PLAN_SETTING_KEY,),
-        ).fetchone()
+        row = self.store.row(TOPIC_PLAN_SETTING_KEY)
         return {
             **self._topic_plan.as_dict(),
             "is_custom": row is not None,
@@ -556,9 +580,7 @@ class EditorialSettings:
         never rewrites what has already been published.
         """
         plan = validate_plan_payload(payload)
-        self.db.write_runtime_setting(
-            TOPIC_PLAN_SETTING_KEY, serialize_plan(plan), actor
-        )
+        self.store.write(TOPIC_PLAN_SETTING_KEY, serialize_plan(plan), actor)
         self._apply_stored_topic_plan()
         return self.topic_plan()
 
@@ -569,9 +591,6 @@ class EditorialSettings:
         The stored revision is removed rather than overwritten, so `is_custom`
         goes back to reporting that the configuration is in effect.
         """
-        self.db.conn.execute(
-            "DELETE FROM runtime_settings WHERE key = ?", (TOPIC_PLAN_SETTING_KEY,)
-        )
-        self.db.conn.commit()
+        self.store.delete(TOPIC_PLAN_SETTING_KEY)
         self._apply_stored_topic_plan()
         return self.topic_plan()

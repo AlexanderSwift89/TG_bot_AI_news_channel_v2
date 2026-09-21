@@ -79,6 +79,7 @@ from app.material import (  # noqa: F401 -- MAX_MODERATOR_NOTE_CHARS and normali
     resolve_source_links_json,
 )
 from app.models import Draft, DraftState, RawNewsItem, SourceLink
+from app.owner_settings import OwnerEditorialSettings
 from app.security_audit import (
     EVENT_ACCOUNT_BOOTSTRAPPED,
     EVENT_ACCOUNT_RESET_FROM_ENV,
@@ -207,6 +208,10 @@ class AINewsService:
         # keeps one-line delegates so the routes and the tests read as before.
         self.editorial = EditorialSettings(settings, db, generator)
         self.editorial.load()
+        # The same settings looked up by owner. One set for everyone until
+        # `account_settings` exists; the lookup is the seam the owner model
+        # fills in (`owner-editorial-settings-v1`).
+        self.editorial_by_owner = OwnerEditorialSettings(lambda owner: self.editorial)
         # Covers: the bytes, their binding to a draft or a digest, the history.
         self.covers = CoverStore(settings, db, generator, default_topic=self.resolve_topic_for_date)
         # The Sunday digest: built from the week's public posts, moderated, edited.
@@ -384,6 +389,10 @@ class AINewsService:
             )
 
     # --- The moderator's settings: delegated to `EditorialSettings` -------
+
+    def editorial_for(self, owner_account_id: str | None) -> EditorialSettings:
+        """The editorial settings in force for `owner_account_id`'s material."""
+        return self.editorial_by_owner.for_owner(owner_account_id)
 
     @property
     def publish_time(self) -> str:
