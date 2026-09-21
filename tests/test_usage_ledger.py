@@ -694,6 +694,29 @@ def test_scopes_are_outermost_wins_and_owners_innermost_wins() -> None:
     assert current_owner() == ("none", "")
 
 
+def test_the_paying_account_is_innermost_and_stamped_on_the_record() -> None:
+    """The account is the owner of the material, set by the entry point that
+    resolves it -- so it nests like the owner, not like the actor, and `None`
+    clears rather than inherits."""
+
+    from app.usage_tracking import current_account, stamp_scope, usage_account
+
+    assert current_account() is None
+    with usage_scope(actor="scheduler", trigger="scheduled"):
+        with usage_account("acc-admin"):
+            assert current_account() == "acc-admin"
+            with usage_account("acc-moderator"):
+                record = stamp_scope(UsageRecord(
+                    call_id="c", kind="post_summary", provider="deepseek", model="m", status=STATUS_OK,
+                ))
+                assert (record.actor, record.trigger, record.account_id) == ("scheduler", "scheduled", "acc-moderator")
+            with usage_account(None):
+                assert current_account() is None
+            assert current_account() == "acc-admin"
+    assert current_account() is None
+    assert stamp_scope(UsageRecord(call_id="c", kind="k", provider="p", model="m", status=STATUS_OK)).account_id is None
+
+
 # --- API: who sees what -------------------------------------------------------------
 
 

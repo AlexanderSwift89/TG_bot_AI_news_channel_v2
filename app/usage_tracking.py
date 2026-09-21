@@ -72,6 +72,13 @@ class UsageRecord:
     trigger: str = ""
     owner_kind: str = "none"
     owner_id: str = ""
+    # The account whose material the request was made for -- the one the
+    # spend belongs to. Distinct from `actor` (who clicked, or "scheduler"):
+    # a tick generating a moderator's draft is the scheduler acting, but the
+    # moderator paying. Not yet stored: the ledger column arrives with the
+    # owner dimension of the schema (`owner-schema-v3`), and until then the
+    # field is carried so the scope can be set and read on the same code paths.
+    account_id: str | None = None
     created_at: str = field(default_factory=lambda: utc_now_naive().isoformat())
 
     @property
@@ -84,6 +91,7 @@ class UsageRecord:
 _actor: ContextVar[str | None] = ContextVar("usage_actor", default=None)
 _trigger: ContextVar[str | None] = ContextVar("usage_trigger", default=None)
 _owner: ContextVar[tuple[str, str] | None] = ContextVar("usage_owner", default=None)
+_account: ContextVar[str | None] = ContextVar("usage_account", default=None)
 
 
 @contextmanager
@@ -118,6 +126,24 @@ def usage_owner(owner_kind: str, owner_id: str) -> Iterator[None]:
         _owner.reset(token)
 
 
+@contextmanager
+def usage_account(account_id: str | None) -> Iterator[None]:
+    """Name the account that pays for every request inside. Innermost wins.
+
+    Innermost, like the owner and unlike the actor: the entry point that
+    resolves a material's owner is the one that knows, and it is reached
+    after the request-level scope has already named the actor. `None`
+    clears the account for the block -- a generation that belongs to no one
+    must not inherit an account from an enclosing scope by accident.
+    """
+
+    token = _account.set(account_id)
+    try:
+        yield
+    finally:
+        _account.reset(token)
+
+
 def current_actor() -> str:
     return _actor.get() or ACTOR_UNKNOWN
 
@@ -130,10 +156,15 @@ def current_owner() -> tuple[str, str]:
     return _owner.get() or ("none", "")
 
 
+def current_account() -> str | None:
+    return _account.get()
+
+
 def stamp_scope(record: UsageRecord) -> UsageRecord:
     record.actor = current_actor()
     record.trigger = current_trigger()
     record.owner_kind, record.owner_id = current_owner()
+    record.account_id = current_account()
     return record
 
 
