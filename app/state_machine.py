@@ -103,17 +103,36 @@ def allowed_actions(state: DraftState) -> tuple[str, ...]:
     return ALLOWED_ACTIONS.get(state, ())
 
 
+# The actions that put material on the public site or take it off again.
+# They are listed here rather than derived, because the site is one surface
+# among several and the only one whose access depends on who owns the
+# material: the site is the administrator's showcase, and a moderator's
+# material never reaches it (`openspec/specs/product-decisions.md`, decision 7).
+# Editorial actions -- regenerate, review, edit, the cover -- are not here: a
+# moderator does all of those on their own material.
+SITE_ACTIONS: frozenset[str] = frozenset(
+    {"publish", "unpublish", "hide", "restore", "schedule", "unschedule"}
+)
+
+
 def allowed_publication_actions(
     state: DraftState,
     visibility: str | None,
     *,
     scheduled: bool = False,
+    site_allowed: bool = True,
 ) -> tuple[str, ...]:
     """Apply the visibility rules shared by daily posts and weekly digests.
 
     `scheduled` tells whether the publication currently carries a manual publish
     moment. Cancelling it must stay reachable in every visibility, otherwise a
     hidden or republished material could keep an armed timer no one can disarm.
+
+    `site_allowed` says whether the material may go to the public site at all.
+    When it may not, `SITE_ACTIONS` are removed after every other rule has been
+    applied -- including `unschedule`, because such material is never armed for
+    the site in the first place. The console draws its buttons from this list,
+    so the rule lives here once instead of in every route and in the browser.
     """
     actions = set(allowed_actions(state))
     if visibility == "hidden":
@@ -132,6 +151,8 @@ def allowed_publication_actions(
         actions.add("hide")
     if scheduled:
         actions.add("unschedule")
+    if not site_allowed:
+        actions -= SITE_ACTIONS
     return tuple(sorted(actions))
 
 
@@ -145,8 +166,16 @@ def actions_for_state(state: str) -> tuple[str, ...]:
     return allowed_actions(normalize_state(state))
 
 
-def actions_for_publication(state: str, visibility: str | None, *, scheduled: bool = False) -> tuple[str, ...]:
-    return allowed_publication_actions(normalize_state(state), visibility, scheduled=scheduled)
+def actions_for_publication(
+    state: str,
+    visibility: str | None,
+    *,
+    scheduled: bool = False,
+    site_allowed: bool = True,
+) -> tuple[str, ...]:
+    return allowed_publication_actions(
+        normalize_state(state), visibility, scheduled=scheduled, site_allowed=site_allowed
+    )
 
 
 def transition_state(current: DraftState, target: DraftState) -> DraftState:

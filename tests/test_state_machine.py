@@ -2,7 +2,13 @@ from __future__ import annotations
 
 import pytest
 
-from app.state_machine import can_transition, ensure_transition
+from app.state_machine import (
+    SITE_ACTIONS,
+    actions_for_publication,
+    allowed_publication_actions,
+    can_transition,
+    ensure_transition,
+)
 
 
 def test_nominal_transition_chain() -> None:
@@ -14,3 +20,39 @@ def test_nominal_transition_chain() -> None:
 def test_invalid_transition_raises() -> None:
     with pytest.raises(ValueError):
         ensure_transition("draft_created", "published")
+
+
+@pytest.mark.parametrize(
+    ("state", "visibility", "scheduled"),
+    [
+        ("approved", None, False),
+        ("approved", None, True),
+        ("published", "public", False),
+        ("published", "hidden", True),
+        ("published", "unpublished", False),
+        ("awaiting_moderation", None, False),
+        ("rejected", None, False),
+    ],
+)
+def test_site_actions_are_removed_only_when_the_site_is_not_allowed(state, visibility, scheduled) -> None:
+    """Material that may not reach the site keeps every editorial action and
+    loses exactly the site ones -- the same list in every state and visibility."""
+
+    with_site = set(allowed_publication_actions(state, visibility, scheduled=scheduled))
+    without_site = set(allowed_publication_actions(state, visibility, scheduled=scheduled, site_allowed=False))
+    assert without_site == with_site - SITE_ACTIONS
+    assert not (without_site & SITE_ACTIONS)
+    assert without_site >= with_site - SITE_ACTIONS
+
+
+def test_the_default_keeps_the_site_actions() -> None:
+    assert "publish" in allowed_publication_actions("approved", None)
+    assert "hide" in allowed_publication_actions("published", "public")
+    assert "restore" in allowed_publication_actions("published", "hidden")
+    assert "unschedule" in allowed_publication_actions("approved", None, scheduled=True)
+
+
+def test_the_string_entry_point_forwards_site_allowed() -> None:
+    assert "publish" not in actions_for_publication("approved", None, site_allowed=False)
+    assert "approve" in actions_for_publication("awaiting_moderation", None, site_allowed=False)
+    assert "edit" in actions_for_publication("published", "hidden", site_allowed=False)
