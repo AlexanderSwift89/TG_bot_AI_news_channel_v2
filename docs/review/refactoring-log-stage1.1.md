@@ -355,3 +355,27 @@ callable'ами от фасада, потому что генерацию дня
 `:root[data-theme="dark"]`, но ничего его не включает. Ни одно правило ниже блока не тронуто — визуальный
 дифф нулевой (стенд, лента). Смысл ролей и правила применения — `docs/design/material-guide.ru.md`.
 Защищают: `tests/test_material_console_gates.py`, `tests/test_frontend_gates.py`, UI-тесты.
+
+### Волна 1 этапа «Платформа» — швы владельца (без изменения поведения) — `owner-*`
+
+План — `docs/platform/plan-owner-model.md`, реестр — `docs/platform/00-registry.md`. Восемь коммитов
+в ветке `platform`, каждый — под своим change: (1.1) `tests/snapshots/schema_v2.sql` + гейт дрейфа
+`test_schema_snapshot.py` — форма БД до миграции v3; (1.4) `SITE_ACTIONS` и `site_allowed` в
+`allowed_publication_actions` — умолчание не меняет ответов; (1.7) `usage_account()` / `current_account()`
+и `UsageRecord.account_id` — владелец расхода в контексте, в базу пока не пишется; (1.5)
+`SurfacePayload.link_label` — тесты рендера вперёд (`xfail(strict)`), пустая подпись = прежний текст;
+(1.8) `material.digest_material_key(week_key)` (= `week_key`) — обложки, события, адаптация и история
+обложек дайджеста идут через одну функцию; (1.6) `run_scheduler_tick` = общие шаги + `_scheduled_owners()`
++ `_tick_for_owner(...)`, результат для единственного владельца байт-в-байт прежний, `admin_account_id`,
+`last_pipeline_error` — словарь по владельцу за property; (1.3) `EditorialSettings` хранит значения и
+`apply_to(generator)`, хранилище — `SettingsStore` (`app/owner_settings.py`), карточки — из своих полей
+через чистые `resolve_content_provider_for` / `content_provider_configured` и image-двойники,
+`OwnerEditorialSettings.for_owner` / `service.editorial_for(owner)` — один набор для всех; (1.2)
+`app/api/owner_scope.py` — `OwnerScope`, `resolve_owner_scope`, `owner_scope_for(gate)` (имя без `_auth`,
+инвентарь матрицы прав не меняется), «owner not found» → 404 `not_found`.
+
+Ловушки: `include_router` кладёт маршруты в `original_router` (тест `owner_scope` ищет через
+`_all_routes`); длинный Python-heredoc в Bash не проходит — скрипт правок пишется в файл.
+Защищают: весь набор (1500 зелёных на 2026-09-22), `test_owner_settings.py`, `test_owner_scope.py`,
+`test_schema_snapshot.py`. **Не сделано:** маршруты не берут `scope` параметром — это шаг T3
+`owner-scoped-desk-v1`, вместе с фильтрами по владельцу и матрицей изоляции.

@@ -4,7 +4,7 @@
 
 ## Снимок формы v2 (волна 1, `main`)
 
-- [ ] T1. `tests/snapshots/schema_v2.sql` и `tests/test_schema_snapshot.py`: `SELECT type, name, tbl_name, sql
+- [x] T1. `tests/snapshots/schema_v2.sql` и `tests/test_schema_snapshot.py`: `SELECT type, name, tbl_name, sql
       FROM sqlite_schema ORDER BY name` свежей базы после `init_schema()` равен снимку. Роль 12.
       Проверка: новый тест зелёный; снимок используется фикстурой T3.
 

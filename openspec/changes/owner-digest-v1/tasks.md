@@ -2,8 +2,8 @@
 
 ## Волна 1 (`main`, поведение прежнее)
 
-- [ ] T1. `digest_id` как вычисляемый алиас `week_key`: `_digest_row` возвращает `digest_id`, внутренние
-      вызовы (`load_material`, события, обложки, адаптация) идут через `row["digest_id"]`. Роль 6.
+- [x] T1. `material.digest_material_key(week_key)` (= `week_key` сегодня): обложки, события `digest:<key>`,
+      адаптация и история обложек идут через него; `_digest_row` отдаёт `digest_id`. Роль 6.
       Проверка: тесты дайджеста без правок.
 
 ## Волна 3 (`platform`, после `owner-schema-v3`)

@@ -2,7 +2,7 @@
 
 ## Волна 1 (`main`, поведение прежнее)
 
-- [ ] T1. `app/owner_settings.py`: протокол `SettingsStore`, реализация над `runtime_settings`.
+- [x] T1. `app/owner_settings.py`: протокол `SettingsStore`, реализация над `runtime_settings`.
       `EditorialSettings`: `load()` в поля, `apply_to(generator)`, карточки из полей (`resolve_provider`,
       `effective_text_preset` — чистые функции). Реестр `OwnerEditorialSettings.for_owner` с одним владельцем;
       `service.editorial_for(owner_id)`. Роли 6, 8. Проверка: тесты настроек без правок; юнит-тесты хранилища.

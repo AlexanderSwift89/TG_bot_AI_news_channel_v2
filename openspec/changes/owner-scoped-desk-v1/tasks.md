@@ -2,11 +2,11 @@
 
 ## Волна 1 (`main`, поведение прежнее)
 
-- [ ] T1. `app/api/owner_scope.py`: `OwnerScope`, `owner_scope_for(gate)` (имя без `_auth`); `service.admin_account_id`.
-      Маршруты `drafts/digests/settings/surfaces/usage` получают `scope` параметром, резолвится только
-      администратор. Роль 5. Проверка: `tests/test_owner_scope.py`; счётчики `test_auth_matrix.py` не меняются.
-- [ ] T2. `state_machine.allowed_publication_actions(..., site_allowed=True)`; сериализаторы передают `True`.
-      Роль 5. Проверка: `tests/test_state_machine.py` (параметризация по `site_allowed`).
+- [x] T1. `app/api/owner_scope.py`: `OwnerScope`, `resolve_owner_scope`, `owner_scope_for(gate)` (имя без `_auth`);
+      `service.admin_account_id`. Маршруты берут `scope` параметром в T3 — вместе с фильтрами, которые его читают,
+      под матрицей изоляции. Роль 5. Проверка: `tests/test_owner_scope.py`; счётчики `test_auth_matrix.py` не изменились.
+- [x] T2. `state_machine.allowed_publication_actions(..., site_allowed=True)` и `SITE_ACTIONS`; сериализаторы
+      передают умолчание. Роль 5. Проверка: `tests/test_state_machine.py` (параметризация по `site_allowed`).
 
 ## Волна 3 (`platform`)
 

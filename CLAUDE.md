@@ -31,6 +31,9 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   `draft_store.py` (строки черновика), `draft_desk.py` (действия над постом), `digest_desk.py`
   (воскресный дайджест), `site_publisher.py` (публикация на сайт), `surface_service.py` (каналы).
   Общее для столов — `material.py` (кодек `metadata_json`, лимиты формы, события) и `state_machine.py`.
+  Владелец материала (этап «Платформа», `docs/platform/00-registry.md`): `app/api/owner_scope.py` — чей
+  материал запрос; `app/owner_settings.py` — хранилище настроек и их набор по владельцу; в `service.py` —
+  `admin_account_id`, `editorial_for(owner)`, `_tick_for_owner`.
   Прогресс длительных задач — `job_progress.py` (реестр в памяти, отчёт стадий из `_log_prompt`,
   `GET /api/moderation/jobs/*`); визуальные правила кабинета — `docs/design/material-guide.ru.md`.
 - Замки: `db.lock` — только база; `generation_lock` — каждый разговор с моделями (`@generating`,

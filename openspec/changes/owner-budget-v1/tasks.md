@@ -2,7 +2,7 @@
 
 ## Волна 1 (`main`, поведение прежнее)
 
-- [ ] T1. `usage_tracking.py`: contextvar `_account`, `usage_account()`, `current_account()`, `stamp_scope`;
+- [x] T1. `usage_tracking.py`: contextvar `_account`, `usage_account()`, `current_account()`, `stamp_scope`;
       `UsageRecord.account_id` (пока не сохраняется в базу). Роль 6.
       Проверка: `tests/test_usage_ledger.py` — случай «владелец расхода устанавливается внешним контекстом».
 

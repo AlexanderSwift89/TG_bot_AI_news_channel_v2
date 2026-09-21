@@ -4,9 +4,9 @@
 
 ## Волна 1 (`main`, поведение прежнее)
 
-- [ ] T1. Тесты рендера вперёд: пустой `link_label` → текст как сегодня (`test_messenger_render.py`,
-      `test_max_render.py`, `test_telegram_render.py`). Роль 12.
-- [ ] T2. `SurfacePayload.link_label: str = ""`; `messenger.py` подставляет подпись при непустом значении. Роль 6.
+- [x] T1. Тесты рендера вперёд (`xfail(strict)` → сняты вместе с кодом): подпись вместо «Читать на …», пустая
+      подпись → текст как сегодня, экранирование (`test_messenger_render.py`). Роль 12.
+- [x] T2. `SurfacePayload.link_label: str = ""`; `messenger.py` подставляет подпись при непустом значении. Роль 6.
 
 ## Волна 4 (`platform`)
 

@@ -2,8 +2,9 @@
 
 ## Волна 1 (`main`, поведение прежнее)
 
-- [ ] T1. `run_scheduler_tick` = общие шаги + `_tick_for_owner(owner, now_local, allow_generation)`; цикл по
-      `[admin]`; `last_pipeline_error` → словарь по владельцу с property-шимом. Роль 6.
+- [x] T1. `run_scheduler_tick` = общие шаги + `_scheduled_owners()` + `_tick_for_owner(owner, now_local,
+      scheduled_published=…)`; цикл по `[admin]`; `last_pipeline_error` → словарь по владельцу с property-шимом;
+      `admin_account_id`. Роль 6.
       Проверка: `test_scheduler_tick.py`, `test_manual_saturday_post.py`, `test_scheduled_publication.py`,
       `test_manual_draft_generation.py` — без правок.
 
