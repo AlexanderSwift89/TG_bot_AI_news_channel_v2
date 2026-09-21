@@ -69,6 +69,45 @@ def test_the_site_link_falls_back_when_no_host_is_configured(telegram: TelegramP
     assert ">Читать на сайте</a>" in rendered.text
 
 
+# --- The reading link's label follows the material's owner ----------------------
+#
+# Written before `SurfacePayload` had the field (`owner-surfaces-v1`, T1): a
+# moderator's post never reaches the site, so its messenger post links to the
+# technical article page with its own wording, while the administrator's post
+# keeps "Читать на <site>". The label is an input of the renderer, not a rule
+# it derives -- the service decides, the renderer only prints.
+
+
+@pytest.mark.xfail(strict=True, reason="expectation: SurfacePayload.link_label not implemented yet")
+def test_a_link_label_replaces_the_site_wording_on_both_messengers(
+    telegram: TelegramPublisher, max_publisher: MaxPublisher
+) -> None:
+    payload = _payload(
+        POST,
+        public_url="https://api.test/news/2026-09-07-abcdef12",
+        link_label="Читать полностью",
+    )
+
+    for publisher in (telegram, max_publisher):
+        rendered = publisher.render(payload)
+        assert '<a href="https://api.test/news/2026-09-07-abcdef12">Читать полностью</a>' in rendered.text
+        assert "Читать на" not in rendered.text
+
+
+@pytest.mark.xfail(strict=True, reason="expectation: SurfacePayload.link_label not implemented yet")
+def test_an_empty_label_keeps_the_site_wording(telegram: TelegramPublisher) -> None:
+    rendered = telegram.render(_payload(POST, link_label=""))
+
+    assert ">Читать на ainewsdesk.ru</a>" in rendered.text
+
+
+@pytest.mark.xfail(strict=True, reason="expectation: SurfacePayload.link_label not implemented yet")
+def test_the_label_is_escaped_like_any_other_text(telegram: TelegramPublisher) -> None:
+    rendered = telegram.render(_payload(POST, link_label="Читать <полностью> & ещё"))
+
+    assert ">Читать &lt;полностью&gt; &amp; ещё</a>" in rendered.text
+
+
 def test_theses_are_separated_by_a_blank_line(telegram: TelegramPublisher) -> None:
     rendered = telegram.render(_payload(POST))
 
