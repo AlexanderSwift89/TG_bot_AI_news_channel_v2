@@ -40,8 +40,17 @@ def _approved_draft(service: AINewsService, now: datetime) -> str:
     return draft_id
 
 
-def _client(settings: Settings, service: AINewsService) -> TestClient:
-    return TestClient(build_app(settings=settings, service=service))
+def _client(settings: Settings, service: AINewsService, signed_client=None) -> TestClient:
+    """A client for the API. Signed in as the administrator when asked.
+
+    Arming a publication of the site is an administrator's action now -- the
+    site is their showcase (`owner-scoped-desk-v1`) -- so the shared operations
+    token no longer reaches `schedule` and `unschedule`. The unsigned client is
+    kept for the test that pins what an anonymous caller gets.
+    """
+
+    app = build_app(settings=settings, service=service)
+    return signed_client(app, service) if signed_client is not None else TestClient(app)
 
 
 def _auth(settings: Settings) -> dict[str, str]:
@@ -334,9 +343,9 @@ def test_the_schedule_is_recorded_in_the_moderation_history(service: AINewsServi
 
 
 def test_api_schedules_and_cancels_a_publication(
-    settings: Settings, service: AINewsService
+    settings: Settings, service: AINewsService, signed_client
 ) -> None:
-    client = _client(settings, service)
+    client = _client(settings, service, signed_client)
     draft_id = _approved_draft(service, _local(service, 2026, 8, 3, 6, 30))
     moment = _tomorrow_local(settings)
 
@@ -370,9 +379,9 @@ def test_api_schedules_and_cancels_a_publication(
 
 
 def test_api_rejects_an_unparsable_or_past_moment(
-    settings: Settings, service: AINewsService
+    settings: Settings, service: AINewsService, signed_client
 ) -> None:
-    client = _client(settings, service)
+    client = _client(settings, service, signed_client)
     draft_id = _approved_draft(service, _local(service, 2026, 8, 3, 6, 30))
 
     unparsable = client.post(
@@ -392,9 +401,9 @@ def test_api_rejects_an_unparsable_or_past_moment(
 
 
 def test_api_refuses_to_schedule_a_draft_that_is_not_approved(
-    settings: Settings, service: AINewsService
+    settings: Settings, service: AINewsService, signed_client
 ) -> None:
-    client = _client(settings, service)
+    client = _client(settings, service, signed_client)
     draft_id = service.generate_daily_draft_now(
         now=_local(service, 2026, 8, 3, 6, 30)
     )["draft_id"]
@@ -409,9 +418,9 @@ def test_api_refuses_to_schedule_a_draft_that_is_not_approved(
 
 
 def test_api_reports_a_missing_schedule_as_a_conflict(
-    settings: Settings, service: AINewsService
+    settings: Settings, service: AINewsService, signed_client
 ) -> None:
-    client = _client(settings, service)
+    client = _client(settings, service, signed_client)
     draft_id = _approved_draft(service, _local(service, 2026, 8, 3, 6, 30))
 
     response = client.post(
@@ -437,9 +446,9 @@ def test_schedule_endpoints_require_moderator_authorization(
 
 
 def test_release_control_shows_the_chosen_publication_time(
-    settings: Settings, service: AINewsService
+    settings: Settings, service: AINewsService, signed_client
 ) -> None:
-    client = _client(settings, service)
+    client = _client(settings, service, signed_client)
     draft_id = _approved_draft(service, _local(service, 2026, 8, 3, 6, 30))
     moment = _tomorrow_local(settings)
     client.post(

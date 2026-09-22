@@ -325,7 +325,11 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # 50: the two job-status reads (`/api/moderation/jobs/active`, `/jobs/{kind}/{key}`)
     # sit with the pipeline status they extend -- the operations token may
     # watch a generation it started.
-    assert counts[frozenset({"moderator_auth"})] == 50
+    # 46: the site is the administrator's showcase (`owner-scoped-desk-v1`), so
+    # `restore`, `schedule` and `unschedule` of a post and `restore` of a digest
+    # moved to the administrator gate. What stays here is editorial: rejecting,
+    # reopening, regenerating, reviewing, reading the desk.
+    assert counts[frozenset({"moderator_auth"})] == 46
     # 31 ungated: the public feed, the health probes, the static assets,
     # `/api/images/{image_id}` -- which serves cover bytes (GET and HEAD) and is
     # deliberately open, the cover being part of every published post -- and the
@@ -344,12 +348,20 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # routes rather than with the editorial ones -- and `admin_auth` refuses
     # the shared operations token, which is the property `test_surface_api.py`
     # pins directly.
-    assert counts[frozenset({"account_auth", "admin_auth"})] == 16
+    # 26 = 16 plus the ten site actions: `publish`, `unpublish`, `hide`,
+    # `restore`, `schedule` and `unschedule` of a post, and `publish`,
+    # `unpublish`, `hide`, `restore` of a digest. Only the administrator's own
+    # material may go on the site, and the service refuses anybody else's with
+    # `site_not_allowed`, so the gate and the refusal answer different questions.
+    assert counts[frozenset({"account_auth", "admin_auth"})] == 26
     # The four spend reads (tiles, summary, chart series, rates) are the first
     # routes on the named-moderator gate: a moderator sees their own bill, the
     # ownerless operations token sees none. 26 = 10 plus the sixteen tier-2
     # routes named above.
-    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 26
+    # 20: six of those tier-2 routes are site actions and are now the
+    # administrator's (`publish`, `unpublish`, `hide` of a post and of a digest).
+    # `approve` and `edit` stay: deciding the text is good is the owner's.
+    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 20
 
 
 def test_the_admin_gate_always_carries_its_base_gate(app) -> None:

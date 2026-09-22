@@ -265,7 +265,6 @@ def test_the_administrator_reads_a_moderators_desk_by_owner(owners, sample_raw_i
     assert listed[0]["owner"]["login"] == "editor.two"
 
 
-@pytest.mark.xfail(strict=True, reason="expectation: site actions are not admin-only yet")
 def test_publishing_to_the_site_is_the_administrators_alone(owners, sample_raw_items) -> None:
     mine = _draft_of(owners.service, sample_raw_items, owners.one.account_id)
     owners.service.moderate(mine, request_id="approve-own", action="approve", actor="moderator:editor.one")

@@ -12,7 +12,7 @@ from time import time_ns
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from app.api.auth import AuthContext, moderator_account_auth, moderator_auth
+from app.api.auth import AuthContext, admin_auth, moderator_account_auth, moderator_auth
 from app.api.deps import get_serializers, get_service, get_settings
 from app.api.errors import moderation_error
 from app.api.owner_scope import (
@@ -104,6 +104,8 @@ def own_draft_signed(
     service: AINewsService = Depends(get_service),
 ) -> None:
     require_own_material(service, scope, service.draft_store.owner_of(draft_id))
+
+
 DESK_STATE_FILTER = "d.state IN ({})".format(", ".join("?" for _ in DESK_STATES))
 
 
@@ -669,13 +671,13 @@ def moderation_reopen(
     return _apply_moderation_decision(service, draft_id=draft_id, action="reopen", payload=payload, auth=auth)
 
 
-@router.post("/api/moderation/{draft_id}/publish", dependencies=[Depends(own_draft_signed)])
+@router.post("/api/moderation/{draft_id}/publish", dependencies=[Depends(admin_auth)])
 
 
 def moderation_publish_now(
     draft_id: str,
     payload: PublishNowRequest,
-    auth: AuthContext = Depends(moderator_account_auth),
+    auth: AuthContext = Depends(admin_auth),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     current = service.db.conn.execute(
@@ -699,13 +701,13 @@ def moderation_publish_now(
     return {"draft_id": draft_id, "state": state, "post_date": post_date}
 
 
-@router.post("/api/moderation/{draft_id}/schedule", dependencies=[Depends(own_draft)])
+@router.post("/api/moderation/{draft_id}/schedule", dependencies=[Depends(admin_auth)])
 
 
 def moderation_schedule(
     draft_id: str,
     payload: SchedulePublicationRequest,
-    auth: AuthContext = Depends(moderator_auth),
+    auth: AuthContext = Depends(admin_auth),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     """Arm a manual publication moment instead of waiting for `PUBLISH_TIME`."""
@@ -734,13 +736,13 @@ def moderation_schedule(
     }
 
 
-@router.post("/api/moderation/{draft_id}/unschedule", dependencies=[Depends(own_draft)])
+@router.post("/api/moderation/{draft_id}/unschedule", dependencies=[Depends(admin_auth)])
 
 
 def moderation_unschedule(
     draft_id: str,
     payload: ModerationActionRequest,
-    auth: AuthContext = Depends(moderator_auth),
+    auth: AuthContext = Depends(admin_auth),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     """Disarm the manual publication moment; the post stays approved."""
@@ -765,13 +767,13 @@ def moderation_unschedule(
     }
 
 
-@router.post("/api/moderation/{draft_id}/unpublish", dependencies=[Depends(own_draft_signed)])
+@router.post("/api/moderation/{draft_id}/unpublish", dependencies=[Depends(admin_auth)])
 
 
 def moderation_unpublish(
     draft_id: str,
     payload: UnpublishRequest,
-    auth: AuthContext = Depends(moderator_account_auth),
+    auth: AuthContext = Depends(admin_auth),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     request_id = payload.request_id or f"web-unpublish-{time_ns()}"
@@ -789,13 +791,13 @@ def moderation_unpublish(
     }
 
 
-@router.post("/api/moderation/{draft_id}/hide", dependencies=[Depends(own_draft_signed)])
+@router.post("/api/moderation/{draft_id}/hide", dependencies=[Depends(admin_auth)])
 
 
 def moderation_hide(
     draft_id: str,
     payload: ModerationActionRequest,
-    auth: AuthContext = Depends(moderator_account_auth),
+    auth: AuthContext = Depends(admin_auth),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     request_id = payload.request_id or f"web-hide-{time_ns()}"
@@ -807,13 +809,13 @@ def moderation_hide(
     return {"draft_id": draft_id, "request_id": request_id, "action": "hide", "visibility": visibility}
 
 
-@router.post("/api/moderation/{draft_id}/restore", dependencies=[Depends(own_draft)])
+@router.post("/api/moderation/{draft_id}/restore", dependencies=[Depends(admin_auth)])
 
 
 def moderation_restore(
     draft_id: str,
     payload: ModerationActionRequest,
-    auth: AuthContext = Depends(moderator_auth),
+    auth: AuthContext = Depends(admin_auth),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     request_id = payload.request_id or f"web-restore-{time_ns()}"

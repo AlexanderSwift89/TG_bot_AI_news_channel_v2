@@ -238,6 +238,7 @@ class AINewsService:
         self.publisher = SitePublisher(
             settings, db, self.covers, self.digests, self.draft_store,
             ensure_translation=self.drafts.ensure_translation, generation_lock=self.generation_lock,
+            site_owner=lambda: self.admin_account_id,
         )
         self._bootstrap_moderator_account()
         self._adopt_ownerless_material()
@@ -281,6 +282,37 @@ class AINewsService:
             self.db.conn.commit()
         if adopted:
             logger.info("adopted %d ownerless rows for the administrator", adopted)
+        self._enforce_showcase_owner()
+
+    def _enforce_showcase_owner(self) -> None:
+        """Take any digest that is not the administrator's off the public site.
+
+        There should be none: publication refuses such material, and a moderator
+        cannot reach the route at all. It runs anyway, once per start, because
+        the showcase is the one place where a wrong row is visible to readers --
+        and a row written by a version that did not know the rule would stay
+        there forever otherwise.
+        """
+
+        owner = self.admin_account_id
+        if owner is None:
+            return
+        with self.db.lock:
+            cursor = self.db.conn.execute(
+                """
+                UPDATE weekly_summaries
+                SET visibility = 'unpublished'
+                WHERE visibility = 'public'
+                  AND owner_account_id IS NOT NULL
+                  AND owner_account_id != ?
+                """,
+                (owner,),
+            )
+            self.db.conn.commit()
+        if cursor.rowcount:
+            logger.warning(
+                "took %d digest(s) of another owner off the public site", cursor.rowcount
+            )
 
     def _store_usage(self, record: UsageRecord) -> None:
         with self.db.lock:
@@ -1434,7 +1466,9 @@ class AINewsService:
             return None
         if self._is_post_published_for_date(post_date):
             return {"action": "already_published"}
-        draft_id = self._approved_daily_draft(post_date)
+        # The site's day is the administrator's day: a moderator's approved
+        # draft of the same date is not a candidate for the showcase.
+        draft_id = self._approved_daily_draft(post_date, self.admin_account_id)
         if draft_id is None:
             return None
         outcome: dict[str, str] = {"draft_id": draft_id, "state": "approved"}

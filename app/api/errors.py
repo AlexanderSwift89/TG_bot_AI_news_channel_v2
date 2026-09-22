@@ -31,6 +31,9 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
     (lambda d: d.startswith("action ") and " is unavailable for status " in d, status.HTTP_409_CONFLICT, "action_unavailable"),
     (lambda d: d.startswith("daily post is not scheduled"), status.HTTP_409_CONFLICT, "day_not_scheduled"),
     (lambda d: d.startswith("material is not approved"), status.HTTP_409_CONFLICT, "material_not_approved"),
+    # The site is the administrator's showcase: their own material goes on it,
+    # a moderator's never does (`openspec/specs/product-decisions.md`, 7).
+    (lambda d: d.startswith("site publication is available"), status.HTTP_409_CONFLICT, "site_not_allowed"),
     (lambda d: d.startswith("surface publication is claimed"), status.HTTP_409_CONFLICT, "publication_claimed"),
     (lambda d: d.startswith("week_key must"), status.HTTP_422_UNPROCESSABLE_CONTENT, "week_key_invalid"),
     (lambda d: d.startswith("publish time must") or d.startswith("publish time has"), status.HTTP_422_UNPROCESSABLE_CONTENT, "publish_time_invalid"),
