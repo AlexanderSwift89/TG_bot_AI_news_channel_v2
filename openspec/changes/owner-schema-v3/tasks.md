@@ -10,22 +10,22 @@
 
 ## Миграция (волна 2, `platform`)
 
-- [ ] T2. `app/db.py`: DDL новой формы для свежей базы (`post_drafts`, `weekly_summaries` с `owner_account_id`,
-      `digest_id`, `UNIQUE(owner_account_id, week_key)`; `surface_accounts`, `generation_usage`,
-      `moderator_accounts`, `account_settings`); `_ensure_column` для четырёх аддитивных колонок;
-      `_ACCOUNT_UPDATABLE_COLUMNS` += `monthly_budget_rub_micros`; индексы владельца. Роль 5.
-- [ ] T3. `app/migrations.py`: `Migration(3, "owner dimension", _owner_dimension_v3)` по `design.md`
-      (транзакция, владелец по умолчанию, копия ключей, backfill, перестройка `weekly_summaries` по
-      проверке формы, индексы). Роль 5.
-      Проверка: `tests/test_migration_v3.py` — база из `schema_v2.sql` со строками во всех таблицах →
-      `init_schema()` → `user_version == 3`, `integrity_check == 'ok'`, равенство прежних колонок,
-      владельцы = администратор, `digest_id == week_key`, `account_settings` = 6 строк, индексы;
-      уникальность по паре; идемпотентность; легаси-база без администратора.
-- [ ] T4. `AINewsService._adopt_ownerless_material()` после `_bootstrap_moderator_account`: идемпотентный
-      `UPDATE … WHERE owner_account_id IS NULL` для `post_drafts`, `weekly_summaries`, `surface_accounts`
-      и `account_id IS NULL` для `generation_usage`, под `db.lock`. Роль 6.
-      Проверка: тест из T3 (легаси-база) и старт на фикстурах `test_cover_binding.py:205-261`.
-- [ ] T5. `tests/snapshots/schema_v3.sql` и обновление гейта дрейфа. Роль 12.
+- [x] T2. `app/db.py`: шесть колонок через `_ensure_column` (так свежая и мигрированная база получают
+      один порядок колонок), таблица `account_settings`, индексы владельца и уникальный индекс по
+      `digest_id`; `_ACCOUNT_UPDATABLE_COLUMNS` += `monthly_budget_rub_micros`. Роль 5.
+      Перестройка `weekly_summaries` — в v4 вместе с писателями (`design.md`, «Почему в v3 нет перестройки»).
+- [x] T3. `app/migrations.py`: `Migration(3, "owner dimension", _owner_dimension)` — только данные:
+      backfill владельцев, `digest_id = week_key`, копия шести редакционных ключей в `account_settings`
+      (оригиналы остаются). Роль 5.
+      Проверка: `tests/test_migration_v3.py` — база из `schema_v2.sql` со строками во всех затронутых
+      таблицах → `init_schema()` → `user_version == 3`, `integrity_check == 'ok'`, равенство прежних
+      значений, владельцы = администратор, `digest_id == week_key`, шесть ключей скопированы и оригиналы
+      на месте, идемпотентность, легаси-база без администратора, равенство формы с свежей базой,
+      уникальность `digest_id`.
+- [x] T4. `AINewsService._adopt_ownerless_material()` после `_bootstrap_moderator_account`: идемпотентные
+      `UPDATE … WHERE … IS NULL` для четырёх колонок и `digest_id`, под `db.lock`. Роль 6.
+- [x] T5. `tests/snapshots/schema_v3.sql`, гейт дрейфа переведён на него; `schema_v2.sql` остаётся
+      фикстурой теста миграции. Роль 12.
 
 ## Прод (волна 6)
 
