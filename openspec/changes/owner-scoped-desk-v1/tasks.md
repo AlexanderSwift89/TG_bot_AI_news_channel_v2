@@ -22,5 +22,8 @@
       в том же коммите), `test_moderation_api_auth.py`, `test_publication_archive.py`, `test_api_error_codes.py`.
 - [ ] T5. Самолечение I-2 в `_reconcile_persisted_data`: публичные дайджесты не-администратора → `unpublished`.
       Роль 6. Проверка: тест на фикстуре с чужим публичным дайджестом.
-- [ ] T6. Инвентарный тест классификации маршрутов (`public` / `account` / `global` / `owner-scoped`) поверх
-      обхода `original_router` из `test_auth_matrix.py`. Роль 12.
+- [x] T6. `tests/test_owner_isolation.py` — инвентарь: пять классов (`public`, `account`, `platform`,
+      `global`, `owned`), классификация всех 138 маршрутов, счётчики классов, «каждый owned-маршрут под
+      ролевым гейтом»; плюс матрица владения как `xfail(strict)`-ожидания (очередь модератора, 404 на
+      чужое, `?owner=` у администратора, site-actions только администратору, `site_allowed` в форме).
+      Ожидания снимаются коммитами T3 и T4. Роль 12.

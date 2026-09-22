@@ -1,0 +1,301 @@
+"""Whose material each route touches, and that nobody reaches anybody else's.
+
+Two halves, and the first is what makes the second trustworthy.
+
+The **inventory** classifies every registered route into one of five kinds and
+fails on a route that is in none of them. Isolation cannot be tested route by
+route as they are remembered: the service has 138 of them, and the one that is
+forgotten is the one that leaks. Adding a route means naming its kind here, in
+the same commit -- the same bargain `tests/test_auth_matrix.py` strikes for gates.
+
+The **matrix** then walks the owner-scoped kind with two moderators and an
+administrator and asserts the answers of the owner model: a moderator sees only
+their own, a foreign identifier is `404` rather than `403`, the administrator
+sees everyone's through `?owner=`, and the site actions belong to the
+administrator alone. Those cases are expectations until the readers take the
+scope (`owner-scoped-desk-v1` T3, T4): they are marked `xfail(strict=True)`, so
+each one fails the suite the day it starts passing by accident and is unmarked
+by the commit that earns it.
+"""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.auth_accounts import ROLE_MODERATOR, new_account_id
+from app.auth_passwords import hash_password
+from app.moderation_api import build_app
+from app.service import AINewsService
+from tests.test_auth_matrix import _gate_map
+
+MODERATOR_PASSWORD = "isolation-moderator-pass"
+
+# --- The five kinds ----------------------------------------------------------
+#
+# PUBLIC        no gate: the reader's site, the feeds, the assets, signing in.
+# ACCOUNT       the asker's own account: sessions, password, 2FA, their journal.
+# PLATFORM      the administrator's service-wide duties: accounts, roles, rates.
+# GLOBAL        one answer for the whole service, owned by nobody: the ops token's
+#               routes, the legacy console endpoints, the provider catalogue.
+# OWNED         reads or changes material, settings, surfaces or spend that
+#               belong to an owner. Every one of these needs `?owner=` resolution
+#               and a 404 for a foreign identifier.
+PUBLIC, ACCOUNT, PLATFORM, GLOBAL, OWNED = "public", "account", "platform", "global", "owned"
+
+PUBLIC_PREFIXES = (
+    "/api/public/",
+    "/api/images/",
+    "/api/auth/",
+    "/feeds/",
+    "/news/",
+)
+PUBLIC_PATHS = frozenset(
+    {
+        "/",
+        "/en",
+        "/en/",
+        "/app.js",
+        "/i18n.js",
+        "/styles.css",
+        "/runtime-config.js",
+        "/site.webmanifest",
+        "/favicon.ico",
+        "/apple-touch-icon.png",
+        "/icon-192.png",
+        "/icon-512.png",
+        "/healthz",
+        "/readyz",
+        "/feed",
+    }
+)
+# Global by decision, not by omission: each is either the operations token's
+# break-glass path, a legacy endpoint kept for one client, or an answer that has
+# no owner to belong to.
+GLOBAL_PATHS = frozenset(
+    {
+        "/ops/ingest",
+        "/ops/publish-approved",
+        "/ops/scheduler/tick",
+        "/ops/surfaces/dispatch",
+        "/moderation/drafts",
+        "/moderation/decision",
+        "/moderation/events/{draft_id}",
+        # The catalogue a provider currently serves: a property of the API key in
+        # `.env`, the same answer for every owner.
+        "/api/moderation/generation/models/refresh",
+        # Prices are the platform's; who may edit them is `admin_auth`'s business.
+        "/api/moderation/usage/rates",
+        "/api/moderation/usage/rates/sync",
+        "/api/moderation/usage/reprice",
+    }
+)
+
+
+def classify(method: str, path: str) -> str:
+    if path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES):
+        return PUBLIC
+    if path.startswith("/api/admin/"):
+        return PLATFORM
+    if path.startswith("/api/security/"):
+        return ACCOUNT
+    if path in GLOBAL_PATHS:
+        return GLOBAL
+    if path.startswith(("/api/moderation/", "/api/pipeline/", "/api/surfaces")):
+        return OWNED
+    return ""
+
+
+def test_every_route_is_classified() -> None:
+    """A route with no kind is a route nobody decided about. The service has
+    138; a new one names its kind in the commit that adds it."""
+
+    settings_free_app = _app()
+    unclassified = sorted(
+        f"{method} {path}"
+        for (method, path) in _gate_map(settings_free_app)
+        if not classify(method, path)
+    )
+    assert not unclassified, unclassified
+
+
+def test_the_kinds_add_up_to_the_recorded_shape() -> None:
+    """The counts are here for the same reason `test_auth_matrix` keeps its
+    bucket counts: a route that moves from one kind to another is a decision,
+    and it should not be possible to make it quietly."""
+
+    counted: dict[str, int] = {}
+    for method, path in _gate_map(_app()):
+        counted[classify(method, path)] = counted.get(classify(method, path), 0) + 1
+
+    assert counted == {
+        # The reader's site and everything that signs somebody in.
+        PUBLIC: 34,
+        # `/api/security/*`: the asker's own sessions, password, 2FA, journal.
+        ACCOUNT: 12,
+        # `/api/admin/*`: accounts, roles, the service-wide session history.
+        PLATFORM: 9,
+        # The price list, the provider catalogue, the ops token's paths, legacy.
+        GLOBAL: 12,
+        # The desk, digests, settings, surfaces, spend, jobs, pipeline status.
+        OWNED: 71,
+    }
+    assert sum(counted.values()) == 138
+
+
+def test_every_owned_route_carries_a_role_gate() -> None:
+    """Nothing that belongs to an owner is reachable without a session that has
+    editorial rights: the owner filter narrows what a moderator sees, it is not
+    what stops an anonymous caller."""
+
+    app = _app()
+    gates = _gate_map(app)
+    for (method, path), found in sorted(gates.items()):
+        if classify(method, path) != OWNED:
+            continue
+        assert found & {"moderator_auth", "moderator_account_auth", "admin_auth"}, f"{method} {path}"
+
+
+def _app():
+    """The application, built on a throwaway service.
+
+    Module-level so the inventory tests read as statements about the service
+    rather than about a fixture; the service is cheap on `:memory:`.
+    """
+
+    from app.config import Settings
+    from app.content_generation import ContentGenerator
+    from app.db import Database
+
+    settings = Settings(
+        sqlite_path=":memory:",
+        content_provider="local",
+        image_provider="local",
+        source_provider="local",
+        rss_urls=[],
+    )
+    service = AINewsService(settings, Database(":memory:"), ContentGenerator(settings))
+    return build_app(settings=settings, service=service)
+
+
+# --- The matrix: expectations of the owner model ------------------------------
+
+
+@pytest.fixture()
+def owners(settings, service: AINewsService, sign_in, email_outbox):
+    """An administrator, two moderators, and a draft belonging to the first.
+
+    Returned as a small record rather than a tuple: the assertions read better
+    naming the principal than indexing it.
+    """
+
+    from types import SimpleNamespace
+
+    app = build_app(settings=settings, service=service)
+    accounts = {}
+    for login in ("editor.one", "editor.two"):
+        account_id = new_account_id()
+        service.db.insert_account(
+            account_id=account_id,
+            login=login,
+            role=ROLE_MODERATOR,
+            password_hash=hash_password(MODERATOR_PASSWORD),
+            email=f"{login}@ainewsdesk.ru",
+        )
+        client = TestClient(app)
+        sign_in(client, login, MODERATOR_PASSWORD)
+        accounts[login] = SimpleNamespace(account_id=account_id, client=client)
+
+    admin_client = TestClient(app)
+    sign_in(admin_client, settings.moderator_login, settings.moderator_password)
+    return SimpleNamespace(
+        app=app,
+        service=service,
+        admin=SimpleNamespace(account_id=service.admin_account_id, client=admin_client),
+        one=accounts["editor.one"],
+        two=accounts["editor.two"],
+    )
+
+
+def _draft_of(service: AINewsService, sample_raw_items, owner_account_id: str) -> str:
+    """A draft owned by `owner_account_id`.
+
+    The writers do not set an owner yet (`owner-schema-v3` is schema only), so
+    the fixture writes the column directly. When the writers land, this becomes
+    a generation under that owner and the assertions do not change.
+    """
+
+    draft = service.ingest_and_prepare(sample_raw_items)
+    with service.db.lock:
+        service.db.conn.execute(
+            "UPDATE post_drafts SET owner_account_id = ? WHERE draft_id = ?",
+            (owner_account_id, draft.draft_id),
+        )
+        service.db.conn.commit()
+    return draft.draft_id
+
+
+@pytest.mark.xfail(strict=True, reason="expectation: the desk readers do not filter by owner yet")
+def test_a_moderators_queue_holds_only_their_own_material(owners, sample_raw_items) -> None:
+    mine = _draft_of(owners.service, sample_raw_items, owners.one.account_id)
+    theirs = _draft_of(owners.service, sample_raw_items, owners.two.account_id)
+
+    listed = owners.one.client.get("/api/moderation/pending").json()["items"]
+    ids = {item["draft_id"] for item in listed}
+
+    assert mine in ids
+    assert theirs not in ids
+
+
+@pytest.mark.xfail(strict=True, reason="expectation: a foreign draft is still served, not 404")
+def test_a_foreign_draft_does_not_exist_for_a_moderator(owners, sample_raw_items) -> None:
+    theirs = _draft_of(owners.service, sample_raw_items, owners.two.account_id)
+
+    for path in (f"/api/moderation/{theirs}/events", f"/api/moderation/{theirs}/prompts", f"/api/moderation/{theirs}/images"):
+        response = owners.one.client.get(path)
+        assert response.status_code == 404, path
+        assert response.json()["code"] == "not_found"
+
+
+@pytest.mark.xfail(strict=True, reason="expectation: ?owner= is not read by the desk yet")
+def test_the_administrator_reads_a_moderators_desk_by_owner(owners, sample_raw_items) -> None:
+    theirs = _draft_of(owners.service, sample_raw_items, owners.two.account_id)
+
+    listed = owners.admin.client.get(
+        "/api/moderation/pending", params={"owner": owners.two.account_id}
+    ).json()["items"]
+
+    assert {item["draft_id"] for item in listed} == {theirs}
+    assert listed[0]["owner"]["login"] == "editor.two"
+
+
+@pytest.mark.xfail(strict=True, reason="expectation: site actions are not admin-only yet")
+def test_publishing_to_the_site_is_the_administrators_alone(owners, sample_raw_items) -> None:
+    mine = _draft_of(owners.service, sample_raw_items, owners.one.account_id)
+    owners.service.moderate(mine, request_id="approve-own", action="approve", actor="moderator:editor.one")
+
+    refused = owners.one.client.post(f"/api/moderation/{mine}/publish", json={})
+    assert refused.status_code == 403
+
+    # The administrator may not put a moderator's material on the showcase either.
+    conflict = owners.admin.client.post(
+        f"/api/moderation/{mine}/publish", json={}, params={"owner": owners.one.account_id}
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["code"] == "site_not_allowed"
+    assert owners.service.db.conn.execute("SELECT COUNT(*) FROM published_posts").fetchone()[0] == 0
+
+
+@pytest.mark.xfail(strict=True, reason="expectation: allowed_actions does not follow the owner yet")
+def test_the_console_is_told_the_site_is_closed_for_that_material(owners, sample_raw_items) -> None:
+    mine = _draft_of(owners.service, sample_raw_items, owners.one.account_id)
+    owners.service.moderate(mine, request_id="approve-actions", action="approve", actor="moderator:editor.one")
+
+    item = next(
+        entry
+        for entry in owners.one.client.get("/api/moderation/pending").json()["items"]
+        if entry["draft_id"] == mine
+    )
+
+    assert item["site_allowed"] is False
+    assert not {"publish", "unpublish", "hide", "restore", "schedule", "unschedule"} & set(item["allowed_actions"])
