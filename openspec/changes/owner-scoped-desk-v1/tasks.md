@@ -10,18 +10,22 @@
 
 ## Волна 3 (`platform`)
 
-- [ ] T3. Читатели по владельцу: `DraftStore.existing_daily/approved_daily(post_date, owner)`, `DESK_COLUMNS`
-      += `d.owner_account_id`, фильтры в `dates/pending/publications`, 404 в `events/prompts/images/jobs`,
-      `moderation_week_keys(service, owner)`, `job_progress` со владельцем; сериализаторы `owner`, `site_allowed`,
-      `digest_id`. Роль 5. Проверка: `tests/test_owner_isolation.py` (матрица §8.1 плана), `test_api_shapes.py`
-      (аддитивные ключи), `test_desk_date_grouping.py`.
-- [ ] T4. Site-actions → `admin_auth` (посты: `publish/unpublish/hide/restore/schedule/unschedule`; дайджесты:
-      `publish/unpublish/hide/restore`); отказ `site_not_allowed` в `SitePublisher` и `DigestDesk`; код в
-      `api/errors.py`; словарь `error.site_not_allowed` RU/EN. Роль 5. Проверка: `test_auth_matrix.py`
-      (`{moderator_auth}` 50→46, `{account_auth, moderator_account_auth}` 26→20, `{account_auth, admin_auth}` 16→26
-      в том же коммите), `test_moderation_api_auth.py`, `test_publication_archive.py`, `test_api_error_codes.py`.
-- [ ] T5. Самолечение I-2 в `_reconcile_persisted_data`: публичные дайджесты не-администратора → `unpublished`.
-      Роль 6. Проверка: тест на фикстуре с чужим публичным дайджестом.
+- [x] T3. Читатели по владельцу: `existing_daily/approved_daily(post_date, owner)`, `DESK_COLUMNS` += владелец
+      и его логин (join), фильтр `owner_filter` в `dates/pending/publications`, охранники `own_draft` /
+      `own_draft_signed` на всех 18 маршрутах с `{draft_id}` → 404 на чужое; сериализатор отдаёт `owner` и
+      `site_allowed`. Роль 5. Проверка: `tests/test_owner_isolation.py` (четыре ожидания сняты),
+      `test_api_shapes.py` (`DRAFT` += два ключа), `test_owner_writers.py`.
+      **Не сделано:** `moderation_week_keys` и `job_progress` по владельцу — дайджест уезжает в `owner-digest-v1`
+      (там же миграция v4), прогресс задач требует владельца в `JobProgress`.
+- [x] T4. Site-actions → `admin_auth` (посты: `publish/unpublish/hide/restore/schedule/unschedule`; дайджесты:
+      `publish/unpublish/hide/restore`); отказ `site_not_allowed` в `SitePublisher._ensure_site_material`;
+      `/ops/publish-approved` ищет одобренный черновик **администратора**; код в `api/errors.py`; словарь RU/EN.
+      Счётчики матрицы 46 / 20 / 26 — в том же коммите, с причиной каждого перехода. Роль 5.
+      Проверка: `test_auth_matrix.py`, `test_owner_isolation.py` (последнее ожидание снято),
+      `test_scheduled_publication.py` (пять тестов подписываются администратором), `test_api_error_codes.py`.
+      **Отказ дайджеста** (`DigestDesk`) — в `owner-digest-v1`: там появляется владелец у дайджеста.
+- [x] T5. Самолечение I-2 — `_enforce_showcase_owner()` после усыновления (не в `_reconcile_persisted_data`:
+      тот выполняется до создания администратора): публичный дайджест не-администратора → `unpublished`. Роль 6.
 - [x] T6. `tests/test_owner_isolation.py` — инвентарь: пять классов (`public`, `account`, `platform`,
       `global`, `owned`), классификация всех 138 маршрутов, счётчики классов, «каждый owned-маршрут под
       ролевым гейтом»; плюс матрица владения как `xfail(strict)`-ожидания (очередь модератора, 404 на
