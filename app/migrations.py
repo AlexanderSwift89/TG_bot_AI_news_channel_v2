@@ -121,6 +121,89 @@ def _bind_existing_covers_to_their_material(conn: sqlite3.Connection) -> None:
             )
 
 
+# The keys of `runtime_settings` that belong to whoever owns the material
+# rather than to the process. Copied into `account_settings` under the
+# administrator, because until now the administrator was the only owner there
+# could be. The originals stay where they are: a release can be rolled back to
+# an image that still reads them, and a second copy that nobody writes cannot
+# drift. Migration v4 removes them, once every reader is on the new table.
+_EDITORIAL_SETTING_KEYS: tuple[str, ...] = (
+    "publish_time",
+    "language_quota",
+    "content_provider",
+    "image_provider",
+    "generation_profile",
+    "topic_plan",
+)
+
+
+def _default_owner(conn: sqlite3.Connection) -> str | None:
+    """The administrator's account: the owner of everything that predates owners.
+
+    The oldest one, if a database somehow holds two: the role follows
+    `ADMIN_EMAIL` and cannot be handed out from the console, so a second
+    administrator is a fixture or an accident, and picking the oldest is the
+    same choice `find_admin_account` makes. `None` on a database with no
+    accounts at all -- a legacy fixture; the backfill is then skipped and the
+    service adopts the rows at its next start (`_adopt_ownerless_material`).
+    """
+
+    row = conn.execute(
+        "SELECT account_id FROM moderator_accounts WHERE role = 'admin' "
+        "ORDER BY created_at, account_id LIMIT 1"
+    ).fetchone()
+    return str(row[0]) if row is not None else None
+
+
+def _owner_dimension(conn: sqlite3.Connection) -> None:
+    """Give every existing row an owner, and the administrator their settings.
+
+    Data only. The columns, the table and the indexes are `init_schema`'s work
+    and are already in place when this runs -- what cannot be expressed there is
+    *filling* them, exactly once, from a fact that the schema does not carry:
+    which account is the administrator.
+
+    Deliberately not here: swapping `weekly_summaries`'s uniqueness from
+    `week_key` to `(owner_account_id, week_key)`. That rewrite would break the
+    running code the moment it lands -- `digest_desk` upserts `ON
+    CONFLICT(week_key)`, and SQLite refuses a conflict target that matches no
+    constraint -- so it belongs in the same release as the writers that give a
+    digest its owner, as migration v4.
+    """
+
+    owner = _default_owner(conn)
+    if owner is None:
+        return
+
+    # One transaction for the whole step, rolled back explicitly on any error.
+    # `apply_pending` commits after the step and records the version, so a
+    # half-applied backfill would otherwise wait for the process to die to be
+    # undone -- true today, and not something the next caller should have to
+    # know.
+    try:
+        for table, column in (
+            ("post_drafts", "owner_account_id"),
+            ("weekly_summaries", "owner_account_id"),
+            ("surface_accounts", "owner_account_id"),
+            ("generation_usage", "account_id"),
+        ):
+            conn.execute(f"UPDATE {table} SET {column} = ? WHERE {column} IS NULL", (owner,))
+
+        # Every digest that exists is the administrator's, so its key stays the
+        # week itself and every reference recorded under it keeps resolving.
+        conn.execute("UPDATE weekly_summaries SET digest_id = week_key WHERE digest_id IS NULL")
+
+        placeholders = ", ".join("?" for _ in _EDITORIAL_SETTING_KEYS)
+        conn.execute(
+            "INSERT OR IGNORE INTO account_settings(account_id, key, value, updated_at, updated_by) "
+            f"SELECT ?, key, value, updated_at, updated_by FROM runtime_settings WHERE key IN ({placeholders})",
+            (owner, *_EDITORIAL_SETTING_KEYS),
+        )
+    except Exception:
+        conn.rollback()
+        raise
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(
         version=1,
@@ -131,6 +214,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version=2,
         name="bind existing covers to their material",
         apply=_bind_existing_covers_to_their_material,
+    ),
+    Migration(
+        version=3,
+        name="owner dimension",
+        apply=_owner_dimension,
     ),
 )
 

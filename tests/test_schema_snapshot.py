@@ -9,10 +9,13 @@ on it.
 
 The snapshot serves two purposes. It is the drift gate: a schema change is
 made on purpose, in its own commit, with the snapshot edited alongside it. And
-it is the fixture of "a database of the current form" that the migration test
-of the next schema version starts from -- `schema_v2.sql` is the form before
-the owner dimension (`docs/platform/adr/ADR-001-owner-is-account.md`), and it
-stays in the repository after v3 lands, because that is what v3 migrates.
+each version's file stays in the repository as the fixture of "a database of
+that form" for the migration test that starts from it: `schema_v2.sql` is the
+shape before the owner dimension (`docs/platform/adr/ADR-001-owner-is-account.md`),
+and `tests/test_migration_v3.py` builds a database from it.
+
+`CURRENT` names the shape a fresh database has today. Raising it is part of the
+schema change, in the same commit.
 
 `sqlite_schema.sql` keeps the statement text as written, comments included, so
 the rendering strips `--` comments and collapses whitespace: the snapshot
@@ -31,7 +34,7 @@ from app.db import Database
 from app.service import AINewsService
 
 SNAPSHOTS = Path(__file__).parent / "snapshots"
-CURRENT = "schema_v2.sql"
+CURRENT = "schema_v3.sql"
 
 
 def _normalize(sql: str) -> str:
