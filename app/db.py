@@ -217,6 +217,28 @@ class Database:
               updated_by TEXT
             );
 
+            -- The same key-value shape, but per account: publication time,
+            -- language quota, providers, tuning presets, topic plan -- the
+            -- settings that belong to whoever the material belongs to
+            -- (`docs/platform/adr/ADR-001-owner-is-account.md`).
+            --
+            -- A separate table rather than a column on `runtime_settings`,
+            -- because the two answer different questions and have different
+            -- lifetimes: `runtime_settings` keeps what belongs to the process
+            -- (when prices were last synced, when the journal was last pruned),
+            -- and those rows have no owner to give them. Migration v3 copies
+            -- the administrator's editorial keys here and leaves the originals
+            -- in place, so the release can be rolled back to an image that
+            -- still reads them.
+            CREATE TABLE IF NOT EXISTS account_settings (
+              account_id TEXT NOT NULL,
+              key TEXT NOT NULL,
+              value TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              updated_by TEXT,
+              PRIMARY KEY (account_id, key)
+            );
+
             CREATE TABLE IF NOT EXISTS weekly_summaries (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               week_key TEXT NOT NULL UNIQUE,
@@ -496,6 +518,34 @@ class Database:
         # смотрит её в том же списке, где меняет роль.
         self._ensure_column("moderator_accounts", "access_requested_at", "TEXT")
         self._ensure_column("moderator_accounts", "access_request_note", "TEXT")
+        # Who owns the material, the surface and the spend. Added here rather
+        # than written into the `CREATE TABLE` above so that a database created
+        # today and one migrated from v2 end up with the same column order:
+        # `ALTER TABLE ... ADD COLUMN` appends, and a fresh database goes
+        # through these lines too.
+        #
+        # Nullable on purpose. The writers still insert without them (that is a
+        # separate change), and a row that arrives ownerless is adopted by the
+        # administrator at the next start -- see `_adopt_ownerless_material` in
+        # `app/service.py`. A `NOT NULL` column here would have meant changing
+        # the migration and every writer in one release, which is the mixture
+        # the project rules forbid.
+        self._ensure_column("post_drafts", "owner_account_id", "TEXT")
+        self._ensure_column("weekly_summaries", "owner_account_id", "TEXT")
+        self._ensure_column("surface_accounts", "owner_account_id", "TEXT")
+        self._ensure_column("generation_usage", "account_id", "TEXT")
+        # The key a digest is filed under outside its own table
+        # (`app/material.py::digest_material_key`). Equal to `week_key` for
+        # every digest that exists today, which is why nothing recorded so far
+        # has to be rewritten; a moderator's digest of the same week will carry
+        # a different value, and `week_key` stops being unique on its own then.
+        # That constraint swap is migration v4, together with the writers.
+        self._ensure_column("weekly_summaries", "digest_id", "TEXT")
+        # The monthly ceiling on what a moderator's material may cost, in
+        # millionths of a rouble; NULL means no ceiling. Micros, like
+        # `generation_usage.cost_micros`, so the budget and the ledger are
+        # compared without a float in between.
+        self._ensure_column("moderator_accounts", "monthly_budget_rub_micros", "INTEGER")
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_published_posts_date_visibility "
             "ON published_posts(post_date, visibility)"
@@ -615,6 +665,31 @@ class Database:
             "CREATE INDEX IF NOT EXISTS idx_generation_usage_created "
             "ON generation_usage(created_at)"
         )
+        # The desk, the scheduler and the ledger all ask "this owner's, on this
+        # day" once the owner dimension is read; without these the question is
+        # a full scan of the table it is asked of.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_post_drafts_owner_date "
+            "ON post_drafts(owner_account_id, scheduled_post_date, created_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_generation_usage_account "
+            "ON generation_usage(account_id, local_day)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_surface_accounts_owner "
+            "ON surface_accounts(owner_account_id, kind, title)"
+        )
+        # A digest's key is unique across the service, not per owner: it is what
+        # `surface_publications.entity_key` and `post_image_links.owner_id`
+        # point at. The index is unique rather than plain so that a second
+        # digest can never claim a key that already addresses another one; NULL
+        # does not collide in SQLite, which is what lets the column arrive
+        # before the writers fill it.
+        self.conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_weekly_summaries_digest_id "
+            "ON weekly_summaries(digest_id)"
+        )
         self.conn.commit()
         self._ensure_column("usage_rates", "created_by", "TEXT")
 
@@ -687,6 +762,7 @@ class Database:
             "last_login_at",
             "access_requested_at",
             "access_request_note",
+            "monthly_budget_rub_micros",
         }
     )
 
