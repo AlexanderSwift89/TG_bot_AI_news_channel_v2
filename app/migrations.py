@@ -175,24 +175,33 @@ def _owner_dimension(conn: sqlite3.Connection) -> None:
     if owner is None:
         return
 
-    for table, column in (
-        ("post_drafts", "owner_account_id"),
-        ("weekly_summaries", "owner_account_id"),
-        ("surface_accounts", "owner_account_id"),
-        ("generation_usage", "account_id"),
-    ):
-        conn.execute(f"UPDATE {table} SET {column} = ? WHERE {column} IS NULL", (owner,))
+    # One transaction for the whole step, rolled back explicitly on any error.
+    # `apply_pending` commits after the step and records the version, so a
+    # half-applied backfill would otherwise wait for the process to die to be
+    # undone -- true today, and not something the next caller should have to
+    # know.
+    try:
+        for table, column in (
+            ("post_drafts", "owner_account_id"),
+            ("weekly_summaries", "owner_account_id"),
+            ("surface_accounts", "owner_account_id"),
+            ("generation_usage", "account_id"),
+        ):
+            conn.execute(f"UPDATE {table} SET {column} = ? WHERE {column} IS NULL", (owner,))
 
-    # Every digest that exists is the administrator's, so its key stays the week
-    # itself and every reference recorded under it keeps resolving.
-    conn.execute("UPDATE weekly_summaries SET digest_id = week_key WHERE digest_id IS NULL")
+        # Every digest that exists is the administrator's, so its key stays the
+        # week itself and every reference recorded under it keeps resolving.
+        conn.execute("UPDATE weekly_summaries SET digest_id = week_key WHERE digest_id IS NULL")
 
-    placeholders = ", ".join("?" for _ in _EDITORIAL_SETTING_KEYS)
-    conn.execute(
-        "INSERT OR IGNORE INTO account_settings(account_id, key, value, updated_at, updated_by) "
-        f"SELECT ?, key, value, updated_at, updated_by FROM runtime_settings WHERE key IN ({placeholders})",
-        (owner, *_EDITORIAL_SETTING_KEYS),
-    )
+        placeholders = ", ".join("?" for _ in _EDITORIAL_SETTING_KEYS)
+        conn.execute(
+            "INSERT OR IGNORE INTO account_settings(account_id, key, value, updated_at, updated_by) "
+            f"SELECT ?, key, value, updated_at, updated_by FROM runtime_settings WHERE key IN ({placeholders})",
+            (owner, *_EDITORIAL_SETTING_KEYS),
+        )
+    except Exception:
+        conn.rollback()
+        raise
 
 
 MIGRATIONS: tuple[Migration, ...] = (
