@@ -37,9 +37,9 @@ class DraftStore:
             INSERT INTO post_drafts(
               draft_id, state, body_ru, body_en, image_url, source_links_json, created_at,
               moderation_deadline_at, regenerate_attempts, skip_reason, metadata_json, scheduled_post_date,
-              scheduled_publish_at, parent_draft_id
+              scheduled_publish_at, parent_draft_id, owner_account_id
             )
-            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 draft.draft_id,
@@ -56,6 +56,7 @@ class DraftStore:
                 draft.scheduled_post_date,
                 draft.scheduled_publish_at.isoformat() if draft.scheduled_publish_at else None,
                 draft.parent_draft_id,
+                draft.owner_account_id,
             ),
         )
         self.db.conn.commit()
@@ -112,20 +113,41 @@ class DraftStore:
         ).fetchone()
         return row["state"] if row else "unknown"
 
-    def existing_daily(self, post_date: str) -> str | None:
+    def owner_of(self, draft_id: str) -> str | None:
+        """Whose draft this is, or `None` for a row written before the owner model."""
+
         row = self.db.conn.execute(
-            """
+            "SELECT owner_account_id FROM post_drafts WHERE draft_id = ?",
+            (draft_id,),
+        ).fetchone()
+        return str(row["owner_account_id"]) if row and row["owner_account_id"] else None
+
+    def existing_daily(self, post_date: str, owner_account_id: str | None = None) -> str | None:
+        """The current draft of `post_date` on `owner_account_id`'s desk.
+
+        Two owners can both have a draft for the same day -- that is the point of
+        the owner model -- so the day alone no longer identifies one. `None` for
+        the owner means "whoever's", which is what a caller that has not been
+        taught about owners yet still asks for.
+        """
+
+        where = "scheduled_post_date = ? AND state != 'superseded'"
+        params: list[object] = [post_date]
+        if owner_account_id is not None:
+            where += " AND owner_account_id = ?"
+            params.append(owner_account_id)
+        row = self.db.conn.execute(
+            f"""
             SELECT draft_id FROM post_drafts
-            WHERE scheduled_post_date = ?
-              AND state != 'superseded'
+            WHERE {where}
             ORDER BY created_at DESC
             LIMIT 1
             """,
-            (post_date,),
+            tuple(params),
         ).fetchone()
         return row["draft_id"] if row else None
 
-    def approved_daily(self, post_date: str) -> str | None:
+    def approved_daily(self, post_date: str, owner_account_id: str | None = None) -> str | None:
         """The version of the day cleared for publication, whatever its position.
 
         `existing_daily` names the newest version, which is right for
@@ -133,16 +155,23 @@ class DraftStore:
         publish": a moderator may reopen and approve an older version while a
         newer one is still awaiting moderation, and the tick then waited on the
         newer one instead of publishing the approved one.
+
+        Scoped by owner for the same reason `existing_daily` is: the day alone
+        does not identify one draft once two desks share the calendar.
         """
+        where = "scheduled_post_date = ? AND state = 'approved'"
+        params: list[object] = [post_date]
+        if owner_account_id is not None:
+            where += " AND owner_account_id = ?"
+            params.append(owner_account_id)
         row = self.db.conn.execute(
-            """
+            f"""
             SELECT draft_id FROM post_drafts
-            WHERE scheduled_post_date = ?
-              AND state = 'approved'
+            WHERE {where}
             ORDER BY created_at DESC
             LIMIT 1
             """,
-            (post_date,),
+            tuple(params),
         ).fetchone()
         return row["draft_id"] if row else None
 

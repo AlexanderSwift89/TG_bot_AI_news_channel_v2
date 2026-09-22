@@ -107,6 +107,7 @@ from app.usage_tracking import (
     ACTOR_SCHEDULER,
     UsageRecord,
     current_actor,
+    usage_account,
     usage_owner,
     usage_scoped,
 )
@@ -215,7 +216,11 @@ class AINewsService:
         # Covers: the bytes, their binding to a draft or a digest, the history.
         self.covers = CoverStore(settings, db, generator, default_topic=self.resolve_topic_for_date)
         # The Sunday digest: built from the week's public posts, moderated, edited.
-        self.digests = DigestDesk(settings, db, generator, self.surfaces, self.covers, generation_lock=self.generation_lock, jobs=self.jobs)
+        self.digests = DigestDesk(
+            settings, db, generator, self.surfaces, self.covers,
+            generation_lock=self.generation_lock, jobs=self.jobs,
+            default_owner=lambda: self.admin_account_id,
+        )
         # The rows of `post_drafts`: saved, moved between states, looked up by day.
         self.draft_store = DraftStore(settings, db, self.surfaces)
         # The draft desk: the moderator's actions over a post. A regeneration is
@@ -642,6 +647,7 @@ class AINewsService:
         *,
         moderation_deadline_floor: datetime | None = None,
         actor: str | None = None,
+        owner_account_id: str | None = None,
         parent_draft_id: str | None = None,
         regenerate_attempts: int = 0,
         extra_metadata: dict[str, str] | None = None,
@@ -660,6 +666,7 @@ class AINewsService:
         return self.ingest_and_prepare(
             rss_items + gnews_items,
             scheduled_post_date=scheduled_post_date,
+            owner_account_id=owner_account_id,
             topic=topic,
             source_warnings=source_warnings,
             moderation_deadline_floor=moderation_deadline_floor,
@@ -677,6 +684,7 @@ class AINewsService:
         topic: str | None = None,
         source_warnings: list[str] | None = None,
         *,
+        owner_account_id: str | None = None,
         parent_draft_id: str | None = None,
         regenerate_attempts: int = 0,
         moderation_deadline_at: datetime | None = None,
@@ -688,6 +696,11 @@ class AINewsService:
     ) -> Draft:
         from app.ingestion import normalize_items
 
+        # Whose material this is. The administrator owns everything that has no
+        # other owner -- the scheduler's day, an `/ops/ingest` call, a caller
+        # that predates the owner model -- and the spend of the run goes on the
+        # same account, whoever pressed the button.
+        owner = owner_account_id or self.admin_account_id
         resolved_topic = topic or self.resolve_topic_for_date(scheduled_post_date)
         normalized = unique_news_items(normalize_items(raw_items), by_title=True)
         if persist_raw_items:
@@ -708,7 +721,7 @@ class AINewsService:
         # ledger names every request after the draft it is for, and a draft
         # that fails validation after the model answered is still a bill.
         draft_id = str(uuid.uuid4())
-        with usage_owner(IMAGE_OWNER_DRAFT, draft_id):
+        with usage_account(owner), usage_owner(IMAGE_OWNER_DRAFT, draft_id):
             self.generator.drain_prompt_logs()
             # Semantic selection ranks; it does not close the pool. A short LLM cut
             # (typical of GigaChat) used to become the only input to the language
@@ -855,6 +868,7 @@ class AINewsService:
             metadata=metadata,
             scheduled_post_date=scheduled_post_date,
             parent_draft_id=parent_draft_id,
+            owner_account_id=owner,
         )
         draft.state = self.transition_state(draft.state, "awaiting_moderation")
         with self.db.lock:
@@ -936,7 +950,6 @@ class AINewsService:
         belong to. The split exists so that the per-owner settings, when they
         arrive, change the inside of this method and nothing around it.
         """
-        del owner
         today = now_local.date()
         result: dict[str, str] = {"action": "none"}
 
@@ -970,7 +983,7 @@ class AINewsService:
                 result["draft_window_opens_at"] = generation_time.strftime("%H:%M")
                 return result
             try:
-                draft_id = self._ensure_daily_draft(today.isoformat())
+                draft_id = self._ensure_daily_draft(today.isoformat(), owner)
             except Exception as exc:
                 result["action"] = "daily_generation_failed"
                 result["error"] = str(exc)
@@ -985,7 +998,7 @@ class AINewsService:
             # The version the moderator cleared wins over the newest one: a
             # reopened and approved older version must not sit behind a newer
             # draft that is still awaiting moderation.
-            approved_id = self._approved_daily_draft(today.isoformat())
+            approved_id = self._approved_daily_draft(today.isoformat(), owner)
             if approved_id is not None and approved_id != draft_id:
                 draft_id = approved_id
                 draft_state = "approved"
@@ -1052,6 +1065,7 @@ class AINewsService:
         *,
         allow_skipped_day: bool = False,
         actor: str | None = None,
+        owner_account_id: str | None = None,
     ) -> dict[str, str]:
         """Create the daily draft on moderator demand, without waiting for PUBLISH_TIME.
 
@@ -1072,7 +1086,10 @@ class AINewsService:
             if not (allow_skipped_day and decision.allows_manual_post):
                 raise ValueError(f"daily post is not scheduled for {post_date}")
             manual_day = True
-        previous_draft_id = self._existing_daily_draft(post_date)
+        # The draft lands on the desk of whoever asked for it; a request with no
+        # account behind it (the operations token) is the administrator's.
+        owner = owner_account_id or self.admin_account_id
+        previous_draft_id = self._existing_daily_draft(post_date, owner)
         with job_progress(
             self.jobs, "generate", post_date, STAGES_GENERATE,
             provider=self.generator.resolve_content_provider(),
@@ -1080,6 +1097,7 @@ class AINewsService:
         ):
             draft_id = self._create_daily_draft(
                 post_date,
+                owner_account_id=owner,
                 parent_draft_id=previous_draft_id,
                 extra_metadata={"manual_day_post": "true"} if manual_day else None,
             )
@@ -1373,11 +1391,11 @@ class AINewsService:
     def _supersede_draft(self, draft_id: str) -> str:
         return self.draft_store.supersede(draft_id)
 
-    def _existing_daily_draft(self, post_date: str) -> str | None:
-        return self.draft_store.existing_daily(post_date)
+    def _existing_daily_draft(self, post_date: str, owner_account_id: str | None = None) -> str | None:
+        return self.draft_store.existing_daily(post_date, owner_account_id)
 
-    def _approved_daily_draft(self, post_date: str) -> str | None:
-        return self.draft_store.approved_daily(post_date)
+    def _approved_daily_draft(self, post_date: str, owner_account_id: str | None = None) -> str | None:
+        return self.draft_store.approved_daily(post_date, owner_account_id)
 
     def _is_post_published_for_date(self, post_date: str) -> bool:
         return self.draft_store.is_post_published_for_date(post_date)
@@ -1450,6 +1468,7 @@ class AINewsService:
         self,
         post_date: str,
         *,
+        owner_account_id: str | None = None,
         parent_draft_id: str | None = None,
         extra_metadata: dict[str, str] | None = None,
     ) -> str:
@@ -1469,6 +1488,7 @@ class AINewsService:
             draft = self.ingest_from_sources(
                 scheduled_post_date=post_date,
                 moderation_deadline_floor=self._daily_moderation_deadline_floor(post_date),
+                owner_account_id=owner_account_id,
                 parent_draft_id=parent_draft_id,
                 regenerate_attempts=attempts,
                 extra_metadata=metadata or None,
@@ -1490,11 +1510,11 @@ class AINewsService:
         )
         return draft.draft_id
 
-    def _ensure_daily_draft(self, post_date: str) -> str:
-        existing = self._existing_daily_draft(post_date)
+    def _ensure_daily_draft(self, post_date: str, owner_account_id: str | None = None) -> str:
+        existing = self._existing_daily_draft(post_date, owner_account_id)
         if existing:
             return existing
-        return self._create_daily_draft(post_date)
+        return self._create_daily_draft(post_date, owner_account_id=owner_account_id)
 
     def _apply_moderation_sla(self, now: datetime) -> None:
         rows = self.db.conn.execute(

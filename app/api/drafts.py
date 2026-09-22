@@ -312,7 +312,9 @@ def moderation_generate_now(
     request = payload or GenerateDraftRequest()
     try:
         result = service.generate_daily_draft_now(
-            allow_skipped_day=request.allow_skipped_day, actor=auth.audit_actor
+            allow_skipped_day=request.allow_skipped_day,
+            actor=auth.audit_actor,
+            owner_account_id=auth.account_id,
         )
     except ValueError as exc:
         detail = str(exc)

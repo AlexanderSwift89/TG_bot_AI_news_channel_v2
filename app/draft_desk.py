@@ -1011,6 +1011,11 @@ class DraftDesk:
             scheduled_post_date=scheduled_post_date,
             topic=topic,
             source_warnings=[],
+            # The new version belongs to whoever the old one belonged to, not to
+            # whoever pressed regenerate: an administrator working on a
+            # moderator's material does not take it over, and the spend of the
+            # run stays on that moderator.
+            owner_account_id=self.draft_store.owner_of(parent_draft_id),
             parent_draft_id=parent_draft_id,
             regenerate_attempts=regenerate_attempts,
             moderation_deadline_at=utc_now_naive()
