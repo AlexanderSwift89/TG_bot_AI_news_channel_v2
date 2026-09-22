@@ -235,6 +235,47 @@ class AINewsService:
             ensure_translation=self.drafts.ensure_translation, generation_lock=self.generation_lock,
         )
         self._bootstrap_moderator_account()
+        self._adopt_ownerless_material()
+
+    def _adopt_ownerless_material(self) -> None:
+        """Give the administrator every row that has no owner yet.
+
+        Migration v3 backfills what was in the database when it ran, but it
+        cannot cover two cases: a database that had no administrator at the
+        time (legacy fixtures seed accounts later), and rows written between
+        the migration and the release that teaches the writers to set an owner.
+        Both end up here, once per start, as four `UPDATE ... WHERE ... IS
+        NULL` -- idempotent, so a database that is already in order pays four
+        indexed lookups and writes nothing.
+
+        Nothing else may claim these rows: the administrator is the only owner
+        there has ever been, and the site showcase is theirs.
+        """
+
+        owner = self.admin_account_id
+        if owner is None:
+            return
+        adopted = 0
+        with self.db.lock:
+            for table, column in (
+                ("post_drafts", "owner_account_id"),
+                ("weekly_summaries", "owner_account_id"),
+                ("surface_accounts", "owner_account_id"),
+                ("generation_usage", "account_id"),
+            ):
+                cursor = self.db.conn.execute(
+                    f"UPDATE {table} SET {column} = ? WHERE {column} IS NULL", (owner,)
+                )
+                adopted += cursor.rowcount or 0
+            # A digest of the administrator is filed under its week, which is
+            # what every cover, event and surface publication already points at.
+            cursor = self.db.conn.execute(
+                "UPDATE weekly_summaries SET digest_id = week_key WHERE digest_id IS NULL"
+            )
+            adopted += cursor.rowcount or 0
+            self.db.conn.commit()
+        if adopted:
+            logger.info("adopted %d ownerless rows for the administrator", adopted)
 
     def _store_usage(self, record: UsageRecord) -> None:
         with self.db.lock:
