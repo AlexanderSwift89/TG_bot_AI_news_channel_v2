@@ -1,0 +1,200 @@
+-- index idx_auth_challenges_expiry on auth_challenges
+CREATE INDEX idx_auth_challenges_expiry ON auth_challenges(expires_at)
+
+-- index idx_auth_challenges_lookup on auth_challenges
+CREATE INDEX idx_auth_challenges_lookup ON auth_challenges(account_id, purpose, consumed_at, expires_at)
+
+-- index sqlite_autoindex_auth_challenges_1 on auth_challenges
+(autoindex)
+
+-- index idx_generation_usage_actor on generation_usage
+CREATE INDEX idx_generation_usage_actor ON generation_usage(actor, local_day)
+
+-- index idx_generation_usage_created on generation_usage
+CREATE INDEX idx_generation_usage_created ON generation_usage(created_at)
+
+-- index idx_generation_usage_day on generation_usage
+CREATE INDEX idx_generation_usage_day ON generation_usage(local_day, provider)
+
+-- index idx_generation_usage_owner on generation_usage
+CREATE INDEX idx_generation_usage_owner ON generation_usage(owner_kind, owner_id, id)
+
+-- index sqlite_autoindex_moderation_events_1 on moderation_events
+(autoindex)
+
+-- index sqlite_autoindex_moderator_accounts_1 on moderator_accounts
+(autoindex)
+
+-- index sqlite_autoindex_moderator_accounts_2 on moderator_accounts
+(autoindex)
+
+-- index idx_moderator_identities_account on moderator_identities
+CREATE INDEX idx_moderator_identities_account ON moderator_identities(account_id, provider)
+
+-- index sqlite_autoindex_moderator_identities_1 on moderator_identities
+(autoindex)
+
+-- index idx_moderator_sessions_account on moderator_sessions
+CREATE INDEX idx_moderator_sessions_account ON moderator_sessions(account_id, revoked_at, expires_at)
+
+-- index idx_moderator_sessions_created on moderator_sessions
+CREATE INDEX idx_moderator_sessions_created ON moderator_sessions(created_at DESC)
+
+-- index idx_moderator_sessions_expiry on moderator_sessions
+CREATE INDEX idx_moderator_sessions_expiry ON moderator_sessions(expires_at)
+
+-- index sqlite_autoindex_moderator_sessions_1 on moderator_sessions
+(autoindex)
+
+-- index sqlite_autoindex_news_normalized_1 on news_normalized
+(autoindex)
+
+-- index idx_oauth_states_expiry on oauth_states
+CREATE INDEX idx_oauth_states_expiry ON oauth_states(expires_at)
+
+-- index sqlite_autoindex_oauth_states_1 on oauth_states
+(autoindex)
+
+-- index idx_post_drafts_scheduled_post_date on post_drafts
+CREATE INDEX idx_post_drafts_scheduled_post_date ON post_drafts(scheduled_post_date, created_at)
+
+-- index idx_post_drafts_scheduled_publish on post_drafts
+CREATE INDEX idx_post_drafts_scheduled_publish ON post_drafts(state, scheduled_publish_at)
+
+-- index sqlite_autoindex_post_drafts_1 on post_drafts
+(autoindex)
+
+-- index idx_post_image_links_owner on post_image_links
+CREATE INDEX idx_post_image_links_owner ON post_image_links(owner_kind, owner_id, id)
+
+-- index sqlite_autoindex_post_image_links_1 on post_image_links
+(autoindex)
+
+-- index sqlite_autoindex_post_images_1 on post_images
+(autoindex)
+
+-- index idx_published_posts_date_visibility on published_posts
+CREATE INDEX idx_published_posts_date_visibility ON published_posts(post_date, visibility)
+
+-- index sqlite_autoindex_published_posts_1 on published_posts
+(autoindex)
+
+-- index uq_published_posts_public_date on published_posts
+CREATE UNIQUE INDEX uq_published_posts_public_date ON published_posts(post_date) WHERE visibility = 'public'
+
+-- index sqlite_autoindex_runtime_settings_1 on runtime_settings
+(autoindex)
+
+-- index idx_security_events_account on security_events
+CREATE INDEX idx_security_events_account ON security_events(account_id, created_at DESC)
+
+-- index idx_security_events_created on security_events
+CREATE INDEX idx_security_events_created ON security_events(created_at DESC)
+
+-- index idx_security_events_type on security_events
+CREATE INDEX idx_security_events_type ON security_events(event_type, created_at DESC)
+
+-- index sqlite_autoindex_security_events_1 on security_events
+(autoindex)
+
+-- index sqlite_autoindex_sources_1 on sources
+(autoindex)
+
+-- index sqlite_autoindex_surface_accounts_1 on surface_accounts
+(autoindex)
+
+-- index sqlite_autoindex_surface_accounts_2 on surface_accounts
+(autoindex)
+
+-- index idx_surface_content_entity on surface_content
+CREATE INDEX idx_surface_content_entity ON surface_content(entity_kind, entity_key)
+
+-- index sqlite_autoindex_surface_content_1 on surface_content
+(autoindex)
+
+-- index idx_surface_publications_due on surface_publications
+CREATE INDEX idx_surface_publications_due ON surface_publications(state, scheduled_at)
+
+-- index idx_surface_publications_entity on surface_publications
+CREATE INDEX idx_surface_publications_entity ON surface_publications(entity_kind, entity_key)
+
+-- index sqlite_autoindex_surface_publications_1 on surface_publications
+(autoindex)
+
+-- index idx_usage_rate_checks_provider on usage_rate_checks
+CREATE INDEX idx_usage_rate_checks_provider ON usage_rate_checks(provider, checked_at)
+
+-- index sqlite_autoindex_usage_rates_1 on usage_rates
+(autoindex)
+
+-- index sqlite_autoindex_weekly_summaries_1 on weekly_summaries
+(autoindex)
+
+-- table auth_challenges on auth_challenges
+CREATE TABLE auth_challenges ( challenge_id TEXT PRIMARY KEY, purpose TEXT NOT NULL, account_id TEXT NOT NULL, destination TEXT NOT NULL, code_hash TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, last_sent_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 5, resend_count INTEGER NOT NULL DEFAULT 0, consumed_at TEXT, consumed_reason TEXT, ip TEXT, payload_json TEXT NOT NULL DEFAULT '{}' )
+
+-- table generation_usage on generation_usage
+CREATE TABLE generation_usage ( id INTEGER PRIMARY KEY AUTOINCREMENT, call_id TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, local_day TEXT NOT NULL, actor TEXT NOT NULL, trigger TEXT NOT NULL DEFAULT '', owner_kind TEXT NOT NULL DEFAULT 'none', owner_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, category TEXT NOT NULL, round INTEGER NOT NULL DEFAULT 0, provider TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, input_tokens INTEGER, input_cached_tokens INTEGER, output_tokens INTEGER, reasoning_tokens INTEGER, units INTEGER NOT NULL DEFAULT 0, currency TEXT, cost_micros INTEGER, rate_ids_json TEXT NOT NULL DEFAULT '[]', raw_usage_json TEXT NOT NULL DEFAULT '{}', error TEXT )
+
+-- table moderation_events on moderation_events
+CREATE TABLE moderation_events ( id INTEGER PRIMARY KEY AUTOINCREMENT, draft_id TEXT NOT NULL, request_id TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL, comment_text TEXT, created_at TEXT NOT NULL, UNIQUE(request_id) )
+
+-- table moderator_accounts on moderator_accounts
+CREATE TABLE moderator_accounts ( account_id TEXT PRIMARY KEY, login TEXT NOT NULL UNIQUE COLLATE NOCASE, role TEXT NOT NULL DEFAULT 'moderator', password_hash TEXT, email TEXT, email_verified_at TEXT, display_name TEXT, status TEXT NOT NULL DEFAULT 'active', login_2fa_enabled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, created_by TEXT, updated_at TEXT NOT NULL, password_changed_at TEXT, last_login_at TEXT , access_requested_at TEXT, access_request_note TEXT)
+
+-- table moderator_identities on moderator_identities
+CREATE TABLE moderator_identities ( id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL, provider TEXT NOT NULL, subject TEXT NOT NULL, login_hint TEXT, email_hint TEXT, linked_at TEXT NOT NULL, linked_by TEXT, last_login_at TEXT, UNIQUE(provider, subject) )
+
+-- table moderator_sessions on moderator_sessions
+CREATE TABLE moderator_sessions ( session_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, last_seen_at TEXT NOT NULL, revoked_at TEXT, revoked_by TEXT, revoke_reason TEXT, auth_method TEXT NOT NULL, ip TEXT, user_agent TEXT )
+
+-- table news_normalized on news_normalized
+CREATE TABLE news_normalized ( id INTEGER PRIMARY KEY AUTOINCREMENT, source_name TEXT NOT NULL, title TEXT NOT NULL, canonical_url TEXT NOT NULL, dedup_signature TEXT NOT NULL, language TEXT NOT NULL, quality_score REAL NOT NULL, published_at TEXT NOT NULL, UNIQUE(canonical_url, dedup_signature) )
+
+-- table news_raw on news_raw
+CREATE TABLE news_raw ( id INTEGER PRIMARY KEY AUTOINCREMENT, source_name TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, language TEXT NOT NULL, published_at TEXT NOT NULL, fetched_at TEXT NOT NULL )
+
+-- table oauth_states on oauth_states
+CREATE TABLE oauth_states ( state TEXT PRIMARY KEY, provider TEXT NOT NULL DEFAULT 'yandex', mode TEXT NOT NULL, code_verifier TEXT NOT NULL, account_id TEXT, redirect_to TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, ip TEXT )
+
+-- table post_drafts on post_drafts
+CREATE TABLE post_drafts ( draft_id TEXT PRIMARY KEY, state TEXT NOT NULL, body_ru TEXT NOT NULL, body_en TEXT, image_url TEXT, source_links_json TEXT NOT NULL, created_at TEXT NOT NULL, moderation_deadline_at TEXT NOT NULL, regenerate_attempts INTEGER NOT NULL DEFAULT 0, skip_reason TEXT, metadata_json TEXT NOT NULL DEFAULT '{}', scheduled_post_date TEXT, scheduled_publish_at TEXT, parent_draft_id TEXT )
+
+-- table post_image_links on post_image_links
+CREATE TABLE post_image_links ( id INTEGER PRIMARY KEY AUTOINCREMENT, image_id INTEGER NOT NULL, owner_kind TEXT NOT NULL, owner_id TEXT NOT NULL, image_prompt TEXT, prompt_source TEXT, provider TEXT, created_at TEXT NOT NULL, UNIQUE(image_id, owner_kind, owner_id) )
+
+-- table post_images on post_images
+CREATE TABLE post_images ( id INTEGER PRIMARY KEY AUTOINCREMENT, sha256 TEXT NOT NULL UNIQUE, media_type TEXT NOT NULL, bytes BLOB NOT NULL, created_at TEXT NOT NULL )
+
+-- table published_posts on published_posts
+CREATE TABLE published_posts ( id INTEGER PRIMARY KEY AUTOINCREMENT, draft_id TEXT NOT NULL UNIQUE, post_date TEXT NOT NULL, body_ru TEXT NOT NULL, body_en TEXT, image_url TEXT NOT NULL, source_links_json TEXT NOT NULL, created_at TEXT NOT NULL, visibility TEXT NOT NULL DEFAULT 'public' )
+
+-- table runtime_settings on runtime_settings
+CREATE TABLE runtime_settings ( key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT )
+
+-- table security_events on security_events
+CREATE TABLE security_events ( id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, event_type TEXT NOT NULL, outcome TEXT NOT NULL, account_id TEXT, target_account_id TEXT, login_attempted TEXT, auth_method TEXT, session_id TEXT, ip TEXT, user_agent TEXT, reason TEXT, payload_json TEXT NOT NULL DEFAULT '{}' )
+
+-- table sources on sources
+CREATE TABLE sources ( id INTEGER PRIMARY KEY AUTOINCREMENT, source_name TEXT NOT NULL UNIQUE, source_type TEXT NOT NULL )
+
+-- table sqlite_sequence on sqlite_sequence
+CREATE TABLE sqlite_sequence(name,seq)
+
+-- table surface_accounts on surface_accounts
+CREATE TABLE surface_accounts ( surface_id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0, config_json TEXT NOT NULL DEFAULT '{}', secret_ciphertext BLOB, secret_hint TEXT, secret_updated_at TEXT, status TEXT NOT NULL DEFAULT 'unverified', status_checked_at TEXT, status_detail TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, created_by TEXT, UNIQUE(kind, title) )
+
+-- table surface_content on surface_content
+CREATE TABLE surface_content ( id INTEGER PRIMARY KEY AUTOINCREMENT, surface_id TEXT NOT NULL, entity_kind TEXT NOT NULL, entity_key TEXT NOT NULL, title_override TEXT, body_override TEXT, image_url_override TEXT, adapted_by TEXT, adapted_at TEXT, metadata_json TEXT NOT NULL DEFAULT '{}', updated_at TEXT NOT NULL, updated_by TEXT, UNIQUE(surface_id, entity_kind, entity_key) )
+
+-- table surface_publications on surface_publications
+CREATE TABLE surface_publications ( id INTEGER PRIMARY KEY AUTOINCREMENT, surface_id TEXT NOT NULL, entity_kind TEXT NOT NULL, entity_key TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'idle', scheduled_at TEXT, claimed_at TEXT, published_at TEXT, external_id TEXT, external_url TEXT, attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT, last_error TEXT, idempotency_key TEXT, content_hash TEXT, followup_ids_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(surface_id, entity_kind, entity_key) )
+
+-- table usage_rate_checks on usage_rate_checks
+CREATE TABLE usage_rate_checks ( id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL, checked_at TEXT NOT NULL, status TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '', rates_found INTEGER NOT NULL DEFAULT 0, rates_added INTEGER NOT NULL DEFAULT 0 )
+
+-- table usage_rates on usage_rates
+CREATE TABLE usage_rates ( id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL, model TEXT NOT NULL, unit TEXT NOT NULL, window TEXT NOT NULL DEFAULT 'any', currency TEXT NOT NULL, price_micros INTEGER NOT NULL, effective_from TEXT NOT NULL, source TEXT NOT NULL, note TEXT, created_at TEXT NOT NULL, created_by TEXT, UNIQUE(provider, model, unit, window, effective_from) )
+
+-- table weekly_summaries on weekly_summaries
+CREATE TABLE weekly_summaries ( id INTEGER PRIMARY KEY AUTOINCREMENT, week_key TEXT NOT NULL UNIQUE, state TEXT NOT NULL DEFAULT 'published', body_ru TEXT NOT NULL, body_en TEXT, image_url TEXT, source_links_json TEXT NOT NULL, created_at TEXT NOT NULL, visibility TEXT NOT NULL DEFAULT 'public', metadata_json TEXT NOT NULL DEFAULT '{}' )

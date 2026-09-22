@@ -145,7 +145,9 @@ def render_messenger(
 
     parts = [body_markup]
     if payload.public_url:
-        label = f"Читать на {payload.site_host}" if payload.site_host else "Читать на сайте"
+        label = payload.link_label or (
+            f"Читать на {payload.site_host}" if payload.site_host else "Читать на сайте"
+        )
         parts.append("")
         parts.append(f'<a href="{escape(payload.public_url)}">{escape(label)}</a>')
     if payload.credit:

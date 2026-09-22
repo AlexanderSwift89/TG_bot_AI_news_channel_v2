@@ -19,6 +19,7 @@ from app.api.errors import moderation_error
 from app.api.requests import DraftEditRequest, ModerationActionRequest, ReviewAgainRequest, SelectCoverRequest
 from app.api.serializers import Serializers
 from app.calendar_logic import week_key_for_date
+from app.material import digest_material_key
 from app.service import IMAGE_OWNER_DIGEST, AINewsService
 
 router = APIRouter()
@@ -327,4 +328,4 @@ def moderation_digest_images(
     ).fetchone()
     if row is None:
         raise moderation_error("digest not found")
-    return serializers.cover_history(IMAGE_OWNER_DIGEST, week_key)
+    return serializers.cover_history(IMAGE_OWNER_DIGEST, digest_material_key(week_key))

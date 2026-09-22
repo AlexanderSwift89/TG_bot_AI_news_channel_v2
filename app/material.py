@@ -61,10 +61,29 @@ def table_for(kind: str) -> str:
     raise ValueError(f"unknown material kind: {kind}")
 
 
+def digest_material_key(week_key: str) -> str:
+    """The key a week's digest is filed under outside its own table.
+
+    Covers (`post_image_links.owner_id`), audit (`moderation_events.draft_id`
+    as `digest:<key>`) and surface publications (`surface_publications.entity_key`)
+    all address the digest by this value. Today it is the `week_key` itself.
+    It is a function rather than the column because the owner model gives a
+    week several digests -- one per owner -- and only the administrator's may
+    keep the bare date as its key, so that nothing recorded so far has to be
+    rewritten (`docs/platform/adr/ADR-001-owner-is-account.md`, point 3). Every
+    place that files something under a digest goes through here, so the day
+    the key gains an owner suffix is a change to one line.
+    """
+
+    return week_key
+
+
 def load_material(conn: Any, kind: str, key: str) -> Any:
     """The material row, or None. One SQL for every reader of a material."""
 
     if kind == ENTITY_DIGEST:
+        # `key` is `digest_material_key(...)`; while that equals the week, the
+        # lookup is by `week_key`. The `digest_id` column replaces it in v3.
         return conn.execute("SELECT * FROM weekly_summaries WHERE week_key = ?", (key,)).fetchone()
     if kind == ENTITY_POST:
         return conn.execute("SELECT * FROM post_drafts WHERE draft_id = ?", (key,)).fetchone()

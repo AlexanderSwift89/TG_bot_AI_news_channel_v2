@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from app import usage_rate_sync
 from app.auth_accounts import (
     bootstrap_account,
+    find_admin_account,
     reconcile_admin_email,
     reset_account_from_env,
 )
@@ -78,6 +79,7 @@ from app.material import (  # noqa: F401 -- MAX_MODERATOR_NOTE_CHARS and normali
     resolve_source_links_json,
 )
 from app.models import Draft, DraftState, RawNewsItem, SourceLink
+from app.owner_settings import OwnerEditorialSettings
 from app.security_audit import (
     EVENT_ACCOUNT_BOOTSTRAPPED,
     EVENT_ACCOUNT_RESET_FROM_ENV,
@@ -183,8 +185,13 @@ class AINewsService:
             ca_bundle=settings.tls_ca_bundle,
             credential_insecure_retry=settings.tls_insecure_retry,
         )
-        # Stage 1 keeps the last generation failure in memory only; it is lost on restart.
-        self.last_pipeline_error: str | None = None
+        # Stage 1 keeps the last generation failure in memory only; it is lost on
+        # restart. Kept per owner, because the tick prepares each owner's
+        # material in turn and one owner's failure is not another's news; the
+        # `last_pipeline_error` property reads and writes the administrator's
+        # entry, which is what every reader of the attribute meant so far.
+        self._pipeline_errors: dict[str | None, str | None] = {}
+        self._admin_account_id: str | None = None
         # Moderator's topic catalogue and weekday schedule; loaded from
         # `runtime_settings` below and refreshed after every save.
         self.db.init_schema()
@@ -201,6 +208,10 @@ class AINewsService:
         # keeps one-line delegates so the routes and the tests read as before.
         self.editorial = EditorialSettings(settings, db, generator)
         self.editorial.load()
+        # The same settings looked up by owner. One set for everyone until
+        # `account_settings` exists; the lookup is the seam the owner model
+        # fills in (`owner-editorial-settings-v1`).
+        self.editorial_by_owner = OwnerEditorialSettings(lambda owner: self.editorial)
         # Covers: the bytes, their binding to a draft or a digest, the history.
         self.covers = CoverStore(settings, db, generator, default_topic=self.resolve_topic_for_date)
         # The Sunday digest: built from the week's public posts, moderated, edited.
@@ -228,6 +239,29 @@ class AINewsService:
     def _store_usage(self, record: UsageRecord) -> None:
         with self.db.lock:
             self.db.insert_usage(record)
+
+    @property
+    def admin_account_id(self) -> str | None:
+        """The administrator's account: the owner of everything that has no other owner.
+
+        Resolved once and kept: the role follows `ADMIN_EMAIL` and cannot be
+        handed out from the console, so the account does not change while the
+        process runs. `None` only on a database that has accounts but no
+        administrator among them -- legacy fixtures; the bootstrap seeds one
+        into an empty table.
+        """
+        if self._admin_account_id is None:
+            row = find_admin_account(self.db)
+            self._admin_account_id = str(row["account_id"]) if row is not None else None
+        return self._admin_account_id
+
+    @property
+    def last_pipeline_error(self) -> str | None:
+        return self._pipeline_errors.get(self.admin_account_id)
+
+    @last_pipeline_error.setter
+    def last_pipeline_error(self, value: str | None) -> None:
+        self._pipeline_errors[self.admin_account_id] = value
 
     # --- Price list upkeep ------------------------------------------------
 
@@ -355,6 +389,10 @@ class AINewsService:
             )
 
     # --- The moderator's settings: delegated to `EditorialSettings` -------
+
+    def editorial_for(self, owner_account_id: str | None) -> EditorialSettings:
+        """The editorial settings in force for `owner_account_id`'s material."""
+        return self.editorial_by_owner.for_owner(owner_account_id)
 
     @property
     def publish_time(self) -> str:
@@ -821,6 +859,46 @@ class AINewsService:
                 )
                 result["scheduled_publish_error"] = failures[0].get("error", "")
 
+        # The day's material, owner by owner. One owner today -- the
+        # administrator -- so the loop has one turn and its outcome *is* the
+        # result, key for key: the shape every reader of this dict relies on
+        # (`tests/test_scheduler_tick.py` compares it whole). The owner model
+        # adds a turn per moderator with their own schedule (`owner-scheduler-v1`).
+        for owner in self._scheduled_owners():
+            result.update(
+                self._tick_for_owner(
+                    owner,
+                    now_local,
+                    scheduled_published=bool(result.get("scheduled_published")),
+                )
+            )
+        return result
+
+    def _scheduled_owners(self) -> list[str | None]:
+        """Whose material this pass prepares. The administrator, and nobody else yet."""
+
+        return [self.admin_account_id]
+
+    def _tick_for_owner(
+        self,
+        owner: str | None,
+        now_local: datetime,
+        *,
+        scheduled_published: bool,
+    ) -> dict[str, str]:
+        """The calendar branches for one owner: the day's draft, its publication, the Sunday digest.
+
+        `scheduled_published` says whether the common steps have just sent out a
+        manually timed publication, which on a Saturday is the whole news of the
+        pass. `owner` is not read yet: the publication time, the topic plan and
+        the quota are still the process's own, and this owner is the one they
+        belong to. The split exists so that the per-owner settings, when they
+        arrive, change the inside of this method and nothing around it.
+        """
+        del owner
+        today = now_local.date()
+        result: dict[str, str] = {"action": "none"}
+
         publish_time = parse_publish_time(self.publish_time)
         generation_time = draft_generation_time(
             self.publish_time,
@@ -832,7 +910,7 @@ class AINewsService:
             # moderator has approved is published at the common PUBLISH_TIME like
             # any other approved post of the day: an approval with no publication
             # behind it is not what "approved" means to the person who pressed it.
-            if result.get("scheduled_published"):
+            if scheduled_published:
                 # A manually timed publication has just gone out above; that is
                 # the news of this tick.
                 result["action"] = "scheduled_published"

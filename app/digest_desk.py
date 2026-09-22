@@ -48,6 +48,7 @@ from app.material import (
     TEXT_GUIDANCE_METADATA_KEY,
     apply_note_metadata,
     clean_moderator_note,
+    digest_material_key,
     editorial_review_metadata,
     event_for_request,
     merge_prompt_logs,
@@ -161,7 +162,7 @@ class DigestDesk:
                     prompt_override=metadata.get(IMAGE_PROMPT_METADATA_KEY),
                 ),
                 owner_kind=IMAGE_OWNER_DIGEST,
-                owner_id=week_key,
+                owner_id=digest_material_key(week_key),
             )
             # Only a real attempt updates the recorded cover provider; a kept cover
             # keeps the provider that actually produced it.
@@ -190,7 +191,7 @@ class DigestDesk:
                     if inherited is not None:
                         image_url, source_draft = inherited
                         self.covers.link_inherited(
-                            image_url, owner_kind=IMAGE_OWNER_DIGEST, owner_id=week_key
+                            image_url, owner_kind=IMAGE_OWNER_DIGEST, owner_id=digest_material_key(week_key)
                         )
                         metadata["image_fallback"] = "inherited_post_cover"
                         metadata["image_inherited_from"] = source_draft
@@ -292,7 +293,7 @@ class DigestDesk:
         self.db.conn.commit()
         # Every rebuild changes the text the surfaces carry, so every rebuild
         # re-adapts it; the versions are then ready when the digest is opened.
-        self.surfaces.request_auto_adaptation(ENTITY_DIGEST, week_key, actor=current_actor())
+        self.surfaces.request_auto_adaptation(ENTITY_DIGEST, digest_material_key(week_key), actor=current_actor())
 
     @staticmethod
     def _latest_post_cover(rows: list[Any]) -> tuple[str, str] | None:
@@ -319,9 +320,11 @@ class DigestDesk:
         return sunday
 
     def _digest_row(self, week_key: str):
+        # `digest_id` is the key the digest is filed under elsewhere; until the
+        # column exists it is the week itself (`digest_material_key`).
         row = self.db.conn.execute(
             """
-            SELECT state, visibility, body_ru, body_en, image_url
+            SELECT state, visibility, body_ru, body_en, image_url, week_key AS digest_id
             FROM weekly_summaries
             WHERE week_key = ?
             """,
@@ -947,7 +950,7 @@ class DigestDesk:
 
         self._validate_digest_week_key(week_key)
         row = self._ensure_digest_action(week_key, "select_image")
-        link = self.db.image_link_for_owner(image_id, IMAGE_OWNER_DIGEST, week_key)
+        link = self.db.image_link_for_owner(image_id, IMAGE_OWNER_DIGEST, digest_material_key(week_key))
         if link is None:
             raise ValueError("image is not in this digest's cover history")
 
@@ -994,14 +997,14 @@ class DigestDesk:
         actor: str,
         comment_text: str | None = None,
     ) -> None:
-        # Digest audit reuses `moderation_events` with `digest:<week_key>` as the subject id.
+        # Digest audit reuses `moderation_events` with `digest:<key>` as the subject id.
         self.db.conn.execute(
             """
             INSERT INTO moderation_events(draft_id, request_id, action, actor, comment_text, created_at)
             VALUES(?, ?, ?, ?, ?, ?)
             """,
             (
-                f"digest:{week_key}",
+                f"digest:{digest_material_key(week_key)}",
                 request_id,
                 action,
                 actor,

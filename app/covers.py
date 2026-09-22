@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 from app.config import Settings
 from app.content_generation import WEEKLY_DIGEST_TOPIC
 from app.db import Database
-from app.material import merge_prompt_logs, parse_metadata
+from app.material import digest_material_key, merge_prompt_logs, parse_metadata
 from app.usage_tracking import usage_owned
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -313,7 +313,7 @@ class CoverStore:
                 prompt_override=metadata.get(IMAGE_PROMPT_METADATA_KEY),
             ),
             owner_kind=IMAGE_OWNER_DIGEST,
-            owner_id=week_key,
+            owner_id=digest_material_key(week_key),
         )
         merge_prompt_logs(metadata, self.generator.drain_prompt_logs())
         metadata["image_provider"] = (

@@ -50,7 +50,9 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
         "surface version has no text to review",
     }, status.HTTP_409_CONFLICT, "review_no_text"),
     (lambda d: d.endswith("no public posts to build a digest from"), status.HTTP_409_CONFLICT, "digest_no_posts"),
-    (lambda d: d in {"draft not found", "digest not found", "publication not found", "job not found"}, status.HTTP_404_NOT_FOUND, "not_found"),
+    # "owner not found" covers both an account that does not exist and one the
+    # asker may not address: the same discretion as the covers below.
+    (lambda d: d in {"draft not found", "digest not found", "publication not found", "job not found", "owner not found"}, status.HTTP_404_NOT_FOUND, "not_found"),
     # The post exists and the image may exist too, but this post has no claim
     # on it. 404 is the honest answer *and* the discreet one: a 403 would
     # confirm that the id belongs to somebody else's material.

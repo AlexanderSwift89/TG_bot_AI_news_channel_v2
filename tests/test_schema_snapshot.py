@@ -1,0 +1,85 @@
+"""The shape of the database, frozen as text.
+
+`Database.init_schema()` and the service constructor together decide what a
+fresh database looks like: tables, columns, constraints, indexes. Nothing
+recorded that shape until now, so a column added by `_ensure_column`, an index
+renamed, or a `UNIQUE` dropped in a table rebuild would show up only as a
+failing query somewhere else -- or not at all, if no query happened to depend
+on it.
+
+The snapshot serves two purposes. It is the drift gate: a schema change is
+made on purpose, in its own commit, with the snapshot edited alongside it. And
+it is the fixture of "a database of the current form" that the migration test
+of the next schema version starts from -- `schema_v2.sql` is the form before
+the owner dimension (`docs/platform/adr/ADR-001-owner-is-account.md`), and it
+stays in the repository after v3 lands, because that is what v3 migrates.
+
+`sqlite_schema.sql` keeps the statement text as written, comments included, so
+the rendering strips `--` comments and collapses whitespace: the snapshot
+records structure, and rewording a comment inside `CREATE TABLE` is not a
+schema change.
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from pathlib import Path
+
+from app.content_generation import ContentGenerator
+from app.db import Database
+from app.service import AINewsService
+
+SNAPSHOTS = Path(__file__).parent / "snapshots"
+CURRENT = "schema_v2.sql"
+
+
+def _normalize(sql: str) -> str:
+    without_comments = re.sub(r"--[^\n]*", "", sql)
+    return " ".join(without_comments.split())
+
+
+def render_schema(conn: sqlite3.Connection) -> str:
+    """Every object of `sqlite_schema`, one block each, in a stable order."""
+
+    rows = conn.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, tbl_name, name"
+    ).fetchall()
+    blocks = []
+    for row in rows:
+        header = f"-- {row['type']} {row['name']} on {row['tbl_name']}"
+        body = _normalize(row["sql"]) if row["sql"] else "(autoindex)"
+        blocks.append(f"{header}\n{body}")
+    return "\n\n".join(blocks) + "\n"
+
+
+def fresh_schema(settings) -> str:
+    database = Database(":memory:")
+    AINewsService(settings, database, ContentGenerator(settings))
+    return render_schema(database.conn)
+
+
+def test_a_fresh_database_has_the_recorded_shape(settings) -> None:
+    expected = (SNAPSHOTS / CURRENT).read_text(encoding="utf-8")
+    actual = fresh_schema(settings)
+    assert actual == expected, (
+        "the database shape differs from tests/snapshots/" + CURRENT + "; "
+        "a schema change is made on purpose, with the snapshot edited in the same commit"
+    )
+
+
+def test_the_snapshot_is_the_whole_schema(settings) -> None:
+    """Every table the code creates is in the snapshot -- a guard against a
+    rendering that silently skips objects."""
+
+    database = Database(":memory:")
+    AINewsService(settings, database, ContentGenerator(settings))
+    tables = {
+        row["name"]
+        for row in database.conn.execute(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+    recorded = set(re.findall(r"^-- table (\S+) on", (SNAPSHOTS / CURRENT).read_text(encoding="utf-8"), re.M))
+    assert tables <= recorded, sorted(tables - recorded)
+    assert len(tables) >= 22
