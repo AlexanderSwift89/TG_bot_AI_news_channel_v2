@@ -12,10 +12,9 @@ The **matrix** then walks the owner-scoped kind with two moderators and an
 administrator and asserts the answers of the owner model: a moderator sees only
 their own, a foreign identifier is `404` rather than `403`, the administrator
 sees everyone's through `?owner=`, and the site actions belong to the
-administrator alone. Those cases are expectations until the readers take the
-scope (`owner-scoped-desk-v1` T3, T4): they are marked `xfail(strict=True)`, so
-each one fails the suite the day it starts passing by accident and is unmarked
-by the commit that earns it.
+administrator alone. A case still waiting for its code is marked
+`xfail(strict=True)`, so it fails the suite the day it starts passing by
+accident and is unmarked by the commit that earns it.
 """
 
 from __future__ import annotations
@@ -235,7 +234,6 @@ def _draft_of(service: AINewsService, sample_raw_items, owner_account_id: str) -
     return draft.draft_id
 
 
-@pytest.mark.xfail(strict=True, reason="expectation: the desk readers do not filter by owner yet")
 def test_a_moderators_queue_holds_only_their_own_material(owners, sample_raw_items) -> None:
     mine = _draft_of(owners.service, sample_raw_items, owners.one.account_id)
     theirs = _draft_of(owners.service, sample_raw_items, owners.two.account_id)
@@ -247,7 +245,6 @@ def test_a_moderators_queue_holds_only_their_own_material(owners, sample_raw_ite
     assert theirs not in ids
 
 
-@pytest.mark.xfail(strict=True, reason="expectation: a foreign draft is still served, not 404")
 def test_a_foreign_draft_does_not_exist_for_a_moderator(owners, sample_raw_items) -> None:
     theirs = _draft_of(owners.service, sample_raw_items, owners.two.account_id)
 
@@ -257,7 +254,6 @@ def test_a_foreign_draft_does_not_exist_for_a_moderator(owners, sample_raw_items
         assert response.json()["code"] == "not_found"
 
 
-@pytest.mark.xfail(strict=True, reason="expectation: ?owner= is not read by the desk yet")
 def test_the_administrator_reads_a_moderators_desk_by_owner(owners, sample_raw_items) -> None:
     theirs = _draft_of(owners.service, sample_raw_items, owners.two.account_id)
 
@@ -286,7 +282,6 @@ def test_publishing_to_the_site_is_the_administrators_alone(owners, sample_raw_i
     assert owners.service.db.conn.execute("SELECT COUNT(*) FROM published_posts").fetchone()[0] == 0
 
 
-@pytest.mark.xfail(strict=True, reason="expectation: allowed_actions does not follow the owner yet")
 def test_the_console_is_told_the_site_is_closed_for_that_material(owners, sample_raw_items) -> None:
     mine = _draft_of(owners.service, sample_raw_items, owners.one.account_id)
     owners.service.moderate(mine, request_id="approve-actions", action="approve", actor="moderator:editor.one")

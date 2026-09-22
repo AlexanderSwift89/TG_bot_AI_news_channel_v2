@@ -27,7 +27,7 @@ from dataclasses import dataclass
 
 from fastapi import Depends, Query, Request
 
-from app.api.auth import AuthContext
+from app.api.auth import AuthContext, admin_auth, moderator_account_auth, moderator_auth
 from app.api.deps import get_service
 from app.api.errors import moderation_error
 from app.auth_accounts import ROLE_ADMIN, has_permission
@@ -99,3 +99,52 @@ def owner_scope_for(gate: Callable[..., AuthContext]) -> Callable[..., OwnerScop
     owner_scope.__name__ = f"{gate.__name__}_owner_scope"
     owner_scope.__qualname__ = owner_scope.__name__
     return owner_scope
+
+
+# One instance per gate, built once: a route declares the scope that matches the
+# gate it already carries, so `tests/test_auth_matrix.py` still counts exactly
+# one role gate for it. Two instances of the same gate on one route collapse in
+# the inventory, which is a frozenset.
+MODERATOR_SCOPE = owner_scope_for(moderator_auth)
+SIGNED_SCOPE = owner_scope_for(moderator_account_auth)
+ADMIN_SCOPE = owner_scope_for(admin_auth)
+
+
+def owner_filter(
+    service: AINewsService,
+    scope: OwnerScope,
+    column: str = "d.owner_account_id",
+) -> tuple[str, tuple[str, ...]]:
+    """The `AND …` a listing adds to see only what the scope may see.
+
+    Empty for `?owner=all`, which only an administrator can ask for. The
+    administrator's own listings are filtered like anybody else's: their desk is
+    their desk, and "everyone's" is a deliberate request.
+
+    For the administrator the filter also takes rows with no owner at all. There
+    should be none -- the migration filled them and every writer sets one -- and
+    that is exactly why: a row that somehow arrives ownerless must be visible to
+    somebody rather than to nobody, and the administrator is who owns what has
+    no other owner.
+    """
+
+    if scope.all:
+        return "", ()
+    if scope.viewing == service.admin_account_id:
+        return f" AND ({column} = ? OR {column} IS NULL)", (str(scope.viewing),)
+    return f" AND {column} = ?", (str(scope.viewing),)
+
+
+def require_own_material(service: AINewsService, scope: OwnerScope, owner_account_id: str | None) -> None:
+    """Refuse material that belongs to somebody else, as if it did not exist.
+
+    A row written before the owner model has no owner yet and belongs to the
+    administrator until the next start adopts it (`_adopt_ownerless_material`),
+    so that is how it is read here.
+    """
+
+    if scope.all:
+        return
+    owner = owner_account_id or service.admin_account_id
+    if owner != scope.viewing:
+        raise moderation_error("draft not found")

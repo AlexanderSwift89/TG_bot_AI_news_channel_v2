@@ -15,6 +15,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from app.api.auth import AuthContext, moderator_account_auth, moderator_auth
 from app.api.deps import get_serializers, get_service, get_settings
 from app.api.errors import moderation_error
+from app.api.owner_scope import (
+    MODERATOR_SCOPE,
+    SIGNED_SCOPE,
+    OwnerScope,
+    owner_filter,
+    require_own_material,
+)
 from app.api.requests import (
     DraftEditRequest,
     GenerateDraftRequest,
@@ -68,8 +75,35 @@ DESK_COLUMNS = """
                d.created_at,
                d.moderation_deadline_at, d.regenerate_attempts, d.skip_reason, d.parent_draft_id,
                d.metadata_json, d.scheduled_post_date, d.scheduled_publish_at, p.id AS publication_id,
-               p.visibility AS publication_visibility, p.post_date AS publication_post_date
+               p.visibility AS publication_visibility, p.post_date AS publication_post_date,
+               d.owner_account_id, o.login AS owner_login, o.display_name AS owner_display_name
 """
+# The owner's name travels with the row rather than being looked up per item: a
+# day of the desk is one query, and the console shows whose material it is when
+# an administrator looks at more than their own.
+DESK_OWNER_JOIN = "LEFT JOIN moderator_accounts o ON o.account_id = d.owner_account_id"
+
+
+# A route that names a draft refuses one that belongs to somebody else, as if it
+# did not exist. Declared as a route dependency rather than a line in every
+# body: the check is the same everywhere, and the body should be about the
+# action. Two of them, because the guard has to enter through the same gate the
+# route carries -- `tests/test_auth_matrix.py` allows exactly one role gate per
+# route, and a scope built on another gate would add a second.
+def own_draft(
+    draft_id: str,
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
+    service: AINewsService = Depends(get_service),
+) -> None:
+    require_own_material(service, scope, service.draft_store.owner_of(draft_id))
+
+
+def own_draft_signed(
+    draft_id: str,
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    service: AINewsService = Depends(get_service),
+) -> None:
+    require_own_material(service, scope, service.draft_store.owner_of(draft_id))
 DESK_STATE_FILTER = "d.state IN ({})".format(", ".join("?" for _ in DESK_STATES))
 
 
@@ -104,6 +138,7 @@ def desk_today(settings: Settings) -> str:
 
 
 def moderation_dates(
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
     service: AINewsService = Depends(get_service),
     settings: Settings = Depends(get_settings),
 ) -> dict[str, object]:
@@ -113,6 +148,7 @@ def moderation_dates(
     every moderation action without pulling a single post body.
     """
 
+    owned, owner_params = owner_filter(service, scope)
     rows = service.db.conn.execute(
         f"""
         SELECT {DESK_DATE_SQL} AS desk_date,
@@ -123,12 +159,12 @@ def moderation_dates(
                SUM(CASE WHEN d.state = 'rejected' THEN 1 ELSE 0 END) AS rejected
         FROM post_drafts d
         LEFT JOIN published_posts p ON p.draft_id = d.draft_id
-        WHERE {DESK_STATE_FILTER} AND {DESK_DATE_SQL} IS NOT NULL
+        WHERE {DESK_STATE_FILTER} AND {DESK_DATE_SQL} IS NOT NULL{owned}
         GROUP BY desk_date
         ORDER BY desk_date DESC
         LIMIT 730
         """,
-        DESK_STATES,
+        (*DESK_STATES, *owner_params),
     ).fetchall()
     items = []
     for row in rows:
@@ -155,11 +191,13 @@ def moderation_dates(
 
 def moderation_pending(
     date_filter: str | None = Query(default=None, alias="date"),
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
     service: AINewsService = Depends(get_service),
     settings: Settings = Depends(get_settings),
     serializers: Serializers = Depends(get_serializers),
 ) -> dict[str, object]:
     desk_date = parse_desk_date(date_filter)
+    owned, owner_params = owner_filter(service, scope)
     # Without `date` the endpoint keeps its original contract: the newest 200 rows
     # across every day. With it the desk loads exactly one day, which also puts
     # material older than that cap back within reach.
@@ -169,11 +207,12 @@ def moderation_pending(
             {DESK_COLUMNS}
             FROM post_drafts d
             LEFT JOIN published_posts p ON p.draft_id = d.draft_id
-            WHERE {DESK_STATE_FILTER}
+            {DESK_OWNER_JOIN}
+            WHERE {DESK_STATE_FILTER}{owned}
             ORDER BY d.created_at DESC
             LIMIT 200
             """,
-            DESK_STATES,
+            (*DESK_STATES, *owner_params),
         ).fetchall()
     else:
         rows = service.db.conn.execute(
@@ -181,10 +220,11 @@ def moderation_pending(
             {DESK_COLUMNS}
             FROM post_drafts d
             LEFT JOIN published_posts p ON p.draft_id = d.draft_id
-            WHERE {DESK_STATE_FILTER} AND {DESK_DATE_SQL} = ?
+            {DESK_OWNER_JOIN}
+            WHERE {DESK_STATE_FILTER} AND {DESK_DATE_SQL} = ?{owned}
             ORDER BY d.created_at DESC
             """,
-            (*DESK_STATES, desk_date),
+            (*DESK_STATES, desk_date, *owner_params),
         ).fetchall()
     return {
         "date": desk_date,
@@ -198,22 +238,25 @@ def moderation_pending(
 
 def moderation_publications(
     date_filter: str | None = Query(default=None, alias="date"),
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
     service: AINewsService = Depends(get_service),
     settings: Settings = Depends(get_settings),
     serializers: Serializers = Depends(get_serializers),
 ) -> dict[str, object]:
     desk_date = parse_desk_date(date_filter)
-    clause = "" if desk_date is None else f"WHERE {DESK_DATE_SQL} = ?"
-    params: tuple[str, ...] = () if desk_date is None else (desk_date,)
+    owned, owner_params = owner_filter(service, scope)
+    date_clause = "" if desk_date is None else f" AND {DESK_DATE_SQL} = ?"
+    date_params: tuple[str, ...] = () if desk_date is None else (desk_date,)
     rows = service.db.conn.execute(
         f"""
         {DESK_COLUMNS}
         FROM published_posts p
         JOIN post_drafts d ON d.draft_id = p.draft_id
-        {clause}
+        {DESK_OWNER_JOIN}
+        WHERE 1 = 1{date_clause}{owned}
         ORDER BY p.post_date DESC, p.id DESC
         """,
-        params,
+        (*date_params, *owner_params),
     ).fetchall()
     return {
         "date": desk_date,
@@ -222,7 +265,7 @@ def moderation_publications(
     }
 
 
-@router.get("/api/moderation/{draft_id}/events", dependencies=[Depends(moderator_auth)])
+@router.get("/api/moderation/{draft_id}/events", dependencies=[Depends(own_draft), Depends(moderator_auth)])
 
 
 def moderation_events_api(
@@ -253,7 +296,7 @@ def moderation_events_api(
     }
 
 
-@router.get("/api/moderation/{draft_id}/prompts", dependencies=[Depends(moderator_auth)])
+@router.get("/api/moderation/{draft_id}/prompts", dependencies=[Depends(own_draft), Depends(moderator_auth)])
 
 
 def moderation_prompts_api(
@@ -353,8 +396,9 @@ DRAFT_DECISION_ACTIONS = ("approve", "reject", "regenerate")
 
 def _register_draft_decision(action: str) -> None:
     gate = moderator_account_auth if action in SIGNED_DECISIONS else moderator_auth
+    guard = own_draft_signed if action in SIGNED_DECISIONS else own_draft
 
-    @router.post(f"/api/moderation/{{draft_id}}/{action}")
+    @router.post(f"/api/moderation/{{draft_id}}/{action}", dependencies=[Depends(guard)])
     def _draft_decision_route(
         draft_id: str,
         payload: ModerationActionRequest,
@@ -370,7 +414,7 @@ for _draft_action in DRAFT_DECISION_ACTIONS:
     _register_draft_decision(_draft_action)
 
 
-@router.post("/api/moderation/{draft_id}/regenerate-image")
+@router.post("/api/moderation/{draft_id}/regenerate-image", dependencies=[Depends(own_draft)])
 
 
 def moderation_regenerate_image(
@@ -404,7 +448,7 @@ def moderation_regenerate_image(
     }
 
 
-@router.post("/api/moderation/{draft_id}/regenerate-translation")
+@router.post("/api/moderation/{draft_id}/regenerate-translation", dependencies=[Depends(own_draft)])
 
 
 def moderation_regenerate_translation(
@@ -437,7 +481,7 @@ def moderation_regenerate_translation(
     }
 
 
-@router.get("/api/moderation/{draft_id}/images", dependencies=[Depends(moderator_auth)])
+@router.get("/api/moderation/{draft_id}/images", dependencies=[Depends(own_draft), Depends(moderator_auth)])
 
 
 def moderation_draft_images(
@@ -454,7 +498,7 @@ def moderation_draft_images(
     return serializers.cover_history(IMAGE_OWNER_DRAFT, draft_id)
 
 
-@router.post("/api/moderation/{draft_id}/select-image")
+@router.post("/api/moderation/{draft_id}/select-image", dependencies=[Depends(own_draft)])
 
 
 def moderation_select_image(
@@ -495,7 +539,7 @@ def moderation_select_image(
     }
 
 
-@router.post("/api/moderation/{draft_id}/edit")
+@router.post("/api/moderation/{draft_id}/edit", dependencies=[Depends(own_draft_signed)])
 
 
 def moderation_edit_draft(
@@ -564,7 +608,7 @@ def moderation_edit_draft(
     }
 
 
-@router.post("/api/moderation/{draft_id}/review")
+@router.post("/api/moderation/{draft_id}/review", dependencies=[Depends(own_draft)])
 
 
 def moderation_review_again(
@@ -613,7 +657,7 @@ def moderation_review_again(
     }
 
 
-@router.post("/api/moderation/{draft_id}/reopen")
+@router.post("/api/moderation/{draft_id}/reopen", dependencies=[Depends(own_draft)])
 
 
 def moderation_reopen(
@@ -625,7 +669,7 @@ def moderation_reopen(
     return _apply_moderation_decision(service, draft_id=draft_id, action="reopen", payload=payload, auth=auth)
 
 
-@router.post("/api/moderation/{draft_id}/publish")
+@router.post("/api/moderation/{draft_id}/publish", dependencies=[Depends(own_draft_signed)])
 
 
 def moderation_publish_now(
@@ -655,7 +699,7 @@ def moderation_publish_now(
     return {"draft_id": draft_id, "state": state, "post_date": post_date}
 
 
-@router.post("/api/moderation/{draft_id}/schedule")
+@router.post("/api/moderation/{draft_id}/schedule", dependencies=[Depends(own_draft)])
 
 
 def moderation_schedule(
@@ -690,7 +734,7 @@ def moderation_schedule(
     }
 
 
-@router.post("/api/moderation/{draft_id}/unschedule")
+@router.post("/api/moderation/{draft_id}/unschedule", dependencies=[Depends(own_draft)])
 
 
 def moderation_unschedule(
@@ -721,7 +765,7 @@ def moderation_unschedule(
     }
 
 
-@router.post("/api/moderation/{draft_id}/unpublish")
+@router.post("/api/moderation/{draft_id}/unpublish", dependencies=[Depends(own_draft_signed)])
 
 
 def moderation_unpublish(
@@ -745,7 +789,7 @@ def moderation_unpublish(
     }
 
 
-@router.post("/api/moderation/{draft_id}/hide")
+@router.post("/api/moderation/{draft_id}/hide", dependencies=[Depends(own_draft_signed)])
 
 
 def moderation_hide(
@@ -763,7 +807,7 @@ def moderation_hide(
     return {"draft_id": draft_id, "request_id": request_id, "action": "hide", "visibility": visibility}
 
 
-@router.post("/api/moderation/{draft_id}/restore")
+@router.post("/api/moderation/{draft_id}/restore", dependencies=[Depends(own_draft)])
 
 
 def moderation_restore(

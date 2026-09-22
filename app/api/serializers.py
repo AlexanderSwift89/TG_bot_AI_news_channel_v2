@@ -187,6 +187,24 @@ class Serializers:
             "generated_by": generated_by_label(content_provider, image_provider),
         }
 
+    @staticmethod
+    def _owner(row: object, row_keys: set[str]) -> dict[str, str | None] | None:
+        """Who owns the material, for the console to label it with.
+
+        `None` when the row was read by a query that does not join the accounts:
+        the console then shows no owner rather than a wrong one.
+        """
+
+        if "owner_account_id" not in row_keys:
+            return None
+        return {
+            "account_id": row["owner_account_id"],  # type: ignore[index]
+            "login": row["owner_login"] if "owner_login" in row_keys else None,  # type: ignore[index]
+            "display_name": (
+                row["owner_display_name"] if "owner_display_name" in row_keys else None  # type: ignore[index]
+            ),
+        }
+
     def serialize_draft(self, row: object) -> dict[str, object]:
         row_keys = set(row.keys())  # type: ignore[attr-defined]
         metadata = parse_metadata(row["metadata_json"] if "metadata_json" in row_keys else None)
@@ -195,10 +213,19 @@ class Serializers:
         scheduled_publish_at = (
             row["scheduled_publish_at"] if "scheduled_publish_at" in row_keys else None
         )
+        # Whose material this is, and what follows from it. The site is the
+        # administrator's showcase: a moderator's post never goes on it, so the
+        # actions that put it there are withheld here rather than in the browser
+        # (`app/state_machine.py::SITE_ACTIONS`).
+        owner_account_id = row["owner_account_id"] if "owner_account_id" in row_keys else None
+        admin_account_id = self.service.admin_account_id
+        site_allowed = (owner_account_id or admin_account_id) == admin_account_id
         actions = self.service.actions_for_publication(
-            row["state"], visibility, scheduled=bool(scheduled_publish_at)
+            row["state"], visibility, scheduled=bool(scheduled_publish_at), site_allowed=site_allowed
         )
         return {
+            "owner": self._owner(row, row_keys),
+            "site_allowed": site_allowed,
             "draft_id": row["draft_id"],
             "state": row["state"],
             "title": self.build_title(row["body_ru"]),
