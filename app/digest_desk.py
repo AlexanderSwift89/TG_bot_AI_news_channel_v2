@@ -346,7 +346,6 @@ class DigestDesk:
         return parse_metadata(value)
 
     @staticmethod
-    @staticmethod
     def _validate_digest_week_key(week_key: str) -> date:
         try:
             sunday = date.fromisoformat(week_key)
