@@ -37,6 +37,11 @@ PRESERVED: tuple[tuple[str, str], ...] = (
     ("published_posts_public", "SELECT COUNT(*) FROM published_posts WHERE visibility = 'public'"),
     ("weekly_summaries", "SELECT COUNT(*) FROM weekly_summaries"),
     ("weekly_summaries_public", "SELECT COUNT(*) FROM weekly_summaries WHERE visibility = 'public'"),
+    # Migration v4 rewrites `weekly_summaries` to drop a constraint, and a rewrite
+    # is where row ids get renumbered. Covers and surface publications address a
+    # digest by its key, the autoincrement counter follows the highest id, and
+    # both break silently if the copy does not keep them.
+    ("weekly_summaries_max_id", "SELECT MAX(id) FROM weekly_summaries"),
     ("surface_accounts", "SELECT COUNT(*) FROM surface_accounts"),
     ("surface_publications", "SELECT COUNT(*) FROM surface_publications"),
     ("surface_publications_published", "SELECT COUNT(*) FROM surface_publications WHERE state = 'published'"),
@@ -62,6 +67,13 @@ CHANGING: tuple[tuple[str, str], ...] = (
     ("post_drafts_ownerless", "SELECT COUNT(*) FROM post_drafts WHERE owner_account_id IS NULL"),
     ("weekly_summaries_ownerless", "SELECT COUNT(*) FROM weekly_summaries WHERE owner_account_id IS NULL"),
     ("weekly_summaries_unkeyed", "SELECT COUNT(*) FROM weekly_summaries WHERE digest_id IS NULL"),
+    # 1 before migration v4 and 0 after: the single-column `UNIQUE(week_key)` that
+    # allowed one digest per week, whatever its owner.
+    (
+        "weekly_summaries_week_autoindex",
+        "SELECT COUNT(*) FROM pragma_index_list('weekly_summaries') "
+        "WHERE name LIKE 'sqlite_autoindex%'",
+    ),
     ("surface_accounts_ownerless", "SELECT COUNT(*) FROM surface_accounts WHERE owner_account_id IS NULL"),
     ("generation_usage_ownerless", "SELECT COUNT(*) FROM generation_usage WHERE account_id IS NULL"),
 )

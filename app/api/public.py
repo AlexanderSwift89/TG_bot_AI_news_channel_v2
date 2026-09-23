@@ -21,6 +21,13 @@ from app.service import AINewsService
 
 router = APIRouter()
 
+# The site is the administrator's showcase, and a week now has a digest per
+# owner: a public read names whose. `IS NULL` covers a row written before the
+# owner model and not yet adopted -- it is the administrator's by definition
+# (`_adopt_ownerless_material`), and dropping it here would blank the site for
+# the one start that has not adopted it yet.
+SHOWCASE_OWNER = "(owner_account_id = ? OR owner_account_id IS NULL)"
+
 
 @router.api_route("/api/images/{image_id}", methods=["GET", "HEAD"])
 def public_image(
@@ -108,14 +115,15 @@ def public_digest_latest(
     serializers: Serializers = Depends(get_serializers),
 ) -> dict[str, object]:
     row = service.db.conn.execute(
-        """
+        f"""
         SELECT week_key, body_ru, body_en, image_url, source_links_json, created_at,
                metadata_json
         FROM weekly_summaries
-        WHERE visibility = 'public'
+        WHERE visibility = 'public' AND {SHOWCASE_OWNER}
         ORDER BY week_key DESC
         LIMIT 1
-        """
+        """,
+        (service.admin_account_id,),
     ).fetchone()
     if row is None:
         return {"item": None}
@@ -129,13 +137,13 @@ def public_digest_by_key(
     serializers: Serializers = Depends(get_serializers),
 ) -> dict[str, object]:
     row = service.db.conn.execute(
-        """
+        f"""
         SELECT week_key, body_ru, body_en, image_url, source_links_json, created_at,
                metadata_json
         FROM weekly_summaries
-        WHERE week_key = ? AND visibility = 'public'
+        WHERE week_key = ? AND visibility = 'public' AND {SHOWCASE_OWNER}
         """,
-        (week_key,),
+        (week_key, service.admin_account_id),
     ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="digest not found")
@@ -160,11 +168,12 @@ def public_week_keys(service: AINewsService) -> list[str]:
         if post_date.weekday() <= 5:
             keys.add(week_key_for_date(post_date).isoformat())
     digest_rows = service.db.conn.execute(
-        """
+        f"""
         SELECT week_key
         FROM weekly_summaries
-        WHERE visibility = 'public'
-        """
+        WHERE visibility = 'public' AND {SHOWCASE_OWNER}
+        """,
+        (service.admin_account_id,),
     ).fetchall()
     for row in digest_rows:
         try:
@@ -205,13 +214,13 @@ def load_public_week(
         tuple(post_dates),
     ).fetchall()
     digest = service.db.conn.execute(
-        """
+        f"""
         SELECT week_key, body_ru, body_en, image_url, source_links_json, created_at,
                metadata_json
         FROM weekly_summaries
-        WHERE week_key = ? AND visibility = 'public'
+        WHERE week_key = ? AND visibility = 'public' AND {SHOWCASE_OWNER}
         """,
-        (week_key,),
+        (week_key, service.admin_account_id),
     ).fetchone()
     is_empty = not rows and digest is None
     if is_empty and not allow_empty:

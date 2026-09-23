@@ -205,6 +205,22 @@ class Serializers:
             ),
         }
 
+    def _account_owner(self, account_id: str | None) -> dict[str, str | None] | None:
+        """The owner record for an account id, for a row read without the join.
+
+        The same three fields `_owner` builds from a joined row, so the console
+        labels a digest exactly as it labels a post.
+        """
+
+        if not account_id:
+            return None
+        row = self.service.db.find_account(account_id)
+        return {
+            "account_id": account_id,
+            "login": str(row["login"]) if row is not None else None,
+            "display_name": (row["display_name"] if row is not None else None),
+        }
+
     def serialize_draft(self, row: object) -> dict[str, object]:
         row_keys = set(row.keys())  # type: ignore[attr-defined]
         metadata = parse_metadata(row["metadata_json"] if "metadata_json" in row_keys else None)
@@ -427,43 +443,55 @@ class Serializers:
             "generated_by": generated_by_label(content_provider, image_provider),
         }
 
-    def serialize_moderation_digest(self, week_key: str) -> dict[str, object]:
+    def serialize_moderation_digest(
+        self, week_key: str, owner_account_id: str | None = None
+    ) -> dict[str, object]:
+        """One owner's digest of one week, and the days it is built from.
+
+        The days are that owner's material: the week's public posts for the
+        administrator, whose digest describes the showcase, and the owner's own
+        approved posts for anybody else (`DigestDesk.source_dates`).
+        """
         sunday = date.fromisoformat(week_key)
         window = [item.isoformat() for item in digest_window_dates(sunday)]
-        placeholders = ",".join("?" for _ in window)
-        post_rows = self.service.db.conn.execute(
-            f"""
-            SELECT post_date
-            FROM published_posts
-            WHERE post_date IN ({placeholders}) AND visibility = 'public'
-            ORDER BY post_date
-            """,
-            tuple(window),
-        ).fetchall()
+        digest_id = self.service.digest_key(week_key, owner_account_id)
+        post_dates = self.service.digest_source_dates(week_key, owner_account_id)
         digest = self.service.db.conn.execute(
             """
             SELECT week_key, state, body_ru, body_en, image_url, source_links_json, created_at,
-                   visibility, metadata_json
+                   visibility, metadata_json, owner_account_id
             FROM weekly_summaries
-            WHERE week_key = ?
+            WHERE digest_id = ?
             """,
-            (week_key,),
+            (digest_id,),
         ).fetchone()
         metadata = parse_metadata(digest["metadata_json"]) if digest is not None else {}
         digest_body_ru = digest["body_ru"] if digest is not None else None
         digest_body_en = digest["body_en"] if digest is not None else None
+        # The site takes the administrator's digest and no other, so a
+        # moderator's card does not offer the actions that would put it there --
+        # the same rule a post's card follows (`app/state_machine.py::SITE_ACTIONS`).
+        owner = (digest["owner_account_id"] if digest is not None else None) or owner_account_id
+        site_allowed = (owner or self.service.admin_account_id) == self.service.admin_account_id
         actions: list[str] = []
-        if post_rows:
+        if post_dates:
             actions.append("regenerate")
         if digest is not None:
             actions = list(
                 self.service.actions_for_publication(
                     digest["state"],
                     digest["visibility"],
+                    site_allowed=site_allowed,
                 )
             )
         return {
             "week_key": week_key,
+            # The key everything outside `weekly_summaries` files this digest
+            # under: its covers, its events, its surface publications. The
+            # console uses it as the `entity_key` of the surfaces panel.
+            "digest_id": digest_id,
+            "owner": self._account_owner(owner or self.service.admin_account_id),
+            "site_allowed": site_allowed,
             "window_start": window[0],
             "window_end": week_key,
             "title": digest_headline(digest_body_ru),
@@ -502,8 +530,8 @@ class Serializers:
             "state": digest["state"] if digest is not None else None,
             "visibility": digest["visibility"] if digest is not None else None,
             "created_at": digest["created_at"] if digest is not None else None,
-            "post_dates": [row["post_date"] for row in post_rows],
-            "post_count": len(post_rows),
+            "post_dates": post_dates,
+            "post_count": len(post_dates),
             "allowed_actions": actions,
         }
 

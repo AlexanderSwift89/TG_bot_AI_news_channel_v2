@@ -61,30 +61,40 @@ def table_for(kind: str) -> str:
     raise ValueError(f"unknown material kind: {kind}")
 
 
-def digest_material_key(week_key: str) -> str:
+def digest_material_key(
+    week_key: str,
+    owner_account_id: str | None = None,
+    admin_account_id: str | None = None,
+) -> str:
     """The key a week's digest is filed under outside its own table.
 
     Covers (`post_image_links.owner_id`), audit (`moderation_events.draft_id`
     as `digest:<key>`) and surface publications (`surface_publications.entity_key`)
-    all address the digest by this value. Today it is the `week_key` itself.
-    It is a function rather than the column because the owner model gives a
-    week several digests -- one per owner -- and only the administrator's may
-    keep the bare date as its key, so that nothing recorded so far has to be
-    rewritten (`docs/platform/adr/ADR-001-owner-is-account.md`, point 3). Every
-    place that files something under a digest goes through here, so the day
-    the key gains an owner suffix is a change to one line.
+    all address the digest by this value, and so does `weekly_summaries.digest_id`.
+
+    The administrator's digest keeps the bare week, so that every reference
+    recorded before the owner model still resolves and nothing has to be
+    rewritten (`docs/platform/adr/ADR-001-owner-is-account.md`, point 3). Another
+    owner's carries the first eight characters of their account: unique among
+    the handful of owners one week can have, and short enough to read in a log.
+
+    A pure function of the pair, so it answers before the row exists -- the first
+    build of a week needs the key to file its cover under.
     """
 
-    return week_key
+    if not owner_account_id or owner_account_id == admin_account_id:
+        return week_key
+    return f"{week_key}-{owner_account_id[:8]}"
 
 
 def load_material(conn: Any, kind: str, key: str) -> Any:
     """The material row, or None. One SQL for every reader of a material."""
 
     if kind == ENTITY_DIGEST:
-        # `key` is `digest_material_key(...)`; while that equals the week, the
-        # lookup is by `week_key`. The `digest_id` column replaces it in v3.
-        return conn.execute("SELECT * FROM weekly_summaries WHERE week_key = ?", (key,)).fetchone()
+        # `key` is `digest_material_key(...)`, which is what `digest_id` holds:
+        # the week for the administrator's digest, the week and an owner for
+        # anybody else's. `week_key` alone no longer identifies a row.
+        return conn.execute("SELECT * FROM weekly_summaries WHERE digest_id = ?", (key,)).fetchone()
     if kind == ENTITY_POST:
         return conn.execute("SELECT * FROM post_drafts WHERE draft_id = ?", (key,)).fetchone()
     raise ValueError(f"unknown material kind: {kind}")

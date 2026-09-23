@@ -378,7 +378,7 @@ def set_result(**values: Any) -> None:
 def job_tracked(
     kind: str,
     *,
-    key: str,
+    key: str | Callable[[dict[str, Any]], str],
     stages: tuple[str, ...] | Callable[[dict[str, Any]], tuple[str, ...]],
     rounds: str | Callable[[dict[str, Any]], int] | None = None,
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
@@ -386,8 +386,10 @@ def job_tracked(
 
     Sits on the public entry points next to `usage_scoped`, and like it reads
     what it needs from the call itself: the material's key from the argument
-    named `key`, the stages from a constant or from the arguments (an edit
-    runs only the stages its flags ask for), the rounds likewise. The
+    named `key` -- or from a function of the arguments, for material whose key
+    is spelled from more than one of them (a digest, which is a week and an
+    owner) -- the stages from a constant or from the arguments (an edit runs
+    only the stages its flags ask for), the rounds likewise. The
     registry is the desk's `jobs`; a desk built without one runs unobserved.
     The provider is the generator's content provider, so the estimate is the
     one for the model actually writing.
@@ -421,8 +423,9 @@ def job_tracked(
                     provider = str(generator.resolve_content_provider())
                 except Exception:  # pragma: no cover - the estimate degrades, the job runs
                     provider = ""
+            entity_key = key(arguments) if callable(key) else str(arguments.get(key, ""))
             with job_progress(
-                registry, kind, str(arguments.get(key, "")), names,
+                registry, kind, entity_key, names,
                 provider=provider, rounds=count,
             ) as job:
                 result = method(self, *args, **kwargs)

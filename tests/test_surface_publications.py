@@ -430,8 +430,8 @@ def _digest_row(service: AINewsService, week_key: str = "2026-08-09") -> str:
         """
         INSERT INTO weekly_summaries(
           week_key, state, body_ru, body_en, image_url, source_links_json, created_at,
-          visibility, metadata_json
-        ) VALUES(?, 'published', ?, NULL, NULL, ?, ?, 'public', '{}')
+          visibility, metadata_json, owner_account_id, digest_id
+        ) VALUES(?, 'published', ?, NULL, NULL, ?, ?, 'public', '{}', ?, ?)
         """,
         (
             week_key,
@@ -439,6 +439,10 @@ def _digest_row(service: AINewsService, week_key: str = "2026-08-09") -> str:
             '[{"title": "Первый источник", "url": "https://a.test/1"},'
             ' {"title": "Второй источник", "url": "https://b.test/2"}]',
             utc_now_naive().isoformat(),
+            # The administrator's digest, whose key is the bare week -- what the
+            # build writes, and what every reference to it uses.
+            service.admin_account_id,
+            service.digest_key(week_key),
         ),
     )
     service.db.conn.commit()

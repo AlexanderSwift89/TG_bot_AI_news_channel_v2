@@ -65,6 +65,20 @@ from app.time_utils import utc_now_naive
 from app.usage_tracking import current_actor, usage_owned, usage_scoped
 
 
+def _digest_owner_key(arguments: dict[str, Any]) -> str:
+    """The digest a decorated call is about, spelled from its own arguments.
+
+    `usage_owned` and `job_tracked` both file work under the material's key, and
+    a digest's key is its owner's: two owners' digests of one week must share
+    neither a line of the ledger nor a progress record.
+    """
+
+    desk = arguments["self"]
+    return desk.digest_key(
+        str(arguments.get("week_key") or ""), arguments.get("owner_account_id")
+    )
+
+
 def _no_owner_context(owner_account_id: str | None):  # pragma: no cover - replaced by the facade
     """The context a desk uses when nobody wired one: no owner, no change.
 
@@ -102,28 +116,106 @@ class DigestDesk:
         # Enters the owner of the digest: their settings in the generator,
         # their account on the bill. Lent by the facade.
         self.owner_generation = owner_generation
-        # Whose digest this desk builds. A callable, like the topic of a cover:
-        # the account is resolved by the facade and must not be read at
-        # construction time, when the bootstrap has not created it yet. Today
-        # every digest is the administrator's -- it summarises the public site,
-        # which is theirs.
+        # Whose digest this desk builds when the caller names nobody: the
+        # administrator, whose digest is the one the public site shows. A
+        # callable, like the topic of a cover, because the account is resolved by
+        # the facade and must not be read at construction time, when the
+        # bootstrap has not created it yet.
         self.default_owner = default_owner
 
-    def _owner_of_material(self, week_key: str | None) -> str | None:
-        """Whose digest that week is, or whose this desk builds by default."""
+    def _owner_of_material(self, _key: str | None = None) -> str | None:
+        """Whose digest this desk builds when the caller names nobody.
 
-        if week_key:
-            row = self.db.conn.execute(
-                "SELECT owner_account_id FROM weekly_summaries WHERE week_key = ?",
-                (week_key,),
-            ).fetchone()
-            if row is not None and row["owner_account_id"]:
-                return str(row["owner_account_id"])
+        The site's, which is the administrator's: `refresh_for_date` is a
+        consequence of a site action. Everything else says whose digest it is
+        (`@generating_for(owner_is=...)`), because a week does not imply an owner.
+        """
+
         return self.default_owner()
 
-    @generating_for("week_key")
+    def digest_key(self, week_key: str, owner_account_id: str | None = None) -> str:
+        """`digest_id` of `owner_account_id`'s digest of that week.
+
+        Every reference to a digest outside `weekly_summaries` -- its cover, its
+        events, its surface publications, its progress record -- is filed under
+        this, and the row itself carries it.
+        """
+
+        return digest_material_key(week_key, owner_account_id, self.default_owner())
+
+    def _is_site_owner(self, owner_account_id: str | None) -> bool:
+        """Whether this owner is the one whose digest summarises the public site."""
+
+        return not owner_account_id or owner_account_id == self.default_owner()
+
+    def _ensure_site_digest(self, owner_account_id: str | None) -> None:
+        """Refuse to put anybody else's digest on the showcase.
+
+        The gate already refuses the wrong person; this refuses the wrong
+        material, which is a different question -- an administrator naming a
+        moderator's digest is the right role and the wrong row. Same refusal as
+        a post's (`app/site_publisher.py`), so the console reads one code.
+        """
+
+        if not self._is_site_owner(owner_account_id):
+            raise ValueError(
+                "site publication is available for the administrator's material only"
+            )
+
+    def _source_rows(self, owner_account_id: str | None, dates: list[str]) -> list[Any]:
+        """The material a digest of those dates is built from, for that owner.
+
+        The administrator's digest summarises the public site -- the showcase is
+        theirs, and the week a reader sees is what it describes. A moderator has
+        no site, so theirs summarises what they approved: the newest approved
+        version of each day, because a day can carry a chain of regenerations and
+        only one of them is the post that went out.
+        """
+
+        placeholders = ",".join(["?"] * len(dates))
+        if self._is_site_owner(owner_account_id):
+            return self.db.conn.execute(
+                f"""
+                SELECT post_date AS source_date, draft_id, body_ru, source_links_json, image_url
+                FROM published_posts
+                WHERE post_date IN ({placeholders}) AND visibility = 'public'
+                ORDER BY post_date, id
+                """,
+                tuple(dates),
+            ).fetchall()
+        return self.db.conn.execute(
+            f"""
+            SELECT scheduled_post_date AS source_date, draft_id, body_ru, source_links_json, image_url
+            FROM post_drafts d
+            WHERE owner_account_id = ?
+              AND scheduled_post_date IN ({placeholders})
+              AND state = 'approved'
+              AND d.rowid = (
+                SELECT x.rowid FROM post_drafts x
+                WHERE x.owner_account_id = d.owner_account_id
+                  AND x.scheduled_post_date = d.scheduled_post_date
+                  AND x.state = 'approved'
+                ORDER BY x.created_at DESC, x.rowid DESC
+                LIMIT 1
+              )
+            ORDER BY scheduled_post_date, d.rowid
+            """,
+            (owner_account_id, *dates),
+        ).fetchall()
+
+    def source_dates(self, week_key: str, owner_account_id: str | None = None) -> list[str]:
+        """The days this owner's digest of that week is built from.
+
+        What the console lists under a week, and what tells a rebuild whether
+        there is anything to rebuild from.
+        """
+
+        window = [item.isoformat() for item in digest_window_dates(self._validate_digest_week_key(week_key))]
+        return [str(row["source_date"]) for row in self._source_rows(owner_account_id, window)]
+
+    @generating_for(owner_is="owner_account_id")
     @usage_scoped("digest")
-    @usage_owned(IMAGE_OWNER_DIGEST, "week_key")
+    @usage_owned(IMAGE_OWNER_DIGEST, _digest_owner_key)
     def build_weekly_digest(
         self,
         week_key: str,
@@ -131,8 +223,9 @@ class DigestDesk:
         *,
         force_image: bool = False,
         require_image: bool | None = None,
+        owner_account_id: str | None = None,
     ) -> str:
-        """Rebuild the Sunday digest from the public posts of `post_dates`.
+        """Rebuild this owner's Sunday digest from the material of `post_dates`.
 
         The cover is generated only when the digest has none yet or when
         `force_image=True`; a refresh triggered by another moderation action keeps
@@ -145,7 +238,8 @@ class DigestDesk:
         the model writes -- and that action triggers its own rebuild, so the
         last one to finish describes the week as it then is.
         """
-        inputs = self._digest_inputs_locked(week_key, post_dates)
+        digest_id = self.digest_key(week_key, owner_account_id)
+        inputs = self._digest_inputs_locked(digest_id, owner_account_id, post_dates)
         if inputs is None:
             return ""
         rows, metadata, image_url = inputs
@@ -198,7 +292,7 @@ class DigestDesk:
                     prompt_override=metadata.get(IMAGE_PROMPT_METADATA_KEY),
                 ),
                 owner_kind=IMAGE_OWNER_DIGEST,
-                owner_id=digest_material_key(week_key),
+                owner_id=digest_id,
             )
             # Only a real attempt updates the recorded cover provider; a kept cover
             # keeps the provider that actually produced it.
@@ -227,7 +321,7 @@ class DigestDesk:
                     if inherited is not None:
                         image_url, source_draft = inherited
                         self.covers.link_inherited(
-                            image_url, owner_kind=IMAGE_OWNER_DIGEST, owner_id=digest_material_key(week_key)
+                            image_url, owner_kind=IMAGE_OWNER_DIGEST, owner_id=digest_id
                         )
                         metadata["image_fallback"] = "inherited_post_cover"
                         metadata["image_inherited_from"] = source_draft
@@ -244,38 +338,31 @@ class DigestDesk:
             ensure_ascii=False,
         )
         metadata["post_count"] = str(len(rows))
-        self._store_digest_locked(week_key, body, body_en, image_url, links, metadata)
+        self._store_digest_locked(
+            week_key, digest_id, owner_account_id, body, body_en, image_url, links, metadata
+        )
         return body
 
     @synchronized
     def _digest_inputs_locked(
-        self, week_key: str, post_dates: list[str]
+        self, digest_id: str, owner_account_id: str | None, post_dates: list[str]
     ) -> tuple[list[Any], dict[str, str], str | None] | None:
-        """The week's public posts and what the stored digest already carries.
+        """The week's material for this owner, and what their stored digest carries.
 
-        `None` when the week has no public posts: the stored digest, if any, is
-        then taken back to moderation here, and there is nothing to build.
+        `None` when the week has nothing to summarise: the stored digest, if any,
+        is then taken back to moderation here, and there is nothing to build.
         """
-        placeholders = ",".join(["?"] * len(post_dates))
-        rows = self.db.conn.execute(
-            f"""
-            SELECT draft_id, body_ru, source_links_json, image_url
-            FROM published_posts
-            WHERE post_date IN ({placeholders}) AND visibility = 'public'
-            ORDER BY post_date, id
-            """,
-            tuple(post_dates),
-        ).fetchall()
+        rows = self._source_rows(owner_account_id, post_dates)
         if not rows:
             self.db.conn.execute(
                 """
                 UPDATE weekly_summaries
                 SET state = 'awaiting_moderation', visibility = 'unpublished', created_at = ?
-                WHERE week_key = ?
+                WHERE digest_id = ?
                 """,
-                (utc_now_naive().isoformat(), week_key),
+                (utc_now_naive().isoformat(), digest_id),
             )
-            self.surfaces.disarm_if_unpublishable(ENTITY_DIGEST, week_key)
+            self.surfaces.disarm_if_unpublishable(ENTITY_DIGEST, digest_id)
             self.db.conn.commit()
             return None
 
@@ -283,9 +370,9 @@ class DigestDesk:
             """
             SELECT state, visibility, image_url, metadata_json
             FROM weekly_summaries
-            WHERE week_key = ?
+            WHERE digest_id = ?
             """,
-            (week_key,),
+            (digest_id,),
         ).fetchone()
         metadata = self._digest_metadata(existing["metadata_json"] if existing else None)
         image_url = str(existing["image_url"]) if existing and existing["image_url"] else None
@@ -295,6 +382,8 @@ class DigestDesk:
     def _store_digest_locked(
         self,
         week_key: str,
+        digest_id: str,
+        owner_account_id: str | None,
         body: str,
         body_en: str,
         image_url: str | None,
@@ -305,10 +394,10 @@ class DigestDesk:
             """
             INSERT INTO weekly_summaries(
               week_key, state, body_ru, body_en, image_url, source_links_json, created_at,
-              visibility, metadata_json, owner_account_id
+              visibility, metadata_json, owner_account_id, digest_id
             )
-            VALUES(?, 'awaiting_moderation', ?, ?, ?, ?, ?, 'unpublished', ?, ?)
-            ON CONFLICT(week_key) DO UPDATE SET
+            VALUES(?, 'awaiting_moderation', ?, ?, ?, ?, ?, 'unpublished', ?, ?, ?)
+            ON CONFLICT(owner_account_id, week_key) DO UPDATE SET
               body_ru = excluded.body_ru,
               body_en = excluded.body_en,
               image_url = excluded.image_url,
@@ -324,13 +413,14 @@ class DigestDesk:
                 json.dumps(links, ensure_ascii=False),
                 utc_now_naive().isoformat(),
                 json.dumps(metadata, ensure_ascii=False),
-                self.default_owner(),
+                owner_account_id or self.default_owner(),
+                digest_id,
             ),
         )
         self.db.conn.commit()
         # Every rebuild changes the text the surfaces carry, so every rebuild
         # re-adapts it; the versions are then ready when the digest is opened.
-        self.surfaces.request_auto_adaptation(ENTITY_DIGEST, digest_material_key(week_key), actor=current_actor())
+        self.surfaces.request_auto_adaptation(ENTITY_DIGEST, digest_id, actor=current_actor())
 
     @staticmethod
     def _latest_post_cover(rows: list[Any]) -> tuple[str, str] | None:
@@ -355,23 +445,21 @@ class DigestDesk:
             raise ValueError("week_key must be a Sunday")
         return sunday
 
-    def _digest_row(self, week_key: str):
-        # `digest_id` is the key the digest is filed under elsewhere; until the
-        # column exists it is the week itself (`digest_material_key`).
+    def _digest_row(self, digest_id: str):
         row = self.db.conn.execute(
             """
-            SELECT state, visibility, body_ru, body_en, image_url, week_key AS digest_id
+            SELECT state, visibility, body_ru, body_en, image_url, week_key, digest_id
             FROM weekly_summaries
-            WHERE week_key = ?
+            WHERE digest_id = ?
             """,
-            (week_key,),
+            (digest_id,),
         ).fetchone()
         if row is None:
             raise ValueError("digest not found")
         return row
 
-    def _ensure_digest_action(self, week_key: str, action: str):
-        row = self._digest_row(week_key)
+    def _ensure_digest_action(self, digest_id: str, action: str):
+        row = self._digest_row(digest_id)
         state = normalize_state(row["state"])
         if action not in actions_for_publication(state, row["visibility"]):
             raise ValueError(f"action '{action}' is unavailable for status '{state}'")
@@ -385,12 +473,14 @@ class DigestDesk:
         action: str,
         actor: str,
         comment_text: str | None = None,
+        owner_account_id: str | None = None,
     ) -> dict[str, str]:
         """Apply the daily-post decision transitions to a stored weekly digest."""
+        digest_id = self.digest_key(week_key, owner_account_id)
         if self._digest_event(request_id) is not None:
-            return self._digest_result(week_key)
+            return self._digest_result(week_key, digest_id)
         self._validate_digest_week_key(week_key)
-        row = self._digest_row(week_key)
+        row = self._digest_row(digest_id)
         current = normalize_state(row["state"])
         same_state = {
             "approve": "approved",
@@ -399,7 +489,7 @@ class DigestDesk:
         }
         if same_state.get(action) == current:
             raise ValueError(f"publication is already in status '{current}'")
-        self._ensure_digest_action(week_key, action)
+        self._ensure_digest_action(digest_id, action)
         if action not in {"approve", "reject", "reopen"}:
             raise ValueError("unsupported action")
         if current == "expired_sla":
@@ -412,12 +502,12 @@ class DigestDesk:
         else:
             target = transition_state(current, "awaiting_moderation")
         self.db.conn.execute(
-            "UPDATE weekly_summaries SET state = ? WHERE week_key = ?",
-            (target, week_key),
+            "UPDATE weekly_summaries SET state = ? WHERE digest_id = ?",
+            (target, digest_id),
         )
-        self.surfaces.disarm_if_unpublishable(ENTITY_DIGEST, week_key)
-        self._record_digest_event(week_key, request_id, action, actor, comment_text)
-        return self._digest_result(week_key)
+        self.surfaces.disarm_if_unpublishable(ENTITY_DIGEST, digest_id)
+        self._record_digest_event(digest_id, request_id, action, actor, comment_text)
+        return self._digest_result(week_key, digest_id)
 
     @synchronized
     def publish_weekly_digest(
@@ -425,15 +515,18 @@ class DigestDesk:
         week_key: str,
         request_id: str,
         actor: str,
+        owner_account_id: str | None = None,
     ) -> dict[str, str]:
+        digest_id = self.digest_key(week_key, owner_account_id)
+        self._ensure_site_digest(owner_account_id)
         if self._digest_event(request_id) is not None:
-            return self._digest_result(week_key)
+            return self._digest_result(week_key, digest_id)
         self._validate_digest_week_key(week_key)
-        row = self._digest_row(week_key)
+        row = self._digest_row(digest_id)
         state = normalize_state(row["state"])
         if state == "published" and row["visibility"] == "public":
             raise ValueError("publication is already in status 'published'")
-        self._ensure_digest_action(week_key, "publish")
+        self._ensure_digest_action(digest_id, "publish")
         if self.settings.image_required and not row["image_url"]:
             raise ValueError("image missing: cannot publish digest without cover image")
         transition_state(state, "published")
@@ -441,12 +534,12 @@ class DigestDesk:
             """
             UPDATE weekly_summaries
             SET state = 'published', visibility = 'public', created_at = ?
-            WHERE week_key = ?
+            WHERE digest_id = ?
             """,
-            (utc_now_naive().isoformat(), week_key),
+            (utc_now_naive().isoformat(), digest_id),
         )
-        self._record_digest_event(week_key, request_id, "publish", actor)
-        return self._digest_result(week_key)
+        self._record_digest_event(digest_id, request_id, "publish", actor)
+        return self._digest_result(week_key, digest_id)
 
     @synchronized
     def unpublish_weekly_digest(
@@ -454,27 +547,29 @@ class DigestDesk:
         week_key: str,
         request_id: str,
         actor: str,
+        owner_account_id: str | None = None,
     ) -> dict[str, str]:
+        digest_id = self.digest_key(week_key, owner_account_id)
         if self._digest_event(request_id) is not None:
-            return self._digest_result(week_key)
+            return self._digest_result(week_key, digest_id)
         self._validate_digest_week_key(week_key)
-        row = self._digest_row(week_key)
+        row = self._digest_row(digest_id)
         state = normalize_state(row["state"])
         if row["visibility"] != "public":
             raise ValueError(f"publication is already in visibility '{row['visibility']}'")
-        self._ensure_digest_action(week_key, "unpublish")
+        self._ensure_digest_action(digest_id, "unpublish")
         transition_state(state, "awaiting_moderation")
         self.db.conn.execute(
             """
             UPDATE weekly_summaries
             SET state = 'awaiting_moderation', visibility = 'unpublished'
-            WHERE week_key = ?
+            WHERE digest_id = ?
             """,
-            (week_key,),
+            (digest_id,),
         )
-        self.surfaces.disarm_if_unpublishable(ENTITY_DIGEST, week_key)
-        self._record_digest_event(week_key, request_id, "unpublish", actor)
-        return self._digest_result(week_key)
+        self.surfaces.disarm_if_unpublishable(ENTITY_DIGEST, digest_id)
+        self._record_digest_event(digest_id, request_id, "unpublish", actor)
+        return self._digest_result(week_key, digest_id)
 
     @synchronized
     def hide_weekly_digest(
@@ -482,20 +577,22 @@ class DigestDesk:
         week_key: str,
         request_id: str,
         actor: str,
+        owner_account_id: str | None = None,
     ) -> dict[str, str]:
+        digest_id = self.digest_key(week_key, owner_account_id)
         if self._digest_event(request_id) is not None:
-            return self._digest_result(week_key)
+            return self._digest_result(week_key, digest_id)
         self._validate_digest_week_key(week_key)
-        row = self._digest_row(week_key)
+        row = self._digest_row(digest_id)
         if row["visibility"] == "hidden":
             raise ValueError("publication is already in visibility 'hidden'")
-        self._ensure_digest_action(week_key, "hide")
+        self._ensure_digest_action(digest_id, "hide")
         self.db.conn.execute(
-            "UPDATE weekly_summaries SET visibility = 'hidden' WHERE week_key = ?",
-            (week_key,),
+            "UPDATE weekly_summaries SET visibility = 'hidden' WHERE digest_id = ?",
+            (digest_id,),
         )
-        self._record_digest_event(week_key, request_id, "hide", actor)
-        return self._digest_result(week_key)
+        self._record_digest_event(digest_id, request_id, "hide", actor)
+        return self._digest_result(week_key, digest_id)
 
     @synchronized
     def restore_weekly_digest(
@@ -503,64 +600,73 @@ class DigestDesk:
         week_key: str,
         request_id: str,
         actor: str,
+        owner_account_id: str | None = None,
     ) -> dict[str, str]:
+        digest_id = self.digest_key(week_key, owner_account_id)
+        self._ensure_site_digest(owner_account_id)
         if self._digest_event(request_id) is not None:
-            return self._digest_result(week_key)
+            return self._digest_result(week_key, digest_id)
         self._validate_digest_week_key(week_key)
-        row = self._digest_row(week_key)
+        row = self._digest_row(digest_id)
         if row["visibility"] != "hidden":
             raise ValueError(f"publication is already in visibility '{row['visibility']}'")
-        self._ensure_digest_action(week_key, "restore")
+        self._ensure_digest_action(digest_id, "restore")
         self.db.conn.execute(
             """
             UPDATE weekly_summaries
             SET state = 'published', visibility = 'public'
-            WHERE week_key = ?
+            WHERE digest_id = ?
             """,
-            (week_key,),
+            (digest_id,),
         )
-        self._record_digest_event(week_key, request_id, "restore", actor)
-        return self._digest_result(week_key)
+        self._record_digest_event(digest_id, request_id, "restore", actor)
+        return self._digest_result(week_key, digest_id)
 
-    @generating_for("week_key")
+    @generating_for(owner_is="owner_account_id")
     @usage_scoped("regenerate_digest")
-    @job_tracked("digest_regenerate", key="week_key", stages=STAGES_DIGEST_BUILD)
+    @job_tracked("digest_regenerate", key=_digest_owner_key, stages=STAGES_DIGEST_BUILD)
     def regenerate_weekly_digest(
         self,
         week_key: str,
         request_id: str,
         actor: str,
         comment_text: str | None = None,
+        owner_account_id: str | None = None,
     ) -> dict[str, str]:
-        """Rebuild the digest post and its cover from the week's public posts."""
+        """Rebuild this owner's digest of the week, and its cover, from their material."""
+        digest_id = self.digest_key(week_key, owner_account_id)
         with self.db.lock:
             existing_event = self._digest_event(request_id)
             if existing_event is not None:
-                return self._digest_result(week_key)
+                return self._digest_result(week_key, digest_id)
             sunday = self._validate_digest_week_key(week_key)
             existing = self.db.conn.execute(
-                "SELECT 1 FROM weekly_summaries WHERE week_key = ?",
-                (week_key,),
+                "SELECT 1 FROM weekly_summaries WHERE digest_id = ?",
+                (digest_id,),
             ).fetchone()
             if existing is not None:
-                self._ensure_digest_action(week_key, "regenerate")
+                self._ensure_digest_action(digest_id, "regenerate")
         window = [item.isoformat() for item in digest_window_dates(sunday)]
-        body = self.build_weekly_digest(week_key, window, force_image=True)
+        body = self.build_weekly_digest(
+            week_key, window, force_image=True, owner_account_id=owner_account_id
+        )
         if not body:
             raise ValueError(f"week {week_key} has no public posts to build a digest from")
-        return self._record_digest_regeneration(week_key, request_id, actor, comment_text)
+        return self._record_digest_regeneration(
+            week_key, digest_id, request_id, actor, comment_text
+        )
 
     @synchronized
     def _record_digest_regeneration(
-        self, week_key: str, request_id: str, actor: str, comment_text: str | None
+        self, week_key: str, digest_id: str, request_id: str, actor: str, comment_text: str | None
     ) -> dict[str, str]:
-        self._return_digest_to_moderation(week_key)
-        self._record_digest_event(week_key, request_id, "regenerate_digest", actor, comment_text)
-        return self._digest_result(week_key)
+        self._return_digest_to_moderation(digest_id)
+        self._record_digest_event(digest_id, request_id, "regenerate_digest", actor, comment_text)
+        return self._digest_result(week_key, digest_id)
 
-    @generating_for("week_key")
+    @generating_for(owner_is="owner_account_id")
     @usage_scoped("regenerate_digest_image")
-    @job_tracked("digest_regenerate_image", key="week_key", stages=STAGES_REGENERATE_IMAGE)
+    @job_tracked("digest_regenerate_image", key=_digest_owner_key, stages=STAGES_REGENERATE_IMAGE)
     @synchronized
     def regenerate_weekly_digest_image(
         self,
@@ -568,23 +674,25 @@ class DigestDesk:
         request_id: str,
         actor: str,
         comment_text: str | None = None,
+        owner_account_id: str | None = None,
     ) -> dict[str, str]:
         """Replace only the digest cover; the digest text stays untouched."""
+        digest_id = self.digest_key(week_key, owner_account_id)
         existing_event = self._digest_event(request_id)
         if existing_event is not None:
-            return self._digest_result(week_key)
+            return self._digest_result(week_key, digest_id)
         self._validate_digest_week_key(week_key)
-        self._ensure_digest_action(week_key, "regenerate_image")
-        self.covers.apply_digest_cover(week_key, force=True)
+        self._ensure_digest_action(digest_id, "regenerate_image")
+        self.covers.apply_digest_cover(digest_id, force=True)
         self._record_digest_event(
-            week_key, request_id, "regenerate_digest_image", actor, comment_text
+            digest_id, request_id, "regenerate_digest_image", actor, comment_text
         )
         self.db.conn.commit()
-        return self._digest_result(week_key)
+        return self._digest_result(week_key, digest_id)
 
-    @generating_for("week_key")
+    @generating_for(owner_is="owner_account_id")
     @usage_scoped("regenerate_digest_translation")
-    @job_tracked("digest_regenerate_translation", key="week_key", stages=STAGES_REGENERATE_TRANSLATION)
+    @job_tracked("digest_regenerate_translation", key=_digest_owner_key, stages=STAGES_REGENERATE_TRANSLATION)
     @synchronized
     def regenerate_weekly_digest_translation(
         self,
@@ -592,22 +700,24 @@ class DigestDesk:
         request_id: str,
         actor: str,
         comment_text: str | None = None,
+        owner_account_id: str | None = None,
     ) -> dict[str, str]:
         """Replace only the English digest edition; the Russian text stays untouched."""
+        digest_id = self.digest_key(week_key, owner_account_id)
         existing_event = self._digest_event(request_id)
         if existing_event is not None:
-            return self._digest_result(week_key)
+            return self._digest_result(week_key, digest_id)
         self._validate_digest_week_key(week_key)
-        self._ensure_digest_action(week_key, "regenerate_translation")
-        self._apply_digest_translation(week_key)
+        self._ensure_digest_action(digest_id, "regenerate_translation")
+        self._apply_digest_translation(digest_id)
         self._record_digest_event(
-            week_key, request_id, "regenerate_digest_translation", actor, comment_text
+            digest_id, request_id, "regenerate_digest_translation", actor, comment_text
         )
         self.db.conn.commit()
-        return self._digest_result(week_key)
+        return self._digest_result(week_key, digest_id)
 
-    @usage_owned(IMAGE_OWNER_DIGEST, "week_key")
-    def _apply_digest_translation(self, week_key: str) -> str:
+    @usage_owned(IMAGE_OWNER_DIGEST, "digest_id")
+    def _apply_digest_translation(self, digest_id: str) -> str:
         """Rebuild the English digest edition from the stored Russian one.
 
         Extracted so an extra review cycle can bring the translation along without
@@ -620,9 +730,9 @@ class DigestDesk:
             """
             SELECT body_ru, body_en, source_links_json, metadata_json
             FROM weekly_summaries
-            WHERE week_key = ?
+            WHERE digest_id = ?
             """,
-            (week_key,),
+            (digest_id,),
         ).fetchone()
         if row is None:
             raise ValueError("digest not found")
@@ -646,8 +756,8 @@ class DigestDesk:
             )
             metadata["translation_error"] = detail
             self.db.conn.execute(
-                "UPDATE weekly_summaries SET metadata_json = ? WHERE week_key = ?",
-                (json.dumps(metadata, ensure_ascii=False), week_key),
+                "UPDATE weekly_summaries SET metadata_json = ? WHERE digest_id = ?",
+                (json.dumps(metadata, ensure_ascii=False), digest_id),
             )
             self.db.conn.commit()
             raise ValueError(f"digest translation failed: {detail}")
@@ -656,20 +766,22 @@ class DigestDesk:
             """
             UPDATE weekly_summaries
             SET body_en = ?, source_links_json = ?, metadata_json = ?
-            WHERE week_key = ?
+            WHERE digest_id = ?
             """,
             (
                 body_en,
                 json.dumps(source_links, ensure_ascii=False),
                 json.dumps(metadata, ensure_ascii=False),
-                week_key,
+                digest_id,
             ),
         )
         self.db.conn.commit()
         return body_en
 
-    @usage_owned(IMAGE_OWNER_DIGEST, "week_key")
-    def _apply_digest_review(self, week_key: str, *, rounds: int) -> dict[str, object]:
+    @usage_owned(IMAGE_OWNER_DIGEST, "digest_id")
+    def _apply_digest_review(
+        self, week_key: str, digest_id: str, owner_account_id: str | None, *, rounds: int
+    ) -> dict[str, object]:
         """Send the stored digest through `rounds` more author/editor cycles.
 
         Sources are the week's published posts, the same evidence the digest was
@@ -678,8 +790,8 @@ class DigestDesk:
         """
         sunday = self._validate_digest_week_key(week_key)
         row = self.db.conn.execute(
-            "SELECT body_ru, metadata_json FROM weekly_summaries WHERE week_key = ?",
-            (week_key,),
+            "SELECT body_ru, metadata_json FROM weekly_summaries WHERE digest_id = ?",
+            (digest_id,),
         ).fetchone()
         if row is None:
             raise ValueError("digest not found")
@@ -699,15 +811,9 @@ class DigestDesk:
             raise ValueError("digest has no Russian text to review")
 
         window = [item.isoformat() for item in digest_window_dates(sunday)]
-        placeholders = ",".join(["?"] * len(window))
-        source_rows = self.db.conn.execute(
-            f"""
-            SELECT body_ru FROM published_posts
-            WHERE post_date IN ({placeholders}) AND visibility = 'public'
-            ORDER BY post_date
-            """,
-            tuple(window),
-        ).fetchall()
+        # The same material the digest was written from -- the week's public posts
+        # for the site's digest, this owner's approved posts for theirs.
+        source_rows = self._source_rows(owner_account_id, window)
 
         metadata = self._digest_metadata(row["metadata_json"])
         self.generator.drain_prompt_logs()
@@ -726,8 +832,8 @@ class DigestDesk:
             detail = str(review.get("error") or "the editor returned no readable verdict")
             metadata["editorial_review_error"] = detail
             self.db.conn.execute(
-                "UPDATE weekly_summaries SET metadata_json = ? WHERE week_key = ?",
-                (json.dumps(metadata, ensure_ascii=False), week_key),
+                "UPDATE weekly_summaries SET metadata_json = ? WHERE digest_id = ?",
+                (json.dumps(metadata, ensure_ascii=False), digest_id),
             )
             self.db.conn.commit()
             raise ValueError(f"editorial review failed: {detail}")
@@ -750,15 +856,15 @@ class DigestDesk:
         )
 
         self.db.conn.execute(
-            "UPDATE weekly_summaries SET body_ru = ?, metadata_json = ? WHERE week_key = ?",
-            (new_body, json.dumps(metadata, ensure_ascii=False), week_key),
+            "UPDATE weekly_summaries SET body_ru = ?, metadata_json = ? WHERE digest_id = ?",
+            (new_body, json.dumps(metadata, ensure_ascii=False), digest_id),
         )
         self.db.conn.commit()
 
         translation_error = ""
         if body_changed:
             try:
-                self._apply_digest_translation(week_key)
+                self._apply_digest_translation(digest_id)
             except ValueError as exc:
                 translation_error = str(exc)
 
@@ -774,9 +880,9 @@ class DigestDesk:
             "translation_error": translation_error,
         }
 
-    @generating_for("week_key")
+    @generating_for(owner_is="owner_account_id")
     @usage_scoped("digest_review")
-    @job_tracked("digest_review", key="week_key", stages=STAGES_REVIEW, rounds="rounds")
+    @job_tracked("digest_review", key=_digest_owner_key, stages=STAGES_REVIEW, rounds="rounds")
     @synchronized
     def review_weekly_digest_again(
         self,
@@ -785,6 +891,7 @@ class DigestDesk:
         actor: str,
         rounds: int,
         comment_text: str | None = None,
+        owner_account_id: str | None = None,
     ) -> dict[str, str]:
         """Extra editorial cycles on the stored digest, the counterpart of `review`.
 
@@ -795,21 +902,24 @@ class DigestDesk:
             raise ValueError(
                 f"review rounds must be between 1 and {MAX_MANUAL_REVIEW_ROUNDS}"
             )
+        digest_id = self.digest_key(week_key, owner_account_id)
         existing_event = self._digest_event(request_id)
         if existing_event is not None:
-            return self._digest_result(week_key)
+            return self._digest_result(week_key, digest_id)
         self._validate_digest_week_key(week_key)
-        self._ensure_digest_action(week_key, "review")
-        review = self._apply_digest_review(week_key, rounds=rounds)
-        self._record_digest_event(week_key, request_id, "review_digest", actor, comment_text)
+        self._ensure_digest_action(digest_id, "review")
+        review = self._apply_digest_review(
+            week_key, digest_id, owner_account_id, rounds=rounds
+        )
+        self._record_digest_event(digest_id, request_id, "review_digest", actor, comment_text)
         self.db.conn.commit()
-        result = self._digest_result(week_key)
+        result = self._digest_result(week_key, digest_id)
         result["translation_error"] = str(review.get("translation_error") or "")
         return result
 
-    @generating_for("week_key")
+    @generating_for(owner_is="owner_account_id")
     @usage_scoped("digest_edit")
-    @job_tracked("digest_edit_apply", key="week_key", stages=_edit_stages, rounds="rounds")
+    @job_tracked("digest_edit_apply", key=_digest_owner_key, stages=_edit_stages, rounds="rounds")
     @synchronized
     def edit_weekly_digest(
         self,
@@ -817,6 +927,7 @@ class DigestDesk:
         request_id: str,
         actor: str,
         *,
+        owner_account_id: str | None = None,
         body_ru: str | None = None,
         body_en: str | None = None,
         text_guidance: str | None = None,
@@ -839,19 +950,20 @@ class DigestDesk:
                 f"review rounds must be between 1 and {MAX_MANUAL_REVIEW_ROUNDS}"
             )
 
+        digest_id = self.digest_key(week_key, owner_account_id)
         existing = self._digest_event(request_id)
         if existing is not None:
-            return self._digest_edit_result(week_key)
+            return self._digest_edit_result(week_key, digest_id)
 
         self._validate_digest_week_key(week_key)
-        self._ensure_digest_action(week_key, "edit")
+        self._ensure_digest_action(digest_id, "edit")
         row = self.db.conn.execute(
             """
             SELECT body_ru, body_en, metadata_json
             FROM weekly_summaries
-            WHERE week_key = ?
+            WHERE digest_id = ?
             """,
-            (week_key,),
+            (digest_id,),
         ).fetchone()
         if row is None:
             raise ValueError("digest not found")
@@ -898,11 +1010,11 @@ class DigestDesk:
             """
             UPDATE weekly_summaries
             SET body_ru = ?, body_en = ?, metadata_json = ?
-            WHERE week_key = ?
+            WHERE digest_id = ?
             """,
-            (final_ru, final_en, json.dumps(metadata, ensure_ascii=False), week_key),
+            (final_ru, final_en, json.dumps(metadata, ensure_ascii=False), digest_id),
         )
-        self._record_digest_event(week_key, request_id, "edit", actor, comment_text)
+        self._record_digest_event(digest_id, request_id, "edit", actor, comment_text)
 
         review: dict[str, object] | None = None
         review_error = ""
@@ -911,23 +1023,25 @@ class DigestDesk:
 
         if run_review:
             try:
-                review = self._apply_digest_review(week_key, rounds=rounds)
+                review = self._apply_digest_review(
+                    week_key, digest_id, owner_account_id, rounds=rounds
+                )
                 translation_error = str(review.get("translation_error") or "")
             except ValueError as exc:
                 review_error = str(exc)
         elif body_changed and not translation_edited:
             try:
-                self._apply_digest_translation(week_key)
+                self._apply_digest_translation(digest_id)
             except ValueError as exc:
                 translation_error = str(exc)
 
         if regenerate_image:
             try:
-                self.covers.apply_digest_cover(week_key, force=True)
+                self.covers.apply_digest_cover(digest_id, force=True)
             except ValueError as exc:
                 image_error = str(exc)
 
-        result = self._digest_edit_result(week_key)
+        result = self._digest_edit_result(week_key, digest_id)
         result.update(
             {
                 "body_changed": body_changed or bool(review and review.get("body_changed")),
@@ -939,22 +1053,23 @@ class DigestDesk:
         )
         return result
 
-    def _digest_edit_result(self, week_key: str) -> dict[str, object]:
+    def _digest_edit_result(self, week_key: str, digest_id: str) -> dict[str, object]:
         """The digest as the edit form should redraw it after a save."""
 
         row = self.db.conn.execute(
             """
             SELECT state, body_ru, body_en, image_url, metadata_json
             FROM weekly_summaries
-            WHERE week_key = ?
+            WHERE digest_id = ?
             """,
-            (week_key,),
+            (digest_id,),
         ).fetchone()
         if row is None:
             raise ValueError("digest not found")
         metadata = self._digest_metadata(row["metadata_json"])
         return {
             "week_key": week_key,
+            "digest_id": digest_id,
             "state": normalize_state(row["state"]),
             "body_ru": row["body_ru"] or "",
             "body_en": row["body_en"] or "",
@@ -977,23 +1092,25 @@ class DigestDesk:
         request_id: str,
         actor: str,
         comment_text: str | None = None,
+        owner_account_id: str | None = None,
     ) -> dict[str, str]:
-        """Put a cover this week's digest already has back in force."""
+        """Put a cover this digest already has back in force."""
 
+        digest_id = self.digest_key(week_key, owner_account_id)
         existing = self._digest_event(request_id)
         if existing is not None:
-            return self._digest_result(week_key)
+            return self._digest_result(week_key, digest_id)
 
         self._validate_digest_week_key(week_key)
-        row = self._ensure_digest_action(week_key, "select_image")
-        link = self.db.image_link_for_owner(image_id, IMAGE_OWNER_DIGEST, digest_material_key(week_key))
+        row = self._ensure_digest_action(digest_id, "select_image")
+        link = self.db.image_link_for_owner(image_id, IMAGE_OWNER_DIGEST, digest_id)
         if link is None:
             raise ValueError("image is not in this digest's cover history")
 
         metadata = self._digest_metadata(
             self.db.conn.execute(
-                "SELECT metadata_json FROM weekly_summaries WHERE week_key = ?",
-                (week_key,),
+                "SELECT metadata_json FROM weekly_summaries WHERE digest_id = ?",
+                (digest_id,),
             ).fetchone()["metadata_json"]
         )
         image_url = f"/api/images/{image_id}"
@@ -1010,13 +1127,14 @@ class DigestDesk:
         metadata["image_selected_by"] = actor
 
         self.db.conn.execute(
-            "UPDATE weekly_summaries SET image_url = ?, metadata_json = ? WHERE week_key = ?",
-            (image_url, json.dumps(metadata, ensure_ascii=False), week_key),
+            "UPDATE weekly_summaries SET image_url = ?, metadata_json = ? WHERE digest_id = ?",
+            (image_url, json.dumps(metadata, ensure_ascii=False), digest_id),
         )
-        self._record_digest_event(week_key, request_id, "select_image", actor, comment_text)
+        self._record_digest_event(digest_id, request_id, "select_image", actor, comment_text)
         self.db.conn.commit()
         return {
             "week_key": week_key,
+            "digest_id": digest_id,
             "state": normalize_state(row["state"]),
             "image_url": image_url,
         }
@@ -1027,7 +1145,7 @@ class DigestDesk:
 
     def _record_digest_event(
         self,
-        week_key: str,
+        digest_id: str,
         request_id: str,
         action: str,
         actor: str,
@@ -1040,7 +1158,7 @@ class DigestDesk:
             VALUES(?, ?, ?, ?, ?, ?)
             """,
             (
-                f"digest:{digest_material_key(week_key)}",
+                f"digest:{digest_id}",
                 request_id,
                 action,
                 actor,
@@ -1050,19 +1168,20 @@ class DigestDesk:
         )
         self.db.conn.commit()
 
-    def _digest_result(self, week_key: str) -> dict[str, str]:
+    def _digest_result(self, week_key: str, digest_id: str) -> dict[str, str]:
         row = self.db.conn.execute(
             """
             SELECT state, body_ru, body_en, image_url, visibility
             FROM weekly_summaries
-            WHERE week_key = ?
+            WHERE digest_id = ?
             """,
-            (week_key,),
+            (digest_id,),
         ).fetchone()
         if row is None:
             raise ValueError("digest not found")
         return {
             "week_key": week_key,
+            "digest_id": digest_id,
             "state": row["state"],
             "body_ru": row["body_ru"],
             "body_en": row["body_en"] or "",
@@ -1080,10 +1199,13 @@ class DigestDesk:
         """
         target = date.fromisoformat(post_date)
         sunday = week_key_for_date(target)
+        # The site's digest, which is the administrator's: this runs because a
+        # publication of the showcase changed.
+        digest_id = self.digest_key(sunday.isoformat())
         with self.db.lock:
             existing = self.db.conn.execute(
-                "SELECT visibility FROM weekly_summaries WHERE week_key = ?",
-                (sunday.isoformat(),),
+                "SELECT visibility FROM weekly_summaries WHERE digest_id = ?",
+                (digest_id,),
             ).fetchone()
         if existing is None:
             return
@@ -1098,17 +1220,17 @@ class DigestDesk:
         if body:
             # The aggregate changed, so the new digest text must pass the same gate as
             # any other regenerated publication before it can return to the public site.
-            self._return_digest_to_moderation(sunday.isoformat())
+            self._return_digest_to_moderation(digest_id)
 
     @synchronized
-    def _return_digest_to_moderation(self, week_key: str) -> None:
+    def _return_digest_to_moderation(self, digest_id: str) -> None:
         self.db.conn.execute(
             """
             UPDATE weekly_summaries
             SET state = 'awaiting_moderation', visibility = 'unpublished'
-            WHERE week_key = ?
+            WHERE digest_id = ?
             """,
-            (week_key,),
+            (digest_id,),
         )
-        self.surfaces.disarm_if_unpublishable(ENTITY_DIGEST, week_key)
+        self.surfaces.disarm_if_unpublishable(ENTITY_DIGEST, digest_id)
         self.db.conn.commit()

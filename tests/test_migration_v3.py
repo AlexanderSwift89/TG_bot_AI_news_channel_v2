@@ -196,8 +196,9 @@ def seeded(tmp_path: Path) -> Path:
 def test_the_migration_runs_once_and_leaves_the_file_sound(seeded: Path) -> None:
     conn = _open(seeded).conn
 
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
-    assert latest_version() == 3
+    # Opening the file applies every step it has not seen, v3 among them.
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == latest_version()
+    assert latest_version() >= 3
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
 
@@ -273,7 +274,7 @@ def test_opening_the_database_again_changes_nothing(seeded: Path) -> None:
             "SELECT account_id, key, value FROM account_settings ORDER BY key"
         )
     ] == settings_first
-    assert reopened.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert reopened.execute("PRAGMA user_version").fetchone()[0] == latest_version()
 
 
 def test_a_database_without_an_administrator_is_adopted_at_the_next_start(
@@ -290,7 +291,7 @@ def test_a_database_without_an_administrator_is_adopted_at_the_next_start(
     conn.close()
 
     migrated = _open(path)
-    assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == latest_version()
     assert migrated.conn.execute(
         "SELECT COUNT(*) FROM post_drafts WHERE owner_account_id IS NULL"
     ).fetchone()[0] == 2

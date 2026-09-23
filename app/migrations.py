@@ -126,7 +126,9 @@ def _bind_existing_covers_to_their_material(conn: sqlite3.Connection) -> None:
 # administrator, because until now the administrator was the only owner there
 # could be. The originals stay where they are: a release can be rolled back to
 # an image that still reads them, and a second copy that nobody writes cannot
-# drift. Migration v4 removes them, once every reader is on the new table.
+# drift. A later migration removes them, once the owner model has run in
+# production long enough that rolling back to a pre-owner image is no longer
+# something anybody would do.
 _EDITORIAL_SETTING_KEYS: tuple[str, ...] = (
     "publish_time",
     "language_quota",
@@ -204,6 +206,81 @@ def _owner_dimension(conn: sqlite3.Connection) -> None:
         raise
 
 
+def _week_is_unique_per_owner(conn: sqlite3.Connection) -> None:
+    """Rebuild `weekly_summaries` without `UNIQUE` on `week_key`.
+
+    The week is no longer unique on its own -- each owner has their own digest
+    of it -- and the pair is enforced by `uq_weekly_summaries_owner_week`, which
+    `init_schema` creates. What `init_schema` cannot do is *remove* the old
+    single-column constraint: it is a table constraint, and SQLite only drops
+    one by rewriting the table (sqlite.org/lang_altertable.html, section 7).
+
+    A database created after the split has no such constraint and is left alone,
+    which is what the autoindex check asks. `id` is copied so that every
+    reference by row id -- and `sqlite_sequence` -- survives, and the column list
+    is explicit because a legacy database has some of these columns from
+    `ALTER TABLE` and in its own order.
+
+    This must ship in the same release as the writers that fill
+    `owner_account_id` and `digest_id`: the moment the old constraint is gone,
+    an upsert `ON CONFLICT(week_key)` finds no constraint to conflict on and
+    raises, which would stop the Sunday digest from being written at all.
+    """
+
+    autoindexes = [
+        row["name"]
+        for row in conn.execute("PRAGMA index_list(weekly_summaries)")
+        if str(row["name"]).startswith("sqlite_autoindex")
+        and [str(entry["name"]) for entry in conn.execute(f"PRAGMA index_info({row['name']})")] == ["week_key"]
+    ]
+    if not autoindexes:
+        return
+
+    columns = (
+        "id, week_key, state, body_ru, body_en, image_url, source_links_json, "
+        "created_at, visibility, metadata_json, owner_account_id, digest_id"
+    )
+    try:
+        conn.execute("DROP TABLE IF EXISTS weekly_summaries__v4")
+        conn.execute(
+            """
+            CREATE TABLE weekly_summaries__v4 (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              week_key TEXT NOT NULL,
+              state TEXT NOT NULL DEFAULT 'published',
+              body_ru TEXT NOT NULL,
+              body_en TEXT,
+              image_url TEXT,
+              source_links_json TEXT NOT NULL,
+              created_at TEXT NOT NULL,
+              visibility TEXT NOT NULL DEFAULT 'public',
+              metadata_json TEXT NOT NULL DEFAULT '{}',
+              owner_account_id TEXT,
+              digest_id TEXT
+            )
+            """
+        )
+        conn.execute(
+            f"INSERT INTO weekly_summaries__v4({columns}) SELECT {columns} FROM weekly_summaries"
+        )
+        conn.execute("DROP TABLE weekly_summaries")
+        conn.execute("ALTER TABLE weekly_summaries__v4 RENAME TO weekly_summaries")
+        # Dropping the table dropped its indexes with it, and `init_schema` has
+        # already run for this start: recreated here so the database is whole
+        # when this step returns, not at the next boot.
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_weekly_summaries_digest_id "
+            "ON weekly_summaries(digest_id)"
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_weekly_summaries_owner_week "
+            "ON weekly_summaries(owner_account_id, week_key)"
+        )
+    except Exception:
+        conn.rollback()
+        raise
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(
         version=1,
@@ -219,6 +296,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version=3,
         name="owner dimension",
         apply=_owner_dimension,
+    ),
+    Migration(
+        version=4,
+        name="week unique per owner",
+        apply=_week_is_unique_per_owner,
     ),
 )
 

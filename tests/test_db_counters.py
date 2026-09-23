@@ -12,6 +12,7 @@ import sqlite3
 from pathlib import Path
 
 from app.db import Database
+from app.migrations import latest_version
 from tests.test_migration_v3 import _database_of_form_v2, _fill
 
 # The tool lives in `deploy/`, with the other operations scripts the workflow
@@ -44,11 +45,16 @@ def test_a_migration_moves_nothing_that_is_counted(tmp_path: Path) -> None:
     assert compare(before, after) == []
     assert after["integrity_check"] == "ok"
     assert before["changing"]["user_version"] == 2
-    assert after["changing"]["user_version"] == 3
+    assert after["changing"]["user_version"] == latest_version()
     # The owner columns do not exist before, and hold nobody afterwards.
     assert before["changing"]["post_drafts_ownerless"] is None
     assert after["changing"]["post_drafts_ownerless"] == 0
     assert after["changing"]["account_settings"] == 6
+    # v4 drops the constraint that allowed one digest per week whatever its
+    # owner, and the rewrite that drops it keeps every row id.
+    assert before["changing"]["weekly_summaries_week_autoindex"] == 1
+    assert after["changing"]["weekly_summaries_week_autoindex"] == 0
+    assert after["preserved"]["weekly_summaries_max_id"] == before["preserved"]["weekly_summaries_max_id"]
 
 
 def test_a_lost_row_is_reported(tmp_path: Path) -> None:

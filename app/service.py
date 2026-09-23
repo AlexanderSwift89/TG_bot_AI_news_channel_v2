@@ -1131,8 +1131,8 @@ class AINewsService:
                 result["action"] = "waiting_publish_time"
                 return result
             existing_digest = self.db.conn.execute(
-                "SELECT state FROM weekly_summaries WHERE week_key = ?",
-                (today.isoformat(),),
+                "SELECT state FROM weekly_summaries WHERE digest_id = ?",
+                (self.digest_key(today.isoformat(), owner),),
             ).fetchone()
             if existing_digest is not None:
                 result["action"] = f"digest_{existing_digest['state']}"
@@ -1143,6 +1143,7 @@ class AINewsService:
                 digest_body = self.build_weekly_digest(
                     week_key=today.isoformat(),
                     post_dates=[d.isoformat() for d in week_dates],
+                    owner_account_id=owner,
                 )
             except Exception as exc:
                 result["action"] = "digest_generation_failed"
@@ -1355,8 +1356,17 @@ class AINewsService:
         *,
         force_image: bool = False,
         require_image: bool | None = None,
+        owner_account_id: str | None = None,
     ) -> str:
-        return self.digests.build_weekly_digest(week_key, post_dates, force_image=force_image, require_image=require_image)
+        return self.digests.build_weekly_digest(week_key, post_dates, force_image=force_image, require_image=require_image, owner_account_id=owner_account_id)
+
+    def digest_source_dates(self, week_key: str, owner_account_id: str | None = None) -> list[str]:
+        """The days this owner's digest of that week is built from."""
+        return self.digests.source_dates(week_key, owner_account_id)
+
+    def digest_key(self, week_key: str, owner_account_id: str | None = None) -> str:
+        """The key this owner's digest of that week is filed under."""
+        return self.digests.digest_key(week_key, owner_account_id)
 
     def moderate_weekly_digest(
         self,
@@ -1365,40 +1375,45 @@ class AINewsService:
         action: str,
         actor: str,
         comment_text: str | None = None,
+        owner_account_id: str | None = None,
     ) -> dict[str, str]:
-        return self.digests.moderate_weekly_digest(week_key, request_id, action, actor, comment_text)
+        return self.digests.moderate_weekly_digest(week_key, request_id, action, actor, comment_text, owner_account_id)
 
     def publish_weekly_digest(
         self,
         week_key: str,
         request_id: str,
         actor: str,
+        owner_account_id: str | None = None,
     ) -> dict[str, str]:
-        return self.digests.publish_weekly_digest(week_key, request_id, actor)
+        return self.digests.publish_weekly_digest(week_key, request_id, actor, owner_account_id)
 
     def unpublish_weekly_digest(
         self,
         week_key: str,
         request_id: str,
         actor: str,
+        owner_account_id: str | None = None,
     ) -> dict[str, str]:
-        return self.digests.unpublish_weekly_digest(week_key, request_id, actor)
+        return self.digests.unpublish_weekly_digest(week_key, request_id, actor, owner_account_id)
 
     def hide_weekly_digest(
         self,
         week_key: str,
         request_id: str,
         actor: str,
+        owner_account_id: str | None = None,
     ) -> dict[str, str]:
-        return self.digests.hide_weekly_digest(week_key, request_id, actor)
+        return self.digests.hide_weekly_digest(week_key, request_id, actor, owner_account_id)
 
     def restore_weekly_digest(
         self,
         week_key: str,
         request_id: str,
         actor: str,
+        owner_account_id: str | None = None,
     ) -> dict[str, str]:
-        return self.digests.restore_weekly_digest(week_key, request_id, actor)
+        return self.digests.restore_weekly_digest(week_key, request_id, actor, owner_account_id)
 
     def regenerate_weekly_digest(
         self,
@@ -1406,8 +1421,9 @@ class AINewsService:
         request_id: str,
         actor: str,
         comment_text: str | None = None,
+        owner_account_id: str | None = None,
     ) -> dict[str, str]:
-        return self.digests.regenerate_weekly_digest(week_key, request_id, actor, comment_text)
+        return self.digests.regenerate_weekly_digest(week_key, request_id, actor, comment_text, owner_account_id)
 
     def regenerate_weekly_digest_image(
         self,
@@ -1415,8 +1431,9 @@ class AINewsService:
         request_id: str,
         actor: str,
         comment_text: str | None = None,
+        owner_account_id: str | None = None,
     ) -> dict[str, str]:
-        return self.digests.regenerate_weekly_digest_image(week_key, request_id, actor, comment_text)
+        return self.digests.regenerate_weekly_digest_image(week_key, request_id, actor, comment_text, owner_account_id)
 
     def regenerate_weekly_digest_translation(
         self,
@@ -1424,8 +1441,9 @@ class AINewsService:
         request_id: str,
         actor: str,
         comment_text: str | None = None,
+        owner_account_id: str | None = None,
     ) -> dict[str, str]:
-        return self.digests.regenerate_weekly_digest_translation(week_key, request_id, actor, comment_text)
+        return self.digests.regenerate_weekly_digest_translation(week_key, request_id, actor, comment_text, owner_account_id)
 
     def review_weekly_digest_again(
         self,
@@ -1434,8 +1452,9 @@ class AINewsService:
         actor: str,
         rounds: int,
         comment_text: str | None = None,
+        owner_account_id: str | None = None,
     ) -> dict[str, str]:
-        return self.digests.review_weekly_digest_again(week_key, request_id, actor, rounds, comment_text)
+        return self.digests.review_weekly_digest_again(week_key, request_id, actor, rounds, comment_text, owner_account_id)
 
     def edit_weekly_digest(
         self,
@@ -1443,6 +1462,7 @@ class AINewsService:
         request_id: str,
         actor: str,
         *,
+        owner_account_id: str | None = None,
         body_ru: str | None = None,
         body_en: str | None = None,
         text_guidance: str | None = None,
@@ -1453,7 +1473,7 @@ class AINewsService:
         regenerate_image: bool = False,
         comment_text: str | None = None,
     ) -> dict[str, object]:
-        return self.digests.edit_weekly_digest(week_key, request_id, actor, body_ru=body_ru, body_en=body_en, text_guidance=text_guidance, image_guidance=image_guidance, image_prompt=image_prompt, run_review=run_review, rounds=rounds, regenerate_image=regenerate_image, comment_text=comment_text)
+        return self.digests.edit_weekly_digest(week_key, request_id, actor, owner_account_id=owner_account_id, body_ru=body_ru, body_en=body_en, text_guidance=text_guidance, image_guidance=image_guidance, image_prompt=image_prompt, run_review=run_review, rounds=rounds, regenerate_image=regenerate_image, comment_text=comment_text)
 
     def select_digest_cover(
         self,
@@ -1462,8 +1482,9 @@ class AINewsService:
         request_id: str,
         actor: str,
         comment_text: str | None = None,
+        owner_account_id: str | None = None,
     ) -> dict[str, str]:
-        return self.digests.select_digest_cover(week_key, image_id, request_id, actor, comment_text)
+        return self.digests.select_digest_cover(week_key, image_id, request_id, actor, comment_text, owner_account_id)
 
     # --- Draft rows: delegated to `DraftStore` ------------------------------
 

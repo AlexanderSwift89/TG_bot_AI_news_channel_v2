@@ -44,7 +44,9 @@ def synchronized(method: LockedMethod) -> LockedMethod:
     return wrapper  # type: ignore[return-value]
 
 
-def generating_for(key: str | None = None) -> Callable[[LockedMethod], LockedMethod]:
+def generating_for(
+    key: str | None = None, *, owner_is: str | None = None
+) -> Callable[[LockedMethod], LockedMethod]:
     """`@generating`, and inside the lock, the context of the material's owner.
 
     The generator is shared and serves one owner at a time: its provider
@@ -53,17 +55,41 @@ def generating_for(key: str | None = None) -> Callable[[LockedMethod], LockedMet
     `self.owner_generation(owner)` does; this decorator is how a method says
     which owner without repeating three lines of prologue.
 
-    `key` names the argument that identifies the material -- `draft_id`,
-    `week_key` -- and the class answers `_owner_of_material(value)` for it.
-    Without a key the class is asked for its own default (`None`), which is what
-    a method that works on the site or rebuilds this week's digest needs.
+    `key` names the argument that identifies the material -- `draft_id` -- and
+    the class answers `_owner_of_material(value)` for it. Without a key the class
+    is asked for its own default (`None`), which is what a method that works on
+    the site needs.
+
+    `owner_is` names an argument that *is* the owner, for material whose
+    identifier does not imply one: a week has a digest per owner, so the caller
+    says whose. It is also the only form that works before the row exists, which
+    is the case every first build of a week.
 
     The order is lock first, context second: applying the owner's settings is
     itself a read of the database and a write to the shared generator, and both
     belong inside the lock that makes them safe.
     """
 
+    if key is not None and owner_is is not None:
+        raise TypeError("generating_for takes a material key or an owner argument, not both")
+
     def decorate(method: LockedMethod) -> LockedMethod:
+        if owner_is is not None:
+            names = list(inspect.signature(method).parameters)
+            if owner_is not in names:
+                raise TypeError(f"{method.__name__} has no argument '{owner_is}' to run as")
+            owner_index = names.index(owner_is)
+
+            @wraps(method)
+            def owned(self: Any, *args: Any, **kwargs: Any) -> Any:
+                owner = kwargs.get(owner_is) if owner_is in kwargs else (
+                    args[owner_index - 1] if len(args) >= owner_index else None
+                )
+                with self.owner_generation(owner):
+                    return method(self, *args, **kwargs)
+
+            return generating(owned)  # type: ignore[return-value]
+
         index = None
         if key is not None:
             names = list(inspect.signature(method).parameters)
@@ -282,9 +308,15 @@ class Database:
               PRIMARY KEY (account_id, key)
             );
 
+            -- A week has one digest per owner, so the week alone is not
+            -- unique: the constraint is the index `uq_weekly_summaries_owner_week`
+            -- below, declared there rather than here because `owner_account_id`
+            -- is added by `_ensure_column` (see the note there). A database
+            -- created before that split has `UNIQUE` on `week_key` and is
+            -- rebuilt by migration v4.
             CREATE TABLE IF NOT EXISTS weekly_summaries (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
-              week_key TEXT NOT NULL UNIQUE,
+              week_key TEXT NOT NULL,
               state TEXT NOT NULL DEFAULT 'published',
               body_ru TEXT NOT NULL,
               body_en TEXT,
@@ -581,8 +613,8 @@ class Database:
         # (`app/material.py::digest_material_key`). Equal to `week_key` for
         # every digest that exists today, which is why nothing recorded so far
         # has to be rewritten; a moderator's digest of the same week will carry
-        # a different value, and `week_key` stops being unique on its own then.
-        # That constraint swap is migration v4, together with the writers.
+        # a different value, and `week_key` is not unique on its own: the pair
+        # `(owner_account_id, week_key)` is (migration v4).
         self._ensure_column("weekly_summaries", "digest_id", "TEXT")
         # The monthly ceiling on what a moderator's material may cost, in
         # millionths of a rouble; NULL means no ceiling. Micros, like
@@ -732,6 +764,15 @@ class Database:
         self.conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_weekly_summaries_digest_id "
             "ON weekly_summaries(digest_id)"
+        )
+        # One digest per owner per week -- the constraint the upsert of a rebuild
+        # conflicts on. An index rather than a table constraint because
+        # `owner_account_id` arrives by `ALTER TABLE`; `ON CONFLICT` accepts
+        # either. A row with no owner does not collide (SQLite treats NULLs as
+        # distinct), which is what lets the legacy rows wait for adoption.
+        self.conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_weekly_summaries_owner_week "
+            "ON weekly_summaries(owner_account_id, week_key)"
         )
         self.conn.commit()
         self._ensure_column("usage_rates", "created_by", "TEXT")
