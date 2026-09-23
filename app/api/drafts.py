@@ -827,20 +827,18 @@ def moderation_restore(
     return {"draft_id": draft_id, "request_id": request_id, "action": "restore", "visibility": visibility}
 
 
-@router.get("/api/pipeline/status/latest", dependencies=[Depends(moderator_auth)])
-
-
+@router.get("/api/pipeline/status/latest")
 def pipeline_status_latest(
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
     serializers: Serializers = Depends(get_serializers),
 ) -> dict[str, object]:
-    return serializers.load_pipeline_status(run_id="latest")
+    return serializers.load_pipeline_status(run_id="latest", owner_account_id=scope.viewing)
 
 
-@router.get("/api/pipeline/status/{run_id}", dependencies=[Depends(moderator_auth)])
-
-
+@router.get("/api/pipeline/status/{run_id}")
 def pipeline_status(
     run_id: str,
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
     serializers: Serializers = Depends(get_serializers),
 ) -> dict[str, object]:
     # `run_id` is echoed, never used for lookup: Stage 1 keeps no persistent
@@ -849,4 +847,4 @@ def pipeline_status(
     # see openspec/specs/stage_1/service-architecture/
     # 04-external-scenarios-and-api-contracts.md:690. Persisting runs and
     # correlation IDs is tracked as target architecture, not Stage 1 scope.
-    return serializers.load_pipeline_status(run_id=run_id)
+    return serializers.load_pipeline_status(run_id=run_id, owner_account_id=scope.viewing)

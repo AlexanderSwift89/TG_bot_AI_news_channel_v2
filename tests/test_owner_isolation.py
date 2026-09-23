@@ -453,3 +453,23 @@ def test_the_site_takes_no_digest_but_the_administrators(owners, sample_raw_item
     )
     assert item["site_allowed"] is False
     assert not {"publish", "unpublish", "hide", "restore"} & set(item["allowed_actions"])
+
+
+def test_release_control_shows_the_owners_own_run(owners, sample_raw_items) -> None:
+    """Two desks share the calendar, so "the newest draft" has to be the newest
+    draft of whoever is asking."""
+
+    mine = _draft_of(owners.service, sample_raw_items, owners.one.account_id)
+    theirs = _draft_of(owners.service, sample_raw_items, owners.two.account_id)
+
+    for client, expected in ((owners.one.client, mine), (owners.two.client, theirs)):
+        status = client.get("/api/pipeline/status/latest").json()
+        assert status["draft_id"] == expected
+
+    # The administrator's own release control shows neither, and `?owner=` shows one.
+    admin_view = owners.admin.client.get("/api/pipeline/status/latest").json()
+    assert admin_view.get("draft_id") not in {mine, theirs}
+    by_owner = owners.admin.client.get(
+        "/api/pipeline/status/latest", params={"owner": owners.two.account_id}
+    ).json()
+    assert by_owner["draft_id"] == theirs

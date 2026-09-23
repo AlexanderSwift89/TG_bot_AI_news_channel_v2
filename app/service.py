@@ -426,6 +426,15 @@ class AINewsService:
             self._admin_account_id = str(row["account_id"]) if row is not None else None
         return self._admin_account_id
 
+    def pipeline_error_for(self, owner_account_id: str | None = None) -> str | None:
+        """What went wrong the last time this owner's day was prepared.
+
+        One entry per owner: a moderator whose budget ran out must not see the
+        administrator's last failure, and the administrator must not see theirs.
+        """
+
+        return self._pipeline_errors.get(owner_account_id or self.admin_account_id)
+
     @property
     def last_pipeline_error(self) -> str | None:
         return self._pipeline_errors.get(self.admin_account_id)
