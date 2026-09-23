@@ -1860,7 +1860,7 @@ class Database:
         ).fetchall()
 
     def usage_moments(
-        self, from_at: str, to_at: str, actor: str | None = None
+        self, from_at: str, to_at: str, actor: str | None = None, account_id: str | None = None
     ) -> list[sqlite3.Row]:
         """Every row in a UTC range, priced or not, for the chart to bucket in local time."""
 
@@ -1873,6 +1873,9 @@ class Database:
         if actor is not None:
             query += " AND actor = ?"
             params.append(actor)
+        if account_id is not None:
+            query += " AND account_id = ?"
+            params.append(account_id)
         query += " ORDER BY created_at"
         return self.conn.execute(query, params).fetchall()
 
@@ -1969,9 +1972,15 @@ class Database:
         return str(row["first"]) if row is not None and row["first"] else None
 
     def usage_breakdown(
-        self, from_at: str, to_at: str, actor: str | None = None
+        self, from_at: str, to_at: str, actor: str | None = None, account_id: str | None = None
     ) -> list[sqlite3.Row]:
-        """Sums per (category, provider, model, currency, status) for a UTC range `[from_at, to_at)`."""
+        """Sums per (category, provider, model, currency, status) for a UTC range `[from_at, to_at)`.
+
+        `actor` is who pressed the button, `account_id` is whose material was
+        generated -- the two differ whenever the scheduler or an administrator
+        works on somebody's else's day, and the bill follows the material
+        (`docs/platform/adr/ADR-001-owner-is-account.md`).
+        """
 
         query = """
             SELECT category, provider, model, currency, status,
@@ -1989,24 +1998,36 @@ class Database:
         if actor is not None:
             query += " AND actor = ?"
             params.append(actor)
+        if account_id is not None:
+            query += " AND account_id = ?"
+            params.append(account_id)
         query += " GROUP BY category, provider, model, currency, status"
         return self.conn.execute(query, params).fetchall()
 
-    def usage_by_actor(self, from_at: str, to_at: str) -> list[sqlite3.Row]:
-        return self.conn.execute(
-            """
+    def usage_by_actor(
+        self, from_at: str, to_at: str, account_id: str | None = None
+    ) -> list[sqlite3.Row]:
+        """Who pressed the buttons in a range, and what their calls cost.
+
+        With `account_id` it answers for one owner's material: the same list the
+        administrator reads for the whole service, narrowed to whose day it was.
+        """
+
+        query = """
             SELECT actor, currency, COUNT(*) AS calls,
                    SUM(COALESCE(cost_micros, 0)) AS cost_micros
             FROM generation_usage
             WHERE created_at >= ? AND created_at < ?
-            GROUP BY actor, currency
-            ORDER BY actor
-            """,
-            (from_at, to_at),
-        ).fetchall()
+        """
+        params: list[object] = [from_at, to_at]
+        if account_id is not None:
+            query += " AND account_id = ?"
+            params.append(account_id)
+        query += " GROUP BY actor, currency ORDER BY actor"
+        return self.conn.execute(query, params).fetchall()
 
     def usage_unpriced(
-        self, from_at: str, to_at: str, actor: str | None = None
+        self, from_at: str, to_at: str, actor: str | None = None, account_id: str | None = None
     ) -> list[sqlite3.Row]:
         """Successful calls in a UTC range that have tokens or images but no cost.
 
@@ -2025,6 +2046,9 @@ class Database:
         if actor is not None:
             query += " AND actor = ?"
             params.append(actor)
+        if account_id is not None:
+            query += " AND account_id = ?"
+            params.append(account_id)
         query += " ORDER BY created_at"
         return self.conn.execute(query, params).fetchall()
 
@@ -2036,7 +2060,21 @@ class Database:
         ).fetchall()
         return [(str(row["provider"]), str(row["model"])) for row in rows]
 
-    def usage_totals(self, from_day: str, to_day: str, actor: str | None = None) -> list[sqlite3.Row]:
+    def usage_totals(
+        self,
+        from_day: str,
+        to_day: str,
+        actor: str | None = None,
+        account_id: str | None = None,
+    ) -> list[sqlite3.Row]:
+        """Spend per currency over a range of local days.
+
+        By local day, not by moment: a month of spend is the month the desk
+        lived through, and `local_day` is stamped at insert time with the same
+        conversion. That is also what a monthly budget is measured against
+        (`app/budget.py`).
+        """
+
         query = """
             SELECT currency, COUNT(*) AS calls, SUM(COALESCE(cost_micros, 0)) AS cost_micros
             FROM generation_usage
@@ -2046,6 +2084,9 @@ class Database:
         if actor is not None:
             query += " AND actor = ?"
             params.append(actor)
+        if account_id is not None:
+            query += " AND account_id = ?"
+            params.append(account_id)
         query += " GROUP BY currency"
         return self.conn.execute(query, params).fetchall()
 

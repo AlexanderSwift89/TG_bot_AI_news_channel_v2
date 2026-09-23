@@ -36,6 +36,7 @@ from app.usage_reports import (
     REASON_NO_RATE,
     REASON_RATE_LATER,
     REASON_WINDOW,
+    overview,
     period_for,
     range_between,
     range_for_period,
@@ -715,6 +716,47 @@ def test_the_paying_account_is_innermost_and_stamped_on_the_record() -> None:
             assert current_account() == "acc-admin"
     assert current_account() is None
     assert stamp_scope(UsageRecord(call_id="c", kind="k", provider="p", model="m", status=STATUS_OK)).account_id is None
+
+
+def test_the_ledger_reads_by_whose_material_it_was(service: AINewsService) -> None:
+    """`actor` is who pressed the button; `account_id` is whose material it was.
+
+    The scheduler generating a moderator's day writes `scheduler` as the actor
+    and their account as the payer, so a bill filtered by actor would hide the
+    larger half of what they owe.
+    """
+
+    for call_id, actor, account in (
+        ("theirs-scheduled", "scheduler", "acc-moderator"),
+        ("theirs-by-hand", "moderator:editor.two", "acc-moderator"),
+        ("mine", "scheduler", "acc-admin"),
+    ):
+        service.db.insert_usage(UsageRecord(
+            call_id=call_id, kind="post_summary", provider="deepseek", model="deepseek-v4-flash",
+            status=STATUS_OK, input_tokens=1_000_000, output_tokens=100_000,
+            actor=actor, account_id=account, created_at="2026-09-14T12:00:00",
+        ))
+
+    period = period_for("day", date(2026, 9, 14))
+    theirs = service.db.usage_totals(period.from_day, period.to_day, None, "acc-moderator")
+    mine = service.db.usage_totals(period.from_day, period.to_day, None, "acc-admin")
+    by_hand = service.db.usage_totals(period.from_day, period.to_day, "moderator:editor.two", "acc-moderator")
+
+    assert sum(int(row["calls"]) for row in theirs) == 2
+    assert sum(int(row["calls"]) for row in mine) == 1
+    assert sum(int(row["calls"]) for row in by_hand) == 1
+
+    # The administrator's "who spent this" list narrows to one owner's material.
+    actors = {
+        row["actor"]
+        for row in service.db.usage_by_actor(
+            "2026-09-14T00:00:00", "2026-09-15T00:00:00", "acc-moderator"
+        )
+    }
+    assert actors == {"scheduler", "moderator:editor.two"}
+
+    tiles = overview(service.db, date(2026, 9, 14), None, "acc-moderator")
+    assert tiles["periods"]["day"]["calls"] == 2
 
 
 # --- API: who sees what -------------------------------------------------------------
