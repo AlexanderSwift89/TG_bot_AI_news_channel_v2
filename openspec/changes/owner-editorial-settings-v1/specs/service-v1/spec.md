@@ -2,8 +2,8 @@
 
 ## Статус и границы
 
-Требования проверяются `tests/test_owner_settings.py`, `tests/test_owner_scheduler.py`
-(тест происхождения), инвентарным тестом `generating_for`. Совместимость —
+Требования проверяются `tests/test_owner_settings.py`: реестр наборов, контекст владельца,
+тест происхождения (два владельца, два пресета) и инвентарный тест `generating_for`. Совместимость —
 `tests/test_generation_profile.py`, `tests/test_language_quota.py`, `tests/test_publish_time_setting.py`,
 `tests/test_provider_selection.py`, `tests/test_topic_plan.py`.
 

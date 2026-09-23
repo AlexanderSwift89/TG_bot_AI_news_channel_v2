@@ -9,9 +9,9 @@
 
 ## Волна 2–3 (`platform`)
 
-- [ ] T2. Реализация `SettingsStore` над `account_settings`; администратор читает мигрированные значения,
+- [x] T2. Реализация `SettingsStore` над `account_settings`; администратор читает мигрированные значения,
       fallback `.env`. Роль 6. Проверка: «после v3 администратор видит прежние значения».
-- [ ] T3. `owner_generation(owner_id)` и `generating_for(owner_from=…)` в `app/service.py`; перевод входов:
+- [x] T3. `owner_generation(owner_id)` и `generating_for(owner_from=…)` в `app/service.py`; перевод входов:
       `ingest_from_sources`, `ingest_and_prepare`, `generate_daily_draft_now`, `_create_daily_draft`;
       `draft_desk.py` (`regenerate_draft_image`, `edit_draft`, `review_draft_again`, `regenerate_draft_translation`,
       `moderate`, `moderate_with_result`, `_regenerate_from_sources`); `digest_desk.py` (`build_weekly_digest`,
