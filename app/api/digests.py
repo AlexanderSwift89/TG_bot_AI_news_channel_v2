@@ -13,7 +13,6 @@ from time import time_ns
 
 from fastapi import APIRouter, Depends
 
-from app.api.auth import admin_auth, moderator_account_auth, moderator_auth
 from app.api.deps import get_serializers, get_service
 from app.api.errors import moderation_error
 from app.api.owner_scope import ADMIN_SCOPE, MODERATOR_SCOPE, SIGNED_SCOPE, OwnerScope
