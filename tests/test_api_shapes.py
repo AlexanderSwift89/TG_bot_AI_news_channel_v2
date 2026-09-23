@@ -107,15 +107,17 @@ POST = {
 
 DIGEST = {
     "allowed_actions": "list", "body_en": "str|null", "body_ru": "str", "content_generation_error": "str|null",
-    "content_provider": "str|null", "created_at": "str", "editorial_review": "dict|null",
-    "generated_by": "str|null", "image_fallback": "str|null", "image_generation_error": "str|null",
+    "content_provider": "str|null", "created_at": "str", "digest_id": "str",
+    "editorial_review": "dict|null", "generated_by": "str|null", "image_fallback": "str|null", "image_generation_error": "str|null",
     "image_guidance": "str|null", "image_inherited_from": "str|null", "image_prompt": "str|null",
     "image_prompt_override": "str|null", "image_prompt_source": "str|null", "image_provider": "str|null",
     "image_url": "str|null", "manual_edit_at": "str|null", "manual_edit_by": "str|null",
-    "manual_edit_count": "int|null", "post_count": "int", "post_dates": "list", "prompt_logs": "list",
-    "source_links": "list", "state": "str", "text_guidance": "str|null", "title": "str", "title_en": "str|null",
-    "title_ru": "str", "translation_error": "str|null", "translation_provider": "str|null",
-    "visibility": "str", "week_key": "str", "window_end": "str", "window_start": "str",
+    "manual_edit_count": "int|null", "owner": "dict|null", "post_count": "int", "post_dates": "list",
+    "prompt_logs": "list",
+    "site_allowed": "bool", "source_links": "list", "state": "str", "text_guidance": "str|null",
+    "title": "str", "title_en": "str|null", "title_ru": "str", "translation_error": "str|null",
+    "translation_provider": "str|null", "visibility": "str", "week_key": "str", "window_end": "str",
+    "window_start": "str",
 }
 
 SURFACE = {

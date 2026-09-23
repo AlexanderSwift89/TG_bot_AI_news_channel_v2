@@ -46,6 +46,10 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
     # and it is a malformed request either way, not a state conflict.
     (lambda d: " must be at most " in d and d.endswith(" characters"), status.HTTP_422_UNPROCESSABLE_CONTENT, "field_too_long"),
     (lambda d: d.startswith("language quota must"), status.HTTP_422_UNPROCESSABLE_CONTENT, "quota_invalid"),
+    # A settings card belongs to one owner. "Everybody" is a listing notion:
+    # there is no union of two publication times, and a save under `?owner=all`
+    # would have to pick somebody.
+    (lambda d: d == "settings are read and saved for one owner", status.HTTP_422_UNPROCESSABLE_CONTENT, "owner_required"),
     (lambda d: d.startswith("editorial review is disabled") or d.startswith("editorial review needs a"), status.HTTP_409_CONFLICT, "review_unavailable"),
     (lambda d: d in {
         "draft has no Russian text to review",

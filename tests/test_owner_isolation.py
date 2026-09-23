@@ -4,7 +4,7 @@ Two halves, and the first is what makes the second trustworthy.
 
 The **inventory** classifies every registered route into one of five kinds and
 fails on a route that is in none of them. Isolation cannot be tested route by
-route as they are remembered: the service has 138 of them, and the one that is
+route as they are remembered: the service has 139 of them, and the one that is
 forgotten is the one that leaks. Adding a route means naming its kind here, in
 the same commit -- the same bargain `tests/test_auth_matrix.py` strikes for gates.
 
@@ -19,11 +19,14 @@ accident and is unmarked by the commit that earns it.
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 from fastapi.testclient import TestClient
 
 from app.auth_accounts import ROLE_MODERATOR, new_account_id
 from app.auth_passwords import hash_password
+from app.calendar_logic import digest_window_dates
 from app.moderation_api import build_app
 from app.service import AINewsService
 from tests.test_auth_matrix import _gate_map
@@ -107,7 +110,7 @@ def classify(method: str, path: str) -> str:
 
 def test_every_route_is_classified() -> None:
     """A route with no kind is a route nobody decided about. The service has
-    138; a new one names its kind in the commit that adds it."""
+    139; a new one names its kind in the commit that adds it."""
 
     settings_free_app = _app()
     unclassified = sorted(
@@ -137,9 +140,10 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # The price list, the provider catalogue, the ops token's paths, legacy.
         GLOBAL: 12,
         # The desk, digests, settings, surfaces, spend, jobs, pipeline status.
-        OWNED: 71,
+        # 72 with the automation flag of a desk's day.
+        OWNED: 72,
     }
-    assert sum(counted.values()) == 138
+    assert sum(counted.values()) == 139
 
 
 def test_every_owned_route_carries_a_role_gate() -> None:
@@ -293,3 +297,158 @@ def test_the_console_is_told_the_site_is_closed_for_that_material(owners, sample
 
     assert item["site_allowed"] is False
     assert not {"publish", "unpublish", "hide", "restore", "schedule", "unschedule"} & set(item["allowed_actions"])
+
+
+# --- The settings row of the matrix -------------------------------------------
+
+
+def test_a_moderator_saves_their_own_publication_time(owners) -> None:
+    saved = owners.one.client.post("/api/moderation/schedule", json={"publish_time": "19:30"})
+
+    assert saved.status_code == 200
+    assert saved.json()["publish_time"] == "19:30"
+    assert owners.one.client.get("/api/moderation/schedule").json()["publish_time"] == "19:30"
+    # The administrator's desk is untouched, and so is the service's own reading
+    # of "the publication time", which is theirs.
+    assert owners.admin.client.get("/api/moderation/schedule").json()["publish_time"] != "19:30"
+    assert owners.service.publish_time != "19:30"
+
+
+def test_the_administrator_edits_a_moderators_settings_by_owner(owners) -> None:
+    saved = owners.admin.client.post(
+        "/api/moderation/quota", json={"ru_percent": 80}, params={"owner": owners.two.account_id}
+    )
+
+    assert saved.status_code == 200
+    assert owners.two.client.get("/api/moderation/quota").json()["ru_percent"] == 80
+    assert owners.one.client.get("/api/moderation/quota").json()["ru_percent"] != 80
+
+
+def test_a_moderator_may_not_address_another_owners_settings(owners) -> None:
+    refused = owners.one.client.get(
+        "/api/moderation/topics", params={"owner": owners.admin.account_id}
+    )
+
+    assert refused.status_code == 404
+    assert refused.json()["code"] == "not_found"
+
+
+def test_settings_are_read_and_saved_one_owner_at_a_time(owners) -> None:
+    """`?owner=all` is a listing notion: there is no union of two publication
+    times, and a save would have to pick an owner silently."""
+
+    card = owners.admin.client.get("/api/moderation/schedule", params={"owner": "all"})
+    saved = owners.admin.client.post(
+        "/api/moderation/schedule", json={"publish_time": "07:00"}, params={"owner": "all"}
+    )
+
+    assert card.status_code == 422 and card.json()["code"] == "owner_required"
+    assert saved.status_code == 422 and saved.json()["code"] == "owner_required"
+
+
+def test_the_automation_toggle_belongs_to_the_desk_it_is_sent_from(owners) -> None:
+    switched = owners.one.client.post(
+        "/api/moderation/schedule/automation", json={"enabled": True}
+    )
+
+    assert switched.status_code == 200
+    assert switched.json()["daily_schedule_enabled"] is True
+    assert owners.one.client.get("/api/moderation/schedule").json()["daily_schedule_enabled"] is True
+    assert owners.two.client.get("/api/moderation/schedule").json()["daily_schedule_enabled"] is False
+
+
+# --- The digest row of the matrix ----------------------------------------------
+
+DIGEST_SUNDAY = "2026-09-20"
+DIGEST_MONDAY = "2026-09-14"
+
+
+def _digest_of(service: AINewsService, sample_raw_items, owner, login: str) -> str:
+    """That owner's digest of `DIGEST_SUNDAY`, built from one approved post."""
+
+    draft = service.ingest_and_prepare(
+        sample_raw_items, scheduled_post_date=DIGEST_MONDAY, owner_account_id=owner
+    )
+    service.moderate(
+        draft.draft_id,
+        request_id=f"approve-{login}",
+        action="approve",
+        actor=f"moderator:{login}",
+    )
+    window = [item.isoformat() for item in digest_window_dates(date.fromisoformat(DIGEST_SUNDAY))]
+    service.build_weekly_digest(DIGEST_SUNDAY, window, owner_account_id=owner)
+    return service.digest_key(DIGEST_SUNDAY, owner)
+
+
+def test_a_moderator_sees_their_own_digest_of_a_week(owners, sample_raw_items) -> None:
+    mine = _digest_of(owners.service, sample_raw_items, owners.one.account_id, "editor.one")
+    theirs = _digest_of(owners.service, sample_raw_items, owners.two.account_id, "editor.two")
+
+    listed = owners.one.client.get("/api/moderation/digests").json()["items"]
+    keys = {item["digest_id"] for item in listed}
+
+    assert mine != theirs
+    assert mine in keys
+    assert theirs not in keys
+    assert all(item["owner"]["login"] == "editor.one" for item in listed if item["state"])
+
+
+def test_a_week_another_owner_holds_is_not_a_digest_to_act_on(owners, sample_raw_items) -> None:
+    """The week is a name both owners use; the digest under it is not shared. A
+    decision on a week where only somebody else has a digest finds nothing."""
+
+    _digest_of(owners.service, sample_raw_items, owners.two.account_id, "editor.two")
+
+    refused = owners.one.client.post(
+        f"/api/moderation/digests/{DIGEST_SUNDAY}/reject", json={}
+    )
+
+    assert refused.status_code == 404
+    assert refused.json()["code"] == "not_found"
+
+
+def test_the_administrator_reaches_a_moderators_digest_by_owner(owners, sample_raw_items) -> None:
+    theirs = _digest_of(owners.service, sample_raw_items, owners.two.account_id, "editor.two")
+
+    listed = owners.admin.client.get(
+        "/api/moderation/digests", params={"owner": owners.two.account_id}
+    ).json()["items"]
+    item = next(entry for entry in listed if entry["digest_id"] == theirs)
+
+    assert item["owner"]["login"] == "editor.two"
+    assert item["post_count"] == 1
+    assert item["state"] == "awaiting_moderation"
+
+
+def test_the_site_takes_no_digest_but_the_administrators(owners, sample_raw_items) -> None:
+    theirs = _digest_of(owners.service, sample_raw_items, owners.two.account_id, "editor.two")
+    owners.service.moderate_weekly_digest(
+        DIGEST_SUNDAY,
+        "approve-matrix",
+        "approve",
+        "moderator:editor.two",
+        owner_account_id=owners.two.account_id,
+    )
+
+    refused = owners.two.client.post(f"/api/moderation/digests/{DIGEST_SUNDAY}/publish", json={})
+    conflict = owners.admin.client.post(
+        f"/api/moderation/digests/{DIGEST_SUNDAY}/publish",
+        json={},
+        params={"owner": owners.two.account_id},
+    )
+
+    assert refused.status_code == 403
+    assert conflict.status_code == 409
+    assert conflict.json()["code"] == "site_not_allowed"
+    assert owners.service.db.conn.execute(
+        "SELECT visibility FROM weekly_summaries WHERE digest_id = ?", (theirs,)
+    ).fetchone()[0] == "unpublished"
+
+    # And the card says so, so the buttons are not there to be pressed.
+    item = next(
+        entry
+        for entry in owners.two.client.get("/api/moderation/digests").json()["items"]
+        if entry["digest_id"] == theirs
+    )
+    assert item["site_allowed"] is False
+    assert not {"publish", "unpublish", "hide", "restore"} & set(item["allowed_actions"])

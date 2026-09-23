@@ -13,31 +13,61 @@ from time import time_ns
 
 from fastapi import APIRouter, Depends
 
-from app.api.auth import AuthContext, admin_auth, moderator_account_auth, moderator_auth
 from app.api.deps import get_serializers, get_service
 from app.api.errors import moderation_error
+from app.api.owner_scope import ADMIN_SCOPE, MODERATOR_SCOPE, SIGNED_SCOPE, OwnerScope
 from app.api.requests import DraftEditRequest, ModerationActionRequest, ReviewAgainRequest, SelectCoverRequest
 from app.api.serializers import Serializers
 from app.calendar_logic import week_key_for_date
-from app.material import digest_material_key
 from app.service import IMAGE_OWNER_DIGEST, AINewsService
 
 router = APIRouter()
 
 
-def moderation_week_keys(service: AINewsService, limit: int = 20) -> list[str]:
-    """Weeks a moderator can work with: any public post week plus stored digests."""
+def moderation_week_keys(
+    service: AINewsService, owner_account_id: str | None = None, limit: int = 20
+) -> list[str]:
+    """Weeks this owner can work with: a week of their material, or a stored digest.
+
+    The administrator's material is the public site, so their weeks come from
+    the published posts; a moderator's come from the posts they approved. Either
+    way a week that already has their digest is listed even if the material
+    behind it has since gone.
+    """
     keys: set[str] = set()
-    for row in service.db.conn.execute(
-        "SELECT DISTINCT post_date FROM published_posts WHERE visibility = 'public'"
-    ).fetchall():
+    own = owner_account_id or service.admin_account_id
+    if own == service.admin_account_id:
+        candidates = [
+            str(row["post_date"])
+            for row in service.db.conn.execute(
+                "SELECT DISTINCT post_date FROM published_posts WHERE visibility = 'public'"
+            ).fetchall()
+        ]
+    else:
+        candidates = [
+            str(row["scheduled_post_date"])
+            for row in service.db.conn.execute(
+                "SELECT DISTINCT scheduled_post_date FROM post_drafts "
+                "WHERE owner_account_id = ? AND state = 'approved' AND scheduled_post_date IS NOT NULL",
+                (own,),
+            ).fetchall()
+        ]
+    for value in candidates:
         try:
-            post_date = date.fromisoformat(row["post_date"])
+            post_date = date.fromisoformat(value)
         except (TypeError, ValueError):
             continue
         if post_date.weekday() <= 5:
             keys.add(week_key_for_date(post_date).isoformat())
-    for row in service.db.conn.execute("SELECT week_key FROM weekly_summaries").fetchall():
+    # `IS ?` rather than `= ?` so that a database with no administrator at all --
+    # a legacy fixture, where `own` is None -- matches the ownerless rows instead
+    # of nothing. The second clause gives the administrator the rows that predate
+    # the owner model and have not been adopted yet.
+    for row in service.db.conn.execute(
+        "SELECT week_key FROM weekly_summaries WHERE owner_account_id IS ? "
+        "OR (? IS ? AND owner_account_id IS NULL)",
+        (own, own, service.admin_account_id),
+    ).fetchall():
         try:
             digest_key = date.fromisoformat(row["week_key"])
         except (TypeError, ValueError):
@@ -46,39 +76,77 @@ def moderation_week_keys(service: AINewsService, limit: int = 20) -> list[str]:
             keys.add(digest_key.isoformat())
     return sorted(keys, reverse=True)[:limit]
 
-@router.get("/api/moderation/digests", dependencies=[Depends(moderator_auth)])
+
+def moderation_digest_keys(
+    service: AINewsService, scope: OwnerScope, limit: int = 20
+) -> list[tuple[str, str | None]]:
+    """The `(week, owner)` pairs the desk lists for this scope.
+
+    One item per digest, not per week: two owners' digests of one week are two
+    rows of the list. `?owner=all` -- the administrator looking at everybody --
+    lists every stored digest plus their own buildable weeks.
+    """
+    if not scope.all:
+        return [(week, scope.viewing) for week in moderation_week_keys(service, scope.viewing, limit)]
+    pairs: list[tuple[str, str | None]] = []
+    seen: set[tuple[str, str | None]] = set()
+    for row in service.db.conn.execute(
+        "SELECT week_key, owner_account_id FROM weekly_summaries ORDER BY week_key DESC"
+    ).fetchall():
+        owner = str(row["owner_account_id"]) if row["owner_account_id"] else service.admin_account_id
+        pair = (str(row["week_key"]), owner)
+        if pair not in seen:
+            seen.add(pair)
+            pairs.append(pair)
+    for week in moderation_week_keys(service, service.admin_account_id, limit):
+        pair = (week, service.admin_account_id)
+        if pair not in seen:
+            seen.add(pair)
+            pairs.append(pair)
+    return sorted(pairs, key=lambda item: item[0], reverse=True)[:limit]
+
+@router.get("/api/moderation/digests")
 def moderation_digests(
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
     service: AINewsService = Depends(get_service),
     serializers: Serializers = Depends(get_serializers),
 ) -> dict[str, object]:
-    return {"items": [serializers.serialize_moderation_digest(key) for key in moderation_week_keys(service)]}
+    return {
+        "items": [
+            serializers.serialize_moderation_digest(week, owner)
+            for week, owner in moderation_digest_keys(service, scope)
+        ]
+    }
 
 def _digest_action_response(
     week_key: str,
     action: str,
     payload: ModerationActionRequest,
-    auth: AuthContext,
+    scope: OwnerScope,
     service: AINewsService,
     serializers: Serializers,
 ) -> dict[str, object]:
     request_id = payload.request_id or f"web-digest-{action}-{time_ns()}"
+    owner = owner_of(scope)
+    actor = scope.auth.audit_actor
     try:
         if action in {"approve", "reject", "reopen"}:
             service.moderate_weekly_digest(
                 week_key=week_key,
                 request_id=request_id,
                 action=action,
-                actor=auth.audit_actor,
+                actor=actor,
                 comment_text=payload.comment_text,
+                owner_account_id=owner,
             )
         elif action == "publish":
-            service.publish_weekly_digest(week_key, request_id, auth.audit_actor)
+            service.publish_weekly_digest(week_key, request_id, actor, owner)
         elif action == "unpublish":
-            service.unpublish_weekly_digest(week_key, request_id, auth.audit_actor)
+            service.unpublish_weekly_digest(week_key, request_id, actor, owner)
         elif action == "hide":
-            service.hide_weekly_digest(week_key, request_id, auth.audit_actor)
+            service.hide_weekly_digest(week_key, request_id, actor, owner)
         elif action == "restore":
-            service.restore_weekly_digest(week_key, request_id, auth.audit_actor)
+            service.restore_weekly_digest(week_key, request_id, actor, owner)
         else:
             raise ValueError("unsupported action")
     except ValueError as exc:
@@ -88,8 +156,21 @@ def _digest_action_response(
         "request_id": request_id,
         "action": action,
         "message": f"digest action '{action}' completed",
-        "item": serializers.serialize_moderation_digest(week_key),
+        "item": serializers.serialize_moderation_digest(week_key, owner),
     }
+
+
+def owner_of(scope: OwnerScope) -> str | None:
+    """The one owner a digest action is about.
+
+    An action changes one digest, and `?owner=all` names none: the console sends
+    the owner of the row it is showing, and a request without one acts on the
+    asker's own digest.
+    """
+
+    if scope.all:
+        raise moderation_error("a digest action names one owner")
+    return scope.viewing
 
 # Seven routes that differ only by the action they name. Registering concrete
 # paths in a loop keeps the URL set and the OpenAPI schema byte-identical --
@@ -116,21 +197,21 @@ def _register_digest_state_action(action: str) -> None:
     # A factory, not a bare loop body: Python binds a closed-over loop
     # variable late, so every route would otherwise answer for the last action.
     if action in SITE_DECISIONS:
-        gate = admin_auth
+        scope_of = ADMIN_SCOPE
     elif action in SIGNED_DECISIONS:
-        gate = moderator_account_auth
+        scope_of = SIGNED_SCOPE
     else:
-        gate = moderator_auth
+        scope_of = MODERATOR_SCOPE
 
     @router.post(f"/api/moderation/digests/{{week_key}}/{action}")
     def _digest_state_route(
         week_key: str,
         payload: ModerationActionRequest,
-        auth: AuthContext = Depends(gate),
+        scope: OwnerScope = Depends(scope_of),
         service: AINewsService = Depends(get_service),
         serializers: Serializers = Depends(get_serializers),
     ) -> dict[str, object]:
-        return _digest_action_response(week_key, action, payload, auth, service, serializers)
+        return _digest_action_response(week_key, action, payload, scope, service, serializers)
 
     _digest_state_route.__name__ = f"moderation_digest_{action.replace('-', '_')}"
 
@@ -169,17 +250,19 @@ def _register_digest_rebuild(
     def _digest_rebuild_route(
         week_key: str,
         payload: ModerationActionRequest,
-        auth: AuthContext = Depends(moderator_auth),
+        scope: OwnerScope = Depends(MODERATOR_SCOPE),
         service: AINewsService = Depends(get_service),
         serializers: Serializers = Depends(get_serializers),
     ) -> dict[str, object]:
         request_id = payload.request_id or f"web-digest-{suffix}-{time_ns()}"
+        owner = owner_of(scope)
         try:
             result = getattr(service, method)(
                 week_key=week_key,
                 request_id=request_id,
-                actor=auth.audit_actor,
+                actor=scope.auth.audit_actor,
                 comment_text=payload.comment_text,
+                owner_account_id=owner,
             )
         except ValueError as exc:
             detail = str(exc)
@@ -188,7 +271,7 @@ def _register_digest_rebuild(
             "request_id": request_id,
             "action": action,
             "message": message(week_key),
-            "item": serializers.serialize_moderation_digest(result["week_key"]),
+            "item": serializers.serialize_moderation_digest(str(result["week_key"]), owner),
         }
 
     _digest_rebuild_route.__name__ = f"moderation_digest_{suffix.replace('-', '_')}"
@@ -201,20 +284,22 @@ for _suffix, _method, _action, _message in DIGEST_REBUILDS:
 def moderation_digest_select_image(
     week_key: str,
     payload: SelectCoverRequest,
-    auth: AuthContext = Depends(moderator_auth),
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
     service: AINewsService = Depends(get_service),
     serializers: Serializers = Depends(get_serializers),
 ) -> dict[str, object]:
     """Switch the digest to a cover it already has."""
 
     request_id = payload.request_id or f"web-digest-select-image-{time_ns()}"
+    owner = owner_of(scope)
     try:
         result = service.select_digest_cover(
             week_key=week_key,
             image_id=payload.image_id,
             request_id=request_id,
-            actor=auth.audit_actor,
+            actor=scope.auth.audit_actor,
             comment_text=payload.comment_text,
+            owner_account_id=owner,
         )
     except ValueError as exc:
         detail = str(exc)
@@ -227,25 +312,27 @@ def moderation_digest_select_image(
         "image_id": payload.image_id,
         "image_url": serializers.public_cover_url(result["image_url"]),
         "message": "cover switched to an existing one; nothing was generated",
-        "item": serializers.serialize_moderation_digest(week_key),
+        "item": serializers.serialize_moderation_digest(week_key, owner),
     }
 
 @router.post("/api/moderation/digests/{week_key}/edit")
 def moderation_digest_edit(
     week_key: str,
     payload: DraftEditRequest,
-    auth: AuthContext = Depends(moderator_account_auth),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
     serializers: Serializers = Depends(get_serializers),
 ) -> dict[str, object]:
     """Save a moderator's corrections to the Sunday digest."""
 
     request_id = payload.request_id or f"web-digest-edit-{time_ns()}"
+    owner = owner_of(scope)
     try:
         result = service.edit_weekly_digest(
             week_key=week_key,
             request_id=request_id,
-            actor=auth.audit_actor,
+            actor=scope.auth.audit_actor,
+            owner_account_id=owner,
             body_ru=payload.body_ru,
             body_en=payload.body_en,
             text_guidance=payload.text_guidance,
@@ -287,25 +374,27 @@ def moderation_digest_edit(
         "image_url": serializers.public_cover_url(str(result["image_url"])) or "",
         "ok": not failed,
         "message": "; ".join(parts),
-        "item": serializers.serialize_moderation_digest(week_key),
+        "item": serializers.serialize_moderation_digest(week_key, owner),
     }
 
 @router.post("/api/moderation/digests/{week_key}/review")
 def moderation_digest_review_again(
     week_key: str,
     payload: ReviewAgainRequest,
-    auth: AuthContext = Depends(moderator_auth),
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
     service: AINewsService = Depends(get_service),
     serializers: Serializers = Depends(get_serializers),
 ) -> dict[str, object]:
     request_id = payload.request_id or f"web-digest-review-{time_ns()}"
+    owner = owner_of(scope)
     try:
         result = service.review_weekly_digest_again(
             week_key=week_key,
             request_id=request_id,
-            actor=auth.audit_actor,
+            actor=scope.auth.audit_actor,
             rounds=payload.rounds,
             comment_text=payload.comment_text,
+            owner_account_id=owner,
         )
     except ValueError as exc:
         detail = str(exc)
@@ -321,22 +410,21 @@ def moderation_digest_review_again(
         "rounds": payload.rounds,
         "translation_error": translation_error,
         "message": message,
-        "item": serializers.serialize_moderation_digest(week_key),
+        "item": serializers.serialize_moderation_digest(week_key, owner),
     }
 
-@router.get(
-    "/api/moderation/digests/{week_key}/images",
-    dependencies=[Depends(moderator_auth)],
-)
+@router.get("/api/moderation/digests/{week_key}/images")
 def moderation_digest_images(
     week_key: str,
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
     service: AINewsService = Depends(get_service),
     serializers: Serializers = Depends(get_serializers),
 ) -> dict[str, object]:
+    digest_id = service.digest_key(week_key, owner_of(scope))
     row = service.db.conn.execute(
-        "SELECT week_key FROM weekly_summaries WHERE week_key = ?",
-        (week_key,),
+        "SELECT week_key FROM weekly_summaries WHERE digest_id = ?",
+        (digest_id,),
     ).fetchone()
     if row is None:
         raise moderation_error("digest not found")
-    return serializers.cover_history(IMAGE_OWNER_DIGEST, digest_material_key(week_key))
+    return serializers.cover_history(IMAGE_OWNER_DIGEST, digest_id)

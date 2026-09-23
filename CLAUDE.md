@@ -95,6 +95,9 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   `pytest tests/test_x.py -q`. Полный прогон — перед коммитом, не после каждой правки.
 - После правки `index.html`, `styles.css`, `i18n.js`, `app.js`: `python scripts/build_frontend.py --api-base-url https://api.example.test`
   (артефакт в `dist/frontend/`, туда же смотрит деплой на REG.RU).
+- `python -m ruff check app tests scripts` — гейт CI (шаг `Lint` в job `test`), падает там же, где
+  локально: неиспользованный импорт и порядок импортов тесты не видят. Версия — пин из
+  `pyproject.toml` (`ruff>=0.16,<1`).
 - После правки `app/main.py` или `app/config.py`: `python -c "import app.main"`.
 - Скрипты вне репозитория — только с `PYTHONPATH=.`: в site-packages лежит устаревшая копия пакета.
 - `openspec validate --all` — после любой правки `openspec/`.

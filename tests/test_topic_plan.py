@@ -183,7 +183,7 @@ def test_a_corrupt_stored_plan_falls_back_instead_of_failing_startup(tmp_path: P
     sqlite_path = str(tmp_path / "corrupt.sqlite3")
     settings = plan_settings(sqlite_path)
     seeded = build_service(settings)
-    seeded.db.write_runtime_setting(TOPIC_PLAN_SETTING_KEY, "{not json", "moderator")
+    seeded.editorial.store.write(TOPIC_PLAN_SETTING_KEY, "{not json", "moderator")
 
     service = build_service(plan_settings(sqlite_path))
 
@@ -215,7 +215,7 @@ def test_an_empty_english_name_falls_back_to_the_russian_one() -> None:
     payload["topics"][0]["label_en"] = "   "
     service.update_topic_plan(payload, actor="moderator")
 
-    assert service.generator.topic_label("ai_ethics", "en") == "Этика ИИ"
+    assert service.editorial.topic_label("ai_ethics", "en") == "Этика ИИ"
 
 
 def test_a_topic_missing_from_the_plan_still_renders(tmp_path: Path) -> None:
@@ -223,7 +223,7 @@ def test_a_topic_missing_from_the_plan_still_renders(tmp_path: Path) -> None:
     service = build_service(plan_settings())
     service.update_topic_plan(custom_plan_payload(), actor="moderator")
 
-    assert service.generator.topic_label("llm_and_agents") == TOPIC_LABELS_RU["llm_and_agents"]
+    assert service.editorial.topic_label("llm_and_agents") == TOPIC_LABELS_RU["llm_and_agents"]
     assert service.generator.topic_label("weekly_digest") == TOPIC_LABELS_RU["weekly_digest"]
     # A slug no table knows falls through to itself rather than raising.
     assert service.generator.topic_label("nothing_knows_this") == "nothing_knows_this"

@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 from app.config import Settings
 from app.content_generation import WEEKLY_DIGEST_TOPIC
 from app.db import Database
-from app.material import digest_material_key, merge_prompt_logs, parse_metadata
+from app.material import merge_prompt_logs, parse_metadata
 from app.usage_tracking import usage_owned
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -59,12 +59,14 @@ class CoverStore:
         db: Database,
         generator: "ContentGenerator",
         *,
-        default_topic: Callable[[], str],
+        default_topic: Callable[..., str],
     ) -> None:
         self.settings = settings
         self.db = db
         self.generator = generator
-        # The topic of the day, for a draft whose metadata names none.
+        # The topic of the day, for a draft whose metadata names none. Takes the
+        # owner of that draft: two desks run different rubrics on one weekday,
+        # and a cover drawn for the wrong rubric is a wrong picture.
         self.default_topic = default_topic
 
     def persist(
@@ -152,7 +154,7 @@ class CoverStore:
 
         if owner_kind == IMAGE_OWNER_DIGEST:
             row = self.db.conn.execute(
-                "SELECT image_url FROM weekly_summaries WHERE week_key = ?",
+                "SELECT image_url FROM weekly_summaries WHERE digest_id = ?",
                 (owner_id,),
             ).fetchone()
         else:
@@ -213,7 +215,7 @@ class CoverStore:
         """
         row = self.db.conn.execute(
             """
-            SELECT body_ru, image_url, metadata_json
+            SELECT body_ru, image_url, metadata_json, owner_account_id
             FROM post_drafts
             WHERE draft_id = ?
             """,
@@ -230,7 +232,7 @@ class CoverStore:
             metadata = {}
         if not isinstance(metadata, dict):
             metadata = {}
-        topic = str(metadata.get("topic") or self.default_topic())
+        topic = str(metadata.get("topic") or self.default_topic(None, row["owner_account_id"]))
 
         self.generator.drain_prompt_logs()
         image_url = self.persist(
@@ -285,18 +287,22 @@ class CoverStore:
         return image_url
 
     @usage_owned(IMAGE_OWNER_DIGEST, "week_key")
-    def apply_digest_cover(self, week_key: str, *, force: bool) -> str:
+    def apply_digest_cover(self, digest_id: str, *, force: bool) -> str:
         """Generate a cover from the stored digest text and persist it.
 
         Same contract as `apply_draft_cover`: `force=False` keeps an existing
         cover, `force=True` asks the provider for a new one and only replaces the
         stored URL when it answers. Standing image guidance and a hand-written
-        prompt are read from this week's metadata so every cover path -- the
+        prompt are read from this digest's metadata so every cover path -- the
         regenerate-image button, a save from the edit form -- obeys them.
+
+        The digest is named by its key (`app/material.py::digest_material_key`),
+        not by its week: a week has one digest per owner, and the cover is filed
+        under the same key the row carries.
         """
         row = self.db.conn.execute(
-            "SELECT body_ru, image_url, metadata_json FROM weekly_summaries WHERE week_key = ?",
-            (week_key,),
+            "SELECT body_ru, image_url, metadata_json FROM weekly_summaries WHERE digest_id = ?",
+            (digest_id,),
         ).fetchone()
         if row is None:
             raise ValueError("digest not found")
@@ -313,7 +319,7 @@ class CoverStore:
                 prompt_override=metadata.get(IMAGE_PROMPT_METADATA_KEY),
             ),
             owner_kind=IMAGE_OWNER_DIGEST,
-            owner_id=digest_material_key(week_key),
+            owner_id=digest_id,
         )
         merge_prompt_logs(metadata, self.generator.drain_prompt_logs())
         metadata["image_provider"] = (
@@ -326,8 +332,8 @@ class CoverStore:
             detail = self.generator.last_image_error or "image provider returned no cover"
             metadata["image_generation_error"] = detail
             self.db.conn.execute(
-                "UPDATE weekly_summaries SET metadata_json = ? WHERE week_key = ?",
-                (json.dumps(metadata, ensure_ascii=False), week_key),
+                "UPDATE weekly_summaries SET metadata_json = ? WHERE digest_id = ?",
+                (json.dumps(metadata, ensure_ascii=False), digest_id),
             )
             self.db.conn.commit()
             raise ValueError(f"digest image generation failed: {detail}")
@@ -336,8 +342,8 @@ class CoverStore:
         metadata.pop("image_fallback", None)
         metadata.pop("image_inherited_from", None)
         self.db.conn.execute(
-            "UPDATE weekly_summaries SET image_url = ?, metadata_json = ? WHERE week_key = ?",
-            (image_url, json.dumps(metadata, ensure_ascii=False), week_key),
+            "UPDATE weekly_summaries SET image_url = ?, metadata_json = ? WHERE digest_id = ?",
+            (image_url, json.dumps(metadata, ensure_ascii=False), digest_id),
         )
         self.db.conn.commit()
         return image_url

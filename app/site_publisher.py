@@ -17,12 +17,13 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from app.config import Settings
 from app.covers import CoverStore
-from app.db import Database, generating, synchronized
+from app.db import Database, generating_for, synchronized
 from app.digest_desk import DigestDesk
 from app.draft_store import DraftStore
 from app.material import event_for_request, record_moderation_event
@@ -36,6 +37,17 @@ from app.usage_tracking import usage_scoped
 # from parking a draft in the queue forever.
 MAX_MANUAL_SCHEDULE_DAYS = 90
 
+
+
+def _no_owner_context(owner_account_id: str | None):  # pragma: no cover - replaced by the facade
+    """The context a desk uses when nobody wired one: no owner, no change.
+
+    A default rather than a required argument so a test can build the desk
+    alone; the facade always passes its own.
+    """
+
+    del owner_account_id
+    return nullcontext()
 
 
 class SitePublisher:
@@ -52,12 +64,19 @@ class SitePublisher:
         ensure_translation: Callable[[str], str],
         generation_lock: threading.RLock,
         site_owner: Callable[[], str | None] = lambda: None,
+        owner_generation: Callable[[str | None], AbstractContextManager[None]] = _no_owner_context,
     ) -> None:
         self.settings = settings
         self.db = db
         self.covers = covers
         self.digests = digests
         self.draft_store = draft_store
+        # Enters the owner of the material. Everything published here is the
+        # administrator's, so this is always their context -- but a cover or a
+        # translation bought during a publication is still a paid call, and it
+        # belongs on their account like any other.
+        self.owner_generation = owner_generation
+
         # Whose material the site shows. A callable, resolved per call: the
         # account does not exist yet when this is constructed. The site is the
         # administrator's showcase (`openspec/specs/product-decisions.md`,
@@ -69,6 +88,11 @@ class SitePublisher:
         # draft desk, which owns translation.
         self.ensure_translation = ensure_translation
         self.generation_lock = generation_lock
+
+    def _owner_of_material(self, _key: str | None = None) -> str | None:
+        """The site's owner. Everything published here is theirs by definition."""
+
+        return self.site_owner()
 
     def _ensure_site_material(self, draft_id: str) -> None:
         """Refuse a draft the showcase does not belong to.
@@ -208,7 +232,7 @@ class SitePublisher:
         ).fetchall()
         return [str(row["draft_id"]) for row in rows]
 
-    @generating
+    @generating_for()
     @usage_scoped("publish")
     def publish_due_scheduled(self, now: datetime | None = None) -> list[dict[str, str]]:
         """Publish every draft whose manual moment has arrived, earliest plan first.
@@ -242,7 +266,7 @@ class SitePublisher:
             published.append({"draft_id": draft_id, "post_date": post_date, "state": state})
         return published
 
-    @generating
+    @generating_for()
     @usage_scoped("publish")
     def publish_if_approved(
         self, draft_id: str, post_date: str, *, actor: str | None = None
@@ -390,7 +414,7 @@ class SitePublisher:
         self.db.conn.commit()
         return "published"
 
-    @generating
+    @generating_for()
     @usage_scoped("publication_state")
     def unpublish(self, draft_id: str, request_id: str, actor: str) -> str:
         self._ensure_site_material(draft_id)
@@ -452,7 +476,7 @@ class SitePublisher:
         self.db.conn.commit()
         return next_state, row["post_date"]
 
-    @generating
+    @generating_for()
     @usage_scoped("publication_state")
     def hide(self, draft_id: str, request_id: str, actor: str) -> str:
         self._ensure_site_material(draft_id)
@@ -490,7 +514,7 @@ class SitePublisher:
         self.db.conn.commit()
         return "hidden", row["post_date"]
 
-    @generating
+    @generating_for()
     @usage_scoped("publication_state")
     def restore(self, draft_id: str, request_id: str, actor: str) -> str:
         self._ensure_site_material(draft_id)

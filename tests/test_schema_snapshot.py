@@ -12,7 +12,9 @@ made on purpose, in its own commit, with the snapshot edited alongside it. And
 each version's file stays in the repository as the fixture of "a database of
 that form" for the migration test that starts from it: `schema_v2.sql` is the
 shape before the owner dimension (`docs/platform/adr/ADR-001-owner-is-account.md`),
-and `tests/test_migration_v3.py` builds a database from it.
+and `tests/test_migration_v3.py` builds a database from it; `schema_v3.sql` is
+the shape before a week became unique per owner, and `tests/test_migration_v4.py`
+builds a database from that one.
 
 `CURRENT` names the shape a fresh database has today. Raising it is part of the
 schema change, in the same commit.
@@ -34,7 +36,7 @@ from app.db import Database
 from app.service import AINewsService
 
 SNAPSHOTS = Path(__file__).parent / "snapshots"
-CURRENT = "schema_v3.sql"
+CURRENT = "schema_v4.sql"
 
 
 def _normalize(sql: str) -> str:

@@ -435,7 +435,7 @@ def test_the_console_is_told_when_the_stored_profile_was_not_taken_as_is(caplog)
     loss is visible in both places a person looks."""
     settings = tuning_settings()
     service = build_service(settings)
-    service.db.write_runtime_setting(
+    service.editorial.store.write(
         GENERATION_PROFILE_SETTING_KEY,
         json.dumps({"presets": [preset_payload(text_params={"frequency_penalty": 1.0})]}),
         "tester",
