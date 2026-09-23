@@ -244,7 +244,11 @@ def test_a_publication_page_resolves_for_the_link_dzen_stores(
     assert response.status_code == 200
     assert "text/html" in response.headers["content-type"]
     assert 'rel="canonical"' in response.text
-    assert response.headers["x-robots-tag"] == "all"
+    # Resolvable, but not for a crawler: the API origin is `noindex` wholesale and
+    # this route is the exception only while Dzen is carrying the item -- which is
+    # the one reader that refuses an article it may not read
+    # (`tests/test_public_material_page.py`).
+    assert response.headers["x-robots-tag"] == "noindex"
 
 
 def test_the_feed_dates_an_item_by_when_it_was_published(

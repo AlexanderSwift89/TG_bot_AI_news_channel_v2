@@ -388,19 +388,26 @@ class SurfaceService:
 
     @synchronized
     def publication_by_slug(self, slug: str) -> Any:
-        """The published post a `/news/<slug>` address refers to.
+        """The material a `/news/<slug>` address refers to.
 
         The slug carries a date and an id prefix, but the lookup keys on the
         prefix alone: a replacement published for the same day gets its own slug
         from its own id, and matching on the date as well would make an
         otherwise valid address stop resolving when a moderator moved the post
         to another calendar day.
+
+        Two sources, in order. A post on the site, which is the administrator's
+        showcase and the case this route was written for. Then a post of anybody
+        else that is actually out on a channel: they have no site, so the link in
+        their message points here, and the page exists exactly as long as the
+        message does -- approved material with a live publication, nothing before
+        that and nothing after a retraction.
         """
 
         prefix = (slug or "").rsplit("-", 1)[-1]
         if len(prefix) < 6:
             return None
-        return self.db.conn.execute(
+        published = self.db.conn.execute(
             """
             SELECT p.*, d.metadata_json
             FROM published_posts p
@@ -410,6 +417,67 @@ class SurfaceService:
             """,
             (f"{prefix}%",),
         ).fetchone()
+        if published is not None:
+            return published
+        return self.db.conn.execute(
+            f"""
+            SELECT d.draft_id, d.body_ru, d.image_url, d.source_links_json, d.metadata_json,
+                   d.scheduled_post_date AS post_date
+            FROM post_drafts d
+            WHERE d.draft_id LIKE ?
+              AND d.state IN ('approved', 'published')
+              AND d.owner_account_id IS NOT NULL
+              AND d.owner_account_id IS NOT ?
+              AND EXISTS (
+                SELECT 1 FROM surface_publications sp
+                WHERE sp.entity_kind = ? AND sp.entity_key = d.draft_id
+                  AND sp.state IN ('{STATE_CLAIMED}', '{STATE_PUBLISHED}')
+              )
+            LIMIT 1
+            """,
+            (f"{prefix}%", self.default_owner(), ENTITY_POST),
+        ).fetchone()
+
+    @synchronized
+    def digest_by_key(self, digest_key: str) -> Any:
+        """The digest a `/digest/<key>` address refers to, by the same two rules.
+
+        The administrator's is on the site, so the site decides; anybody else's
+        exists while a channel carries it.
+        """
+
+        row = self.db.conn.execute(
+            """
+            SELECT week_key, body_ru, image_url, source_links_json, metadata_json,
+                   visibility, owner_account_id, digest_id
+            FROM weekly_summaries WHERE digest_id = ?
+            """,
+            (digest_key,),
+        ).fetchone()
+        if row is None:
+            return None
+        if self.owner_of_surface(row) == self.default_owner():
+            return row if str(row["visibility"]) == "public" else None
+        return row if self.has_live_publication(ENTITY_DIGEST, digest_key) else None
+
+    def has_live_publication(self, entity_kind: str, entity_key: str, kind: str = "") -> bool:
+        """Whether a channel is carrying this material right now.
+
+        `kind` narrows it to one sort of channel -- `dzen` for the question the
+        page's `X-Robots-Tag` asks. A claimed row counts: the dispatcher is
+        mid-send, and the reader may already have the link.
+        """
+
+        query = (
+            "SELECT 1 FROM surface_publications sp "
+            "JOIN surface_accounts sa ON sa.surface_id = sp.surface_id "
+            "WHERE sp.entity_kind = ? AND sp.entity_key = ? AND sp.state IN (?, ?)"
+        )
+        params: list[Any] = [entity_kind, entity_key, STATE_CLAIMED, STATE_PUBLISHED]
+        if kind:
+            query += " AND sa.kind = ?"
+            params.append(kind)
+        return self.db.conn.execute(f"{query} LIMIT 1", params).fetchone() is not None
 
     def absolute_image_url(self, image_url: str | None) -> str | None:
         """A cover address a third party can actually fetch.

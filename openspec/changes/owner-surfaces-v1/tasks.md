@@ -22,7 +22,7 @@
       явные `surface_ids` в публикации — по владельцу. Роль 5. Проверка: `test_auth_matrix.py`
       (`{account_auth, admin_auth}` −4, `{account_auth, moderator_account_auth}` +4), `test_surface_api.py`
       («токен → 403» сохраняется), `test_owner_isolation.py`.
-- [ ] T6. `publication_by_slug` с fallback на одобренный материал не-администратора с живой публикацией;
+- [x] T6. `publication_by_slug` с fallback на одобренный материал не-администратора с живой публикацией;
       `api/feeds.py` рендерит страницу из строки черновика, `X-Robots-Tag` по наличию публикации в Дзен;
       новый `GET /digest/{key}`. Роль 6. Проверка: `test_dzen_feed.py`, тесты §8.5 плана.
 - [x] T7. `build_payload`: для `MESSENGER_KINDS` и владельца не-администратора — `public_post_url` +

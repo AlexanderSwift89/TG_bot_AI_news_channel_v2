@@ -205,8 +205,79 @@ def publication_page(
         sources=sources_to_html(links if isinstance(links, list) else []),
         credit=html.escape(credit),
     )
+    return _page_response(service, "post", str(row["draft_id"]), page)
+
+
+def _page_response(service: AINewsService, entity_kind: str, entity_key: str, page: str) -> Response:
+    """One HTML page, and the one question about indexing it.
+
+    The API origin is `noindex` wholesale in Caddy, and this route is the
+    exception -- for Dzen, which will not take an article a crawler may not read.
+    So the page asks to be indexed when Dzen is carrying it and asks not to
+    otherwise: for a reader arriving from a messenger the canonical copy is the
+    site's, and a second indexed copy of one text helps nobody.
+    """
+
+    indexable = service.surfaces.has_live_publication(entity_kind, entity_key, kind="dzen")
     return Response(
         content=page,
         media_type="text/html; charset=utf-8",
-        headers={"Cache-Control": "public, max-age=300", "X-Robots-Tag": "all"},
+        headers={
+            "Cache-Control": "public, max-age=300",
+            "X-Robots-Tag": "all" if indexable else "noindex",
+        },
     )
+
+
+@router.get("/digest/{digest_key}", include_in_schema=False)
+def digest_page(
+    digest_key: str,
+    service: AINewsService = Depends(get_service),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    """The weekly digest at the address a channel's link names.
+
+    `public_digest_url` has always pointed here; until the owner model there was
+    nothing to answer, because the digest a reader wanted was the site's own
+    archive page. A moderator has no archive, so theirs is rendered here.
+    """
+
+    del settings
+    row = service.surfaces.digest_by_key(digest_key)
+    if row is None:
+        raise HTTPException(status_code=404, detail="digest is not available")
+
+    from app.content_generation import generated_by_label
+    from app.surfaces.dzen import body_to_html, sources_to_html
+
+    body = str(row["body_ru"] or "")
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    title = lines[0] if lines else "Недельный дайджест"
+    try:
+        links = json.loads(row["source_links_json"] or "[]")
+    except json.JSONDecodeError:
+        links = []
+    try:
+        metadata = json.loads(row["metadata_json"] or "{}")
+    except (json.JSONDecodeError, TypeError):
+        metadata = {}
+    cover = service.surfaces.absolute_image_url(row["image_url"])
+    page = _PAGE.format(
+        title=html.escape(title),
+        url=html.escape(service.surfaces.public_digest_url(str(row["digest_id"])), quote=True),
+        og_image=(
+            f'<meta property="og:image" content="{html.escape(cover, quote=True)}" />'
+            if cover
+            else ""
+        ),
+        cover=f'<img src="{html.escape(cover, quote=True)}" alt="" />' if cover else "",
+        body=body_to_html(body),
+        sources=sources_to_html(links if isinstance(links, list) else []),
+        credit=html.escape(
+            generated_by_label(
+                str(metadata.get("content_provider") or ""),
+                str(metadata.get("image_provider") or ""),
+            )
+        ),
+    )
+    return _page_response(service, "digest", str(row["digest_id"]), page)
