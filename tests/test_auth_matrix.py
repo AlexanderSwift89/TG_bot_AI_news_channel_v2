@@ -355,7 +355,11 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # `site_not_allowed`, so the gate and the refusal answer different questions.
     # 28 = 26 plus the two the administrator decides about money: a monthly
     # ceiling for one account and the exchange rate a rouble ceiling uses.
-    assert counts[frozenset({"account_auth", "admin_auth"})] == 28
+    # 24: the four surface-credential routes left for the named-moderator gate
+    # (`owner-surfaces-v1`). A channel belongs to whoever attached it, so
+    # attaching, editing, deleting and checking one is theirs -- and the
+    # administrator reaches a moderator's only through `?owner=`.
+    assert counts[frozenset({"account_auth", "admin_auth"})] == 24
     # The four spend reads (tiles, summary, chart series, rates) are the first
     # routes on the named-moderator gate: a moderator sees their own bill, the
     # ownerless operations token sees none. 26 = 10 plus the sixteen tier-2
@@ -368,7 +372,9 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # person, never the shared token.
     # 22: `GET /api/moderation/budget` is money, and money is read by a named
     # person for the same reason the rest of the spend tab is.
-    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 22
+    # 26: plus the four surface routes that moved here from the administrator
+    # gate, now that a channel has an owner.
+    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 26
 
 
 def test_the_admin_gate_always_carries_its_base_gate(app) -> None:

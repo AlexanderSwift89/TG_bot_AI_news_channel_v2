@@ -613,13 +613,18 @@ class SurfaceService:
                 """
                 INSERT INTO surface_accounts(
                   surface_id, kind, title, enabled, config_json, secret_ciphertext,
-                  secret_hint, secret_updated_at, status, created_at, updated_at, created_by
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'unverified', ?, ?, ?)
+                  secret_hint, secret_updated_at, status, created_at, updated_at, created_by,
+                  owner_account_id
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'unverified', ?, ?, ?, ?)
                 """,
                 (target_id, kind, title, int(enabled), config_json, blob, hint,
-                 now if blob else None, now, now, actor),
+                 now if blob else None, now, now, actor,
+                 owner_account_id or self.default_owner()),
             )
         else:
+            # The owner is not in the UPDATE: a channel does not change hands.
+            # Its credential, its history and its scheduled publications all
+            # belong to whoever attached it.
             self.db.conn.execute(
                 """
                 UPDATE surface_accounts

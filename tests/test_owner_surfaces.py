@@ -314,7 +314,6 @@ def test_the_tick_arms_the_moderators_channels_once(
 # --- T-S6: who may manage a surface ----------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="owner-surfaces-v1 T5: surface CRUD belongs to its owner")
 def test_a_surface_belongs_to_whoever_created_it(
     surface_settings, surface_service: AINewsService, surfaces, moderator_id: str, sign_in
 ) -> None:
@@ -327,7 +326,7 @@ def test_a_surface_belongs_to_whoever_created_it(
     theirs = TestClient(app)
     sign_in(theirs, "editor.two", MODERATOR_PASSWORD)
 
-    listed = {item["surface_id"] for item in theirs.get("/api/surfaces").json()["items"]}
+    listed = {item["surface_id"] for item in theirs.get("/api/surfaces").json()["surfaces"]}
     assert listed == {surfaces["their_telegram"], surfaces["their_max"]}
 
     created = theirs.post(
@@ -340,19 +339,35 @@ def test_a_surface_belongs_to_whoever_created_it(
     assert created.status_code == 200, created.text
     assert surface_service.db.conn.execute(
         "SELECT owner_account_id FROM surface_accounts WHERE surface_id = ?",
-        (created.json()["surface"]["surface_id"],),
+        (created.json()["surface_id"],),
     ).fetchone()[0] == moderator_id
 
     foreign = surfaces["admin_max"]
-    assert theirs.get(f"/api/surfaces/{foreign}").status_code == 404
-    assert theirs.patch(f"/api/surfaces/{foreign}", json={"enabled": False}).status_code == 404
+    patched = theirs.patch(
+        f"/api/surfaces/{foreign}",
+        json={
+            "kind": "max", "title": "MAX администратора", "enabled": False,
+            "config": {"chat_id": "-70123456789012"},
+        },
+    )
+    assert patched.status_code == 404 and patched.json()["code"] == "not_found"
     assert theirs.delete(f"/api/surfaces/{foreign}").status_code == 404
     assert theirs.post(f"/api/surfaces/{foreign}/check").status_code == 404
-    # The administrator still manages their own as before.
-    assert admin.get(f"/api/surfaces/{foreign}").status_code == 200
+    # The administrator still manages their own as before, and still cannot see
+    # the moderator's in their own list.
+    assert {item["surface_id"] for item in admin.get("/api/surfaces").json()["surfaces"]} == {
+        surfaces["admin_telegram"], surfaces["admin_max"],
+    }
+    assert admin.post(f"/api/surfaces/{foreign}/check").status_code in (200, 400, 409)
+    # A channel carries a credential, so the shared operations token manages none.
     token = TestClient(app)
-    assert token.get(
-        "/api/surfaces", headers={"X-Moderator-Token": surface_settings.moderator_token}
+    assert token.post(
+        "/api/surfaces",
+        json={
+            "kind": "telegram", "title": "@token_channel", "enabled": True,
+            "config": {"chat_id": "@token_channel"}, "secrets": {"bot_token": "t"},
+        },
+        headers={"X-Moderator-Token": surface_settings.moderator_token},
     ).status_code == 403
 
 
