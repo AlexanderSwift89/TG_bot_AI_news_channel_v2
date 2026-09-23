@@ -16,6 +16,7 @@ from app.auth_accounts import (
     reconcile_admin_email,
     reset_account_from_env,
 )
+from app.budget import BUDGET_FX_SETTING_KEY, BudgetExhausted, BudgetState, budget_state, ensure_budget
 from app.calendar_logic import (
     day_decision,
     digest_window_dates,
@@ -214,6 +215,10 @@ class AINewsService:
             self._build_editorial_settings,
             default_owner=lambda: self.admin_account_id,
         )
+        # What belongs to the process rather than to an owner: when the prices
+        # were last synced, when the journal was last pruned, the exchange rate
+        # a budget in roubles is measured with.
+        self.runtime_settings = RuntimeSettingsStore(db)
         # Covers: the bytes, their binding to a draft or a digest, the history.
         self.covers = CoverStore(settings, db, generator, default_topic=self.resolve_topic_for_date)
         # The Sunday digest: built from the week's public posts, moderated, edited.
@@ -361,22 +366,48 @@ class AINewsService:
         return self.editorial_for(None)
 
     @contextmanager
-    def owner_generation(self, owner_account_id: str | None) -> Iterator[None]:
+    def owner_generation(self, owner_account_id: str | None, *, budget: bool = True) -> Iterator[None]:
         """Run a generation as `owner_account_id`: their settings, their bill.
 
-        Two things happen here and nowhere else. The owner's provider selection,
-        tuning preset and topic plan are pushed into the shared generator, which
-        serves one owner at a time under the generation lock. And the spend of
-        every call inside is booked to that account, whoever pressed the button.
+        Three things happen here and nowhere else. The month's ceiling is
+        checked before anything is applied, so a refusal costs nothing and
+        leaves no half-written material. The owner's provider selection, tuning
+        preset and topic plan are pushed into the shared generator, which serves
+        one owner at a time under the generation lock. And the spend of every
+        call inside is booked to that account, whoever pressed the button.
+
+        `budget=False` is for a method that exists to decide rather than to
+        spend (`generating_for`): a moderator whose month is spent must still be
+        able to reject a draft.
 
         Entered by every method that reaches a model; the inventory test in
         `tests/test_owner_settings.py` fails on one that does not.
         """
 
         owner = owner_account_id or self.admin_account_id
+        if budget:
+            ensure_budget(self.budget_state(owner))
         self.editorial_for(owner).apply_to(self.generator)
         with usage_account(owner):
             yield
+
+    def budget_state(self, owner_account_id: str | None = None) -> BudgetState:
+        """This owner's monthly budget as it stands today.
+
+        The exchange rate is the administrator's single setting: a budget is in
+        roubles, some providers bill in dollars, and two owners must not be
+        measured against different rates (`app/budget.py`).
+        """
+
+        owner = owner_account_id or self.admin_account_id
+        row = self.runtime_settings.row(BUDGET_FX_SETTING_KEY)
+        return budget_state(
+            self.db,
+            owner,
+            datetime.now(tz=ZoneInfo(self.settings.timezone)).date(),
+            fx_value=str(row["value"]) if row is not None else None,
+            fx_updated_at=str(row["updated_at"]) if row is not None else None,
+        )
 
     @property
     def admin_account_id(self) -> str | None:
@@ -1016,14 +1047,22 @@ class AINewsService:
         # (`tests/test_scheduler_tick.py` compares it whole). The owner model
         # adds a turn per moderator with their own schedule (`owner-scheduler-v1`).
         for owner in self._scheduled_owners():
-            with self.owner_generation(owner):
-                result.update(
-                    self._tick_for_owner(
+            try:
+                with self.owner_generation(owner):
+                    outcome = self._tick_for_owner(
                         owner,
                         now_local,
                         scheduled_published=bool(result.get("scheduled_published")),
                     )
-                )
+            except BudgetExhausted as exc:
+                # The month is spent: this owner's day is not prepared, and the
+                # pass carries on. Recorded as their pipeline error, so the
+                # console says why nothing was generated instead of showing an
+                # empty desk.
+                logger.warning("scheduler tick skipped an owner: %s", exc)
+                self._pipeline_errors[owner] = str(exc)
+                outcome = {"action": "budget_exhausted"}
+            result.update(outcome)
         return result
 
     def _scheduled_owners(self) -> list[str | None]:
@@ -1348,6 +1387,21 @@ class AINewsService:
 
     def _refresh_digest_for_date(self, post_date: str) -> None:
         self.digests.refresh_for_date(post_date)
+
+    def refresh_digest_for_date(self, post_date: str) -> None:
+        """Rebuild the week's digest after a site action, budget permitting.
+
+        A rebuild is a generation and obeys the ceiling, but it must not fail the
+        publication that triggered it -- the post is already on the site by then.
+        So a spent month is recorded as this owner's pipeline error and the action
+        returns, exactly as a missing cover is reported rather than raised.
+        """
+
+        try:
+            self.digests.refresh_for_date(post_date)
+        except BudgetExhausted as exc:
+            logger.warning("digest refresh skipped: %s", exc)
+            self._pipeline_errors[self.admin_account_id] = str(exc)
 
     def build_weekly_digest(
         self,

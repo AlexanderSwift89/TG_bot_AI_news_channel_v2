@@ -11,7 +11,7 @@
 - [x] T2. `Database.insert_usage` сохраняет `account_id`; `usage_totals/usage_breakdown/usage_by_actor/series`
       + параметр `account_id`; `usage_reports.overview/summary/series` пробрасывают его. Роль 6.
       Проверка: `tests/test_usage_ledger.py` (фильтры), `test_api_shapes.py` (`USAGE_*` без изменения формы).
-- [ ] T3. `app/budget.py`: `month_spend`, `to_rub`, `BudgetState`, `ensure_budget`, `BudgetExhausted`;
+- [x] T3. `app/budget.py`: `month_spend`, `to_rub`, `BudgetState`, `ensure_budget`, `BudgetExhausted`;
       вызов из `owner_generation`; тик — `budget_exhausted` для владельца. Роль 6.
       Проверка: `tests/test_owner_budget.py` — отказ без строки леджера и без вызова генератора (monkeypatch),
       лимит не исчерпан → генерация проходит, месяц по `local_day`, конвертация USD, `unconverted`.

@@ -79,14 +79,14 @@ def _digest_owner_key(arguments: dict[str, Any]) -> str:
     )
 
 
-def _no_owner_context(owner_account_id: str | None):  # pragma: no cover - replaced by the facade
+def _no_owner_context(owner_account_id: str | None, *, budget: bool = True):  # pragma: no cover - replaced by the facade
     """The context a desk uses when nobody wired one: no owner, no change.
 
     A default rather than a required argument so a test can build the desk
     alone; the facade always passes its own.
     """
 
-    del owner_account_id
+    del owner_account_id, budget
     return nullcontext()
 
 

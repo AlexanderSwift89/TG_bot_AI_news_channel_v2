@@ -45,7 +45,7 @@ def synchronized(method: LockedMethod) -> LockedMethod:
 
 
 def generating_for(
-    key: str | None = None, *, owner_is: str | None = None
+    key: str | None = None, *, owner_is: str | None = None, budget: bool = True
 ) -> Callable[[LockedMethod], LockedMethod]:
     """`@generating`, and inside the lock, the context of the material's owner.
 
@@ -64,6 +64,12 @@ def generating_for(
     identifier does not imply one: a week has a digest per owner, so the caller
     says whose. It is also the only form that works before the row exists, which
     is the case every first build of a week.
+
+    `budget=False` says this method exists to decide something rather than to
+    spend, so an owner whose month is spent may still run it. The two
+    moderation decisions are the only ones: rejecting a draft costs nothing, and
+    a desk that cannot be cleared because its budget ran out is a worse failure
+    than the cover repair an approval may pay for (`app/budget.py`).
 
     The order is lock first, context second: applying the owner's settings is
     itself a read of the database and a write to the shared generator, and both
@@ -85,7 +91,7 @@ def generating_for(
                 owner = kwargs.get(owner_is) if owner_is in kwargs else (
                     args[owner_index - 1] if len(args) >= owner_index else None
                 )
-                with self.owner_generation(owner):
+                with self.owner_generation(owner, budget=budget):
                     return method(self, *args, **kwargs)
 
             return generating(owned)  # type: ignore[return-value]
@@ -104,7 +110,7 @@ def generating_for(
                 material_key = kwargs[key] if key in kwargs else (
                     args[index - 1] if len(args) >= index else None
                 )
-            with self.owner_generation(self._owner_of_material(material_key)):
+            with self.owner_generation(self._owner_of_material(material_key), budget=budget):
                 return method(self, *args, **kwargs)
 
         return generating(wrapper)  # type: ignore[return-value]
@@ -2089,6 +2095,29 @@ class Database:
             params.append(account_id)
         query += " GROUP BY currency"
         return self.conn.execute(query, params).fetchall()
+
+    def usage_unpriced_count(
+        self, from_day: str, to_day: str, account_id: str | None = None
+    ) -> int:
+        """Successful calls in a range of local days that carry no price.
+
+        By local day, like `usage_totals`, because the budget that reads it is
+        monthly: a month whose provider has no rate row would otherwise look
+        free, and the console has to be able to say why.
+        """
+
+        query = """
+            SELECT COUNT(*) AS unpriced
+            FROM generation_usage
+            WHERE local_day BETWEEN ? AND ?
+              AND cost_micros IS NULL AND status IN ('ok', 'empty')
+        """
+        params: list[object] = [from_day, to_day]
+        if account_id is not None:
+            query += " AND account_id = ?"
+            params.append(account_id)
+        row = self.conn.execute(query, params).fetchone()
+        return int(row["unpriced"]) if row is not None else 0
 
     def _ensure_column(self, table: str, column: str, column_ddl: str) -> None:
         rows = self.conn.execute(f"PRAGMA table_info({table})").fetchall()
