@@ -29,10 +29,12 @@ from app.config import Settings
 from app.content_generation import (
     CONTENT_PROVIDER_CHOICES,
     IMAGE_PROVIDER_CHOICES,
+    LLM_TEXT_PROVIDERS,
     content_provider_configured,
     image_provider_configured,
     resolve_content_provider_for,
     resolve_image_provider_for,
+    topic_label,
 )
 from app.db import Database, synchronized
 from app.dedup import MAX_RU_PERCENT, MIN_RU_PERCENT, normalize_ru_percent, ru_percent_from_ratio
@@ -41,6 +43,7 @@ from app.generation_profile import (
     MAX_NAME_CHARS,
     MAX_PRESETS,
     THINKING_SAFE_MAX_TOKENS,
+    GenerationPreset,
     GenerationProfile,
     builtin_models,
     default_preset,
@@ -121,14 +124,16 @@ class EditorialSettings:
         self._apply_stored_publish_time()
         self._apply_stored_language_quota()
 
-    def apply_to(self, generator: "ContentGenerator") -> None:
-        """Tell `generator` the three things it reads from here.
+    def apply_to(self, generator: "ContentGenerator | None" = None) -> None:
+        """Tell the generator the three things it reads from here.
 
-        Called after every load and every save, so the generator is never
-        behind the store. With several owners this is what runs at the start
-        of each generation: the generator serves one owner at a time under
-        the generation lock, and this is how it is told which.
+        The one place this object reaches the generator. It runs at the start of
+        every generation for this owner: the generator serves one owner at a
+        time under the generation lock, and this is how it is told which.
+        Defaults to the generator this set was built with -- there is one per
+        process, and every set points at it.
         """
+        generator = generator or self.generator
         generator.set_provider_overrides(
             content_provider=self._content_provider,
             image_provider=self._image_provider,
@@ -140,6 +145,49 @@ class EditorialSettings:
     def plan(self) -> TopicPlan:
         """The topic plan in force."""
         return self._topic_plan
+
+    def active_preset(self) -> GenerationPreset:
+        """The preset in force for this owner, standard when none is saved."""
+        return self._generation_profile.active(self.settings)
+
+    def active_model(self, provider: str) -> str:
+        """Model id the next call to `provider` will name for this owner.
+
+        The rule of `ContentGenerator.active_model` -- a locked engine still
+        sends the standard model -- read from this owner's profile instead of
+        from whatever the shared generator was last told.
+        """
+        if provider in LLM_TEXT_PROVIDERS:
+            preset = effective_text_preset(self._generation_profile, self.settings)
+        elif provider == "yandexart":
+            preset = effective_image_preset(self._generation_profile, self.settings)
+        else:
+            preset = self.active_preset()
+        return preset.model_for(provider, self.settings)
+
+    def topic_label(self, topic: str, language: str = "ru") -> str:
+        """Display name of `topic`: this owner's, then the built-in, then the slug.
+
+        A draft keeps the slug it was generated under, so a rubric the owner has
+        since deleted still has to render -- it falls through to the module-level
+        table, which is also what serves `weekly_digest`.
+        """
+        label = self._topic_plan.label(topic, language)
+        return label or topic_label(topic, language)
+
+    def topic_keywords(self, topic: str) -> list[str]:
+        """Vocabulary of `topic` for this owner, falling back to `.env`.
+
+        The rule of `ContentGenerator.topic_keywords`: a topic the owner defined
+        without keywords is a deliberate empty vocabulary, not a reason to reach
+        back into `.env` for another topic's words.
+        """
+        keywords = self._topic_plan.keywords(topic)
+        if keywords:
+            return keywords
+        if self._topic_plan.definition(topic) is not None:
+            return []
+        return list(self.settings.topic_keywords.get(topic, []))
 
     # --- Publication time chosen by the moderator -------------------------
 
@@ -285,16 +333,18 @@ class EditorialSettings:
         return value if value in choices and value != "auto" else None
 
     def _apply_stored_provider_settings(self) -> None:
-        """Restore the moderator's provider selection after a restart."""
+        """Read the owner's provider selection into the fields.
+
+        Reading does not reach the generator: that is `apply_to`, called at the
+        start of a generation for the owner it is for. A card asking for this
+        owner's selection must not change what the generator is about to send
+        for another (`docs/platform/adr/ADR-002-single-generator-owner-settings.md`).
+        """
         self._content_provider = self._selection(
             self.store.read(CONTENT_PROVIDER_SETTING_KEY), CONTENT_PROVIDER_CHOICES
         )
         self._image_provider = self._selection(
             self.store.read(IMAGE_PROVIDER_SETTING_KEY), IMAGE_PROVIDER_CHOICES
-        )
-        self.generator.set_provider_overrides(
-            content_provider=self._content_provider,
-            image_provider=self._image_provider,
         )
 
     def provider_settings(self) -> dict[str, object]:
@@ -302,19 +352,24 @@ class EditorialSettings:
 
         Computed from this object's fields, not from the generator: the card
         must show this owner's choice even right after another owner's
-        generation left a different selection on the shared generator.
+        generation left a different selection on the shared generator. The
+        model ids travel with the card for the same reason.
         """
+        content_provider = resolve_content_provider_for(self._content_provider, self.settings)
+        image_provider = resolve_image_provider_for(self._image_provider, self.settings)
+        active = self.active_preset()
         return {
             "content_provider": self._content_provider or "auto",
             "image_provider": self._image_provider or "auto",
-            "effective_content_provider": resolve_content_provider_for(self._content_provider, self.settings),
-            "effective_image_provider": resolve_image_provider_for(self._image_provider, self.settings),
+            "effective_content_provider": content_provider,
+            "effective_image_provider": image_provider,
             "env_content_provider": self.settings.content_provider,
             "env_image_provider": self.settings.image_provider,
             "content_options": [
                 {
                     "value": value,
                     "available": content_provider_configured(self.settings, value),
+                    "model": self._option_model(value, content_provider),
                 }
                 for value in CONTENT_PROVIDER_CHOICES
             ],
@@ -322,10 +377,23 @@ class EditorialSettings:
                 {
                     "value": value,
                     "available": image_provider_configured(self.settings, value),
+                    "model": self._option_model(value, image_provider),
                 }
                 for value in IMAGE_PROVIDER_CHOICES
             ],
+            "active_preset": {"id": active.id, "name": active.name},
+            "active_content_model": self.active_model(content_provider),
+            "active_image_model": self.active_model(image_provider),
         }
+
+    def _option_model(self, value: str, effective: str) -> str:
+        """Model id the row of the selector names.
+
+        `auto` resolves to the network the configuration picks, so its row names
+        that network's model; `local` sends nothing and has none.
+        """
+        target = effective if value == "auto" else value
+        return self.active_model(target) if target != "local" else ""
 
     @synchronized
     def update_provider_settings(
@@ -388,7 +456,6 @@ class EditorialSettings:
                 ", ".join(stored.dropped) or "nothing",
                 stored.error,
             )
-        self.generator.set_generation_profile(self._generation_profile)
 
     def generation_profile(self) -> dict[str, object]:
         """Presets, the standard one, the specs to render them, and provenance."""
@@ -552,7 +619,6 @@ class EditorialSettings:
             self.store.read(TOPIC_PLAN_SETTING_KEY),
             self.settings,
         )
-        self.generator.set_topic_catalogue(self._topic_plan)
 
     def topic_plan(self) -> dict[str, object]:
         """Current plan, the weekday rows to render it against, and its provenance."""

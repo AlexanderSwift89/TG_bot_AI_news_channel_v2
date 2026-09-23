@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from datetime import date
 from typing import Any
 
@@ -30,7 +31,7 @@ from app.content_generation import (
     ensure_prefixed_headline,
 )
 from app.covers import IMAGE_GUIDANCE_METADATA_KEY, IMAGE_OWNER_DIGEST, IMAGE_PROMPT_METADATA_KEY, CoverStore
-from app.db import Database, generating, synchronized
+from app.db import Database, generating_for, synchronized
 from app.dedup import unique_source_links
 from app.draft_desk import _edit_stages
 from app.job_progress import (
@@ -64,6 +65,17 @@ from app.time_utils import utc_now_naive
 from app.usage_tracking import current_actor, usage_owned, usage_scoped
 
 
+def _no_owner_context(owner_account_id: str | None):  # pragma: no cover - replaced by the facade
+    """The context a desk uses when nobody wired one: no owner, no change.
+
+    A default rather than a required argument so a test can build the desk
+    alone; the facade always passes its own.
+    """
+
+    del owner_account_id
+    return nullcontext()
+
+
 class DigestDesk:
     """Everything the service does to a week's digest."""
 
@@ -78,6 +90,7 @@ class DigestDesk:
         generation_lock: threading.RLock,
         jobs: JobRegistry | None = None,
         default_owner: Callable[[], str | None] = lambda: None,
+        owner_generation: Callable[[str | None], AbstractContextManager[None]] = _no_owner_context,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -86,6 +99,9 @@ class DigestDesk:
         self.covers = covers
         self.generation_lock = generation_lock
         self.jobs = jobs
+        # Enters the owner of the digest: their settings in the generator,
+        # their account on the bill. Lent by the facade.
+        self.owner_generation = owner_generation
         # Whose digest this desk builds. A callable, like the topic of a cover:
         # the account is resolved by the facade and must not be read at
         # construction time, when the bootstrap has not created it yet. Today
@@ -93,7 +109,19 @@ class DigestDesk:
         # which is theirs.
         self.default_owner = default_owner
 
-    @generating
+    def _owner_of_material(self, week_key: str | None) -> str | None:
+        """Whose digest that week is, or whose this desk builds by default."""
+
+        if week_key:
+            row = self.db.conn.execute(
+                "SELECT owner_account_id FROM weekly_summaries WHERE week_key = ?",
+                (week_key,),
+            ).fetchone()
+            if row is not None and row["owner_account_id"]:
+                return str(row["owner_account_id"])
+        return self.default_owner()
+
+    @generating_for("week_key")
     @usage_scoped("digest")
     @usage_owned(IMAGE_OWNER_DIGEST, "week_key")
     def build_weekly_digest(
@@ -495,7 +523,7 @@ class DigestDesk:
         self._record_digest_event(week_key, request_id, "restore", actor)
         return self._digest_result(week_key)
 
-    @generating
+    @generating_for("week_key")
     @usage_scoped("regenerate_digest")
     @job_tracked("digest_regenerate", key="week_key", stages=STAGES_DIGEST_BUILD)
     def regenerate_weekly_digest(
@@ -531,7 +559,7 @@ class DigestDesk:
         self._record_digest_event(week_key, request_id, "regenerate_digest", actor, comment_text)
         return self._digest_result(week_key)
 
-    @generating
+    @generating_for("week_key")
     @usage_scoped("regenerate_digest_image")
     @job_tracked("digest_regenerate_image", key="week_key", stages=STAGES_REGENERATE_IMAGE)
     @synchronized
@@ -555,7 +583,7 @@ class DigestDesk:
         self.db.conn.commit()
         return self._digest_result(week_key)
 
-    @generating
+    @generating_for("week_key")
     @usage_scoped("regenerate_digest_translation")
     @job_tracked("digest_regenerate_translation", key="week_key", stages=STAGES_REGENERATE_TRANSLATION)
     @synchronized
@@ -747,7 +775,7 @@ class DigestDesk:
             "translation_error": translation_error,
         }
 
-    @generating
+    @generating_for("week_key")
     @usage_scoped("digest_review")
     @job_tracked("digest_review", key="week_key", stages=STAGES_REVIEW, rounds="rounds")
     @synchronized
@@ -780,7 +808,7 @@ class DigestDesk:
         result["translation_error"] = str(review.get("translation_error") or "")
         return result
 
-    @generating
+    @generating_for("week_key")
     @usage_scoped("digest_edit")
     @job_tracked("digest_edit_apply", key="week_key", stages=_edit_stages, rounds="rounds")
     @synchronized
@@ -1043,7 +1071,7 @@ class DigestDesk:
             "visibility": row["visibility"],
         }
 
-    @generating
+    @generating_for()
     def refresh_for_date(self, post_date: str) -> None:
         """Rebuild the digest of the week `post_date` falls in, if there is one.
 

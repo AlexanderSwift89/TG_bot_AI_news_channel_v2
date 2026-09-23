@@ -59,12 +59,14 @@ class CoverStore:
         db: Database,
         generator: "ContentGenerator",
         *,
-        default_topic: Callable[[], str],
+        default_topic: Callable[..., str],
     ) -> None:
         self.settings = settings
         self.db = db
         self.generator = generator
-        # The topic of the day, for a draft whose metadata names none.
+        # The topic of the day, for a draft whose metadata names none. Takes the
+        # owner of that draft: two desks run different rubrics on one weekday,
+        # and a cover drawn for the wrong rubric is a wrong picture.
         self.default_topic = default_topic
 
     def persist(
@@ -213,7 +215,7 @@ class CoverStore:
         """
         row = self.db.conn.execute(
             """
-            SELECT body_ru, image_url, metadata_json
+            SELECT body_ru, image_url, metadata_json, owner_account_id
             FROM post_drafts
             WHERE draft_id = ?
             """,
@@ -230,7 +232,7 @@ class CoverStore:
             metadata = {}
         if not isinstance(metadata, dict):
             metadata = {}
-        topic = str(metadata.get("topic") or self.default_topic())
+        topic = str(metadata.get("topic") or self.default_topic(None, row["owner_account_id"]))
 
         self.generator.drain_prompt_logs()
         image_url = self.persist(

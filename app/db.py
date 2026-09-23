@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import sqlite3
 import threading
@@ -41,6 +42,48 @@ def synchronized(method: LockedMethod) -> LockedMethod:
                 lock_state.db_depth -= 1
 
     return wrapper  # type: ignore[return-value]
+
+
+def generating_for(key: str | None = None) -> Callable[[LockedMethod], LockedMethod]:
+    """`@generating`, and inside the lock, the context of the material's owner.
+
+    The generator is shared and serves one owner at a time: its provider
+    selection, tuning preset and topic catalogue have to be the owner's before
+    the first call and its spend has to land on their account. Both are what
+    `self.owner_generation(owner)` does; this decorator is how a method says
+    which owner without repeating three lines of prologue.
+
+    `key` names the argument that identifies the material -- `draft_id`,
+    `week_key` -- and the class answers `_owner_of_material(value)` for it.
+    Without a key the class is asked for its own default (`None`), which is what
+    a method that works on the site or rebuilds this week's digest needs.
+
+    The order is lock first, context second: applying the owner's settings is
+    itself a read of the database and a write to the shared generator, and both
+    belong inside the lock that makes them safe.
+    """
+
+    def decorate(method: LockedMethod) -> LockedMethod:
+        index = None
+        if key is not None:
+            names = list(inspect.signature(method).parameters)
+            if key not in names:
+                raise TypeError(f"{method.__name__} has no argument '{key}' to find its owner by")
+            index = names.index(key)
+
+        @wraps(method)
+        def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+            material_key = None
+            if index is not None:
+                material_key = kwargs[key] if key in kwargs else (
+                    args[index - 1] if len(args) >= index else None
+                )
+            with self.owner_generation(self._owner_of_material(material_key)):
+                return method(self, *args, **kwargs)
+
+        return generating(wrapper)  # type: ignore[return-value]
+
+    return decorate
 
 
 def generating(method: LockedMethod) -> LockedMethod:

@@ -4,6 +4,8 @@ import json
 import logging
 import threading
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -79,7 +81,7 @@ from app.material import (  # noqa: F401 -- MAX_MODERATOR_NOTE_CHARS and normali
     resolve_source_links_json,
 )
 from app.models import Draft, DraftState, RawNewsItem, SourceLink
-from app.owner_settings import OwnerEditorialSettings
+from app.owner_settings import AccountSettingsStore, OwnerEditorialSettings, RuntimeSettingsStore
 from app.security_audit import (
     EVENT_ACCOUNT_BOOTSTRAPPED,
     EVENT_ACCOUNT_RESET_FROM_ENV,
@@ -203,16 +205,15 @@ class AINewsService:
         # surface service, which calls the model outside the lock.
         self.generator.usage_sink = self._store_usage
         self._reconcile_persisted_data()
-        # The moderator's settings -- publication time, language quota,
-        # providers, tuning presets, topic plan -- are a collaborator: one
-        # table (`runtime_settings`), no network, no material. The facade
-        # keeps one-line delegates so the routes and the tests read as before.
-        self.editorial = EditorialSettings(settings, db, generator)
-        self.editorial.load()
-        # The same settings looked up by owner. One set for everyone until
-        # `account_settings` exists; the lookup is the seam the owner model
-        # fills in (`owner-editorial-settings-v1`).
-        self.editorial_by_owner = OwnerEditorialSettings(lambda owner: self.editorial)
+        # The editorial settings -- publication time, language quota,
+        # providers, tuning presets, topic plan -- belong to whoever owns the
+        # material: one set per account, over `account_settings`, no network, no
+        # material. The facade keeps one-line delegates for the administrator's
+        # set so the routes and the tests read as before.
+        self.editorial_by_owner = OwnerEditorialSettings(
+            self._build_editorial_settings,
+            default_owner=lambda: self.admin_account_id,
+        )
         # Covers: the bytes, their binding to a draft or a digest, the history.
         self.covers = CoverStore(settings, db, generator, default_topic=self.resolve_topic_for_date)
         # The Sunday digest: built from the week's public posts, moderated, edited.
@@ -220,6 +221,7 @@ class AINewsService:
             settings, db, generator, self.surfaces, self.covers,
             generation_lock=self.generation_lock, jobs=self.jobs,
             default_owner=lambda: self.admin_account_id,
+            owner_generation=self.owner_generation,
         )
         # The rows of `post_drafts`: saved, moved between states, looked up by day.
         self.draft_store = DraftStore(settings, db, self.surfaces)
@@ -233,15 +235,21 @@ class AINewsService:
             deadline_floor=self._daily_moderation_deadline_floor,
             generation_lock=self.generation_lock,
             jobs=self.jobs,
+            owner_generation=self.owner_generation,
         )
         # Publication to the site: publish, schedule, unpublish, hide, restore.
         self.publisher = SitePublisher(
             settings, db, self.covers, self.digests, self.draft_store,
             ensure_translation=self.drafts.ensure_translation, generation_lock=self.generation_lock,
             site_owner=lambda: self.admin_account_id,
+            owner_generation=self.owner_generation,
         )
         self._bootstrap_moderator_account()
         self._adopt_ownerless_material()
+        # The administrator's settings are what the generator starts with, as
+        # before. Every generation re-applies its own owner's (`owner_generation`),
+        # so this is the state of an idle process rather than a promise.
+        self.editorial.apply_to(generator)
 
     def _adopt_ownerless_material(self) -> None:
         """Give the administrator every row that has no owner yet.
@@ -317,6 +325,50 @@ class AINewsService:
     def _store_usage(self, record: UsageRecord) -> None:
         with self.db.lock:
             self.db.insert_usage(record)
+
+    def _build_editorial_settings(self, owner_account_id: str | None) -> EditorialSettings:
+        """One owner's editorial settings, loaded.
+
+        `None` is the database that has no administrator yet -- legacy fixtures
+        -- and reads the process-wide rows, which is where everything lived
+        before the owner model. Every real owner reads their own.
+        """
+
+        store = (
+            AccountSettingsStore(self.db, owner_account_id)
+            if owner_account_id
+            else RuntimeSettingsStore(self.db)
+        )
+        editorial = EditorialSettings(self.settings, self.db, self.generator, store=store)
+        editorial.load()
+        return editorial
+
+    def editorial_for(self, owner_account_id: str | None) -> EditorialSettings:
+        """The editorial settings in force for `owner_account_id`'s material."""
+        return self.editorial_by_owner.for_owner(owner_account_id)
+
+    @property
+    def editorial(self) -> EditorialSettings:
+        """The administrator's set: what the delegates of this facade speak for."""
+        return self.editorial_for(None)
+
+    @contextmanager
+    def owner_generation(self, owner_account_id: str | None) -> Iterator[None]:
+        """Run a generation as `owner_account_id`: their settings, their bill.
+
+        Two things happen here and nowhere else. The owner's provider selection,
+        tuning preset and topic plan are pushed into the shared generator, which
+        serves one owner at a time under the generation lock. And the spend of
+        every call inside is booked to that account, whoever pressed the button.
+
+        Entered by every method that reaches a model; the inventory test in
+        `tests/test_owner_settings.py` fails on one that does not.
+        """
+
+        owner = owner_account_id or self.admin_account_id
+        self.editorial_for(owner).apply_to(self.generator)
+        with usage_account(owner):
+            yield
 
     @property
     def admin_account_id(self) -> str | None:
@@ -468,10 +520,6 @@ class AINewsService:
 
     # --- The moderator's settings: delegated to `EditorialSettings` -------
 
-    def editorial_for(self, owner_account_id: str | None) -> EditorialSettings:
-        """The editorial settings in force for `owner_account_id`'s material."""
-        return self.editorial_by_owner.for_owner(owner_account_id)
-
     @property
     def publish_time(self) -> str:
         return self.editorial.publish_time
@@ -541,23 +589,28 @@ class AINewsService:
     def reset_topic_plan(self) -> dict[str, object]:
         return self.editorial.reset_topic_plan()
 
-    def _generation_provenance(self) -> dict[str, str]:
+    def _generation_provenance(self, owner_account_id: str | None = None) -> dict[str, str]:
         """Model ids and preset this generation ran under, as metadata entries.
 
         Recorded even when the preset is the standard one, because "which model
         wrote this" stopped being answerable from `.env` the moment a moderator
         could change it -- and a retired model id that nobody could see in the
         record is what made this worth writing down.
+
+        Which networks answered is the generator's own trace of the run; which
+        preset named the model is the owner's setting, read from their set so
+        the record does not depend on who generated last.
         """
-        preset = self.generator.active_preset()
+        editorial = self.editorial_for(owner_account_id)
+        preset = editorial.active_preset()
         text_provider = self.generator.last_content_provider or ""
         image_provider = self.generator.last_image_provider or ""
         return {
             "content_model": (
-                self.generator.active_model(text_provider) if text_provider else ""
+                editorial.active_model(text_provider) if text_provider else ""
             ),
             "image_model": (
-                self.generator.active_model(image_provider) if image_provider else ""
+                editorial.active_model(image_provider) if image_provider else ""
             ),
             "generation_preset": preset.name,
             "generation_preset_id": preset.id,
@@ -685,8 +738,8 @@ class AINewsService:
         extra_metadata: dict[str, str] | None = None,
         fallback_image_url: str | None = None,
     ) -> Draft:
-        topic = self.resolve_topic_for_date(scheduled_post_date)
-        gnews_query = self._build_gnews_query_for_topic(topic)
+        topic = self.resolve_topic_for_date(scheduled_post_date, owner_account_id)
+        gnews_query = self._build_gnews_query_for_topic(topic, owner_account_id)
         report_stage(STAGE_SOURCES)
         rss_items = self.sources.fetch_rss(self.settings.rss_urls)
         source_warnings = list(self.sources.fetch_warnings)
@@ -733,7 +786,10 @@ class AINewsService:
         # that predates the owner model -- and the spend of the run goes on the
         # same account, whoever pressed the button.
         owner = owner_account_id or self.admin_account_id
-        resolved_topic = topic or self.resolve_topic_for_date(scheduled_post_date)
+        # Read once: the quota and the plan of this run are the owner's, and the
+        # metadata keeps the quota it was actually built to.
+        editorial = self.editorial_for(owner)
+        resolved_topic = topic or self.resolve_topic_for_date(scheduled_post_date, owner)
         normalized = unique_news_items(normalize_items(raw_items), by_title=True)
         if persist_raw_items:
             # The only database work before the models: the feed as fetched and
@@ -753,7 +809,7 @@ class AINewsService:
         # ledger names every request after the draft it is for, and a draft
         # that fails validation after the model answered is still a bill.
         draft_id = str(uuid.uuid4())
-        with usage_account(owner), usage_owner(IMAGE_OWNER_DRAFT, draft_id):
+        with self.owner_generation(owner), usage_owner(IMAGE_OWNER_DRAFT, draft_id):
             self.generator.drain_prompt_logs()
             # Semantic selection ranks; it does not close the pool. A short LLM cut
             # (typical of GigaChat) used to become the only input to the language
@@ -772,7 +828,7 @@ class AINewsService:
                 normalized,
                 resolved_topic,
                 target_size=pool_limit,
-                ru_ratio=self.ru_ratio,
+                ru_ratio=editorial.ru_ratio,
                 minimum=self.settings.topic_selection_min_items,
             )
             if expand_reason:
@@ -782,7 +838,7 @@ class AINewsService:
             selected, fallback_reason = select_items_with_ratio(
                 candidate_pool,
                 items_per_post=self.settings.items_per_post,
-                ru_ratio=self.ru_ratio,
+                ru_ratio=editorial.ru_ratio,
             )
 
             rss_count = sum(1 for item in raw_items if item.source_name != "gnews")
@@ -792,8 +848,8 @@ class AINewsService:
             source_links = self.generator.translate_source_titles(source_links)
             body_en = self.generator.translate_to_en(
                 body,
-                topic_label=self.generator.topic_label(resolved_topic),
-                topic_label_en=self.generator.topic_label(resolved_topic, "en"),
+                topic_label=editorial.topic_label(resolved_topic),
+                topic_label_en=editorial.topic_label(resolved_topic, "en"),
             )
             translation_error = self.generator.last_translation_error
             translation_inherited = False
@@ -829,15 +885,15 @@ class AINewsService:
 
         metadata = {
             "topic": resolved_topic,
-            "topic_label": self.generator.topic_label(resolved_topic),
-            "topic_label_en": self.generator.topic_label(resolved_topic, "en"),
+            "topic_label": editorial.topic_label(resolved_topic),
+            "topic_label_en": editorial.topic_label(resolved_topic, "en"),
             "topic_selection_reason": thematic_reason or "",
             "quota_fallback_reason": fallback_reason or "",
             # Snapshot, like `topic_label`: the moderator can change the quota later,
             # and the daily brief of this material must keep describing the split it
             # was actually built to -- otherwise a stored fallback reason would be
             # read against a quota that never produced it.
-            "quota_ru_percent": str(self.ru_percent),
+            "quota_ru_percent": str(editorial.ru_percent),
             "feed_ru": str(sum(1 for item in normalized if item.language == "ru")),
             "feed_en": str(sum(1 for item in normalized if item.language == "en")),
             "pool_ru": str(sum(1 for item in candidate_pool if item.language == "ru")),
@@ -859,7 +915,7 @@ class AINewsService:
             # are: a preset gets renamed, retuned or deleted, and the record of
             # what actually produced this material must not move with it. The
             # name is what a human reads back, the id is what correlates.
-            **self._generation_provenance(),
+            **self._generation_provenance(owner),
             "translation_provider": self.generator.last_translation_provider or "",
             **editorial_review_metadata(editorial_review),
         }
@@ -952,13 +1008,14 @@ class AINewsService:
         # (`tests/test_scheduler_tick.py` compares it whole). The owner model
         # adds a turn per moderator with their own schedule (`owner-scheduler-v1`).
         for owner in self._scheduled_owners():
-            result.update(
-                self._tick_for_owner(
-                    owner,
-                    now_local,
-                    scheduled_published=bool(result.get("scheduled_published")),
+            with self.owner_generation(owner):
+                result.update(
+                    self._tick_for_owner(
+                        owner,
+                        now_local,
+                        scheduled_published=bool(result.get("scheduled_published")),
+                    )
                 )
-            )
         return result
 
     def _scheduled_owners(self) -> list[str | None]:
@@ -985,9 +1042,10 @@ class AINewsService:
         today = now_local.date()
         result: dict[str, str] = {"action": "none"}
 
-        publish_time = parse_publish_time(self.publish_time)
+        editorial = self.editorial_for(owner)
+        publish_time = parse_publish_time(editorial.publish_time)
         generation_time = draft_generation_time(
-            self.publish_time,
+            editorial.publish_time,
             self.settings.draft_lead_time_hours,
         )
         decision = day_decision(today)
@@ -1122,7 +1180,7 @@ class AINewsService:
         # account behind it (the operations token) is the administrator's.
         owner = owner_account_id or self.admin_account_id
         previous_draft_id = self._existing_daily_draft(post_date, owner)
-        with job_progress(
+        with self.owner_generation(owner), job_progress(
             self.jobs, "generate", post_date, STAGES_GENERATE,
             provider=self.generator.resolve_content_provider(),
             rounds=self.settings.editorial_review_max_rounds,
@@ -1488,11 +1546,19 @@ class AINewsService:
         outcome["state"] = state
         return outcome
 
-    def _daily_moderation_deadline_floor(self, post_date: str) -> datetime:
-        """Publish moment of the day, as naive UTC, used as the SLA floor for early drafts."""
+    def _daily_moderation_deadline_floor(
+        self,
+        post_date: str,
+        owner_account_id: str | None = None,
+    ) -> datetime:
+        """Publish moment of the day, as naive UTC, used as the SLA floor for early drafts.
+
+        The moment is the owner's: a draft prepared ahead of *their* publication
+        time must stay reviewable until *they* publish.
+        """
         publish_moment = publish_moment_for_date(
             date.fromisoformat(post_date),
-            self.publish_time,
+            self.editorial_for(owner_account_id).publish_time,
             self.settings.timezone,
         )
         return publish_moment.astimezone(UTC).replace(tzinfo=None)
@@ -1521,7 +1587,9 @@ class AINewsService:
         try:
             draft = self.ingest_from_sources(
                 scheduled_post_date=post_date,
-                moderation_deadline_floor=self._daily_moderation_deadline_floor(post_date),
+                moderation_deadline_floor=self._daily_moderation_deadline_floor(
+                    post_date, owner_account_id
+                ),
                 owner_account_id=owner_account_id,
                 parent_draft_id=parent_draft_id,
                 regenerate_attempts=attempts,
@@ -1571,22 +1639,30 @@ class AINewsService:
         # timestamp, so it can be found in the container log after the fact.
         logger.info("moderation reminders due: %s", reminders)
 
-    def resolve_topic_for_date(self, scheduled_post_date: str | None = None) -> str:
-        """Topic the plan assigns to a date, in the service timezone.
+    def resolve_topic_for_date(
+        self,
+        scheduled_post_date: str | None = None,
+        owner_account_id: str | None = None,
+    ) -> str:
+        """Topic `owner_account_id`'s plan assigns to a date, in the service timezone.
 
         Saturday is clamped onto Friday's topic by `TopicPlan.topic_for_weekday()`,
         which is the same positional rule the `.env` mapping applied; Sunday never
-        reaches here because it builds a digest.
+        reaches here because it builds a digest. The plan is the owner's: two
+        desks run different rubrics on the same weekday.
         """
         if scheduled_post_date:
             target_date = date.fromisoformat(scheduled_post_date)
         else:
             target_date = datetime.now(tz=ZoneInfo(self.settings.timezone)).date()
-        topic = self.editorial.plan.topic_for_weekday(target_date.weekday())
+        plan = self.editorial_for(owner_account_id).plan
+        topic = plan.topic_for_weekday(target_date.weekday())
         return topic or "ai_news"
 
-    def _build_gnews_query_for_topic(self, topic: str) -> str:
-        topic_keywords = self.generator.topic_keywords(topic)
+    def _build_gnews_query_for_topic(self, topic: str, owner_account_id: str | None = None) -> str:
+        # The owner's vocabulary, read from their settings: this runs while the
+        # sources are fetched, before the generation context is open.
+        topic_keywords = self.editorial_for(owner_account_id).topic_keywords(topic)
         if topic_keywords:
             return " OR ".join(topic_keywords)
         return self.settings.gnews_query

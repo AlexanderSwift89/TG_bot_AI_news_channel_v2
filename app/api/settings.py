@@ -123,37 +123,27 @@ def serialize_provider_settings(payload: dict[str, object], service: AINewsServi
     content_provider = str(payload["effective_content_provider"])
     image_provider = str(payload["effective_image_provider"])
 
-    def option_model(value: str, effective: str) -> str:
-        # The model id the next call to this network will name under the
-        # active preset. `auto` resolves to the network the configuration
-        # picks, so its row names that network's model; `local` has none.
-        target = effective if value == "auto" else value
-        return service.generator.active_model(target) if target != "local" else ""
-
-    def with_labels(options: object, effective: str) -> list[dict[str, object]]:
+    def with_labels(options: object) -> list[dict[str, object]]:
         items = options if isinstance(options, list) else []
         return [
             {
                 "value": item["value"],
                 "label": provider_label(item["value"]),
                 "available": item["available"],
-                "model": option_model(str(item["value"]), effective),
+                # The model id is computed by the owner's settings, which know
+                # whose preset it is: the generator carries whoever generated
+                # last (`docs/platform/adr/ADR-002-single-generator-owner-settings.md`).
+                "model": item.get("model", ""),
             }
             for item in items
             if isinstance(item, dict)
         ]
 
-    active = service.generator.active_preset()
     return {
         **payload,
-        "content_options": with_labels(payload.get("content_options"), content_provider),
-        "image_options": with_labels(payload.get("image_options"), image_provider),
+        "content_options": with_labels(payload.get("content_options")),
+        "image_options": with_labels(payload.get("image_options")),
         "generated_by": generated_by_label(content_provider, image_provider),
-        # Additive: the request contract of this endpoint is unchanged, and
-        # the desk card uses this only to name the preset in its hint.
-        "active_preset": {"id": active.id, "name": active.name},
-        "active_content_model": service.generator.active_model(content_provider),
-        "active_image_model": service.generator.active_model(image_provider),
     }
 
 @router.get("/api/moderation/schedule", dependencies=[Depends(moderator_auth)])

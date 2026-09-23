@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -25,7 +26,7 @@ from zoneinfo import ZoneInfo
 from app.config import Settings
 from app.content_generation import LLM_TEXT_PROVIDERS, ContentGenerator
 from app.covers import IMAGE_GUIDANCE_METADATA_KEY, IMAGE_OWNER_DRAFT, IMAGE_PROMPT_METADATA_KEY, CoverStore
-from app.db import Database, generating, synchronized
+from app.db import Database, generating_for, synchronized
 from app.draft_store import DraftStore
 from app.job_progress import (
     STAGE_COVER,
@@ -75,6 +76,17 @@ def _edit_stages(arguments: dict[str, Any]) -> tuple[str, ...]:
     return tuple(stages)
 
 
+def _no_owner_context(owner_account_id: str | None):  # pragma: no cover - replaced by the facade
+    """The context a desk uses when nobody wired one: no owner, no change.
+
+    A default rather than a required argument so a test can build the desk
+    alone; the facade always passes its own.
+    """
+
+    del owner_account_id
+    return nullcontext()
+
+
 class DraftDesk:
     """The moderator's actions over a post."""
 
@@ -89,7 +101,8 @@ class DraftDesk:
         *,
         ingest: Callable[..., Draft],
         topic_for_date: Callable[..., str],
-        deadline_floor: Callable[[str], datetime],
+        deadline_floor: Callable[..., datetime],
+        owner_generation: Callable[[str | None], AbstractContextManager[None]] = _no_owner_context,
         generation_lock: threading.RLock,
         jobs: JobRegistry | None = None,
     ) -> None:
@@ -106,12 +119,21 @@ class DraftDesk:
         self.deadline_floor = deadline_floor
         self.generation_lock = generation_lock
         self.jobs = jobs
+        # Enters the owner of the material: their providers and preset in the
+        # generator, their account on every line of the ledger. Lent by the
+        # facade, which owns the settings (`AINewsService.owner_generation`).
+        self.owner_generation = owner_generation
+
+    def _owner_of_material(self, draft_id: str | None) -> str | None:
+        """Whose draft this is -- what `@generating_for("draft_id")` asks for."""
+
+        return self.draft_store.owner_of(draft_id) if draft_id else None
 
     def ensure_image(self, draft_id: str) -> str:
         """Generate and persist a missing cover before approval or publication."""
         return self.covers.apply_draft_cover(draft_id, force=False)
 
-    @generating
+    @generating_for("draft_id")
     @usage_scoped("regenerate_image")
     @job_tracked("regenerate_image", key="draft_id", stages=STAGES_REGENERATE_IMAGE)
     @synchronized
@@ -368,7 +390,7 @@ class DraftDesk:
             "translation_error": translation_error,
         }
 
-    @generating
+    @generating_for("draft_id")
     @usage_scoped("edit")
     @job_tracked("edit_apply", key="draft_id", stages=_edit_stages, rounds="rounds")
     @synchronized
@@ -588,7 +610,7 @@ class DraftDesk:
             "image_error": "",
         }
 
-    @generating
+    @generating_for("draft_id")
     @usage_scoped("review")
     @job_tracked("review", key="draft_id", stages=STAGES_REVIEW, rounds="rounds")
     @synchronized
@@ -659,7 +681,7 @@ class DraftDesk:
         self.db.conn.commit()
         return {**result, "state": current}
 
-    @generating
+    @generating_for("draft_id")
     @usage_scoped("regenerate_translation")
     @job_tracked("regenerate_translation", key="draft_id", stages=STAGES_REGENERATE_TRANSLATION)
     @synchronized
@@ -749,7 +771,7 @@ class DraftDesk:
                 due.append((row["draft_id"], remaining_minutes))
         return due
 
-    @generating
+    @generating_for("draft_id")
     @usage_scoped("moderate")
     @synchronized
     def moderate(
@@ -769,7 +791,7 @@ class DraftDesk:
         )
         return result["state"]
 
-    @generating
+    @generating_for("draft_id")
     @usage_scoped("moderate")
     def moderate_with_result(
         self,
@@ -1006,21 +1028,22 @@ class DraftDesk:
             )
         fallback_image_url = self.draft_store.cover_url(parent_draft_id)
         fallback_body_en = self.draft_store.translation(parent_draft_id)
+        # The new version belongs to whoever the old one belonged to, not to
+        # whoever pressed regenerate: an administrator working on a moderator's
+        # material does not take it over, the spend of the run stays on that
+        # moderator, and the review window ends at *their* publication moment.
+        owner_account_id = self.draft_store.owner_of(parent_draft_id)
         return self.ingest(
             corpus,
             scheduled_post_date=scheduled_post_date,
             topic=topic,
             source_warnings=[],
-            # The new version belongs to whoever the old one belonged to, not to
-            # whoever pressed regenerate: an administrator working on a
-            # moderator's material does not take it over, and the spend of the
-            # run stays on that moderator.
-            owner_account_id=self.draft_store.owner_of(parent_draft_id),
+            owner_account_id=owner_account_id,
             parent_draft_id=parent_draft_id,
             regenerate_attempts=regenerate_attempts,
             moderation_deadline_at=utc_now_naive()
             + timedelta(minutes=self.settings.moderation_sla_minutes),
-            moderation_deadline_floor=self.deadline_floor(scheduled_post_date),
+            moderation_deadline_floor=self.deadline_floor(scheduled_post_date, owner_account_id),
             extra_metadata={"regenerated_from": parent_draft_id},
             persist_raw_items=False,
             fallback_image_url=fallback_image_url,
