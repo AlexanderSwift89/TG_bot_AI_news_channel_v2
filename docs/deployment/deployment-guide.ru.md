@@ -778,6 +778,38 @@ venv, ни контейнер, а базу он открывает только 
 сверяется боевая миграция. После репетиции остаётся убрать её контейнер (`docker compose -p
 signal-desk-drill … down`) и каталог `/opt/signal-desk-drill`.
 
+**Репетиция миграции v4 — проведена, зафиксировано 2026-09-23 (владелец).** Там же и так же: ВМ,
+отдельный каталог и compose-проект учения, без Caddy и без портов на хост. Прод не мигрировал и не
+перезапускался.
+
+Источник — согласованная копия живой базы `VACUUM INTO`:
+`data/backups/service-20260923T165929Z-rehearsal-v4.sqlite3` (356 МБ). До старта копия была
+`integrity_check ok`, `user_version 3`, `weekly_summaries_week_autoindex 1`,
+`weekly_summaries_max_id 580`. Образ учения собран на ВМ из коммита
+`2a9d4934f02e23f0aafe97a973e56e6759940e46` ветки `owner-generation`, тег
+`ai-news-web-service:drill-2a9d493`.
+
+Контейнер учения стал `healthy`, `/healthz` и `/readyz` вернули `{"status":"ok"}`. Сверка
+`deploy/db_counters.py --compare` завершилась кодом `0` и строкой
+`every preserved counter matches`. Блок `changed as expected`:
+
+- `user_version: 3 -> 4`
+- `weekly_summaries_week_autoindex: 1 -> 0`
+
+`weekly_summaries_max_id` — среди сохраняемых счётчиков и остался `580`: перестройка таблицы
+скопировала строки с их `id`, поэтому обложки и публикации в каналы по-прежнему разрешаются, а
+счётчик AUTOINCREMENT не переехал. Потерь нет.
+
+Живой контейнер в `docker ps` оставался `9a50c1e6472e1c120771a94ca6f7c895e8c27dc3`,
+`Up 11 hours (healthy)`; `user_version` живой базы — `3`.
+
+Что пришлось сделать иначе, чем описано выше: каталог учения после `sudo install` принадлежал root,
+владельца сменили; исходники приехали на ВМ архивом, а не `git clone`.
+
+Контейнер учения удалён. Оба бэкапа-исходника на месте и не удаляются:
+`service-20260922T194038Z-rehearsal.sqlite3` (355 МБ, 22 сентября, исходное состояние для v3) и
+`service-20260923T165929Z-rehearsal-v4.sqlite3` (356 МБ, 23 сентября, исходное состояние для v4).
+
 ## 12. Rollback
 
 ### 12.1 Автоматический
