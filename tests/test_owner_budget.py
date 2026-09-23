@@ -9,8 +9,9 @@ of counted as nothing.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -29,7 +30,15 @@ from app.service import AINewsService
 from app.usage_pricing import MICRO
 from app.usage_tracking import STATUS_OK
 
-TODAY = date(2026, 9, 23)
+# The month a budget is measured in is the month the desk is living through --
+# `service.budget_state()` reads the service clock -- so a seeded line of the
+# ledger has to be dated by that same clock rather than by a literal, or these
+# tests would pass only in the month they were written.
+FIXED = date(2026, 9, 23)
+
+
+def _today(service: AINewsService) -> date:
+    return datetime.now(tz=ZoneInfo(service.settings.timezone)).date()
 
 
 @pytest.fixture()
@@ -86,9 +95,22 @@ def _line(
 
 
 def _spend(
-    service: AINewsService, account_id: str, roubles: int, *, day: str = "2026-09-14", currency: str = "RUB"
+    service: AINewsService,
+    account_id: str,
+    roubles: int,
+    *,
+    day: str | None = None,
+    currency: str = "RUB",
 ) -> None:
-    _line(service, account_id, day=day, currency=currency, cost_micros=roubles * MICRO)
+    """Spend on a day of the current month unless another day is named."""
+
+    _line(
+        service,
+        account_id,
+        day=day or _today(service).isoformat(),
+        currency=currency,
+        cost_micros=roubles * MICRO,
+    )
 
 
 def _limit(service: AINewsService, account_id: str, roubles: str | None) -> None:
@@ -102,7 +124,7 @@ def _limit(service: AINewsService, account_id: str, roubles: str | None) -> None
 
 
 def test_a_month_is_the_desks_month() -> None:
-    assert month_key(TODAY) == "2026-09"
+    assert month_key(FIXED) == "2026-09"
     assert month_bounds("2026-09") == ("2026-09-01", "2026-09-30")
     assert month_bounds("2026-02") == ("2026-02-01", "2026-02-28")
     assert month_bounds("2026-12") == ("2026-12-01", "2026-12-31")
@@ -160,8 +182,10 @@ def test_a_month_ends(service: AINewsService, moderator_id: str) -> None:
     """Last month's spend is last month's. The ledger stamps `local_day` in the
     service timezone, so the boundary is the desk's midnight."""
 
-    _spend(service, moderator_id, 500, day="2026-08-31")
-    _spend(service, moderator_id, 3, day=TODAY.isoformat())
+    first_of_this_month = _today(service).replace(day=1)
+    last_month = first_of_this_month - timedelta(days=1)
+    _spend(service, moderator_id, 500, day=last_month.isoformat())
+    _spend(service, moderator_id, 3)
 
     assert service.budget_state(moderator_id).spent_micros == 3 * MICRO
 
@@ -169,7 +193,7 @@ def test_a_month_ends(service: AINewsService, moderator_id: str) -> None:
 def test_the_dollar_half_of_a_bill_needs_the_administrators_rate(
     service: AINewsService, moderator_id: str
 ) -> None:
-    _spend(service, moderator_id, 2, day=TODAY.isoformat(), currency="USD")
+    _spend(service, moderator_id, 2, currency="USD")
 
     without = service.budget_state(moderator_id)
     assert without.spent_micros == 0
@@ -190,7 +214,7 @@ def test_the_dollar_half_of_a_bill_needs_the_administrators_rate(
 def test_calls_with_no_price_are_counted_apart(service: AINewsService, moderator_id: str) -> None:
     """A provider with no rate row would otherwise make a month look free."""
 
-    _line(service, moderator_id, day=TODAY.isoformat(), currency=None, cost_micros=None)
+    _line(service, moderator_id, day=_today(service).isoformat(), currency=None, cost_micros=None)
 
     state = service.budget_state(moderator_id)
 

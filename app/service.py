@@ -11,6 +11,8 @@ from zoneinfo import ZoneInfo
 
 from app import usage_rate_sync
 from app.auth_accounts import (
+    ROLE_MODERATOR,
+    STATUS_ACTIVE,
     bootstrap_account,
     find_admin_account,
     reconcile_admin_email,
@@ -1041,18 +1043,26 @@ class AINewsService:
                 )
                 result["scheduled_publish_error"] = failures[0].get("error", "")
 
-        # The day's material, owner by owner. One owner today -- the
-        # administrator -- so the loop has one turn and its outcome *is* the
-        # result, key for key: the shape every reader of this dict relies on
-        # (`tests/test_scheduler_tick.py` compares it whole). The owner model
-        # adds a turn per moderator with their own schedule (`owner-scheduler-v1`).
-        for owner in self._scheduled_owners():
+        # The day's material, owner by owner. The administrator's outcome *is*
+        # the result, key for key -- the shape every reader of this dict relies
+        # on (`tests/test_scheduler_tick.py` compares it whole) -- and a pass
+        # that had moderators to prepare says so under `owners`.
+        owners = self._scheduled_owners()
+        per_owner: dict[str, dict[str, str]] = {}
+        # One generation per pass, whoever gets it. A day's draft is minutes of
+        # model calls under the generator lock, and the loop runs inside a
+        # thread that has to come back: the owners who did not get this pass are
+        # prepared by the next one, thirty seconds later. The ceiling this puts
+        # on how long a desk waits is recorded in the deployment guide.
+        generation_spent = False
+        for owner in owners:
             try:
                 with self.owner_generation(owner):
                     outcome = self._tick_for_owner(
                         owner,
                         now_local,
                         scheduled_published=bool(result.get("scheduled_published")),
+                        allow_generation=not generation_spent,
                     )
             except BudgetExhausted as exc:
                 # The month is spent: this owner's day is not prepared, and the
@@ -1062,13 +1072,37 @@ class AINewsService:
                 logger.warning("scheduler tick skipped an owner: %s", exc)
                 self._pipeline_errors[owner] = str(exc)
                 outcome = {"action": "budget_exhausted"}
-            result.update(outcome)
+            generation_spent = generation_spent or bool(outcome.pop("generated", False))
+            per_owner[str(owner)] = outcome
+        result.update(per_owner.get(str(self.admin_account_id), {}))
+        if len(owners) > 1:
+            # Only when somebody else took part, so a service with one owner
+            # answers exactly as it did before the owner model.
+            result["owners"] = per_owner
         return result
 
     def _scheduled_owners(self) -> list[str | None]:
-        """Whose material this pass prepares. The administrator, and nobody else yet."""
+        """Whose material this pass prepares: the administrator, then every
+        moderator who asked for it.
 
-        return [self.admin_account_id]
+        The administrator is always first and always present -- the site's day
+        is the service's day, and their outcome is the result of the pass. A
+        moderator joins when their account is active and they have turned
+        «Автовыпуск по расписанию» on, because a pass that prepares a desk
+        spends that owner's money without anybody pressing anything
+        (`daily_schedule_enabled`, `owner-editorial-settings-v1`).
+        """
+
+        owners: list[str | None] = [self.admin_account_id]
+        for row in self.db.list_accounts():
+            account_id = str(row["account_id"])
+            if account_id == self.admin_account_id:
+                continue
+            if str(row["role"]) != ROLE_MODERATOR or str(row["status"]) != STATUS_ACTIVE:
+                continue
+            if self.editorial_for(account_id).daily_schedule_enabled:
+                owners.append(account_id)
+        return owners
 
     def _tick_for_owner(
         self,
@@ -1076,15 +1110,21 @@ class AINewsService:
         now_local: datetime,
         *,
         scheduled_published: bool,
+        allow_generation: bool = True,
     ) -> dict[str, str]:
         """The calendar branches for one owner: the day's draft, its publication, the Sunday digest.
 
         `scheduled_published` says whether the common steps have just sent out a
         manually timed publication, which on a Saturday is the whole news of the
-        pass. `owner` is not read yet: the publication time, the topic plan and
-        the quota are still the process's own, and this owner is the one they
-        belong to. The split exists so that the per-owner settings, when they
-        arrive, change the inside of this method and nothing around it.
+        pass. Every calendar decision here is this owner's: their publication
+        time, their draft window, their topic plan, their quota, their digest.
+
+        `allow_generation` is false once another owner has already used this
+        pass's one generation. The outcome then says `daily_generation_deferred`
+        (or `digest_generation_deferred`) rather than generating, and the next
+        pass -- thirty seconds later -- picks it up. An outcome that did generate
+        carries `generated`, which the caller pops before the dict is anybody's
+        answer.
         """
         today = now_local.date()
         result: dict[str, str] = {"action": "none"}
@@ -1119,12 +1159,21 @@ class AINewsService:
                 result["action"] = "waiting_draft_window"
                 result["draft_window_opens_at"] = generation_time.strftime("%H:%M")
                 return result
-            try:
-                draft_id = self._ensure_daily_draft(today.isoformat(), owner)
-            except Exception as exc:
-                result["action"] = "daily_generation_failed"
-                result["error"] = str(exc)
-                return result
+            draft_id = self._existing_daily_draft(today.isoformat(), owner)
+            if not draft_id:
+                if not allow_generation:
+                    # Somebody else's day is being generated on this pass.
+                    result["action"] = "daily_generation_deferred"
+                    return result
+                try:
+                    draft_id = self._create_daily_draft(
+                        today.isoformat(), owner_account_id=owner
+                    )
+                except Exception as exc:
+                    result["action"] = "daily_generation_failed"
+                    result["error"] = str(exc)
+                    return result
+                result["generated"] = "daily"
             draft_state = self._draft_state(draft_id)
             if now_local.time() < publish_time:
                 # Lead-time window: the draft is ready, publication still waits for PUBLISH_TIME.
@@ -1177,6 +1226,9 @@ class AINewsService:
                 result["action"] = f"digest_{existing_digest['state']}"
                 result["state"] = existing_digest["state"]
                 return result
+            if not allow_generation:
+                result["action"] = "digest_generation_deferred"
+                return result
             week_dates = digest_window_dates(today)
             try:
                 digest_body = self.build_weekly_digest(
@@ -1188,6 +1240,7 @@ class AINewsService:
                 result["action"] = "digest_generation_failed"
                 result["error"] = str(exc)
                 return result
+            result["generated"] = "digest"
             result["action"] = "digest_built" if digest_body else "digest_no_posts"
             if digest_body:
                 result["state"] = "awaiting_moderation"

@@ -10,7 +10,7 @@
 
 ## Волна 4 (`platform`)
 
-- [ ] T2. `_scheduled_owners()` (администратор + активные модераторы с `daily_schedule_enabled`), цикл с
+- [x] T2. `_scheduled_owners()` (администратор + активные модераторы с `daily_schedule_enabled`), цикл с
       `owner_generation`, одна генерация за проход, `daily_generation_deferred`, `owners` в результате только
       при участии модератора; `budget_exhausted` как результат владельца. Роль 6.
       Проверка: `tests/test_owner_scheduler.py` (сценарии а–ж §8.2 плана); `test_scheduler_tick.py` без правок.
