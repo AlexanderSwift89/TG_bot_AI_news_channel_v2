@@ -10,7 +10,9 @@
 
 ## Волна 4 (`platform`)
 
-- [ ] T3. `tests/test_owner_surfaces.py` — пакет `xfail(strict=True)` T-S1…T-S7 (§8.6 плана) **до** правок. Роли 12, 6.
+- [x] T3. `tests/test_owner_surfaces.py` — пакет ожиданий T-S1…T-S6 `xfail(strict=True)` (§8.6 плана)
+      **до** правок; T-S7 (`dispatch_due` обслуживает всех владельцев) проходит уже сегодня и оставлен
+      без маркера как защита от сужения. Роли 12, 6.
 - [ ] T4. `surface_service.py`: `list_accounts(owner)`, `save_account(owner_account_id)` (владелец неизменяем),
       `delete_account/check_account` по владельцу, `_version_holder`, `adaptation_targets(owner)`,
       `request_auto_adaptation` (владелец в `AdaptationJob`), `describe_all`, инвариант I-3 в
