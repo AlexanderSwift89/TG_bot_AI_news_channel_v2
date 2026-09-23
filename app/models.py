@@ -73,3 +73,7 @@ class Draft:
     # follows the calendar rule (PUBLISH_TIME) instead of a manual time.
     scheduled_publish_at: datetime | None = None
     parent_draft_id: str | None = None
+    # The account whose desk this draft is on. `None` only for a draft built by
+    # a caller that predates the owner model; the service fills it with the
+    # administrator at the next start (`_adopt_ownerless_material`).
+    owner_account_id: str | None = None

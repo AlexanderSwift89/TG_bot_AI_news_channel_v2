@@ -1821,15 +1821,16 @@ class Database:
             """
             INSERT INTO generation_usage(
               call_id, attempt, created_at, local_day, actor, trigger, owner_kind, owner_id,
-              kind, category, round, provider, model, status,
+              account_id, kind, category, round, provider, model, status,
               input_tokens, input_cached_tokens, output_tokens, reasoning_tokens, units,
               currency, cost_micros, rate_ids_json, raw_usage_json, error
             )
-            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record.call_id, record.attempt, record.created_at, local_day,
                 record.actor, record.trigger, record.owner_kind, record.owner_id,
+                record.account_id,
                 record.kind, record.category, record.round, record.provider, record.model,
                 record.status, record.input_tokens, record.input_cached_tokens,
                 record.output_tokens, record.reasoning_tokens, record.units,

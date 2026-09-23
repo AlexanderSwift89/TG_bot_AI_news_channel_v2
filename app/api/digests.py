@@ -13,7 +13,7 @@ from time import time_ns
 
 from fastapi import APIRouter, Depends
 
-from app.api.auth import AuthContext, moderator_account_auth, moderator_auth
+from app.api.auth import AuthContext, admin_auth, moderator_account_auth, moderator_auth
 from app.api.deps import get_serializers, get_service
 from app.api.errors import moderation_error
 from app.api.requests import DraftEditRequest, ModerationActionRequest, ReviewAgainRequest, SelectCoverRequest
@@ -101,7 +101,13 @@ def _digest_action_response(
 # is taken by a named person. `moderator_account_auth` refuses the shared
 # `X-Moderator-Token`; the break-glass path stays `/ops/publish-approved`,
 # which publishes only what a person has already approved.
-SIGNED_DECISIONS = frozenset({"approve", "publish", "unpublish", "hide"})
+SIGNED_DECISIONS = frozenset({"approve"})
+
+# What puts a digest on the public site or takes it off. The site is the
+# administrator's showcase, so these four are theirs -- the decision that the
+# text is good (`approve`, `reject`, `reopen`) stays with whoever owns the
+# material (`openspec/specs/product-decisions.md`, decision 7).
+SITE_DECISIONS = frozenset({"publish", "unpublish", "hide", "restore"})
 
 DIGEST_STATE_ACTIONS = ("approve", "publish", "reject", "unpublish", "hide", "restore", "reopen")
 
@@ -109,7 +115,12 @@ DIGEST_STATE_ACTIONS = ("approve", "publish", "reject", "unpublish", "hide", "re
 def _register_digest_state_action(action: str) -> None:
     # A factory, not a bare loop body: Python binds a closed-over loop
     # variable late, so every route would otherwise answer for the last action.
-    gate = moderator_account_auth if action in SIGNED_DECISIONS else moderator_auth
+    if action in SITE_DECISIONS:
+        gate = admin_auth
+    elif action in SIGNED_DECISIONS:
+        gate = moderator_account_auth
+    else:
+        gate = moderator_auth
 
     @router.post(f"/api/moderation/digests/{{week_key}}/{action}")
     def _digest_state_route(

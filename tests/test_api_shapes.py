@@ -84,7 +84,11 @@ DRAFT = {
     "image_inherited_from": "str|null", "image_prompt": "str|null", "image_prompt_override": "str|null",
     "image_prompt_source": "str|null", "image_provider": "str|null", "image_url": "str|null",
     "manual_day_post": "bool", "manual_edit_at": "str|null", "manual_edit_by": "str|null",
-    "manual_edit_count": "int|null", "moderation_deadline_at": "str|null", "parent_draft_id": "str|null",
+    "manual_edit_count": "int|null", "moderation_deadline_at": "str|null",
+    # Whose material it is, and whether the site is open to it: the console
+    # labels the card with the first and draws its buttons from the second
+    # (`owner-scoped-desk-v1`).
+    "owner": "dict|null", "site_allowed": "bool", "parent_draft_id": "str|null",
     "prompt_logs": "list", "publication_id": "int|null", "publication_post_date": "str|null",
     "publication_visibility": "str|null", "regenerate_attempts": "int", "scheduled_post_date": "str|null",
     "scheduled_publish_at": "str|null", "scheduled_publish_at_local": "str|null", "skip_reason": "str|null",

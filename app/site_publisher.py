@@ -51,16 +51,38 @@ class SitePublisher:
         *,
         ensure_translation: Callable[[str], str],
         generation_lock: threading.RLock,
+        site_owner: Callable[[], str | None] = lambda: None,
     ) -> None:
         self.settings = settings
         self.db = db
         self.covers = covers
         self.digests = digests
         self.draft_store = draft_store
+        # Whose material the site shows. A callable, resolved per call: the
+        # account does not exist yet when this is constructed. The site is the
+        # administrator's showcase (`openspec/specs/product-decisions.md`,
+        # decision 7), so everything here refuses material of another owner --
+        # the route gate refuses the wrong person, this refuses the wrong
+        # material, and neither is the other's backstop.
+        self.site_owner = site_owner
         # Produces a missing English edition before publication; lent by the
         # draft desk, which owns translation.
         self.ensure_translation = ensure_translation
         self.generation_lock = generation_lock
+
+    def _ensure_site_material(self, draft_id: str) -> None:
+        """Refuse a draft the showcase does not belong to.
+
+        A draft with no owner recorded is the administrator's until the next
+        start adopts it, which is how every row that predates the owner model
+        reads.
+        """
+
+        owner = self.draft_store.owner_of(draft_id) or self.site_owner()
+        if owner != self.site_owner():
+            raise ValueError(
+                "site publication is available for the administrator's material only"
+            )
 
     def _resolve_local_now(self, now: datetime | None) -> datetime:
         if now is None:
@@ -119,6 +141,7 @@ class SitePublisher:
         `now` is naive UTC and exists for the same reason as on `run_scheduler_tick()`:
         a simulated clock. Callers from the API leave it unset.
         """
+        self._ensure_site_material(draft_id)
         row = self.db.conn.execute(
             "SELECT draft_id, state, scheduled_post_date FROM post_drafts WHERE draft_id = ?",
             (draft_id,),
@@ -237,6 +260,7 @@ class SitePublisher:
         rather than trusting anything read here.
         """
 
+        self._ensure_site_material(draft_id)
         self._prepare_publication_assets(draft_id)
         state = self._publish_if_approved_locked(draft_id, post_date)
         if state == "published":
@@ -369,6 +393,7 @@ class SitePublisher:
     @generating
     @usage_scoped("publication_state")
     def unpublish(self, draft_id: str, request_id: str, actor: str) -> str:
+        self._ensure_site_material(draft_id)
         result, post_date = self._unpublish_locked(draft_id, request_id, actor)
         if post_date is not None:
             self.digests.refresh_for_date(post_date)
@@ -430,6 +455,7 @@ class SitePublisher:
     @generating
     @usage_scoped("publication_state")
     def hide(self, draft_id: str, request_id: str, actor: str) -> str:
+        self._ensure_site_material(draft_id)
         result, post_date = self._hide_locked(draft_id, request_id, actor)
         if post_date is not None:
             self.digests.refresh_for_date(post_date)
@@ -467,6 +493,7 @@ class SitePublisher:
     @generating
     @usage_scoped("publication_state")
     def restore(self, draft_id: str, request_id: str, actor: str) -> str:
+        self._ensure_site_material(draft_id)
         result, post_date = self._restore_locked(draft_id, request_id, actor)
         if post_date is not None:
             self.digests.refresh_for_date(post_date)

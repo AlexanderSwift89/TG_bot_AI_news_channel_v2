@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import threading
+from collections.abc import Callable
 from datetime import date
 from typing import Any
 
@@ -76,6 +77,7 @@ class DigestDesk:
         *,
         generation_lock: threading.RLock,
         jobs: JobRegistry | None = None,
+        default_owner: Callable[[], str | None] = lambda: None,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -84,6 +86,12 @@ class DigestDesk:
         self.covers = covers
         self.generation_lock = generation_lock
         self.jobs = jobs
+        # Whose digest this desk builds. A callable, like the topic of a cover:
+        # the account is resolved by the facade and must not be read at
+        # construction time, when the bootstrap has not created it yet. Today
+        # every digest is the administrator's -- it summarises the public site,
+        # which is theirs.
+        self.default_owner = default_owner
 
     @generating
     @usage_scoped("digest")
@@ -269,9 +277,9 @@ class DigestDesk:
             """
             INSERT INTO weekly_summaries(
               week_key, state, body_ru, body_en, image_url, source_links_json, created_at,
-              visibility, metadata_json
+              visibility, metadata_json, owner_account_id
             )
-            VALUES(?, 'awaiting_moderation', ?, ?, ?, ?, ?, 'unpublished', ?)
+            VALUES(?, 'awaiting_moderation', ?, ?, ?, ?, ?, 'unpublished', ?, ?)
             ON CONFLICT(week_key) DO UPDATE SET
               body_ru = excluded.body_ru,
               body_en = excluded.body_en,
@@ -288,6 +296,7 @@ class DigestDesk:
                 json.dumps(links, ensure_ascii=False),
                 utc_now_naive().isoformat(),
                 json.dumps(metadata, ensure_ascii=False),
+                self.default_owner(),
             ),
         )
         self.db.conn.commit()
