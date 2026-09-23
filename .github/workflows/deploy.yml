@@ -159,5 +159,11 @@ jobs:
           bye
           EOF
 
+      # Runs even when the frontend upload failed, because the backend is
+      # already live by then: the migration has run and the container has
+      # passed its health checks. Skipping the smoke test left the operator
+      # with a red job and no idea which half of the release was in place
+      # (2026-09-22: SFTP to REG.RU timed out, the backend had deployed).
       - name: Verify public deployment
+        if: ${{ !cancelled() }}
         run: sh deploy/smoke-test.sh "$API_BASE_URL" "$FRONTEND_URL"
