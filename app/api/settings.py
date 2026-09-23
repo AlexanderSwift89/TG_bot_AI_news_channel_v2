@@ -11,9 +11,10 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
-from app.api.auth import AuthContext, moderator_account_auth, moderator_auth
+from app.api.auth import moderator_auth
 from app.api.deps import get_service, get_settings
 from app.api.errors import moderation_error
+from app.api.owner_scope import MODERATOR_SCOPE, SIGNED_SCOPE, OwnerScope
 from app.config import Settings
 from app.content_generation import generated_by_label, provider_label
 from app.dedup import MAX_RU_PERCENT, MIN_RU_PERCENT
@@ -103,6 +104,12 @@ class TopicDefinitionRequest(BaseModel):
     keywords: list[str] = Field(default_factory=list)
 
 
+class ScheduleAutomationRequest(BaseModel):
+    """Whether the scheduler works this owner's desk by itself."""
+
+    enabled: bool
+
+
 class TopicPlanRequest(BaseModel):
     """The whole plan, submitted as one document.
 
@@ -118,7 +125,21 @@ class TopicPlanRequest(BaseModel):
 
 
 
-def serialize_provider_settings(payload: dict[str, object], service: AINewsService) -> dict[str, object]:
+def owner_of(scope: OwnerScope) -> str | None:
+    """The one owner this settings request is about.
+
+    A card and a save each belong to somebody: there is no union of two
+    publication times, and `?owner=all` under a save would have to pick one
+    owner silently. The console disables the forms while the selector says
+    "all"; this is what happens if it asks anyway.
+    """
+
+    if scope.all:
+        raise moderation_error("settings are read and saved for one owner")
+    return scope.viewing
+
+
+def serialize_provider_settings(payload: dict[str, object]) -> dict[str, object]:
     """Add display labels so the console can render the choices as they appear in posts."""
     content_provider = str(payload["effective_content_provider"])
     image_provider = str(payload["effective_image_provider"])
@@ -146,20 +167,23 @@ def serialize_provider_settings(payload: dict[str, object], service: AINewsServi
         "generated_by": generated_by_label(content_provider, image_provider),
     }
 
-@router.get("/api/moderation/schedule", dependencies=[Depends(moderator_auth)])
+@router.get("/api/moderation/schedule")
 def moderation_publication_schedule(
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
-    return service.publication_schedule()
+    return service.editorial_for(owner_of(scope)).publication_schedule()
 
 @router.post("/api/moderation/schedule")
 def moderation_schedule_update(
     payload: PublicationScheduleRequest,
-    auth: AuthContext = Depends(moderator_auth),
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     try:
-        result = service.update_publish_time(payload.publish_time, actor=auth.audit_actor)
+        result = service.editorial_for(owner_of(scope)).update_publish_time(
+            payload.publish_time, actor=scope.auth.audit_actor
+        )
     except ValueError as exc:
         detail = str(exc)
         raise moderation_error(detail) from exc
@@ -167,26 +191,45 @@ def moderation_schedule_update(
 
 @router.post("/api/moderation/schedule/reset")
 def moderation_schedule_reset(
-    auth: AuthContext = Depends(moderator_auth),
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
-    result = service.reset_publish_time(actor=auth.audit_actor)
+    result = service.editorial_for(owner_of(scope)).reset_publish_time(actor=scope.auth.audit_actor)
     return {"message": "publication time restored from the configuration", **result}
 
-@router.get("/api/moderation/quota", dependencies=[Depends(moderator_auth)])
-def moderation_quota(
+@router.post("/api/moderation/schedule/automation")
+def moderation_schedule_automation(
+    payload: ScheduleAutomationRequest,
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
-    return service.language_quota()
+    """Turn automatic publication of this owner's day on or off.
+
+    A named person, not the shared token: this decides whether a desk starts
+    spending on its own every morning.
+    """
+    result = service.editorial_for(owner_of(scope)).update_daily_schedule(
+        payload.enabled, actor=scope.auth.audit_actor
+    )
+    return {"message": "daily schedule automation updated", **result}
+
+@router.get("/api/moderation/quota")
+def moderation_quota(
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    return service.editorial_for(owner_of(scope)).language_quota()
 
 @router.post("/api/moderation/quota")
 def moderation_quota_update(
     payload: LanguageQuotaRequest,
-    auth: AuthContext = Depends(moderator_auth),
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     try:
-        result = service.update_language_quota(payload.ru_percent, actor=auth.audit_actor)
+        result = service.editorial_for(owner_of(scope)).update_language_quota(
+            payload.ru_percent, actor=scope.auth.audit_actor
+        )
     except ValueError as exc:
         detail = str(exc)
         raise moderation_error(detail) from exc
@@ -194,22 +237,23 @@ def moderation_quota_update(
 
 @router.post("/api/moderation/quota/reset")
 def moderation_quota_reset(
-    auth: AuthContext = Depends(moderator_auth),
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
-    result = service.reset_language_quota(actor=auth.audit_actor)
+    result = service.editorial_for(owner_of(scope)).reset_language_quota(actor=scope.auth.audit_actor)
     return {"message": "language quota restored from the configuration", **result}
 
-@router.get("/api/moderation/providers", dependencies=[Depends(moderator_auth)])
+@router.get("/api/moderation/providers")
 def moderation_providers(
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
-    return serialize_provider_settings(service.provider_settings(), service)
+    return serialize_provider_settings(service.editorial_for(owner_of(scope)).provider_settings())
 
 @router.post("/api/moderation/providers")
 def moderation_providers_update(
     payload: ProviderSettingsRequest,
-    auth: AuthContext = Depends(moderator_account_auth),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     if payload.content_provider is None and payload.image_provider is None:
@@ -218,35 +262,36 @@ def moderation_providers_update(
             detail="content_provider or image_provider must be provided",
         )
     try:
-        result = service.update_provider_settings(
+        result = service.editorial_for(owner_of(scope)).update_provider_settings(
             content_provider=payload.content_provider,
             image_provider=payload.image_provider,
-            actor=auth.audit_actor,
+            actor=scope.auth.audit_actor,
         )
     except ValueError as exc:
         detail = str(exc)
         raise moderation_error(detail) from exc
     return {
         "message": "generation providers updated",
-        **serialize_provider_settings(result, service),
+        **serialize_provider_settings(result),
     }
 
-@router.get("/api/moderation/generation/profile", dependencies=[Depends(moderator_auth)])
+@router.get("/api/moderation/generation/profile")
 def moderation_generation_profile(
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
-    return service.generation_profile()
+    return service.editorial_for(owner_of(scope)).generation_profile()
 
 @router.post("/api/moderation/generation/profile")
 def moderation_generation_profile_update(
     payload: GenerationProfileRequest,
-    auth: AuthContext = Depends(moderator_account_auth),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     try:
-        result = service.update_generation_profile(
+        result = service.editorial_for(owner_of(scope)).update_generation_profile(
             payload.model_dump(),
-            actor=auth.audit_actor,
+            actor=scope.auth.audit_actor,
         )
     except ValueError as exc:
         # Every rejection from `validate_profile_payload()` is a fault in the
@@ -260,13 +305,13 @@ def moderation_generation_profile_update(
 @router.post("/api/moderation/generation/profile/activate")
 def moderation_generation_profile_activate(
     payload: ActivatePresetRequest,
-    auth: AuthContext = Depends(moderator_account_auth),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     try:
-        result = service.activate_generation_preset(
+        result = service.editorial_for(owner_of(scope)).activate_generation_preset(
             payload.preset_id,
-            actor=auth.audit_actor,
+            actor=scope.auth.audit_actor,
         )
     except ValueError as exc:
         detail = str(exc)
@@ -280,12 +325,12 @@ def moderation_generation_profile_activate(
 
 @router.post("/api/moderation/generation/profile/reset")
 def moderation_generation_profile_reset(
-    auth: AuthContext = Depends(moderator_account_auth),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     return {
         "message": "generation profile reset to configuration defaults",
-        **service.reset_generation_profile(actor=auth.audit_actor),
+        **service.editorial_for(owner_of(scope)).reset_generation_profile(actor=scope.auth.audit_actor),
     }
 
 @router.post("/api/moderation/generation/models/refresh", dependencies=[Depends(moderator_auth)])
@@ -306,22 +351,23 @@ def moderation_generation_models_refresh(
         "errors": errors,
     }
 
-@router.get("/api/moderation/topics", dependencies=[Depends(moderator_auth)])
+@router.get("/api/moderation/topics")
 def moderation_topics(
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
-    return service.topic_plan()
+    return service.editorial_for(owner_of(scope)).topic_plan()
 
 @router.post("/api/moderation/topics")
 def moderation_topics_update(
     payload: TopicPlanRequest,
-    auth: AuthContext = Depends(moderator_account_auth),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     try:
-        result = service.update_topic_plan(
+        result = service.editorial_for(owner_of(scope)).update_topic_plan(
             payload.model_dump(),
-            actor=auth.audit_actor,
+            actor=scope.auth.audit_actor,
         )
     except ValueError as exc:
         # Every rejection from `validate_plan_payload()` is a fault in the
@@ -332,12 +378,13 @@ def moderation_topics_update(
         ) from exc
     return {"message": "topic plan updated", **result}
 
-@router.post("/api/moderation/topics/reset", dependencies=[Depends(moderator_account_auth)])
+@router.post("/api/moderation/topics/reset")
 def moderation_topics_reset(
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     return {
         "message": "topic plan reset to configuration defaults",
-        **service.reset_topic_plan(),
+        **service.editorial_for(owner_of(scope)).reset_topic_plan(),
     }
 

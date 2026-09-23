@@ -361,7 +361,10 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # 20: six of those tier-2 routes are site actions and are now the
     # administrator's (`publish`, `unpublish`, `hide` of a post and of a digest).
     # `approve` and `edit` stay: deciding the text is good is the owner's.
-    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 20
+    # 21: `POST /api/moderation/schedule/automation` decides whether a desk
+    # starts generating on its own every morning, which is spending -- a named
+    # person, never the shared token.
+    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 21
 
 
 def test_the_admin_gate_always_carries_its_base_gate(app) -> None:

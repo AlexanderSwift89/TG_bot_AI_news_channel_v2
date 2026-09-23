@@ -21,7 +21,7 @@
       Проверка: инвентарный тест `generating_for`; тест происхождения (два владельца, разные провайдеры).
 - [ ] T4. `surface_service.adapt/review/_run_adaptation` под владельцем материала — **тесты-вперёд**
       (`tests/test_owner_surfaces.py`, T-S2/T-S4). Роль 6.
-- [ ] T5. Маршруты `api/settings.py` через `scope.viewing`; `?owner=all` на POST → 422 `owner_required`;
+- [x] T5. Маршруты `api/settings.py` через `scope.viewing`; `?owner=all` на POST → 422 `owner_required`;
       `POST /api/moderation/schedule/automation`, `daily_schedule_enabled` в `publication_schedule()`.
       Роль 5. Проверка: `test_auth_matrix.py` (`{account_auth, moderator_account_auth}` +1), `tests/test_owner_settings.py`.
 - [ ] T6. Словарь кабинета: ключи `publishTime.automation*`; тумблер — `owner-console-v1`. Роль 9.

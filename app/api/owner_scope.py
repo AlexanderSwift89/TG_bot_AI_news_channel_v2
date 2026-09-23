@@ -15,9 +15,9 @@ The dependency's name deliberately does not end in `_auth`:
 `tests/test_auth_matrix.py` inventories gates by that suffix, and a scope is
 not a gate.
 
-Today the only owner of anything is the administrator, so nothing reads a
-scope yet; the routers take it up as the owner filters land
-(`owner-scoped-desk-v1`).
+The desk, the digests and the settings resolve a scope on every request; the
+surfaces and the spend follow in their own changes (`owner-surfaces-v1`,
+`owner-budget-v1`).
 """
 
 from __future__ import annotations

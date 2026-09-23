@@ -326,6 +326,34 @@ def test_a_desk_action_on_a_moderators_draft_runs_as_that_moderator(
 
     assert accounts and set(accounts) == {moderator_id}
 
+def test_the_scheduler_works_the_administrators_desk_and_not_a_new_ones(
+    service: AINewsService, moderator_id: str
+) -> None:
+    """The flag that decides whose day the tick prepares, before anybody sets it.
+
+    The administrator keeps the behaviour this service has always had; a
+    moderator's desk stays untouched until they ask for it, because the tick
+    generating a day is minutes of paid calls on their account.
+    """
+
+    assert service.editorial.daily_schedule_enabled is True
+    assert service.editorial_for(moderator_id).daily_schedule_enabled is False
+    assert service.publication_schedule()["daily_schedule_enabled"] is True
+
+
+def test_the_automation_flag_is_saved_per_owner(service: AINewsService, moderator_id: str) -> None:
+    theirs = service.editorial_for(moderator_id)
+
+    card = theirs.update_daily_schedule(True, actor="moderator:editor.two")
+
+    assert card["daily_schedule_enabled"] is True
+    assert theirs.daily_schedule_enabled is True
+    assert service.editorial.daily_schedule_enabled is True
+    # Off again, and it is off only for them.
+    service.editorial.update_daily_schedule(False, actor="admin:alexa")
+    assert service.editorial.daily_schedule_enabled is False
+    assert service.editorial_for(moderator_id).daily_schedule_enabled is True
+
 def _metadata(service: AINewsService, draft_id: str) -> dict[str, str]:
     row = service.db.conn.execute(
         "SELECT metadata_json FROM post_drafts WHERE draft_id = ?", (draft_id,)

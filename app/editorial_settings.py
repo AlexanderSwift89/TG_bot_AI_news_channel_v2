@@ -86,6 +86,12 @@ TOPIC_PLAN_SETTING_KEY = "topic_plan"
 # has never been edited behaves exactly as it did before the key existed.
 PUBLISH_TIME_SETTING_KEY = "publish_time"
 
+# `account_settings` key holding whether the scheduler prepares and releases this
+# owner's day by itself. Absent means the owner's own default: on for the
+# administrator, whose day this service has always published by itself, off for a
+# moderator, who asks for it once their desk is set up.
+DAILY_SCHEDULE_SETTING_KEY = "daily_schedule_enabled"
+
 # `runtime_settings` key holding the moderator's language quota, stored as the Russian
 # share in whole percent. While the row is absent the quota comes from `RU_RATIO`/`EN_RATIO`
 # in `.env`, so an installation that has never been edited behaves exactly as before.
@@ -101,11 +107,16 @@ class EditorialSettings:
         db: Database,
         generator: "ContentGenerator",
         store: SettingsStore | None = None,
+        default_daily_schedule: bool = True,
     ) -> None:
         self.settings = settings
         self.db = db
         self.generator = generator
         self.store: SettingsStore = store if store is not None else RuntimeSettingsStore(db)
+        # What automatic publication means for this owner while they have saved
+        # nothing: the administrator keeps the behaviour this service has always
+        # had, a moderator starts with a desk the scheduler does not touch.
+        self._default_daily_schedule = default_daily_schedule
         self._topic_plan: TopicPlan
         # The provider selection as stored: `None` is "auto", i.e. `.env` decides.
         self._content_provider: str | None = None
@@ -122,6 +133,7 @@ class EditorialSettings:
         self._apply_stored_generation_profile()
         self._apply_stored_topic_plan()
         self._apply_stored_publish_time()
+        self._apply_stored_daily_schedule()
         self._apply_stored_language_quota()
 
     def apply_to(self, generator: "ContentGenerator | None" = None) -> None:
@@ -217,11 +229,37 @@ class EditorialSettings:
         """
         return self._publish_time
 
+    def _apply_stored_daily_schedule(self) -> None:
+        """Restore whether the scheduler works this desk by itself.
+
+        Anything other than the two words it writes reads as the owner's
+        default, for the same reason an unreadable publication time does: the
+        scheduler has to keep running whatever a hand-edited row says.
+        """
+        stored = self.store.read(DAILY_SCHEDULE_SETTING_KEY)
+        if stored not in ("true", "false"):
+            self._daily_schedule_enabled = self._default_daily_schedule
+            return
+        self._daily_schedule_enabled = stored == "true"
+
+    @property
+    def daily_schedule_enabled(self) -> bool:
+        """Whether the scheduler prepares and releases this owner's day."""
+        return self._daily_schedule_enabled
+
+    @synchronized
+    def update_daily_schedule(self, enabled: bool, actor: str | None = None) -> dict[str, object]:
+        """Turn automatic publication of this owner's day on or off."""
+        self.store.write(DAILY_SCHEDULE_SETTING_KEY, "true" if enabled else "false", actor)
+        self._apply_stored_daily_schedule()
+        return self.publication_schedule()
+
     def publication_schedule(self) -> dict[str, object]:
         """Current publication time, where it came from, and what it implies."""
         row = self.store.row(PUBLISH_TIME_SETTING_KEY)
         return {
             "publish_time": self._publish_time,
+            "daily_schedule_enabled": self._daily_schedule_enabled,
             "env_publish_time": self.settings.publish_time,
             "is_custom": row is not None,
             "updated_at": str(row["updated_at"]) if row is not None else None,

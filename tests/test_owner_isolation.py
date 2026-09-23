@@ -4,7 +4,7 @@ Two halves, and the first is what makes the second trustworthy.
 
 The **inventory** classifies every registered route into one of five kinds and
 fails on a route that is in none of them. Isolation cannot be tested route by
-route as they are remembered: the service has 138 of them, and the one that is
+route as they are remembered: the service has 139 of them, and the one that is
 forgotten is the one that leaks. Adding a route means naming its kind here, in
 the same commit -- the same bargain `tests/test_auth_matrix.py` strikes for gates.
 
@@ -107,7 +107,7 @@ def classify(method: str, path: str) -> str:
 
 def test_every_route_is_classified() -> None:
     """A route with no kind is a route nobody decided about. The service has
-    138; a new one names its kind in the commit that adds it."""
+    139; a new one names its kind in the commit that adds it."""
 
     settings_free_app = _app()
     unclassified = sorted(
@@ -137,9 +137,10 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # The price list, the provider catalogue, the ops token's paths, legacy.
         GLOBAL: 12,
         # The desk, digests, settings, surfaces, spend, jobs, pipeline status.
-        OWNED: 71,
+        # 72 with the automation flag of a desk's day.
+        OWNED: 72,
     }
-    assert sum(counted.values()) == 138
+    assert sum(counted.values()) == 139
 
 
 def test_every_owned_route_carries_a_role_gate() -> None:
@@ -293,3 +294,61 @@ def test_the_console_is_told_the_site_is_closed_for_that_material(owners, sample
 
     assert item["site_allowed"] is False
     assert not {"publish", "unpublish", "hide", "restore", "schedule", "unschedule"} & set(item["allowed_actions"])
+
+
+# --- The settings row of the matrix -------------------------------------------
+
+
+def test_a_moderator_saves_their_own_publication_time(owners) -> None:
+    saved = owners.one.client.post("/api/moderation/schedule", json={"publish_time": "19:30"})
+
+    assert saved.status_code == 200
+    assert saved.json()["publish_time"] == "19:30"
+    assert owners.one.client.get("/api/moderation/schedule").json()["publish_time"] == "19:30"
+    # The administrator's desk is untouched, and so is the service's own reading
+    # of "the publication time", which is theirs.
+    assert owners.admin.client.get("/api/moderation/schedule").json()["publish_time"] != "19:30"
+    assert owners.service.publish_time != "19:30"
+
+
+def test_the_administrator_edits_a_moderators_settings_by_owner(owners) -> None:
+    saved = owners.admin.client.post(
+        "/api/moderation/quota", json={"ru_percent": 80}, params={"owner": owners.two.account_id}
+    )
+
+    assert saved.status_code == 200
+    assert owners.two.client.get("/api/moderation/quota").json()["ru_percent"] == 80
+    assert owners.one.client.get("/api/moderation/quota").json()["ru_percent"] != 80
+
+
+def test_a_moderator_may_not_address_another_owners_settings(owners) -> None:
+    refused = owners.one.client.get(
+        "/api/moderation/topics", params={"owner": owners.admin.account_id}
+    )
+
+    assert refused.status_code == 404
+    assert refused.json()["code"] == "not_found"
+
+
+def test_settings_are_read_and_saved_one_owner_at_a_time(owners) -> None:
+    """`?owner=all` is a listing notion: there is no union of two publication
+    times, and a save would have to pick an owner silently."""
+
+    card = owners.admin.client.get("/api/moderation/schedule", params={"owner": "all"})
+    saved = owners.admin.client.post(
+        "/api/moderation/schedule", json={"publish_time": "07:00"}, params={"owner": "all"}
+    )
+
+    assert card.status_code == 422 and card.json()["code"] == "owner_required"
+    assert saved.status_code == 422 and saved.json()["code"] == "owner_required"
+
+
+def test_the_automation_toggle_belongs_to_the_desk_it_is_sent_from(owners) -> None:
+    switched = owners.one.client.post(
+        "/api/moderation/schedule/automation", json={"enabled": True}
+    )
+
+    assert switched.status_code == 200
+    assert switched.json()["daily_schedule_enabled"] is True
+    assert owners.one.client.get("/api/moderation/schedule").json()["daily_schedule_enabled"] is True
+    assert owners.two.client.get("/api/moderation/schedule").json()["daily_schedule_enabled"] is False

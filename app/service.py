@@ -339,7 +339,15 @@ class AINewsService:
             if owner_account_id
             else RuntimeSettingsStore(self.db)
         )
-        editorial = EditorialSettings(self.settings, self.db, self.generator, store=store)
+        editorial = EditorialSettings(
+            self.settings,
+            self.db,
+            self.generator,
+            store=store,
+            # The administrator's day has always been published automatically;
+            # a moderator turns it on when their desk is ready.
+            default_daily_schedule=owner_account_id in (None, self.admin_account_id),
+        )
         editorial.load()
         return editorial
 
