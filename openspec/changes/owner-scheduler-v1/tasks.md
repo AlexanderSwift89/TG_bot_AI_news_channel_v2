@@ -18,4 +18,4 @@
       `daily_surfaces_scheduled` — **после** теста-ожидания T-S5 из `owner-surfaces-v1`. Роль 6.
 - [ ] T4. `Serializers.load_pipeline_status(run_id, owner)`: строка владельца, `last_pipeline_errors[owner]`,
       стадия публикации модератора из `surfaces.describe_all`. Роль 5. Проверка: `test_api_shapes.py`, новый тест статуса.
-- [ ] T5. `deployment-guide.ru.md`: ограничение «одна генерация за проход» с расчётом потолка. Роль 4.
+- [x] T5. `deployment-guide.ru.md`: ограничение «одна генерация за проход» с расчётом потолка. Роль 4.

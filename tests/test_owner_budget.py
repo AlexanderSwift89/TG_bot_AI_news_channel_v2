@@ -316,3 +316,108 @@ def test_the_tick_skips_the_owner_whose_month_is_spent(
 
     assert result["action"] == "budget_exhausted"
     assert "budget exhausted" in str(service.last_pipeline_error)
+
+
+# --- The routes -------------------------------------------------------------------
+
+
+@pytest.fixture()
+def budget_app(settings, service, email_outbox):
+    from app.moderation_api import build_app
+
+    return build_app(settings=settings, service=service)
+
+
+def _clients(budget_app, settings, service, sign_in, moderator_id: str):
+    """The administrator and the moderator, both signed in."""
+
+    from fastapi.testclient import TestClient
+
+    del service, moderator_id  # the accounts exist; these are the sessions
+    admin = TestClient(budget_app)
+    sign_in(admin, settings.moderator_login, settings.moderator_password)
+    theirs = TestClient(budget_app)
+    sign_in(theirs, "editor.two", "owner-budget-pass")
+    return admin, theirs
+
+
+def test_the_card_is_the_owners_own(budget_app, settings, service, sign_in, moderator_id) -> None:
+    admin, theirs = _clients(budget_app, settings, service, sign_in, moderator_id)
+    service.db.update_account(moderator_id, monthly_budget_rub_micros=300 * MICRO)
+    _spend(service, moderator_id, 20)
+
+    mine = admin.get("/api/moderation/budget").json()
+    own = theirs.get("/api/moderation/budget").json()
+    by_owner = admin.get("/api/moderation/budget", params={"owner": moderator_id}).json()
+
+    assert mine["limit_rub"] is None and mine["spent_rub"] == "0.000000"
+    assert (own["limit_rub"], own["spent_rub"], own["remaining_rub"]) == (
+        "300.000000", "20.000000", "280.000000",
+    )
+    assert own["exhausted"] is False
+    assert by_owner == own
+    # A moderator may not read anybody else's, and "everybody" is not an owner.
+    assert theirs.get("/api/moderation/budget", params={"owner": str(service.admin_account_id)}).status_code == 404
+    everyone = admin.get("/api/moderation/budget", params={"owner": "all"})
+    assert everyone.status_code == 422 and everyone.json()["code"] == "owner_required"
+
+
+def test_only_the_administrator_sets_a_ceiling(budget_app, settings, service, sign_in, moderator_id) -> None:
+    admin, theirs = _clients(budget_app, settings, service, sign_in, moderator_id)
+
+    refused = theirs.put(f"/api/admin/accounts/{moderator_id}/budget", json={"monthly_budget_rub": "300"})
+    assert refused.status_code == 403
+
+    saved = admin.put(f"/api/admin/accounts/{moderator_id}/budget", json={"monthly_budget_rub": "300.50"})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["account"]["monthly_budget_rub"] == "300.500000"
+    assert saved.json()["budget"]["limit_rub"] == "300.500000"
+    assert theirs.get("/api/moderation/budget").json()["limit_rub"] == "300.500000"
+
+    # Removed again, and journaled both times.
+    cleared = admin.put(f"/api/admin/accounts/{moderator_id}/budget", json={"monthly_budget_rub": None})
+    assert cleared.status_code == 200
+    assert cleared.json()["account"]["monthly_budget_rub"] is None
+    events = [
+        row["event_type"]
+        for row in service.db.conn.execute(
+            "SELECT event_type FROM security_events WHERE event_type = 'account_budget_set'"
+        )
+    ]
+    assert len(events) == 2
+
+    nonsense = admin.put(f"/api/admin/accounts/{moderator_id}/budget", json={"monthly_budget_rub": "-5"})
+    assert nonsense.status_code == 422 and nonsense.json()["code"] == "budget_invalid"
+    missing = admin.put("/api/admin/accounts/nobody/budget", json={"monthly_budget_rub": "300"})
+    assert missing.status_code == 404
+
+
+def test_a_rouble_ceiling_needs_a_rate_while_a_provider_bills_in_dollars(
+    budget_app, settings, service, sign_in, moderator_id
+) -> None:
+    """Half the spend would be outside the comparison, so the rate comes first."""
+
+    from fastapi.testclient import TestClient
+
+    from app.moderation_api import build_app
+
+    app = build_app(settings=settings.model_copy(update={"deepseek_api_key": "a-key"}), service=service)
+    admin = TestClient(app)
+    sign_in(admin, settings.moderator_login, settings.moderator_password)
+
+    refused = admin.put(f"/api/admin/accounts/{moderator_id}/budget", json={"monthly_budget_rub": "300"})
+    assert refused.status_code == 422
+    assert refused.json()["code"] == "budget_fx_required"
+
+    rate = admin.put("/api/admin/budget/fx", json={"usd_rub": "92.5"})
+    assert rate.status_code == 200, rate.text
+    assert rate.json()["budget"]["fx"]["usd_rub"] == "92.5"
+
+    saved = admin.put(f"/api/admin/accounts/{moderator_id}/budget", json={"monthly_budget_rub": "300"})
+    assert saved.status_code == 200, saved.text
+
+    bad_rate = admin.put("/api/admin/budget/fx", json={"usd_rub": "0"})
+    assert bad_rate.status_code == 422 and bad_rate.json()["code"] == "budget_invalid"
+    assert service.db.conn.execute(
+        "SELECT COUNT(*) FROM security_events WHERE event_type = 'budget_fx_set'"
+    ).fetchone()[0] == 1

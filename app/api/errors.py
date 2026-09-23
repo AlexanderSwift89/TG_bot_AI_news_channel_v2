@@ -51,6 +51,11 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
     # itself next month or when the administrator raises the limit.
     (lambda d: d.startswith("budget exhausted"), status.HTTP_409_CONFLICT, "budget_exhausted"),
     (lambda d: d.startswith("monthly budget must"), status.HTTP_422_UNPROCESSABLE_CONTENT, "budget_invalid"),
+    # A ceiling in roubles cannot be enforced while half the spend is in dollars
+    # and no rate is stored: the administrator enters one first.
+    (lambda d: d.startswith("budget in roubles needs"), status.HTTP_422_UNPROCESSABLE_CONTENT, "budget_fx_required"),
+    (lambda d: d == "a budget belongs to one owner", status.HTTP_422_UNPROCESSABLE_CONTENT, "owner_required"),
+    (lambda d: d == "account not found", status.HTTP_404_NOT_FOUND, "not_found"),
     # A settings card belongs to one owner. "Everybody" is a listing notion:
     # there is no union of two publication times, and a save under `?owner=all`
     # would have to pick somebody.

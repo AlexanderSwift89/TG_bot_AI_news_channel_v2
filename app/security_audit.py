@@ -87,6 +87,11 @@ EVENT_USAGE_REPRICED = "usage_repriced"
 # both change what the console reports as money.
 EVENT_USAGE_RATE_ADDED = "usage_rate_added"
 EVENT_USAGE_RATES_CHECKED = "usage_rates_checked"
+# Money the administrator decides: a monthly ceiling for one account, and the
+# rate a rouble ceiling converts dollars with. Both change what the service
+# will and will not spend, so they are journaled like a role change.
+EVENT_ACCOUNT_BUDGET_SET = "account_budget_set"
+EVENT_BUDGET_FX_SET = "budget_fx_set"
 
 EVENT_TYPES: tuple[str, ...] = (
     EVENT_LOGIN_SUCCEEDED,
@@ -126,6 +131,8 @@ EVENT_TYPES: tuple[str, ...] = (
     EVENT_USAGE_REPRICED,
     EVENT_USAGE_RATE_ADDED,
     EVENT_USAGE_RATES_CHECKED,
+    EVENT_ACCOUNT_BUDGET_SET,
+    EVENT_BUDGET_FX_SET,
 )
 
 # `runtime_settings` key holding the last purge moment, so retention runs at most
