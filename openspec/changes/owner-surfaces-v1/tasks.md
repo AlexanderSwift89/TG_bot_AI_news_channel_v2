@@ -27,5 +27,5 @@
       новый `GET /digest/{key}`. Роль 6. Проверка: `test_dzen_feed.py`, тесты §8.5 плана.
 - [x] T7. `build_payload`: для `MESSENGER_KINDS` и владельца не-администратора — `public_post_url` +
       «Читать полностью»; администратор — прежнее. Роль 6. Проверка: T-S4, рендер-тесты.
-- [ ] T8. Документация: `07-surfaces.ru.md`, `08-max-surface-manual.ru.md` — поверхности модератора,
+- [x] T8. Документация: `07-surfaces.ru.md`, `08-max-surface-manual.ru.md` — поверхности модератора,
       техническая страница; README «Publication surfaces». Роль 4.

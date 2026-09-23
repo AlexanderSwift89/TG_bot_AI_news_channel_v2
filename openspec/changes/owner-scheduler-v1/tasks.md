@@ -19,7 +19,7 @@
 - [x] T4a. `Serializers.load_pipeline_status(run_id, owner)`: новейший черновик владельца, его
       `last_pipeline_errors[owner]`, его время публикации; маршруты `/api/pipeline/status/*` через
       `MODERATOR_SCOPE`. Роль 5. Проверка: `test_owner_isolation.py` (строка контроля выпуска).
-- [ ] T4b. Стадия публикации модератора — из `surfaces.describe_all` его поверхностей. Выходит вместе с
+- [x] T4b. Стадия публикации модератора — из `surfaces.describe_all` его поверхностей. Выходит вместе с
       `owner-surfaces-v1`: до него `describe_all` не знает владельца, и стадия показала бы каналы
       администратора. Роль 5.
 - [x] T5. `deployment-guide.ru.md`: ограничение «одна генерация за проход» с расчётом потолка. Роль 4.

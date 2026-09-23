@@ -407,3 +407,36 @@ def test_the_dispatcher_delivers_due_rows_of_every_owner(
     assert states[surfaces["admin_telegram"]] == STATE_PUBLISHED
     assert len(publisher.deliveries) == 2
     assert STATE_IDLE not in states.values()
+
+
+def test_release_control_reports_the_channels_of_a_desk_with_no_site(
+    surface_settings, surface_service: AINewsService, sample_raw_items, surfaces,
+    moderator_id: str, sign_in, publisher,
+) -> None:
+    """«Контроль выпуска» of a moderator answers from their channels: the site's
+    publication stage means nothing to a desk that has no site."""
+
+    app = build_app(settings=surface_settings, service=surface_service)
+    theirs = TestClient(app)
+    sign_in(theirs, "editor.two", MODERATOR_PASSWORD)
+    draft_id = _approved(surface_service, sample_raw_items, moderator_id, "2026-09-14")
+
+    def stage() -> dict[str, str]:
+        status = theirs.get("/api/pipeline/status/latest").json()
+        return next(entry for entry in status["stages"] if entry["name"] == "publish")
+
+    assert stage() == {"name": "publish", "status": "pending", "result": "no surface armed yet"}
+
+    surface_service.surfaces.schedule(
+        surface_id=surfaces["their_telegram"], entity_kind="post", entity_key=draft_id,
+        publish_at=utc_now_naive() + timedelta(hours=1),
+    )
+    armed = stage()
+    assert armed["status"] == "running" and "armed on 1 of 2" in armed["result"]
+
+    surface_service.surfaces.publish_now(
+        surface_id=surfaces["their_max"], entity_kind="post", entity_key=draft_id,
+        actor="moderator:editor.two",
+    )
+    sent = stage()
+    assert sent["status"] == "running" and "armed on 1 of 2" in sent["result"]
