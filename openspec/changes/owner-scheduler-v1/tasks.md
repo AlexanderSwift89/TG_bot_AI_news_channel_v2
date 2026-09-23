@@ -14,7 +14,7 @@
       `owner_generation`, одна генерация за проход, `daily_generation_deferred`, `owners` в результате только
       при участии модератора; `budget_exhausted` как результат владельца. Роль 6.
       Проверка: `tests/test_owner_scheduler.py` (сценарии а–ж §8.2 плана); `test_scheduler_tick.py` без правок.
-- [ ] T3. Автовыдача модератора: `surfaces.schedule_many` по поверхностям владельца без решения →
+- [x] T3. Автовыдача модератора: `surfaces.schedule_many` по поверхностям владельца без решения →
       `daily_surfaces_scheduled` — **после** теста-ожидания T-S5 из `owner-surfaces-v1`. Роль 6.
 - [x] T4a. `Serializers.load_pipeline_status(run_id, owner)`: новейший черновик владельца, его
       `last_pipeline_errors[owner]`, его время публикации; маршруты `/api/pipeline/status/*` через

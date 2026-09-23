@@ -256,7 +256,6 @@ def test_a_shared_version_is_held_within_one_owner(
 # --- T-S4: where a messenger post points -----------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="owner-surfaces-v1 T7: the link of a moderator's post")
 def test_a_moderators_post_points_at_its_own_page(
     surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str
 ) -> None:
@@ -274,16 +273,19 @@ def test_a_moderators_post_points_at_its_own_page(
         surface_service.surfaces.account(surfaces["admin_max"]), "post", mine
     )
 
-    assert their_payload.public_url.endswith(f"/news/{theirs[:8]}")
+    # The slug is the day plus a prefix of the draft id, the same address Dzen
+    # keys an article by (`publication_slug`).
+    assert their_payload.public_url.endswith(f"/news/2026-09-14-{theirs[:8]}")
     assert their_payload.link_label == "Читать полностью"
+    # The administrator's post still sends the reader to the site's archive,
+    # under the label it always had.
     assert my_payload.link_label == ""
-    assert "site.test" in my_payload.public_url
+    assert my_payload.public_url.startswith("https://site.test/?week=")
 
 
 # --- T-S5: what the tick arms ----------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="owner-scheduler-v1 T3: the tick arms a moderator's channels")
 def test_the_tick_arms_the_moderators_channels_once(
     surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str
 ) -> None:

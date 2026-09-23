@@ -95,6 +95,11 @@ def _surface_owner(arguments: dict[str, Any]) -> str:
 # `/news/{slug}` page of its own, so it does not share this set.
 MESSENGER_KINDS = frozenset({TELEGRAM_SPEC.kind, MAX_SPEC.kind})
 
+# What a messenger post says over the link when the material is not on the site:
+# the reader is going to a page of this material, not to the brand's archive, and
+# the label must not promise the second (`SurfacePayload.link_label`).
+READ_IN_FULL_LABEL = "Читать полностью"
+
 # The editorial gate, as the owner set it (2026-09-18): a material may reach a
 # channel once the desk has approved it, or once it is already on the site.
 # Checked where a publication is armed *and* again at the moment of sending --
@@ -941,19 +946,25 @@ class SurfaceService:
         ).fetchone() if entity_kind == ENTITY_POST else None
 
         for_messenger = str(row["kind"]) in MESSENGER_KINDS
+        # The site is the administrator's showcase, so a messenger post of
+        # anybody else's material cannot send a reader there. It points at the
+        # material's own page on the API origin instead, under a label that does
+        # not name a site the reader will not see
+        # (`openspec/specs/product-decisions.md`, decision 7 and 11).
+        own_site = self.owner_of_material(entity_kind, entity_key) == self.default_owner()
+        link_label = "" if own_site else READ_IN_FULL_LABEL
         if entity_kind == ENTITY_DIGEST:
-            public_url = (
-                self.reader_digest_url(entity_key)
-                if for_messenger
-                else self.public_digest_url(entity_key)
-            )
+            if for_messenger and own_site:
+                public_url = self.reader_digest_url(entity_key)
+            else:
+                public_url = self.public_digest_url(entity_key)
         else:
             post_date = str(
                 (published["post_date"] if published is not None else None)
                 or entity["scheduled_post_date"]
                 or ""
             )
-            if for_messenger:
+            if for_messenger and own_site:
                 post_id = int(published["id"]) if published is not None else None
                 public_url = self.reader_post_url(post_date, post_id)
             else:
@@ -968,6 +979,7 @@ class SurfaceService:
             image_absolute_url=self.absolute_image_url(image_url),
             source_links=source_links if isinstance(source_links, list) else [],
             public_url=public_url,
+            link_label=link_label,
             topic=str(metadata.get("topic") or ""),
             topic_label=str(metadata.get("topic_label") or ""),
             credit=generated_by_label(

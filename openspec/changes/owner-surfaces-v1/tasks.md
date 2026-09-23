@@ -25,7 +25,7 @@
 - [ ] T6. `publication_by_slug` с fallback на одобренный материал не-администратора с живой публикацией;
       `api/feeds.py` рендерит страницу из строки черновика, `X-Robots-Tag` по наличию публикации в Дзен;
       новый `GET /digest/{key}`. Роль 6. Проверка: `test_dzen_feed.py`, тесты §8.5 плана.
-- [ ] T7. `build_payload`: для `MESSENGER_KINDS` и владельца не-администратора — `public_post_url` +
+- [x] T7. `build_payload`: для `MESSENGER_KINDS` и владельца не-администратора — `public_post_url` +
       «Читать полностью»; администратор — прежнее. Роль 6. Проверка: T-S4, рендер-тесты.
 - [ ] T8. Документация: `07-surfaces.ru.md`, `08-max-surface-manual.ru.md` — поверхности модератора,
       техническая страница; README «Publication surfaces». Роль 4.

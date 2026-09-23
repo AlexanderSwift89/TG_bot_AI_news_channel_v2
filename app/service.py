@@ -1095,6 +1095,40 @@ class AINewsService:
             result["owners"] = per_owner
         return result
 
+    def _arm_owner_surfaces(self, draft_id: str, owner: str | None) -> dict[str, str]:
+        """Arm this owner's channels for their approved post, once.
+
+        The site is the administrator's showcase, so the release of a
+        moderator's day is a delivery to the channels they attached. Only those
+        without a decision of their own are armed -- a publication already
+        scheduled, sent or retracted is a decision, and the pass does not
+        overrule it, which is also what keeps the next pass from sending the post
+        a second time.
+
+        Delivery itself is `dispatch_due()` on its own thread; this only sets the
+        moment, so a tick never waits on a channel.
+        """
+
+        if not self.settings.surfaces_enabled:
+            return {"action": "daily_approved", "draft_id": draft_id}
+        pending = [
+            str(entry["surface_id"])
+            for entry in self.surfaces.describe_all(ENTITY_POST, draft_id)
+            if str(entry["state"]) == "idle"
+        ]
+        if not pending:
+            return {"action": "daily_surfaces_settled", "draft_id": draft_id}
+        try:
+            self.surfaces.schedule_many(
+                surface_ids=pending, entity_kind=ENTITY_POST, entity_key=draft_id,
+                publish_at=None,
+            )
+        except ValueError as exc:
+            logger.warning("arming the surfaces of %s failed: %s", draft_id, exc)
+            self._pipeline_errors[owner] = str(exc)
+            return {"action": "daily_surfaces_failed", "error": str(exc)}
+        return {"action": "daily_surfaces_scheduled", "surfaces": ",".join(pending)}
+
     def _scheduled_owners(self) -> list[str | None]:
         """Whose material this pass prepares: the administrator, then every
         moderator who asked for it.
@@ -1209,7 +1243,12 @@ class AINewsService:
                 and manual_moment is None
             ):
                 # Scheduler may auto-publish once; moderator can still unpublish/republish manually.
-                if self._is_post_published_for_date(today.isoformat()):
+                if owner != self.admin_account_id:
+                    # A moderator has no site: their approved day goes to their
+                    # own channels at their publication time, and to nobody
+                    # else's (`_arm_owner_surfaces`).
+                    result.update(self._arm_owner_surfaces(draft_id, owner))
+                elif self._is_post_published_for_date(today.isoformat()):
                     result["action"] = "already_published"
                 else:
                     state = self.publish_if_approved(draft_id, today.isoformat())
