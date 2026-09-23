@@ -183,7 +183,12 @@ class AINewsService:
         # methods here: this class is already the largest in the service, and
         # surface publication shares nothing with draft generation but the
         # database handle -- and the generator lock.
-        self.surfaces = SurfaceService(settings, db, generator, generation_lock=self.generation_lock, jobs=self.jobs)
+        self.surfaces = SurfaceService(
+            settings, db, generator,
+            generation_lock=self.generation_lock, jobs=self.jobs,
+            default_owner=lambda: self.admin_account_id,
+            owner_generation=self.owner_generation,
+        )
         # One process, one TLS policy: every outbound call reads it from
         # `http_client`, and this constructor is the one place both `app.main`
         # and every test pass through.

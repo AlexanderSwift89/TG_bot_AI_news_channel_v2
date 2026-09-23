@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+from dataclasses import replace
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
@@ -68,9 +69,17 @@ def _feed_document(service: AINewsService, settings: Settings, token: str) -> st
     author = str(config.get("author_name") or "")
     items: list[str] = []
     size = 0
-    for _row, entity_kind, entity_key in service.surfaces.dzen_feed_rows(str(account["surface_id"])):
+    for row, entity_kind, entity_key in service.surfaces.dzen_feed_rows(str(account["surface_id"])):
         try:
             payload = service.surfaces.build_payload(account, entity_kind, entity_key)
+            # The moment this surface recorded, not the payload's fallback. A post
+            # that is on Dzen but not on the site has no site publication to read,
+            # and "now" would move the date on every poll: the document would
+            # change on each fetch, the ETag would never match, and Dzen would
+            # read an unchanged item as freshly republished.
+            published_at = str(row["published_at"] or "")
+            if published_at:
+                payload = replace(payload, published_at=published_at)
             item = build_item(payload, author=author)
         except (SurfaceError, ValueError):
             # One unrenderable material must not empty the feed: Dzen would read

@@ -30,6 +30,8 @@ import logging
 import threading
 import uuid
 from collections import OrderedDict, deque
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -133,6 +135,9 @@ class AdaptationJob:
     actor: str
     surface_ids: list[str]
     labels: dict[str, str]
+    # Whose material is being adapted: the worker enters their context, so the
+    # model call runs under their preset and the spend lands on their account.
+    owner_account_id: str | None = None
     status: str = ADAPTATION_PENDING
     done: int = 0
     current_surface_id: str = ""
@@ -263,6 +268,13 @@ def reader_archive_url(
     return f"{url}#{fragment}" if fragment else url
 
 
+def _no_owner_context(owner_account_id: str | None, *, budget: bool = True):  # pragma: no cover - replaced by the facade
+    """The context this service uses when nobody wired one: no owner, no change."""
+
+    del owner_account_id, budget
+    return nullcontext()
+
+
 class SurfaceService:
     """Everything about publishing to Telegram, Dzen and MAX.
 
@@ -278,10 +290,19 @@ class SurfaceService:
         *,
         generation_lock: threading.RLock | None = None,
         jobs: JobRegistry | None = None,
+        default_owner: Callable[[], str | None] = lambda: None,
+        owner_generation: Callable[..., AbstractContextManager[None]] = _no_owner_context,
     ) -> None:
         self.settings = settings
         self.db = db
         self.generator = generator
+        # Whose channel a row with no owner is, and whose material the site's is:
+        # the administrator. A callable, resolved per call, because the account
+        # does not exist yet when this is constructed.
+        self.default_owner = default_owner
+        # Enters the owner of the material before a model call: their preset and
+        # their account on the bill. An adaptation is a paid call like any other.
+        self.owner_generation = owner_generation
         # The console's progress registry (`app/job_progress.py`); a manual
         # "adapt" is one job in it, keyed by material and surface.
         self.jobs = jobs
@@ -490,11 +511,13 @@ class SurfaceService:
         )
 
     @synchronized
-    def list_accounts(self) -> list[dict[str, Any]]:
+    def list_accounts(self, owner_account_id: str | None = None) -> list[dict[str, Any]]:
+        """This owner's channels. Nobody sees anybody else's, the administrator included."""
+
         rows = self.db.conn.execute(
             "SELECT * FROM surface_accounts ORDER BY kind ASC, title ASC"
         ).fetchall()
-        return [self.serialize_account(row) for row in rows]
+        return [self.serialize_account(row) for row in self._owned_rows(rows, owner_account_id)]
 
     def serialize_account(self, row: Any) -> dict[str, Any]:
         """The public shape of a surface account.
@@ -538,6 +561,7 @@ class SurfaceService:
         config: dict[str, str],
         secrets: dict[str, str] | None,
         actor: str,
+        owner_account_id: str | None = None,
     ) -> dict[str, Any]:
         """Create or update a surface, sealing any credential that came with it.
 
@@ -698,6 +722,66 @@ class SurfaceService:
     def _entity_row(self, entity_kind: str, entity_key: str) -> Any:
         return load_material(self.db.conn, entity_kind, entity_key)
 
+    # -- owners --------------------------------------------------------------
+    #
+    # A channel belongs to whoever attached it, a material to whoever owns it,
+    # and the two must match for one to reach the other. That is invariant I-3
+    # of the owner model, and it is the one invariant whose failure cannot be
+    # undone by a deploy: a message in somebody else's channel stays sent.
+    # So it is checked where a publication is armed *and* again inside the
+    # dispatcher, under `db.lock`, for a row that reached the table another way.
+
+    def owner_of_surface(self, row: Any) -> str | None:
+        """Whose channel this is. A row from before the owner model is the site's."""
+
+        if row is None:
+            return None
+        try:
+            owner = row["owner_account_id"]
+        except (IndexError, KeyError):
+            owner = None
+        return str(owner) if owner else self.default_owner()
+
+    def owner_of_material(self, entity_kind: str, entity_key: str) -> str | None:
+        """Whose material this is, by the same rule."""
+
+        row = self._entity_row(entity_kind, entity_key)
+        if row is None:
+            return self.default_owner()
+        try:
+            owner = row["owner_account_id"]
+        except (IndexError, KeyError):
+            owner = None
+        return str(owner) if owner else self.default_owner()
+
+    def _owned_rows(self, rows: list[Any], owner_account_id: str | None) -> list[Any]:
+        wanted = owner_account_id or self.default_owner()
+        return [row for row in rows if self.owner_of_surface(row) == wanted]
+
+    def account_of_owner(self, surface_id: str, owner_account_id: str | None) -> Any:
+        """The surface, if it is this owner's; otherwise `None`.
+
+        A channel of somebody else's does not exist for them -- the callers turn
+        this into `ValueError("surface not found")`, which the transport answers
+        with 404. Naming a channel that is not yours must not confirm that it is
+        anybody's.
+        """
+
+        row = self.account(surface_id)
+        if row is None:
+            return None
+        wanted = owner_account_id or self.default_owner()
+        return row if self.owner_of_surface(row) == wanted else None
+
+    def _ensure_own_surface(self, surface_id: str, entity_kind: str, entity_key: str) -> Any:
+        """The surface, if the material may go to it. Invariant I-3, arming side."""
+
+        owner = self.owner_of_material(entity_kind, entity_key)
+        row = self.account_of_owner(surface_id, owner)
+        if row is None:
+            raise ValueError("surface not found")
+        return row
+
     def _ensure_publishable(self, entity_kind: str, entity_key: str) -> Any:
         """The material row, or a `ValueError` naming why it may not go out.
 
@@ -778,10 +862,14 @@ class SurfaceService:
         spec = SURFACE_KINDS.get(str(row["kind"]))
         if spec is None or not spec.shares_version_with:
             return None
-        return self.db.conn.execute(
+        candidates = self.db.conn.execute(
             "SELECT * FROM surface_accounts WHERE kind = ? AND enabled = 1 ORDER BY title, surface_id",
             (spec.shares_version_with,),
-        ).fetchone()
+        ).fetchall()
+        # Within one owner: the administrator's Telegram channel does not hold
+        # the version of a moderator's MAX channel, and never writes into it.
+        owned = self._owned_rows(candidates, self.owner_of_surface(row))
+        return owned[0] if owned else None
 
     def _resolve_body(
         self, row: Any, entity_kind: str, entity_key: str, entity: Any
@@ -964,13 +1052,17 @@ class SurfaceService:
 
         with self.db.lock:
             self.ensure_own_version(surface_id)
-            row = self.account(surface_id)
+            row = self._ensure_own_surface(surface_id, entity_kind, entity_key)
             spec = spec_for(str(row["kind"]))
             payload = self.build_payload(row, entity_kind, entity_key)
             entity = self._entity_row(entity_kind, entity_key)
             canonical = str(entity["body_ru"])
 
-        with self._adapt_call, job_progress(
+        # The owner of the material pays for its adaptation and it runs under
+        # their preset, whoever pressed «Адаптировать» -- and a spent month stops
+        # it here, before the call, with the message landing on the job.
+        with self.owner_generation(self.owner_of_material(entity_kind, entity_key)), \
+                self._adapt_call, job_progress(
             self.jobs, "surface_adapt", f"{entity_kind}/{entity_key}/{surface_id}",
             STAGES_SURFACE_ADAPT, provider=str(self.generator.resolve_content_provider()),
             rounds=int(self.settings.messenger_editorial_review_max_rounds),
@@ -995,17 +1087,20 @@ class SurfaceService:
 
     # -- automatic adaptation ------------------------------------------------
 
-    def adaptation_targets(self) -> list[tuple[str, str]]:
-        """`(surface_id, label)` of every enabled surface that carries its own version.
+    def adaptation_targets(self, owner_account_id: str | None = None) -> list[tuple[str, str]]:
+        """`(surface_id, label)` of this owner's enabled surfaces that carry their own version.
 
         A follower of a shared version (MAX next to an enabled Telegram) is
         left out: adapting the holder is adapting it.
         """
 
-        rows = self.db.conn.execute(
-            "SELECT * FROM surface_accounts WHERE enabled = 1 "
-            "ORDER BY CASE kind WHEN 'telegram' THEN 0 WHEN 'max' THEN 1 ELSE 2 END, kind, title"
-        ).fetchall()
+        rows = self._owned_rows(
+            self.db.conn.execute(
+                "SELECT * FROM surface_accounts WHERE enabled = 1 "
+                "ORDER BY CASE kind WHEN 'telegram' THEN 0 WHEN 'max' THEN 1 ELSE 2 END, kind, title"
+            ).fetchall(),
+            owner_account_id,
+        )
         targets: list[tuple[str, str]] = []
         for row in rows:
             if self._version_holder(row) is not None:
@@ -1034,7 +1129,8 @@ class SurfaceService:
 
         if not self.settings.surfaces_enabled or not self.settings.surface_auto_adapt:
             return None
-        targets = self.adaptation_targets()
+        owner = self.owner_of_material(entity_kind, entity_key)
+        targets = self.adaptation_targets(owner)
         if not targets:
             return None
         job = AdaptationJob(
@@ -1043,6 +1139,7 @@ class SurfaceService:
             actor=actor,
             surface_ids=[surface_id for surface_id, _label in targets],
             labels=dict(targets),
+            owner_account_id=owner,
         )
         with self._adapt_state:
             self._adapt_jobs[(entity_kind, entity_key)] = job
@@ -1317,10 +1414,13 @@ class SurfaceService:
         # The surface that holds the shared version comes before the ones that
         # follow it, so the console reads top-down: Telegram, then MAX which
         # says "same text as Telegram", then the rest.
-        rows = self.db.conn.execute(
-            "SELECT surface_id FROM surface_accounts WHERE enabled = 1 "
-            "ORDER BY CASE kind WHEN 'telegram' THEN 0 WHEN 'max' THEN 1 ELSE 2 END, kind, title"
-        ).fetchall()
+        rows = self._owned_rows(
+            self.db.conn.execute(
+                "SELECT * FROM surface_accounts WHERE enabled = 1 "
+                "ORDER BY CASE kind WHEN 'telegram' THEN 0 WHEN 'max' THEN 1 ELSE 2 END, kind, title"
+            ).fetchall(),
+            self.owner_of_material(entity_kind, entity_key),
+        )
         return [self.describe(str(row["surface_id"]), entity_kind, entity_key) for row in rows]
 
     # -- scheduling ----------------------------------------------------------
@@ -1333,6 +1433,7 @@ class SurfaceService:
         """Arm a surface's own moment. `None` means "as soon as the next pass runs"."""
 
         self._ensure_publishable(entity_kind, entity_key)
+        self._ensure_own_surface(surface_id, entity_kind, entity_key)
         row = self._ensure_record(surface_id, entity_kind, entity_key)
         if str(row["state"]) == STATE_CLAIMED:
             # The dispatcher is mid-send. Overwriting the row here used to turn
@@ -1492,8 +1593,19 @@ class SurfaceService:
         self.db.conn.commit()
 
     def _prepare_dispatch(self, record: Any) -> tuple[Any, Any, Any]:
+        entity_kind = str(record["entity_kind"])
+        entity_key = str(record["entity_key"])
         with self.db.lock:
-            self._ensure_publishable(str(record["entity_kind"]), str(record["entity_key"]))
+            self._ensure_publishable(entity_kind, entity_key)
+            # Invariant I-3, the second place: a row that pairs one owner's
+            # material with another's channel is refused here, before the
+            # publisher exists. Not retryable -- a retry would send it.
+            owner = self.owner_of_material(entity_kind, entity_key)
+            crossed = self.account_of_owner(str(record["surface_id"]), owner) is None
+        if crossed:
+            raise SurfaceError(
+                "материал и поверхность принадлежат разным владельцам — публикация отменена"
+            )
         account = self.account(str(record["surface_id"]))
         if account is None:
             raise SurfaceError("поверхность удалена")

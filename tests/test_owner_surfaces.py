@@ -144,7 +144,6 @@ def _approved(service: AINewsService, sample_raw_items, owner: str | None, post_
 # --- T-S1: a foreign surface does not exist for this material ---------------------
 
 
-@pytest.mark.xfail(strict=True, reason="owner-surfaces-v1 T4: the arming path checks I-3")
 def test_a_foreign_surface_cannot_be_armed(
     surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str
 ) -> None:
@@ -178,7 +177,6 @@ def test_a_foreign_surface_cannot_be_armed(
     ).fetchone()[0] == 0
 
 
-@pytest.mark.xfail(strict=True, reason="owner-surfaces-v1 T4: the dispatcher checks I-3 again")
 def test_a_crossed_row_is_refused_by_the_dispatcher(
     surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str, publisher
 ) -> None:
@@ -213,7 +211,6 @@ def test_a_crossed_row_is_refused_by_the_dispatcher(
 # --- T-S2: what a material's surfaces are ----------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="owner-surfaces-v1 T4: targets and описания by owner")
 def test_only_the_owners_surfaces_are_offered(
     surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str
 ) -> None:
@@ -229,15 +226,19 @@ def test_only_the_owners_surfaces_are_offered(
 
     assert described_theirs == {surfaces["their_telegram"], surfaces["their_max"]}
     assert described_mine == {surfaces["admin_telegram"], surfaces["admin_max"]}
+    # MAX follows the Telegram channel *of its own owner*, so only the holder is
+    # a target -- adapting it adapts both.
     assert {surface_id for surface_id, _ in surface_service.surfaces.adaptation_targets(moderator_id)} == {
-        surfaces["their_telegram"], surfaces["their_max"],
+        surfaces["their_telegram"],
+    }
+    assert {surface_id for surface_id, _ in surface_service.surfaces.adaptation_targets()} == {
+        surfaces["admin_telegram"],
     }
 
 
 # --- T-S3: who holds a shared version --------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="owner-surfaces-v1 T4: the version holder is of the same owner")
 def test_a_shared_version_is_held_within_one_owner(
     surface_service: AINewsService, surfaces, moderator_id: str
 ) -> None:
