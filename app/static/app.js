@@ -8390,6 +8390,131 @@ function syncUsageRangeFields(period) {
   });
 }
 
+// --- the monthly ceiling -------------------------------------------------
+//
+// One card per owner: what the month has cost, what is left of the limit, and
+// what the total does not include -- a currency with no stored rate is money,
+// not zero, so it is named rather than folded in. The administrator sets the
+// limit of whoever the selector is on, and the one exchange rate the service
+// converts dollars with (`app/budget.py`).
+
+let budgetState = null;
+
+function renderBudget() {
+  const card = document.getElementById("usageBudgetCard");
+  const figures = document.getElementById("usageBudgetFigures");
+  const note = document.getElementById("usageBudgetNote");
+  if (!card || !figures) return;
+  card.classList.toggle("hidden", !budgetState);
+  if (!budgetState) return;
+  const limit = budgetState.limit_rub;
+  figures.textContent = limit
+    ? t("usage.budget.figures", {
+        spent: formatMoney(budgetState.spent_rub),
+        limit: formatMoney(limit),
+        remaining: formatMoney(budgetState.remaining_rub),
+      })
+    : t("usage.budget.noLimit", { spent: formatMoney(budgetState.spent_rub) });
+  const parts = [];
+  if (budgetState.exhausted) parts.push(t("usage.budget.exhausted"));
+  const unconverted = Object.entries(budgetState.unconverted || {});
+  if (unconverted.length) {
+    parts.push(
+      t("usage.budget.unconverted", {
+        amounts: unconverted.map(([currency, value]) => `${formatMoney(value)} ${currency}`).join(", "),
+      }),
+    );
+  }
+  if (budgetState.unpriced_calls) {
+    parts.push(t("usage.budget.unpriced", { count: budgetState.unpriced_calls }));
+  }
+  const fx = budgetState.fx || {};
+  if (fx.usd_rub) parts.push(t("usage.budget.fx", { rate: fx.usd_rub, updated: formatDate(fx.updated_at) }));
+  if (note) {
+    note.textContent = parts.join(" · ");
+    note.classList.toggle("hidden", !parts.length);
+  }
+  const limitInput = document.getElementById("usageBudgetLimitInput");
+  if (limitInput && document.activeElement !== limitInput) limitInput.value = limit || "";
+  const fxInput = document.getElementById("usageBudgetFxInput");
+  if (fxInput && document.activeElement !== fxInput) fxInput.value = fx.usd_rub || "";
+}
+
+// Money arrives as a fixed-point string with six decimals -- exact, and unread-
+// able. Two decimals is what a person compares with a limit they typed.
+function formatMoney(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  const amount = Number(value);
+  return Number.isFinite(amount) ? amount.toFixed(2) : String(value);
+}
+
+async function loadBudget() {
+  if (!isModeratorAuthorized || ownerScopeIsAll()) {
+    budgetState = null;
+    renderBudget();
+    return;
+  }
+  try {
+    budgetState = await apiFetch("/api/moderation/budget");
+  } catch (_) {
+    // The tab is about spend; a budget that cannot be read must not empty it.
+    budgetState = null;
+  }
+  renderBudget();
+}
+
+function budgetOwnerId() {
+  // Whose limit the administrator is editing: the owner on the selector, and
+  // themselves when it says "my desk".
+  return ownerScope === OWNER_SCOPE_OWN || ownerScope === OWNER_SCOPE_ALL ? "" : ownerScope;
+}
+
+async function saveBudgetLimit(value) {
+  const owner = budgetOwnerId() || (budgetState && budgetState.account_id) || "";
+  if (!owner) {
+    showToast(t("usage.budget.pickOwner"), "error");
+    return;
+  }
+  try {
+    await apiFetch(`/api/admin/accounts/${owner}/budget`, {
+      method: "PUT",
+      body: JSON.stringify({ monthly_budget_rub: value }),
+    });
+    showToast(t("usage.budget.saved"), "success");
+    await loadBudget();
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
+function bindBudgetControls() {
+  const save = document.getElementById("usageBudgetSaveBtn");
+  const clear = document.getElementById("usageBudgetClearBtn");
+  const fxSave = document.getElementById("usageBudgetFxSaveBtn");
+  if (save) {
+    save.addEventListener("click", () => {
+      const input = document.getElementById("usageBudgetLimitInput");
+      void saveBudgetLimit((input && input.value.trim()) || "");
+    });
+  }
+  if (clear) clear.addEventListener("click", () => void saveBudgetLimit(null));
+  if (fxSave) {
+    fxSave.addEventListener("click", async () => {
+      const input = document.getElementById("usageBudgetFxInput");
+      try {
+        await apiFetch("/api/admin/budget/fx", {
+          method: "PUT",
+          body: JSON.stringify({ usd_rub: (input && input.value.trim()) || "" }),
+        });
+        showToast(t("usage.budget.fxSaved"), "success");
+        await loadBudget();
+      } catch (error) {
+        showToast(error.message, "error");
+      }
+    });
+  }
+}
+
 async function loadUsageSummary() {
   const seq = ++usageLoadSeq;
   const params = new URLSearchParams();
@@ -8500,6 +8625,7 @@ usageCurrentBtn.addEventListener("click", () => {
 });
 document.getElementById("tab-usage").addEventListener("click", () => {
   if (isModeratorAuthorized) void loadUsage();
+  if (isModeratorAuthorized) void loadBudget();
 });
 
 // --- Spend chart ---------------------------------------------------------------
@@ -9592,6 +9718,7 @@ async function bootstrap() {
   // Before the session check, so the controls are live by the time
   // `checkAuth` reveals the desk to a moderator who is already signed in.
   bindSurfaceControls();
+  bindBudgetControls();
   setupExpansions();
   setupTopBarShadow();
   setupMenu("deskMoreBtn", "deskMoreMenu");
@@ -9629,6 +9756,7 @@ async function reloadOwnedViews() {
   await loadLanguageQuota();
   await loadPipeline();
   await loadUsage();
+  await loadBudget();
 }
 
 bootstrap();

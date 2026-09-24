@@ -1240,6 +1240,39 @@ select.auth-input:disabled {
   line-height: 1.6;
 }
 
+/* Месячный лимит расходов владельца: цифры крупнее пояснений, блок
+   администратора — в строку, как остальные настройки кабинета. */
+.usage-budget {
+  margin: 0 0 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  padding: 14px 16px;
+  background: rgba(255, 253, 248, 0.6);
+}
+
+.usage-budget__title {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+
+.usage-budget__figures {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.usage-budget__note {
+  margin-top: 6px;
+}
+
+.usage-budget__admin {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  margin-top: 12px;
+}
+
 /* Чей материал: строка «выберите одного владельца» в выключённой форме и чип
    владельца на карточке очереди, когда администратор смотрит «Все владельцы».
    Оба — про принадлежность, поэтому набраны тише основного текста. */

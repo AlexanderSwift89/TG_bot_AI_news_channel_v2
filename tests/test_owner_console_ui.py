@@ -174,3 +174,49 @@ console.log(JSON.stringify({ remembered, blocked: readStoredOwnerScope() }));
     assert seen["remembered"] == "acc-42"
     # A browser that refuses storage still works; it just forgets the choice.
     assert seen["blocked"] == "own"
+
+
+# --- The budget card --------------------------------------------------------------
+
+
+def test_the_budget_card_is_in_the_spend_tab() -> None:
+    markup = fe.index()
+
+    assert 'id="usageBudgetCard"' in markup
+    assert 'id="usageBudgetFigures"' in markup
+    # The limit and the rate are the administrator's to set; the figures are
+    # read by whoever owns the material.
+    admin_block = markup[markup.index('id="usageBudgetAdmin"') - 120 : markup.index('id="usageBudgetAdmin"')]
+    assert "admin-only" in admin_block
+    for control in ("usageBudgetLimitInput", "usageBudgetSaveBtn", "usageBudgetClearBtn", "usageBudgetFxInput"):
+        assert f'id="{control}"' in markup, control
+
+
+def test_the_budget_keys_exist_in_both_languages() -> None:
+    dictionary = fe.i18n()
+
+    for key in (
+        "usage.budget.title", "usage.budget.figures", "usage.budget.noLimit",
+        "usage.budget.exhausted", "usage.budget.unconverted", "usage.budget.unpriced",
+        "usage.budget.fx", "usage.budget.saved", "usage.budget.pickOwner",
+    ):
+        assert dictionary.count(f'"{key}"') == 2, key
+
+
+def test_money_is_shown_to_the_kopeck_and_nothing_is_invented() -> None:
+    """The service sends exact fixed-point strings; a card reads to two decimals,
+    and an absent figure stays absent instead of becoming zero."""
+
+    script = fe.function_body(fe.script(), "function formatMoney(", "async function loadBudget(") + """
+console.log(JSON.stringify({
+  exact: formatMoney("300.500000"),
+  zero: formatMoney("0.000000"),
+  missing: formatMoney(null),
+  empty: formatMoney(""),
+  nonsense: formatMoney("n/a"),
+}));
+"""
+
+    seen = json.loads(fe.run_node(script))
+
+    assert seen == {"exact": "300.50", "zero": "0.00", "missing": "—", "empty": "—", "nonsense": "n/a"}

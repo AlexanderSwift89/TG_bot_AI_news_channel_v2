@@ -790,6 +790,28 @@
           <h2 class="title" data-i18n="usage.title">Расходы на генерацию</h2>
           <span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="usageLedeTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="usageLedeTip"><p class="md-tooltip__text" id="usageLede" data-i18n="usage.lede">Токены и обложки. Суммы — в валюте провайдера: DeepSeek в долларах, GigaChat и Alice AI ART в рублях.</p></div></span>
         </div>
+        <!-- Месячный лимит владельца: сколько потрачено, сколько осталось, что не
+             попало в итог. Администратор здесь же задаёт лимит выбранного владельца
+             и курс USD → RUB (`owner-budget-v1`). -->
+        <section class="usage-budget hidden" id="usageBudgetCard" aria-labelledby="usageBudgetTitle">
+          <h3 class="usage-budget__title" id="usageBudgetTitle" data-i18n="usage.budget.title">Месячный лимит</h3>
+          <p class="usage-budget__figures" id="usageBudgetFigures" role="status"></p>
+          <p class="provider-hint usage-budget__note hidden" id="usageBudgetNote" role="status"></p>
+          <div class="usage-budget__admin admin-only hidden" id="usageBudgetAdmin">
+            <label class="publish-time-unit">
+              <span class="label" data-i18n="usage.budget.limitField">Лимит на месяц, ₽</span>
+              <input class="auth-input" id="usageBudgetLimitInput" type="text" inputmode="decimal"
+                     data-i18n-placeholder="usage.budget.limitPlaceholder" placeholder="без лимита" />
+            </label>
+            <button class="btn approve" id="usageBudgetSaveBtn" type="button" data-i18n="usage.budget.save">Сохранить лимит</button>
+            <button class="btn" id="usageBudgetClearBtn" type="button" data-i18n="usage.budget.clear">Снять лимит</button>
+            <label class="publish-time-unit">
+              <span class="label" data-i18n="usage.budget.fxField">Курс USD → RUB</span>
+              <input class="auth-input" id="usageBudgetFxInput" type="text" inputmode="decimal" />
+            </label>
+            <button class="btn" id="usageBudgetFxSaveBtn" type="button" data-i18n="usage.budget.fxSave">Сохранить курс</button>
+          </div>
+        </section>
         <div class="usage-tiles" id="usageTiles" role="group" data-i18n-aria="usage.tilesAria" aria-label="Период"></div>
         <div class="week-nav usage-period-nav">
           <button class="btn" id="usagePrevBtn" type="button" data-i18n-aria="usage.period.prevAria" aria-label="Предыдущий период">

@@ -9,7 +9,7 @@
       Проверка: `tests/test_owner_console_ui.py`, `test_frontend_gates.py`, `test_material_console_gates.py`.
 - [x] T2. Панели поверхностей: снять `admin-only` с `opsSurfacesPanel` и `surfaceAdminBox`; дайджест →
       `entity_key = item.digest_id`. Роль 9. Проверка: `test_surface_ui.py`, `test_weekly_digest_ui.py`.
-- [ ] T3. Карточка бюджета `#usageBudgetCard`; администраторский блок лимита и курса; рендер `by_actor` прежний. Роль 9.
+- [x] T3. Карточка бюджета `#usageBudgetCard`; администраторский блок лимита и курса; рендер `by_actor` прежний. Роль 9.
       Проверка: новые UI-тесты, `test_api_error_ui.py`.
 - [ ] T4. Тумблер «Автовыпуск по расписанию» в `opsPublishTimePanel`; строка состояния по `daily_schedule_enabled`;
       «владелец: …» при просмотре администратором. Роль 9. Проверка: `test_job_progress_ui.py`, новые.
