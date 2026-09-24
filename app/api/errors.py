@@ -35,6 +35,10 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
     # a moderator's never does (`openspec/specs/product-decisions.md`, 7).
     (lambda d: d.startswith("site publication is available"), status.HTTP_409_CONFLICT, "site_not_allowed"),
     (lambda d: d.startswith("surface publication is claimed"), status.HTTP_409_CONFLICT, "publication_claimed"),
+    # `UNIQUE(kind, title)` is service-wide, so the holder may be another owner.
+    # A conflict rather than a validation error: the title is well formed and
+    # becomes free again when that channel is renamed or removed.
+    (lambda d: d == "surface title is already taken", status.HTTP_409_CONFLICT, "surface_title_taken"),
     (lambda d: d.startswith("week_key must"), status.HTTP_422_UNPROCESSABLE_CONTENT, "week_key_invalid"),
     (lambda d: d.startswith("publish time must") or d.startswith("publish time has"), status.HTTP_422_UNPROCESSABLE_CONTENT, "publish_time_invalid"),
     (lambda d: d == "publication has no scheduled publish time", status.HTTP_409_CONFLICT, "no_scheduled_time"),

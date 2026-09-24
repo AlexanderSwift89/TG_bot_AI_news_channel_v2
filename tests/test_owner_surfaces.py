@@ -373,6 +373,42 @@ def test_a_surface_belongs_to_whoever_created_it(
     ).status_code == 403
 
 
+def test_a_title_another_owner_took_is_a_refusal_and_not_a_crash(
+    surface_settings, surface_service: AINewsService, surfaces, moderator_id: str, sign_in
+) -> None:
+    """The title of a surface is unique across the service, and the platform
+    stage did not rebuild that constraint (plan R7, §1.1 of the deployment
+    guide). So two owners will collide -- and the second one must be told, not
+    handed a 500: `sqlite3.IntegrityError` is not a `ValueError`, so nothing in
+    the transport would classify it.
+
+    What the refusal may not do is name the channel: the asker learns that this
+    title is unavailable, which they need, and nothing about whose it is.
+    """
+
+    app = build_app(settings=surface_settings, service=surface_service)
+    theirs = TestClient(app)
+    sign_in(theirs, "editor.two", MODERATOR_PASSWORD)
+
+    taken = theirs.post(
+        "/api/surfaces",
+        json={
+            "kind": "telegram", "title": "@admin_channel", "enabled": True,
+            "config": {"chat_id": "@admin_channel"}, "secrets": {"bot_token": "t"},
+        },
+    )
+
+    assert taken.status_code == 409, taken.text
+    assert taken.json()["code"] == "surface_title_taken"
+    # Nothing was created, and the administrator's row is untouched.
+    assert surface_service.db.conn.execute(
+        "SELECT COUNT(*) FROM surface_accounts WHERE title = '@admin_channel'"
+    ).fetchone()[0] == 1
+    assert surface_service.db.conn.execute(
+        "SELECT owner_account_id FROM surface_accounts WHERE title = '@admin_channel'"
+    ).fetchone()[0] == str(surface_service.admin_account_id)
+
+
 # --- T-S7: the dispatcher serves everybody ---------------------------------------
 
 
