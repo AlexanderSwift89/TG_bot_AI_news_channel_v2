@@ -67,6 +67,9 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   без замка вызывающего, берёт `self.lock` сам (образцы — `insert_security_event`,
   `load_active_session`); кэш выражений выключен (`cached_statements=0`) — иначе параллельный
   поиск сессии отдавал строку чужой учётной записи (`tests/test_session_concurrency.py`).
+- Всплывающий слой кабинета (подсказка, меню) закрыт — значит `display: none`/`hidden`, а не
+  прозрачность: прозрачный блок перехватывает наведение и клики элементов под ним. Подсказки
+  живут в `<body>` и ставятся `chooseFloatingPlacement` (`tests/test_floating_ui.py`).
 - Переводы строк пофайловые: часть файлов CRLF (`git ls-files --eol`). Не нормализовать «заодно»;
   скриптовые правки писать байтами, не `write_text`.
 - Опровергнутое прошлыми ревью не поднимать заново: `docs/review/findings/stage1.1/00-registry.md`,

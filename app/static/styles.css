@@ -285,10 +285,19 @@ body {
 
 .session-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-self: end;
   gap: 8px;
+  min-width: 0;
 }
+
+/* The owner selector gives way; the role and "Sign out" do not. Every
+   `.auth-btn` clips (`overflow: hidden`), and a flex item that clips may
+   shrink below its text: "Sign out" did, cut to "Выйт" on every width. */
+.session-bar > .auth-state,
+.session-bar > .auth-btn { flex: none; }
+.session-bar > select.auth-input { width: auto; flex: 0 1 auto; min-width: 0; max-width: 100%; }
 
 .auth-dialog {
   width: min(420px, calc(100vw - 32px));
@@ -1992,24 +2001,28 @@ input.auth-input:disabled {
    tab renders its own list with that same class. */
 .queue-datebar {
   margin-bottom: 14px;
-  padding: 12px 14px;
+  padding: 12px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface-2);
 }
 
+/* Arrows and the date share one row even in the narrowest sidebar (300 px
+   at 1100-1300 px screens, a 215 px row): the field keeps the 120 px a whole
+   date needs ("24.09.2026" and the picker icon), and the arrows no longer
+   wrap -- the right one used to drop to a row of its own. */
 .queue-datebar-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-wrap: wrap;
 }
 
 .queue-datebar-row input.auth-input {
-  flex: 1 1 130px;
-  min-width: 128px;
+  flex: 1 1 120px;
+  min-width: 120px;
   font-size: 14px;
-  padding: 8px 10px;
+  padding: 8px;
   min-height: 40px;
 }
 
@@ -2629,6 +2642,10 @@ button.usage-badge.has-tip { cursor: pointer; }
 
 .usage-chart-field .label { margin-bottom: 0; }
 .usage-chart-field .auth-input { min-width: 0; padding: 6px 10px; font-size: 13px; }
+/* A select draws its chevron in the right padding (`select.auth-input`); the
+   compact padding above ran the value under it ("По месяцам", model ids). */
+.usage-chart-field select.auth-input { padding-right: 36px; }
+#usageChartBucket { min-width: 8rem; }
 
 .usage-chart-stage {
   position: relative;
@@ -2714,11 +2731,17 @@ button.usage-badge.has-tip { cursor: pointer; }
   cursor: pointer;
   font-size: 13px;
   font-weight: 700;
+  /* A 44 px target (guide §9); the bare line was 18 px tall. */
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 13px 0;
 }
 
+/* As many columns as fit at 11rem: one in the sidebar, where two columns
+   cut the model names to 110 px, and three or four on a wide single column. */
 .usage-rate-fields {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr));
   gap: 8px 10px;
   margin: 10px 0;
 }
@@ -2729,10 +2752,6 @@ button.usage-badge.has-tip { cursor: pointer; }
   .usage-chart-range { width: 100%; }
   .usage-chart-range .usage-chart-field { flex: 1 1 140px; }
   #usageChartCanvas { height: 220px; }
-}
-
-@media (max-width: 390px) {
-  .usage-rate-fields { grid-template-columns: 1fr; }
 }
 
 /* ---------------------------------------------------------------------------
@@ -2843,7 +2862,6 @@ button.usage-badge.has-tip { cursor: pointer; }
 .md-icon-btn {
   position: relative;
   isolation: isolate;
-  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2860,6 +2878,7 @@ button.usage-badge.has-tip { cursor: pointer; }
   content: "";
   position: absolute;
   inset: 0;
+  border-radius: inherit;
   background: currentColor;
   opacity: 0;
   pointer-events: none;
@@ -2869,7 +2888,9 @@ button.usage-badge.has-tip { cursor: pointer; }
 .md-icon-btn:focus-visible::before { opacity: var(--md-sys-state-focus); }
 .md-icon-btn:active:not(:disabled)::before { opacity: var(--md-sys-state-pressed); }
 .md-icon-btn svg { width: 24px; height: 24px; }
-/* The 48 px touch target Material asks for, without growing the 40 px circle. */
+/* The 48 px touch target Material asks for, without growing the 40 px circle.
+   It only works because the button does not clip: with `overflow: hidden`
+   (as it had) the ring was cut off and the target stayed the circle. */
 .md-icon-btn::after { content: ""; position: absolute; inset: -4px; }
 
 /* Cards -------------------------------------------------------------------- */
@@ -3239,6 +3260,9 @@ button.usage-badge.has-tip { cursor: pointer; }
   box-shadow: var(--md-sys-elevation-3);
 }
 .md-menu[hidden] { display: none; }
+/* Opened near the bottom of the screen, the menu drops upwards instead of
+   below the fold (`setupMenu`). */
+.md-menu.is-above { top: auto; bottom: calc(100% + 4px); }
 .md-menu__item {
   display: flex;
   align-items: center;
@@ -3273,24 +3297,36 @@ button.usage-badge.has-tip { cursor: pointer; }
 
 /* Tooltip ------------------------------------------------------------------ */
 
+/* A closed tooltip is not rendered at all. It used to be only transparent:
+   a 320 px box still laid out over the controls under it and still
+   hit-tested, so a pointer on "Generate" opened the explanation on top of
+   the button and the click landed on the text. The script (`setupTooltips`)
+   moves every tooltip to <body> and places the open one in viewport
+   coordinates where it hides the fewest controls (`chooseFloatingPlacement`):
+   no card clips it, no section header paints over it. */
 .md-tooltip-anchor { position: relative; display: inline-flex; }
 .md-tooltip {
-  position: absolute;
+  display: none;
+  position: fixed;
   z-index: 40;
-  top: calc(100% + 6px);
-  left: 50%;
-  transform: translateX(-50%);
-  max-width: min(320px, calc(100vw - 32px));
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
   width: max-content;
+  max-width: min(320px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
   margin: 0;
   padding: 6px 8px;
   border-radius: var(--md-sys-shape-extra-small);
   background: var(--md-sys-color-inverse-surface);
   color: var(--md-sys-color-inverse-on-surface);
   font: var(--md-sys-typescale-body-small);
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
+  text-align: left;
+}
+.md-tooltip.is-open {
+  display: block;
+  animation: md-tooltip-in var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-emphasized-decelerate);
 }
 .md-tooltip--rich {
   padding: 12px 16px;
@@ -3299,21 +3335,16 @@ button.usage-badge.has-tip { cursor: pointer; }
   color: var(--md-sys-color-on-surface-variant);
   font: var(--md-sys-typescale-body-medium);
   box-shadow: var(--md-sys-elevation-2);
-  text-align: left;
-  pointer-events: auto;
-  left: auto;
-  right: 0;
-  transform: none;
 }
 .md-tooltip--rich .md-tooltip__title {
   margin: 0 0 4px;
   font: var(--md-sys-typescale-title-small);
   color: var(--md-sys-color-on-surface);
 }
-.md-tooltip-anchor:hover > .md-tooltip,
-.md-tooltip-anchor:focus-within > .md-tooltip,
-.md-tooltip.is-open { opacity: 1; }
-.md-tooltip[hidden] { display: none; }
+@keyframes md-tooltip-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
 
 /* Tabs --------------------------------------------------------------------- */
 
@@ -3389,8 +3420,11 @@ a:focus-visible, summary:focus-visible, dialog:focus-visible, [tabindex]:focus-v
 }
 .md-section-head .title { margin-bottom: 0; }
 .md-tooltip__text { margin: 0; }
+.md-tooltip__text + .md-tooltip__text { margin-top: 8px; }
 .md-tooltip-trigger { width: 32px; height: 32px; }
 .md-tooltip-trigger svg { width: 20px; height: 20px; }
+/* A 32 px icon with the 44 px target the guide asks for (§9). */
+.md-tooltip-trigger::after { inset: -6px; }
 
 /* Inside the action box the panels sit flush; the groups they hold keep
    their own padding, so the panel body adds none. */
@@ -3619,8 +3653,17 @@ select.auth-input {
 .lang-btn { border-radius: var(--md-sys-shape-full); font: var(--md-sys-typescale-label-medium); padding: 6px 12px; min-height: 30px; }
 .chip, .auth-state { font: var(--md-sys-typescale-label-medium); letter-spacing: 0.04em; }
 
-/* Tabs: primary tabs with the 3 px indicator. */
-.tabs { gap: 0; border-bottom: 1px solid var(--md-sys-color-outline-variant); }
+/* Tabs: primary tabs with the 3 px indicator. The strip scrolls sideways
+   only: the indicator used to hang 1 px below the tabs, onto the border,
+   and that pixel was an overflow -- Windows drew a vertical scrollbar inside
+   the strip. The line is an inset shadow now, and the indicator covers it
+   from inside. */
+.tabs {
+  gap: 0;
+  overflow-y: hidden;
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 var(--md-sys-color-outline-variant);
+}
 .tab {
   position: relative;
   isolation: isolate;
@@ -3641,7 +3684,10 @@ select.auth-input {
 }
 .tab:hover::before { opacity: var(--md-sys-state-hover); }
 .tab.active { color: var(--md-sys-color-primary); }
-.tab.active::after { left: 16px; right: 16px; background: var(--md-sys-color-primary); }
+.tab.active::after { left: 16px; right: 16px; bottom: 0; background: var(--md-sys-color-primary); }
+/* The strip clips what sticks out of it, the focus ring included: drawn
+   inside the tab, it stays whole. */
+.tab:focus-visible { outline-offset: -3px; }
 
 /* Cards: the material's card is elevated, the sidebar's is filled, the
    queue's items are outlined. */
@@ -3724,12 +3770,34 @@ aside.card .buttons, aside.card .notice, aside.card .queue-datebar { background:
   .topbar, .topbar.is-moderator { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; }
   .topbar .brand { grid-column: 1 / -1; }
   .topbar .lang-switch { justify-self: end; }
-  .topbar.is-moderator .session-bar { grid-column: 1 / -1; justify-self: start; }
-  /* The date bar keeps one row: arrows, the date, "Today" -- not four
-     full-width buttons stacked. */
+  .topbar.is-moderator .session-bar { grid-column: 1 / -1; justify-self: stretch; }
+  /* The week and period arrows are 44 px circles on a phone. The 14 px side
+     padding of the component block (written later, equal weight) beat the
+     phone's `padding: 0` and left the icon 14 px of room: shaved at both sides. */
+  .week-nav .btn:not(.usage-current-btn) { padding: 0; }
+  /* The administrator's owner selector takes its own line; the role and
+     "Sign out" follow on the next, whole. */
+  .session-bar > select.auth-input { flex: 1 1 100%; }
+  /* The date bar: arrows and the date on one row, "Today" beside them when
+     there is room and under them when there is not. Squeezing the field to
+     fit "Today" in cut the year off ("24.09.20"); at 16 px (below) a whole
+     date needs 136 px. */
   .queue-datebar-row .queue-date-step { width: 40px; flex: 0 0 40px; }
-  .queue-datebar-row input.auth-input { flex: 1 1 100px; min-width: 0; }
-  .queue-datebar-row .queue-date-today { flex: 0 0 auto; width: auto; }
+  .queue-datebar-row input.auth-input { flex: 1 1 136px; min-width: 136px; }
+  .queue-datebar-row .queue-date-today { flex: 1 0 auto; width: auto; }
+  /* A topic's identifier and its delete button stack: a full-width button
+     beside the field squeezed the field to a hundred pixels and ran over it. */
+  .topic-row-head { flex-direction: column; align-items: stretch; }
+  .topic-row-head .btn { margin-top: 0; }
+  /* iOS Safari zooms into a focused field whose text is under 16 px and
+     leaves the page zoomed; the dense fields of the desktop layout take the
+     body size on a phone. */
+  .auth-input,
+  select.auth-input,
+  .queue-datebar-row input.auth-input,
+  .usage-chart-field .auth-input,
+  .topic-slug-field .auth-input,
+  .edit-field textarea.edit-body { font-size: 16px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

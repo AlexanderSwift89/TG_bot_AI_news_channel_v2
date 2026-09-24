@@ -725,6 +725,14 @@ function setupMenu(buttonId, menuId) {
   function open() {
     menu.hidden = false;
     button.setAttribute("aria-expanded", "true");
+    // Opened low on the screen -- a phone, the decision buttons under the
+    // text -- the menu drops upwards when that side has more room, instead
+    // of below the fold where the first item's focus would scroll the page.
+    menu.classList.remove("is-above");
+    const anchor = button.getBoundingClientRect();
+    const roomBelow = window.innerHeight - anchor.bottom - FLOATING_GAP;
+    const roomAbove = anchor.top - FLOATING_GAP;
+    menu.classList.toggle("is-above", menu.offsetHeight > roomBelow && roomAbove > roomBelow);
     const first = items()[0];
     if (first) first.focus();
   }
@@ -762,29 +770,238 @@ function setupMenu(buttonId, menuId) {
   });
 }
 
-// Rich tooltips open on hover and focus by CSS; a tap toggles them (there
-// is no hover on a phone) and `Esc` closes whatever is open.
+// Where a floating box opens next to its anchor. Pure -- rectangles in, a
+// position out -- so the rule runs under node (`tests/test_floating_ui.py`).
+// The info icons sit at the end of section headers, and what they explain
+// is the section below: above the icon comes first, so the explanation
+// does not cover the controls it is about. Among the placements that stay
+// inside the viewport and off the anchor, the one hiding the fewest
+// controls wins -- each control counts by the share of it covered, so a
+// hidden button weighs one whatever its size; a tie keeps the order below.
+const FLOATING_GAP = 8;
+const FLOATING_MARGIN = 16;
+const FLOATING_PLACEMENTS = ["above-end", "below-end", "start", "above-start", "below-start", "end"];
+
+function floatingRect(placement, anchor, size, viewport) {
+  const clampX = (x) => Math.max(FLOATING_MARGIN, Math.min(x, viewport.width - FLOATING_MARGIN - size.width));
+  const clampY = (y) => Math.max(FLOATING_MARGIN, Math.min(y, viewport.height - FLOATING_MARGIN - size.height));
+  const above = anchor.top - FLOATING_GAP - size.height;
+  const below = anchor.bottom + FLOATING_GAP;
+  const [left, top] = {
+    "above-end": [clampX(anchor.right - size.width), above],
+    "below-end": [clampX(anchor.right - size.width), below],
+    "above-start": [clampX(anchor.left), above],
+    "below-start": [clampX(anchor.left), below],
+    start: [anchor.left - FLOATING_GAP - size.width, clampY(anchor.top)],
+    end: [anchor.right + FLOATING_GAP, clampY(anchor.top)],
+  }[placement];
+  return { left, top, right: left + size.width, bottom: top + size.height };
+}
+
+function overlapArea(a, b) {
+  const width = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+  const height = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  return width > 0 && height > 0 ? width * height : 0;
+}
+
+function floatingFits(rect, anchor, viewport) {
+  return rect.left >= FLOATING_MARGIN
+    && rect.top >= FLOATING_MARGIN
+    && rect.right <= viewport.width - FLOATING_MARGIN
+    && rect.bottom <= viewport.height - FLOATING_MARGIN
+    && overlapArea(rect, anchor) === 0;
+}
+
+// `keep` is the placement already on screen: while the page scrolls under
+// an open tooltip it follows its anchor on the same side instead of
+// jumping between above and below. `obstacles` is a list of rectangles or
+// a function returning one, asked only when the kept side no longer fits.
+function chooseFloatingPlacement(anchor, size, viewport, obstacles, keep = "") {
+  if (keep && FLOATING_PLACEMENTS.includes(keep)) {
+    const kept = floatingRect(keep, anchor, size, viewport);
+    if (floatingFits(kept, anchor, viewport)) return { placement: keep, left: kept.left, top: kept.top };
+  }
+  const boxes = typeof obstacles === "function" ? obstacles() : obstacles;
+  let best = null;
+  FLOATING_PLACEMENTS.forEach((placement) => {
+    const rect = floatingRect(placement, anchor, size, viewport);
+    if (!floatingFits(rect, anchor, viewport)) return;
+    const cost = boxes.reduce((sum, box) => {
+      const area = (box.right - box.left) * (box.bottom - box.top);
+      return area > 0 ? sum + overlapArea(rect, box) / area : sum;
+    }, 0);
+    if (!best || cost < best.cost - 1e-6) best = { placement, rect, cost };
+  });
+  if (best) return { placement: best.placement, left: best.rect.left, top: best.rect.top };
+  // Nothing fits -- a phone on its side, a long text: the roomier of above
+  // and below, held inside the viewport; the box scrolls (`max-height`).
+  const roomAbove = anchor.top - FLOATING_GAP - FLOATING_MARGIN;
+  const roomBelow = viewport.height - FLOATING_MARGIN - anchor.bottom - FLOATING_GAP;
+  const placement = roomAbove > roomBelow ? "above-end" : "below-end";
+  const rect = floatingRect(placement, anchor, size, viewport);
+  const top = Math.max(FLOATING_MARGIN, Math.min(rect.top, viewport.height - FLOATING_MARGIN - size.height));
+  return { placement, left: rect.left, top };
+}
+
+const FLOATING_OBSTACLES = 'button, a[href], input:not([type="hidden"]), select, textarea, summary, [role="tab"], [role="option"], [role="menuitem"]';
+
+// The controls on screen a floating box could hide: visible, inside the
+// viewport, and neither the anchor nor anything around it.
+function floatingObstacles(anchor, viewport) {
+  const boxes = [];
+  document.querySelectorAll(FLOATING_OBSTACLES).forEach((node) => {
+    if (node.contains(anchor) || anchor.contains(node)) return;
+    const rect = node.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    if (rect.bottom <= 0 || rect.top >= viewport.height || rect.right <= 0 || rect.left >= viewport.width) return;
+    if (typeof node.checkVisibility === "function" && !node.checkVisibility({ visibilityProperty: true })) return;
+    boxes.push(rect);
+  });
+  return boxes;
+}
+
+function placeTooltip(trigger, tip, keep = "") {
+  const viewport = { width: document.documentElement.clientWidth, height: window.innerHeight };
+  const anchor = trigger.getBoundingClientRect();
+  const size = { width: tip.offsetWidth, height: tip.offsetHeight };
+  const spot = chooseFloatingPlacement(anchor, size, viewport, () => floatingObstacles(trigger, viewport), keep);
+  tip.style.left = `${Math.round(spot.left)}px`;
+  tip.style.top = `${Math.round(spot.top)}px`;
+  tip.dataset.placement = spot.placement;
+}
+
+// Rich tooltips (guide §7.12). A mouse over the icon or keyboard focus on
+// it opens the tooltip, and the pointer may move onto the text (WCAG
+// 1.4.13). A click or a tap pins it; a second one, a press anywhere else, a
+// press on the text, `Esc`, or focus leaving the icon closes it. One is
+// open at a time.
+//
+// Every tooltip moves to <body> once. Inside a section header it was
+// painted under the next section (the header isolates its stacking), a
+// tap on the text toggled the section, and a card could clip it.
+const TOOLTIP_SHOW_DELAY = 120;
+const TOOLTIP_HIDE_DELAY = 160;
+
 function setupTooltips() {
+  let open = null; // { trigger, tip, pinned }
+  let showTimer = 0;
+  let hideTimer = 0;
+  let frame = 0;
+  // `Esc` closes a tooltip the pointer or focus still rests on; it stays
+  // closed until the pointer leaves the icon or focus moves on.
+  let silenced = null;
+
+  function cancelTimers() {
+    window.clearTimeout(showTimer);
+    window.clearTimeout(hideTimer);
+  }
+  function close() {
+    cancelTimers();
+    if (!open) return;
+    open.tip.classList.remove("is-open");
+    open = null;
+  }
+  function show(trigger, tip, pinned) {
+    cancelTimers();
+    if (open && open.tip !== tip) close();
+    if (open) {
+      open.pinned = open.pinned || pinned;
+      return;
+    }
+    open = { trigger, tip, pinned };
+    tip.classList.add("is-open");
+    placeTooltip(trigger, tip);
+  }
+  function hideSoon() {
+    window.clearTimeout(showTimer);
+    if (!open || open.pinned) return;
+    window.clearTimeout(hideTimer);
+    hideTimer = window.setTimeout(close, TOOLTIP_HIDE_DELAY);
+  }
+  function follow() {
+    frame = 0;
+    if (!open) return;
+    const anchor = open.trigger.getBoundingClientRect();
+    // The icon scrolled away -- out of the window, or out of the sidebar,
+    // which scrolls on its own on a wide screen -- or its tab was left:
+    // nothing to point at.
+    const hit = anchor.width
+      ? document.elementFromPoint(anchor.left + anchor.width / 2, anchor.top + anchor.height / 2)
+      : null;
+    if (!hit || !(open.trigger.contains(hit) || open.tip.contains(hit))) {
+      close();
+      return;
+    }
+    placeTooltip(open.trigger, open.tip, open.tip.dataset.placement || "");
+  }
+  function followSoon() {
+    if (open && !frame) frame = window.requestAnimationFrame(follow);
+  }
+
   document.querySelectorAll(".md-tooltip-trigger").forEach((trigger) => {
+    const tip = document.getElementById(trigger.getAttribute("aria-describedby") || "");
+    if (!tip) return;
+    document.body.append(tip);
+    trigger.addEventListener("pointerenter", (event) => {
+      if (event.pointerType !== "mouse" || silenced === trigger) return;
+      window.clearTimeout(hideTimer);
+      if (open && open.tip === tip) return;
+      window.clearTimeout(showTimer);
+      showTimer = window.setTimeout(() => show(trigger, tip, false), TOOLTIP_SHOW_DELAY);
+    });
+    trigger.addEventListener("pointerleave", (event) => {
+      if (event.pointerType !== "mouse") return;
+      if (silenced === trigger) silenced = null;
+      if (open && open.tip === tip) hideSoon();
+      else window.clearTimeout(showTimer);
+    });
+    tip.addEventListener("pointerenter", (event) => {
+      if (event.pointerType === "mouse" && open && open.tip === tip) window.clearTimeout(hideTimer);
+    });
+    tip.addEventListener("pointerleave", (event) => {
+      if (event.pointerType === "mouse" && open && open.tip === tip) hideSoon();
+    });
+    // Keyboard focus shows it; the focus a mouse click leaves on the icon
+    // does not -- that is what kept it open over the next control.
+    trigger.addEventListener("focus", () => {
+      let keyboard = true;
+      try {
+        keyboard = trigger.matches(":focus-visible");
+      } catch (_) {
+        // an engine without :focus-visible: treat every focus as keyboard focus
+      }
+      if (keyboard && silenced !== trigger) show(trigger, tip, false);
+    });
+    trigger.addEventListener("blur", () => {
+      if (silenced === trigger) silenced = null;
+      if (open && open.tip === tip) close();
+    });
     trigger.addEventListener("click", (event) => {
+      // The icon may sit inside a <summary>: the click must not fold it.
       event.preventDefault();
-      const tip = document.getElementById(trigger.getAttribute("aria-describedby") || "");
-      if (!tip) return;
-      const opening = !tip.classList.contains("is-open");
-      document.querySelectorAll(".md-tooltip.is-open").forEach((node) => node.classList.remove("is-open"));
-      tip.classList.toggle("is-open", opening);
+      silenced = null;
+      if (open && open.tip === tip && open.pinned) close();
+      else show(trigger, tip, true);
+    });
+    // A press on the text dismisses it; nothing under it is activated.
+    tip.addEventListener("click", (event) => {
+      event.preventDefault();
+      close();
     });
   });
+
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      document.querySelectorAll(".md-tooltip.is-open").forEach((node) => node.classList.remove("is-open"));
-    }
+    if (event.key !== "Escape" || !open) return;
+    silenced = open.trigger;
+    close();
   });
-  document.addEventListener("click", (event) => {
-    if (!event.target.closest(".md-tooltip-anchor")) {
-      document.querySelectorAll(".md-tooltip.is-open").forEach((node) => node.classList.remove("is-open"));
-    }
-  });
+  document.addEventListener("pointerdown", (event) => {
+    if (!open) return;
+    if (open.trigger.contains(event.target) || open.tip.contains(event.target)) return;
+    close();
+  }, true);
+  window.addEventListener("scroll", followSoon, { capture: true, passive: true });
+  window.addEventListener("resize", followSoon, { passive: true });
 }
 
 // The state lines of the desk's panels, read from what the panels show.
@@ -1318,7 +1535,7 @@ function localizedSourceLink(link) {
   };
 }
 
-function appendSourceListItem(list, link, idx) {
+function appendSourceListItem(list, link) {
   const item = document.createElement("li");
   const { href, title, note } = localizedSourceLink(link);
   try {
@@ -1328,7 +1545,9 @@ function appendSourceListItem(list, link, idx) {
     anchor.href = url.href;
     anchor.target = "_blank";
     anchor.rel = "noopener noreferrer";
-    anchor.setAttribute("aria-label", `Source ${idx + 1}`);
+    // No `aria-label`: the headline is the link's name. A fixed "Source 3"
+    // hid it from a screen reader, in English on the Russian desk, and broke
+    // "label in name" (WCAG 2.5.3); the ordered list already says the number.
     anchor.textContent = title || url.href;
     item.appendChild(anchor);
     if (note) {
@@ -1348,7 +1567,7 @@ function renderSourceList(links, startIndex) {
   const list = document.createElement("ol");
   list.className = "sources";
   if (startIndex > 0) list.start = startIndex + 1;
-  links.forEach((link, offset) => appendSourceListItem(list, link, startIndex + offset));
+  links.forEach((link) => appendSourceListItem(list, link));
   return list;
 }
 
@@ -3087,6 +3306,13 @@ function isReservedHash(hash) {
   return key === "desk" || key === "login";
 }
 
+// The address points at one publication (`#post-42`, `#digest`), not only
+// at a week.
+function publicationHashRequested() {
+  const hash = String(window.location.hash || "").replace(/^#/, "");
+  return Boolean(hash) && !isReservedHash(hash);
+}
+
 // Shareable client URL for the static REG.RU document. Do not copy API
 // `public_url` (`/news/{id}`): that path is not a registered HTML route.
 function shareUrlFor(item, isDigest, weekKey) {
@@ -3293,7 +3519,12 @@ async function loadPublicWeek(weekKey = null, options = {}) {
     }
   } catch (_) {
     if (weekKey) {
-      if (options.applyDeepLink) showToast(t("share.missing"), "error");
+      // A week with no public posts answers 404 by its key (the current week
+      // answers 200 and empty) -- and the page itself writes the key into
+      // the address, so a reload of an empty current week lands here too.
+      // "Publication unavailable" is about a shared publication: said only
+      // when the link named one.
+      if (options.applyDeepLink && publicationHashRequested()) showToast(t("share.missing"), "error");
       await loadPublicWeek(null, { applyDeepLink: false });
       return;
     }
