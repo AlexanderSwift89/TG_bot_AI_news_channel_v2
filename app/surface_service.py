@@ -1376,8 +1376,10 @@ class SurfaceService:
         # Same discipline as `adapt()`: the generator keeps per-call state
         # (`_prompt_logs`, `last_editorial_review`), and the adaptation worker
         # thread uses the same instance. Without the lock a manual review could
-        # drain the worker's prompt logs into this material's metadata.
-        with self._adapt_call:
+        # drain the worker's prompt logs into this material's metadata. And the
+        # same owner: extra editorial cycles are paid calls, billed to whoever
+        # owns the material rather than to whoever asked for them.
+        with self.owner_generation(self.owner_of_material(entity_kind, entity_key)), self._adapt_call:
             self.generator.drain_prompt_logs()
             reviewed = self.generator.run_messenger_editorial_review(
                 body,

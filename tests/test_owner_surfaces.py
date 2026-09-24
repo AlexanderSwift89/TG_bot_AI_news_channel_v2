@@ -440,3 +440,44 @@ def test_release_control_reports_the_channels_of_a_desk_with_no_site(
     )
     sent = stage()
     assert sent["status"] == "running" and "armed on 1 of 2" in sent["result"]
+
+
+def test_an_adaptation_and_a_review_are_billed_to_the_material(
+    surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str, monkeypatch
+) -> None:
+    """Both are model calls, and both belong to whoever owns the material --
+    whoever pressed the button (`owner-editorial-settings-v1` T4). Read at the
+    moment of the call, because that is the only moment the context exists."""
+
+    from app.usage_tracking import current_account
+
+    theirs = _approved(surface_service, sample_raw_items, moderator_id, "2026-09-14")
+    accounts: list[str | None] = []
+
+    def recording_adapt(*args, **kwargs):
+        accounts.append(current_account())
+        return "адаптированный текст"
+
+    def recording_review(*args, **kwargs):
+        accounts.append(current_account())
+        return "отредактированный текст"
+
+    monkeypatch.setattr(surface_service.generator, "adapt_for_surface", recording_adapt)
+    monkeypatch.setattr(
+        surface_service.generator, "run_messenger_editorial_review", recording_review
+    )
+    # The review refuses a local provider before it reaches the model; the
+    # subject here is whose account pays, not which network answers.
+    monkeypatch.setattr(surface_service.generator, "resolve_review_provider", lambda: "deepseek")
+    monkeypatch.setattr(surface_service.settings, "editorial_review_enabled", True)
+
+    surface_service.surfaces.adapt(
+        surface_id=surfaces["their_telegram"], entity_kind="post", entity_key=theirs,
+        actor="admin:alexa",
+    )
+    surface_service.surfaces.review(
+        surface_id=surfaces["their_telegram"], entity_kind="post", entity_key=theirs,
+        actor="admin:alexa", rounds=1, request_id="review-owner",
+    )
+
+    assert accounts == [moderator_id, moderator_id]
