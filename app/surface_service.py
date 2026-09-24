@@ -27,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import sqlite3
 import threading
 import uuid
 from collections import OrderedDict, deque
@@ -682,18 +683,28 @@ class SurfaceService:
 
         config_json = json.dumps(config, ensure_ascii=False, sort_keys=True)
         if existing is None:
-            self.db.conn.execute(
-                """
-                INSERT INTO surface_accounts(
-                  surface_id, kind, title, enabled, config_json, secret_ciphertext,
-                  secret_hint, secret_updated_at, status, created_at, updated_at, created_by,
-                  owner_account_id
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'unverified', ?, ?, ?, ?)
-                """,
-                (target_id, kind, title, int(enabled), config_json, blob, hint,
-                 now if blob else None, now, now, actor,
-                 owner_account_id or self.default_owner()),
-            )
+            try:
+                self.db.conn.execute(
+                    """
+                    INSERT INTO surface_accounts(
+                      surface_id, kind, title, enabled, config_json, secret_ciphertext,
+                      secret_hint, secret_updated_at, status, created_at, updated_at, created_by,
+                      owner_account_id
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'unverified', ?, ?, ?, ?)
+                    """,
+                    (target_id, kind, title, int(enabled), config_json, blob, hint,
+                     now if blob else None, now, now, actor,
+                     owner_account_id or self.default_owner()),
+                )
+            except sqlite3.IntegrityError as exc:
+                # `UNIQUE(kind, title)` spans the whole service and the owner
+                # model did not rebuild it, so two owners can want one title.
+                # Without this the second one gets a traceback: an
+                # `IntegrityError` is not a `ValueError`, and nothing in the
+                # transport would turn it into an answer. The refusal names the
+                # title -- which the asker typed -- and not the channel that
+                # holds it.
+                raise ValueError("surface title is already taken") from exc
         else:
             # The owner is not in the UPDATE: a channel does not change hands.
             # Its credential, its history and its scheduled publications all
@@ -1376,8 +1387,10 @@ class SurfaceService:
         # Same discipline as `adapt()`: the generator keeps per-call state
         # (`_prompt_logs`, `last_editorial_review`), and the adaptation worker
         # thread uses the same instance. Without the lock a manual review could
-        # drain the worker's prompt logs into this material's metadata.
-        with self._adapt_call:
+        # drain the worker's prompt logs into this material's metadata. And the
+        # same owner: extra editorial cycles are paid calls, billed to whoever
+        # owns the material rather than to whoever asked for them.
+        with self.owner_generation(self.owner_of_material(entity_kind, entity_key)), self._adapt_call:
             self.generator.drain_prompt_logs()
             reviewed = self.generator.run_messenger_editorial_review(
                 body,

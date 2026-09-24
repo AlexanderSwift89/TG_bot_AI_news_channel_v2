@@ -7,7 +7,9 @@
 
 Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедневный пост RU/EN с обложкой → **обязательная ручная
 модерация** → публикация на сайт → адаптация и доставка во внешние каналы (Telegram, MAX, Дзен) →
-леджер расходов на модели. Четыре имени одной вещи: репозиторий `TG_bot_AI_news_channel_v2`
+леджер расходов на модели. С этапа «Платформа» редакция не одна: **у каждого материала есть владелец**
+(`moderator_accounts.account_id`), модератор ведёт свою линию в свои каналы, сайт — витрина
+администратора. Четыре имени одной вещи: репозиторий `TG_bot_AI_news_channel_v2`
 (историческое, бота нет — Telegram здесь только поверхность публикации), инфраструктура `signal-desk`
 (`/opt/signal-desk`, compose), пакет и образ `ai-news-web-service`, продукт **AI News Desk**.
 Не переименовывать.
@@ -35,8 +37,10 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   (воскресный дайджест), `site_publisher.py` (публикация на сайт), `surface_service.py` (каналы).
   Общее для столов — `material.py` (кодек `metadata_json`, лимиты формы, события) и `state_machine.py`.
   Владелец материала (этап «Платформа», `docs/platform/00-registry.md`): `app/api/owner_scope.py` — чей
-  материал запрос; `app/owner_settings.py` — хранилище настроек и их набор по владельцу; в `service.py` —
-  `admin_account_id`, `editorial_for(owner)`, `_tick_for_owner`.
+  материал запрос; `app/owner_settings.py` — хранилище настроек и их набор по владельцу; `app/budget.py` —
+  месячный лимит и расход владельца; в `service.py` — `admin_account_id`, `editorial_for(owner)`,
+  `_tick_for_owner`, `owner_generation(owner)`. Термины владельца —
+  `openspec/specs/glossary-identifiers-and-keys.md`.
   Прогресс длительных задач — `job_progress.py` (реестр в памяти, отчёт стадий из `_log_prompt`,
   `GET /api/moderation/jobs/*`); визуальные правила кабинета — `docs/design/material-guide.ru.md`.
 - Замки: `db.lock` — только база; `generation_lock` — каждый разговор с моделями (`@generating`,
@@ -54,6 +58,11 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   рабочий код; `httpx2` — правильная зависимость. Гейт роутера — только `Depends(...)` на маршруте
   или `APIRouter(dependencies=…)`, никогда `include_router(dependencies=…)`.
 - DeepSeek: `deepseek-chat` мёртв с 2026-07-24; идентификаторы моделей — `app/generation_models.py`.
+- Платный вызов начинается только внутри `owner_generation(owner)` (настройки владельца применены,
+  бюджет проверен, `usage_account` установлен). Поэтому в `app/` нет голого `@generating` — только
+  `@generating_for(...)` или запись в allow-list инвентарного теста (`tests/test_owner_settings.py`).
+- Чужой материал — `404 not_found`, никогда `403`: иначе ответ подтверждает, что материал есть
+  (`tests/test_owner_isolation.py`).
 - Переводы строк пофайловые: часть файлов CRLF (`git ls-files --eol`). Не нормализовать «заодно»;
   скриптовые правки писать байтами, не `write_text`.
 - Опровергнутое прошлыми ревью не поднимать заново: `docs/review/findings/stage1.1/00-registry.md`,
@@ -70,6 +79,9 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   `tests/test_lock_contention.py` и `tests/test_surface_lock_contention.py`. Сетевой вызов под
   `@synchronized` — регрессия.
 - Учётные данные поверхностей — AES-GCM под `SURFACE_SECRET_KEY` из `.env` на ВМ; потеря ключа = ввод заново.
+- Схема v4 перестроила `weekly_summaries`: старый код на новой базе больше не пишет дайджест
+  (`ON CONFLICT(week_key)` без уникальности недели). Откат — только восстановлением из pre-deploy
+  бэкапа, порядок — `docs/deployment/deployment-guide.ru.md` §11.2.
 
 ## Правила изменений
 

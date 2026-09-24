@@ -373,6 +373,42 @@ def test_a_surface_belongs_to_whoever_created_it(
     ).status_code == 403
 
 
+def test_a_title_another_owner_took_is_a_refusal_and_not_a_crash(
+    surface_settings, surface_service: AINewsService, surfaces, moderator_id: str, sign_in
+) -> None:
+    """The title of a surface is unique across the service, and the platform
+    stage did not rebuild that constraint (plan R7, §1.1 of the deployment
+    guide). So two owners will collide -- and the second one must be told, not
+    handed a 500: `sqlite3.IntegrityError` is not a `ValueError`, so nothing in
+    the transport would classify it.
+
+    What the refusal may not do is name the channel: the asker learns that this
+    title is unavailable, which they need, and nothing about whose it is.
+    """
+
+    app = build_app(settings=surface_settings, service=surface_service)
+    theirs = TestClient(app)
+    sign_in(theirs, "editor.two", MODERATOR_PASSWORD)
+
+    taken = theirs.post(
+        "/api/surfaces",
+        json={
+            "kind": "telegram", "title": "@admin_channel", "enabled": True,
+            "config": {"chat_id": "@admin_channel"}, "secrets": {"bot_token": "t"},
+        },
+    )
+
+    assert taken.status_code == 409, taken.text
+    assert taken.json()["code"] == "surface_title_taken"
+    # Nothing was created, and the administrator's row is untouched.
+    assert surface_service.db.conn.execute(
+        "SELECT COUNT(*) FROM surface_accounts WHERE title = '@admin_channel'"
+    ).fetchone()[0] == 1
+    assert surface_service.db.conn.execute(
+        "SELECT owner_account_id FROM surface_accounts WHERE title = '@admin_channel'"
+    ).fetchone()[0] == str(surface_service.admin_account_id)
+
+
 # --- T-S7: the dispatcher serves everybody ---------------------------------------
 
 
@@ -440,3 +476,44 @@ def test_release_control_reports_the_channels_of_a_desk_with_no_site(
     )
     sent = stage()
     assert sent["status"] == "running" and "armed on 1 of 2" in sent["result"]
+
+
+def test_an_adaptation_and_a_review_are_billed_to_the_material(
+    surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str, monkeypatch
+) -> None:
+    """Both are model calls, and both belong to whoever owns the material --
+    whoever pressed the button (`owner-editorial-settings-v1` T4). Read at the
+    moment of the call, because that is the only moment the context exists."""
+
+    from app.usage_tracking import current_account
+
+    theirs = _approved(surface_service, sample_raw_items, moderator_id, "2026-09-14")
+    accounts: list[str | None] = []
+
+    def recording_adapt(*args, **kwargs):
+        accounts.append(current_account())
+        return "адаптированный текст"
+
+    def recording_review(*args, **kwargs):
+        accounts.append(current_account())
+        return "отредактированный текст"
+
+    monkeypatch.setattr(surface_service.generator, "adapt_for_surface", recording_adapt)
+    monkeypatch.setattr(
+        surface_service.generator, "run_messenger_editorial_review", recording_review
+    )
+    # The review refuses a local provider before it reaches the model; the
+    # subject here is whose account pays, not which network answers.
+    monkeypatch.setattr(surface_service.generator, "resolve_review_provider", lambda: "deepseek")
+    monkeypatch.setattr(surface_service.settings, "editorial_review_enabled", True)
+
+    surface_service.surfaces.adapt(
+        surface_id=surfaces["their_telegram"], entity_kind="post", entity_key=theirs,
+        actor="admin:alexa",
+    )
+    surface_service.surfaces.review(
+        surface_id=surfaces["their_telegram"], entity_kind="post", entity_key=theirs,
+        actor="admin:alexa", rounds=1, request_id="review-owner",
+    )
+
+    assert accounts == [moderator_id, moderator_id]

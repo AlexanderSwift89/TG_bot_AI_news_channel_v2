@@ -19,9 +19,10 @@
       `covers.default_topic(owner, date)`; `resolve_topic_for_date(date, owner)`;
       `_daily_moderation_deadline_floor(post_date, owner)`. Роли 6, 8.
       Проверка: инвентарный тест `generating_for`; тест происхождения (два владельца, разные провайдеры).
-- [ ] T4. `surface_service.adapt/review/_run_adaptation` под владельцем материала — **тесты-вперёд**
-      (`tests/test_owner_surfaces.py`, T-S2/T-S4). Роль 6.
+- [x] T4. `surface_service.adapt/review/_run_adaptation` под владельцем материала — тест-ожидание
+      написан до правки (`tests/test_owner_surfaces.py`, «adaptation and review are billed to the
+      material»); `_run_adaptation` входит в контекст через `adapt`. Роль 6.
 - [x] T5. Маршруты `api/settings.py` через `scope.viewing`; `?owner=all` на POST → 422 `owner_required`;
       `POST /api/moderation/schedule/automation`, `daily_schedule_enabled` в `publication_schedule()`.
       Роль 5. Проверка: `test_auth_matrix.py` (`{account_auth, moderator_account_auth}` +1), `tests/test_owner_settings.py`.
-- [ ] T6. Словарь кабинета: ключи `publishTime.automation*`; тумблер — `owner-console-v1`. Роль 9.
+- [x] T6. Словарь кабинета: ключи `publishTime.automation*` — вместе с тумблером в `owner-console-v1` T4. Роль 9.
