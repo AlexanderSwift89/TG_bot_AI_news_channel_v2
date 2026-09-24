@@ -220,3 +220,54 @@ console.log(JSON.stringify({
     seen = json.loads(fe.run_node(script))
 
     assert seen == {"exact": "300.50", "zero": "0.00", "missing": "—", "empty": "—", "nonsense": "n/a"}
+
+
+# --- The automation switch ---------------------------------------------------------
+
+
+def test_the_release_switch_is_in_the_publication_time_panel() -> None:
+    markup = fe.index()
+
+    panel = markup[markup.index('id="opsPublishTimePanel"') : markup.index('id="opsQuotaPanel"')]
+    assert 'id="publishTimeAutomation"' in panel
+    assert 'data-i18n="publishTime.automation"' in panel
+    assert '"/api/moderation/schedule/automation"' in fe.app_js()
+
+
+def test_the_automation_keys_exist_in_both_languages() -> None:
+    dictionary = fe.i18n()
+
+    for key in (
+        "publishTime.automation", "publishTime.automationOn", "publishTime.automationOff",
+        "publishTime.automationSaved", "publishTime.automationCleared",
+    ):
+        assert dictionary.count(f'"{key}"') == 2, key
+
+
+def test_the_panel_state_says_whose_desk_it_is() -> None:
+    """The administrator looking at a moderator's desk needs the name on screen:
+    every other line on the panel reads the same for both."""
+
+    script = (
+        "let isAdmin = true;\n"
+        'let ownerScope = "acc-42";\n'
+        "const OWNER_SCOPE_OWN = 'own';\n"
+        "const ownerAccounts = [{ account_id: 'acc-42', login: 'editor.two', display_name: 'Вторая редакция' }];\n"
+        "function ownerLabel(account) { return account.display_name || account.login || account.account_id; }\n"
+        + fe.function_body(fe.script(), "function ownerViewingLabel(", "async function savePublishAutomation(")
+        + """
+const seen = { other: ownerViewingLabel() };
+ownerScope = "own";
+seen.own = ownerViewingLabel();
+ownerScope = "acc-nobody";
+seen.unknown = ownerViewingLabel();
+isAdmin = false;
+ownerScope = "acc-42";
+seen.moderator = ownerViewingLabel();
+console.log(JSON.stringify(seen));
+"""
+    )
+
+    seen = json.loads(fe.run_node(script))
+
+    assert seen == {"other": "Вторая редакция", "own": "", "unknown": "", "moderator": ""}

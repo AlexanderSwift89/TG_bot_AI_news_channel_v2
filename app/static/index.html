@@ -700,6 +700,13 @@
             <button class="btn approve" id="savePublishTimeBtn" type="button" data-i18n="publishTime.save">Сохранить время</button>
             <button class="btn" id="resetPublishTimeBtn" type="button" data-i18n="publishTime.reset">Вернуть из конфигурации</button>
           </div>
+          <!-- Готовит ли планировщик день этого стола сам. У администратора
+               включено всегда (сайт выходит по расписанию), модератор включает
+               это сам: проход тратит его деньги (`owner-editorial-settings-v1`). -->
+          <label class="edit-toggle" for="publishTimeAutomation">
+            <input type="checkbox" id="publishTimeAutomation" />
+            <span data-i18n="publishTime.automation">Автовыпуск по расписанию</span>
+          </label>
           <p class="provider-hint owner-scope-note hidden" data-i18n="owner.singleOnly">Выберите одного владельца: настройки и генерация сохраняются по одному.</p>
           <p class="provider-hint" id="publishTimeHint" role="status" data-i18n="publishTime.loading">Загружаем время публикации…</p>
         </div>

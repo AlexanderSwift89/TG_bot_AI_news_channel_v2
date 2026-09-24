@@ -4984,6 +4984,50 @@ function renderPublishTime(data) {
         stamp: formatPlanStamp(publishTimeSettings.updated_at) || "n/a",
       })
     : t("publishTime.hintEnv", common);
+  renderPublishAutomation(publishTimeSettings, editable);
+}
+
+// Whether the scheduler prepares and releases this desk's day by itself. The
+// switch is the setting; the line under it says what that means here, because
+// "on" means the site for the administrator and the owner's own channels for
+// everybody else (`owner-scheduler-v1`).
+function renderPublishAutomation(data, editable) {
+  const toggle = document.getElementById("publishTimeAutomation");
+  const state = document.getElementById("opsPublishTimeState");
+  if (toggle) {
+    toggle.checked = Boolean(data && data.daily_schedule_enabled);
+    toggle.disabled = !editable || ownerScopeIsAll();
+  }
+  if (state) {
+    const owner = ownerScopeIsAll() ? "" : ownerViewingLabel();
+    const status = data && data.daily_schedule_enabled
+      ? t("publishTime.automationOn", { time: (data && data.publish_time) || "n/a" })
+      : t("publishTime.automationOff");
+    state.textContent = owner ? `${status} · ${t("owner.viewing", { owner })}` : status;
+  }
+}
+
+// The name of the desk on screen, for the administrator looking at somebody
+// else's. Their own desk needs no label.
+function ownerViewingLabel() {
+  if (!isAdmin || ownerScope === OWNER_SCOPE_OWN) return "";
+  const account = ownerAccounts.find((item) => item.account_id === ownerScope);
+  return account ? ownerLabel(account) : "";
+}
+
+async function savePublishAutomation(enabled) {
+  try {
+    const data = await apiFetch("/api/moderation/schedule/automation", {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    });
+    renderPublishTime(data);
+    showToast(t(enabled ? "publishTime.automationSaved" : "publishTime.automationCleared"), "success");
+  } catch (error) {
+    showToast(error.message, "error");
+    // Put the switch back where the service says it is.
+    await loadPublishTime();
+  }
 }
 
 async function loadPublishTime() {
@@ -9719,6 +9763,12 @@ async function bootstrap() {
   // `checkAuth` reveals the desk to a moderator who is already signed in.
   bindSurfaceControls();
   bindBudgetControls();
+  const automationToggle = document.getElementById("publishTimeAutomation");
+  if (automationToggle) {
+    automationToggle.addEventListener("change", () => {
+      void savePublishAutomation(automationToggle.checked);
+    });
+  }
   setupExpansions();
   setupTopBarShadow();
   setupMenu("deskMoreBtn", "deskMoreMenu");

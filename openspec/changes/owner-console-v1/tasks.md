@@ -11,9 +11,9 @@
       `entity_key = item.digest_id`. Роль 9. Проверка: `test_surface_ui.py`, `test_weekly_digest_ui.py`.
 - [x] T3. Карточка бюджета `#usageBudgetCard`; администраторский блок лимита и курса; рендер `by_actor` прежний. Роль 9.
       Проверка: новые UI-тесты, `test_api_error_ui.py`.
-- [ ] T4. Тумблер «Автовыпуск по расписанию» в `opsPublishTimePanel`; строка состояния по `daily_schedule_enabled`;
+- [x] T4. Тумблер «Автовыпуск по расписанию» в `opsPublishTimePanel`; строка состояния по `daily_schedule_enabled`;
       «владелец: …» при просмотре администратором. Роль 9. Проверка: `test_job_progress_ui.py`, новые.
-- [ ] T5. Словарь: `error.site_not_allowed`, `error.budget_exhausted`, `error.budget_fx_required`,
+- [x] T5. Словарь: `error.site_not_allowed`, `error.budget_exhausted`, `error.budget_fx_required`,
       `error.owner_required`, `error.surface_title_taken`, `publishTime.automation*`, `usage.budget.*`, `owner.*` — RU и EN.
       Роль 9. Проверка: паритет словарей, потолки гейтов 0.
 - [ ] T6. «Доступ»: персональная форма и журнал модератора не зависят от `ownerScope`. Роль 9. Проверка: `test_security_ui.py`.
