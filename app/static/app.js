@@ -109,6 +109,7 @@ const publicFeed = document.getElementById("public-feed");
 const authForm = document.getElementById("authForm");
 const authDialog = document.getElementById("authDialog");
 const authState = document.getElementById("authState");
+const ownerSelect = document.getElementById("ownerSelect");
 const signInBtn = document.getElementById("signInBtn");
 const signOutBtn = document.getElementById("signOutBtn");
 const openSignInBtn = document.getElementById("openSignInBtn");
@@ -541,6 +542,9 @@ function reportLoadFailure(error) {
 
 async function apiFetch(url, options = {}) {
   let response;
+  // Whose material this request is about (`owner scope` below). Added here so
+  // no call site can forget it.
+  url = withOwnerScope(url);
   try {
     response = await fetch(`${apiBaseUrl}${url}`, {
       credentials: "include",
@@ -1527,10 +1531,149 @@ function refreshAuthUi() {
   accountTabs.forEach((tab) => tab.classList.toggle("hidden", !hasAccount));
   accountTabs.forEach((tab) => tab.setAttribute("aria-disabled", String(!hasAccount)));
   adminOnlyNodes.forEach((node) => node.classList.toggle("hidden", !isAdmin));
+  // A moderator has one owner and no control; the administrator's choice is
+  // restored from the last visit.
+  ownerScope = isAdmin ? readStoredOwnerScope() : OWNER_SCOPE_OWN;
+  renderOwnerSelect();
+  applyOwnerScopeToForms();
   if (isModeratorAuthorized) void loadSurfaceAccounts();
   guestOnlyNodes.forEach((node) => node.classList.toggle("hidden", isModeratorAuthorized));
   refreshYandexSignInButton();
   if (isModeratorAuthorized) closeAuthDialog();
+}
+
+// --- owner scope ---------------------------------------------------------
+//
+// Whose material the console is showing. A moderator has one answer and never
+// sees the control; the administrator chooses between their own desk, one
+// moderator's and everybody's, and the choice rides on every request about
+// material as `?owner=`.
+//
+// Kept in one block, and applied inside `apiFetch` rather than at each call
+// site: there are some sixty of those, and the one that was forgotten would be
+// the one that showed somebody else's post.
+
+const OWNER_SCOPE_KEY = "ownerScope";
+const OWNER_SCOPE_OWN = "own";
+const OWNER_SCOPE_ALL = "all";
+
+// Routes whose answer depends on whose material is asked about. `/api/auth`,
+// `/api/security` and `/api/admin` are about the person or the platform, so an
+// owner has no meaning there.
+const OWNER_SCOPED_PREFIXES = ["/api/moderation/", "/api/surfaces", "/api/pipeline/"];
+
+let ownerScope = OWNER_SCOPE_OWN;
+let ownerAccounts = [];
+
+function readStoredOwnerScope() {
+  try {
+    return localStorage.getItem(OWNER_SCOPE_KEY) || OWNER_SCOPE_OWN;
+  } catch (_) {
+    // Private mode, blocked storage: the selector still works, it just does not
+    // remember the choice.
+    return OWNER_SCOPE_OWN;
+  }
+}
+
+function storeOwnerScope(value) {
+  try {
+    localStorage.setItem(OWNER_SCOPE_KEY, value);
+  } catch (_) {
+    /* ignored: see `readStoredOwnerScope` */
+  }
+}
+
+function ownerScopeIsAll() {
+  return isAdmin && ownerScope === OWNER_SCOPE_ALL;
+}
+
+function withOwnerScope(url) {
+  if (!isAdmin || ownerScope === OWNER_SCOPE_OWN) return url;
+  if (!OWNER_SCOPED_PREFIXES.some((prefix) => url.startsWith(prefix))) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}owner=${encodeURIComponent(ownerScope)}`;
+}
+
+function ownerLabel(account) {
+  return account.display_name || account.login || account.account_id;
+}
+
+// The chip a card carries when the desk is showing more than one owner's
+// material: without it "everybody's" is a list nobody can read.
+function ownerChipText(owner) {
+  if (!owner || !owner.account_id) return "";
+  if (!isAdmin || ownerScope !== OWNER_SCOPE_ALL) return "";
+  return ownerLabel(owner);
+}
+
+function renderOwnerSelect() {
+  if (!ownerSelect) return;
+  ownerSelect.replaceChildren();
+  const options = [
+    { value: OWNER_SCOPE_OWN, label: t("owner.own") },
+    { value: OWNER_SCOPE_ALL, label: t("owner.all") },
+    ...ownerAccounts.map((account) => ({ value: account.account_id, label: ownerLabel(account) })),
+  ];
+  options.forEach((option) => {
+    const node = document.createElement("option");
+    node.value = option.value;
+    node.textContent = option.label;
+    ownerSelect.appendChild(node);
+  });
+  // An owner who has since been disabled leaves the list; the console falls
+  // back to the administrator's own desk rather than asking for a stranger.
+  if (!options.some((option) => option.value === ownerScope)) {
+    ownerScope = OWNER_SCOPE_OWN;
+    storeOwnerScope(ownerScope);
+  }
+  ownerSelect.value = ownerScope;
+}
+
+// A setting and a generation belong to one owner, so "everybody" switches those
+// forms off and says why instead of failing at the save with a 422.
+function applyOwnerScopeToForms() {
+  const single = !ownerScopeIsAll();
+  document.querySelectorAll("[data-owner-single]").forEach((node) => {
+    const controls = node.matches("input, select, textarea, button")
+      ? [node]
+      : Array.from(node.querySelectorAll("input, select, textarea, button"));
+    controls.forEach((control) => {
+      if (control.classList.contains("md-tooltip-trigger")) return;
+      control.disabled = !single;
+    });
+  });
+  document.querySelectorAll(".owner-scope-note").forEach((note) => {
+    note.classList.toggle("hidden", single);
+  });
+}
+
+async function loadOwnerAccounts() {
+  if (!isAdmin) {
+    ownerAccounts = [];
+    return;
+  }
+  try {
+    const payload = await apiFetch("/api/admin/accounts");
+    ownerAccounts = (payload.items || []).filter(
+      (item) => item.role === "moderator" && item.status === "active",
+    );
+  } catch (_) {
+    // The selector is a convenience; a failed list must not stop the console.
+    ownerAccounts = [];
+  }
+}
+
+async function applyOwnerScope({ reload = true } = {}) {
+  renderOwnerSelect();
+  applyOwnerScopeToForms();
+  if (reload) await reloadOwnedViews();
+}
+
+if (ownerSelect) {
+  ownerSelect.addEventListener("change", async () => {
+    ownerScope = ownerSelect.value || OWNER_SCOPE_OWN;
+    storeOwnerScope(ownerScope);
+    await applyOwnerScope();
+  });
 }
 
 // --- Publication surfaces ------------------------------------------------
@@ -3623,6 +3766,13 @@ function renderQueue() {
       : "";
     meta.textContent = `status: ${draft.state}${visibility}${planned} · SLA: ${formatDate(draft.moderation_deadline_at)}`;
     item.append(title, meta);
+    const owner = ownerChipText(draft.owner);
+    if (owner) {
+      const chip = document.createElement("span");
+      chip.className = "chip owner-chip";
+      chip.textContent = owner;
+      item.appendChild(chip);
+    }
     queueList.appendChild(item);
   });
   document.querySelectorAll(".queue-item").forEach((node) => {
@@ -9447,6 +9597,17 @@ async function bootstrap() {
   const hash = (location.hash || "").toLowerCase();
   if (hash === "#desk" || hash === "#login") openAuthDialog();
   await loadPublicWeek(requestedWeekKey(), { applyDeepLink: true });
+  await loadOwnerAccounts();
+  await applyOwnerScope({ reload: false });
+  await reloadOwnedViews();
+  await loadSecurity();
+}
+
+// Everything that answers "whose material": reloaded on sign-in and again
+// whenever the administrator changes the owner they are looking at. The public
+// feed and «Доступ» are not here -- one belongs to the reader, the other to the
+// person signed in.
+async function reloadOwnedViews() {
   await loadDeskDates();
   await loadPendingDrafts();
   await loadDigests();
@@ -9456,7 +9617,6 @@ async function bootstrap() {
   await loadPublishTime();
   await loadLanguageQuota();
   await loadPipeline();
-  await loadSecurity();
   await loadUsage();
 }
 

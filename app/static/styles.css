@@ -1240,6 +1240,20 @@ select.auth-input:disabled {
   line-height: 1.6;
 }
 
+/* Чей материал: строка «выберите одного владельца» в выключённой форме и чип
+   владельца на карточке очереди, когда администратор смотрит «Все владельцы».
+   Оба — про принадлежность, поэтому набраны тише основного текста. */
+.owner-scope-note {
+  color: var(--ink-soft);
+  font-style: italic;
+}
+
+.owner-chip {
+  margin-top: 8px;
+  padding: 4px 10px;
+  font-size: 11px;
+}
+
 .topics-lede {
   margin: 0 0 14px;
   color: var(--ink-soft);

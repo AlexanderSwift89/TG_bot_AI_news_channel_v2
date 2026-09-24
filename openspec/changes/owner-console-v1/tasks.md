@@ -3,7 +3,7 @@
 Волна 5 (`platform`), после серверных changes. После каждой правки статики —
 `python scripts/build_frontend.py --api-base-url https://api.example.test`.
 
-- [ ] T1. Селектор владельца: `index.html` (`#ownerSelect` в `sessionBar`), `app.js` блок `// --- owner scope ---`
+- [x] T1. Селектор владельца: `index.html` (`#ownerSelect` в `sessionBar`), `app.js` блок `// --- owner scope ---`
       (`apiFetch` с `owner=`, `refreshAuthUi`, `localStorage.ownerScope`, перезагрузка активной вкладки,
       выключение форм при «Все», чип владельца), ключи `owner.*` в `i18n.js`. Роль 9.
       Проверка: `tests/test_owner_console_ui.py`, `test_frontend_gates.py`, `test_material_console_gates.py`.

@@ -78,6 +78,10 @@
         <button class="lang-btn" id="langEnBtn" type="button" data-lang="en" lang="en">EN</button>
       </div>
       <div class="session-bar hidden" id="sessionBar">
+        <!-- Чей материал показывает кабинет. Селектор виден только администратору:
+             у модератора ответ один и выбирать не из чего. Значение едет в
+             запросы как `?owner=` (`app.js`, блок «owner scope»). -->
+        <select class="auth-input admin-only hidden" id="ownerSelect" data-i18n-aria="owner.selectAria" aria-label="Чей материал показывать"></select>
         <span class="auth-state" id="authState" data-i18n="auth.moderator">Модератор</span>
         <button class="auth-btn" id="signOutBtn" type="button" data-i18n="auth.signOut">Выйти</button>
       </div>
@@ -379,7 +383,7 @@
       </article>
 
       <aside class="card">
-        <details class="md-expansion" id="deskProvidersPanel">
+        <details class="md-expansion" id="deskProvidersPanel" data-owner-single>
           <summary class="md-expansion__summary">
             <h3 class="md-expansion__title" data-i18n="providers.title">Нейросети генерации</h3>
             <p class="md-expansion__state" id="deskProvidersState"></p>
@@ -407,6 +411,7 @@
           <button class="btn approve" id="applyPresetBtn" type="button" data-i18n="tuning.apply" disabled>Применить пресет</button>
           <p class="provider-hint" id="presetActive" role="status" data-i18n="tuning.activeUnknown">Активный пресет: неизвестен</p>
           <button class="btn" id="openTuningBtn" type="button" data-i18n="tuning.open">Тонкие настройки</button>
+          <p class="provider-hint owner-scope-note hidden" data-i18n="owner.singleOnly">Выберите одного владельца: настройки и генерация сохраняются по одному.</p>
           <p class="provider-hint" id="providerHint" data-i18n="providers.loading">Загружаем настройки провайдеров…</p>
         </div>
 
@@ -417,7 +422,7 @@
           <span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="generateHintTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="generateHintTip"><p class="md-tooltip__text" data-i18n="desk.generateHint">Готовит черновик дня из актуальных источников. Каждый запуск создаёт новую версию; предыдущая остаётся в очереди как superseded. Генерация может занять несколько минут.</p></div></span>
         </div>
         <div class="queue-actions">
-          <button class="btn" id="generateDraftBtn" type="button" data-i18n="desk.generate">Generate today's draft</button>
+          <button class="btn" id="generateDraftBtn" type="button" data-owner-single data-i18n="desk.generate">Generate today's draft</button>
           <div class="md-progress" id="generateProgress" hidden>
             <p class="md-progress__label" id="generateProgressLabel" role="status" aria-live="polite"></p>
             <progress class="md-progress-linear" id="generateProgressBar" max="100" value="0" aria-labelledby="generateProgressLabel"></progress>
@@ -667,7 +672,7 @@
         </div>
       </article>
       <aside class="card">
-        <details class="md-expansion" id="opsPublishTimePanel">
+        <details class="md-expansion" id="opsPublishTimePanel" data-owner-single>
           <summary class="md-expansion__summary">
             <h3 class="md-expansion__title" data-i18n="publishTime.title">Время публикации</h3>
             <p class="md-expansion__state" id="opsPublishTimeState"></p>
@@ -695,12 +700,13 @@
             <button class="btn approve" id="savePublishTimeBtn" type="button" data-i18n="publishTime.save">Сохранить время</button>
             <button class="btn" id="resetPublishTimeBtn" type="button" data-i18n="publishTime.reset">Вернуть из конфигурации</button>
           </div>
+          <p class="provider-hint owner-scope-note hidden" data-i18n="owner.singleOnly">Выберите одного владельца: настройки и генерация сохраняются по одному.</p>
           <p class="provider-hint" id="publishTimeHint" role="status" data-i18n="publishTime.loading">Загружаем время публикации…</p>
         </div>
 
           </div>
         </details>
-        <details class="md-expansion" id="opsQuotaPanel">
+        <details class="md-expansion" id="opsQuotaPanel" data-owner-single>
           <summary class="md-expansion__summary">
             <h3 class="md-expansion__title" data-i18n="quota.title">Языковая квота</h3>
             <p class="md-expansion__state" id="opsQuotaState"></p>
@@ -718,6 +724,7 @@
             <button class="btn approve" id="saveQuotaBtn" type="button" data-i18n="quota.save">Сохранить квоту</button>
             <button class="btn" id="resetQuotaBtn" type="button" data-i18n="quota.reset">Вернуть из конфигурации</button>
           </div>
+          <p class="provider-hint owner-scope-note hidden" data-i18n="owner.singleOnly">Выберите одного владельца: настройки и генерация сохраняются по одному.</p>
           <p class="provider-hint" id="quotaHint" role="status" data-i18n="quota.loading">Загружаем языковую квоту…</p>
         </div>
 
@@ -952,7 +959,7 @@
         </div>
         <div class="topics-schedule" id="topicsSchedule"></div>
         <div class="topics-actions">
-          <button class="btn approve" id="saveTopicsBtn" type="button" data-i18n="topics.save">Сохранить план</button>
+          <button class="btn approve" id="saveTopicsBtn" type="button" data-owner-single data-i18n="topics.save">Сохранить план</button>
           <button class="btn" id="resetTopicsBtn" type="button" data-i18n="topics.reset">Вернуть из конфигурации</button>
         </div>
         <p class="provider-hint" id="topicsHint" data-i18n="topics.loading">Загружаем план тематик…</p>
