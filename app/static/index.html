@@ -730,7 +730,9 @@
 
           </div>
         </details>
-        <details class="md-expansion admin-only hidden" id="opsSurfacesPanel">
+        <!-- Каналы принадлежат тому, кто их подключил (`owner-surfaces-v1`),
+             поэтому панель открыта любому модератору: он видит свои и только их. -->
+        <details class="md-expansion moderator-only hidden" id="opsSurfacesPanel">
           <summary class="md-expansion__summary">
             <h3 class="md-expansion__title" data-i18n="surfaces.settingsTitle">Поверхности публикации</h3>
             <p class="md-expansion__state" id="opsSurfacesState"></p>
@@ -738,7 +740,7 @@
             <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
           </summary>
           <div class="md-expansion__body">
-        <div class="admin-only hidden" id="surfaceAdminBox">
+        <div class="moderator-only hidden" id="surfaceAdminBox">
           <div class="surface-accounts" id="surfaceAccounts"></div>
           <div class="surface-admin-actions">
             <select class="auth-input" id="surfaceKindSelect" data-i18n-aria="surfaces.kind" aria-label="Тип поверхности"></select>

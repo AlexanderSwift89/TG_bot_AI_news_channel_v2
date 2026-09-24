@@ -339,6 +339,9 @@ const invitePasswordToggleBtn = document.getElementById("invitePasswordToggleBtn
 const authDialogTitle = document.getElementById("authDialogTitle");
 const accountTabs = document.querySelectorAll(".tab.account-tab");
 const guestOnlyNodes = document.querySelectorAll(".guest-only");
+// Открыто всякому, кто ведёт материал: свои каналы, свой бюджет. В отличие от
+// `.admin-only`, которое про платформу, а не про редакцию.
+const moderatorOnlyNodes = document.querySelectorAll(".moderator-only");
 const authRegisterEmailField = document.getElementById("authRegisterEmailField");
 const authRegisterEmail = document.getElementById("authRegisterEmail");
 const toggleRegisterBtn = document.getElementById("toggleRegisterBtn");
@@ -1531,6 +1534,7 @@ function refreshAuthUi() {
   accountTabs.forEach((tab) => tab.classList.toggle("hidden", !hasAccount));
   accountTabs.forEach((tab) => tab.setAttribute("aria-disabled", String(!hasAccount)));
   adminOnlyNodes.forEach((node) => node.classList.toggle("hidden", !isAdmin));
+  moderatorOnlyNodes.forEach((node) => node.classList.toggle("hidden", !isModeratorAuthorized));
   // A moderator has one owner and no control; the administrator's choice is
   // restored from the last visit.
   ownerScope = isAdmin ? readStoredOwnerScope() : OWNER_SCOPE_OWN;
@@ -2607,8 +2611,15 @@ function loadSurfaces(draftId, state) {
   return postSurfaces.load(draftId, state);
 }
 
-function loadDigestSurfaces(weekKey, state) {
-  return digestSurfaces.load(weekKey, state);
+function loadDigestSurfaces(digestKey, state) {
+  return digestSurfaces.load(digestKey, state);
+}
+
+// `digest_id` -- the key everything outside `weekly_summaries` files a digest
+// under, and the one a week has per owner (`owner-digest-v1`). The week is what
+// a person reads; the key is what the surfaces speak.
+function digestEntityKey(item) {
+  return (item && (item.digest_id || item.week_key)) || "";
 }
 
 // --- Surface credentials (administrator only) ---------------------------
@@ -7511,7 +7522,7 @@ function renderDigestDetails(digest) {
   updateDigestButtons(digest);
   // A week that has no digest yet has nothing to send; the panel stays
   // empty rather than offering to publish a material that does not exist.
-  void loadDigestSurfaces(digest.body_ru ? digest.week_key : null, digest.state);
+  void loadDigestSurfaces(digest.body_ru ? digestEntityKey(digest) : null, digest.state);
 }
 
 function renderDigestList() {

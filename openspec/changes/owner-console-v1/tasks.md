@@ -7,7 +7,7 @@
       (`apiFetch` с `owner=`, `refreshAuthUi`, `localStorage.ownerScope`, перезагрузка активной вкладки,
       выключение форм при «Все», чип владельца), ключи `owner.*` в `i18n.js`. Роль 9.
       Проверка: `tests/test_owner_console_ui.py`, `test_frontend_gates.py`, `test_material_console_gates.py`.
-- [ ] T2. Панели поверхностей: снять `admin-only` с `opsSurfacesPanel` и `surfaceAdminBox`; дайджест →
+- [x] T2. Панели поверхностей: снять `admin-only` с `opsSurfacesPanel` и `surfaceAdminBox`; дайджест →
       `entity_key = item.digest_id`. Роль 9. Проверка: `test_surface_ui.py`, `test_weekly_digest_ui.py`.
 - [ ] T3. Карточка бюджета `#usageBudgetCard`; администраторский блок лимита и курса; рендер `by_actor` прежний. Роль 9.
       Проверка: новые UI-тесты, `test_api_error_ui.py`.
