@@ -16,5 +16,7 @@
 - [x] T5. Словарь: `error.site_not_allowed`, `error.budget_exhausted`, `error.budget_fx_required`,
       `error.owner_required`, `error.surface_title_taken`, `publishTime.automation*`, `usage.budget.*`, `owner.*` — RU и EN.
       Роль 9. Проверка: паритет словарей, потолки гейтов 0.
-- [ ] T6. «Доступ»: персональная форма и журнал модератора не зависят от `ownerScope`. Роль 9. Проверка: `test_security_ui.py`.
-- [ ] T7. `docs/deployment/05-acceptance-ui.ru.md`, `docs/manual-scenarios-checklist.md`: сценарии M-P01…M-P07. Роли 4, 13.
+- [x] T6. «Доступ»: персональная форма и журнал модератора не зависят от `ownerScope`. Роль 9.
+      Проверка: `tests/test_owner_console_ui.py` — `withOwnerScope` не трогает `/api/security/*`,
+      `/api/auth/*` и `/api/admin/*`; `test_security_ui.py` без правок.
+- [x] T7. `docs/deployment/05-acceptance-ui.ru.md`, `docs/manual-scenarios-checklist.md`: сценарии M-P01…M-P07. Роли 4, 13.
