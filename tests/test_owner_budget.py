@@ -1,0 +1,423 @@
+"""The monthly ceiling: refused before the call, never in the middle of one.
+
+Decision 9 of `openspec/specs/product-decisions.md`. What matters here is the
+*moment* of the refusal -- the generator must not be reached and the ledger must
+not gain a line -- and the arithmetic behind the number the refusal quotes: the
+desk's month, no floats, and a currency with no exchange rate reported instead
+of counted as nothing.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from app.auth_accounts import ROLE_MODERATOR, new_account_id
+from app.auth_passwords import hash_password
+from app.budget import (
+    BUDGET_FX_SETTING_KEY,
+    BudgetExhausted,
+    month_bounds,
+    month_key,
+    parse_fx,
+    rub_micros_from_text,
+    to_rub,
+)
+from app.service import AINewsService
+from app.usage_pricing import MICRO
+from app.usage_tracking import STATUS_OK
+
+# The month a budget is measured in is the month the desk is living through --
+# `service.budget_state()` reads the service clock -- so a seeded line of the
+# ledger has to be dated by that same clock rather than by a literal, or these
+# tests would pass only in the month they were written.
+FIXED = date(2026, 9, 23)
+
+
+def _today(service: AINewsService) -> date:
+    return datetime.now(tz=ZoneInfo(service.settings.timezone)).date()
+
+
+@pytest.fixture()
+def moderator_id(service: AINewsService) -> str:
+    account_id = new_account_id()
+    service.db.insert_account(
+        account_id=account_id,
+        login="editor.two",
+        role=ROLE_MODERATOR,
+        password_hash=hash_password("owner-budget-pass"),
+        email="editor.two@ainewsdesk.ru",
+    )
+    return account_id
+
+
+def _line(
+    service: AINewsService,
+    account_id: str,
+    *,
+    day: str,
+    currency: str | None,
+    cost_micros: int | None,
+    suffix: str = "",
+) -> None:
+    """One line of the ledger against that account's material.
+
+    Written straight into the table. What a budget reads is `local_day`,
+    `currency` and `cost_micros`, and these tests need those exact -- how a call
+    is priced from the rate list is `test_usage_ledger.py`'s subject, and going
+    through it here would tie the arithmetic of a ceiling to the price of a model.
+    """
+
+    service.db.conn.execute(
+        """
+        INSERT INTO generation_usage(
+          call_id, attempt, created_at, local_day, actor, trigger, owner_kind, owner_id,
+          account_id, kind, category, round, provider, model, status, units,
+          input_tokens, output_tokens, currency, cost_micros, rate_ids_json, raw_usage_json
+        )
+        VALUES(?, 1, ?, ?, 'scheduler', 'scheduled', 'draft', 'draft-one', ?, 'post_summary',
+               'text', 0, 'gigachat', 'GigaChat-2-Max', ?, 0, 1000, 100, ?, ?, '[]', '{}')
+        """,
+        (
+            f"{account_id}-{day}-{cost_micros}-{currency}{suffix}",
+            f"{day}T12:00:00",
+            day,
+            account_id,
+            STATUS_OK,
+            currency,
+            cost_micros,
+        ),
+    )
+    service.db.conn.commit()
+
+
+def _spend(
+    service: AINewsService,
+    account_id: str,
+    roubles: int,
+    *,
+    day: str | None = None,
+    currency: str = "RUB",
+) -> None:
+    """Spend on a day of the current month unless another day is named."""
+
+    _line(
+        service,
+        account_id,
+        day=day or _today(service).isoformat(),
+        currency=currency,
+        cost_micros=roubles * MICRO,
+    )
+
+
+def _limit(service: AINewsService, account_id: str, roubles: str | None) -> None:
+    service.db.update_account(
+        account_id,
+        monthly_budget_rub_micros=rub_micros_from_text(roubles) if roubles is not None else None,
+    )
+
+
+# --- The arithmetic ---------------------------------------------------------------
+
+
+def test_a_month_is_the_desks_month() -> None:
+    assert month_key(FIXED) == "2026-09"
+    assert month_bounds("2026-09") == ("2026-09-01", "2026-09-30")
+    assert month_bounds("2026-02") == ("2026-02-01", "2026-02-28")
+    assert month_bounds("2026-12") == ("2026-12-01", "2026-12-31")
+
+
+def test_dollars_are_converted_and_anything_else_is_reported() -> None:
+    """A currency the administrator has entered no rate for is not zero. It is
+    money the total does not include, and the card has to be able to say so."""
+
+    total, unconverted = to_rub({"RUB": 3 * MICRO, "USD": 2 * MICRO}, Decimal("90"))
+    assert (total, unconverted) == (183 * MICRO, {})
+
+    total, unconverted = to_rub({"RUB": 3 * MICRO, "USD": 2 * MICRO, "EUR": MICRO}, None)
+    assert total == 3 * MICRO
+    assert unconverted == {"USD": 2 * MICRO, "EUR": MICRO}
+
+    assert parse_fx(None) is None and parse_fx("") is None
+    assert parse_fx("nonsense") is None and parse_fx("-1") is None
+    assert parse_fx("92.5") == Decimal("92.5")
+
+
+def test_a_limit_is_read_as_a_person_types_it() -> None:
+    assert rub_micros_from_text("300") == 300 * MICRO
+    assert rub_micros_from_text(" 300.50 ") == 300_500_000
+    with pytest.raises(ValueError, match="monthly budget must"):
+        rub_micros_from_text("")
+    with pytest.raises(ValueError, match="monthly budget must not be negative"):
+        rub_micros_from_text("-5")
+
+
+# --- The state --------------------------------------------------------------------
+
+
+def test_no_limit_means_no_ceiling(service: AINewsService, moderator_id: str) -> None:
+    _spend(service, moderator_id, 1000)
+
+    state = service.budget_state(moderator_id)
+
+    assert state.limit_micros is None
+    assert state.remaining_micros is None
+    assert state.exhausted is False
+    assert state.as_dict()["limit_rub"] is None
+    assert state.as_dict()["spent_rub"] == "1000.000000"
+
+
+def test_the_state_counts_only_this_owners_material(service: AINewsService, moderator_id: str) -> None:
+    _spend(service, moderator_id, 7)
+    _spend(service, str(service.admin_account_id), 11)
+
+    assert service.budget_state(moderator_id).spent_micros == 7 * MICRO
+    assert service.budget_state().spent_micros == 11 * MICRO
+
+
+def test_a_month_ends(service: AINewsService, moderator_id: str) -> None:
+    """Last month's spend is last month's. The ledger stamps `local_day` in the
+    service timezone, so the boundary is the desk's midnight."""
+
+    first_of_this_month = _today(service).replace(day=1)
+    last_month = first_of_this_month - timedelta(days=1)
+    _spend(service, moderator_id, 500, day=last_month.isoformat())
+    _spend(service, moderator_id, 3)
+
+    assert service.budget_state(moderator_id).spent_micros == 3 * MICRO
+
+
+def test_the_dollar_half_of_a_bill_needs_the_administrators_rate(
+    service: AINewsService, moderator_id: str
+) -> None:
+    _spend(service, moderator_id, 2, currency="USD")
+
+    without = service.budget_state(moderator_id)
+    assert without.spent_micros == 0
+    assert without.unconverted == {"USD": 2 * MICRO}
+    assert without.as_dict()["unconverted"] == {"USD": "2.000000"}
+
+    service.runtime_settings.write(BUDGET_FX_SETTING_KEY, "90", "admin:alexa")
+    with_rate = service.budget_state(moderator_id)
+
+    assert with_rate.spent_micros == 180 * MICRO
+    assert with_rate.unconverted == {}
+    assert with_rate.as_dict()["fx"] == {
+        "usd_rub": "90",
+        "updated_at": with_rate.fx_updated_at,
+    }
+
+
+def test_calls_with_no_price_are_counted_apart(service: AINewsService, moderator_id: str) -> None:
+    """A provider with no rate row would otherwise make a month look free."""
+
+    _line(service, moderator_id, day=_today(service).isoformat(), currency=None, cost_micros=None)
+
+    state = service.budget_state(moderator_id)
+
+    assert state.spent_micros == 0
+    assert state.unpriced_calls == 1
+
+
+# --- The refusal ------------------------------------------------------------------
+
+
+def test_a_generation_under_the_limit_runs(
+    service: AINewsService, sample_raw_items, moderator_id: str
+) -> None:
+    _limit(service, moderator_id, "300")
+    _spend(service, moderator_id, 1)
+
+    draft = service.ingest_and_prepare(
+        sample_raw_items, scheduled_post_date="2026-09-14", owner_account_id=moderator_id
+    )
+
+    assert draft.draft_id
+    assert service.budget_state(moderator_id).remaining_micros == 299 * MICRO
+
+
+def test_a_spent_month_is_refused_before_the_generator_is_touched(
+    service: AINewsService, sample_raw_items, moderator_id: str, monkeypatch
+) -> None:
+    """The point of the whole feature: no model call, no ledger line, no draft.
+
+    The generator is replaced by a trap rather than merely watched -- a refusal
+    that happened after the first request would be a refusal that already cost
+    money.
+    """
+
+    _limit(service, moderator_id, "10")
+    _spend(service, moderator_id, 12)
+    lines_before = service.db.conn.execute("SELECT COUNT(*) FROM generation_usage").fetchone()[0]
+
+    def trap(*args, **kwargs):
+        raise AssertionError("the generator was called after the budget ran out")
+
+    monkeypatch.setattr(service.generator, "select_items_for_topic", trap)
+    monkeypatch.setattr(service.generator, "generate_post", trap)
+
+    with pytest.raises(BudgetExhausted, match="budget exhausted"):
+        service.ingest_and_prepare(
+            sample_raw_items, scheduled_post_date="2026-09-14", owner_account_id=moderator_id
+        )
+
+    assert service.db.conn.execute("SELECT COUNT(*) FROM generation_usage").fetchone()[0] == lines_before
+    assert service.db.conn.execute("SELECT COUNT(*) FROM post_drafts").fetchone()[0] == 0
+
+
+def test_the_administrators_desk_is_not_stopped_by_a_moderators_month(
+    service: AINewsService, sample_raw_items, moderator_id: str
+) -> None:
+    _limit(service, moderator_id, "10")
+    _spend(service, moderator_id, 12)
+
+    draft = service.ingest_and_prepare(sample_raw_items, scheduled_post_date="2026-09-14")
+
+    assert draft.draft_id
+
+
+def test_a_decision_is_still_possible_when_the_month_is_spent(
+    service: AINewsService, sample_raw_items, moderator_id: str
+) -> None:
+    """A desk that cannot be cleared because its budget ran out is a worse
+    failure than the ceiling is worth: rejecting a draft costs nothing."""
+
+    draft = service.ingest_and_prepare(
+        sample_raw_items, scheduled_post_date="2026-09-14", owner_account_id=moderator_id
+    )
+    _limit(service, moderator_id, "1")
+    _spend(service, moderator_id, 5)
+
+    state = service.moderate(
+        draft.draft_id, request_id="reject-when-spent", action="reject", actor="moderator:editor.two"
+    )
+
+    assert state == "rejected"
+    # But a regeneration of the same draft is a generation, and it is refused.
+    with pytest.raises(BudgetExhausted):
+        service.drafts.regenerate_draft_translation(
+            draft_id=draft.draft_id, request_id="regen-when-spent", actor="moderator:editor.two"
+        )
+
+
+def test_the_tick_skips_the_owner_whose_month_is_spent(
+    service: AINewsService, moderator_id: str, monkeypatch
+) -> None:
+    """One owner's exhausted budget must not stop the pass: the administrator's
+    day is still prepared, and the reason is recorded as that owner's error."""
+
+    _limit(service, str(service.admin_account_id), "1")
+    _spend(service, str(service.admin_account_id), 5)
+
+    result = service.run_scheduler_tick(now=None)
+
+    assert result["action"] == "budget_exhausted"
+    assert "budget exhausted" in str(service.last_pipeline_error)
+
+
+# --- The routes -------------------------------------------------------------------
+
+
+@pytest.fixture()
+def budget_app(settings, service, email_outbox):
+    from app.moderation_api import build_app
+
+    return build_app(settings=settings, service=service)
+
+
+def _clients(budget_app, settings, service, sign_in, moderator_id: str):
+    """The administrator and the moderator, both signed in."""
+
+    from fastapi.testclient import TestClient
+
+    del service, moderator_id  # the accounts exist; these are the sessions
+    admin = TestClient(budget_app)
+    sign_in(admin, settings.moderator_login, settings.moderator_password)
+    theirs = TestClient(budget_app)
+    sign_in(theirs, "editor.two", "owner-budget-pass")
+    return admin, theirs
+
+
+def test_the_card_is_the_owners_own(budget_app, settings, service, sign_in, moderator_id) -> None:
+    admin, theirs = _clients(budget_app, settings, service, sign_in, moderator_id)
+    service.db.update_account(moderator_id, monthly_budget_rub_micros=300 * MICRO)
+    _spend(service, moderator_id, 20)
+
+    mine = admin.get("/api/moderation/budget").json()
+    own = theirs.get("/api/moderation/budget").json()
+    by_owner = admin.get("/api/moderation/budget", params={"owner": moderator_id}).json()
+
+    assert mine["limit_rub"] is None and mine["spent_rub"] == "0.000000"
+    assert (own["limit_rub"], own["spent_rub"], own["remaining_rub"]) == (
+        "300.000000", "20.000000", "280.000000",
+    )
+    assert own["exhausted"] is False
+    assert by_owner == own
+    # A moderator may not read anybody else's, and "everybody" is not an owner.
+    assert theirs.get("/api/moderation/budget", params={"owner": str(service.admin_account_id)}).status_code == 404
+    everyone = admin.get("/api/moderation/budget", params={"owner": "all"})
+    assert everyone.status_code == 422 and everyone.json()["code"] == "owner_required"
+
+
+def test_only_the_administrator_sets_a_ceiling(budget_app, settings, service, sign_in, moderator_id) -> None:
+    admin, theirs = _clients(budget_app, settings, service, sign_in, moderator_id)
+
+    refused = theirs.put(f"/api/admin/accounts/{moderator_id}/budget", json={"monthly_budget_rub": "300"})
+    assert refused.status_code == 403
+
+    saved = admin.put(f"/api/admin/accounts/{moderator_id}/budget", json={"monthly_budget_rub": "300.50"})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["account"]["monthly_budget_rub"] == "300.500000"
+    assert saved.json()["budget"]["limit_rub"] == "300.500000"
+    assert theirs.get("/api/moderation/budget").json()["limit_rub"] == "300.500000"
+
+    # Removed again, and journaled both times.
+    cleared = admin.put(f"/api/admin/accounts/{moderator_id}/budget", json={"monthly_budget_rub": None})
+    assert cleared.status_code == 200
+    assert cleared.json()["account"]["monthly_budget_rub"] is None
+    events = [
+        row["event_type"]
+        for row in service.db.conn.execute(
+            "SELECT event_type FROM security_events WHERE event_type = 'account_budget_set'"
+        )
+    ]
+    assert len(events) == 2
+
+    nonsense = admin.put(f"/api/admin/accounts/{moderator_id}/budget", json={"monthly_budget_rub": "-5"})
+    assert nonsense.status_code == 422 and nonsense.json()["code"] == "budget_invalid"
+    missing = admin.put("/api/admin/accounts/nobody/budget", json={"monthly_budget_rub": "300"})
+    assert missing.status_code == 404
+
+
+def test_a_rouble_ceiling_needs_a_rate_while_a_provider_bills_in_dollars(
+    budget_app, settings, service, sign_in, moderator_id
+) -> None:
+    """Half the spend would be outside the comparison, so the rate comes first."""
+
+    from fastapi.testclient import TestClient
+
+    from app.moderation_api import build_app
+
+    app = build_app(settings=settings.model_copy(update={"deepseek_api_key": "a-key"}), service=service)
+    admin = TestClient(app)
+    sign_in(admin, settings.moderator_login, settings.moderator_password)
+
+    refused = admin.put(f"/api/admin/accounts/{moderator_id}/budget", json={"monthly_budget_rub": "300"})
+    assert refused.status_code == 422
+    assert refused.json()["code"] == "budget_fx_required"
+
+    rate = admin.put("/api/admin/budget/fx", json={"usd_rub": "92.5"})
+    assert rate.status_code == 200, rate.text
+    assert rate.json()["budget"]["fx"]["usd_rub"] == "92.5"
+
+    saved = admin.put(f"/api/admin/accounts/{moderator_id}/budget", json={"monthly_budget_rub": "300"})
+    assert saved.status_code == 200, saved.text
+
+    bad_rate = admin.put("/api/admin/budget/fx", json={"usd_rub": "0"})
+    assert bad_rate.status_code == 422 and bad_rate.json()["code"] == "budget_invalid"
+    assert service.db.conn.execute(
+        "SELECT COUNT(*) FROM security_events WHERE event_type = 'budget_fx_set'"
+    ).fetchone()[0] == 1

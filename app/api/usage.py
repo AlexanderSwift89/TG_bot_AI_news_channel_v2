@@ -19,9 +19,15 @@ from pydantic import BaseModel, Field
 from app import usage_rate_sync, usage_reports
 from app.api.auth import AuthContext, admin_auth, client_ip, moderator_account_auth, user_agent
 from app.api.deps import get_service, get_settings
-from app.auth_accounts import ROLE_ADMIN, has_permission
+from app.api.errors import moderation_error
+from app.api.owner_scope import ADMIN_SCOPE, SIGNED_SCOPE, OwnerScope
+from app.auth_accounts import serialize_account
+from app.budget import BUDGET_FX_SETTING_KEY, parse_fx, rub_micros_from_text
 from app.config import Settings
+from app.content_generation import content_provider_configured
 from app.security_audit import (
+    EVENT_ACCOUNT_BUDGET_SET,
+    EVENT_BUDGET_FX_SET,
     EVENT_USAGE_RATE_ADDED,
     EVENT_USAGE_RATES_CHECKED,
     EVENT_USAGE_REPRICED,
@@ -30,6 +36,7 @@ from app.security_audit import (
 )
 from app.service import AINewsService
 from app.time_utils import local_date_from_utc, parse_local_datetime, utc_now_naive
+from app.usage_pricing import CURRENCY_USD, format_micros
 
 USAGE_EARLIEST_DAY = date(2024, 1, 1)
 
@@ -56,6 +63,18 @@ class UsageRepriceRequest(BaseModel):
     to_day: str = Field(alias="to", min_length=10, max_length=10)
 
 
+class BudgetLimitRequest(BaseModel):
+    """The monthly ceiling for one account, in roubles; `null` removes it."""
+
+    monthly_budget_rub: str | None = Field(default=None, max_length=32)
+
+
+class BudgetFxRequest(BaseModel):
+    """The USD -> RUB rate a rouble budget is measured with."""
+
+    usd_rub: str = Field(min_length=1, max_length=32)
+
+
 
 
 def _desk_today(settings: Settings) -> str:
@@ -70,10 +89,21 @@ def _desk_today(settings: Settings) -> str:
 # calls they started by hand; the filter comes from the session, and the
 # `actor` query parameter is honoured for administrators alone.
 
-def _usage_actor_filter(auth: AuthContext, requested: str | None) -> str | None:
-    if has_permission(auth.role, ROLE_ADMIN):
-        return (requested or "").strip() or None
-    return auth.audit_actor
+def _usage_filters(scope: OwnerScope, requested_actor: str | None = None) -> tuple[str | None, str | None]:
+    """The `(actor, account)` a spend query is narrowed by.
+
+    A moderator's bill is their material's, whoever pressed the button: the
+    scheduler's calls for their day are theirs to pay, so filtering by actor
+    would hide the larger half of what they owe. The `actor` parameter stays the
+    administrator's, who may also name an owner (`?owner=`) or ask for everybody
+    (`?owner=all`).
+    """
+
+    if not scope.is_admin:
+        return None, scope.viewing
+    if scope.all:
+        return (requested_actor or "").strip() or None, None
+    return (requested_actor or "").strip() or None, scope.viewing
 
 def _usage_anchor(value: str | None, settings: Settings) -> date:
     text = (value or "").strip()
@@ -96,16 +126,116 @@ def _usage_anchor(value: str | None, settings: Settings) -> date:
 
 @router.get("/api/moderation/usage/overview")
 def moderation_usage_overview(
-    auth: AuthContext = Depends(moderator_account_auth),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
     settings: Settings = Depends(get_settings),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
+    actor, account_id = _usage_filters(scope)
     with service.db.lock:
         return usage_reports.overview(
             service.db,
             date.fromisoformat(_desk_today(settings)),
-            _usage_actor_filter(auth, None),
+            actor,
+            account_id,
         )
+
+
+@router.get("/api/moderation/budget")
+def moderation_budget(
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """This owner's monthly ceiling: the limit, what is spent, what is left.
+
+    `?owner=all` names nobody to bill, so it is refused rather than answered
+    with somebody's numbers under the wrong name.
+    """
+
+    if scope.all:
+        raise moderation_error("a budget belongs to one owner")
+    with service.db.lock:
+        return service.budget_state(scope.viewing).as_dict()
+
+
+@router.put("/api/admin/accounts/{account_id}/budget")
+def admin_set_account_budget(
+    account_id: str,
+    payload: BudgetLimitRequest,
+    request: Request,
+    scope: OwnerScope = Depends(ADMIN_SCOPE),
+    settings: Settings = Depends(get_settings),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """Set or remove the monthly ceiling of one account.
+
+    A finite ceiling in roubles cannot be enforced while a provider that bills
+    in dollars is configured and no exchange rate is stored: half the spend
+    would be invisible to the comparison. That is a 422 with its own code, not a
+    silent partial limit.
+    """
+
+    account = service.db.find_account(account_id)
+    if account is None:
+        raise moderation_error("account not found")
+    limit_micros: int | None = None
+    if payload.monthly_budget_rub is not None:
+        try:
+            limit_micros = rub_micros_from_text(payload.monthly_budget_rub)
+        except ValueError as exc:
+            raise moderation_error(str(exc)) from exc
+        with service.db.lock:
+            stored = service.runtime_settings.read(BUDGET_FX_SETTING_KEY)
+        if parse_fx(stored) is None and content_provider_configured(settings, "deepseek"):
+            raise moderation_error(
+                "budget in roubles needs an exchange rate while a provider bills in "
+                f"{CURRENCY_USD}"
+            )
+    with service.db.lock:
+        service.db.update_account(account_id, monthly_budget_rub_micros=limit_micros)
+        record_event(
+            service.db,
+            EVENT_ACCOUNT_BUDGET_SET,
+            OUTCOME_SUCCESS,
+            account_id=scope.auth.account_id,
+            target_account_id=account_id,
+            session_id=scope.auth.session_id,
+            ip=client_ip(request),
+            user_agent=user_agent(request),
+            payload={"monthly_budget_rub": format_micros(limit_micros)},
+        )
+        return {
+            "message": "monthly budget updated",
+            "account": serialize_account(service.db.find_account(account_id), True),
+            "budget": service.budget_state(account_id).as_dict(),
+        }
+
+
+@router.put("/api/admin/budget/fx")
+def admin_set_budget_fx(
+    payload: BudgetFxRequest,
+    request: Request,
+    scope: OwnerScope = Depends(ADMIN_SCOPE),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """The rate every rouble budget converts dollars with. One rate, service-wide."""
+
+    if parse_fx(payload.usd_rub) is None:
+        raise moderation_error("monthly budget must be measured with a positive exchange rate")
+    with service.db.lock:
+        service.runtime_settings.write(
+            BUDGET_FX_SETTING_KEY, payload.usd_rub.strip(), scope.auth.audit_actor
+        )
+        record_event(
+            service.db,
+            EVENT_BUDGET_FX_SET,
+            OUTCOME_SUCCESS,
+            account_id=scope.auth.account_id,
+            session_id=scope.auth.session_id,
+            ip=client_ip(request),
+            user_agent=user_agent(request),
+            payload={"usd_rub": payload.usd_rub.strip()},
+        )
+        return {"message": "exchange rate updated", "budget": service.budget_state().as_dict()}
 
 def _usage_range_bounds(from_at: str, to_at: str, settings: Settings) -> tuple[datetime, datetime]:
     """Local `from` / `to` fields as naive-UTC bounds; the defaults are the last 30 days."""
@@ -157,7 +287,7 @@ def moderation_usage_summary(
     to_at: str = Query(default="", alias="to", max_length=19),
     bucket: str = Query(default=""),
     actor: str | None = Query(default=None, max_length=128),
-    auth: AuthContext = Depends(moderator_account_auth),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
     settings: Settings = Depends(get_settings),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
@@ -199,14 +329,15 @@ def moderation_usage_summary(
             now_utc=now_utc, today=today, since=since,
         )
     _usage_points_within_limit(spend_range.from_utc, spend_range.to_utc, spend_range.bucket, settings)
-    is_admin = has_permission(auth.role, ROLE_ADMIN)
+    actor_filter, account_id = _usage_filters(scope, actor)
     with service.db.lock:
         return usage_reports.summary(
             service.db,
             spend_range,
-            actor=_usage_actor_filter(auth, actor),
+            actor=actor_filter,
             timezone=settings.timezone,
-            include_actors=is_admin and not (actor or "").strip(),
+            include_actors=scope.is_admin and not (actor or "").strip(),
+            account_id=account_id,
         )
 
 @router.get("/api/moderation/usage/series")
@@ -215,7 +346,7 @@ def moderation_usage_series(
     from_at: str = Query(default="", alias="from", max_length=19),
     to_at: str = Query(default="", alias="to", max_length=19),
     actor: str | None = Query(default=None, max_length=128),
-    auth: AuthContext = Depends(moderator_account_auth),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
     settings: Settings = Depends(get_settings),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
@@ -231,11 +362,13 @@ def moderation_usage_series(
     bucket = _usage_bucket(bucket) or "day"
     start, end = _usage_range_bounds(from_at, to_at, settings)
     _usage_points_within_limit(start, end, bucket, settings)
+    actor_filter, account_id = _usage_filters(scope, actor)
     with service.db.lock:
         return usage_reports.series(
             service.db, start, end, bucket,
-            actor=_usage_actor_filter(auth, actor),
+            actor=actor_filter,
             timezone=settings.timezone,
+            account_id=account_id,
         )
 
 @router.get("/api/moderation/usage/rates", dependencies=[Depends(moderator_account_auth)])

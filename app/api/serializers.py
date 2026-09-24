@@ -304,24 +304,43 @@ class Serializers:
             "publication_post_date": row["publication_post_date"] if "publication_post_date" in row_keys else None,
         }
 
-    def load_pipeline_status(self, run_id: str) -> dict[str, object]:
+    def load_pipeline_status(
+        self, run_id: str, owner_account_id: str | None = None
+    ) -> dict[str, object]:
+        """Release control for one owner: their newest run, their error, their times.
+
+        Two desks share a calendar now, so "the newest draft" is not a run of
+        anybody in particular -- it has to be the newest draft of the owner
+        asking. The administrator also sees a row that has no owner yet, which is
+        the state of a database between a deploy and the adoption pass
+        (`_adopt_ownerless_material`).
+        """
+
+        owner = owner_account_id or self.service.admin_account_id
+        if owner == self.service.admin_account_id:
+            owned = "(owner_account_id = ? OR owner_account_id IS NULL)"
+        else:
+            owned = "owner_account_id = ?"
         row = self.service.db.conn.execute(
-            """
+            f"""
             SELECT draft_id, state, image_url, created_at, moderation_deadline_at, scheduled_post_date,
                    scheduled_publish_at, metadata_json, source_links_json
             FROM post_drafts
+            WHERE {owned}
             ORDER BY created_at DESC
             LIMIT 1
-            """
+            """,
+            (owner,),
         ).fetchone()
-        last_error = self.service.last_pipeline_error
+        last_error = self.service.pipeline_error_for(owner)
+        publish_time = self.service.editorial_for(owner).publish_time
         if row is None:
             window_opens_at = draft_generation_time(
-                self.service.publish_time, self.settings.draft_lead_time_hours
+                publish_time, self.settings.draft_lead_time_hours
             ).strftime("%H:%M")
             waiting_result = (
                 f"waiting for the draft window that opens at {window_opens_at} "
-                f"({self.settings.timezone}); publication at {self.service.publish_time}"
+                f"({self.settings.timezone}); publication at {publish_time}"
             )
             return {
                 "run_id": run_id,

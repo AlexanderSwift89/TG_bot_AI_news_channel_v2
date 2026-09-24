@@ -282,7 +282,11 @@ def test_only_an_admin_may_enter_prices_or_run_the_check(rates_app, settings, se
 def test_the_series_endpoint_validates_and_filters(rates_app, settings, service, sign_in) -> None:
     service.db.insert_usage(UsageRecord(
         call_id="a", kind="image_generation", provider="yandexart", model="aliceai-image-art-3.0",
-        status=STATUS_OK, units=1, actor="scheduler", created_at="2026-09-14T09:00:00",
+        status=STATUS_OK, units=1, actor="scheduler",
+        # Whose material the call was for: the chart is read by owner now, and
+        # the administrator's own view is the one this test signs in as.
+        account_id=service.admin_account_id,
+        created_at="2026-09-14T09:00:00",
     ))
     admin = TestClient(rates_app)
     sign_in(admin, settings.moderator_login, settings.moderator_password)

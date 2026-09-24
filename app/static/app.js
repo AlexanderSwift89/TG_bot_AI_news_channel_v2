@@ -3970,6 +3970,8 @@ function fillSecurityFilters() {
     "usage_repriced",
     "usage_rate_added",
     "usage_rates_checked",
+    "account_budget_set",
+    "budget_fx_set",
   ];
   const selectedType = securityEventTypeSelect.value;
   const selectedOutcome = securityOutcomeSelect.value;

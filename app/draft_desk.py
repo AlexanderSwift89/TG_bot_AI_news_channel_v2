@@ -76,14 +76,14 @@ def _edit_stages(arguments: dict[str, Any]) -> tuple[str, ...]:
     return tuple(stages)
 
 
-def _no_owner_context(owner_account_id: str | None):  # pragma: no cover - replaced by the facade
+def _no_owner_context(owner_account_id: str | None, *, budget: bool = True):  # pragma: no cover - replaced by the facade
     """The context a desk uses when nobody wired one: no owner, no change.
 
     A default rather than a required argument so a test can build the desk
     alone; the facade always passes its own.
     """
 
-    del owner_account_id
+    del owner_account_id, budget
     return nullcontext()
 
 
@@ -771,7 +771,7 @@ class DraftDesk:
                 due.append((row["draft_id"], remaining_minutes))
         return due
 
-    @generating_for("draft_id")
+    @generating_for("draft_id", budget=False)
     @usage_scoped("moderate")
     @synchronized
     def moderate(
@@ -791,7 +791,7 @@ class DraftDesk:
         )
         return result["state"]
 
-    @generating_for("draft_id")
+    @generating_for("draft_id", budget=False)
     @usage_scoped("moderate")
     def moderate_with_result(
         self,

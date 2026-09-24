@@ -23,6 +23,7 @@ from app.auth_passwords import hash_password
 from app.config import Settings
 from app.db import Database
 from app.time_utils import utc_now_naive
+from app.usage_pricing import format_micros
 
 ROLE_ADMIN = "admin"
 ROLE_MODERATOR = "moderator"
@@ -173,7 +174,7 @@ def mask_email(email: str | None) -> str:
     return f"{local[0]}***@{domain}"
 
 
-def serialize_account(row, include_admin_fields: bool = False) -> dict[str, object]:
+def serialize_account(row, include_admin_fields: bool = False) -> dict[str, object]:  # noqa: C901
     """Public shape of an account. Never carries `password_hash`."""
 
     payload: dict[str, object] = {
@@ -199,6 +200,13 @@ def serialize_account(row, include_admin_fields: bool = False) -> dict[str, obje
         payload["created_at"] = row["created_at"]
         payload["updated_at"] = row["updated_at"]
         payload["has_password"] = bool(row["password_hash"])
+        # Месячный лимит расходов в рублях, строкой с фиксированной точкой:
+        # деньгами распоряжается администратор, и он же видит их в списке. `None`
+        # — предела нет (`app/budget.py`).
+        try:
+            payload["monthly_budget_rub"] = format_micros(row["monthly_budget_rub_micros"])
+        except (IndexError, KeyError):
+            payload["monthly_budget_rub"] = None
     return payload
 
 

@@ -36,6 +36,7 @@ from app.usage_reports import (
     REASON_NO_RATE,
     REASON_RATE_LATER,
     REASON_WINDOW,
+    overview,
     period_for,
     range_between,
     range_for_period,
@@ -717,6 +718,47 @@ def test_the_paying_account_is_innermost_and_stamped_on_the_record() -> None:
     assert stamp_scope(UsageRecord(call_id="c", kind="k", provider="p", model="m", status=STATUS_OK)).account_id is None
 
 
+def test_the_ledger_reads_by_whose_material_it_was(service: AINewsService) -> None:
+    """`actor` is who pressed the button; `account_id` is whose material it was.
+
+    The scheduler generating a moderator's day writes `scheduler` as the actor
+    and their account as the payer, so a bill filtered by actor would hide the
+    larger half of what they owe.
+    """
+
+    for call_id, actor, account in (
+        ("theirs-scheduled", "scheduler", "acc-moderator"),
+        ("theirs-by-hand", "moderator:editor.two", "acc-moderator"),
+        ("mine", "scheduler", "acc-admin"),
+    ):
+        service.db.insert_usage(UsageRecord(
+            call_id=call_id, kind="post_summary", provider="deepseek", model="deepseek-v4-flash",
+            status=STATUS_OK, input_tokens=1_000_000, output_tokens=100_000,
+            actor=actor, account_id=account, created_at="2026-09-14T12:00:00",
+        ))
+
+    period = period_for("day", date(2026, 9, 14))
+    theirs = service.db.usage_totals(period.from_day, period.to_day, None, "acc-moderator")
+    mine = service.db.usage_totals(period.from_day, period.to_day, None, "acc-admin")
+    by_hand = service.db.usage_totals(period.from_day, period.to_day, "moderator:editor.two", "acc-moderator")
+
+    assert sum(int(row["calls"]) for row in theirs) == 2
+    assert sum(int(row["calls"]) for row in mine) == 1
+    assert sum(int(row["calls"]) for row in by_hand) == 1
+
+    # The administrator's "who spent this" list narrows to one owner's material.
+    actors = {
+        row["actor"]
+        for row in service.db.usage_by_actor(
+            "2026-09-14T00:00:00", "2026-09-15T00:00:00", "acc-moderator"
+        )
+    }
+    assert actors == {"scheduler", "moderator:editor.two"}
+
+    tiles = overview(service.db, date(2026, 9, 14), None, "acc-moderator")
+    assert tiles["periods"]["day"]["calls"] == 2
+
+
 # --- API: who sees what -------------------------------------------------------------
 
 
@@ -725,31 +767,48 @@ def spend_app(settings, service, email_outbox):
     return build_app(settings=settings, service=service)
 
 
-def _seed_ledger(service: AINewsService) -> None:
+def _seed_ledger(service: AINewsService, account_id: str | None = None) -> None:
+    """Four calls against one owner's material, by three different actors.
+
+    The account is what the tab filters by now: a moderator's bill is their
+    material's, whoever pressed the button, and the administrator's default view
+    is their own material rather than the whole service
+    (`docs/platform/plan-owner-model.md`, D1).
+    """
+
+    owner = account_id or str(service.admin_account_id)
     for actor, kind, provider, model, tokens in (
         ("scheduler", "post_summary", "deepseek", "deepseek-v4-flash", (1_000_000, 0, 100_000)),
         ("moderator:editor.two", "editorial_review", "deepseek", "deepseek-v4-flash", (500_000, 0, 50_000)),
         ("admin:moderator", "image_prompt", "deepseek", "deepseek-v4-flash", (100_000, 0, 10_000)),
     ):
         service.db.insert_usage(UsageRecord(
-            call_id=actor, kind=kind, provider=provider, model=model, status=STATUS_OK,
+            call_id=f"{owner}-{actor}", kind=kind, provider=provider, model=model, status=STATUS_OK,
             input_tokens=tokens[0], input_cached_tokens=tokens[1], output_tokens=tokens[2],
-            actor=actor, created_at="2026-09-14T12:00:00",
+            actor=actor, account_id=owner, created_at="2026-09-14T12:00:00",
         ))
     service.db.insert_usage(UsageRecord(
-        call_id="img", kind="image_generation", provider="yandexart", model="aliceai-image-art-3.0",
-        status=STATUS_OK, units=1, actor="scheduler", created_at="2026-09-14T12:00:00",
+        call_id=f"{owner}-img", kind="image_generation", provider="yandexart",
+        model="aliceai-image-art-3.0", status=STATUS_OK, units=1, actor="scheduler",
+        account_id=owner, created_at="2026-09-14T12:00:00",
     ))
 
 
 def _moderator(spend_app, service, sign_in) -> TestClient:
+    return _moderator_account(spend_app, service, sign_in)[0]
+
+
+def _moderator_account(spend_app, service, sign_in) -> tuple[TestClient, str]:
+    """A signed-in moderator and their account id, which is what the tab filters by."""
+
+    account_id = new_account_id()
     service.db.insert_account(
-        account_id=new_account_id(), login="editor.two", role=ROLE_MODERATOR,
+        account_id=account_id, login="editor.two", role=ROLE_MODERATOR,
         password_hash=hash_password("a-moderator-password"), email="editor.two@ainewsdesk.ru",
     )
     client = TestClient(spend_app)
     sign_in(client, "editor.two", "a-moderator-password")
-    return client
+    return client, account_id
 
 
 def test_the_admin_sees_every_actor_and_the_moderator_only_themselves(spend_app, settings, service, sign_in) -> None:
@@ -799,13 +858,37 @@ def test_the_admin_sees_every_actor_and_the_moderator_only_themselves(spend_app,
     assert admin.get("/api/moderation/usage/summary", params={"granularity": "year", "bucket": "hour", "anchor": "2026-09-14"}).status_code == 200
     assert admin.get("/api/moderation/usage/summary", params={"from": "2026-01-01", "to": "2026-09-01", "bucket": "hour"}).status_code == 422
 
-    moderator = _moderator(spend_app, service, sign_in)
+    moderator, moderator_id = _moderator_account(spend_app, service, sign_in)
+    _seed_ledger(service, moderator_id)
+
     response = moderator.get("/api/moderation/usage/summary", params={"granularity": "day", "anchor": "2026-09-14", "actor": "scheduler"})
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["calls"]["total"] == 1, "the actor parameter is ignored for a moderator"
+    # Their material's whole bill: the scheduler's calls for their day are theirs
+    # to pay, and the `actor` parameter is not theirs to use.
+    assert body["calls"]["total"] == 4, "a moderator sees their material's bill, not their clicks"
     assert "by_actor" not in body
-    assert set(body["totals"]) == {"USD"}
+
+    # The administrator's default view is their own material; a moderator's is
+    # reached by naming them, and everybody's by asking for everybody.
+    mine = admin.get("/api/moderation/usage/summary", params={"granularity": "day", "anchor": "2026-09-14"}).json()
+    theirs = admin.get(
+        "/api/moderation/usage/summary",
+        params={"granularity": "day", "anchor": "2026-09-14", "owner": moderator_id},
+    ).json()
+    everyone = admin.get(
+        "/api/moderation/usage/summary",
+        params={"granularity": "day", "anchor": "2026-09-14", "owner": "all"},
+    ).json()
+    assert (mine["calls"]["total"], theirs["calls"]["total"], everyone["calls"]["total"]) == (4, 4, 8)
+    assert {entry["actor"] for entry in theirs["by_actor"]} == {
+        "scheduler", "moderator:editor.two", "admin:moderator",
+    }
+    # And a moderator may not name anybody else.
+    assert moderator.get(
+        "/api/moderation/usage/summary",
+        params={"granularity": "day", "anchor": "2026-09-14", "owner": str(service.admin_account_id)},
+    ).status_code == 404
 
     overview = moderator.get("/api/moderation/usage/overview")
     assert overview.status_code == 200

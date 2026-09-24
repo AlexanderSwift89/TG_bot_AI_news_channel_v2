@@ -4,7 +4,7 @@ Two halves, and the first is what makes the second trustworthy.
 
 The **inventory** classifies every registered route into one of five kinds and
 fails on a route that is in none of them. Isolation cannot be tested route by
-route as they are remembered: the service has 139 of them, and the one that is
+route as they are remembered: the service has 142 of them, and the one that is
 forgotten is the one that leaks. Adding a route means naming its kind here, in
 the same commit -- the same bargain `tests/test_auth_matrix.py` strikes for gates.
 
@@ -110,7 +110,7 @@ def classify(method: str, path: str) -> str:
 
 def test_every_route_is_classified() -> None:
     """A route with no kind is a route nobody decided about. The service has
-    139; a new one names its kind in the commit that adds it."""
+    142; a new one names its kind in the commit that adds it."""
 
     settings_free_app = _app()
     unclassified = sorted(
@@ -135,15 +135,16 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         PUBLIC: 34,
         # `/api/security/*`: the asker's own sessions, password, 2FA, journal.
         ACCOUNT: 12,
-        # `/api/admin/*`: accounts, roles, the service-wide session history.
-        PLATFORM: 9,
+        # `/api/admin/*`: accounts, roles, the service-wide session history,
+        # and the two money settings (an account's ceiling, the exchange rate).
+        PLATFORM: 11,
         # The price list, the provider catalogue, the ops token's paths, legacy.
         GLOBAL: 12,
         # The desk, digests, settings, surfaces, spend, jobs, pipeline status.
-        # 72 with the automation flag of a desk's day.
-        OWNED: 72,
+        # 72 with the automation flag of a desk's day, 73 with its budget.
+        OWNED: 73,
     }
-    assert sum(counted.values()) == 139
+    assert sum(counted.values()) == 142
 
 
 def test_every_owned_route_carries_a_role_gate() -> None:
@@ -452,3 +453,23 @@ def test_the_site_takes_no_digest_but_the_administrators(owners, sample_raw_item
     )
     assert item["site_allowed"] is False
     assert not {"publish", "unpublish", "hide", "restore"} & set(item["allowed_actions"])
+
+
+def test_release_control_shows_the_owners_own_run(owners, sample_raw_items) -> None:
+    """Two desks share the calendar, so "the newest draft" has to be the newest
+    draft of whoever is asking."""
+
+    mine = _draft_of(owners.service, sample_raw_items, owners.one.account_id)
+    theirs = _draft_of(owners.service, sample_raw_items, owners.two.account_id)
+
+    for client, expected in ((owners.one.client, mine), (owners.two.client, theirs)):
+        status = client.get("/api/pipeline/status/latest").json()
+        assert status["draft_id"] == expected
+
+    # The administrator's own release control shows neither, and `?owner=` shows one.
+    admin_view = owners.admin.client.get("/api/pipeline/status/latest").json()
+    assert admin_view.get("draft_id") not in {mine, theirs}
+    by_owner = owners.admin.client.get(
+        "/api/pipeline/status/latest", params={"owner": owners.two.account_id}
+    ).json()
+    assert by_owner["draft_id"] == theirs

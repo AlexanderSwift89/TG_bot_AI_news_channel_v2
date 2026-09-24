@@ -94,21 +94,33 @@ def _money(rows, key: str = "currency") -> dict[str, str]:
     return {currency: format_micros(value) or "0.000000" for currency, value in sorted(totals.items())}
 
 
-def _period_totals(db: Database, period: Period, actor: str | None) -> dict[str, object]:
-    rows = db.usage_totals(period.from_day, period.to_day, actor)
+def _period_totals(
+    db: Database, period: Period, actor: str | None, account_id: str | None = None
+) -> dict[str, object]:
+    rows = db.usage_totals(period.from_day, period.to_day, actor, account_id)
     return {
         "totals": _money(rows),
         "calls": sum(int(row["calls"]) for row in rows),
     }
 
 
-def overview(db: Database, today: date, actor: str | None) -> dict[str, object]:
-    """The four tiles: the current day, week, month and year."""
+def overview(
+    db: Database, today: date, actor: str | None, account_id: str | None = None
+) -> dict[str, object]:
+    """The four tiles: the current day, week, month and year.
+
+    `actor` narrows to who pressed the button, `account_id` to whose material
+    was generated. A moderator reads their own material's bill, which includes
+    what the scheduler spent on their day.
+    """
 
     return {
         "tracking_since": db.usage_tracking_since(),
         "periods": {
-            granularity: {**period_for(granularity, today).as_dict(), **_period_totals(db, period_for(granularity, today), actor)}
+            granularity: {
+                **period_for(granularity, today).as_dict(),
+                **_period_totals(db, period_for(granularity, today), actor, account_id),
+            }
             for granularity in GRANULARITIES
         },
     }
@@ -174,6 +186,7 @@ def series(
     *,
     actor: str | None,
     timezone: str,
+    account_id: str | None = None,
 ) -> dict[str, object]:
     """Spend over time for the chart: contiguous buckets in the service timezone.
 
@@ -197,7 +210,7 @@ def series(
     micros: list[dict[str, int]] = [{} for _ in starts]
     calls = [0 for _ in starts]
     unpriced = [0 for _ in starts]
-    for row in db.usage_moments(from_utc.isoformat(), to_utc.isoformat(), actor):
+    for row in db.usage_moments(from_utc.isoformat(), to_utc.isoformat(), actor, account_id):
         try:
             moment = datetime.fromisoformat(str(row["created_at"])).replace(tzinfo=UTC).astimezone(tz)
         except ValueError:
@@ -341,7 +354,12 @@ def _local_minutes(stamp: str, timezone: str) -> str:
 
 
 def unpriced_reasons(
-    db: Database, spend_range: Range, *, actor: str | None, timezone: str
+    db: Database,
+    spend_range: Range,
+    *,
+    actor: str | None,
+    timezone: str,
+    account_id: str | None = None,
 ) -> list[dict[str, object]]:
     """What is missing from the price list for every unpriced call in the range.
 
@@ -352,7 +370,9 @@ def unpriced_reasons(
     wall clock, so the tab can compare them with its buckets as strings.
     """
 
-    rows = db.usage_unpriced(spend_range.from_utc.isoformat(), spend_range.to_utc.isoformat(), actor)
+    rows = db.usage_unpriced(
+        spend_range.from_utc.isoformat(), spend_range.to_utc.isoformat(), actor, account_id
+    )
     if not rows:
         return []
     rates_by_provider: dict[str, list[Rate]] = {}
@@ -425,12 +445,13 @@ def summary(
     actor: str | None,
     timezone: str,
     include_actors: bool,
+    account_id: str | None = None,
 ) -> dict[str, object]:
     """Everything the tab shows for one range: totals, the chart's buckets and the breakdowns."""
 
     from_at = spend_range.from_utc.isoformat()
     to_at = spend_range.to_utc.isoformat()
-    rows = db.usage_breakdown(from_at, to_at, actor)
+    rows = db.usage_breakdown(from_at, to_at, actor, account_id)
 
     calls = {"total": 0, STATUS_OK: 0, STATUS_EMPTY: 0, STATUS_NO_USAGE: 0, STATUS_FAILED: 0, "unpriced": 0}
     by_category: dict[str, dict[str, object]] = {}
@@ -493,7 +514,13 @@ def summary(
         return entry
 
     points = series(
-        db, spend_range.from_utc, spend_range.to_utc, spend_range.bucket, actor=actor, timezone=timezone
+        db,
+        spend_range.from_utc,
+        spend_range.to_utc,
+        spend_range.bucket,
+        actor=actor,
+        timezone=timezone,
+        account_id=account_id,
     )["points"]
     result: dict[str, object] = {
         "period": spend_range.as_dict(timezone),
@@ -503,11 +530,13 @@ def summary(
         "by_category": [finish(entry) for _, entry in sorted(by_category.items())],
         "by_model": [finish(entry) for _, entry in sorted(by_model.items())],
         "by_period": points,
-        "unpriced_reasons": unpriced_reasons(db, spend_range, actor=actor, timezone=timezone),
+        "unpriced_reasons": unpriced_reasons(
+            db, spend_range, actor=actor, timezone=timezone, account_id=account_id
+        ),
     }
     if include_actors:
         actors: dict[str, dict[str, object]] = {}
-        for row in db.usage_by_actor(from_at, to_at):
+        for row in db.usage_by_actor(from_at, to_at, account_id):
             entry = actors.setdefault(
                 row["actor"],
                 {"actor": row["actor"], "label": _actor_label(row["actor"]), "_micros": {}, "calls": 0},

@@ -39,17 +39,23 @@ MAX_MANUAL_SCHEDULE_DAYS = 90
 
 
 
-def _no_owner_context(owner_account_id: str | None):  # pragma: no cover - replaced by the facade
+def _no_owner_context(owner_account_id: str | None, *, budget: bool = True):  # pragma: no cover - replaced by the facade
     """The context a desk uses when nobody wired one: no owner, no change.
 
     A default rather than a required argument so a test can build the desk
     alone; the facade always passes its own.
     """
 
-    del owner_account_id
+    del owner_account_id, budget
     return nullcontext()
 
 
+# Publishing to the showcase is a decision, not a generation: the five actions
+# below carry `budget=False` so a spent month cannot strand an already approved
+# post outside the site. What they may pay for -- a missing cover or a missing
+# English edition, repaired once on the way in -- is bounded by the material
+# itself, and the ceiling's own overspend allowance is a whole run
+# (`app/budget.py`).
 class SitePublisher:
     """What "publish" means on this service's own website."""
 
@@ -65,6 +71,7 @@ class SitePublisher:
         generation_lock: threading.RLock,
         site_owner: Callable[[], str | None] = lambda: None,
         owner_generation: Callable[[str | None], AbstractContextManager[None]] = _no_owner_context,
+        refresh_digest: Callable[[str], None] | None = None,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -76,6 +83,10 @@ class SitePublisher:
         # translation bought during a publication is still a paid call, and it
         # belongs on their account like any other.
         self.owner_generation = owner_generation
+        # The week's digest, rebuilt after the set of public posts changes. Lent
+        # by the facade because a rebuild may be refused by the owner's budget,
+        # and a refused rebuild must not fail the publication it followed.
+        self.refresh_digest = refresh_digest or self.digests.refresh_for_date
 
         # Whose material the site shows. A callable, resolved per call: the
         # account does not exist yet when this is constructed. The site is the
@@ -232,7 +243,7 @@ class SitePublisher:
         ).fetchall()
         return [str(row["draft_id"]) for row in rows]
 
-    @generating_for()
+    @generating_for(budget=False)
     @usage_scoped("publish")
     def publish_due_scheduled(self, now: datetime | None = None) -> list[dict[str, str]]:
         """Publish every draft whose manual moment has arrived, earliest plan first.
@@ -266,7 +277,7 @@ class SitePublisher:
             published.append({"draft_id": draft_id, "post_date": post_date, "state": state})
         return published
 
-    @generating_for()
+    @generating_for(budget=False)
     @usage_scoped("publish")
     def publish_if_approved(
         self, draft_id: str, post_date: str, *, actor: str | None = None
@@ -290,7 +301,7 @@ class SitePublisher:
         if state == "published":
             # The week's digest, if it exists, is rebuilt from the new set of
             # public posts: model calls, so outside the lock like the assets.
-            self.digests.refresh_for_date(post_date)
+            self.refresh_digest(post_date)
         return state
 
     def _prepare_publication_assets(self, draft_id: str) -> None:
@@ -414,13 +425,13 @@ class SitePublisher:
         self.db.conn.commit()
         return "published"
 
-    @generating_for()
+    @generating_for(budget=False)
     @usage_scoped("publication_state")
     def unpublish(self, draft_id: str, request_id: str, actor: str) -> str:
         self._ensure_site_material(draft_id)
         result, post_date = self._unpublish_locked(draft_id, request_id, actor)
         if post_date is not None:
-            self.digests.refresh_for_date(post_date)
+            self.refresh_digest(post_date)
         return result
 
     @synchronized
@@ -476,13 +487,13 @@ class SitePublisher:
         self.db.conn.commit()
         return next_state, row["post_date"]
 
-    @generating_for()
+    @generating_for(budget=False)
     @usage_scoped("publication_state")
     def hide(self, draft_id: str, request_id: str, actor: str) -> str:
         self._ensure_site_material(draft_id)
         result, post_date = self._hide_locked(draft_id, request_id, actor)
         if post_date is not None:
-            self.digests.refresh_for_date(post_date)
+            self.refresh_digest(post_date)
         return result
 
     @synchronized
@@ -514,13 +525,13 @@ class SitePublisher:
         self.db.conn.commit()
         return "hidden", row["post_date"]
 
-    @generating_for()
+    @generating_for(budget=False)
     @usage_scoped("publication_state")
     def restore(self, draft_id: str, request_id: str, actor: str) -> str:
         self._ensure_site_material(draft_id)
         result, post_date = self._restore_locked(draft_id, request_id, actor)
         if post_date is not None:
-            self.digests.refresh_for_date(post_date)
+            self.refresh_digest(post_date)
         return result
 
     @synchronized
