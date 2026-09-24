@@ -12,9 +12,10 @@ from time import time_ns
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from app.api.auth import AuthContext, admin_auth, moderator_account_auth, moderator_auth, verify_browser_origin
+from app.api.auth import moderator_auth, verify_browser_origin
 from app.api.deps import get_service, get_settings
 from app.api.errors import moderation_error
+from app.api.owner_scope import MODERATOR_SCOPE, SIGNED_SCOPE, OwnerScope
 from app.config import Settings
 from app.service import MAX_MANUAL_REVIEW_ROUNDS, AINewsService
 from app.surface_secrets import SurfaceSecretError
@@ -91,14 +92,52 @@ class SurfacePublishRequest(BaseModel):
 def _surface_error(exc: Exception) -> HTTPException:
     return moderation_error(str(exc))
 
+
+def _owner(scope: OwnerScope) -> str | None:
+    """The one owner this request is about.
+
+    A channel belongs to somebody, so `?owner=all` names nobody to attach it to
+    or to bill for it.
+    """
+
+    if scope.all:
+        raise moderation_error("a surface belongs to one owner")
+    return scope.viewing
+
+
+def _own_surface(service: AINewsService, scope: OwnerScope, surface_id: str) -> None:
+    """Refuse a channel that is not this owner's, as if it did not exist.
+
+    Somebody else's channel is not a forbidden channel: answering 403 would
+    confirm that the identifier belongs to someone.
+    """
+
+    if service.surfaces.account_of_owner(surface_id, _owner(scope)) is None:
+        raise moderation_error("surface not found")
+
+
+def _own_material(
+    service: AINewsService, scope: OwnerScope, entity_kind: str, entity_key: str
+) -> None:
+    """Refuse material that is not this owner's, by the same rule.
+
+    Without this a moderator could name the administrator's draft and be shown
+    the administrator's channels through it.
+    """
+
+    if scope.all:
+        return
+    if service.surfaces.owner_of_material(entity_kind, entity_key) != _owner(scope):
+        raise moderation_error("material not found")
+
 @router.get("/api/surfaces")
 def list_surfaces(
-    auth: AuthContext = Depends(moderator_auth),
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
     settings: Settings = Depends(get_settings),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     return {
-        "surfaces": service.surfaces.list_accounts(),
+        "surfaces": service.surfaces.list_accounts(_owner(scope)),
         "kinds": [
             {
                 "kind": spec.kind,
@@ -136,15 +175,22 @@ def list_surfaces(
 def create_surface(
     payload: SurfaceAccountRequest,
     request: Request,
-    auth: AuthContext = Depends(admin_auth),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
+    """Attach a channel. It belongs to whoever attached it.
+
+    A named person, never the shared operations token: a channel carries a
+    credential, and what goes out through it is that owner's material.
+    """
+
     verify_browser_origin(request)
     try:
         return service.surfaces.save_account(
             surface_id=None, kind=payload.kind, title=payload.title,
             enabled=payload.enabled, config=payload.config,
-            secrets=payload.secrets, actor=auth.audit_actor,
+            secrets=payload.secrets, actor=scope.auth.audit_actor,
+            owner_account_id=_owner(scope),
         )
     except SURFACE_ERRORS as exc:
         raise _surface_error(exc) from exc
@@ -154,17 +200,17 @@ def update_surface(
     surface_id: str,
     payload: SurfaceAccountRequest,
     request: Request,
-    auth: AuthContext = Depends(admin_auth),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     verify_browser_origin(request)
-    if service.surfaces.account(surface_id) is None:
-        raise HTTPException(status_code=404, detail="surface not found")
+    _own_surface(service, scope, surface_id)
     try:
         return service.surfaces.save_account(
             surface_id=surface_id, kind=payload.kind, title=payload.title,
             enabled=payload.enabled, config=payload.config,
-            secrets=payload.secrets, actor=auth.audit_actor,
+            secrets=payload.secrets, actor=scope.auth.audit_actor,
+            owner_account_id=_owner(scope),
         )
     except SURFACE_ERRORS as exc:
         raise _surface_error(exc) from exc
@@ -173,12 +219,13 @@ def update_surface(
 def delete_surface(
     surface_id: str,
     request: Request,
-    auth: AuthContext = Depends(admin_auth),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, str]:
     verify_browser_origin(request)
+    _own_surface(service, scope, surface_id)
     try:
-        service.surfaces.delete_account(surface_id, auth.audit_actor)
+        service.surfaces.delete_account(surface_id, scope.auth.audit_actor)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"surface_id": surface_id, "state": "deleted"}
@@ -187,12 +234,13 @@ def delete_surface(
 def check_surface(
     surface_id: str,
     request: Request,
-    auth: AuthContext = Depends(admin_auth),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     verify_browser_origin(request)
+    _own_surface(service, scope, surface_id)
     try:
-        return service.surfaces.check_account(surface_id, auth.audit_actor)
+        return service.surfaces.check_account(surface_id, scope.auth.audit_actor)
     except SURFACE_ERRORS as exc:
         raise _surface_error(exc) from exc
 
@@ -200,9 +248,10 @@ def check_surface(
 def entity_surfaces(
     entity_key: str,
     entity_kind: str = "post",
-    auth: AuthContext = Depends(moderator_auth),
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
+    _own_material(service, scope, entity_kind, entity_key)
     try:
         return {
             "entity_kind": entity_kind,
@@ -223,10 +272,12 @@ def save_surface_content(
     surface_id: str,
     payload: SurfaceContentRequest,
     request: Request,
-    auth: AuthContext = Depends(moderator_account_auth),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     verify_browser_origin(request)
+    _own_material(service, scope, payload.entity_kind, entity_key)
+    _own_surface(service, scope, surface_id)
     try:
         service.surfaces.ensure_own_version(surface_id)
         # An empty body is a request to inherit again, not a request to
@@ -241,7 +292,7 @@ def save_surface_content(
             surface_id=surface_id, entity_kind=payload.entity_kind, entity_key=entity_key,
             title=payload.title or None, body=payload.body or None,
             image_url=payload.image_url or None,
-            adapted_by="manual", actor=auth.audit_actor,
+            adapted_by="manual", actor=scope.auth.audit_actor,
         )
     except SURFACE_ERRORS as exc:
         raise _surface_error(exc) from exc
@@ -252,14 +303,16 @@ def adapt_surface_content(
     surface_id: str,
     payload: SurfaceContentRequest,
     request: Request,
-    auth: AuthContext = Depends(moderator_account_auth),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     verify_browser_origin(request)
+    _own_material(service, scope, payload.entity_kind, entity_key)
+    _own_surface(service, scope, surface_id)
     try:
         return service.surfaces.adapt(
             surface_id=surface_id, entity_kind=payload.entity_kind,
-            entity_key=entity_key, actor=auth.audit_actor,
+            entity_key=entity_key, actor=scope.auth.audit_actor,
         )
     except SURFACE_ERRORS as exc:
         raise _surface_error(exc) from exc
@@ -270,17 +323,19 @@ def review_surface_content(
     surface_id: str,
     payload: SurfaceReviewRequest,
     request: Request,
-    auth: AuthContext = Depends(moderator_account_auth),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     verify_browser_origin(request)
+    _own_material(service, scope, payload.entity_kind, entity_key)
+    _own_surface(service, scope, surface_id)
     request_id = payload.request_id or f"web-surface-review-{time_ns()}"
     try:
         result = service.surfaces.review(
             surface_id=surface_id,
             entity_kind=payload.entity_kind,
             entity_key=entity_key,
-            actor=auth.audit_actor,
+            actor=scope.auth.audit_actor,
             rounds=payload.rounds,
             request_id=request_id,
         )
@@ -306,7 +361,7 @@ def publish_to_surfaces(
     entity_key: str,
     payload: SurfacePublishRequest,
     request: Request,
-    auth: AuthContext = Depends(moderator_account_auth),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
     settings: Settings = Depends(get_settings),
 ) -> dict[str, object]:
@@ -319,12 +374,18 @@ def publish_to_surfaces(
     """
 
     verify_browser_origin(request)
+    _own_material(service, scope, payload.entity_kind, entity_key)
     # A retried click is the same click: the answer already given to this
     # request id is returned instead of a second delivery.
     request_key = f"{entity_key}:{payload.request_id}" if payload.request_id else ""
     remembered = service.surfaces.recall_request(request_key)
     if remembered is not None:
         return remembered
+    # An explicit list is checked one by one: the fan-out defaults to this
+    # material's own surfaces, but a named channel of somebody else's must not
+    # become a delivery (invariant I-3; the service refuses it again).
+    for surface_id in payload.surface_ids or []:
+        _own_surface(service, scope, surface_id)
     targets = payload.surface_ids or [
         entry["surface_id"]
         for entry in service.surfaces.describe_all(payload.entity_kind, entity_key)
@@ -351,7 +412,7 @@ def publish_to_surfaces(
             results = [
                 service.surfaces.publish_now(
                     surface_id=surface_id, entity_kind=payload.entity_kind,
-                    entity_key=entity_key, actor=auth.audit_actor,
+                    entity_key=entity_key, actor=scope.auth.audit_actor,
                 )
                 for surface_id in targets
             ]
@@ -367,10 +428,12 @@ def unschedule_surface(
     surface_id: str,
     payload: SurfaceContentRequest,
     request: Request,
-    auth: AuthContext = Depends(moderator_account_auth),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     verify_browser_origin(request)
+    _own_material(service, scope, payload.entity_kind, entity_key)
+    _own_surface(service, scope, surface_id)
     try:
         return service.surfaces.unschedule(
             surface_id=surface_id, entity_kind=payload.entity_kind, entity_key=entity_key
@@ -384,14 +447,16 @@ def retract_surface(
     surface_id: str,
     payload: SurfaceContentRequest,
     request: Request,
-    auth: AuthContext = Depends(moderator_account_auth),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     verify_browser_origin(request)
+    _own_material(service, scope, payload.entity_kind, entity_key)
+    _own_surface(service, scope, surface_id)
     try:
         return service.surfaces.retract(
             surface_id=surface_id, entity_kind=payload.entity_kind,
-            entity_key=entity_key, actor=auth.audit_actor,
+            entity_key=entity_key, actor=scope.auth.audit_actor,
         )
     except SURFACE_ERRORS as exc:
         raise _surface_error(exc) from exc

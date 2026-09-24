@@ -54,12 +54,10 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
     # A ceiling in roubles cannot be enforced while half the spend is in dollars
     # and no rate is stored: the administrator enters one first.
     (lambda d: d.startswith("budget in roubles needs"), status.HTTP_422_UNPROCESSABLE_CONTENT, "budget_fx_required"),
-    (lambda d: d == "a budget belongs to one owner", status.HTTP_422_UNPROCESSABLE_CONTENT, "owner_required"),
-    (lambda d: d == "account not found", status.HTTP_404_NOT_FOUND, "not_found"),
-    # A settings card belongs to one owner. "Everybody" is a listing notion:
-    # there is no union of two publication times, and a save under `?owner=all`
-    # would have to pick somebody.
-    (lambda d: d == "settings are read and saved for one owner", status.HTTP_422_UNPROCESSABLE_CONTENT, "owner_required"),
+    # "Everybody" is a listing notion: a card, a save or an action belongs to one
+    # owner, and `?owner=all` names none of them. Every such refusal ends the
+    # same way, so one rule covers the settings, a budget and a surface.
+    (lambda d: d.endswith("one owner"), status.HTTP_422_UNPROCESSABLE_CONTENT, "owner_required"),
     (lambda d: d.startswith("editorial review is disabled") or d.startswith("editorial review needs a"), status.HTTP_409_CONFLICT, "review_unavailable"),
     (lambda d: d in {
         "draft has no Russian text to review",
@@ -69,7 +67,18 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
     (lambda d: d.endswith("no public posts to build a digest from"), status.HTTP_409_CONFLICT, "digest_no_posts"),
     # "owner not found" covers both an account that does not exist and one the
     # asker may not address: the same discretion as the covers below.
-    (lambda d: d in {"draft not found", "digest not found", "publication not found", "job not found", "owner not found"}, status.HTTP_404_NOT_FOUND, "not_found"),
+    (lambda d: d in {
+        "draft not found",
+        "digest not found",
+        "publication not found",
+        "job not found",
+        "owner not found",
+        "account not found",
+        # A surface or a material of another owner: not this asker's, and saying
+        # so plainly would confirm it is somebody's.
+        "surface not found",
+        "material not found",
+    }, status.HTTP_404_NOT_FOUND, "not_found"),
     # The post exists and the image may exist too, but this post has no claim
     # on it. 404 is the honest answer *and* the discreet one: a 403 would
     # confirm that the id belongs to somebody else's material.

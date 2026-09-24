@@ -16,7 +16,7 @@ from app.calendar_logic import digest_window_dates, draft_generation_time
 from app.config import Settings
 from app.content_generation import digest_headline, generated_by_label
 from app.dedup import source_link_language
-from app.material import parse_editorial_review, parse_metadata, parse_prompt_logs
+from app.material import ENTITY_POST, parse_editorial_review, parse_metadata, parse_prompt_logs
 from app.service import AINewsService
 from app.time_utils import format_local_datetime
 
@@ -381,7 +381,11 @@ class Serializers:
 
         publish_status = "pending"
         publish_result = "planned for publish_time after approve"
-        if row["scheduled_publish_at"]:
+        if owner != self.service.admin_account_id:
+            # A moderator has no site: their day is released to the channels they
+            # attached, so "has it gone out" is a question about those rows.
+            publish_status, publish_result = self._surface_stage(str(row["draft_id"]))
+        elif row["scheduled_publish_at"]:
             # A manual moment replaces PUBLISH_TIME for this draft, so the release
             # control must show the time the moderator actually chose.
             local_moment = format_local_datetime(
@@ -432,6 +436,33 @@ class Serializers:
                 {"name": "publish", "status": publish_status, "result": publish_result},
             ],
         }
+
+    def _surface_stage(self, draft_id: str) -> tuple[str, str]:
+        """The publish stage of a desk whose release is a delivery, not a site page.
+
+        Read from the material's own surfaces, so a moderator watching «Контроль
+        выпуска» sees what their channels did -- and a failure names the channel
+        and its reason, because that is the one line they can act on.
+        """
+
+        entries = self.service.surfaces.describe_all(ENTITY_POST, draft_id)
+        if not entries:
+            return "pending", "no surface is attached to this desk"
+        states = [str(entry["state"]) for entry in entries]
+        failed = [entry for entry in entries if str(entry["state"]) == "failed"]
+        if failed:
+            first = failed[0]
+            reason = str(first.get("last_error") or "delivery failed")
+            return "failed", f"{first.get('title') or first.get('kind')}: {reason}"
+        published = sum(1 for state in states if state == "published")
+        if published == len(states):
+            return "done", f"published to {published} of {len(states)} surfaces"
+        scheduled = sum(1 for state in states if state == "scheduled")
+        if scheduled:
+            return "running", f"armed on {scheduled} of {len(states)} surfaces"
+        if published:
+            return "running", f"published to {published} of {len(states)} surfaces"
+        return "pending", "no surface armed yet"
 
     def serialize_digest(self, row: object) -> dict[str, object]:
         row_keys = set(row.keys())  # type: ignore[attr-defined]
