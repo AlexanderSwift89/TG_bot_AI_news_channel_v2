@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import html
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 from xml.etree import ElementTree
 
 import pytest
@@ -244,4 +244,59 @@ def test_a_publication_page_resolves_for_the_link_dzen_stores(
     assert response.status_code == 200
     assert "text/html" in response.headers["content-type"]
     assert 'rel="canonical"' in response.text
-    assert response.headers["x-robots-tag"] == "all"
+    # Resolvable, but not for a crawler: the API origin is `noindex` wholesale and
+    # this route is the exception only while Dzen is carrying the item -- which is
+    # the one reader that refuses an article it may not read
+    # (`tests/test_public_material_page.py`).
+    assert response.headers["x-robots-tag"] == "noindex"
+
+
+def test_the_feed_dates_an_item_by_when_it_was_published(
+    surface_service: AINewsService, approved_draft, monkeypatch
+) -> None:
+    """`pubDate` is a fact about the item, so two polls see the same document.
+
+    A post that is on Dzen but not on the site had no publication moment to read,
+    and the payload fell back to "now" -- which made the feed change on every
+    fetch, defeated the ETag, and told Dzen the same item had just been
+    republished. The moment the surface recorded is the one it went out at.
+    """
+
+    from fastapi.testclient import TestClient
+
+    from app.moderation_api import build_app
+    from app.surfaces.local import LocalPublisher
+
+    monkeypatch.setattr(
+        "app.surface_service.build_publisher",
+        lambda kind, *, secrets, config: LocalPublisher(secrets=secrets, config=config),
+    )
+    dzen = surface_service.surfaces.save_account(
+        surface_id=None, kind="dzen", title="Дзен-канал", enabled=True,
+        config={"author_name": "AI News Desk"}, secrets={"feed_token": "s3cret"},
+        actor="tester",
+    )["surface_id"]
+    surface_service.surfaces.publish_now(
+        surface_id=dzen, entity_kind="post", entity_key=approved_draft.draft_id, actor="moderator",
+    )
+    # Backdated on purpose: "now" would agree with the old behaviour by accident
+    # for as long as both fetches land in the same second.
+    published_at = "2026-09-07T09:00:00"
+    with surface_service.db.lock:
+        surface_service.db.conn.execute(
+            "UPDATE surface_publications SET published_at = ? WHERE surface_id = ?",
+            (published_at, dzen),
+        )
+        surface_service.db.conn.commit()
+
+    client = TestClient(build_app(settings=surface_service.settings, service=surface_service))
+    first = client.get("/feeds/dzen/s3cret.xml")
+    second = client.get("/feeds/dzen/s3cret.xml")
+
+    assert first.text == second.text
+    assert first.headers["etag"] == second.headers["etag"]
+
+    from email.utils import parsedate_to_datetime
+
+    stamp = ElementTree.fromstring(first.text).find("./channel/item/pubDate").text
+    assert parsedate_to_datetime(stamp).replace(tzinfo=None) == datetime.fromisoformat(published_at)

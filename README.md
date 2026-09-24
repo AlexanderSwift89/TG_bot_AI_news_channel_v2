@@ -855,12 +855,24 @@ publish to the site, and the reverse is equally true. The console lists the site
 alongside the surfaces so a moderator sees one picture, but the Decision and Visibility
 buttons remain the site's own.
 
-- **Credentials are entered in the console, by an administrator.** `POST /api/surfaces`
-  and its siblings sit behind `admin_auth`: an outbound bot token is a service-wide
-  secret whose blast radius is the channel itself. The shared `X-Moderator-Token` is
-  refused there -- it lives in deploy scripts and curl commands, which is the wrong
-  place for the key to a public channel. Publishing to a surface is `moderator_auth`,
-  next to the Publish button it stands beside.
+- **A surface belongs to whoever attached it.** `POST /api/surfaces` and its
+  siblings sit behind the named-moderator gate: a moderator manages their own
+  channels, the administrator reaches theirs through `?owner=`, and the shared
+  `X-Moderator-Token` manages none -- it lives in deploy scripts and curl
+  commands, which is the wrong place for the key to a public channel. The owner
+  is fixed at creation: the credential, the history and the scheduled
+  publications belong with the channel.
+- **Only an owner's material reaches their channels.** The check stands in two
+  places -- where a publication is armed and again inside the dispatcher, under
+  `db.lock` -- because a message in somebody else's channel is not undone by a
+  deploy. The second one refuses without a retry, since a retry would send it.
+  Delivery itself stays one queue for everybody: `dispatch_due` scans by moment,
+  not by owner.
+- **A moderator's post points at its own page.** The site is the
+  administrator's showcase, so the link in their Telegram or MAX message is
+  `/news/{slug}` on the API origin ("Читать полностью"), and `/digest/{key}` for
+  a digest. The page exists while a channel is carrying the material and asks to
+  be indexed only when Dzen is the channel that needs it.
 - **A surface that cannot store anything says so first.** Credentials are sealed
   with `SURFACE_SECRET_KEY`, and the rule that demands one runs only for
   `APP_ENV=production` -- so a development or staging install starts happily and
