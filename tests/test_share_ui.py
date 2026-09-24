@@ -197,3 +197,57 @@ def test_mobile_share_button_does_not_stretch_full_width() -> None:
     assert ".archive-item.is-shared-target" in css
     assert ".archive-item-head" in css
     assert "justify-content: space-between" in css
+
+
+def _reload_an_empty_week(hash_: str) -> dict:
+    """`loadPublicWeek` for a week key the API answers 404 to -- a week without
+    public posts -- with the current week behind it."""
+
+    html = fe.document()
+    helpers = fe.function_body(html, "function isReservedHash(", "// Shareable client URL")
+    load = fe.function_body(html, "async function loadPublicWeek(", "function renderPublicWeek(")
+    script = (
+        "globalThis.window = { location: { hash: " + json.dumps(hash_) + ", search: '?week=2026-09-27' },"
+        " requestAnimationFrame: (fn) => fn() };\n"
+        "const toasts = [];\n"
+        "function showToast(message, kind) { toasts.push([message, kind]); }\n"
+        "function t(key) { return key; }\n"
+        "let lastWeekData = null;\n"
+        "const rendered = [];\n"
+        "function renderPublicWeek(data) { rendered.push(data.week_key); }\n"
+        "function setPostFallback() { rendered.push('fallback'); }\n"
+        "function applyPublicDeepLink() {}\n"
+        "async function apiFetch(url) {\n"
+        "  if (url.endsWith('/current')) return { week_key: '2026-09-27', posts: [] };\n"
+        "  throw new Error('week has no public publications');\n"
+        "}\n"
+        + helpers
+        + load
+        + "\n(async () => {\n"
+        "  await loadPublicWeek('2026-09-27', { applyDeepLink: true });\n"
+        "  console.log(JSON.stringify({ toasts, rendered }));\n"
+        "})();\n"
+    )
+    return json.loads(fe.run_node(script))
+
+
+def test_reloading_an_empty_current_week_is_not_an_error() -> None:
+    """The page writes `?week=` for the week it shows, the current one too; an
+    empty week answers 404 by key. A reload on a Monday morning used to say
+    "publication unavailable" to someone who had followed no link at all."""
+
+    outcome = _reload_an_empty_week("")
+
+    assert outcome["toasts"] == []
+    assert outcome["rendered"] == ["2026-09-27"]
+
+
+def test_a_shared_publication_that_is_gone_still_says_so() -> None:
+    outcome = _reload_an_empty_week("#post-42")
+
+    assert outcome["toasts"] == [["share.missing", "error"]]
+    assert outcome["rendered"] == ["2026-09-27"]
+
+
+def test_the_desk_and_login_hashes_are_not_publications() -> None:
+    assert _reload_an_empty_week("#desk")["toasts"] == []

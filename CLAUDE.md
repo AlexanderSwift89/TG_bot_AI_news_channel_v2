@@ -63,6 +63,13 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   `@generating_for(...)` или запись в allow-list инвентарного теста (`tests/test_owner_settings.py`).
 - Чужой материал — `404 not_found`, никогда `403`: иначе ответ подтверждает, что материал есть
   (`tests/test_owner_isolation.py`).
+- Одно соединение SQLite на все потоки сервера. Метод `Database`, который зовут из HTTP-потока
+  без замка вызывающего, берёт `self.lock` сам (образцы — `insert_security_event`,
+  `load_active_session`); кэш выражений выключен (`cached_statements=0`) — иначе параллельный
+  поиск сессии отдавал строку чужой учётной записи (`tests/test_session_concurrency.py`).
+- Всплывающий слой кабинета (подсказка, меню) закрыт — значит `display: none`/`hidden`, а не
+  прозрачность: прозрачный блок перехватывает наведение и клики элементов под ним. Подсказки
+  живут в `<body>` и ставятся `chooseFloatingPlacement` (`tests/test_floating_ui.py`).
 - Переводы строк пофайловые: часть файлов CRLF (`git ls-files --eol`). Не нормализовать «заодно»;
   скриптовые правки писать байтами, не `write_text`.
 - Опровергнутое прошлыми ревью не поднимать заново: `docs/review/findings/stage1.1/00-registry.md`,

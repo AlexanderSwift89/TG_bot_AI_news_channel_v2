@@ -153,7 +153,14 @@ class Database:
         self.path = path
         self.lock = threading.RLock()
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(path, check_same_thread=False)
+        # One connection serves every worker thread, and not every reader holds
+        # `lock` (most of the accounts module does not). The module's cache of
+        # prepared statements is per connection: two threads running the same
+        # SQL at once were handed the same statement, one rebound it while the
+        # other was still reading, and a session lookup came back with another
+        # account's row (`tests/test_session_concurrency.py`). Without the cache
+        # every `execute` prepares its own statement -- microseconds here.
+        self._conn = sqlite3.connect(path, check_same_thread=False, cached_statements=0)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA busy_timeout = 5000")
         self._timezone = "UTC"
@@ -993,30 +1000,38 @@ class Database:
         One statement rather than two lookups: this is the hot path of every
         authenticated request, and the account status is part of what makes the
         session valid, so disabling an account logs it out immediately.
+
+        Called from HTTP threads with no lock of the caller's, several at once
+        on every tab switch of the console, so it takes the lock itself -- the
+        rule `insert_security_event` follows. `RLock`: holders are unaffected.
         """
 
-        return self.conn.execute(
-            """
-            SELECT s.session_id, s.account_id, s.created_at, s.expires_at, s.last_seen_at,
-                   s.auth_method, s.ip, s.user_agent,
-                   a.login, a.role, a.status, a.email, a.email_verified_at,
-                   a.login_2fa_enabled, a.display_name
-            FROM moderator_sessions s
-            JOIN moderator_accounts a ON a.account_id = s.account_id
-            WHERE s.session_id = ?
-              AND s.revoked_at IS NULL
-              AND s.expires_at > ?
-              AND a.status = 'active'
-            """,
-            (session_id, now),
-        ).fetchone()
+        with self.lock:
+            return self.conn.execute(
+                """
+                SELECT s.session_id, s.account_id, s.created_at, s.expires_at, s.last_seen_at,
+                       s.auth_method, s.ip, s.user_agent,
+                       a.login, a.role, a.status, a.email, a.email_verified_at,
+                       a.login_2fa_enabled, a.display_name
+                FROM moderator_sessions s
+                JOIN moderator_accounts a ON a.account_id = s.account_id
+                WHERE s.session_id = ?
+                  AND s.revoked_at IS NULL
+                  AND s.expires_at > ?
+                  AND a.status = 'active'
+                """,
+                (session_id, now),
+            ).fetchone()
 
     def touch_session(self, session_id: str, seen_at: str) -> None:
-        self.conn.execute(
-            "UPDATE moderator_sessions SET last_seen_at = ? WHERE session_id = ?",
-            (seen_at, session_id),
-        )
-        self.conn.commit()
+        # From the same HTTP threads as the lookup: an unlocked `commit()` here
+        # would commit whatever another thread has half-written under the lock.
+        with self.lock:
+            self.conn.execute(
+                "UPDATE moderator_sessions SET last_seen_at = ? WHERE session_id = ?",
+                (seen_at, session_id),
+            )
+            self.conn.commit()
 
     def revoke_session(self, session_id: str, revoked_by: str | None, reason: str) -> bool:
         """Revoke one live session; False when it was already revoked or gone.

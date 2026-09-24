@@ -291,6 +291,7 @@ console.log(JSON.stringify(list.children.map((li) => ({
   childTags: li.children.map((c) => c.tagName),
   noteClass: li.children[1] ? li.children[1].className : null,
   noteText: li.children[1] ? li.children[1].textContent : null,
+  label: li.children[0] && li.children[0]["aria-label"] !== undefined ? li.children[0]["aria-label"] : null,
 }))));
 """
     )
@@ -316,6 +317,17 @@ def test_russian_edition_keeps_original_titles_and_adds_no_note() -> None:
     assert rendered[1]["text"] == "OpenAI ships a model"
     assert rendered[2]["text"] == "Роботы на складах"
     assert all(item["noteText"] is None for item in rendered)
+
+
+def test_a_source_link_is_named_by_its_headline() -> None:
+    """A fixed `aria-label` ("Source 3") replaced the headline for a screen
+    reader -- in English on the Russian desk -- and broke "label in name"
+    (WCAG 2.5.3). The ordered list already carries the number."""
+
+    rendered = _render_sources("ru", _MIXED_LINKS)
+
+    assert [item["label"] for item in rendered] == [None, None, None]
+    assert rendered[2]["text"] == "Роботы на складах"
 
 
 def test_english_edition_translates_and_marks_russian_sources() -> None:
