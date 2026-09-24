@@ -46,11 +46,16 @@ def test_the_desk_carries_the_surface_controls(document: str) -> None:
         assert marker in document, marker
 
 
-def test_the_credentials_panel_is_administrator_only(document: str) -> None:
-    """Reuses the existing `.admin-only` gate rather than a second mechanism."""
+def test_the_credentials_panel_belongs_to_whoever_keeps_channels(document: str) -> None:
+    """A channel belongs to whoever attached it (`owner-surfaces-v1`), so the
+    credentials panel is open to any moderator -- they see their own and nobody
+    else's. `.moderator-only` is the same kind of gate `.admin-only` is, one
+    level down, and `refreshAuthUi` toggles both."""
 
     panel = re.search(r'<div class="([^"]*)" id="surfaceAdminBox">', document).group(1)
-    assert "admin-only" in panel
+    assert "moderator-only" in panel
+    assert "admin-only" not in panel
+    assert 'moderatorOnlyNodes.forEach((node) => node.classList.toggle("hidden", !isModeratorAuthorized))' in document
 
 
 def test_every_surface_key_exists_in_both_languages(dictionaries) -> None:
@@ -160,7 +165,7 @@ def test_every_styled_class_the_document_uses_actually_exists(document: str) -> 
 
     # Behavioural hooks: queried by selector to show, hide or find a node, and
     # deliberately carrying no styling of their own.
-    js_only = {"account-tab", "admin-only", "guest-only", "restricted"}
+    js_only = {"account-tab", "admin-only", "moderator-only", "guest-only", "restricted"}
     # A trailing hyphen is a concatenation prefix (`"surface-badge is-" + state`),
     # not a class name.
     candidates = {c for c in used if not c.endswith("-")} - js_only
@@ -285,7 +290,9 @@ def test_the_digest_tab_carries_its_own_surface_panel(document: str) -> None:
     ):
         assert marker in document, marker
     assert 'createSurfacePanel("digest"' in document
-    assert "loadDigestSurfaces(digest.body_ru ? digest.week_key : null, digest.state)" in document
+    # By the digest's own key: a week has one per owner, and the surfaces speak
+    # that key (`owner-digest-v1`).
+    assert "loadDigestSurfaces(digest.body_ru ? digestEntityKey(digest) : null, digest.state)" in document
 
 
 def test_the_panel_mirrors_the_moderation_gate_and_serialises_requests(document: str) -> None:

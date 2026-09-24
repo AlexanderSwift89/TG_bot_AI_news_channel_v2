@@ -349,5 +349,7 @@ def test_the_console_talks_to_the_schedule_endpoints() -> None:
             f"{indent}await loadPublishTime();{newline}"
         )
         assert block in html
-    # The two extra calls are the failure-recovery reloads inside save and reset.
-    assert html.count(f"await loadPublishTime();{newline}") == 5
+    # The extra calls are the failure-recovery reloads: inside save, inside reset,
+    # and inside the automation switch, which puts itself back where the service
+    # says it is when the write is refused (`owner-console-v1` T4).
+    assert html.count(f"await loadPublishTime();{newline}") == 6

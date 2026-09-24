@@ -109,6 +109,7 @@ const publicFeed = document.getElementById("public-feed");
 const authForm = document.getElementById("authForm");
 const authDialog = document.getElementById("authDialog");
 const authState = document.getElementById("authState");
+const ownerSelect = document.getElementById("ownerSelect");
 const signInBtn = document.getElementById("signInBtn");
 const signOutBtn = document.getElementById("signOutBtn");
 const openSignInBtn = document.getElementById("openSignInBtn");
@@ -338,6 +339,9 @@ const invitePasswordToggleBtn = document.getElementById("invitePasswordToggleBtn
 const authDialogTitle = document.getElementById("authDialogTitle");
 const accountTabs = document.querySelectorAll(".tab.account-tab");
 const guestOnlyNodes = document.querySelectorAll(".guest-only");
+// Открыто всякому, кто ведёт материал: свои каналы, свой бюджет. В отличие от
+// `.admin-only`, которое про платформу, а не про редакцию.
+const moderatorOnlyNodes = document.querySelectorAll(".moderator-only");
 const authRegisterEmailField = document.getElementById("authRegisterEmailField");
 const authRegisterEmail = document.getElementById("authRegisterEmail");
 const toggleRegisterBtn = document.getElementById("toggleRegisterBtn");
@@ -541,6 +545,9 @@ function reportLoadFailure(error) {
 
 async function apiFetch(url, options = {}) {
   let response;
+  // Whose material this request is about (`owner scope` below). Added here so
+  // no call site can forget it.
+  url = withOwnerScope(url);
   try {
     response = await fetch(`${apiBaseUrl}${url}`, {
       credentials: "include",
@@ -1527,10 +1534,150 @@ function refreshAuthUi() {
   accountTabs.forEach((tab) => tab.classList.toggle("hidden", !hasAccount));
   accountTabs.forEach((tab) => tab.setAttribute("aria-disabled", String(!hasAccount)));
   adminOnlyNodes.forEach((node) => node.classList.toggle("hidden", !isAdmin));
+  moderatorOnlyNodes.forEach((node) => node.classList.toggle("hidden", !isModeratorAuthorized));
+  // A moderator has one owner and no control; the administrator's choice is
+  // restored from the last visit.
+  ownerScope = isAdmin ? readStoredOwnerScope() : OWNER_SCOPE_OWN;
+  renderOwnerSelect();
+  applyOwnerScopeToForms();
   if (isModeratorAuthorized) void loadSurfaceAccounts();
   guestOnlyNodes.forEach((node) => node.classList.toggle("hidden", isModeratorAuthorized));
   refreshYandexSignInButton();
   if (isModeratorAuthorized) closeAuthDialog();
+}
+
+// --- owner scope ---------------------------------------------------------
+//
+// Whose material the console is showing. A moderator has one answer and never
+// sees the control; the administrator chooses between their own desk, one
+// moderator's and everybody's, and the choice rides on every request about
+// material as `?owner=`.
+//
+// Kept in one block, and applied inside `apiFetch` rather than at each call
+// site: there are some sixty of those, and the one that was forgotten would be
+// the one that showed somebody else's post.
+
+const OWNER_SCOPE_KEY = "ownerScope";
+const OWNER_SCOPE_OWN = "own";
+const OWNER_SCOPE_ALL = "all";
+
+// Routes whose answer depends on whose material is asked about. `/api/auth`,
+// `/api/security` and `/api/admin` are about the person or the platform, so an
+// owner has no meaning there.
+const OWNER_SCOPED_PREFIXES = ["/api/moderation/", "/api/surfaces", "/api/pipeline/"];
+
+let ownerScope = OWNER_SCOPE_OWN;
+let ownerAccounts = [];
+
+function readStoredOwnerScope() {
+  try {
+    return localStorage.getItem(OWNER_SCOPE_KEY) || OWNER_SCOPE_OWN;
+  } catch (_) {
+    // Private mode, blocked storage: the selector still works, it just does not
+    // remember the choice.
+    return OWNER_SCOPE_OWN;
+  }
+}
+
+function storeOwnerScope(value) {
+  try {
+    localStorage.setItem(OWNER_SCOPE_KEY, value);
+  } catch (_) {
+    /* ignored: see `readStoredOwnerScope` */
+  }
+}
+
+function ownerScopeIsAll() {
+  return isAdmin && ownerScope === OWNER_SCOPE_ALL;
+}
+
+function withOwnerScope(url) {
+  if (!isAdmin || ownerScope === OWNER_SCOPE_OWN) return url;
+  if (!OWNER_SCOPED_PREFIXES.some((prefix) => url.startsWith(prefix))) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}owner=${encodeURIComponent(ownerScope)}`;
+}
+
+function ownerLabel(account) {
+  return account.display_name || account.login || account.account_id;
+}
+
+// The chip a card carries when the desk is showing more than one owner's
+// material: without it "everybody's" is a list nobody can read.
+function ownerChipText(owner) {
+  if (!owner || !owner.account_id) return "";
+  if (!isAdmin || ownerScope !== OWNER_SCOPE_ALL) return "";
+  return ownerLabel(owner);
+}
+
+function renderOwnerSelect() {
+  if (!ownerSelect) return;
+  ownerSelect.replaceChildren();
+  const options = [
+    { value: OWNER_SCOPE_OWN, label: t("owner.own") },
+    { value: OWNER_SCOPE_ALL, label: t("owner.all") },
+    ...ownerAccounts.map((account) => ({ value: account.account_id, label: ownerLabel(account) })),
+  ];
+  options.forEach((option) => {
+    const node = document.createElement("option");
+    node.value = option.value;
+    node.textContent = option.label;
+    ownerSelect.appendChild(node);
+  });
+  // An owner who has since been disabled leaves the list; the console falls
+  // back to the administrator's own desk rather than asking for a stranger.
+  if (!options.some((option) => option.value === ownerScope)) {
+    ownerScope = OWNER_SCOPE_OWN;
+    storeOwnerScope(ownerScope);
+  }
+  ownerSelect.value = ownerScope;
+}
+
+// A setting and a generation belong to one owner, so "everybody" switches those
+// forms off and says why instead of failing at the save with a 422.
+function applyOwnerScopeToForms() {
+  const single = !ownerScopeIsAll();
+  document.querySelectorAll("[data-owner-single]").forEach((node) => {
+    const controls = node.matches("input, select, textarea, button")
+      ? [node]
+      : Array.from(node.querySelectorAll("input, select, textarea, button"));
+    controls.forEach((control) => {
+      if (control.classList.contains("md-tooltip-trigger")) return;
+      control.disabled = !single;
+    });
+  });
+  document.querySelectorAll(".owner-scope-note").forEach((note) => {
+    note.classList.toggle("hidden", single);
+  });
+}
+
+async function loadOwnerAccounts() {
+  if (!isAdmin) {
+    ownerAccounts = [];
+    return;
+  }
+  try {
+    const payload = await apiFetch("/api/admin/accounts");
+    ownerAccounts = (payload.items || []).filter(
+      (item) => item.role === "moderator" && item.status === "active",
+    );
+  } catch (_) {
+    // The selector is a convenience; a failed list must not stop the console.
+    ownerAccounts = [];
+  }
+}
+
+async function applyOwnerScope({ reload = true } = {}) {
+  renderOwnerSelect();
+  applyOwnerScopeToForms();
+  if (reload) await reloadOwnedViews();
+}
+
+if (ownerSelect) {
+  ownerSelect.addEventListener("change", async () => {
+    ownerScope = ownerSelect.value || OWNER_SCOPE_OWN;
+    storeOwnerScope(ownerScope);
+    await applyOwnerScope();
+  });
 }
 
 // --- Publication surfaces ------------------------------------------------
@@ -2464,8 +2611,15 @@ function loadSurfaces(draftId, state) {
   return postSurfaces.load(draftId, state);
 }
 
-function loadDigestSurfaces(weekKey, state) {
-  return digestSurfaces.load(weekKey, state);
+function loadDigestSurfaces(digestKey, state) {
+  return digestSurfaces.load(digestKey, state);
+}
+
+// `digest_id` -- the key everything outside `weekly_summaries` files a digest
+// under, and the one a week has per owner (`owner-digest-v1`). The week is what
+// a person reads; the key is what the surfaces speak.
+function digestEntityKey(item) {
+  return (item && (item.digest_id || item.week_key)) || "";
 }
 
 // --- Surface credentials (administrator only) ---------------------------
@@ -3623,6 +3777,13 @@ function renderQueue() {
       : "";
     meta.textContent = `status: ${draft.state}${visibility}${planned} · SLA: ${formatDate(draft.moderation_deadline_at)}`;
     item.append(title, meta);
+    const owner = ownerChipText(draft.owner);
+    if (owner) {
+      const chip = document.createElement("span");
+      chip.className = "chip owner-chip";
+      chip.textContent = owner;
+      item.appendChild(chip);
+    }
     queueList.appendChild(item);
   });
   document.querySelectorAll(".queue-item").forEach((node) => {
@@ -4823,6 +4984,50 @@ function renderPublishTime(data) {
         stamp: formatPlanStamp(publishTimeSettings.updated_at) || "n/a",
       })
     : t("publishTime.hintEnv", common);
+  renderPublishAutomation(publishTimeSettings, editable);
+}
+
+// Whether the scheduler prepares and releases this desk's day by itself. The
+// switch is the setting; the line under it says what that means here, because
+// "on" means the site for the administrator and the owner's own channels for
+// everybody else (`owner-scheduler-v1`).
+function renderPublishAutomation(data, editable) {
+  const toggle = document.getElementById("publishTimeAutomation");
+  const state = document.getElementById("opsPublishTimeState");
+  if (toggle) {
+    toggle.checked = Boolean(data && data.daily_schedule_enabled);
+    toggle.disabled = !editable || ownerScopeIsAll();
+  }
+  if (state) {
+    const owner = ownerScopeIsAll() ? "" : ownerViewingLabel();
+    const status = data && data.daily_schedule_enabled
+      ? t("publishTime.automationOn", { time: (data && data.publish_time) || "n/a" })
+      : t("publishTime.automationOff");
+    state.textContent = owner ? `${status} · ${t("owner.viewing", { owner })}` : status;
+  }
+}
+
+// The name of the desk on screen, for the administrator looking at somebody
+// else's. Their own desk needs no label.
+function ownerViewingLabel() {
+  if (!isAdmin || ownerScope === OWNER_SCOPE_OWN) return "";
+  const account = ownerAccounts.find((item) => item.account_id === ownerScope);
+  return account ? ownerLabel(account) : "";
+}
+
+async function savePublishAutomation(enabled) {
+  try {
+    const data = await apiFetch("/api/moderation/schedule/automation", {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    });
+    renderPublishTime(data);
+    showToast(t(enabled ? "publishTime.automationSaved" : "publishTime.automationCleared"), "success");
+  } catch (error) {
+    showToast(error.message, "error");
+    // Put the switch back where the service says it is.
+    await loadPublishTime();
+  }
 }
 
 async function loadPublishTime() {
@@ -7361,7 +7566,7 @@ function renderDigestDetails(digest) {
   updateDigestButtons(digest);
   // A week that has no digest yet has nothing to send; the panel stays
   // empty rather than offering to publish a material that does not exist.
-  void loadDigestSurfaces(digest.body_ru ? digest.week_key : null, digest.state);
+  void loadDigestSurfaces(digest.body_ru ? digestEntityKey(digest) : null, digest.state);
 }
 
 function renderDigestList() {
@@ -8229,6 +8434,131 @@ function syncUsageRangeFields(period) {
   });
 }
 
+// --- the monthly ceiling -------------------------------------------------
+//
+// One card per owner: what the month has cost, what is left of the limit, and
+// what the total does not include -- a currency with no stored rate is money,
+// not zero, so it is named rather than folded in. The administrator sets the
+// limit of whoever the selector is on, and the one exchange rate the service
+// converts dollars with (`app/budget.py`).
+
+let budgetState = null;
+
+function renderBudget() {
+  const card = document.getElementById("usageBudgetCard");
+  const figures = document.getElementById("usageBudgetFigures");
+  const note = document.getElementById("usageBudgetNote");
+  if (!card || !figures) return;
+  card.classList.toggle("hidden", !budgetState);
+  if (!budgetState) return;
+  const limit = budgetState.limit_rub;
+  figures.textContent = limit
+    ? t("usage.budget.figures", {
+        spent: formatMoney(budgetState.spent_rub),
+        limit: formatMoney(limit),
+        remaining: formatMoney(budgetState.remaining_rub),
+      })
+    : t("usage.budget.noLimit", { spent: formatMoney(budgetState.spent_rub) });
+  const parts = [];
+  if (budgetState.exhausted) parts.push(t("usage.budget.exhausted"));
+  const unconverted = Object.entries(budgetState.unconverted || {});
+  if (unconverted.length) {
+    parts.push(
+      t("usage.budget.unconverted", {
+        amounts: unconverted.map(([currency, value]) => `${formatMoney(value)} ${currency}`).join(", "),
+      }),
+    );
+  }
+  if (budgetState.unpriced_calls) {
+    parts.push(t("usage.budget.unpriced", { count: budgetState.unpriced_calls }));
+  }
+  const fx = budgetState.fx || {};
+  if (fx.usd_rub) parts.push(t("usage.budget.fx", { rate: fx.usd_rub, updated: formatDate(fx.updated_at) }));
+  if (note) {
+    note.textContent = parts.join(" · ");
+    note.classList.toggle("hidden", !parts.length);
+  }
+  const limitInput = document.getElementById("usageBudgetLimitInput");
+  if (limitInput && document.activeElement !== limitInput) limitInput.value = limit || "";
+  const fxInput = document.getElementById("usageBudgetFxInput");
+  if (fxInput && document.activeElement !== fxInput) fxInput.value = fx.usd_rub || "";
+}
+
+// Money arrives as a fixed-point string with six decimals -- exact, and unread-
+// able. Two decimals is what a person compares with a limit they typed.
+function formatMoney(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  const amount = Number(value);
+  return Number.isFinite(amount) ? amount.toFixed(2) : String(value);
+}
+
+async function loadBudget() {
+  if (!isModeratorAuthorized || ownerScopeIsAll()) {
+    budgetState = null;
+    renderBudget();
+    return;
+  }
+  try {
+    budgetState = await apiFetch("/api/moderation/budget");
+  } catch (_) {
+    // The tab is about spend; a budget that cannot be read must not empty it.
+    budgetState = null;
+  }
+  renderBudget();
+}
+
+function budgetOwnerId() {
+  // Whose limit the administrator is editing: the owner on the selector, and
+  // themselves when it says "my desk".
+  return ownerScope === OWNER_SCOPE_OWN || ownerScope === OWNER_SCOPE_ALL ? "" : ownerScope;
+}
+
+async function saveBudgetLimit(value) {
+  const owner = budgetOwnerId() || (budgetState && budgetState.account_id) || "";
+  if (!owner) {
+    showToast(t("usage.budget.pickOwner"), "error");
+    return;
+  }
+  try {
+    await apiFetch(`/api/admin/accounts/${owner}/budget`, {
+      method: "PUT",
+      body: JSON.stringify({ monthly_budget_rub: value }),
+    });
+    showToast(t("usage.budget.saved"), "success");
+    await loadBudget();
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
+function bindBudgetControls() {
+  const save = document.getElementById("usageBudgetSaveBtn");
+  const clear = document.getElementById("usageBudgetClearBtn");
+  const fxSave = document.getElementById("usageBudgetFxSaveBtn");
+  if (save) {
+    save.addEventListener("click", () => {
+      const input = document.getElementById("usageBudgetLimitInput");
+      void saveBudgetLimit((input && input.value.trim()) || "");
+    });
+  }
+  if (clear) clear.addEventListener("click", () => void saveBudgetLimit(null));
+  if (fxSave) {
+    fxSave.addEventListener("click", async () => {
+      const input = document.getElementById("usageBudgetFxInput");
+      try {
+        await apiFetch("/api/admin/budget/fx", {
+          method: "PUT",
+          body: JSON.stringify({ usd_rub: (input && input.value.trim()) || "" }),
+        });
+        showToast(t("usage.budget.fxSaved"), "success");
+        await loadBudget();
+      } catch (error) {
+        showToast(error.message, "error");
+      }
+    });
+  }
+}
+
 async function loadUsageSummary() {
   const seq = ++usageLoadSeq;
   const params = new URLSearchParams();
@@ -8339,6 +8669,7 @@ usageCurrentBtn.addEventListener("click", () => {
 });
 document.getElementById("tab-usage").addEventListener("click", () => {
   if (isModeratorAuthorized) void loadUsage();
+  if (isModeratorAuthorized) void loadBudget();
 });
 
 // --- Spend chart ---------------------------------------------------------------
@@ -9431,6 +9762,13 @@ async function bootstrap() {
   // Before the session check, so the controls are live by the time
   // `checkAuth` reveals the desk to a moderator who is already signed in.
   bindSurfaceControls();
+  bindBudgetControls();
+  const automationToggle = document.getElementById("publishTimeAutomation");
+  if (automationToggle) {
+    automationToggle.addEventListener("change", () => {
+      void savePublishAutomation(automationToggle.checked);
+    });
+  }
   setupExpansions();
   setupTopBarShadow();
   setupMenu("deskMoreBtn", "deskMoreMenu");
@@ -9447,6 +9785,17 @@ async function bootstrap() {
   const hash = (location.hash || "").toLowerCase();
   if (hash === "#desk" || hash === "#login") openAuthDialog();
   await loadPublicWeek(requestedWeekKey(), { applyDeepLink: true });
+  await loadOwnerAccounts();
+  await applyOwnerScope({ reload: false });
+  await reloadOwnedViews();
+  await loadSecurity();
+}
+
+// Everything that answers "whose material": reloaded on sign-in and again
+// whenever the administrator changes the owner they are looking at. The public
+// feed and «Доступ» are not here -- one belongs to the reader, the other to the
+// person signed in.
+async function reloadOwnedViews() {
   await loadDeskDates();
   await loadPendingDrafts();
   await loadDigests();
@@ -9456,8 +9805,8 @@ async function bootstrap() {
   await loadPublishTime();
   await loadLanguageQuota();
   await loadPipeline();
-  await loadSecurity();
   await loadUsage();
+  await loadBudget();
 }
 
 bootstrap();

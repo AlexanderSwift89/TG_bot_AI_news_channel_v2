@@ -32,6 +32,10 @@ def _harness(responses: str, *, signed_in: bool = True) -> str:
         "function showToast(message, tone) { calls.toasts.push([message, tone]); }\n"
         "function refreshAuthUi() { calls.refreshed += 1; }\n"
         "function openAuthDialog() { calls.dialogs += 1; }\n"
+        # `apiFetch` asks the owner-scope block which owner a request is about.
+        # That block binds the selector and needs a document, which this harness
+        # has none of; the scope itself is covered by `test_owner_console_ui.py`.
+        "function withOwnerScope(url) { return url; }\n"
         f"{responses}\n"
         + _api_fetch_slice()
     )
