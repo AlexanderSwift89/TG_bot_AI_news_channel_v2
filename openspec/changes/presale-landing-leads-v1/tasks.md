@@ -81,7 +81,7 @@
 - [x] T9. C5 — `ops(caddy): body limit on /api/public/leads`: `@leads path /api/public/leads` +
       `request_body @leads { max_size 16KB }` в `deploy/Caddyfile`. Роль 10; ревью — роль 11.
       Проверка: `tests/test_deployment_artifacts.py` — ассерт на `request_body` для `/api/public/leads`.
-- [ ] T10. C6 — `feat(site): /business/ landing, /privacy/ policy, assets, og image, llms.txt`:
+- [x] T10. C6 — `feat(site): /business/ landing, /privacy/ policy, assets, og image, llms.txt`:
       `app/static/business/index.html` (LF, `lang="ru"`, двенадцать блоков, форма `#leadForm` с honeypot
       `website`, скрытыми `language`, `source_page`, `utm`, `<noscript>` с адресом ящика);
       `app/static/privacy/index.html` (`data-policy-version`, раздел «История редакций», английский
@@ -107,14 +107,14 @@
       `tests/test_deployment_artifacts.py` (`-mkdir`, порядок `put`, smoke-строки),
       `tests/test_auth_matrix.py` (ungated — страницы и ассеты), `tests/test_owner_isolation.py`
       (`PUBLIC_PATHS` += страницы).
-- [ ] T11. C7 — `feat(site): English edition of the landing`: EN-ветка `landing.i18n.js`,
+- [x] T11. C7 — `feat(site): English edition of the landing`: EN-ветка `landing.i18n.js`,
       `LANDING_EN_HEAD_REPLACEMENTS`, `en/business/index.html` в артефакте, `deploy.yml` —
       `-mkdir en/business` + `put`. Маркетолог (тексты EN); роль 9.
       Проверка: `tests/test_landing_build.py` — все EN-якоря найдены; в `<head>` и
       `body_before_script(en/business/index.html)` нет `[А-Яа-яЁё]`; паритет ключей ru/en;
       `data-i18n ⊆ словарь`; узлы `data-i18n` без вложенных тегов; `inLanguage` графа равен `en`;
       `tests/test_bilingual_ui.py` зелёный.
-- [ ] T12. C8 — `feat(site): showcase footer links, cookie notice, WebSite.publisher`: `index.html`
+- [x] T12. C8 — `feat(site): showcase footer links, cookie notice, WebSite.publisher`: `index.html`
       побайтово (CRLF) — ссылки `footer.business`, `footer.privacy`, плашка cookie над футером,
       `"publisher": {"@id": …}` в `WebSite`; ключи `footer.*`, `cookie.*` в обоих словарях `i18n.js`;
       обработчик плашки в `app.js` (`localStorage ainewsdesk.cookieNotice`, закрытие — `hidden`). Роль 9.
@@ -126,7 +126,7 @@
       `runtime_scheduler.py` не трогается. Роль 6.
       Проверка: `tests/test_leads_retention.py` — удаление строк старше `LEADS_RETENTION_DAYS`,
       обнуление `ip` старше 180 дней, молодые строки целы; `tests/test_lock_contention.py` зелёный.
-- [ ] T14. C10 — `docs`: `CHANGELOG.md` («Не выпущено», раздел «Предпродажа: страница «Для бизнеса»,
+- [x] T14. C10 — `docs`: `CHANGELOG.md` («Не выпущено», раздел «Предпродажа: страница «Для бизнеса»,
       политика ПДн и приём заявок»); `docs/deployment/deployment-guide.ru.md` §7, §11.2, §12.4, §13;
       `03-reg-ru.ru.md` §6, §8; `02-github.ru.md` (`PRODUCTION_LEADS_ENABLED`); новый
       `docs/sales/presale-playbook.ru.md` (KPI 30 дней, запуск трафика, шаблон ответа RU/EN, статусы,
@@ -161,7 +161,7 @@
       `image_sha`. Роль 10.
       Проверка: `deploy/smoke-test.sh` — `leadsEnabled == true`, `POST` без `Origin` → 403, с `Origin`
       и honeypot → 202 без строки; цели Метрики `lead_cta_click`, `lead_submitted`, `lead_failed` заведены.
-- [ ] T20. C11 — `feat(console): leads card on the Access tab`: `article.card.admin-only.hidden#adminLeadsCard`
+- [x] T20. C11 — `feat(console): leads card on the Access tab`: `article.card.admin-only.hidden#adminLeadsCard`
       после `#securityAccountsCard` (`index.html` побайтово, CRLF); `loadSecurity()` → `loadAdminLeads()`;
       `renderAdminLeads` через `securityRow`/`securityNotice`; фильтр статуса, селект статуса + причина
       закрытия + заметка, «Удалить» в тоне `error` с подтверждением; число новых за 7 дней в заголовке;
