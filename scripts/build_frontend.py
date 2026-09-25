@@ -6,6 +6,7 @@ import html as html_module
 import json
 import re
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -27,16 +28,6 @@ STATIC_ASSETS = (
     "robots.txt",
     "sitemap.xml",
 )
-
-# Files the document links to by absolute path (`/styles.css`, `/app.js`).
-# They are cached -- `max-age=86400` on the API origin, the browser's own
-# heuristics on the static host -- while the document is `no-store`, so a new
-# document would load the old file. The build therefore stamps every
-# reference with `?v=<sha256 of the file>[:10]`: a changed file is a new URL,
-# an unchanged one stays cached. `app.api.web.DOCUMENT_ASSETS` is the same
-# list, served `no-store` for local development; `tests/test_frontend_gates.py`
-# keeps the two equal.
-DOCUMENT_ASSETS: tuple[str, ...] = ("styles.css", "i18n.js", "app.js")
 
 # Assets that make up the English edition served from `<site>/en/`.
 EN_DIR = "en"
@@ -105,9 +96,50 @@ EN_HEAD_REPLACEMENTS: tuple[tuple[str, str], ...] = (
 )
 
 
+@dataclass(frozen=True)
+class Page:
+    """One HTML document of the artifact and how its English edition is made.
+
+    `source` is the Russian document under `app/static/` and its path in the
+    artifact; `english` is where the derived English document goes (`None`
+    for a page with no English edition). `assets` are the files the document
+    links to by absolute path -- stamped with a content hash on build, served
+    `no-store` by the API origin (`app.api.web.DOCUMENT_ASSETS`). The English
+    head comes from `head_replacements`, the English body from `dictionary`
+    (a file in the `i18n.js` shape, one `"key": "value",` per line).
+    """
+
+    source: str
+    assets: tuple[str, ...]
+    english: str | None
+    head_replacements: tuple[tuple[str, str], ...]
+    dictionary: str
+
+
+PAGES: tuple[Page, ...] = (
+    Page(
+        source="index.html",
+        assets=("styles.css", "i18n.js", "app.js"),
+        english=f"{EN_DIR}/index.html",
+        head_replacements=EN_HEAD_REPLACEMENTS,
+        dictionary="i18n.js",
+    ),
+)
+
+# Files the documents link to by absolute path (`/styles.css`, `/app.js`).
+# They are cached -- `max-age=86400` on the API origin, the browser's own
+# heuristics on the static host -- while the document is `no-store`, so a new
+# document would load the old file. The build therefore stamps every
+# reference with `?v=<sha256 of the file>[:10]`: a changed file is a new URL,
+# an unchanged one stays cached. `app.api.web.DOCUMENT_ASSETS` is the same
+# list, served `no-store` for local development; `tests/test_frontend_gates.py`
+# keeps the two equal. The union over `PAGES`, in first-seen order.
+DOCUMENT_ASSETS: tuple[str, ...] = tuple(dict.fromkeys(asset for page in PAGES for asset in page.assets))
+
+
 # One dictionary entry per line, `"key": "value",` -- the shape `i18n.js` has
 # kept since the dictionary was written, and what lets the build read it
-# without a JavaScript engine. Values use JSON escapes only (`\u2014`).
+# without a JavaScript engine. Values use JSON escapes only (`—`).
 _DICTIONARY_PAIR = re.compile(r'^\s+"((?:[^"\\]|\\.)*)": "((?:[^"\\]|\\.)*)",?$')
 _I18N_ATTRIBUTES = (
     ("data-i18n-aria", "aria-label"),
@@ -171,7 +203,11 @@ def _attribute(match: re.Match[str], attribute: str, table: dict[str, str]) -> s
     return tag[:-1].rstrip("/").rstrip() + f' {attribute}="{escaped}"' + (" />" if tag.endswith("/>") else ">")
 
 
-def build_english_document(html: str) -> str:
+def build_english_document(
+    html: str,
+    replacements: tuple[tuple[str, str], ...] = EN_HEAD_REPLACEMENTS,
+    dictionary_source: Path = STATIC_DIR / "i18n.js",
+) -> str:
     """Derive the English document from the Russian one.
 
     Every head replacement must apply: a silently skipped one would ship an
@@ -180,11 +216,11 @@ def build_english_document(html: str) -> str:
     reader before the script runs -- sees English rather than the Russian
     defaults the markup carries.
     """
-    for old, new in EN_HEAD_REPLACEMENTS:
+    for old, new in replacements:
         if old not in html:
             raise ValueError(f"English metadata anchor is missing in index.html: {old[:60]}")
         html = html.replace(old, new, 1)
-    return translate_markup(html, load_dictionary("en"))
+    return translate_markup(html, load_dictionary("en", dictionary_source))
 
 
 def stamp_document_assets(html: str, assets_dir: Path, assets: tuple[str, ...] = DOCUMENT_ASSETS) -> str:
@@ -229,15 +265,26 @@ def build_frontend(
         source = STATIC_DIR / filename
         if not source.exists():
             raise FileNotFoundError(f"missing frontend asset: {filename}")
-        shutil.copy2(source, output_dir / filename)
-    # The English document is derived before the site URL is rewritten, so both
-    # copies go through exactly the same substitution afterwards.
+        target = output_dir / filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+    # The English documents are derived before the site URL is rewritten, so both
+    # editions of a page go through exactly the same substitution afterwards.
+    for page in PAGES:
+        if page.english is None:
+            continue
+        english_path = output_dir / page.english
+        english_path.parent.mkdir(parents=True, exist_ok=True)
+        english_path.write_text(
+            build_english_document(
+                (STATIC_DIR / page.source).read_text(encoding="utf-8"),
+                replacements=page.head_replacements,
+                dictionary_source=STATIC_DIR / page.dictionary,
+            ),
+            encoding="utf-8",
+        )
     en_dir = output_dir / EN_DIR
     en_dir.mkdir(parents=True, exist_ok=True)
-    (en_dir / "index.html").write_text(
-        build_english_document((STATIC_DIR / "index.html").read_text(encoding="utf-8")),
-        encoding="utf-8",
-    )
     en_manifest_source = STATIC_DIR / EN_MANIFEST_SOURCE
     if not en_manifest_source.exists():
         raise FileNotFoundError(f"missing frontend asset: {EN_MANIFEST_SOURCE}")
@@ -246,18 +293,23 @@ def build_frontend(
         encoding="utf-8",
     )
 
-    for filename in (
-        "index.html",
-        "robots.txt",
-        "sitemap.xml",
-        f"{EN_DIR}/index.html",
-        f"{EN_DIR}/site.webmanifest",
-    ):
+    # Every text file that names the site: the documents of each page (both
+    # editions, stamped with their own assets) and the crawler files.
+    documents: list[tuple[str, tuple[str, ...] | None]] = [
+        ("robots.txt", None),
+        ("sitemap.xml", None),
+        (f"{EN_DIR}/site.webmanifest", None),
+    ]
+    for page in PAGES:
+        documents.append((page.source, page.assets))
+        if page.english is not None:
+            documents.append((page.english, page.assets))
+    for filename, assets in documents:
         output_path = output_dir / filename
         content = output_path.read_text(encoding="utf-8")
         content = content.replace(DEFAULT_SITE_URL, normalized_site_url)
-        if filename.endswith("index.html"):
-            content = stamp_document_assets(content, output_dir)
+        if assets is not None:
+            content = stamp_document_assets(content, output_dir, assets)
         output_path.write_text(content, encoding="utf-8")
     # This file is the only configuration the static artifact gets: the console
     # served from REG.RU never reaches the API's own `/runtime-config.js`. A flag

@@ -19,7 +19,7 @@ from tests import _frontend as fe
 
 ROOT = fe.ROOT
 sys.path.insert(0, str(ROOT / "scripts"))
-from build_frontend import DOCUMENT_ASSETS, EN_DIR, STATIC_ASSETS, build_frontend, stamp_document_assets  # noqa: E402
+from build_frontend import DOCUMENT_ASSETS, EN_DIR, PAGES, STATIC_ASSETS, build_frontend, stamp_document_assets  # noqa: E402
 
 from app.api import web  # noqa: E402
 from app.api.web import BRAND_ASSETS  # noqa: E402
@@ -45,7 +45,8 @@ def test_the_four_static_asset_lists_agree() -> None:
     serves a table; smoke-test.sh probes a few. A file added to one and not the
     others is a 404 on the site or an asset the API refuses to serve."""
 
-    built = set(STATIC_ASSETS) | {"runtime-config.js", f"{EN_DIR}/index.html", f"{EN_DIR}/site.webmanifest"}
+    built = set(STATIC_ASSETS) | {"runtime-config.js", f"{EN_DIR}/site.webmanifest"}
+    built |= {page.english for page in PAGES if page.english is not None}
     uploaded = set(_put_targets())
     assert uploaded == built, {"only uploaded": uploaded - built, "only built": built - uploaded}
     served = set(BRAND_ASSETS) | set(web.DOCUMENT_ASSETS)
@@ -116,12 +117,15 @@ def test_document_assets_are_stamped_with_their_content_hash(tmp_path: Path) -> 
 
 def test_the_built_documents_carry_stamped_references(tmp_path: Path) -> None:
     build_frontend("https://api.example.test", tmp_path)
-    for document in ("index.html", f"{EN_DIR}/index.html"):
-        html = (tmp_path / document).read_text(encoding="utf-8")
-        for asset in DOCUMENT_ASSETS:
-            digest = fe.sha256_prefix((tmp_path / asset).read_bytes())
-            assert f"/{asset}?v={digest}" in html, (document, asset)
-            assert f'"/{asset}"' not in html, (document, asset)
+    for page in PAGES:
+        for document in (page.source, page.english):
+            if document is None:
+                continue
+            html = (tmp_path / document).read_text(encoding="utf-8")
+            for asset in page.assets:
+                digest = fe.sha256_prefix((tmp_path / asset).read_bytes())
+                assert f"/{asset}?v={digest}" in html, (document, asset)
+                assert f'"/{asset}"' not in html, (document, asset)
 
 
 def test_the_english_body_is_translated_from_the_dictionary(tmp_path: Path) -> None:
