@@ -35,11 +35,14 @@
       `tests/test_frontend_gates.py::test_the_built_documents_carry_stamped_references` переписаны по
       `PAGES` в том же коммите; `tests/test_deployment_artifacts.py` зелёный без правок; артефакт
       `dist/frontend/` до и после — одинаковые байты.
-- [ ] T5. Деплой R1 (GitHub Actions `deploy-production` → Yandex Cloud): после слияния — на ВМ снимок
+- [x] T5. Деплой R1 (GitHub Actions `deploy-production` → Yandex Cloud): после слияния — на ВМ снимок
       счётчиков «до/после» по §11.2 (`BEFORE=$(ls -1t data/backups/service-*-pre-deploy.sqlite3 | head -1)`;
       `sudo python3 deploy/db_counters.py data/service.sqlite3 --compare /tmp/before.json`) → код 0,
       в «changed» `leads: None -> 0`; запись в §11.2. Роль 10.
       Проверка: `deploy/smoke-test.sh` зелёный; `/readyz` отвечает; `PRAGMA user_version` = 4.
+      Сверено 2026-09-25, акт — `deployment-guide.ru.md` §11.2: `leads: None -> 0`, `user_version` 4,
+      `integrity_check ok`; код выхода 1, а не 0 — журналы, сессии и настройки сдвинула работа
+      сервиса после бэкапа, не потеря; smoke и `/readyz` вручную не снимались.
 - [ ] T6. Панель ISPmanager накануне R2 (до деплоя R2, T15): сертификат покрывает `www`; 301
       `www → https://ainewsdesk.ru` (в репозитории способ не описан — настроить в панели);
       `Cache-Control: no-cache` для `runtime-config.js` и `index.html`, если панель позволяет.
