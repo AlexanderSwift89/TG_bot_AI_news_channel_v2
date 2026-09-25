@@ -113,28 +113,37 @@ case "$login_status" in
     ;;
 esac
 
-# 2c. The landing page's intake (presale-landing-leads-v1). While the switch is
-#     off the address does not exist (404); on, a POST with no Origin is refused
-#     like the sign-in (403). A 403/404 swapped against LEADS_ENABLED means the
-#     flag on the server and the one in the deploy disagree: reported, not
-#     failed, because a flag rolled back on one side alone must not turn the
-#     whole release red -- the page shows the mailbox until the other follows.
+# 2c. The landing page and its intake (presale-landing-leads-v1). The service
+#     reports whether the page is switched on and whether the intake is open;
+#     open means LEADS_ENABLED on the server *and* the page on in the console.
+#     The intake has to answer what the service reports: closed, the address
+#     does not exist (404); open, a POST with no Origin is refused like the
+#     sign-in (403). A form that the deploy switched on while the intake is
+#     closed is reported, not failed: the page switch is the administrator's,
+#     and until it is on the page shows the mailbox instead of the form.
+landing_state=$(curl --fail --silent --show-error --max-time 20 --retry 3 \
+  "$API_BASE_URL/api/public/landing" | python -c "
+import json, sys
+state = json.load(sys.stdin)
+assert isinstance(state.get('enabled'), bool) and isinstance(state.get('leads_enabled'), bool), state
+print('%s %s' % (str(state['enabled']).lower(), str(state['leads_enabled']).lower()))
+")
+landing_enabled=${landing_state% *}
+intake_open=${landing_state#* }
+echo "landing: page on: $landing_enabled, intake open: $intake_open"
+if [ "$LEADS_ENABLED" = "true" ] && [ "$intake_open" != "true" ]; then
+  echo "WARN: the form is on in the deploy (PRODUCTION_LEADS_ENABLED) but the intake is closed:" >&2
+  echo "      the page is off in the console, or LEADS_ENABLED is off on the server." >&2
+fi
 lead_body='{"name":"Smoke Test","email":"smoke-test@example.invalid","interest":"other","language":"ru","source_page":"/business/","consent":true,"consent_version":"2026-10-01","website":"smoke"}'
 lead_bare_status=$(curl --silent --show-error --max-time 20 --output /dev/null \
   --write-out '%{http_code}' -X POST "$API_BASE_URL/api/public/leads" \
   -H 'Content-Type: application/json' --data "$lead_body")
-if [ "$LEADS_ENABLED" = "true" ]; then lead_expected=403; else lead_expected=404; fi
-case "$lead_bare_status" in
-  "$lead_expected") : ;;
-  403|404)
-    echo "WARN: /api/public/leads answered $lead_bare_status, expected $lead_expected:" >&2
-    echo "      LEADS_ENABLED on the server and PRODUCTION_LEADS_ENABLED in the deploy disagree." >&2
-    ;;
-  *)
-    echo "FAIL: /api/public/leads answered $lead_bare_status, expected $lead_expected" >&2
-    exit 1
-    ;;
-esac
+if [ "$intake_open" = "true" ]; then lead_expected=403; else lead_expected=404; fi
+if [ "$lead_bare_status" != "$lead_expected" ]; then
+  echo "FAIL: /api/public/leads answered $lead_bare_status, but the service reports the intake open: $intake_open (expected $lead_expected)" >&2
+  exit 1
+fi
 # With the console origin and the honeypot filled the intake answers 202 and
 # stores nothing: a live probe of CORS and validation that leaves no row.
 if [ "$lead_bare_status" = "403" ] && [ -n "$FRONTEND_URL" ]; then

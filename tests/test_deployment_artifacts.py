@@ -282,6 +282,10 @@ def test_deploy_parameterizes_and_verifies_frontend_site_url() -> None:
         "<loc>$FRONTEND_URL/business/</loc>",
         '"$API_BASE_URL/api/public/leads"',
         'LEADS_ENABLED="$LEADS_ENABLED"',
+        # The intake is checked against what the service reports, page switch
+        # included, not against the deploy's flag alone.
+        '"$API_BASE_URL/api/public/landing"',
+        'if [ "$intake_open" = "true" ]; then lead_expected=403; else lead_expected=404; fi',
     ):
         assert probe in smoke_test, probe
     assert 'assert "demoLoginEnabled" not in payload' in smoke_test

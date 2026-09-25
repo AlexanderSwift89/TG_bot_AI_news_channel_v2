@@ -350,7 +350,9 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # 45: the pre-sale pages on the API origin for local development -- six
     # page routes (`/business`, `/en/business`, `/privacy`, each with and
     # without the slash), their stylesheet and script, and the link preview.
-    assert counts[frozenset()] == 45
+    # 46: `GET /api/public/landing`, the switch of the page as every page of
+    # the site reads it on load -- a visitor has no session to show.
+    assert counts[frozenset()] == 46
     assert counts[frozenset({"account_auth"})] == 12
     # 16 = 9 plus the four surface-credential routes, plus the three that change
     # what the console reports as money: repricing the spend ledger, entering a
@@ -374,7 +376,9 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # (`presale-landing-leads-v1`) -- list, status, delete. A named person:
     # the rows are personal data, and deleting one is the erasure a data
     # subject may ask for.
-    assert counts[frozenset({"account_auth", "admin_auth"})] == 27
+    # 29: reading and flipping the switch of the «Для бизнеса» page. Whether
+    # the offer is public is the administrator's decision, never the token's.
+    assert counts[frozenset({"account_auth", "admin_auth"})] == 29
     # The four spend reads (tiles, summary, chart series, rates) are the first
     # routes on the named-moderator gate: a moderator sees their own bill, the
     # ownerless operations token sees none. 26 = 10 plus the sixteen tier-2

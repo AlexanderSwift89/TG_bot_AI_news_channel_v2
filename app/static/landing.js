@@ -14,6 +14,7 @@
   var UTM_KEY = /^utm_[a-z]{1,20}$/;
   var UTM_MAX_KEYS = 8;
   var UTM_MAX_VALUE = 120;
+  var LANDING_TIMEOUT_MS = 4000;
 
   function config() {
     var raw = window.SIGNAL_DESK_CONFIG || {};
@@ -31,6 +32,55 @@
   function show(node) { if (node) node.hidden = false; }
   function hide(node) { if (node) node.hidden = true; }
   function byId(id) { return document.getElementById(id); }
+
+  // --- the page switch ---------------------------------------------------
+  // The administrator switches the «Для бизнеса» page on and off in the
+  // console (`app/landing.py`); every public page asks the service on load.
+  // Off, the landing sends a visitor to the showcase -- `replace`, so Back
+  // does not return to a page that sends them away again -- unless the
+  // address carries `?preview=1`, the administrator's look at a page that is
+  // off. Links that lead to the landing stay hidden until the service says it
+  // is on. A service that cannot be reached leaves every page as it is: this
+  // is a publication switch, not an access control over public static files.
+  function landingState(settings) {
+    if (typeof window.fetch !== "function") return Promise.resolve(null);
+    var controller = typeof AbortController === "function" ? new AbortController() : null;
+    var timer = controller ? window.setTimeout(function () { controller.abort(); }, LANDING_TIMEOUT_MS) : null;
+    var done = function () { if (timer) window.clearTimeout(timer); };
+    return window.fetch(settings.apiBaseUrl + "/api/public/landing", {
+      credentials: "omit",
+      cache: "no-store",
+      signal: controller ? controller.signal : undefined,
+    }).then(function (response) {
+      return response.ok ? response.json() : null;
+    }).then(function (state) {
+      done();
+      return state && typeof state.enabled === "boolean" ? state : null;
+    }, function () {
+      done();
+      return null;
+    });
+  }
+
+  function gateLanding(state, form) {
+    if (!state || !document.querySelector("main[data-landing-page]")) return;
+    if (!state.enabled) {
+      if (!new URLSearchParams(window.location.search).has("preview")) {
+        window.location.replace(document.documentElement.lang === "en" ? "/en/" : "/");
+        return;
+      }
+      show(byId("landingPreview"));
+    }
+    // The intake answers what the service says, whatever the static flag of
+    // the build promised: closed, the mailbox stands in for the form.
+    if (!state.leads_enabled && form) disableForm(form);
+  }
+
+  function showLandingLinks(state) {
+    if (!state || !state.enabled) return;
+    var links = document.querySelectorAll("[data-landing-link]");
+    for (var i = 0; i < links.length; i += 1) show(links[i]);
+  }
 
   // --- cookie notice -----------------------------------------------------
   function setupCookieNotice() {
@@ -269,23 +319,28 @@
     }, failed);
   }
 
-  function setupForm() {
+  function setupForm(settings) {
     var form = byId("leadForm");
-    if (!form) return;
-    var settings = config();
-    if (!settings.leadsEnabled) { disableForm(form); return; }
+    if (!form) return null;
+    if (!settings.leadsEnabled) { disableForm(form); return form; }
     restoreDraft(form);
     form.addEventListener("input", function () { writeDraft(form); });
     form.addEventListener("submit", function (event) {
       event.preventDefault();
       submit(form, settings);
     });
+    return form;
   }
 
   function start() {
+    var settings = config();
     setupCookieNotice();
     setupCta();
-    setupForm();
+    var form = setupForm(settings);
+    landingState(settings).then(function (state) {
+      gateLanding(state, form);
+      showLandingLinks(state);
+    });
   }
 
   if (document.readyState === "loading") {

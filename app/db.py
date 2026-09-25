@@ -865,6 +865,19 @@ class Database:
         ).fetchone()
         return str(row["value"]) if row is not None else None
 
+    def read_runtime_setting_entry(self, key: str):
+        """The whole row -- value, when and by whom -- or `None`.
+
+        Read from HTTP threads with no lock of the caller's (the console card
+        of the landing switch), so it takes the lock itself.
+        """
+
+        with self.lock:
+            return self.conn.execute(
+                "SELECT key, value, updated_at, updated_by FROM runtime_settings WHERE key = ?",
+                (key,),
+            ).fetchone()
+
     def write_runtime_setting(self, key: str, value: str, updated_by: str | None = None) -> None:
         self.conn.execute(
             """

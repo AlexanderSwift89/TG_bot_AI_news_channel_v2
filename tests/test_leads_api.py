@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from app.content_generation import ContentGenerator
 from app.db import Database
 from app.email_sender import EmailDeliveryError
+from app.landing import store_landing_enabled
 from app.moderation_api import build_app
 from app.security_audit import EVENT_EMAIL_SEND_FAILED, EVENT_LEAD_SUBMITTED
 from app.service import AINewsService
@@ -36,6 +37,9 @@ APPLICATION = {
 
 def _app(settings, service, email_outbox, **overrides):
     enabled = settings.model_copy(update={"leads_enabled": True, **overrides})
+    # The intake also waits for the page to be on (`tests/test_landing_switch.py`);
+    # these tests are about the intake itself, so the page is on.
+    store_landing_enabled(service.db, True, by="test")
     return build_app(enabled, service)
 
 
@@ -260,6 +264,7 @@ def test_the_intake_does_not_exist_while_it_is_switched_off(settings, service, e
 def test_a_cross_site_post_is_refused_in_production(email_outbox) -> None:
     settings = production_settings(cors_allow_origins=["https://ainewsdesk.example"], leads_enabled=True)
     service = AINewsService(settings=settings, db=Database(":memory:"), generator=ContentGenerator(settings=settings))
+    store_landing_enabled(service.db, True, by="test")
     app = build_app(settings, service)
     client = _client(app)
 

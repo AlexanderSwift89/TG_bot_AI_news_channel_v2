@@ -74,7 +74,10 @@
       </div>
     </header>
 
-    <main id="main" class="landing-main">
+    <main id="main" class="landing-main" data-landing-page>
+      <!-- Shown only on `?preview=1` while the page is switched off in the
+           console (`landing.js`): the administrator's look, never a visitor's. -->
+      <p class="landing-preview" id="landingPreview" role="status" hidden data-i18n="landing.preview.banner">Предпросмотр: страница выключена в кабинете, посетители её не видят и попадают на ленту новостей.</p>
       <!-- 1. Hero: the one filled action in view is the anchor to the form;
            the form itself sits at the foot of the page, out of this viewport. -->
       <section class="landing-hero" id="hero" aria-labelledby="heroTitle">

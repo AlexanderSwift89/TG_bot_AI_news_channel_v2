@@ -22,7 +22,9 @@ from build_frontend import build_frontend  # noqa: E402
 def test_the_footer_links_to_the_offer_and_the_policy() -> None:
     html = fe.index()
     footer = html[html.index('<footer class="site-footer">') : html.index("</footer>")]
-    assert '<a href="/business/" data-i18n="footer.business">Для бизнеса</a>' in footer
+    # Hidden in the markup: shown only when the service says the page is on
+    # (`tests/test_landing_switch_ui.py`).
+    assert '<a href="/business/" id="footerBusinessLink" hidden data-i18n="footer.business">Для бизнеса</a>' in footer
     assert '<a href="/privacy/" data-i18n="footer.privacy">Политика конфиденциальности</a>' in footer
     assert 'id="openSignInBtn"' in footer, "the editorial sign-in stays where it was"
 

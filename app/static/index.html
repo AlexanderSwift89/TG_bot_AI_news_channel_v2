@@ -1058,6 +1058,24 @@
           </div>
         </details>
         </article>
+        <!-- The switch of the «Для бизнеса» page (`presale-landing-leads-v1`,
+             `app/landing.py`). A publication switch: the static page asks the
+             service on load, so flipping it needs no deploy. -->
+        <article class="card admin-only hidden" id="adminLandingCard">
+          <div class="md-section-head">
+            <h2 class="title" data-i18n="adminLanding.title">Страница «Для бизнеса»</h2>
+            <span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="adminLandingLedeTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="adminLandingLedeTip"><p class="md-tooltip__text" data-i18n="adminLanding.lede">Включает и выключает страницу предложения /business/ без деплоя. Выключенная страница отправляет посетителя на ленту новостей, ссылки на неё скрыты, приём заявок закрыт. Файлы страницы остаются на хостинге: это выключение для посетителей, а не удаление.</p></div></span>
+          </div>
+          <label class="md-switch" for="adminLandingSwitch">
+            <input type="checkbox" role="switch" id="adminLandingSwitch" />
+            <span data-i18n="adminLanding.switch">Страница опубликована</span>
+          </label>
+          <p class="provider-hint" id="adminLandingState" role="status" data-i18n="security.loading">Загружаем…</p>
+          <p class="provider-hint" id="adminLandingLeads"></p>
+          <div class="security-actions">
+            <a class="btn" id="adminLandingPreview" href="/business/?preview=1" target="_blank" rel="noopener" data-i18n="adminLanding.preview">Открыть страницу</a>
+          </div>
+        </article>
         <!-- Applications from the landing page (`presale-landing-leads-v1`). The
              administrator's desk: status here, deletion on a data subject's request
              here; the note is API-only for now (`PATCH /api/admin/leads/{lead_id}`). -->
@@ -1285,7 +1303,8 @@
   <footer class="site-footer">
     <p data-i18n="footer.tagline">AI News Desk — обзор новостей об искусственном интеллекте.</p>
     <nav class="footer-links" data-i18n-aria="footer.linksAria" aria-label="Ссылки сайта">
-      <a href="/business/" data-i18n="footer.business">Для бизнеса</a>
+      <!-- Hidden until the service says the page is on (`loadLandingState`). -->
+      <a href="/business/" id="footerBusinessLink" hidden data-i18n="footer.business">Для бизнеса</a>
       <a href="/privacy/" data-i18n="footer.privacy">Политика конфиденциальности</a>
     </nav>
     <button class="footer-signin" id="openSignInBtn" type="button" data-i18n="footer.signIn">Вход для редакции</button>

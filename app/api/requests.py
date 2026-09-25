@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
 
 from app.auth_accounts import AccountError, normalize_email
 from app.leads import (
@@ -179,3 +179,13 @@ class LeadStatusRequest(BaseModel):
         if self.status != "closed":
             self.closed_reason = None
         return self
+
+
+class LandingSwitchRequest(BaseModel):
+    """The administrator's switch of the «Для бизнеса» page (`PUT /api/admin/landing`).
+
+    A JSON boolean and nothing else: a toggle that read "no" or 0 as a value
+    would be a guess about what the console meant.
+    """
+
+    enabled: StrictBool

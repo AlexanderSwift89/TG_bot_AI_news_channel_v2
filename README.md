@@ -136,6 +136,10 @@ Canonical Stage 1 API:
   `LEADS_ENABLED` is off. `GET|PATCH|DELETE /api/admin/leads[/{lead_id}]` - the administrator's
   desk for applications (list, status with a closing reason and a note, deletion), open
   regardless of the switch.
+- `GET /api/public/landing` - whether the «Для бизнеса» page is on and the intake open
+  (`{"enabled", "leads_enabled"}`, `no-store`), read by every page of the site on load.
+  `GET|PUT /api/admin/landing` - the administrator's switch of the page, off by default; while it
+  is off the page sends visitors to the showcase and `POST /api/public/leads` answers `404`.
   `GET /api/admin/security/sessions` is the session history of every account -- filtered by
   `status` (`all|active|revoked|expired`), `account_id` and a `date_from`/`date_to` period, paged
   with `limit`/`offset` -- and `POST /api/admin/security/sessions/{id}/revoke` ends one of them.

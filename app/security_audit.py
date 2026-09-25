@@ -99,6 +99,9 @@ EVENT_BUDGET_FX_SET = "budget_fx_set"
 EVENT_LEAD_SUBMITTED = "lead_submitted"
 EVENT_LEAD_UPDATED = "lead_updated"
 EVENT_LEAD_DELETED = "lead_deleted"
+# Whether the «Для бизнеса» page is shown to visitors: a publication decision
+# of the administrator, journaled like the other switches of the site.
+EVENT_LANDING_TOGGLED = "landing_toggled"
 
 EVENT_TYPES: tuple[str, ...] = (
     EVENT_LOGIN_SUCCEEDED,
@@ -143,6 +146,7 @@ EVENT_TYPES: tuple[str, ...] = (
     EVENT_LEAD_SUBMITTED,
     EVENT_LEAD_UPDATED,
     EVENT_LEAD_DELETED,
+    EVENT_LANDING_TOGGLED,
 )
 
 # `runtime_settings` key holding the last purge moment, so retention runs at most

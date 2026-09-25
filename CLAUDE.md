@@ -43,7 +43,9 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   `openspec/specs/glossary-identifiers-and-keys.md`.
   Предпродажа (`presale-landing-leads-v1`): `app/leads.py` — словарь, троттл, приём заявки, письмо;
   `app/api/leads.py` — `POST /api/public/leads` под флагом `LEADS_ENABLED` (гейты — `Depends` на
-  маршруте, чтобы ответить раньше 422) и стол администратора; страницы `app/static/business/`,
+  маршруте, чтобы ответить раньше 422) и стол администратора; `app/landing.py` — переключатель
+  страницы (`runtime_settings.landing_enabled`, копия в памяти, по умолчанию выключено; страницы
+  спрашивают `GET /api/public/landing`, приём закрыт, пока страница выключена); страницы `app/static/business/`,
   `privacy/` — строки таблицы `PAGES` в `scripts/build_frontend.py`, словарь `landing.i18n.js`
   (листовые `data-i18n`, в артефакт не выкладывается), `landing.js` без `app.js`.
   Прогресс длительных задач — `job_progress.py` (реестр в памяти, отчёт стадий из `_log_prompt`,

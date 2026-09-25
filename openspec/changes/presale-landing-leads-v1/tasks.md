@@ -195,6 +195,13 @@
       30 дней: ≥ 10 заявок, ≥ 3 квалифицированных, 1 стартовавший пилот; дата решения по ценам —
       через 30 дней после R3).
       Проверка: строка с цифрами в `docs/sales/presale-playbook.ru.md`.
+- [x] T25. Переключатель страницы «Для бизнеса» (решение владельца 2026-09-25): `app/landing.py`
+      (`runtime_settings.landing_enabled`, по умолчанию выключено, копия в памяти);
+      `GET /api/public/landing`, `GET`/`PUT /api/admin/landing` (`admin_auth`, `landing_toggled`);
+      приём закрыт, пока страница выключена; `landing.js` — редирект, предпросмотр `?preview=1`,
+      ссылки `[data-landing-link]`; витрина — `#footerBusinessLink`; кабинет — `#adminLandingCard`
+      с `md-switch`; smoke сверяет приём с ответом сервиса. Роли 5, 6, 9.
+      Проверка: `tests/test_landing_switch.py`, `tests/test_landing_switch_ui.py`, M-L07.
 
 ## FAQ лендинга (ключи `landing.faq.q1..q8` / `landing.faq.a1..a8`)
 

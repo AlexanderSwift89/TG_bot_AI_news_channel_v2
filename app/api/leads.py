@@ -1,7 +1,9 @@
-"""Applications from the landing page: the public intake and the administrator's desk.
+"""Applications from the landing page: the page switch, the public intake and the administrator's desk.
 
 A factory like `accounts_router`, because the mail sender is built once in
-`build_app` and handed over rather than kept on `app.state`.
+`build_app` and handed over rather than kept on `app.state`. The switch of the
+page (`app/landing.py`) lives here too: the intake is closed while the page is
+off, so the two are read in one place.
 """
 
 from __future__ import annotations
@@ -10,19 +12,32 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 
 from app.api.auth import AuthContext, admin_auth, client_ip, user_agent, verify_browser_origin
 from app.api.errors import moderation_error
-from app.api.requests import LeadRequest, LeadStatusRequest
+from app.api.requests import LandingSwitchRequest, LeadRequest, LeadStatusRequest
 from app.config import Settings
 from app.email_sender import EmailSender
+from app.landing import LandingSwitch
 from app.leads import LEAD_STATUSES, LeadSubmission, accept_lead, serialize_lead, throttle_retry_after
-from app.security_audit import EVENT_LEAD_DELETED, EVENT_LEAD_UPDATED, OUTCOME_SUCCESS, record_event
+from app.security_audit import (
+    EVENT_LANDING_TOGGLED,
+    EVENT_LEAD_DELETED,
+    EVENT_LEAD_UPDATED,
+    OUTCOME_SUCCESS,
+    record_event,
+)
 from app.service import AINewsService
 
 
 def leads_router(settings: Settings, service: AINewsService, email_sender: EmailSender) -> APIRouter:
     router = APIRouter()
+    landing = LandingSwitch(service.db)
+
+    def intake_open() -> bool:
+        # The operator's gate (`LEADS_ENABLED`, legal: the operator of personal
+        # data is named and notified) and the administrator's (the page is on).
+        return settings.leads_enabled and landing.enabled
 
     def leads_intake_enabled() -> None:
-        """404 while `LEADS_ENABLED` is off.
+        """404 while the intake is closed: `LEADS_ENABLED` off, or the page off.
 
         Not 403 and not 503: the address does not exist until the operator
         decides it does, and a probe learns nothing. A dependency on the
@@ -32,8 +47,57 @@ def leads_router(settings: Settings, service: AINewsService, email_sender: Email
         access matrix (`tests/test_auth_matrix.py`).
         """
 
-        if not settings.leads_enabled:
+        if not intake_open():
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not found")
+
+    def landing_payload() -> dict[str, object]:
+        state = landing.state
+        return {
+            "enabled": state.enabled,
+            "updated_at": state.updated_at,
+            "updated_by": state.updated_by,
+            "leads_configured": settings.leads_enabled,
+            "leads_enabled": intake_open(),
+        }
+
+    # --- the page switch ------------------------------------------------------
+
+    @router.get("/api/public/landing")
+    def public_landing(response: Response) -> dict[str, bool]:
+        """What every page of the site asks on load: show the offer, open the form.
+
+        Anonymous by nature, and cheap: the answer comes from memory, never
+        from a query that could queue behind a write. `no-store`, because a
+        cached "off" would outlive the switch.
+        """
+
+        response.headers["Cache-Control"] = "no-store"
+        return {"enabled": landing.enabled, "leads_enabled": intake_open()}
+
+    @router.get("/api/admin/landing")
+    def admin_landing(auth: AuthContext = Depends(admin_auth)) -> dict[str, object]:
+        return landing_payload()
+
+    @router.put("/api/admin/landing")
+    def admin_set_landing(
+        payload: LandingSwitchRequest,
+        request: Request,
+        auth: AuthContext = Depends(admin_auth),
+    ) -> dict[str, object]:
+        landing.set(payload.enabled, by=auth.audit_actor)
+        record_event(
+            service.db,
+            EVENT_LANDING_TOGGLED,
+            OUTCOME_SUCCESS,
+            account_id=auth.account_id,
+            session_id=auth.session_id,
+            ip=client_ip(request),
+            user_agent=user_agent(request),
+            payload={"enabled": payload.enabled},
+        )
+        return landing_payload()
+
+    # --- the intake -----------------------------------------------------------
 
     @router.post(
         "/api/public/leads",

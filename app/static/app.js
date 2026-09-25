@@ -120,6 +120,10 @@ const adminLeadsCount = document.getElementById("adminLeadsCount");
 let adminLeadList = [];
 let adminLeadsTotal = 0;
 const cookieNotice = document.getElementById("cookieNotice");
+const footerBusinessLink = document.getElementById("footerBusinessLink");
+const adminLandingSwitch = document.getElementById("adminLandingSwitch");
+const adminLandingState = document.getElementById("adminLandingState");
+const adminLandingLeads = document.getElementById("adminLandingLeads");
 const cookieNoticeBtn = document.getElementById("cookieNoticeBtn");
 const closeAuthBtn = document.getElementById("closeAuthBtn");
 const sessionBar = document.getElementById("sessionBar");
@@ -4375,6 +4379,7 @@ function fillSecurityFilters() {
     "lead_submitted",
     "lead_updated",
     "lead_deleted",
+    "landing_toggled",
   ];
   const selectedType = securityEventTypeSelect.value;
   const selectedOutcome = securityOutcomeSelect.value;
@@ -4636,6 +4641,7 @@ async function loadSecurity() {
   await loadAdminAccounts();
   fillAdminSessionFilters();
   await loadAdminSessions();
+  await loadAdminLanding();
   await loadAdminLeads();
 }
 
@@ -4940,6 +4946,86 @@ async function loadAdminAccounts() {
   }
 }
 
+
+// --- The switch of the «Для бизнеса» page (`presale-landing-leads-v1`) ------
+//
+// The page is static; the service holds the switch and every page of the site
+// asks it on load (`app/landing.py`). The administrator flips it here, and the
+// showcase shows its footer link to the page only while the page is on.
+
+async function loadAdminLanding() {
+  if (!isAdmin) {
+    renderAdminLanding(null);
+    return;
+  }
+  try {
+    renderAdminLanding(await apiFetch("/api/admin/landing"));
+  } catch (error) {
+    renderAdminLanding(null);
+    adminLandingState.textContent = t("security.loadFailed", { detail: error.message });
+  }
+}
+
+async function saveLandingEnabled(enabled) {
+  adminLandingSwitch.disabled = true;
+  try {
+    const data = await apiFetch("/api/admin/landing", {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    });
+    renderAdminLanding(data);
+    applyLandingState(data);
+    showToast(t(enabled ? "adminLanding.savedOn" : "adminLanding.savedOff"), "success");
+  } catch (error) {
+    showToast(error.message, "error");
+    // Put the switch back where the service says it is.
+    await loadAdminLanding();
+  }
+}
+
+// The form on the page needs three things: the server's `LEADS_ENABLED`, the
+// page switched on, and the build's `leadsEnabled` -- the console is served
+// by the same build, so it can read the last one from its own config.
+function landingLeadsKey(data) {
+  if (!data.leads_configured) return "adminLanding.leadsServerOff";
+  if (!data.enabled) return "adminLanding.leadsPageOff";
+  if (runtimeConfig.leadsEnabled === false) return "adminLanding.leadsBuildOff";
+  return "adminLanding.leadsOpen";
+}
+
+function renderAdminLanding(data) {
+  if (!data) {
+    adminLandingSwitch.checked = false;
+    adminLandingSwitch.disabled = true;
+    adminLandingLeads.textContent = "";
+    return;
+  }
+  adminLandingSwitch.disabled = false;
+  adminLandingSwitch.checked = Boolean(data.enabled);
+  const changed = data.updated_at
+    ? t("adminLanding.changed", { when: formatUtcStamp(data.updated_at), who: data.updated_by || "—" })
+    : "";
+  adminLandingState.textContent = [t(data.enabled ? "adminLanding.on" : "adminLanding.off"), changed]
+    .filter(Boolean)
+    .join(" ");
+  adminLandingLeads.textContent = t(landingLeadsKey(data));
+}
+
+async function loadLandingState() {
+  try {
+    applyLandingState(await apiFetch("/api/public/landing"));
+  } catch (_error) {
+    // The showcase works without the answer; the link simply stays hidden.
+  }
+}
+
+function applyLandingState(state) {
+  if (footerBusinessLink) footerBusinessLink.hidden = !(state && state.enabled);
+}
+
+adminLandingSwitch.addEventListener("change", () => {
+  void saveLandingEnabled(adminLandingSwitch.checked);
+});
 
 // --- Applications from the landing page (`presale-landing-leads-v1`) --------
 //
@@ -10165,6 +10251,8 @@ async function bootstrap() {
   setupMenu("digestMoreBtn", "digestMoreMenu");
   setupTooltips();
   watchExpansionStates();
+  // Independent of the session: whether the showcase links to the offer.
+  void loadLandingState();
   // The Yandex handshake returns here carrying its outcome in the fragment,
   // and the cookie it set is already in place -- so this runs before the
   // session check, and the fragment is cleared before the deep-link test
