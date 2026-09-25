@@ -1,0 +1,477 @@
+/* The public pages (`/business/`, `/privacy/`): a layer on top of `styles.css`.
+   Every colour, size, radius and duration is a `--md-sys-*` token from there
+   (`docs/design/material-guide.ru.md`); the shared classes -- `.container`,
+   `.topbar`, `.brand`, `.chip`, `.site-footer`, `.skip-link`, `.btn`,
+   `.auth-field`, `.auth-input` -- keep their look, this file only adds the
+   sections, the form states and the cookie notice. */
+
+/* A closed thing is not drawn: an invisible block would still take clicks. */
+[hidden] { display: none !important; }
+
+/* --- Page frame ------------------------------------------------------- */
+/* `minmax(0, 1fr)`, not the implicit `auto` track: the comparison table has a
+   680 px minimum inside its scroll wrap, and an `auto` column would grow to it
+   and push every card past a phone's edge. */
+.landing-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  padding-top: 24px;
+}
+.landing-card,
+.landing-hero,
+.policy-card { min-width: 0; }
+.landing-main a:not(.btn) { color: var(--md-sys-color-primary); }
+
+.landing-card,
+.landing-hero,
+.policy-card {
+  background: var(--md-sys-color-surface-container-lowest);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-large);
+  padding: 32px;
+  box-shadow: var(--md-sys-elevation-1);
+}
+.landing-card h2,
+.policy-card h2 {
+  margin: 0 0 12px;
+  font: var(--md-sys-typescale-headline-medium);
+  letter-spacing: -0.02em;
+}
+.landing-card h3 {
+  margin: 0 0 6px;
+  font: var(--md-sys-typescale-title-medium);
+}
+.landing-card p { font: var(--md-sys-typescale-body-large); }
+.landing-lead {
+  margin: 0 0 20px;
+  max-width: 72ch;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.landing-definition {
+  margin: 0;
+  max-width: 76ch;
+  font: var(--md-sys-typescale-body-large);
+  font-size: 18px;
+  line-height: 28px;
+}
+
+/* Language links: the current edition wears the selected chip. */
+.lang-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 6px 12px;
+  border-radius: var(--md-sys-shape-full);
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-label-medium);
+  letter-spacing: 0.04em;
+  text-decoration: none;
+}
+.lang-link:hover { color: var(--md-sys-color-on-surface); }
+html[lang="ru"] .lang-link[lang="ru"],
+html[lang="en"] .lang-link[lang="en"] {
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+
+/* --- 1. Hero ----------------------------------------------------------- */
+.landing-hero {
+  display: grid;
+  gap: 20px;
+  padding: 48px 40px;
+}
+.landing-hero h1 {
+  margin: 0;
+  max-width: 24ch;
+  font: var(--md-sys-typescale-display-small);
+  font-size: clamp(30px, 4.2vw, 48px);
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+}
+.landing-hero-lead {
+  margin: 0;
+  max-width: 62ch;
+  font: var(--md-sys-typescale-body-large);
+  font-size: 18px;
+  line-height: 28px;
+}
+.landing-hero-note {
+  margin: 0;
+  font: var(--md-sys-typescale-body-medium);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.landing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 4px;
+}
+a.btn { text-decoration: none; }
+/* Targets of the public pages are 44 px whole, not the console's 40 px with
+   a ring around it: nothing here sits in a dense toolbar. */
+.landing-actions .btn,
+.lead-submit,
+.cookie-notice-btn { min-height: 44px; }
+/* The hero's anchor is the filled action of its viewport; the form's submit
+   is the filled action of the page's foot. The two never share a screen. */
+.btn.landing-primary {
+  border-color: transparent;
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  box-shadow: var(--md-sys-elevation-1);
+}
+.btn.landing-primary:hover { border-color: transparent; box-shadow: var(--md-sys-elevation-2); }
+
+/* --- 3, 5. Card grids --------------------------------------------------- */
+.landing-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.landing-grid-dense { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+.landing-grid li {
+  padding: 16px;
+  border-radius: var(--md-sys-shape-medium);
+  background: var(--md-sys-color-surface-container-low);
+}
+.landing-grid p,
+.landing-steps p,
+.landing-plan ul,
+.landing-faq-item p {
+  margin: 0;
+  font: var(--md-sys-typescale-body-medium);
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+/* --- 4. Steps ----------------------------------------------------------- */
+.landing-steps {
+  counter-reset: step;
+  display: grid;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.landing-steps li {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  column-gap: 16px;
+  align-items: start;
+}
+.landing-steps li::before {
+  counter-increment: step;
+  content: counter(step);
+  grid-row: 1 / span 2;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--md-sys-shape-full);
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  font: var(--md-sys-typescale-label-large);
+}
+.landing-steps h3 { margin-top: 8px; }
+
+/* --- 6. Proof ----------------------------------------------------------- */
+.landing-facts {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 20px;
+  padding-left: 20px;
+  font: var(--md-sys-typescale-body-large);
+}
+
+/* --- 7. Comparison ------------------------------------------------------ */
+.landing-table-wrap { overflow-x: auto; }
+.landing-table {
+  width: 100%;
+  min-width: 680px;
+  border-collapse: collapse;
+  font: var(--md-sys-typescale-body-medium);
+}
+.landing-table th,
+.landing-table td {
+  padding: 12px;
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+  text-align: left;
+  vertical-align: top;
+}
+.landing-table thead th {
+  font: var(--md-sys-typescale-title-small);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.landing-table tbody th { font: var(--md-sys-typescale-title-small); }
+.landing-table .is-desk {
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+
+/* --- 8. Plans ----------------------------------------------------------- */
+.landing-badge {
+  display: inline-flex;
+  align-items: center;
+  margin: 0 0 20px;
+  padding: 8px 14px;
+  border-radius: var(--md-sys-shape-full);
+  background: var(--md-sys-color-tertiary-container);
+  color: var(--md-sys-color-on-tertiary-container);
+  font: var(--md-sys-typescale-label-medium);
+  letter-spacing: 0.04em;
+}
+.landing-plans {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px;
+  margin-bottom: 20px;
+}
+.landing-plan {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  margin: 0;
+  padding: 20px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-medium);
+}
+.landing-plan.is-featured { border-color: var(--md-sys-color-primary); }
+.landing-plan h3 { margin: 0; font: var(--md-sys-typescale-title-large); }
+.landing-plan-price {
+  margin: 0 0 8px;
+  font: var(--md-sys-typescale-headline-small);
+}
+.landing-plan ul {
+  display: grid;
+  gap: 6px;
+  padding-left: 20px;
+}
+
+/* --- 9. Limits ---------------------------------------------------------- */
+.landing-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding-left: 20px;
+  font: var(--md-sys-typescale-body-large);
+}
+
+/* --- 10. FAQ ------------------------------------------------------------ */
+.landing-faq { display: grid; gap: 4px; }
+.landing-faq-item { padding: 16px 0; border-top: 1px solid var(--md-sys-color-outline-variant); }
+.landing-faq-item:last-child { padding-bottom: 0; }
+.landing-faq-item h3 { font: var(--md-sys-typescale-title-large); font-size: 18px; }
+.landing-faq-item p { font: var(--md-sys-typescale-body-large); max-width: 76ch; }
+
+/* --- 11. Form ----------------------------------------------------------- */
+.lead-form { max-width: 560px; }
+/* The form card is the one screen where every pixel is counted: heading,
+   two fields, the select, the consent and the button fit a 375×667 fold. */
+.landing-form-card .landing-lead { margin-bottom: 16px; }
+.lead-fields,
+.lead-more {
+  display: grid;
+  gap: 14px;
+}
+.lead-textarea { resize: vertical; min-height: 96px; }
+.auth-input[aria-invalid="true"] {
+  border-color: var(--md-sys-color-error);
+  box-shadow: inset 0 0 0 1px var(--md-sys-color-error);
+}
+.lead-error {
+  margin: 0;
+  color: var(--md-sys-color-error);
+  font: var(--md-sys-typescale-body-small);
+}
+.lead-consent {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  column-gap: 8px;
+  row-gap: 6px;
+  align-items: start;
+}
+.lead-consent input {
+  grid-row: 1 / span 3;
+  width: 24px;
+  height: 24px;
+  margin: 10px;
+  accent-color: var(--md-sys-color-primary);
+}
+.lead-consent label {
+  font: var(--md-sys-typescale-body-medium);
+  color: var(--md-sys-color-on-surface);
+}
+.lead-consent-link { font: var(--md-sys-typescale-body-medium); }
+.lead-consent .lead-error { grid-column: 2; }
+/* The honeypot is off-screen, not display:none: a bot that checks the
+   computed style still sees a field to fill, a person never does. */
+.lead-hp-wrap,
+.lead-hp {
+  position: absolute;
+  left: -10000px;
+  top: auto;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.lead-details summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  font: var(--md-sys-typescale-title-medium);
+  cursor: pointer;
+}
+.lead-details[open] summary { margin-bottom: 12px; }
+.lead-submit { justify-self: start; }
+.lead-status { display: grid; gap: 8px; margin-top: 16px; }
+.lead-status:empty { margin-top: 0; }
+.lead-status p {
+  margin: 0;
+  padding: 12px 16px;
+  border-radius: var(--md-sys-shape-small);
+  font: var(--md-sys-typescale-body-medium);
+}
+#leadStatusSent { background: var(--md-sys-color-tertiary-container); color: var(--md-sys-color-on-tertiary-container); }
+#leadStatusFailed,
+#leadStatusOffline { background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
+#leadStatusThrottled,
+#leadStatusDisabled { background: var(--md-sys-color-warning-container); color: var(--md-sys-color-on-warning-container); }
+.lead-fallback {
+  margin: 16px 0 0;
+  padding: 16px;
+  border-radius: var(--md-sys-shape-small);
+  background: var(--md-sys-color-surface-container-low);
+  font: var(--md-sys-typescale-body-large);
+}
+.lead-fallback p { margin: 0 0 4px; }
+.lead-fallback-link { display: inline-flex; align-items: center; min-height: 44px; }
+
+/* --- Cookie notice: a static block above the footer ------------------- */
+.cookie-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  width: min(1440px, calc(100% - 48px));
+  margin: 0 auto 16px;
+  padding: 16px 20px;
+  padding-bottom: calc(16px + env(safe-area-inset-bottom));
+  border-radius: var(--md-sys-shape-medium);
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-body-medium);
+}
+.cookie-notice p { flex: 1 1 280px; margin: 0; }
+.cookie-notice-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--md-sys-color-primary);
+}
+.cookie-notice-btn { min-height: 44px; }
+
+/* --- Footer ------------------------------------------------------------- */
+.landing-footer { align-items: flex-start; }
+.footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 20px;
+}
+.footer-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.footer-links a:hover { color: var(--md-sys-color-on-surface); }
+
+/* --- Policy page -------------------------------------------------------- */
+.policy-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding-top: 24px; }
+.policy-main h1 {
+  margin: 0 0 8px;
+  font: var(--md-sys-typescale-display-small);
+  font-size: clamp(28px, 3.6vw, 40px);
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+}
+.policy-version { margin: 0; color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-typescale-body-medium); }
+.policy-card p,
+.policy-card li { font: var(--md-sys-typescale-body-large); max-width: 76ch; }
+.policy-card p { margin: 0 0 12px; }
+.policy-card p:last-child { margin-bottom: 0; }
+.policy-card ul,
+.policy-card ol { margin: 0 0 12px; padding-left: 20px; display: grid; gap: 6px; }
+.policy-card a { color: var(--md-sys-color-primary); }
+.policy-table { border-collapse: collapse; font: var(--md-sys-typescale-body-medium); }
+.policy-table th,
+.policy-table td { padding: 8px 16px 8px 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--md-sys-color-outline-variant); }
+
+/* --- Focus ring (guide §2.3): 2 px primary on everything that takes focus */
+.landing a:focus-visible,
+.landing button:focus-visible,
+.landing summary:focus-visible,
+.cookie-notice a:focus-visible,
+.cookie-notice button:focus-visible,
+.landing-footer a:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+.lead-consent input:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+
+/* --- Breakpoints (the same four as `styles.css`) ----------------------- */
+@media (max-width: 1100px) {
+  .landing-hero { padding: 40px 32px; }
+}
+
+@media (max-width: 768px) {
+  .cookie-notice { width: min(100% - 32px, 1440px); }
+  .landing-card, .policy-card { padding: 24px; }
+}
+
+@media (max-width: 680px) {
+  /* 16 px side gutters on a phone for every block of the page. */
+  .container.landing,
+  .container.policy,
+  .site-footer.landing-footer,
+  .cookie-notice { width: min(100% - 32px, 1440px); }
+  .landing-main, .policy-main { gap: 16px; padding-top: 16px; }
+  .landing-card, .policy-card { padding: 20px 16px; }
+  .landing-hero { padding: 28px 16px; gap: 16px; }
+  .landing-hero h1 { font-size: 30px; }
+  .landing-hero-lead, .landing-definition { font-size: 17px; line-height: 26px; }
+  .landing-card h2, .policy-card h2 { font-size: 24px; line-height: 32px; }
+  .landing-actions .btn { width: 100%; }
+  .landing-grid, .landing-grid-dense, .landing-plans { grid-template-columns: 1fr; }
+  .lead-submit { width: 100%; }
+  .lead-textarea { font-size: 16px; }
+  .cookie-notice { padding: 16px; padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+  .cookie-notice-btn { width: 100%; }
+}
+
+@media (max-width: 390px) {
+  .container.landing,
+  .container.policy,
+  .site-footer.landing-footer,
+  .cookie-notice { width: min(100% - 32px, 1440px); }
+  .landing-hero h1 { font-size: 28px; }
+  .landing-steps li { grid-template-columns: 36px minmax(0, 1fr); column-gap: 12px; }
+  .landing-steps li::before { width: 36px; height: 36px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .landing *, .cookie-notice *, .landing-footer * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -347,7 +347,10 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # session -- and guarded by the origin check, the honeypot and the
     # throttle instead; its `leads_intake_enabled` dependency is a switch,
     # not a gate, and carries no `_auth` suffix on purpose.
-    assert counts[frozenset()] == 36
+    # 45: the pre-sale pages on the API origin for local development -- six
+    # page routes (`/business`, `/en/business`, `/privacy`, each with and
+    # without the slash), their stylesheet and script, and the link preview.
+    assert counts[frozenset()] == 45
     assert counts[frozenset({"account_auth"})] == 12
     # 16 = 9 plus the four surface-credential routes, plus the three that change
     # what the console reports as money: repricing the spend ledger, entering a

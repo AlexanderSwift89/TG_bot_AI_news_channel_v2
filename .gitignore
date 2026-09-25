@@ -43,3 +43,7 @@ data/
 
 # Business / commercial documents (local only, never published)
 business/
+# The landing page of the pre-sale lives at app/static/business/ (change
+# presale-landing-leads-v1); the rule above is for the owner's local business
+# plan only.
+!app/static/business/

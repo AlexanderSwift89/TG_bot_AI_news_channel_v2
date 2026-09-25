@@ -255,6 +255,35 @@ def test_deploy_parameterizes_and_verifies_frontend_site_url() -> None:
     assert "$FRONTEND_URL/favicon.ico" in smoke_test
     assert "<loc>$FRONTEND_URL/en/</loc>" in smoke_test
     assert "$FRONTEND_URL/en/" in smoke_test
+    # The pre-sale pages (`presale-landing-leads-v1`): uploaded before the
+    # documents, probed by the smoke test, listed in the sitemap.
+    for line in (
+        "put dist/frontend/landing.css landing.css",
+        "put dist/frontend/landing.js landing.js",
+        "put dist/frontend/og-business.png og-business.png",
+        "put dist/frontend/llms.txt llms.txt",
+        "-mkdir en/business",
+        "-mkdir business",
+        "-mkdir privacy",
+        "put dist/frontend/en/business/index.html en/business/index.html",
+        "put dist/frontend/privacy/index.html privacy/index.html",
+        "put dist/frontend/business/index.html business/index.html",
+        "LEADS_ENABLED: ${{ vars.PRODUCTION_LEADS_ENABLED || 'false' }}",
+        'leads_flag="--leads-enabled"',
+    ):
+        assert line in workflow, line
+    for probe in (
+        '"$FRONTEND_URL/business/"',
+        '"$FRONTEND_URL/en/business/"',
+        '"$FRONTEND_URL/privacy/"',
+        '"$FRONTEND_URL/landing.js"',
+        '"$FRONTEND_URL/og-business.png"',
+        '"$FRONTEND_URL/llms.txt"',
+        "<loc>$FRONTEND_URL/business/</loc>",
+        '"$API_BASE_URL/api/public/leads"',
+        'LEADS_ENABLED="$LEADS_ENABLED"',
+    ):
+        assert probe in smoke_test, probe
     assert 'assert "demoLoginEnabled" not in payload' in smoke_test
     assert "demoLoginEnabled\\\": false" not in smoke_test
     assert "yandexLoginEnabled" in smoke_test
@@ -287,7 +316,7 @@ def _run_smoke_runtime_config(payload: str, api_base_url: str, yandex: str) -> s
 def test_smoke_runtime_config_accepts_production_artifact_without_demo_login() -> None:
     payload = (
         'window.SIGNAL_DESK_CONFIG = Object.freeze('
-        '{"apiBaseUrl": "https://api.ainewsdesk.ru", "yandexLoginEnabled": true}'
+        '{"apiBaseUrl": "https://api.ainewsdesk.ru", "yandexLoginEnabled": true, "leadsEnabled": false}'
         ');\n'
     )
     result = _run_smoke_runtime_config(payload, "https://api.ainewsdesk.ru", "true")
@@ -298,7 +327,7 @@ def test_smoke_runtime_config_rejects_removed_demo_login_flag() -> None:
     payload = (
         'window.SIGNAL_DESK_CONFIG = Object.freeze('
         '{"apiBaseUrl": "https://api.ainewsdesk.ru", '
-        '"demoLoginEnabled": false, "yandexLoginEnabled": true}'
+        '"demoLoginEnabled": false, "yandexLoginEnabled": true, "leadsEnabled": false}'
         ');\n'
     )
     result = _run_smoke_runtime_config(payload, "https://api.ainewsdesk.ru", "true")
@@ -308,7 +337,7 @@ def test_smoke_runtime_config_rejects_removed_demo_login_flag() -> None:
 def test_smoke_runtime_config_rejects_yandex_flag_mismatch() -> None:
     payload = (
         'window.SIGNAL_DESK_CONFIG = Object.freeze('
-        '{"apiBaseUrl": "https://api.ainewsdesk.ru", "yandexLoginEnabled": false}'
+        '{"apiBaseUrl": "https://api.ainewsdesk.ru", "yandexLoginEnabled": false, "leadsEnabled": false}'
         ');\n'
     )
     result = _run_smoke_runtime_config(payload, "https://api.ainewsdesk.ru", "true")
