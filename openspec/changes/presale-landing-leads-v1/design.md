@@ -29,7 +29,7 @@ published | skipped`), расписание будни/суббота/воскр
 | Утечка персональных данных | ПДн только в `leads` и в письме; в `security_events.payload_json` — только `lead_id`; тема письма — константа; ничего в URL и логах |
 | CSRF / чужой origin | `verify_browser_origin` как `Depends` на маршруте; лендинг на том же origin, CORS не меняется; 301 `www → apex` в панели REG.RU (проверяется вручную) |
 | XSS в кабинете | строки заявок только через `securityRow`/`textContent`; тест запрещает `innerHTML` в `renderAdminLeads` и `landing.js` |
-| Разрыв версий backend и статики | флаг с двух сторон: `LEADS_ENABLED` на API закрывает **только** `POST`, `leadsEnabled` в `runtime-config.js`; `landing.js` при `404`/`405` показывает fallback-адрес независимо от флага статики |
+| Разрыв версий backend и статики | страницы при каждой загрузке спрашивают сервис (`GET /api/public/landing`, `leads_enabled`); `LEADS_ENABLED` на API закрывает **только** `POST`; `landing.js` при `404`/`405` показывает fallback-адрес — ни старая статика с новым API, ни наоборот не показывают форму, которая не примет |
 | Неверные обещания | таблица формулировок в `tasks.md` (FAQ) и тест на запрещённые маркеры в разметке |
 | Clickjacking / CSP на статике | `.htaccess` — после запуска: неверный файл кладёт весь сайт, SFTP не удаляет файлы |
 
@@ -37,20 +37,22 @@ published | skipped`), расписание будни/суббота/воскр
 
 | # | Решение | Отклонено и почему |
 |---|---|---|
-| D1 | Адреса `/business/` (RU) и `/en/business/` (EN); политика — `/privacy/` (RU с английским резюме) | `/pro/` путается с названием тарифа; замена `/` ломает canonical, hreflang, sitemap, smoke и снапшоты витрины; поддомен — второй сайт в ISPmanager, сертификат, второй origin в CORS |
+| D1 | Адреса `/business/` (RU) и `/en/business/` (EN); политика — `/privacy/` и `/en/privacy/`, полные редакции на двух языках, при расхождении действует русская (до 2026-09-25 — русская с английским резюме) | `/pro/` путается с названием тарифа; замена `/` ломает canonical, hreflang, sitemap, smoke и снапшоты витрины; поддомен — второй сайт в ISPmanager, сертификат, второй origin в CORS |
 | D2 | Приём — собственный `POST /api/public/leads` | внешняя форма — передача ПДн третьему лицу, нет бэкапа и кабинета; «только письмо» — сбой Postbox теряет заявку; уведомление в MAX/Telegram — необратимо, `app/surfaces/*` под правилом «сначала тест» |
 | D3 | Таблица `leads` через `CREATE TABLE IF NOT EXISTS` в `init_schema`: аддитивно, шага в `MIGRATIONS` нет, `user_version` остаётся 4; снимок `tests/snapshots/schema_v5.sql`; счётчик `leads` в `CHANGING` вводящего релиза (`None → 0`), в `PRESERVED` — со следующего | `security_events` — чистится через 180 дней, санитайзер, виден всем через `scope=all`; `runtime_settings`/`account_settings` — одна строка на ключ; файл на диске — вне бэкапов |
-| D4 | Kill switch с двух сторон: `LEADS_ENABLED=false` по умолчанию → `404` только на `POST`; админские маршруты всегда под `admin_auth`; `PRODUCTION_LEADS_ENABLED` → `--leads-enabled` → `leadsEnabled` | без флага форма живёт и умирает только деплоем; выключение админских маршрутов вместе с формой лишает доступа к собранным заявкам и удаления по запросу субъекта |
+| D4 | Выключатели приёма — только на сервисе: страница в кабинете (D14) и `LEADS_ENABLED` (по умолчанию `true`; `false` — жёсткое выключение оператора) → `404` только на `POST`; админские маршруты всегда под `admin_auth`. Статический флаг `leadsEnabled` (`PRODUCTION_LEADS_ENABLED` → `--leads-enabled`) снят 2026-09-25: по умолчанию `false`, он прятал форму, и кнопки «Оставить заявку» и «Записаться на пилот» вели к скрытому блоку | флаг сборки — третий выключатель, который надо держать в согласии с двумя другими, а страницы и так спрашивают сервис; без серверного выключателя форма живёт и умирает только деплоем; выключение админских маршрутов вместе с формой лишает доступа к собранным заявкам и удаления по запросу субъекта |
 | D5 | Ответ `202 {"status":"accepted"}` без `lead_id` | `201` с идентификатором — клиенту не нужен, а перечислению помогает |
-| D6 | Уведомление — синхронный SMTP после коммита строки, вне `db.lock`, на `LEADS_NOTIFY_EMAIL` (пусто → `admin_email`), `Reply-To` = e-mail заявителя; `EmailDeliveryError` глотается → `EVENT_EMAIL_SEND_FAILED`; при успехе `notified_at`; для дописанной заявки — не чаще раза в сутки; автоответа посетителю нет | `BackgroundTasks` — новый механизм без прецедента; автоответ — вектор рассылки на чужие адреса |
+| D6 | Уведомление — синхронный SMTP после коммита строки, вне `db.lock`, на `LEADS_NOTIFY_EMAIL` (по умолчанию `ainewsdesk4u@gmail.com`, пусто → `admin_email`), `Reply-To` = e-mail заявителя; `EmailDeliveryError` глотается → `EVENT_EMAIL_SEND_FAILED`; при успехе `notified_at`; для дописанной заявки — не чаще раза в сутки; автоответа посетителю нет | `BackgroundTasks` — новый механизм без прецедента; автоответ — вектор рассылки на чужие адреса |
 | D7 | Настройки — три: `LEADS_ENABLED`, `LEADS_NOTIFY_EMAIL`, `LEADS_RETENTION_DAYS=365` (`ge=30, le=3650`); троттл переиспользует `login_attempt_*`; оба `.env*.example` | отдельный `LEADS_RATE_LIMIT` — лишняя ручка |
-| D8 | EN-версия сразу, из отдельного словаря `app/static/landing.i18n.js` (тот же построчный формат, `load_dictionary("en", source=…)`, в артефакт не выкладывается); язык на клиенте не переключается — ссылки `/business/` ↔ `/en/business/`; узел `data-i18n` — только текст без вложенных тегов | общий `i18n.js` раздувает словарь консоли и её тесты |
+| D8 | EN-версия обеих страниц сразу, из отдельного словаря `app/static/landing.i18n.js` (тот же построчный формат, `load_dictionary("en", source=…)`, в артефакт не выкладывается); переключатель RU/EN — тот же `.lang-btn`, что на витрине, но ссылками между двумя изданиями; выбор пишется под ключом витрины `ainewsdesk.language`, и страница при другом сохранённом выборе переходит на своё издание (`location.replace`, с запросом и якорем); ссылки на страницы сайта помечены `data-localized-href` и в английском издании ведут на `/en/…`; узел `data-i18n` — только текст без вложенных тегов | общий `i18n.js` раздувает словарь консоли и её тесты; перевод на месте, как у витрины, — страница без скрипта и робот видели бы только русский текст |
 | D9 | Цены не публикуются; три тарифа из модели владельца: Пилот · Редакция · Агентство; суммы — ключи `landing.plan.<id>.price` (включаются одной правкой словаря). Допущение: пилот бесплатный, без карты; условия дальше — после пилота | цифры бизнес-плана — гипотеза под отменённую модель «инстанс на клиента», файл вне git |
 | D10 | Кабинет: карточка `#adminLeadsCard` (admin-only) во вкладке «Доступ» — статусы, причина закрытия, заметка, «Удалить»; до неё администратор работает через JSON `/api/admin/leads` по playbook | отдельная вкладка — новая ветка `activateTab`; CSV через `Blob` — прецедента нет |
 | D11 | Уведомление о cookie и Метрике на всём сайте: статичная плашка над футером на `/`, `/business/`, `/privacy/`; ссылка на политику в футере витрины; на лендинге Метрика с `clickmap:false, webvisor:false` | только на лендинге — R-53 остался бы открыт |
 | D12 | Шрифты — те же Google Fonts, с честным абзацем в политике | self-hosted только на лендинге — два поведения одного сайта |
 | D13 | Пункт очереди перед фичей (правило `CLAUDE.md`): U-1 — писатели модуля учётных записей без `db.lock`; с лендингом растёт публичная нагрузка на регистрацию. Новый писатель `insert_lead` строится по образцу `insert_security_event`, не `insert_account` | пропустить пункт — нарушение правила проекта; альтернатива п. 7 (Caddy `X-Robots-Tag`) — если нужна скорость |
 | D14 | Переключатель страницы в кабинете администратора (решение владельца 2026-09-25): состояние в `runtime_settings` (`landing_enabled`, по умолчанию `false`), копия в памяти процесса; страницы спрашивают `GET /api/public/landing` при загрузке; выключенная страница уводит на ленту, приём закрыт | флаговый файл на REG.RU, который `.htaccess` проверяет, — ВМ пришлось бы держать SFTP-доступ к хостингу; лендинг с API-домена — другой origin, потеря SEO; скрывать страницу до ответа сервиса — задержка первой отрисовки для всех посетителей и «скрытый текст» для робота без JS |
+| D15 | Форма — модальный диалог (решение владельца 2026-09-25): четыре поля — имя и электронная почта обязательны, фамилия и телефон нет; кнопка, открывшая диалог, задаёт `interest` (`other` или `pilot`) и заголовок; в строке `name` — имя и фамилия через пробел, `company` не заполняется, `message` хранит только повторные обращения; схема не меняется. Каждая принятая заявка — письмо на `LEADS_NOTIFY_EMAIL` | форма внизу страницы — кнопки были якорями на блок, который флаг сборки прятал; отдельные колонки имени и фамилии — изменение схемы ради одного письма; выбор интереса селектом — лишнее поле при двух кнопках |
+| D16 | Частые вопросы — `<details>`/`<summary>`: нативно, с клавиатуры и без скрипта; все ответы свёрнуты при загрузке, свёрнутый ответ остаётся в документе и в FAQPage | аккордеон на скрипте с `aria-expanded` — код ради того, что браузер делает сам; эксклюзивный `name` у `<details>` — посетитель сравнивает два ответа |
 
 ## Почему не внешняя форма
 
@@ -115,25 +117,28 @@ event_type, ip) -> int | None` (секунды `Retry-After` или `None`) ря
 `accounts_router`. `LeadRequest` — в `app/api/requests.py`.
 
 Гейты порядка — `Depends` на маршруте, **не** внутри функции: тело разбирается до вызова обработчика,
-и `422` опередил бы `404`/`403`. Порядок: `require_leads_enabled` → `404` при `LEADS_ENABLED=false`;
+и `422` опередил бы `404`/`403`. Порядок: `leads_intake_enabled` → `404`, пока приём закрыт
+(`LEADS_ENABLED=false` или страница выключена);
 `verify_browser_origin` → `403`. Имена без суффикса `_auth`; `_gate_map` в `tests/test_auth_matrix.py`
 не считает их гейтами.
 
 `POST /api/public/leads`, тело:
 
 ```json
-{"name":"Анна Петрова","company":"ООО «Интегратор»","email":"anna@integrator.ru","phone":"+7 900 000-00-00",
- "interest":"pilot","message":"Хотим канал про ИИ в промышленности","language":"ru","source_page":"/business/",
+{"first_name":"Анна","last_name":"Петрова","email":"anna@integrator.ru","phone":"+7 900 000-00-00",
+ "interest":"pilot","language":"ru","source_page":"/business/",
  "utm":{"utm_source":"tg","utm_campaign":"presale-2026-10"},"consent":true,"consent_version":"2026-10-01","website":""}
 ```
 
-Ответы: `202 {"status":"accepted"}`; `404` при выключенном флаге; `403 {"detail":"origin is not allowed"}`;
+Ответы: `202 {"status":"accepted"}`; `404`, пока приём закрыт; `403 {"detail":"origin is not allowed"}`;
 `422` pydantic (клиент ветвится по статусу, новых кодов `ModerationError` и ключей `error.*` нет);
 `429 {"detail":"too many requests; try again later"}` + `Retry-After`.
 
-Лимиты: `name` 2..120; `company` ≤ 160; `email` 3..320 + `field_validator`, зовущий
-`auth_accounts.normalize_email` и превращающий `AccountError` в `ValueError`; `phone` ≤ 40 по
-`^[+0-9()\s-]{6,40}$`; `message` ≤ 2000; `interest ∈ INTERESTS`; `language ∈ {ru, en}`; `source_page`
+Лимиты: `first_name` 1..80, после обрезки пробелов и управляющих символов не пустое; `last_name`
+≤ 80, пустое — `None`; `email` 3..320 + `field_validator`, зовущий `auth_accounts.normalize_email` и
+превращающий `AccountError` в `ValueError`; `phone` ≤ 40 по `^[+0-9()\s-]{6,40}$`; `interest ∈
+INTERESTS`, по умолчанию `other` (форма шлёт `other` или `pilot`); поля вне модели (`company`,
+`message` прежней формы) игнорируются; `language ∈ {ru, en}`; `source_page`
 ≤ 120, начинается с `/`; `utm` ≤ 8 ключей `^utm_[a-z]{1,20}$`, значения ≤ 120, `utm_source` из
 allow-list `{max, tg, email, direct, site}`; `consent: Literal[True]`; `consent_version`
 `^\d{4}-\d{2}-\d{2}$` — хранится как прислал клиент, несовпадение с текущей версией политики не
@@ -166,10 +171,10 @@ eventTypes` (`app.js`) и ключи `event.*` в обоих словарях `i
 |---|---|
 | SMTP недоступен или `EmailDeliveryError` | строка уже сохранена; `202`; `EVENT_EMAIL_SEND_FAILED`; `notified_at` пуст; сверка «строки = письма + `email_send_failed`» через сутки |
 | Caddy отвечает `413` (тело > 16 KB) | ответ приходит без CORS-заголовков — для клиента это ветка «сетевая ошибка»: форма не очищается, показан адрес ящика |
-| API отвечает `404`/`405` (флаг выключен или старый образ) | клиент считает форму выключенной и показывает адрес независимо от `leadsEnabled` (кэш `runtime-config.js` на REG.RU не управляется) |
+| API отвечает `404`/`405` (приём закрыт или старый образ) | клиент считает форму выключенной и показывает в диалоге адрес ящика вместо формы |
 | `429` | клиент показывает таймер из `Retry-After`, поля сохранены в `sessionStorage` |
 | `422` | подсвечено поле, `aria-invalid` + `aria-describedby`, статус в регионе `aria-live="polite"` |
-| Нет JS | `<noscript>` с адресом ящика; плашка cookie остаётся видимой |
+| Нет JS | кнопки заявки ведут к блоку призыва `#lead`, где `<noscript>` показывает адрес ящика; вопросы FAQ раскрываются без скрипта; плашка cookie остаётся видимой |
 | Часовой потолок | `429`, событие `denied` с `reason="hourly_ceiling"`; фильтр журнала `hourly_ceiling` — сигнал спама; SmartCaptcha — только по факту |
 
 ## Флаги и порядок выпуска
@@ -179,42 +184,42 @@ eventTypes` (`app.js`) и ключи `event.*` в обоих словарях `i
 - **R1** — пункт очереди (D13) → схема + рефакторинг сборки → деплой → на ВМ снимок счётчиков
   «до/после» (`deploy/db_counters.py … --compare`) → код 0, в «changed» `leads: None -> 0`; запись
   в `deployment-guide.ru.md` §11.2. Поведение прежнее, флагов ещё нет.
-- **R2** — код заявок, страницы, EN, футер и плашка на витрине, retention — флаги `false` → smoke →
-  ручная проверка страниц (форма показывает адрес). `.env` на ВМ: `LEADS_ENABLED=false`,
-  `LEADS_NOTIFY_EMAIL=`, `LEADS_RETENTION_DAYS=365`.
-- **R3** — включение одним перезапуском: `LEADS_ENABLED=true` в `.env` на ВМ **и**
-  `PRODUCTION_LEADS_ENABLED=true` в GitHub Environment, затем один ручной `deploy-production` с тем же
-  `image_sha` (`deploy-backend.sh` пересоздаёт контейнер и подхватывает `.env`) → smoke.
-  Предусловия: контакт оператора в политике, `LEADS_NOTIFY_EMAIL`, уведомления РКН, playbook. Карточка кабинета — R3 или
-  следующий релиз.
+- **R2** — код заявок, страницы на двух языках, футер и плашка на витрине, retention → smoke →
+  ручная проверка страниц в предпросмотре `?preview=1`. Страница выключена по умолчанию (D14),
+  значит и приём закрыт; `.env` на ВМ: `LEADS_ENABLED` не задан (по умолчанию `true`),
+  `LEADS_NOTIFY_EMAIL` не задан (по умолчанию `ainewsdesk4u@gmail.com`), `LEADS_RETENTION_DAYS=365`.
+- **R3** — включение без деплоя: администратор включает страницу в кабинете, приём открывается
+  вместе с ней. Предусловия: контакт оператора в политике, уведомления РКН, playbook. Карточка
+  кабинета — R3 или следующий релиз.
 
 Smoke (`deploy/smoke-test.sh`): `/business/` содержит `<html lang="ru">`, `id="leadForm"`,
-`hreflang="en" href="$FRONTEND_URL/en/business/"`; `/en/business/` — `lang="en"`; `/privacy/` — 200;
-`/landing.js` содержит `leadForm`; `sitemap.xml` содержит `<loc>$FRONTEND_URL/business/</loc>`;
-`runtime-config.js.leadsEnabled == $LEADS_ENABLED`; `POST $API/api/public/leads` без `Origin` с
-полным валидным телом → `403` при включённом флаге, `404` при выключенном; при несовпадении
-принимать `403|404` с сообщением, какой флаг отстал; с `Origin: $FRONTEND_URL` и заполненным
-honeypot → `202` (строки нет — безопасная живая проба).
+`hreflang="en" href="$FRONTEND_URL/en/business/"`; `/en/business/` и `/en/privacy/` — `lang="en"`;
+`/privacy/` — `data-policy-version` и hreflang на `/en/privacy/`; `/landing.js` содержит `leadForm`;
+`sitemap.xml` содержит `<loc>$FRONTEND_URL/business/</loc>`; `POST $API/api/public/leads` без
+`Origin` с полным валидным телом (поля формы) → `403`, если сервис сообщает приём открытым, `404` —
+если закрытым; с `Origin: $FRONTEND_URL` и заполненным honeypot → `202` (строки нет — безопасная
+живая проба).
 
 Откат: `LEADS_ENABLED=false` + перезапуск API → `404` на `POST`, админские маршруты живы; статика —
 деплой предыдущего SHA с оговоркой: SFTP не удаляет файлы, осиротевшие `/business/`, `/privacy/`
-остаются и форма бьёт в API (`404`/`405` → fallback-адрес); `sftp … rm` — единственное допустимое
+и их английские издания остаются и форма бьёт в API (`404`/`405` → fallback-адрес); `sftp … rm` — единственное допустимое
 ручное действие, записывается в журнал. Backend — `deploy/rollback-backend.sh`: таблица аддитивна,
 старый образ её не видит.
 
 ## Сборка статики: таблица страниц и два гейта
 
-`scripts/build_frontend.py`: `Page(source, output, assets, english_output, head_replacements,
-dictionary_source, jsonld)`; `PAGES = (index.html → en/index.html, ("styles.css", "i18n.js", "app.js"),
-EN_HEAD_REPLACEMENTS, i18n.js), (business/index.html → en/business/index.html, ("styles.css",
-"landing.css", "landing.js"), LANDING_EN_HEAD_REPLACEMENTS, landing.i18n.js, graph),
-(privacy/index.html, ("styles.css", "landing.css"), None)`; `build_english_document(html,
-replacements=…, dictionary_source=…)` с прежними значениями по умолчанию; `DOCUMENT_ASSETS` =
-объединение `page.assets` всех страниц (контракт `no-store` для `web.py`), штамп `?v=` — по
-`page.assets` каждой страницы; копирование с `mkdir(parents=True)`; цикл подмены site URL — по
-`PAGES` + `robots.txt`, `sitemap.xml`, `llms.txt`; `runtime-config.js` += `leadsEnabled`
-(`--leads-enabled`). `STATIC_ASSETS` += `landing.css`, `landing.js`, `og-business.png`,
-`business-desk.png`, `llms.txt`, `business/index.html`, `privacy/index.html`.
+`scripts/build_frontend.py`: `Page(source, assets, english, head_replacements, dictionary, graph)`;
+`PAGES = (index.html → en/index.html, ("styles.css", "i18n.js", "app.js"), EN_HEAD_REPLACEMENTS,
+i18n.js), (business/index.html → en/business/index.html, ("styles.css", "landing.css", "landing.js"),
+edition_head_replacements("landing", "business/"), landing.i18n.js, graph), (privacy/index.html →
+en/privacy/index.html, те же ассеты, edition_head_replacements("privacy", "privacy/"),
+landing.i18n.js)`; `build_english_document(html, replacements=…, dictionary_source=…)` с прежними
+значениями по умолчанию переводит голову и тело и переводит помеченные `data-localized-href` ссылки
+на `/en/…` (`localize_links`); `DOCUMENT_ASSETS` = объединение `page.assets` всех страниц (контракт
+`no-store` для `web.py`), штамп `?v=` — по `page.assets` каждой страницы; копирование с
+`mkdir(parents=True)`; цикл подмены site URL — по `PAGES` + `robots.txt`, `sitemap.xml`,
+`llms.txt`; `runtime-config.js` флага формы не несёт. `STATIC_ASSETS` += `landing.css`,
+`landing.js`, `og-business.png`, `llms.txt`, `business/index.html`, `privacy/index.html`.
 
 Рефакторинг идёт отдельным коммитом с одной страницей в таблице (артефакт побайтово прежний) и
 задевает два гейта, которые переписываются по `PAGES` в том же коммите:
@@ -222,9 +227,10 @@ replacements=…, dictionary_source=…)` с прежними значениям
 сборки и `web.py`) и `::test_the_built_documents_carry_stamped_references` (обходит
 `DOCUMENT_ASSETS` по `index.html`).
 
-`web.py`: `DOCUMENT_ASSETS` += `landing.css`, `landing.js`; `BRAND_ASSETS` += `og-business.png`,
-`business-desk.png`; маршруты `/business`, `/business/`, `/en/business`, `/en/business/`, `/privacy`,
-`/privacy/` отдают исходный RU-документ, как `/en`; `/runtime-config.js` += `leadsEnabled`.
+`web.py`: `DOCUMENT_ASSETS` += `landing.css`, `landing.js`; `BRAND_ASSETS` += `og-business.png`;
+маршруты `/business`, `/business/`, `/en/business`, `/en/business/`, `/privacy`, `/privacy/`,
+`/en/privacy`, `/en/privacy/` отдают исходный RU-документ, как `/en`; `/runtime-config.js` флага формы
+не несёт.
 
 ## JSON-LD при сборке
 
@@ -232,26 +238,28 @@ replacements=…, dictionary_source=…)` с прежними значениям
 `<script type="application/ld+json" data-build="landing-graph"></script>`, функция
 `render_landing_graph(language, table)`. Узлы: `Organization` с `@id https://ainewsdesk.ru/#organization`,
 `contactPoint` (ainewsdesk4u@gmail.com), `sameAs` (канал MAX); `Service` (`provider` → `@id`, `areaServed: RU`,
-`offers: {"@type": "Offer", "availability": "https://schema.org/PreOrder"}` без цены); `FAQPage` из
+`offers: {"@type": "Offer", "availability": "https://schema.org/PreOrder", "url": "…/business/#lead"}`
+без цены); `FAQPage` из
 ключей `landing.faq.*`; `WebPage` (`inLanguage`, `datePublished`, `dateModified` при сборке);
 `BreadcrumbList`. На `/` к существующему `WebSite` добавляется `"publisher": {"@id": …}` (правка
-`index.html` побайтово, CRLF). Ручной копии графа нет: текст FAQ в графе равен видимому `h3`/ответу,
-это проверяет тест сборки.
+`index.html` побайтово, CRLF). Ручной копии графа нет: текст FAQ в графе равен видимому вопросу и
+ответу раскрывающегося блока, это проверяет тест сборки.
 
 ## Ограничение i18n лендинга
 
 `translate_markup` переводит атрибуты (`data-i18n-aria/alt/placeholder`), а на узле с вложенными
 тегами заменяет только фрагмент до первого `<`. Отсюда правило: узел `data-i18n` — листовой, только
 текст без вложенных тегов; ссылка внутри абзаца — отдельный узел со своим ключом. Тест сборки
-запрещает вложенные теги в узлах `data-i18n` лендинга и проверяет паритет ключей ru/en в
-`landing.i18n.js` и `data-i18n ⊆ словарь`. Английская голова — таблица
-`LANDING_EN_HEAD_REPLACEMENTS`, каждый якорь обязан найтись.
+запрещает вложенные теги в узлах `data-i18n` лендинга и политики и проверяет паритет ключей ru/en в
+`landing.i18n.js` и `data-i18n ⊆ словарь`; политика — ключи `privacy.*`, абзац со ссылкой `mailto:`
+разрезан на текст и ссылку. Английская голова каждой страницы — `edition_head_replacements(prefix,
+path)` из ключей `<prefix>.meta.*`, каждый якорь обязан найтись.
 
 ## Сроки хранения и состав персональных данных
 
 | Где | Что | Сколько |
 |---|---|---|
-| `leads` | имя, компания, e-mail, телефон, сообщение, язык, страница, UTM, версия и момент согласия | `LEADS_RETENTION_DAYS` (365 по умолчанию, `30…3650`) или до удаления по запросу субъекта из кабинета |
+| `leads` | имя и фамилия (колонка `name`), e-mail, телефон, кнопка (`interest`), повторные обращения (`message`), язык, страница, UTM, версия и момент согласия | `LEADS_RETENTION_DAYS` (365 по умолчанию, `30…3650`) или до удаления по запросу субъекта из кабинета |
 | `leads.ip` | IP заявителя | `security_audit_retention_days` (180 дней), затем `NULL` — строка остаётся |
 | `security_events` | событие `lead_submitted`/`lead_updated`/`lead_deleted`: `lead_id`, IP, user-agent, исход, причина | 180 дней, как весь журнал; e-mail и имени в `payload_json` нет |
 | письмо на `LEADS_NOTIFY_EMAIL` (ainewsdesk4u@gmail.com, Gmail — Google LLC, США: трансграничная передача) | поля заявки с метками, `Reply-To` заявителя; тема — константа | по политике почтового ящика продаж; на личную почту не пересылается |
@@ -292,15 +300,14 @@ replacements=…, dictionary_source=…)` с прежними значениям
 
 | Кто | Что делает |
 |---|---|
-| `landing.js` на `/business/` и `/en/business/` (`main[data-landing-page]`) | выключено → `location.replace` на `/` или `/en/`; с `?preview=1` — остаётся и показывает плашку `#landingPreview`; `leads_enabled=false` → форма заменяется адресом почты |
-| `landing.js` на `/privacy/` | показывает ссылки `[data-landing-link]`, только если страница включена |
+| `landing.js` на `/business/` и `/en/business/` (`main[data-landing-page]`) | выключено → `location.replace` на `/` или `/en/`; с `?preview=1` — остаётся и показывает плашку `#landingPreview`; `leads_enabled=false` → диалог заявки показывает адрес почты вместо формы |
+| `landing.js` на `/privacy/` и `/en/privacy/` | показывает ссылки `[data-landing-link]`, только если страница включена |
 | `app.js` на витрине | показывает `#footerBusinessLink`, только если страница включена; в кабинете администратора — карточка `#adminLandingCard` с переключателем `md-switch` |
 | `POST /api/public/leads` | `404`, пока закрыт: `LEADS_ENABLED=false` или страница выключена |
 
-Приём открыт, когда выполнены три условия: `LEADS_ENABLED` на сервере — шлюз оператора (оператор
-назван, уведомления поданы), страница включена — решение администратора, `leadsEnabled` в
-`runtime-config.js` — флаг сборки. Кабинет читает последний из своей же конфигурации: он собран той
-же сборкой.
+Приём открыт, когда выполнены два условия: страница включена — решение администратора, и
+`LEADS_ENABLED` на сервере не выключен — жёсткий выключатель оператора. Оба живут на сервисе, и
+страницы читают их ответом `GET /api/public/landing`; третьего выключателя в сборке нет (D4).
 
 Выключение мягкое, это переключатель публикации, а не контроль доступа:
 

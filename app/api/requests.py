@@ -116,6 +116,12 @@ class DraftEditRequest(ModerationActionRequest):
 class LeadRequest(BaseModel):
     """The landing page form (`POST /api/public/leads`).
 
+    Four fields a person fills in (owner, 2026-09-25): first name and e-mail
+    required, last name and phone optional. The rest is the page's: `interest`
+    is the button that opened the form (`pilot` for «Записаться на пилот»,
+    `other` for «Оставить заявку»), then the language and address of the page,
+    the campaign, the consent and the version of the policy it was given to.
+
     Every limit here is the security control, not a style choice: each field
     lands in SQLite under the shared lock, and the endpoint is anonymous.
     `consent` must be literally true -- an unchecked box is a refused
@@ -124,18 +130,31 @@ class LeadRequest(BaseModel):
     everybody else (`app.leads.accept_lead`).
     """
 
-    name: str = Field(min_length=2, max_length=120)
+    first_name: str = Field(min_length=1, max_length=80)
+    last_name: str | None = Field(default=None, max_length=80)
     email: str = Field(min_length=3, max_length=320)
-    company: str | None = Field(default=None, max_length=160)
     phone: str | None = Field(default=None, max_length=40, pattern=r"^[+0-9()\s-]{6,40}$")
-    interest: str = Field(default="pilot", pattern="^(" + "|".join(INTERESTS) + ")$")
-    message: str | None = Field(default=None, max_length=2000)
+    interest: str = Field(default="other", pattern="^(" + "|".join(INTERESTS) + ")$")
     language: str = Field(default="ru", pattern="^(" + "|".join(LANGUAGES) + ")$")
     source_page: str | None = Field(default=None, max_length=120, pattern=r"^/")
     utm: dict[str, str] = Field(default_factory=dict)
     consent: Literal[True]
     consent_version: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
     website: str = Field(default="", max_length=200)
+
+    @field_validator("first_name")
+    @classmethod
+    def _first_name_is_not_blank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("first name is required")
+        return stripped
+
+    @field_validator("last_name")
+    @classmethod
+    def _blank_last_name_is_none(cls, value: str | None) -> str | None:
+        stripped = (value or "").strip()
+        return stripped or None
 
     @field_validator("email")
     @classmethod

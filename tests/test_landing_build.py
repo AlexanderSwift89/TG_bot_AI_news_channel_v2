@@ -1,14 +1,18 @@
 """The landing page and the policy page in the static artifact (`presale-landing-leads-v1`).
 
-Gates for what a crawler, a visitor and the intake see: the English edition
-is English before any script runs, the structured data is generated from the
-same dictionary as the visible text, the form carries the consent version the
-policy page declares, the honeypot and the analytics are configured as the
-threat model says, and the page never promises what the service does not do.
+Gates for what a crawler, a visitor and the intake see: both pages have an
+English edition that is English before any script runs, and its links lead
+to English pages; the structured data is generated from the same dictionary
+as the visible text; every call to action opens the application form -- four
+fields in a dialog -- which carries the consent version the policy page
+declares; the questions fold into disclosures; the honeypot and the analytics
+are configured as the threat model says, and the page never promises what the
+service does not do.
 """
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 import shutil
@@ -40,6 +44,12 @@ POLICY = STATIC / POLICY_PAGE
 SCRIPT = STATIC / "landing.js"
 STYLES = STATIC / "landing.css"
 CYRILLIC = re.compile(r"[А-Яа-яЁё]")
+# The two public pages: the source, the path of each edition under the site,
+# the prefix of the page's own dictionary keys.
+PUBLIC_PAGES = (
+    (LANDING_PAGE, "business/", "landing"),
+    (POLICY_PAGE, "privacy/", "privacy"),
+)
 
 # The page may name Telegram and Dzen only as "on request"; everything else on
 # this list is a promise the service cannot keep (plan §6, decision of the
@@ -57,7 +67,9 @@ FORBIDDEN = (
     "оферт",
     "себестоим",
 )
-FORM_FIELDS = ("name", "email", "company", "phone", "interest", "message", "consent")
+# The form of the owner's decision on 2026-09-25: first name and e-mail
+# required, last name and phone optional, and the consent.
+FORM_FIELDS = ("first_name", "last_name", "email", "phone", "consent")
 
 
 def _text(path: Path) -> str:
@@ -78,10 +90,26 @@ def _body_before_landing_script(html: str) -> str:
     return html[start : html.index('<script src="/landing.js')]
 
 
+def _site_links(html: str) -> list[tuple[str, str]]:
+    """(the `<a>` tag, its href) for every link to a path of the site."""
+
+    links = []
+    for tag in re.findall(r"<a\b[^>]*>", html):
+        href = re.search(r'(?<![\w-])href="([^"]*)"', tag)
+        if href and href.group(1).startswith("/"):
+            links.append((tag, href.group(1)))
+    return links
+
+
 def _graph(html: str) -> dict:
     match = re.search(r'<script type="application/ld\+json" data-build="landing-graph">(.*?)</script>', html, re.S)
     assert match, "the build fills the structured-data placeholder"
     return json.loads(match.group(1))
+
+
+def _dialog(html: str) -> str:
+    start = html.index('<dialog class="auth-dialog lead-dialog" id="leadDialog"')
+    return html[start : html.index("</dialog>", start)]
 
 
 @pytest.fixture(scope="module")
@@ -97,47 +125,61 @@ def artifact(tmp_path_factory) -> Path:
 def test_the_landing_and_policy_pages_are_rows_of_the_pages_table() -> None:
     sources = {page.source: page for page in PAGES}
     assert LANDING_PAGE in sources and POLICY_PAGE in sources
-    landing = sources[LANDING_PAGE]
-    assert landing.english == f"en/{LANDING_PAGE}"
-    assert landing.assets == ("styles.css", "landing.css", "landing.js")
-    assert landing.dictionary == LANDING_DICTIONARY
-    assert sources[POLICY_PAGE].english is None
+    for source, _path, _prefix in PUBLIC_PAGES:
+        page = sources[source]
+        assert page.english == f"en/{source}", "both public pages have an English edition"
+        assert page.assets == ("styles.css", "landing.css", "landing.js")
+        assert page.dictionary == LANDING_DICTIONARY
+    assert sources[LANDING_PAGE].graph and not sources[POLICY_PAGE].graph
     for name in (LANDING_PAGE, POLICY_PAGE, "landing.css", "landing.js", "og-business.png", "llms.txt"):
         assert name in STATIC_ASSETS, name
     assert LANDING_DICTIONARY not in STATIC_ASSETS, "the dictionary is for the build, not for the visitor"
 
 
 def test_the_artifact_carries_every_page_with_the_site_url_and_stamps(artifact: Path) -> None:
-    for name in (LANDING_PAGE, f"en/{LANDING_PAGE}", POLICY_PAGE, "landing.css", "landing.js", "og-business.png", "llms.txt"):
+    editions = (LANDING_PAGE, f"en/{LANDING_PAGE}", POLICY_PAGE, f"en/{POLICY_PAGE}")
+    for name in (*editions, "landing.css", "landing.js", "og-business.png", "llms.txt"):
         assert (artifact / name).exists(), name
     css_hash = fe.sha256_prefix((artifact / "landing.css").read_bytes())
     js_hash = fe.sha256_prefix((artifact / "landing.js").read_bytes())
-    for name in (LANDING_PAGE, f"en/{LANDING_PAGE}", POLICY_PAGE):
+    for name in editions:
         html = _text(artifact / name)
         assert f'href="/landing.css?v={css_hash}"' in html, name
         assert f'src="/landing.js?v={js_hash}"' in html, name
         assert "https://ainewsdesk.ru" not in html, name
         assert "/app.js" not in html and "/i18n.js" not in html, name
-    landing = _text(artifact / LANDING_PAGE)
-    assert 'href="https://site.example.test/business/"' in landing
-    assert 'hreflang="en" href="https://site.example.test/en/business/"' in landing
+    for source, path, _prefix in PUBLIC_PAGES:
+        for name in (source, f"en/{source}"):
+            html = _text(artifact / name)
+            assert f'hreflang="ru" href="https://site.example.test/{path}"' in html, name
+            assert f'hreflang="en" href="https://site.example.test/en/{path}"' in html, name
+            assert f'hreflang="x-default" href="https://site.example.test/{path}"' in html, name
+    assert 'rel="canonical" href="https://site.example.test/business/"' in _text(artifact / LANDING_PAGE)
     assert "https://site.example.test/" in _text(artifact / "llms.txt")
-    assert "<loc>https://site.example.test/business/</loc>" in _text(artifact / "sitemap.xml")
-    assert "<loc>https://site.example.test/en/business/</loc>" in _text(artifact / "sitemap.xml")
-    assert "<loc>https://site.example.test/privacy/</loc>" in _text(artifact / "sitemap.xml")
+    assert "https://site.example.test/en/privacy/" in _text(artifact / "llms.txt")
+    sitemap = _text(artifact / "sitemap.xml")
+    for path in ("business/", "en/business/", "privacy/", "en/privacy/"):
+        assert f"<loc>https://site.example.test/{path}</loc>" in sitemap, path
 
 
-def test_the_runtime_config_carries_the_intake_switch(tmp_path: Path) -> None:
+def test_the_runtime_config_carries_no_intake_switch(tmp_path: Path) -> None:
+    """The pages ask the service on every load (`GET /api/public/landing`), so
+    the service's answer -- the page switch and `LEADS_ENABLED` -- is the only
+    switch of the form. A second one in the build hid a working form behind a
+    default nobody had turned (2026-09-25)."""
+
     build_frontend("https://api.example.test", tmp_path)
-    assert '"leadsEnabled": false' in _text(tmp_path / "runtime-config.js")
-    build_frontend("https://api.example.test", tmp_path / "on", leads_enabled=True)
-    assert '"leadsEnabled": true' in _text(tmp_path / "on" / "runtime-config.js")
+    assert "leadsEnabled" not in _text(tmp_path / "runtime-config.js")
+    assert "leads_enabled" not in inspect.signature(build_frontend).parameters
+    assert "--leads-enabled" not in _text(ROOT / "scripts" / "build_frontend.py")
+    assert "leadsEnabled" not in _text(SCRIPT)
 
 
-def test_the_intake_cannot_be_switched_on_without_the_operators_contact(tmp_path: Path, monkeypatch) -> None:
+def test_no_build_ships_a_policy_without_the_operators_contact(tmp_path: Path, monkeypatch) -> None:
     """A form that collects personal data has to say who collects them and how to
     reach them. The owner decided (2026-09-25) that the policy names a private
-    individual without a name, so the contact address is what the build insists on."""
+    individual without a name, so the contact address is what the build insists
+    on -- every build, since the form is on whenever the service says so."""
 
     static = tmp_path / "static"
     shutil.copytree(STATIC, static)
@@ -146,35 +188,63 @@ def test_the_intake_cannot_be_switched_on_without_the_operators_contact(tmp_path
 
     policy.write_bytes(_text(POLICY).replace(CONTACT_EMAIL, "someone@example.test").encode("utf-8"))
     with pytest.raises(ValueError, match="contact"):
-        build_frontend("https://api.example.test", tmp_path / "no-contact", leads_enabled=True)
+        build_frontend("https://api.example.test", tmp_path / "no-contact")
 
     policy.write_bytes((_text(POLICY) + f"<!-- {OPERATOR_PLACEHOLDER} -->\n").encode("utf-8"))
     with pytest.raises(ValueError, match="placeholder"):
-        build_frontend("https://api.example.test", tmp_path / "placeholder", leads_enabled=True)
-
-    # Off, the switch asks nothing of the policy: the page ships with the mailbox.
-    build_frontend("https://api.example.test", tmp_path / "off")
+        build_frontend("https://api.example.test", tmp_path / "placeholder")
 
 
-# --- the English edition -----------------------------------------------------
+# --- the English editions ----------------------------------------------------
 
 
-def test_the_english_edition_is_english_before_any_script_runs(artifact: Path) -> None:
-    english = _text(artifact / f"en/{LANDING_PAGE}")
+@pytest.mark.parametrize(("source", "path", "prefix"), PUBLIC_PAGES)
+def test_the_english_edition_is_english_before_any_script_runs(artifact: Path, source: str, path: str, prefix: str) -> None:
+    english = _text(artifact / f"en/{source}")
+    en = load_dictionary("en", STATIC / LANDING_DICTIONARY)
     head = english[: english.index("<body")]
     assert '<html lang="en">' in english
-    assert 'rel="canonical" href="https://site.example.test/en/business/"' in english
+    assert f'rel="canonical" href="https://site.example.test/en/{path}"' in english
+    assert f'<meta property="og:url" content="https://site.example.test/en/{path}" />' in english
     assert '<meta property="og:locale" content="en_US" />' in english
     assert 'href="/en/site.webmanifest"' in english
+    assert f"<title>{en[f'{prefix}.meta.title']}</title>" in english
     assert not CYRILLIC.search(re.sub(r"<script type=\"application/ld\+json\".*?</script>", "", head, flags=re.S)), "Cyrillic in the English head"
     assert not CYRILLIC.search(_body_before_landing_script(english)), "Cyrillic in the English body"
     assert fe.cyrillic_i18n_nodes(_body_before_landing_script(english)) == 0
 
 
+@pytest.mark.parametrize(("source", "path", "prefix"), PUBLIC_PAGES)
+def test_the_links_of_an_edition_lead_to_pages_of_its_language(artifact: Path, source: str, path: str, prefix: str) -> None:
+    """A reader of `/en/privacy/` who follows «News feed» lands on `/en/`, not on
+    the Russian showcase. Only the language switch names both editions."""
+
+    for name, english in ((source, False), (f"en/{source}", True)):
+        links = _site_links(_text(artifact / name))
+        switch = [href for tag, href in links if "lang-btn" in tag]
+        assert switch == [f"/{path}", f"/en/{path}"], (name, switch)
+        for tag, href in links:
+            if "lang-btn" in tag:
+                continue
+            assert href.startswith("/en/") is english, (name, href)
+
+
+def test_every_site_link_of_the_sources_is_marked_to_follow_the_language() -> None:
+    for page in (LANDING, POLICY):
+        for tag, href in _site_links(_text(page)):
+            if "lang-btn" in tag:
+                assert "data-localized-href" not in tag and "hreflang=" in tag, tag
+                continue
+            assert "data-localized-href" in tag, (page.name, href)
+
+
 def test_the_structured_data_is_generated_from_the_dictionary(artifact: Path) -> None:
     ru = load_dictionary("ru", STATIC / LANDING_DICTIONARY)
     en = load_dictionary("en", STATIC / LANDING_DICTIONARY)
-    for name, table, language in ((LANDING_PAGE, ru, "ru-RU"), (f"en/{LANDING_PAGE}", en, "en-GB")):
+    for name, table, language, path in (
+        (LANDING_PAGE, ru, "ru-RU", "business/"),
+        (f"en/{LANDING_PAGE}", en, "en-GB", "en/business/"),
+    ):
         html = _text(artifact / name)
         graph = _graph(html)
         assert graph["@context"] == "https://schema.org"
@@ -185,6 +255,8 @@ def test_the_structured_data_is_generated_from_the_dictionary(artifact: Path) ->
         assert nodes["WebPage"]["name"] == table["landing.meta.title"]
         assert nodes["Service"]["provider"] == {"@id": "https://site.example.test/#organization"}
         assert nodes["Service"]["offers"]["availability"] == "https://schema.org/PreOrder"
+        # The offer's address is the call to action, which opens the form.
+        assert nodes["Service"]["offers"]["url"] == f"https://site.example.test/{path}#lead"
         assert "price" not in json.dumps(nodes["Service"])
         questions = nodes["FAQPage"]["mainEntity"]
         assert len(questions) == 8
@@ -201,20 +273,26 @@ def test_the_structured_data_is_generated_from_the_dictionary(artifact: Path) ->
 
 
 def test_every_translatable_node_is_a_leaf_with_its_russian_text_in_the_dictionary() -> None:
-    html = _text(LANDING)
     ru = load_dictionary("ru", STATIC / LANDING_DICTIONARY)
     en = load_dictionary("en", STATIC / LANDING_DICTIONARY)
     assert set(ru) == set(en), sorted(set(ru) ^ set(en))
-    elements = _i18n_elements(html)
-    assert elements, "the landing carries translatable text"
-    for key, inner in elements:
-        assert "<" not in inner, f"{key}: a data-i18n element holds text only"
-        assert key in ru, key
-        assert inner.strip() == ru[key], key
-    for attribute in ("data-i18n-aria", "data-i18n-alt", "data-i18n-placeholder"):
-        for key in re.findall(rf'{attribute}="([^"]+)"', html):
-            assert key in ru, (attribute, key)
+    used: set[str] = set()
+    for page in (LANDING, POLICY):
+        html = _text(page)
+        elements = _i18n_elements(html)
+        assert elements, f"{page.name} carries translatable text"
+        for key, inner in elements:
+            assert "<" not in inner, f"{key}: a data-i18n element holds text only"
+            assert key in ru, key
+            assert inner.strip() == ru[key], key
+            used.add(key)
+        for attribute in ("data-i18n-aria", "data-i18n-alt", "data-i18n-placeholder"):
+            for key in re.findall(rf'{attribute}="([^"]+)"', html):
+                assert key in ru, (attribute, key)
+                used.add(key)
     for key in ("landing.meta.title", "landing.meta.description", "landing.meta.ogImageAlt", "landing.def.text"):
+        assert key in ru, key
+    for key in ("privacy.meta.title", "privacy.meta.description", "privacy.meta.ogImageAlt"):
         assert key in ru, key
     for index in range(1, 9):
         assert f"landing.faq.q{index}" in ru and f"landing.faq.a{index}" in ru
@@ -222,41 +300,113 @@ def test_every_translatable_node_is_a_leaf_with_its_russian_text_in_the_dictiona
         assert f"landing.form.status.{state}" in ru
     for field in FORM_FIELDS:
         assert f"landing.form.error.{field}" in ru
+    # The head and the structured data read the rest; nothing else is dead.
+    head_only = {key for key in ru if ".meta." in key}
+    assert set(ru) - used - head_only == set(), sorted(set(ru) - used - head_only)
 
 
 def test_the_head_names_the_page_the_dictionary_names() -> None:
-    html = _text(LANDING)
     ru = load_dictionary("ru", STATIC / LANDING_DICTIONARY)
-    assert f"<title>{ru['landing.meta.title']}</title>" in html
-    assert f'<meta name="description" content="{ru["landing.meta.description"]}" />' in html
-    assert '<script type="application/ld+json" data-build="landing-graph"></script>' in html
-    assert 'clickmap:false' in html and 'webvisor:false' in html
-    assert 'mc.yandex.ru/metrika/tag.js?id=112013823' in html
+    for page, prefix in ((LANDING, "landing"), (POLICY, "privacy")):
+        html = _text(page)
+        assert f"<title>{ru[f'{prefix}.meta.title']}</title>" in html, page.name
+        description = ru[f"{prefix}.meta.description"]
+        for attribute in ('name="description"', 'property="og:description"', 'name="twitter:description"'):
+            assert f'<meta {attribute} content="{description}" />' in html, (page.name, attribute)
+        assert 'clickmap:false' in html and 'webvisor:false' in html
+        assert 'mc.yandex.ru/metrika/tag.js?id=112013823' in html
+    assert '<script type="application/ld+json" data-build="landing-graph"></script>' in _text(LANDING)
 
 
-# --- the form and the policy --------------------------------------------------
+def test_both_pages_carry_the_showcases_language_switch() -> None:
+    """The switch of `index.html` (`.lang-btn`, RU/EN), made of links: the two
+    editions are two documents, so it works before -- and without -- the script."""
+
+    for page, path in ((LANDING, "business/"), (POLICY, "privacy/")):
+        html = _text(page)
+        group = re.search(r'<div class="lang-switch" role="group"[^>]*>(.*?)</div>', html, re.S)
+        assert group, page.name
+        assert 'data-i18n-aria="landing.nav.langAria"' in group.group(0)
+        links = re.findall(r"<a [^>]*>", group.group(1))
+        assert links == [
+            f'<a class="lang-btn" href="/{path}" hreflang="ru" lang="ru" data-lang="ru">',
+            f'<a class="lang-btn" href="/en/{path}" hreflang="en" lang="en" data-lang="en">',
+        ], links
+    styles = _text(STYLES)
+    assert 'html[lang="ru"] .lang-btn[data-lang="ru"]' in styles
+    assert 'html[lang="en"] .lang-btn[data-lang="en"]' in styles
+    assert ".lang-link" not in styles
+
+
+# --- the form, the questions and the policy ------------------------------------
+
+
+def test_every_call_to_action_opens_the_application_dialog() -> None:
+    html = _text(LANDING)
+    openers = re.findall(r"<a [^>]*\bdata-lead-open=\"([a-z]+)\"[^>]*>", html)
+    # The hero and the foot open «Оставить заявку», the plans and the foot
+    # «Записаться на пилот».
+    assert sorted(openers) == ["other", "other", "pilot", "pilot"], openers
+    for tag in re.findall(r"<a [^>]*\bdata-lead-open=\"[a-z]+\"[^>]*>", html):
+        assert 'href="#lead"' in tag, "without a script the button is a link to the call to action"
+    section = html[html.index('<section class="landing-card landing-cta" id="lead"') :]
+    section = section[: section.index("</section>")]
+    assert "<noscript>" in section and f'href="mailto:{CONTACT_EMAIL}"' in section
+    assert "#leadForm" not in html
 
 
 def test_the_form_is_built_as_the_threat_model_says() -> None:
     html = _text(LANDING)
-    form = html[html.index('<form id="leadForm"') : html.index("</form>")]
+    dialog = _dialog(html)
+    assert 'aria-labelledby="leadDialogTitle"' in dialog
+    for title in ("leadTitleOther", "leadTitlePilot"):
+        assert f'id="{title}"' in dialog, title
+    assert re.search(r'<span id="leadTitlePilot" hidden', dialog), "the «other» title shows until a button says otherwise"
+    assert 'id="leadCloseBtn"' in dialog and 'data-i18n-aria="landing.form.close"' in dialog
+    form = dialog[dialog.index('<form id="leadForm"') : dialog.index("</form>")]
     policy = _text(POLICY)
     consent_version = re.search(r'data-consent-version="(\d{4}-\d{2}-\d{2})"', form).group(1)
     assert f'data-policy-version="{consent_version}"' in policy
+    assert "novalidate" in form
+    # Four fields: first name and e-mail required, last name and phone not.
+    for field, required in (("first_name", True), ("last_name", False), ("email", True), ("phone", False)):
+        tag = re.search(rf'<input[^>]*name="{field}"[^>]*>', form)
+        assert tag, field
+        assert (" required" in tag.group(0)) is required, field
+    for gone in ("company", "message"):
+        assert f'name="{gone}"' not in form, gone
+    assert "<select" not in form and "<textarea" not in form and "<details" not in form
+    assert re.search(r'<input type="hidden" name="interest" value="other" />', form)
     consent = re.search(r'<input[^>]*name="consent"[^>]*>', form).group(0)
     assert 'type="checkbox"' in consent and "checked" not in consent
     honeypot = re.search(r'<input[^>]*name="website"[^>]*>', form).group(0)
     assert 'tabindex="-1"' in honeypot and 'autocomplete="off"' in honeypot and 'aria-hidden="true"' in honeypot
-    for field in ("name", "email", "interest", "company", "phone", "message"):
-        assert re.search(rf'name="{field}"', form), field
     for state in ("Sent", "Failed", "Throttled", "Offline", "Disabled"):
-        assert f'id="leadStatus{state}"' in html and re.search(rf'<p[^>]*id="leadStatus{state}"[^>]*\bhidden\b', html), state
+        assert re.search(rf'<p[^>]*id="leadStatus{state}"[^>]*\bhidden\b', form), state
     for field in FORM_FIELDS:
-        assert re.search(rf'<p[^>]*id="leadError-{field}"[^>]*\bhidden\b', html), field
-    assert 'aria-live="polite"' in html
-    assert re.search(r'id="leadFallback"[^>]*\bhidden\b|\bhidden\b[^>]*id="leadFallback"', html)
-    assert "<noscript>" in form or "<noscript>" in html[html.index('<form id="leadForm"') :]
-    assert f"mailto:{CONTACT_EMAIL}" in html
+        assert re.search(rf'<p[^>]*id="leadError-{field}"[^>]*\bhidden\b', form), field
+    assert 'aria-live="polite"' in form
+    assert re.search(r'<button[^>]*id="leadDoneBtn"[^>]*\bhidden\b[^>]*aria-describedby="leadStatusSent"', form)
+    assert re.search(r'id="leadFallback"[^>]*\bhidden\b|\bhidden\b[^>]*id="leadFallback"', dialog)
+    assert f"mailto:{CONTACT_EMAIL}" in dialog
+
+
+def test_the_questions_fold_into_disclosures() -> None:
+    html = _text(LANDING)
+    faq = html[html.index('<section class="landing-card" id="faq"') :]
+    faq = faq[: faq.index("</section>")]
+    items = re.findall(r'<details class="landing-faq-item">(.*?)</details>', faq, re.S)
+    assert len(items) == 8
+    for index, item in enumerate(items, start=1):
+        summary = re.search(r"<summary>(.*?)</summary>", item, re.S).group(1)
+        assert f'data-i18n="landing.faq.q{index}"' in summary, "the question is the control"
+        assert 'aria-hidden="true"' in summary, "the chevron is decoration"
+        answer = item[item.index("</summary>") :]
+        assert f'<p class="landing-faq-answer" data-i18n="landing.faq.a{index}">' in answer
+    assert "<details class=\"landing-faq-item\" open" not in faq, "every answer starts folded"
+    styles = _text(STYLES)
+    assert ".landing-faq-item[open] .landing-faq-chevron" in styles
+    assert "summary::-webkit-details-marker" in styles
 
 
 def test_the_script_never_writes_markup_and_treats_a_missing_intake_as_off() -> None:
@@ -270,6 +420,12 @@ def test_the_script_never_writes_markup_and_treats_a_missing_intake_as_off() -> 
     assert "ainewsdesk.leadDraft" in script and "ainewsdesk.cookieNotice" in script
     assert "lead_submitted" in script and "lead_failed" in script and "lead_cta_click" in script
     assert "typeof ym" in script
+    # The dialog: every button that names an interest opens it, modal where the
+    # browser can; the draft keeps the four fields and nothing else.
+    assert "[data-lead-open]" in script and "showModal" in script
+    assert 'var DRAFT_FIELDS = ["first_name", "last_name", "email", "phone"];' in script
+    # One choice of language for the whole site: the showcase's key.
+    assert '"ainewsdesk.language"' in script and '"ainewsdesk.language"' in fe.app_js()
 
 
 def test_the_stylesheet_keeps_the_cookie_notice_in_flow_and_hidden_means_hidden() -> None:
@@ -278,6 +434,8 @@ def test_the_stylesheet_keeps_the_cookie_notice_in_flow_and_hidden_means_hidden(
     notice = notice[: notice.index("}")]
     assert "position: fixed" not in notice and "position: sticky" not in notice
     assert re.search(r"\[hidden\]\s*\{[^}]*display:\s*none", styles)
+    # A closed dialog is not drawn even where the element is unknown.
+    assert re.search(r"\.lead-dialog:not\(\[open\]\)\s*\{\s*display:\s*none", styles)
     assert "--md-sys-color" in styles
 
 
@@ -293,32 +451,40 @@ def test_the_page_promises_only_what_the_service_does() -> None:
     assert not re.search(r"\d[\d\s]*(₽|руб)", body), "no prices on the page"
 
 
-def test_the_policy_page_names_the_operator_and_where_the_data_goes() -> None:
+def test_the_policy_page_names_the_operator_and_where_the_data_goes(artifact: Path) -> None:
     policy = _text(POLICY)
     assert "TODO" not in policy and "{{" not in policy
     # A private individual, deliberately without a name (owner, 2026-09-25).
     assert OPERATOR_PLACEHOLDER not in policy and 'id="operatorName"' not in policy
     assert "физическое лицо" in policy
-    assert f'href="mailto:{CONTACT_EMAIL}"' in policy
-    assert 'lang="en"' in policy, "an English summary for the English form"
+    assert policy.count(f'href="mailto:{CONTACT_EMAIL}"') == 2, "the operator's section and the rights section"
     assert "История редакций" in policy
     for term in ("152-ФЗ", "Метрик", "Google Fonts", "Yandex Cloud", "REG.RU"):
         assert term in policy, term
+    # The form's fields, as the form has them.
+    assert "имя и электронная почта (обязательно), фамилия и телефон (по желанию)" in policy
     # The contact is a Gmail box, so correspondence about an application leaves
-    # Russia: the policy says so, in both languages, rather than promising the
+    # Russia: the policy says so, in both editions, rather than promising the
     # data stays in the country.
     assert "Gmail" in policy and "Google LLC" in policy
     assert "трансграничн" in policy
-    summary = policy[policy.index('id="summary-en"') :]
-    assert "Gmail" in summary and "cross-border" in summary
-    assert "data-i18n" not in policy, "the policy has no English edition"
+    english = _text(artifact / f"en/{POLICY_PAGE}")
+    assert "Gmail" in english and "cross-border" in english and "152-FZ" in english
+    assert english.count(f'href="mailto:{CONTACT_EMAIL}"') == 2
+    # Two editions of one text: which one prevails is said in both.
+    assert "при расхождении текстов действует русская редакция" in policy
+    assert "the Russian version prevails" in english
+    assert 'id="summary-en"' not in policy, "the English edition replaces the summary"
 
 
-def test_the_consent_names_the_transfer_through_gmail() -> None:
+def test_the_consent_names_the_fields_and_the_transfer_through_gmail() -> None:
     ru = load_dictionary("ru", STATIC / LANDING_DICTIONARY)
     en = load_dictionary("en", STATIC / LANDING_DICTIONARY)
-    assert "Gmail" in ru["landing.form.consent"] and "Google LLC" in ru["landing.form.consent"]
-    assert "Gmail" in en["landing.form.consent"] and "Google LLC" in en["landing.form.consent"]
+    assert "(имя, фамилия, электронная почта, телефон)" in ru["landing.form.consent"]
+    assert "(first name, last name, e-mail, phone)" in en["landing.form.consent"]
+    for table in (ru, en):
+        assert "Gmail" in table["landing.form.consent"] and "Google LLC" in table["landing.form.consent"]
+        assert "compan" not in table["landing.form.consent"] and "компани" not in table["landing.form.consent"]
 
 
 def test_every_public_file_carries_the_operators_contact_and_not_the_old_one() -> None:
@@ -333,3 +499,60 @@ def test_every_public_file_carries_the_operators_contact_and_not_the_old_one() -
 def test_the_pages_and_the_dictionary_use_lf() -> None:
     for path in (LANDING, POLICY, SCRIPT, STYLES, STATIC / LANDING_DICTIONARY, STATIC / "llms.txt"):
         assert b"\r\n" not in path.read_bytes(), path.name
+
+
+# --- the language, run -------------------------------------------------------
+
+
+def _run_language(pathname: str, search: str, hash_: str, stored: str | None) -> dict:
+    script = _text(SCRIPT)
+    functions = fe.function_body(script, "  function pathLanguage()", "  function setupLanguageSwitch()")
+    storage = "null" if stored is None else json.dumps(stored)
+    case = f"""
+const moves = [];
+const window = {{
+  location: {{
+    pathname: {json.dumps(pathname)}, search: {json.dumps(search)}, hash: {json.dumps(hash_)},
+    replace: (address) => moves.push(address),
+  }},
+  localStorage: {{ getItem: () => {storage} }},
+}};
+const LANGUAGE_KEY = "ainewsdesk.language";
+{functions}
+const left = followPreferredLanguage();
+console.log(JSON.stringify({{
+  current: pathLanguage(),
+  preferred: preferredLanguage(),
+  ru: editionAddress("ru"),
+  en: editionAddress("en"),
+  left,
+  moves,
+}}));
+"""
+    return json.loads(fe.run_node(case))
+
+
+def test_the_language_is_the_showcases_choice_and_the_address_keeps_the_rest() -> None:
+    # The switch leads to the other edition with the query and the anchor,
+    # without `lang`: a click is a choice, and it is stored.
+    result = _run_language("/business/", "?utm_source=tg&lang=en", "#lead", None)
+    assert result["current"] == "ru" and result["preferred"] == "en"
+    assert result["ru"] == "/business/?utm_source=tg#lead"
+    assert result["en"] == "/en/business/?utm_source=tg#lead"
+    # An explicit `?lang` moves the reader with the whole query: on the other
+    # edition it holds again, so the stored choice cannot send them back.
+    assert result["left"] is True and result["moves"] == ["/en/business/?utm_source=tg&lang=en#lead"]
+    held = _run_language("/en/business/", "?utm_source=tg&lang=en", "#lead", "ru")
+    assert held["left"] is False and held["moves"] == []
+    # The stored choice of the showcase, when the address names none.
+    stored = _run_language("/privacy/", "?preview=1", "", "en")
+    assert stored["current"] == "ru" and stored["preferred"] == "en"
+    assert stored["moves"] == ["/en/privacy/?preview=1"]
+    assert stored["ru"] == "/privacy/?preview=1" and stored["en"] == "/en/privacy/?preview=1"
+    # Nothing chosen: the address decides, nobody moves.
+    idle = _run_language("/privacy/", "", "", None)
+    assert idle["preferred"] is None and idle["left"] is False and idle["moves"] == []
+    # The API origin serves the Russian source under `/en/` (`app/api/web.py`):
+    # compared by address, the page does not send itself to itself.
+    local = _run_language("/en/business/", "", "", "en")
+    assert local["left"] is False

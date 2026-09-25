@@ -37,10 +37,6 @@ jobs:
       # не читает /runtime-config.js сервиса, у него свой, собранный здесь. Если
       # включить провайдера только на бэкенде, кнопка входа не появится.
       YANDEX_LOGIN_ENABLED: ${{ vars.PRODUCTION_YANDEX_LOGIN_ENABLED || 'false' }}
-      # Форма заявок на /business/. Должна совпадать с LEADS_ENABLED в .env на VM:
-      # включаются одним деплоем на релизе R3 (руководство §7, §13). Выключено —
-      # страница показывает почтовый адрес вместо формы, API отвечает 404.
-      LEADS_ENABLED: ${{ vars.PRODUCTION_LEADS_ENABLED || 'false' }}
       YC_HOST: ${{ secrets.YC_HOST }}
       YC_USER: ${{ secrets.YC_USER }}
       REG_RU_HOST: ${{ secrets.REG_RU_HOST }}
@@ -130,14 +126,10 @@ jobs:
           if [ "$YANDEX_LOGIN_ENABLED" = "true" ]; then
             yandex_flag="--yandex-login-enabled"
           fi
-          leads_flag=""
-          if [ "$LEADS_ENABLED" = "true" ]; then
-            leads_flag="--leads-enabled"
-          fi
           python scripts/build_frontend.py \
             --api-base-url "$API_BASE_URL" \
             --site-url "$FRONTEND_URL" \
-            $yandex_flag $leads_flag
+            $yandex_flag
 
       - name: Deploy frontend to REG.RU over SFTP
         shell: bash
@@ -165,11 +157,13 @@ jobs:
           put dist/frontend/llms.txt llms.txt
           -mkdir en
           -mkdir en/business
+          -mkdir en/privacy
           -mkdir business
           -mkdir privacy
           put dist/frontend/en/site.webmanifest en/site.webmanifest
           put dist/frontend/en/index.html en/index.html
           put dist/frontend/en/business/index.html en/business/index.html
+          put dist/frontend/en/privacy/index.html en/privacy/index.html
           put dist/frontend/privacy/index.html privacy/index.html
           put dist/frontend/business/index.html business/index.html
           put dist/frontend/index.html index.html

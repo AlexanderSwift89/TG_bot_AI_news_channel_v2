@@ -31,7 +31,7 @@ STATIC_ASSETS = (
     "sitemap.xml",
     # The pre-sale (`presale-landing-leads-v1`): the landing page, the policy
     # page, their stylesheet and script, the link preview and the note for
-    # language-model crawlers. The dictionary of the landing is not here: it
+    # language-model crawlers. The dictionary of the two pages is not here: it
     # serves the build, the visitor gets Russian inline and English derived.
     "landing.css",
     "landing.js",
@@ -49,9 +49,9 @@ LANDING_ASSETS: tuple[str, ...] = ("styles.css", "landing.css", "landing.js")
 GRAPH_PLACEHOLDER = '<script type="application/ld+json" data-build="landing-graph"></script>'
 # The operator of personal data is a private individual whose name the site
 # does not publish (owner, 2026-09-25); what identifies the operator to a data
-# subject is the contact address. A build with the intake switched on refuses
-# a policy without it, or with the old name placeholder left in: a form that
-# collects personal data has to say who collects them and how to reach them.
+# subject is the contact address. The build refuses a policy without it, or
+# with the old name placeholder left in: the form on the offer page collects
+# personal data, and it has to say who collects them and how to reach them.
 OPERATOR_PLACEHOLDER = "ФИО оператора"
 CONTACT_EMAIL = "ainewsdesk4u@gmail.com"
 
@@ -139,7 +139,8 @@ class Page:
     assets: tuple[str, ...]
     english: str | None
     # A table, or a function that builds one from the dictionary at build
-    # time (the landing: its title and description are dictionary values).
+    # time (the offer and the policy: their titles and descriptions are
+    # dictionary values).
     head_replacements: tuple[tuple[str, str], ...] | Callable[[], tuple[tuple[str, str], ...]]
     dictionary: str
     # Whether the page carries `GRAPH_PLACEHOLDER` for structured data.
@@ -158,15 +159,15 @@ PAGES: tuple[Page, ...] = (
         source=LANDING_PAGE,
         assets=LANDING_ASSETS,
         english=f"{EN_DIR}/{LANDING_PAGE}",
-        head_replacements=lambda: landing_head_replacements(),
+        head_replacements=lambda: edition_head_replacements("landing", "business/"),
         dictionary=LANDING_DICTIONARY,
         graph=True,
     ),
     Page(
         source=POLICY_PAGE,
         assets=LANDING_ASSETS,
-        english=None,
-        head_replacements=(),
+        english=f"{EN_DIR}/{POLICY_PAGE}",
+        head_replacements=lambda: edition_head_replacements("privacy", "privacy/"),
         dictionary=LANDING_DICTIONARY,
     ),
 )
@@ -191,6 +192,14 @@ _I18N_ATTRIBUTES = (
     ("data-i18n-alt", "alt"),
     ("data-i18n-placeholder", "placeholder"),
 )
+# A link marked `data-localized-href` leads to the edition of the reader's
+# language: in an English document its site path gains the `/en` prefix --
+# `/` to `/en/`, `/privacy/` to `/en/privacy/`, `/#login` to `/en/#login`.
+# The showcase does the same at run time when the reader switches language
+# (`localizeLinks` in `app.js`). The language switch is never marked: its two
+# links name the two editions whatever the document.
+_LOCALIZED_LINK = re.compile(r"<a\b[^>]*\bdata-localized-href\b[^>]*>")
+_SITE_PATH = re.compile(r'(?<![\w-])href="/(?!en/)')
 
 
 def load_dictionary(language: str, source: Path = STATIC_DIR / "i18n.js") -> dict[str, str]:
@@ -248,6 +257,12 @@ def _attribute(match: re.Match[str], attribute: str, table: dict[str, str]) -> s
     return tag[:-1].rstrip("/").rstrip() + f' {attribute}="{escaped}"' + (" />" if tag.endswith("/>") else ">")
 
 
+def localize_links(html: str) -> str:
+    """Point every link marked `data-localized-href` at the English edition."""
+
+    return _LOCALIZED_LINK.sub(lambda match: _SITE_PATH.sub('href="/en/', match.group(0), count=1), html)
+
+
 def build_english_document(
     html: str,
     replacements: tuple[tuple[str, str], ...] = EN_HEAD_REPLACEMENTS,
@@ -259,54 +274,54 @@ def build_english_document(
     English page still advertising itself to crawlers as Russian. The body is
     then translated from the dictionary, so a crawler of `/en/` -- and a
     reader before the script runs -- sees English rather than the Russian
-    defaults the markup carries.
+    defaults the markup carries; and the marked links lead to English pages.
     """
     for old, new in replacements:
         if old not in html:
-            raise ValueError(f"English metadata anchor is missing in index.html: {old[:60]}")
+            raise ValueError(f"English metadata anchor is missing in the source document: {old[:60]}")
         html = html.replace(old, new, 1)
-    return translate_markup(html, load_dictionary("en", dictionary_source))
+    return localize_links(translate_markup(html, load_dictionary("en", dictionary_source)))
 
 
-def landing_head_replacements() -> tuple[tuple[str, str], ...]:
-    """The English head of the landing page, from the dictionary.
+def edition_head_replacements(prefix: str, path: str) -> tuple[tuple[str, str], ...]:
+    """The English head of a public page (`prefix` of its keys, `path` under the site), from the dictionary.
 
-    The title, the description and the image alt of the landing are dictionary
-    values under both languages, so the anchors are the Russian values and the
-    replacements the English ones -- one source for the head and the body.
-    The fixed pairs are the console's.
+    The title, the description and the image alt of the offer and the policy
+    are dictionary values under both languages (`<prefix>.meta.*`), so the
+    anchors are the Russian values and the replacements the English ones --
+    one source for the head and the body. The fixed pairs are the showcase's.
     """
 
     ru = load_dictionary("ru", STATIC_DIR / LANDING_DICTIONARY)
     en = load_dictionary("en", STATIC_DIR / LANDING_DICTIONARY)
-    title, description, alt = "landing.meta.title", "landing.meta.description", "landing.meta.ogImageAlt"
+
+    def text(table: dict[str, str], name: str) -> str:
+        return html_module.escape(table[f"{prefix}.meta.{name}"], quote=False)
+
+    def attribute(table: dict[str, str], name: str) -> str:
+        return html_module.escape(table[f"{prefix}.meta.{name}"], quote=True)
+
+    def pair(template: str, name: str) -> tuple[str, str]:
+        return template.format(attribute(ru, name)), template.format(attribute(en, name))
+
     return (
         ('<html lang="ru">', '<html lang="en">'),
-        (f"<title>{ru[title]}</title>", f"<title>{en[title]}</title>"),
+        (f"<title>{text(ru, 'title')}</title>", f"<title>{text(en, 'title')}</title>"),
+        pair('<meta name="description" content="{}" />', "description"),
         (
-            f'<meta name="description" content="{ru[description]}" />',
-            f'<meta name="description" content="{en[description]}" />',
-        ),
-        (
-            f'<link rel="canonical" href="{DEFAULT_SITE_URL}/business/" />',
-            f'<link rel="canonical" href="{DEFAULT_SITE_URL}/en/business/" />',
+            f'<link rel="canonical" href="{DEFAULT_SITE_URL}/{path}" />',
+            f'<link rel="canonical" href="{DEFAULT_SITE_URL}/en/{path}" />',
         ),
         ('<meta property="og:locale" content="ru_RU" />', '<meta property="og:locale" content="en_US" />'),
-        (f'<meta property="og:title" content="{ru[title]}" />', f'<meta property="og:title" content="{en[title]}" />'),
+        pair('<meta property="og:title" content="{}" />', "title"),
+        pair('<meta property="og:description" content="{}" />', "description"),
         (
-            f'<meta property="og:description" content="{ru[description]}" />',
-            f'<meta property="og:description" content="{en[description]}" />',
+            f'<meta property="og:url" content="{DEFAULT_SITE_URL}/{path}" />',
+            f'<meta property="og:url" content="{DEFAULT_SITE_URL}/en/{path}" />',
         ),
-        (
-            f'<meta property="og:url" content="{DEFAULT_SITE_URL}/business/" />',
-            f'<meta property="og:url" content="{DEFAULT_SITE_URL}/en/business/" />',
-        ),
-        (f'<meta property="og:image:alt" content="{ru[alt]}" />', f'<meta property="og:image:alt" content="{en[alt]}" />'),
-        (f'<meta name="twitter:title" content="{ru[title]}" />', f'<meta name="twitter:title" content="{en[title]}" />'),
-        (
-            f'<meta name="twitter:description" content="{ru[description]}" />',
-            f'<meta name="twitter:description" content="{en[description]}" />',
-        ),
+        pair('<meta property="og:image:alt" content="{}" />', "ogImageAlt"),
+        pair('<meta name="twitter:title" content="{}" />', "title"),
+        pair('<meta name="twitter:description" content="{}" />', "description"),
         ('<link rel="manifest" href="/site.webmanifest" />', '<link rel="manifest" href="/en/site.webmanifest" />'),
     )
 
@@ -366,7 +381,7 @@ def render_landing_graph(table: dict[str, str], language: str, edition_path: str
                 "provider": {"@id": organization},
                 "areaServed": "RU",
                 "url": page,
-                "offers": {"@type": "Offer", "availability": "https://schema.org/PreOrder", "url": f"{page}#leadForm"},
+                "offers": {"@type": "Offer", "availability": "https://schema.org/PreOrder", "url": f"{page}#lead"},
             },
             {"@type": "FAQPage", "@id": f"{page}#faq", "mainEntity": questions},
             {
@@ -415,16 +430,14 @@ def build_frontend(
     output_dir: Path,
     site_url: str = DEFAULT_SITE_URL,
     yandex_login_enabled: bool = False,
-    leads_enabled: bool = False,
 ) -> None:
     normalized_api_url = _normalize_https_url(api_base_url, "api_base_url")
     normalized_site_url = _normalize_https_url(site_url, "site_url")
-    if leads_enabled:
-        policy = (STATIC_DIR / POLICY_PAGE).read_text(encoding="utf-8")
-        if OPERATOR_PLACEHOLDER in policy:
-            raise ValueError("the privacy policy still carries the operator placeholder; remove it before enabling the intake")
-        if CONTACT_EMAIL not in policy:
-            raise ValueError(f"the privacy policy does not name the operator's contact {CONTACT_EMAIL}; add it before enabling the intake")
+    policy = (STATIC_DIR / POLICY_PAGE).read_text(encoding="utf-8")
+    if OPERATOR_PLACEHOLDER in policy:
+        raise ValueError("the privacy policy still carries the operator placeholder; remove it before building the site")
+    if CONTACT_EMAIL not in policy:
+        raise ValueError(f"the privacy policy does not name the operator's contact {CONTACT_EMAIL}; add it before building the site")
 
     output_dir.mkdir(parents=True, exist_ok=True)
     for filename in STATIC_ASSETS:
@@ -493,13 +506,12 @@ def build_frontend(
     # This file is the only configuration the static artifact gets: the console
     # served from REG.RU never reaches the API's own `/runtime-config.js`. A flag
     # added on the backend but not here simply never reaches the deployed page.
+    # The intake of applications is not one of them: the pages ask the service
+    # (`GET /api/public/landing`) on every load, so its answer -- the page
+    # switch and `LEADS_ENABLED` -- is the only switch of the form.
     config = {
         "apiBaseUrl": normalized_api_url,
         "yandexLoginEnabled": bool(yandex_login_enabled),
-        # Mirrors LEADS_ENABLED on the API: off, the page shows the mailbox
-        # instead of the form. The script also treats a 404/405 from the API
-        # as off, so a stale copy of this file cannot show a form that fails.
-        "leadsEnabled": bool(leads_enabled),
     }
     runtime_config = f"window.SIGNAL_DESK_CONFIG = Object.freeze({json.dumps(config)});\n"
     (output_dir / "runtime-config.js").write_text(runtime_config, encoding="utf-8")
@@ -515,18 +527,12 @@ def main() -> None:
         action="store_true",
         help="draw the Yandex ID sign-in button; must match YANDEX_OAUTH_ENABLED on the API",
     )
-    parser.add_argument(
-        "--leads-enabled",
-        action="store_true",
-        help="show the application form on /business/; must match LEADS_ENABLED on the API",
-    )
     args = parser.parse_args()
     build_frontend(
         args.api_base_url,
         args.output_dir,
         site_url=args.site_url,
         yandex_login_enabled=args.yandex_login_enabled,
-        leads_enabled=args.leads_enabled,
     )
 
 

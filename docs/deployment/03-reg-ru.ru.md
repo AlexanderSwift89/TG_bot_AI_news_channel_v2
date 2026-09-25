@@ -164,16 +164,16 @@ GitHub Actions кладёт в каталог сайта frontend-артефак
 | Файл | Содержимое |
 |---|---|
 | `index.html` | публичная лента AI News Desk и кабинет модератора |
-| `runtime-config.js` | `apiBaseUrl` = `https://api.ainewsdesk.ru`, без `demoLoginEnabled`; `yandexLoginEnabled` = значение `PRODUCTION_YANDEX_LOGIN_ENABLED` (должно совпадать с `YANDEX_OAUTH_ENABLED` на API); `leadsEnabled` = значение `PRODUCTION_LEADS_ENABLED` (должно совпадать с `LEADS_ENABLED` на API) |
+| `runtime-config.js` | `apiBaseUrl` = `https://api.ainewsdesk.ru`, без `demoLoginEnabled`; `yandexLoginEnabled` = значение `PRODUCTION_YANDEX_LOGIN_ENABLED` (должно совпадать с `YANDEX_OAUTH_ENABLED` на API); флага формы заявок здесь нет — страницы спрашивают API |
 | `favicon.ico` | ICO со слоем 32×32 |
 | `apple-touch-icon.png` | 180×180, непрозрачный, домашний экран iOS |
 | `icon-192.png` | 192×192 PNG; первый `rel="icon"` для Google/Яндекс (сторона кратна 48) |
 | `icon-512.png` | 512×512 PNG; PWA и Open Graph |
 | `site.webmanifest` | имя **AI News Desk**, theme-color `#f4f1ea` |
 | `robots.txt` | разрешает обход публичного сайта и указывает sitemap |
-| `sitemap.xml` | канонические URL главной, `/business/`, `/en/business/` и `/privacy/` с hreflang |
+| `sitemap.xml` | канонические URL главной, `/business/`, `/en/business/`, `/privacy/` и `/en/privacy/` с hreflang |
 | `business/index.html`, `en/business/index.html` | страница предложения «Для бизнеса» и её английское издание (`presale-landing-leads-v1`) |
-| `privacy/index.html` | политика обработки персональных данных |
+| `privacy/index.html`, `en/privacy/index.html` | политика обработки персональных данных и её английское издание |
 | `landing.css`, `landing.js` | стиль и скрипт страниц предложения и политики (кабинет их не грузит) |
 | `og-business.png` | превью ссылки 1200×630 для мессенджеров и соцсетей |
 | `llms.txt` | краткая справка о сервисе для ИИ-краулеров |

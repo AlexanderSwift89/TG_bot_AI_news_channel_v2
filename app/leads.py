@@ -1,9 +1,11 @@
 """Applications from the public landing page (`presale-landing-leads-v1`).
 
-A visitor of `/business/` leaves a contact and an interest; the administrator
-answers by mail and moves the lead through `new -> contacted -> closed`. This
-module holds the vocabulary, the intake and the notification. Nothing here is
-HTTP: the router (`app/api/leads.py`) parses and gates, this decides.
+A visitor of `/business/` leaves a first name and an e-mail, and if they like a
+last name and a phone (owner, 2026-09-25); the button that opened the form is
+the interest. The administrator answers by mail and moves the lead through
+`new -> contacted -> closed`. This module holds the vocabulary, the intake and
+the notification. Nothing here is HTTP: the router (`app/api/leads.py`)
+parses and gates, this decides.
 
 Personal data goes into the `leads` table and into the notification mail, and
 nowhere else -- the security journal carries only `lead_id`.
@@ -35,6 +37,14 @@ from app.time_utils import utc_now_naive
 LEAD_STATUSES: tuple[str, ...] = ("new", "contacted", "closed")
 CLOSED_REASONS: tuple[str, ...] = ("pilot_started", "declined", "no_response", "spam")
 INTERESTS: tuple[str, ...] = ("pilot", "editorial", "agency", "other")
+# How the notification names the interest: the label of the button that
+# opened the form, so the administrator reads what the visitor clicked.
+INTEREST_LABELS: dict[str, str] = {
+    "pilot": "Записаться на пилот",
+    "other": "Оставить заявку",
+    "editorial": "Тариф «Редакция»",
+    "agency": "Тариф «Агентство»",
+}
 LANGUAGES: tuple[str, ...] = ("ru", "en")
 # The sources the launch plan names; anything else is a typo in a link, not a
 # campaign, and is refused so the funnel numbers stay comparable.
@@ -64,12 +74,11 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 class LeadSubmission:
     """What the form sent, already validated by `LeadRequest`."""
 
-    name: str
+    first_name: str
+    last_name: str | None
     email: str
-    company: str | None
     phone: str | None
     interest: str
-    message: str | None
     language: str
     source_page: str | None
     utm: dict[str, str]
@@ -120,19 +129,25 @@ def throttle_retry_after(db: Database, settings: Settings, ip: str | None) -> in
     return None
 
 
+def full_name(first_name: str, last_name: str | None) -> str:
+    """The contact's name as the desk shows it: first name, then the last one if given."""
+
+    return " ".join(part for part in (_clean(first_name), _clean(last_name)) if part)
+
+
+def interest_label(interest: str | None) -> str:
+    return INTEREST_LABELS.get(interest or "", interest or "—")
+
+
 def _merge_text(submission: LeadSubmission) -> str:
-    details = [f"интерес: {submission.interest}"]
-    if submission.name:
-        details.append(f"имя: {_clean(submission.name)}")
-    if submission.company:
-        details.append(f"компания: {_clean(submission.company)}")
-    if submission.phone:
-        details.append(f"телефон: {_clean(submission.phone)}")
-    parts = []
-    if submission.message:
-        parts.append(_clean(submission.message))
-    parts.append("(" + ", ".join(details) + ")")
-    return "\n".join(parts)
+    """What a repeat brings, appended to the contact's row with its date."""
+
+    details = [
+        f"кнопка: {interest_label(submission.interest)}",
+        f"имя: {full_name(submission.first_name, submission.last_name)}",
+        f"телефон: {_clean(submission.phone) or '—'}",
+    ]
+    return "Повторная заявка (" + "; ".join(details) + ")"
 
 
 def _notified_recently(notified_at: str | None, now: datetime) -> bool:
@@ -179,12 +194,12 @@ def accept_lead(
             lead_id = uuid.uuid4().hex
             db.insert_lead(
                 lead_id,
-                name=_clean(submission.name),
+                name=full_name(submission.first_name, submission.last_name),
                 email=submission.email,
-                company=_clean(submission.company) or None,
+                company=None,
                 phone=_clean(submission.phone) or None,
                 interest=submission.interest,
-                message=_clean(submission.message) or None,
+                message=None,
                 language=submission.language,
                 source_page=submission.source_page,
                 utm_json=json.dumps(submission.utm, ensure_ascii=False, sort_keys=True),
@@ -245,18 +260,20 @@ def notification_email(row, settings: Settings, merged: bool = False) -> Outgoin
 
     utm = utm_of(row)
     lines = [
-        f"Имя: {_clean(row['name'])}",
-        f"Компания: {_clean(row['company']) or '—'}",
+        f"Имя и фамилия: {_clean(row['name'])}",
         f"E-mail: {row['email']}",
         f"Телефон: {_clean(row['phone']) or '—'}",
-        f"Интерес: {row['interest'] or '—'}",
+        f"Кнопка: {interest_label(row['interest'])}",
         f"Язык страницы: {row['language']}",
         f"Страница: {row['source_page'] or '—'}",
         "UTM: " + (", ".join(f"{key}={value}" for key, value in sorted(utm.items())) or "—"),
         f"Согласие: версия {row['consent_version']} от {row['consent_at']}",
-        "",
-        "Сообщение:",
-        _clean(row["message"]) or "—",
+    ]
+    # A repeat from the same contact is appended to the row with its date.
+    history = _clean(row["message"])
+    if history:
+        lines += ["", "Повторные обращения:", history]
+    lines += [
         "",
         f"Заявка: {row['lead_id']}",
         "Ответ на это письмо уйдёт заявителю (Reply-To).",

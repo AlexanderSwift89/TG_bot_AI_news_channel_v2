@@ -82,6 +82,23 @@ function localizedTitle(item, fallbackKey) {
   return String(preferred || other || "").trim() || t(fallbackKey);
 }
 
+// Links marked `data-localized-href` -- the offer and the policy in the
+// footer, the cookie notice and the administrator's preview -- lead to the
+// edition of the reader's language: `/en/privacy/` for English, `/privacy/`
+// for Russian. The build does the same for the English document
+// (`localize_links` in `scripts/build_frontend.py`); here it follows the
+// switch.
+function localizedPath(href, language) {
+  const base = String(href || "/").replace(/^\/en(?=\/)/, "");
+  return language === "en" ? `/en${base}` : base;
+}
+
+function localizeLinks(language) {
+  document.querySelectorAll("a[data-localized-href]").forEach((link) => {
+    link.setAttribute("href", localizedPath(link.getAttribute("href"), language));
+  });
+}
+
 function setLanguage(language, options) {
   const next = language === "en" ? "en" : "ru";
   const persist = !options || options.persist !== false;
@@ -96,6 +113,7 @@ function setLanguage(language, options) {
     button.setAttribute("aria-pressed", String(button.dataset.lang === next));
   });
   applyStaticTranslations();
+  localizeLinks(next);
   rerenderForLanguage();
 }
 
@@ -4983,13 +5001,13 @@ async function saveLandingEnabled(enabled) {
   }
 }
 
-// The form on the page needs three things: the server's `LEADS_ENABLED`, the
-// page switched on, and the build's `leadsEnabled` -- the console is served
-// by the same build, so it can read the last one from its own config.
+// The form on the page needs two things: the server's `LEADS_ENABLED` (on
+// by default; `false` is the operator's hard off) and the page switched on.
+// The pages ask the service on every load, so nothing in the build can keep
+// an open intake from showing the form.
 function landingLeadsKey(data) {
   if (!data.leads_configured) return "adminLanding.leadsServerOff";
   if (!data.enabled) return "adminLanding.leadsPageOff";
-  if (runtimeConfig.leadsEnabled === false) return "adminLanding.leadsBuildOff";
   return "adminLanding.leadsOpen";
 }
 

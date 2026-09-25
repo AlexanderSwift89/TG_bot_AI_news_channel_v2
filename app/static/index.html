@@ -1073,7 +1073,7 @@
           <p class="provider-hint" id="adminLandingState" role="status" data-i18n="security.loading">Загружаем…</p>
           <p class="provider-hint" id="adminLandingLeads"></p>
           <div class="security-actions">
-            <a class="btn" id="adminLandingPreview" href="/business/?preview=1" target="_blank" rel="noopener" data-i18n="adminLanding.preview">Открыть страницу</a>
+            <a class="btn" id="adminLandingPreview" href="/business/?preview=1" data-localized-href target="_blank" rel="noopener" data-i18n="adminLanding.preview">Открыть страницу</a>
           </div>
         </article>
         <!-- Applications from the landing page (`presale-landing-leads-v1`). The
@@ -1297,15 +1297,17 @@
        under it on a phone (guide §7.12). `landing.js` keeps the same storage key. -->
   <aside class="cookie-notice" id="cookieNotice" role="region" data-i18n-aria="cookie.aria" aria-label="Уведомление об использовании cookie">
     <p data-i18n="cookie.text">Сайт использует cookie и Яндекс.Метрику, чтобы считать посещения. Продолжая пользоваться сайтом, вы соглашаетесь с этим.</p>
-    <a class="cookie-notice-link" href="/privacy/" data-i18n="cookie.link">Подробнее в политике</a>
+    <a class="cookie-notice-link" href="/privacy/" data-localized-href data-i18n="cookie.link">Подробнее в политике</a>
     <button class="btn tonal cookie-notice-btn" id="cookieNoticeBtn" type="button" data-i18n="cookie.accept">Понятно</button>
   </aside>
   <footer class="site-footer">
     <p data-i18n="footer.tagline">AI News Desk — обзор новостей об искусственном интеллекте.</p>
     <nav class="footer-links" data-i18n-aria="footer.linksAria" aria-label="Ссылки сайта">
-      <!-- Hidden until the service says the page is on (`loadLandingState`). -->
-      <a href="/business/" id="footerBusinessLink" hidden data-i18n="footer.business">Для бизнеса</a>
-      <a href="/privacy/" data-i18n="footer.privacy">Политика конфиденциальности</a>
+      <!-- Hidden until the service says the page is on (`loadLandingState`).
+           `data-localized-href`: the offer and the policy open in the reader's
+           language (`localizeLinks`; the build does the same for `/en/`). -->
+      <a href="/business/" id="footerBusinessLink" data-localized-href hidden data-i18n="footer.business">Для бизнеса</a>
+      <a href="/privacy/" data-localized-href data-i18n="footer.privacy">Политика конфиденциальности</a>
     </nav>
     <button class="footer-signin" id="openSignInBtn" type="button" data-i18n="footer.signIn">Вход для редакции</button>
   </footer>

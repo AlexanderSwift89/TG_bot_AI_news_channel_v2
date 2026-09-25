@@ -35,7 +35,18 @@
   </url>
   <url>
     <loc>https://ainewsdesk.ru/privacy/</loc>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://ainewsdesk.ru/privacy/" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://ainewsdesk.ru/en/privacy/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://ainewsdesk.ru/privacy/" />
     <changefreq>monthly</changefreq>
     <priority>0.3</priority>
+  </url>
+  <url>
+    <loc>https://ainewsdesk.ru/en/privacy/</loc>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://ainewsdesk.ru/privacy/" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://ainewsdesk.ru/en/privacy/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://ainewsdesk.ru/privacy/" />
+    <changefreq>monthly</changefreq>
+    <priority>0.2</priority>
   </url>
 </urlset>

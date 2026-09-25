@@ -94,7 +94,7 @@
       `/privacy`, `/privacy/`, `DOCUMENT_ASSETS` += `landing.css`, `landing.js`, `BRAND_ASSETS` +=
       растры, `leadsEnabled` в `/runtime-config.js`; `build_frontend.py` — страницы в `PAGES`,
       `--leads-enabled`, `render_landing_graph`; `deploy.yml` — `PRODUCTION_LEADS_ENABLED`, `-mkdir`,
-      `put` до `index.html`; `deploy/smoke-test.sh` — строки из `design.md`; раздел «Публичные
+      `put` до `index.html` (флаг формы снят в T26); `deploy/smoke-test.sh` — строки из `design.md`; раздел «Публичные
       страницы» в `docs/design/material-guide.ru.md`. Дизайнер (макет, `landing.css`, растры, мобильная
       форма); маркетолог и маркетолог GEO (тексты RU, FAQ, `llms.txt`, цели Метрики и UTM); роль 9
       (сборка, `web.py`, `landing.js`); роль 10 (`deploy.yml`, smoke).
@@ -134,34 +134,36 @@
       `docs/manual-scenarios-checklist.md` — M-L01…M-L06 (ниже); строка в `docs/platform/00-registry.md`.
       Техписатель; роль 4; playbook — директор по маркетингу.
       Проверка: `openspec validate --all`; ссылки из CHANGELOG на change и параграфы руководства открываются.
-- [ ] T15. Деплой R2 (GitHub Actions → Yandex Cloud и REG.RU); предусловие — T6 выполнен. GitHub
-      Environment без `PRODUCTION_LEADS_ENABLED` (сборка с `false`); `.env` на ВМ — `LEADS_ENABLED=false`,
-      `LEADS_NOTIFY_EMAIL=`, `LEADS_RETENTION_DAYS=365`; после деплоя — страницы открываются, форма
-      показывает адрес, `POST` без `Origin` → 404; Вебмастер — переобход `/business/`;
+- [ ] T15. Деплой R2 (GitHub Actions → Yandex Cloud и REG.RU); предусловие — T6 выполнен. `.env` на
+      ВМ — `LEADS_ENABLED` и `LEADS_NOTIFY_EMAIL` не заданы (по умолчанию `true` и
+      `ainewsdesk4u@gmail.com`; страница выключена, значит приём закрыт), `LEADS_RETENTION_DAYS=365`;
+      после деплоя — страницы обоих языков открываются в предпросмотре `?preview=1`, кнопки заявки
+      открывают диалог с адресом ящика, `POST` без `Origin` → 404; Вебмастер — переобход `/business/`;
       validator.schema.org; превью ссылки в MAX. Роль 10; роль 13.
-      Проверка: `deploy/smoke-test.sh` — `/business/`, `/en/business/`, `/privacy/` 200,
-      `leadsEnabled == false`, `POST` → 404.
+      Проверка: `deploy/smoke-test.sh` — `/business/`, `/en/business/`, `/privacy/`, `/en/privacy/` 200,
+      `POST` → 404 при закрытом приёме.
 
 ## Волна R3 — включение и кабинет
 
 - [x] T16. Текст оператора ПДн в `/privacy/`: физическое лицо без ФИО (решение владельца 2026-09-25),
       контакт `ainewsdesk4u@gmail.com`, без реквизитов ИП/ООО; Gmail назван как трансграничная передача в
       политике и в тексте согласия; дата версии политики равна `consent_version` формы. Сборка с
-      `--leads-enabled` отказывает без контактного адреса в политике.
+      `--leads-enabled` отказывает без контактного адреса в политике (с T26 — любая сборка).
       Проверка: `tests/test_landing_build.py` — в политике нет `TODO`/`{{`; `data-policy-version`
       совпадает с формой.
-- [ ] T17. Ящик заявок — `ainewsdesk4u@gmail.com` (решение владельца 2026-09-25): `LEADS_NOTIFY_EMAIL=ainewsdesk4u@gmail.com`
-      в `.env` на ВМ. «владелец».
+- [ ] T17. Ящик заявок — `ainewsdesk4u@gmail.com` (решение владельца 2026-09-25): значение
+      `LEADS_NOTIFY_EMAIL` по умолчанию в `app/config.py` (с T26), в `.env` на ВМ задавать не нужно.
+      «владелец».
       Проверка: тестовое письмо с Postbox доходит на ящик; `Reply-To` в письме сохраняется.
 - [ ] T18. Два уведомления Роскомнадзора до включения формы: о намерении обрабатывать персональные
       данные (ст. 22 152-ФЗ) и о трансграничной передаче через Gmail (ст. 12 152-ФЗ); порядок —
       `docs/sales/presale-playbook.ru.md` §8. Действие вне кода; пункт чек-листа R3. «владелец».
       Проверка: дата и номер уведомления записаны в `docs/sales/presale-playbook.ru.md`.
-- [ ] T19. Включение R3 одним перезапуском: `LEADS_ENABLED=true` в `.env` на ВМ **и**
-      `PRODUCTION_LEADS_ENABLED=true` в GitHub Environment → один ручной `deploy-production` с тем же
-      `image_sha`. Роль 10.
-      Проверка: `deploy/smoke-test.sh` — `leadsEnabled == true`, `POST` без `Origin` → 403, с `Origin`
-      и honeypot → 202 без строки; цели Метрики `lead_cta_click`, `lead_submitted`, `lead_failed` заведены.
+- [ ] T19. Включение R3 без деплоя: администратор включает страницу в кабинете; `LEADS_ENABLED` на ВМ
+      не выключен. Роль 10.
+      Проверка: `deploy/smoke-test.sh` — сервис сообщает приём открытым, `POST` без `Origin` → 403, с
+      `Origin` и honeypot → 202 без строки; цели Метрики `lead_cta_click`, `lead_submitted`,
+      `lead_failed` заведены.
 - [x] T20. C11 — `feat(console): leads card on the Access tab`: `article.card.admin-only.hidden#adminLeadsCard`
       после `#securityAccountsCard` (`index.html` побайтово, CRLF); `loadSecurity()` → `loadAdminLeads()`;
       `renderAdminLeads` через `securityRow`/`securityNotice`; фильтр статуса, селект статуса + причина
@@ -181,13 +183,14 @@
 - [ ] T23. Локальная верификация и краевые случаи (перед каждым деплоем R2/R3):
       `python -m ruff check app tests scripts`; `pytest -q` (покрытие ≥ 89 %); `openspec validate --all`;
       `python -c "import app.main"`; `python scripts/build_frontend.py --api-base-url
-      https://api.example.test --leads-enabled`; `python -m http.server 8080 -d dist/frontend` +
-      `CORS_ALLOW_ORIGINS=["http://localhost:8080"]`, `LEADS_ENABLED=true`: форма → 202 → письмо в
+      https://api.example.test`; `python -m http.server 8080 -d dist/frontend` +
+      `CORS_ALLOW_ORIGINS=["http://localhost:8080"]`, страница включена в кабинете: форма → 202 → письмо в
       `LocalEmailSender` → `GET /api/admin/leads` под сессией администратора → PATCH → DELETE → события;
       6-я подряд → 429 с таймером; honeypot → 202 без строки; SMTP-заглушка с ошибкой → 202 +
       `email_send_failed`; тело > 16 KB через Caddy на стенде → 413 и ветка «сетевая ошибка»; без JS —
-      адрес; `/en/business/` — английский до JS; Lighthouse ≥ 90 (mobile/desktop); 375/768/1280;
-      `prefers-reduced-motion`; плашка не перекрывает кнопку формы. Роль 12; роль 13.
+      адрес; `/en/business/` и `/en/privacy/` — английский до JS; диалог с клавиатуры (Tab, Escape,
+      возврат фокуса), FAQ — Enter; Lighthouse ≥ 90 (mobile/desktop); 375/768/1280;
+      `prefers-reduced-motion`; плашка не перекрывает кнопки призыва. Роль 12; роль 13.
       Проверка: результаты — в `docs/manual-scenarios-checklist.md`.
 - [ ] T24. Мониторинг после R3 (через сутки и 3 дня): «строки = письма + `email_send_failed`»; фильтр
       журнала `lead_submitted`/`email_send_failed`/`hourly_ceiling`; нет волны 429; Вебмастер без
@@ -202,6 +205,21 @@
       ссылки `[data-landing-link]`; витрина — `#footerBusinessLink`; кабинет — `#adminLandingCard`
       с `md-switch`; smoke сверяет приём с ответом сервиса. Роли 5, 6, 9.
       Проверка: `tests/test_landing_switch.py`, `tests/test_landing_switch_ui.py`, M-L07.
+- [x] T26. Двуязычные страницы, форма в диалоге и FAQ (решение владельца 2026-09-25): политика
+      `/privacy/` и `/en/privacy/` из ключей `privacy.*` словаря `landing.i18n.js` (при расхождении
+      действует русская редакция; английское резюме снято), голова обоих изданий —
+      `edition_head_replacements`; переключатель RU/EN — `.lang-btn` витрины ссылками, выбор под
+      `ainewsdesk.language`; ссылки `data-localized-href` ведут на издание языка (сборка —
+      `localize_links`, витрина — `localizeLinks`); форма — диалог `#leadDialog`, который открывают
+      «Оставить заявку» и «Записаться на пилот»: `first_name` и `email` обязательны, `last_name` и
+      `phone` нет, `interest` — кнопка; письмо о каждой заявке на `LEADS_NOTIFY_EMAIL`, по умолчанию
+      `ainewsdesk4u@gmail.com`; FAQ — `<details>`; флаг сборки `leadsEnabled` (`PRODUCTION_LEADS_ENABLED`,
+      `--leads-enabled`) снят, `LEADS_ENABLED` по умолчанию `true` (design D4, D15, D16);
+      `/en/privacy` в `web.py`, `deploy.yml`, smoke, `sitemap.xml`, `llms.txt`. Роли 3, 4, 5, 9, 11, 12.
+      Проверка: `tests/test_landing_build.py`, `tests/test_leads_api.py`, `tests/test_landing_switch.py`,
+      `tests/test_site_footer_ui.py`, `tests/test_deployment_artifacts.py`, счётчики
+      `tests/test_auth_matrix.py` (ungated 48) и `tests/test_owner_isolation.py` (PUBLIC 48, всего
+      161); M-L08.
 
 ## FAQ лендинга (ключи `landing.faq.q1..q8` / `landing.faq.a1..a8`)
 
@@ -221,13 +239,13 @@
 | q7 | В какие каналы публикуется? | Сейчас — сайт и канал MAX; Telegram и Дзен подключаем на пилоте по запросу. |
 | q8 | На каких моделях пишутся тексты? | Тексты пишут DeepSeek и GigaChat, обложки — Alice AI ART; каждый пост одобряет редактор-человек. |
 
-## Ручные сценарии M-L01…M-L06 (`docs/manual-scenarios-checklist.md`, вносятся задачей T14)
+## Ручные сценарии M-L01…M-L06 (`docs/manual-scenarios-checklist.md`, вносятся задачей T14; M-L07 и M-L08 — задачами T25 и T26, только в чек-листе)
 
 | # | Сценарий | Среда | Признак успеха | Закрывает |
 |---|---|---|---|---|
-| M-L01 | Заявка с телефона (мобильная сеть, 375×667): `/business/` → форма над сгибом → отправка | прод после R3 | экран «Заявка получена, обычно отвечаем в течение рабочего дня»; письмо на `sales@` с `Reply-To` заявителя; строка в `GET /api/admin/leads`; цель `lead_submitted` в Метрике; в `payload_json` события только `lead_id` | «Приём заявки с лендинга», «Уведомление администратора о заявке» |
+| M-L01 | Заявка с телефона (мобильная сеть, 375×667): `/business/` → «Оставить заявку» → форма в диалоге → отправка | прод после R3 | экран «Заявка получена, обычно отвечаем в течение рабочего дня»; письмо на `ainewsdesk4u@gmail.com` с `Reply-To` заявителя; строка в `GET /api/admin/leads`; цель `lead_submitted` в Метрике; в `payload_json` события только `lead_id` | «Приём заявки с лендинга», «Уведомление администратора о заявке» |
 | M-L02 | Honeypot: `curl` с `Origin: https://ainewsdesk.ru` и непустым `website` | прод (безопасная проба) | 202; строки нет; письма нет; событие `lead_submitted` `denied` с `reason=honeypot` | «Ограничение частоты заявок» |
 | M-L03 | Троттл: шесть `POST` подряд с одного IP с разными e-mail | стенд | 6-й → 429 с `Retry-After`; форма показывает таймер и не очищается; после окна — 202 | «Ограничение частоты заявок» |
-| M-L04 | Флаг выключен при существующих заявках: `LEADS_ENABLED=false` + перезапуск | стенд, затем прод в учении отката | `POST` → 404, форма показывает адрес ящика; `GET /api/admin/leads` → 200 с прежними строками; карточка кабинета жива | «Просмотр, смена статуса и удаление заявки администратором» |
+| M-L04 | Приём выключен при существующих заявках: `LEADS_ENABLED=false` + перезапуск | стенд, затем прод в учении отката | `POST` → 404, диалог показывает адрес ящика вместо формы; `GET /api/admin/leads` → 200 с прежними строками; карточка кабинета жива | «Просмотр, смена статуса и удаление заявки администратором» |
 | M-L05 | Удаление по запросу субъекта: письмо на ящик → `DELETE` из кабинета (до карточки — `curl` под сессией администратора) | прод | `{"ok": true}`; строки нет; событие `lead_deleted` с `lead_id`; ответ субъекту в 10 дней | «Просмотр, смена статуса и удаление заявки администратором», «Срок хранения заявок» |
-| M-L06 | Откат статики: деплой предыдущего SHA при живом API | стенд, затем прод в окне | `/business/` и `/privacy/` остаются (SFTP не удаляет файлы), форма уходит в API; при выключенном флаге — fallback-адрес и цель `lead_failed`; ручной `sftp rm`, если применялся, записан в журнал | «Страницы лендинга и политики в артефакте статики», `deployment-guide.ru.md` §12.4 |
+| M-L06 | Откат статики: деплой предыдущего SHA при живом API | стенд, затем прод в окне | `/business/` и `/privacy/` остаются (SFTP не удаляет файлы), форма уходит в API; при закрытом приёме — fallback-адрес и цель `lead_failed`; ручной `sftp rm`, если применялся, записан в журнал | «Страницы лендинга и политики в артефакте статики», `deployment-guide.ru.md` §12.4 |

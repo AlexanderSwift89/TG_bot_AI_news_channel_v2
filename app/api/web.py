@@ -59,6 +59,7 @@ PAGES: dict[str, str] = {
     "business": "business/index.html",
     "en/business": "business/index.html",
     "privacy": "privacy/index.html",
+    "en/privacy": "privacy/index.html",
 }
 
 
@@ -124,7 +125,6 @@ def runtime_config(settings: Settings = Depends(get_settings)) -> Response:
     payload = {
         "apiBaseUrl": settings.public_api_base_url.rstrip("/"),
         "yandexLoginEnabled": settings.yandex_oauth_enabled,
-        "leadsEnabled": settings.leads_enabled,
     }
     return Response(
         content=f"window.SIGNAL_DESK_CONFIG = Object.freeze({json.dumps(payload)});",

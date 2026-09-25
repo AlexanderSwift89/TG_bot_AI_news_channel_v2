@@ -203,15 +203,18 @@ class Settings(BaseSettings):
     login_attempt_limit: int = Field(default=5, ge=1, le=50)
     login_attempt_window_minutes: int = Field(default=15, ge=1, le=1440)
 
-    # Applications from the landing page (`presale-landing-leads-v1`). Off by
-    # default: the page can ship before the operator of personal data is
-    # named, and until then `POST /api/public/leads` does not exist (404); the
-    # administrator's routes for collected leads stay open regardless. The
-    # notification goes to `leads_notify_email`, or to `admin_email` when it is
-    # empty. Retention is the contact's own window; the address stored with
-    # the row follows `security_audit_retention_days`.
-    leads_enabled: bool = False
-    leads_notify_email: str = ""
+    # Applications from the landing page (`presale-landing-leads-v1`). What a
+    # visitor sees is the administrator's switch of the page in the console
+    # (`app/landing.py`, off by default): the form accepts while the page is on.
+    # `leads_enabled` is the operator's hard off on top of it -- `false` closes
+    # `POST /api/public/leads` (404) whatever the page; the administrator's
+    # routes for collected leads stay open regardless. The notification goes to
+    # `leads_notify_email` -- the operator's box by default (owner, 2026-09-25)
+    # -- or to `admin_email` when it is set empty. Retention is the contact's
+    # own window; the address stored with the row follows
+    # `security_audit_retention_days`.
+    leads_enabled: bool = True
+    leads_notify_email: str = "ainewsdesk4u@gmail.com"
     leads_retention_days: int = Field(default=365, ge=30, le=3650)
 
     # Verification codes. A six-digit code is only as strong as these limits, so
