@@ -113,6 +113,8 @@ const ownerSelect = document.getElementById("ownerSelect");
 const signInBtn = document.getElementById("signInBtn");
 const signOutBtn = document.getElementById("signOutBtn");
 const openSignInBtn = document.getElementById("openSignInBtn");
+const cookieNotice = document.getElementById("cookieNotice");
+const cookieNoticeBtn = document.getElementById("cookieNoticeBtn");
 const closeAuthBtn = document.getElementById("closeAuthBtn");
 const sessionBar = document.getElementById("sessionBar");
 const topbar = document.querySelector(".topbar");
@@ -9810,6 +9812,25 @@ deskDateTodayBtn.addEventListener("click", () => {
 });
 
 openSignInBtn.addEventListener("click", openAuthDialog);
+
+// The cookie notice (R-53): remembered per browser once dismissed; the
+// landing page reads and writes the same key in `landing.js`. Storage can
+// be blocked (private mode), in which case the notice simply shows again.
+const COOKIE_NOTICE_KEY = "ainewsdesk.cookieNotice";
+function dismissCookieNotice() {
+  try {
+    localStorage.setItem(COOKIE_NOTICE_KEY, "1");
+  } catch (_error) {
+    // Nothing to do: the notice is harmless.
+  }
+  cookieNotice.classList.add("hidden");
+}
+try {
+  if (localStorage.getItem(COOKIE_NOTICE_KEY) === "1") cookieNotice.classList.add("hidden");
+} catch (_error) {
+  // Same: an unreadable storage keeps the notice visible.
+}
+cookieNoticeBtn.addEventListener("click", dismissCookieNotice);
 closeAuthBtn.addEventListener("click", closeAuthDialog);
 authDialog.addEventListener("close", () => {
   resetAuthPasswordVisibility();

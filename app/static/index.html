@@ -37,8 +37,10 @@
     {
       "@context": "https://schema.org",
       "@type": "WebSite",
+      "@id": "https://ainewsdesk.ru/#website",
       "name": "AI News Desk",
       "url": "https://ainewsdesk.ru/",
+      "publisher": {"@id": "https://ainewsdesk.ru/#organization"},
       "inLanguage": "ru-RU",
       "description": "Русскоязычные новости, обзоры и еженедельные дайджесты о технологиях искусственного интеллекта."
     }
@@ -1249,8 +1251,20 @@
       </aside>
     </section>
   </div>
+  <!-- A notice, not a consent gate: the site works either way (R-53). A block
+       above the footer rather than a fixed bar, which would cover the control
+       under it on a phone (guide §7.12). `landing.js` keeps the same storage key. -->
+  <aside class="cookie-notice" id="cookieNotice" role="region" data-i18n-aria="cookie.aria" aria-label="Уведомление об использовании cookie">
+    <p data-i18n="cookie.text">Сайт использует cookie и Яндекс.Метрику, чтобы считать посещения. Продолжая пользоваться сайтом, вы соглашаетесь с этим.</p>
+    <a class="cookie-notice-link" href="/privacy/" data-i18n="cookie.link">Подробнее в политике</a>
+    <button class="btn tonal cookie-notice-btn" id="cookieNoticeBtn" type="button" data-i18n="cookie.accept">Понятно</button>
+  </aside>
   <footer class="site-footer">
     <p data-i18n="footer.tagline">AI News Desk — обзор новостей об искусственном интеллекте.</p>
+    <nav class="footer-links" data-i18n-aria="footer.linksAria" aria-label="Ссылки сайта">
+      <a href="/business/" data-i18n="footer.business">Для бизнеса</a>
+      <a href="/privacy/" data-i18n="footer.privacy">Политика конфиденциальности</a>
+    </nav>
     <button class="footer-signin" id="openSignInBtn" type="button" data-i18n="footer.signIn">Вход для редакции</button>
   </footer>
   <!-- Both surface dialogs follow `authDialog` exactly: `.auth-box` for the grid
