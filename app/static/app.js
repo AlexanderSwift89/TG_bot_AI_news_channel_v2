@@ -4365,6 +4365,8 @@ function fillSecurityFilters() {
     "account_budget_set",
     "budget_fx_set",
     "lead_submitted",
+    "lead_updated",
+    "lead_deleted",
   ];
   const selectedType = securityEventTypeSelect.value;
   const selectedOutcome = securityOutcomeSelect.value;

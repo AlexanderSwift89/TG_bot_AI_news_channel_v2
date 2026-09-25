@@ -367,7 +367,11 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # (`owner-surfaces-v1`). A channel belongs to whoever attached it, so
     # attaching, editing, deleting and checking one is theirs -- and the
     # administrator reaches a moderator's only through `?owner=`.
-    assert counts[frozenset({"account_auth", "admin_auth"})] == 24
+    # 27: the three routes of the administrator's desk for applications
+    # (`presale-landing-leads-v1`) -- list, status, delete. A named person:
+    # the rows are personal data, and deleting one is the erasure a data
+    # subject may ask for.
+    assert counts[frozenset({"account_auth", "admin_auth"})] == 27
     # The four spend reads (tiles, summary, chart series, rates) are the first
     # routes on the named-moderator gate: a moderator sees their own bill, the
     # ownerless operations token sees none. 26 = 10 plus the sixteen tier-2

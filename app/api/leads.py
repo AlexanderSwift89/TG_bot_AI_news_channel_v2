@@ -1,4 +1,4 @@
-"""Applications from the landing page: the public intake.
+"""Applications from the landing page: the public intake and the administrator's desk.
 
 A factory like `accounts_router`, because the mail sender is built once in
 `build_app` and handed over rather than kept on `app.state`.
@@ -6,13 +6,15 @@ A factory like `accounts_router`, because the mail sender is built once in
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
-from app.api.auth import client_ip, user_agent, verify_browser_origin
-from app.api.requests import LeadRequest
+from app.api.auth import AuthContext, admin_auth, client_ip, user_agent, verify_browser_origin
+from app.api.errors import moderation_error
+from app.api.requests import LeadRequest, LeadStatusRequest
 from app.config import Settings
 from app.email_sender import EmailSender
-from app.leads import LeadSubmission, accept_lead, throttle_retry_after
+from app.leads import LEAD_STATUSES, LeadSubmission, accept_lead, serialize_lead, throttle_retry_after
+from app.security_audit import EVENT_LEAD_DELETED, EVENT_LEAD_UPDATED, OUTCOME_SUCCESS, record_event
 from app.service import AINewsService
 
 
@@ -59,5 +61,81 @@ def leads_router(settings: Settings, service: AINewsService, email_sender: Email
         # and a merged repeat look exactly like a fresh application.
         response.status_code = status.HTTP_202_ACCEPTED
         return {"status": "accepted"}
+
+    # --- the administrator's desk ------------------------------------------
+    #
+    # `admin_auth` on every route: a named person, never the operations token.
+    # None of them looks at `LEADS_ENABLED` -- switching the intake off must
+    # not hide what was already collected, least of all from the erasure a
+    # data subject may ask for. An unknown id is `lead not found`, the same
+    # 404 `not_found` as everything else the console asks for by id.
+
+    @router.get("/api/admin/leads")
+    def admin_leads(
+        auth: AuthContext = Depends(admin_auth),
+        limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+        lead_status: str = Query(default="all", alias="status", pattern="^(all|" + "|".join(LEAD_STATUSES) + ")$"),
+    ) -> dict[str, object]:
+        rows, total = service.db.list_leads(
+            limit=limit,
+            offset=offset,
+            status=None if lead_status == "all" else lead_status,
+        )
+        return {
+            "items": [serialize_lead(row) for row in rows],
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "status": lead_status,
+        }
+
+    @router.patch("/api/admin/leads/{lead_id}")
+    def admin_update_lead(
+        lead_id: str,
+        payload: LeadStatusRequest,
+        request: Request,
+        auth: AuthContext = Depends(admin_auth),
+    ) -> dict[str, object]:
+        changed = service.db.update_lead_status(
+            lead_id,
+            payload.status,
+            closed_reason=payload.closed_reason,
+            admin_note=payload.admin_note,
+            by=auth.audit_actor,
+        )
+        if not changed:
+            raise moderation_error("lead not found")
+        record_event(
+            service.db,
+            EVENT_LEAD_UPDATED,
+            OUTCOME_SUCCESS,
+            account_id=auth.account_id,
+            session_id=auth.session_id,
+            ip=client_ip(request),
+            user_agent=user_agent(request),
+            payload={"lead_id": lead_id, "status": payload.status, "closed_reason": payload.closed_reason},
+        )
+        return {"item": serialize_lead(service.db.find_lead(lead_id))}
+
+    @router.delete("/api/admin/leads/{lead_id}")
+    def admin_delete_lead(
+        lead_id: str,
+        request: Request,
+        auth: AuthContext = Depends(admin_auth),
+    ) -> dict[str, object]:
+        if not service.db.delete_lead(lead_id):
+            raise moderation_error("lead not found")
+        record_event(
+            service.db,
+            EVENT_LEAD_DELETED,
+            OUTCOME_SUCCESS,
+            account_id=auth.account_id,
+            session_id=auth.session_id,
+            ip=client_ip(request),
+            user_agent=user_agent(request),
+            payload={"lead_id": lead_id},
+        )
+        return {"ok": True}
 
     return router

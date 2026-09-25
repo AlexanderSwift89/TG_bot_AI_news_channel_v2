@@ -97,6 +97,8 @@ EVENT_BUDGET_FX_SET = "budget_fx_set"
 # the hourly ceiling -- and the administrator's decisions on a lead. The
 # payload carries `lead_id` only; the contact itself stays in `leads`.
 EVENT_LEAD_SUBMITTED = "lead_submitted"
+EVENT_LEAD_UPDATED = "lead_updated"
+EVENT_LEAD_DELETED = "lead_deleted"
 
 EVENT_TYPES: tuple[str, ...] = (
     EVENT_LOGIN_SUCCEEDED,
@@ -139,6 +141,8 @@ EVENT_TYPES: tuple[str, ...] = (
     EVENT_ACCOUNT_BUDGET_SET,
     EVENT_BUDGET_FX_SET,
     EVENT_LEAD_SUBMITTED,
+    EVENT_LEAD_UPDATED,
+    EVENT_LEAD_DELETED,
 )
 
 # `runtime_settings` key holding the last purge moment, so retention runs at most

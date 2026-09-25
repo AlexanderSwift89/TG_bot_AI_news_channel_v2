@@ -82,6 +82,8 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
         # so plainly would confirm it is somebody's.
         "surface not found",
         "material not found",
+        # An application the administrator asks for by id (`presale-landing-leads-v1`).
+        "lead not found",
     }, status.HTTP_404_NOT_FOUND, "not_found"),
     # The post exists and the image may exist too, but this post has no claim
     # on it. 404 is the honest answer *and* the discreet one: a 403 would

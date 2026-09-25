@@ -8,10 +8,19 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.auth_accounts import AccountError, normalize_email
-from app.leads import INTERESTS, LANGUAGES, UTM_KEY_PATTERN, UTM_MAX_KEYS, UTM_MAX_VALUE_LENGTH, UTM_SOURCES
+from app.leads import (
+    CLOSED_REASONS,
+    INTERESTS,
+    LANGUAGES,
+    LEAD_STATUSES,
+    UTM_KEY_PATTERN,
+    UTM_MAX_KEYS,
+    UTM_MAX_VALUE_LENGTH,
+    UTM_SOURCES,
+)
 from app.service import MAX_MANUAL_BODY_CHARS, MAX_MANUAL_REVIEW_ROUNDS, MAX_MODERATOR_NOTE_CHARS
 
 
@@ -150,3 +159,23 @@ class LeadRequest(BaseModel):
         if source is not None and source not in UTM_SOURCES:
             raise ValueError("unknown utm_source")
         return value
+
+
+class LeadStatusRequest(BaseModel):
+    """The administrator's decision on a lead (`PATCH /api/admin/leads/{lead_id}`).
+
+    Closing needs a reason -- that is what makes the funnel measurable -- and
+    any other status drops it: a reopened lead is not "declined" any more.
+    """
+
+    status: str = Field(pattern="^(" + "|".join(LEAD_STATUSES) + ")$")
+    closed_reason: str | None = Field(default=None, pattern="^(" + "|".join(CLOSED_REASONS) + ")$")
+    admin_note: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def _reason_follows_status(self) -> LeadStatusRequest:
+        if self.status == "closed" and self.closed_reason is None:
+            raise ValueError("closing a lead needs a closed_reason")
+        if self.status != "closed":
+            self.closed_reason = None
+        return self
