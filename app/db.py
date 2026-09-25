@@ -1851,6 +1851,16 @@ class Database:
             self.conn.commit()
         return int(cursor.rowcount)
 
+    def leads_created_since(self, since: str) -> tuple[int, str | None]:
+        """How many rows the window holds and when its oldest was created -- the service ceiling."""
+
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT COUNT(*) AS total, MIN(created_at) AS oldest FROM leads WHERE created_at >= ?",
+                (since,),
+            ).fetchone()
+        return int(row["total"]), (str(row["oldest"]) if row["oldest"] is not None else None)
+
     def store_image(self, raw: bytes, media_type: str) -> int:
         """Keep cover bytes once, addressed by their own hash.
 

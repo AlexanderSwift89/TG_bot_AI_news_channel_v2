@@ -111,7 +111,7 @@ def classify(method: str, path: str) -> str:
 
 def test_every_route_is_classified() -> None:
     """A route with no kind is a route nobody decided about. The service has
-    143; a new one names its kind in the commit that adds it."""
+    144; a new one names its kind in the commit that adds it."""
 
     settings_free_app = _app()
     unclassified = sorted(
@@ -134,7 +134,9 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
     assert counted == {
         # The reader's site and everything that signs somebody in. 35 with the
         # digest page a channel's link names (`owner-surfaces-v1`).
-        PUBLIC: 35,
+        # 36 with the landing page's intake, `POST /api/public/leads`
+        # (`presale-landing-leads-v1`).
+        PUBLIC: 36,
         # `/api/security/*`: the asker's own sessions, password, 2FA, journal.
         ACCOUNT: 12,
         # `/api/admin/*`: accounts, roles, the service-wide session history,
@@ -146,7 +148,7 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # 72 with the automation flag of a desk's day, 73 with its budget.
         OWNED: 73,
     }
-    assert sum(counted.values()) == 143
+    assert sum(counted.values()) == 144
 
 
 def test_every_owned_route_carries_a_role_gate() -> None:

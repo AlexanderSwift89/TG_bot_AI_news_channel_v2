@@ -92,6 +92,11 @@ EVENT_USAGE_RATES_CHECKED = "usage_rates_checked"
 # will and will not spend, so they are journaled like a role change.
 EVENT_ACCOUNT_BUDGET_SET = "account_budget_set"
 EVENT_BUDGET_FX_SET = "budget_fx_set"
+# Applications from the landing page (`presale-landing-leads-v1`): the public
+# intake journals every attempt -- a row created or merged, a honeypot hit,
+# the hourly ceiling -- and the administrator's decisions on a lead. The
+# payload carries `lead_id` only; the contact itself stays in `leads`.
+EVENT_LEAD_SUBMITTED = "lead_submitted"
 
 EVENT_TYPES: tuple[str, ...] = (
     EVENT_LOGIN_SUCCEEDED,
@@ -133,6 +138,7 @@ EVENT_TYPES: tuple[str, ...] = (
     EVENT_USAGE_RATES_CHECKED,
     EVENT_ACCOUNT_BUDGET_SET,
     EVENT_BUDGET_FX_SET,
+    EVENT_LEAD_SUBMITTED,
 )
 
 # `runtime_settings` key holding the last purge moment, so retention runs at most
@@ -353,6 +359,25 @@ def _retry_after_seconds(oldest: str | None, now: datetime, settings: Settings) 
     # Rounded up: telling a client to retry a fraction of a second early would
     # just earn it another 429.
     return max(1, math.ceil(window_seconds - elapsed))
+
+
+def public_post_throttle(db: Database, settings: Settings, event_type: str, ip: str | None) -> int | None:
+    """Seconds to wait when this address has spent its window on `event_type`, else `None`.
+
+    The per-address half of the sign-in throttle, for an anonymous endpoint
+    that creates rows: same window, same limit, so the operator has one knob.
+    Every outcome counts -- a bot that keeps hitting the honeypot spends its
+    budget too. No address (no peer, no trusted proxy) means no bucket.
+    """
+
+    if not ip:
+        return None
+    now = utc_now_naive()
+    window_start = (now - timedelta(minutes=settings.login_attempt_window_minutes)).isoformat()
+    if db.count_security_events(event_type, window_start, ip=ip) < settings.login_attempt_limit:
+        return None
+    oldest = db.oldest_security_event_at(event_type, window_start, ip=ip)
+    return _retry_after_seconds(oldest, now, settings)
 
 
 def purge_if_due(db: Database, settings: Settings) -> dict[str, int] | None:

@@ -342,7 +342,12 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # 35: `/digest/{key}` renders the weekly digest a channel's link names, for
     # the same reason `/news/{slug}` is anonymous -- a reader arriving from a
     # messenger has no session (`owner-surfaces-v1`).
-    assert counts[frozenset()] == 35
+    # 36: `POST /api/public/leads`, the landing page's intake
+    # (`presale-landing-leads-v1`). Anonymous by nature -- a visitor has no
+    # session -- and guarded by the origin check, the honeypot and the
+    # throttle instead; its `leads_intake_enabled` dependency is a switch,
+    # not a gate, and carries no `_auth` suffix on purpose.
+    assert counts[frozenset()] == 36
     assert counts[frozenset({"account_auth"})] == 12
     # 16 = 9 plus the four surface-credential routes, plus the three that change
     # what the console reports as money: repricing the spend ledger, entering a
