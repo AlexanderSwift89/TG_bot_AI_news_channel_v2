@@ -60,18 +60,29 @@ def test_the_landing_carries_the_gate_marker_and_a_hidden_preview_banner() -> No
 
 def test_links_to_the_landing_wait_for_the_service(tmp_path: Path) -> None:
     policy = _text(STATIC / POLICY_PAGE)
-    assert '<a href="/business/" data-landing-link hidden>Для бизнеса</a>' in policy
+    assert (
+        '<a href="/business/" data-localized-href data-landing-link hidden data-i18n="privacy.footer.business">Для бизнеса</a>'
+        in policy
+    )
 
     showcase = fe.index()
     footer = showcase[showcase.index('<footer class="site-footer">') : showcase.index("</footer>")]
-    assert '<a href="/business/" id="footerBusinessLink" hidden data-i18n="footer.business">Для бизнеса</a>' in footer
+    assert (
+        '<a href="/business/" id="footerBusinessLink" data-localized-href hidden data-i18n="footer.business">Для бизнеса</a>'
+        in footer
+    )
     script = fe.script()
     reveal = fe.function_body(script, "async function loadLandingState()", "function applyLandingState(")
     assert '"/api/public/landing"' in reveal
 
     build_frontend("https://api.example.test", tmp_path)
     english = (tmp_path / "en/index.html").read_text(encoding="utf-8")
-    assert 'id="footerBusinessLink" hidden data-i18n="footer.business">For business<' in english
+    assert (
+        '<a href="/en/business/" id="footerBusinessLink" data-localized-href hidden data-i18n="footer.business">For business<'
+        in english
+    )
+    english_policy = (tmp_path / "en" / POLICY_PAGE).read_text(encoding="utf-8")
+    assert '<a href="/en/business/" data-localized-href data-landing-link hidden' in english_policy
 
 
 # --- the console -----------------------------------------------------------------
@@ -86,7 +97,7 @@ def test_the_administrator_has_the_switch_on_the_access_tab() -> None:
         r'<label class="md-switch" for="adminLandingSwitch">\s*<input type="checkbox" role="switch" id="adminLandingSwitch" />',
         card,
     ), "a Material switch: the setting acts at once (guide §7.3)"
-    assert 'href="/business/?preview=1"' in card and 'target="_blank"' in card
+    assert 'href="/business/?preview=1" data-localized-href' in card and 'target="_blank"' in card
     for element_id in ("adminLandingState", "adminLandingLeads", "adminLandingPreview", "adminLandingLedeTip"):
         assert f'id="{element_id}"' in card, element_id
 

@@ -65,12 +65,20 @@
   </noscript>
   <a class="skip-link" href="#main" data-i18n="landing.nav.skip">К содержанию</a>
   <div class="container landing">
+    <!-- `data-localized-href`: the English edition of this page leads to the
+         English edition of the target (`scripts/build_frontend.py`). The two
+         links of the language switch are not marked -- they name the two
+         editions whatever the document. -->
     <header class="topbar">
-      <a class="brand" href="/">AI News Desk</a>
+      <a class="brand" href="/" data-localized-href>AI News Desk</a>
       <p class="chip"><span class="dot" aria-hidden="true"></span><span data-i18n="landing.nav.chip">Для бизнеса</span></p>
+      <!-- The showcase's switch (`.lang-btn`, `index.html`) as links: the two
+           editions are two documents, so the switch works before -- and
+           without -- the script, which remembers the choice under the
+           showcase's key (`landing.js`). -->
       <div class="lang-switch" role="group" data-i18n-aria="landing.nav.langAria" aria-label="Язык страницы">
-        <a class="lang-link" href="/business/" hreflang="ru" lang="ru">RU</a>
-        <a class="lang-link" href="/en/business/" hreflang="en" lang="en">EN</a>
+        <a class="lang-btn" href="/business/" hreflang="ru" lang="ru" data-lang="ru">RU</a>
+        <a class="lang-btn" href="/en/business/" hreflang="en" lang="en" data-lang="en">EN</a>
       </div>
     </header>
 
@@ -78,14 +86,15 @@
       <!-- Shown only on `?preview=1` while the page is switched off in the
            console (`landing.js`): the administrator's look, never a visitor's. -->
       <p class="landing-preview" id="landingPreview" role="status" hidden data-i18n="landing.preview.banner">Предпросмотр: страница выключена в кабинете, посетители её не видят и попадают на ленту новостей.</p>
-      <!-- 1. Hero: the one filled action in view is the anchor to the form;
-           the form itself sits at the foot of the page, out of this viewport. -->
+      <!-- 1. Hero: the one filled action in view opens the application form
+           (`data-lead-open`, `landing.js`); without a script it is a link to
+           the call to action at the foot of the page. -->
       <section class="landing-hero" id="hero" aria-labelledby="heroTitle">
         <h1 id="heroTitle" data-i18n="landing.hero.h1">Отраслевой новостной канал, который выходит каждый рабочий день — и ни один текст не выходит без вашего «Одобрить»</h1>
         <p class="landing-hero-lead" data-i18n="landing.hero.lead">AI News Desk собирает новости вашей отрасли, пишет пост с обложкой и ждёт решения вашего редактора. Пилот — две недели, бесплатно, без карты.</p>
         <div class="landing-actions">
-          <a class="btn landing-primary" href="#leadForm" data-i18n="landing.hero.cta">Оставить заявку</a>
-          <a class="btn" href="/" data-i18n="landing.hero.secondary">Смотреть живую ленту</a>
+          <a class="btn landing-primary" href="#lead" data-lead-open="other" data-i18n="landing.hero.cta">Оставить заявку</a>
+          <a class="btn" href="/" data-localized-href data-i18n="landing.hero.secondary">Смотреть живую ленту</a>
         </div>
         <p class="landing-hero-note" data-i18n="landing.hero.note">Обычно отвечаем в течение рабочего дня.</p>
       </section>
@@ -202,8 +211,8 @@
           <li data-i18n="landing.proof.fact3">Факты на этой странице пересматриваем первого числа каждого месяца.</li>
         </ul>
         <div class="landing-actions">
-          <a class="btn" href="/" data-i18n="landing.proof.linkFeed">Открыть ленту новостей</a>
-          <a class="btn" href="/#digest" data-i18n="landing.proof.linkDigest">Открыть дайджест недели</a>
+          <a class="btn" href="/" data-localized-href data-i18n="landing.proof.linkFeed">Открыть ленту новостей</a>
+          <a class="btn" href="/#digest" data-localized-href data-i18n="landing.proof.linkDigest">Открыть дайджест недели</a>
         </div>
       </section>
 
@@ -294,7 +303,7 @@
           </article>
         </div>
         <div class="landing-actions">
-          <a class="btn tonal" href="#leadForm" data-i18n="landing.plans.cta">Записаться на пилот</a>
+          <a class="btn tonal" href="#lead" data-lead-open="pilot" data-i18n="landing.plans.cta">Записаться на пилот</a>
         </div>
       </section>
 
@@ -311,135 +320,165 @@
         </ul>
       </section>
 
-      <!-- 10. FAQ: eight h3 questions; the build derives FAQPage from the same keys. -->
+      <!-- 10. FAQ: eight questions, each a native disclosure -- the question
+           is the control, the answer unfolds under it; keyboard, screen reader
+           and no-script work without a line of script. A folded answer stays
+           in the document, and the build derives FAQPage from the same keys. -->
       <section class="landing-card" id="faq" aria-labelledby="faqTitle">
         <h2 id="faqTitle" data-i18n="landing.faq.h2">Частые вопросы</h2>
         <div class="landing-faq">
-          <div class="landing-faq-item">
-            <h3 data-i18n="landing.faq.q1">Где хранятся токены моего канала?</h3>
-            <p data-i18n="landing.faq.a1">Токены поверхностей хранятся зашифрованными (AES-GCM) под ключом, который лежит только на сервере, и после сохранения в кабинете не показываются. Заменить токен можно в любой момент из кабинета.</p>
-          </div>
-          <div class="landing-faq-item">
-            <h3 data-i18n="landing.faq.q2">Кому принадлежат тексты и обложки?</h3>
-            <p data-i18n="landing.faq.a2">Тексты и обложки, одобренные вашим редактором, принадлежат вам. Мы не используем их для других редакций и не публикуем от своего имени.</p>
-          </div>
-          <div class="landing-faq-item">
-            <h3 data-i18n="landing.faq.q3">Что будет, если редактор не нажал «Одобрить» к времени выхода?</h3>
-            <p data-i18n="landing.faq.a3">Ничего не выходит: без одобрения материал остаётся на столе, а канал молчит. Одобрить его можно позже — пост уйдёт следующим окном расписания или вручную.</p>
-          </div>
-          <div class="landing-faq-item">
-            <h3 data-i18n="landing.faq.q4">Можно ли задать свои источники и нишу?</h3>
-            <p data-i18n="landing.faq.a4">Да, источники и нишу настраиваем под вашу отрасль при подключении; самостоятельной настройки источников в кабинете пока нет. Список источников обсуждаем на старте пилота.</p>
-          </div>
-          <div class="landing-faq-item">
-            <h3 data-i18n="landing.faq.q5">Сколько это стоит?</h3>
-            <p data-i18n="landing.faq.a5">Условия фиксируем в пилоте: пилот бесплатный, без карты, тарифы — по запросу. Цифры появятся после первых пилотов.</p>
-          </div>
-          <div class="landing-faq-item">
-            <h3 data-i18n="landing.faq.q6">Как отключиться и удалить данные?</h3>
-            <p data-i18n="landing.faq.a6">Напишите на ящик из футера: учётную запись отключим, заявку и данные удалим в течение десяти дней. Одобренные тексты и обложки остаются у вас.</p>
-          </div>
-          <div class="landing-faq-item">
-            <h3 data-i18n="landing.faq.q7">В какие каналы публикуется?</h3>
-            <p data-i18n="landing.faq.a7">Сейчас — сайт и канал MAX; Telegram и Дзен подключаем на пилоте по запросу. Воскресный дайджест выходит туда же.</p>
-          </div>
-          <div class="landing-faq-item">
-            <h3 data-i18n="landing.faq.q8">На каких моделях пишутся тексты?</h3>
-            <p data-i18n="landing.faq.a8">Тексты пишут DeepSeek и GigaChat, обложки — Alice AI ART; каждый пост одобряет редактор-человек. Профиль генерации выбирает редакция из готовых пресетов.</p>
-          </div>
+          <details class="landing-faq-item">
+            <summary>
+              <span class="landing-faq-question" data-i18n="landing.faq.q1">Где хранятся токены моего канала?</span>
+              <svg class="landing-faq-chevron" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            </summary>
+            <p class="landing-faq-answer" data-i18n="landing.faq.a1">Токены поверхностей хранятся зашифрованными (AES-GCM) под ключом, который лежит только на сервере, и после сохранения в кабинете не показываются. Заменить токен можно в любой момент из кабинета.</p>
+          </details>
+          <details class="landing-faq-item">
+            <summary>
+              <span class="landing-faq-question" data-i18n="landing.faq.q2">Кому принадлежат тексты и обложки?</span>
+              <svg class="landing-faq-chevron" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            </summary>
+            <p class="landing-faq-answer" data-i18n="landing.faq.a2">Тексты и обложки, одобренные вашим редактором, принадлежат вам. Мы не используем их для других редакций и не публикуем от своего имени.</p>
+          </details>
+          <details class="landing-faq-item">
+            <summary>
+              <span class="landing-faq-question" data-i18n="landing.faq.q3">Что будет, если редактор не нажал «Одобрить» к времени выхода?</span>
+              <svg class="landing-faq-chevron" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            </summary>
+            <p class="landing-faq-answer" data-i18n="landing.faq.a3">Ничего не выходит: без одобрения материал остаётся на столе, а канал молчит. Одобрить его можно позже — пост уйдёт следующим окном расписания или вручную.</p>
+          </details>
+          <details class="landing-faq-item">
+            <summary>
+              <span class="landing-faq-question" data-i18n="landing.faq.q4">Можно ли задать свои источники и нишу?</span>
+              <svg class="landing-faq-chevron" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            </summary>
+            <p class="landing-faq-answer" data-i18n="landing.faq.a4">Да, источники и нишу настраиваем под вашу отрасль при подключении; самостоятельной настройки источников в кабинете пока нет. Список источников обсуждаем на старте пилота.</p>
+          </details>
+          <details class="landing-faq-item">
+            <summary>
+              <span class="landing-faq-question" data-i18n="landing.faq.q5">Сколько это стоит?</span>
+              <svg class="landing-faq-chevron" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            </summary>
+            <p class="landing-faq-answer" data-i18n="landing.faq.a5">Условия фиксируем в пилоте: пилот бесплатный, без карты, тарифы — по запросу. Цифры появятся после первых пилотов.</p>
+          </details>
+          <details class="landing-faq-item">
+            <summary>
+              <span class="landing-faq-question" data-i18n="landing.faq.q6">Как отключиться и удалить данные?</span>
+              <svg class="landing-faq-chevron" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            </summary>
+            <p class="landing-faq-answer" data-i18n="landing.faq.a6">Напишите на ящик из футера: учётную запись отключим, заявку и данные удалим в течение десяти дней. Одобренные тексты и обложки остаются у вас.</p>
+          </details>
+          <details class="landing-faq-item">
+            <summary>
+              <span class="landing-faq-question" data-i18n="landing.faq.q7">В какие каналы публикуется?</span>
+              <svg class="landing-faq-chevron" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            </summary>
+            <p class="landing-faq-answer" data-i18n="landing.faq.a7">Сейчас — сайт и канал MAX; Telegram и Дзен подключаем на пилоте по запросу. Воскресный дайджест выходит туда же.</p>
+          </details>
+          <details class="landing-faq-item">
+            <summary>
+              <span class="landing-faq-question" data-i18n="landing.faq.q8">На каких моделях пишутся тексты?</span>
+              <svg class="landing-faq-chevron" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            </summary>
+            <p class="landing-faq-answer" data-i18n="landing.faq.a8">Тексты пишут DeepSeek и GigaChat, обложки — Alice AI ART; каждый пост одобряет редактор-человек. Профиль генерации выбирает редакция из готовых пресетов.</p>
+          </details>
         </div>
       </section>
 
-      <!-- 11. The form. Above the fold on a phone: heading, name, e-mail,
-           interest, consent and the one filled button; the rest under <details>.
-           `novalidate`: the script checks the two required fields and the
-           consent before any request; for everything else the API's 422 is
-           the validator, and the page marks the fields it names. The
-           honeypot `website` is off-screen, not
-           display:none, so a bot that reads computed styles still fills it. -->
-      <section class="landing-card landing-form-card" id="lead" aria-labelledby="leadTitle">
-        <h2 id="leadTitle" data-i18n="landing.form.h2">Оставить заявку на пилот</h2>
-        <p class="landing-lead" data-i18n="landing.form.lead">Два обязательных поля и согласие. Обычно отвечаем в течение рабочего дня.</p>
-        <form id="leadForm" class="lead-form" data-consent-version="2026-10-01" novalidate>
-          <div id="leadFields" class="lead-fields">
-            <div class="auth-field">
-              <label for="leadName" data-i18n="landing.form.name">Имя</label>
-              <input class="auth-input" id="leadName" name="name" type="text" autocomplete="name" maxlength="120" />
-              <p class="lead-error" id="leadError-name" hidden data-i18n="landing.form.error.name">Укажите имя: от 2 до 120 знаков.</p>
-            </div>
-            <div class="auth-field">
-              <label for="leadEmail" data-i18n="landing.form.email">Рабочий e-mail</label>
-              <input class="auth-input" id="leadEmail" name="email" type="email" autocomplete="email" inputmode="email" maxlength="320" />
-              <p class="lead-error" id="leadError-email" hidden data-i18n="landing.form.error.email">Укажите рабочий e-mail в формате name@company.ru.</p>
-            </div>
-            <div class="auth-field">
-              <label for="leadInterest" data-i18n="landing.form.interest">Что интересует</label>
-              <select class="auth-input" id="leadInterest" name="interest">
-                <option value="pilot" data-i18n="landing.form.interest.pilot">Пилот на две недели</option>
-                <option value="editorial" data-i18n="landing.form.interest.editorial">Тариф «Редакция»</option>
-                <option value="agency" data-i18n="landing.form.interest.agency">Тариф «Агентство»</option>
-                <option value="other" data-i18n="landing.form.interest.other">Другое</option>
-              </select>
-              <p class="lead-error" id="leadError-interest" hidden data-i18n="landing.form.error.interest">Выберите один из вариантов.</p>
-            </div>
-            <div class="lead-consent">
-              <input type="checkbox" id="leadConsent" name="consent" value="true" />
-              <label for="leadConsent" data-i18n="landing.form.consent">Даю согласие на обработку персональных данных (имя, компания, e-mail, телефон, сообщение) для ответа на заявку и обсуждения условий сотрудничества, в том числе на их передачу через почтовый сервис Gmail (Google LLC, США).</label>
-              <a class="lead-consent-link" href="/privacy/" data-i18n="landing.form.consentLink">Политика обработки персональных данных</a>
-              <p class="lead-error" id="leadError-consent" hidden data-i18n="landing.form.error.consent">Без согласия на обработку данных заявку принять не можем.</p>
-            </div>
-            <label class="lead-hp-wrap" aria-hidden="true">
-              <span data-i18n="landing.form.hp">Не заполняйте это поле</span>
-              <input type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" class="lead-hp" />
-            </label>
-            <details class="lead-details">
-              <summary data-i18n="landing.form.more">Подробнее о себе (необязательно)</summary>
-              <div class="lead-more">
-                <div class="auth-field">
-                  <label for="leadCompany" data-i18n="landing.form.company">Компания</label>
-                  <input class="auth-input" id="leadCompany" name="company" type="text" autocomplete="organization" maxlength="160" />
-                  <p class="lead-error" id="leadError-company" hidden data-i18n="landing.form.error.company">Название компании — до 160 знаков.</p>
-                </div>
-                <div class="auth-field">
-                  <label for="leadPhone" data-i18n="landing.form.phone">Телефон</label>
-                  <input class="auth-input" id="leadPhone" name="phone" type="tel" autocomplete="tel" inputmode="tel" maxlength="40" />
-                  <p class="lead-error" id="leadError-phone" hidden data-i18n="landing.form.error.phone">Телефон: цифры, пробелы, скобки, дефис и плюс, от 6 до 40 знаков.</p>
-                </div>
-                <div class="auth-field">
-                  <label for="leadMessage" data-i18n="landing.form.message">Сообщение</label>
-                  <textarea class="auth-input lead-textarea" id="leadMessage" name="message" rows="4" maxlength="2000" data-i18n-placeholder="landing.form.messagePlaceholder" placeholder="Какая ниша, какой канал, когда хотите начать"></textarea>
-                  <p class="lead-error" id="leadError-message" hidden data-i18n="landing.form.error.message">Сообщение — до 2000 знаков.</p>
-                </div>
-              </div>
-            </details>
-            <button class="btn approve lead-submit" id="leadSubmit" type="submit" data-i18n="landing.form.submit">Отправить заявку</button>
-          </div>
-          <div id="leadStatus" class="lead-status" aria-live="polite">
-            <p id="leadStatusSending" hidden data-i18n="landing.form.status.sending">Отправляем заявку…</p>
-            <p id="leadStatusSent" hidden data-i18n="landing.form.status.sent">Заявка получена, обычно отвечаем в течение рабочего дня.</p>
-            <p id="leadStatusFailed" hidden data-i18n="landing.form.status.failed">Не удалось отправить заявку. Проверьте связь и попробуйте ещё раз — поля мы сохранили. Или напишите на ainewsdesk4u@gmail.com.</p>
-            <p id="leadStatusThrottled" hidden data-i18n="landing.form.status.throttled">Слишком много попыток. Подождите немного и отправьте снова.</p>
-            <p id="leadStatusOffline" hidden data-i18n="landing.form.status.offline">Нет соединения с сетью. Поля сохранены — отправьте, когда связь появится.</p>
-            <p id="leadStatusDisabled" hidden data-i18n="landing.form.status.disabled">Приём заявок через форму сейчас выключен. Напишите нам на ainewsdesk4u@gmail.com.</p>
-          </div>
-        </form>
-        <div id="leadFallback" class="lead-fallback" hidden>
-          <p data-i18n="landing.form.fallbackText">Форма недоступна. Напишите нам:</p>
-          <a class="lead-fallback-link" href="mailto:ainewsdesk4u@gmail.com" data-i18n="landing.form.fallbackLink">ainewsdesk4u@gmail.com</a>
+      <!-- 11. The call to action. Both buttons open the application form in a
+           dialog (`#leadDialog` below); without a script they land here, and
+           the mailbox stands in for the form. -->
+      <section class="landing-card landing-cta" id="lead" aria-labelledby="leadTitle">
+        <h2 id="leadTitle" data-i18n="landing.cta.h2">Начнём с пилота</h2>
+        <p class="landing-lead" data-i18n="landing.cta.lead">Оставьте имя и электронную почту — обычно отвечаем в течение рабочего дня. Пилот — две недели, бесплатно, без карты.</p>
+        <div class="landing-actions">
+          <a class="btn landing-primary" href="#lead" data-lead-open="other" data-i18n="landing.cta.button">Оставить заявку</a>
+          <a class="btn tonal" href="#lead" data-lead-open="pilot" data-i18n="landing.cta.pilot">Записаться на пилот</a>
         </div>
         <noscript>
-          <p class="lead-fallback" data-i18n="landing.form.noscript">Без JavaScript форма не работает. Напишите нам: ainewsdesk4u@gmail.com</p>
+          <p class="lead-fallback"><span data-i18n="landing.form.noscript">Без JavaScript форма не работает. Напишите нам:</span> <a class="lead-fallback-link" href="mailto:ainewsdesk4u@gmail.com">ainewsdesk4u@gmail.com</a></p>
         </noscript>
       </section>
     </main>
   </div>
 
-  <!-- The cookie notice is a static block above the footer, never fixed:
-       it takes no screen away from the form and stays visible without JS. -->
+  <!-- The application form (owner, 2026-09-25): four fields -- first name and
+       e-mail required, last name and phone optional -- in a modal dialog that
+       every call to action opens; the button that opened it sets `interest`
+       and the title. The dialog is the console's (`.auth-dialog`, guide §7.8).
+       `novalidate`: the script checks the required fields, the phone and the
+       consent before any request; for everything else the API's 422 is the
+       validator, and the dialog marks the fields it names. The honeypot
+       `website` is off-screen, not display:none, so a bot that reads computed
+       styles still fills it. -->
+  <dialog class="auth-dialog lead-dialog" id="leadDialog" aria-labelledby="leadDialogTitle">
+    <div class="auth-box lead-box">
+      <div class="auth-dialog-head">
+        <h2 class="auth-dialog-title" id="leadDialogTitle"><span id="leadTitleOther" data-i18n="landing.form.titleOther">Оставить заявку</span><span id="leadTitlePilot" hidden data-i18n="landing.form.titlePilot">Записаться на пилот</span></h2>
+        <button class="auth-close" id="leadCloseBtn" type="button" data-i18n-aria="landing.form.close" aria-label="Закрыть">&times;</button>
+      </div>
+      <form id="leadForm" class="lead-form" data-consent-version="2026-10-01" novalidate>
+        <input type="hidden" name="interest" value="other" />
+        <div id="leadFields" class="lead-fields">
+          <p class="lead-intro" data-i18n="landing.form.lead">Имя и электронная почта — обязательно, фамилия и телефон — по желанию. Обычно отвечаем в течение рабочего дня.</p>
+          <div class="lead-name-row">
+            <div class="auth-field">
+              <label for="leadFirstName" data-i18n="landing.form.firstName">Имя</label>
+              <input class="auth-input" id="leadFirstName" name="first_name" type="text" autocomplete="given-name" maxlength="80" required />
+              <p class="lead-error" id="leadError-first_name" hidden data-i18n="landing.form.error.first_name">Укажите имя — до 80 знаков.</p>
+            </div>
+            <div class="auth-field">
+              <label for="leadLastName" data-i18n="landing.form.lastName">Фамилия (необязательно)</label>
+              <input class="auth-input" id="leadLastName" name="last_name" type="text" autocomplete="family-name" maxlength="80" />
+              <p class="lead-error" id="leadError-last_name" hidden data-i18n="landing.form.error.last_name">Фамилия — до 80 знаков.</p>
+            </div>
+          </div>
+          <div class="auth-field">
+            <label for="leadEmail" data-i18n="landing.form.email">Электронная почта</label>
+            <input class="auth-input" id="leadEmail" name="email" type="email" autocomplete="email" inputmode="email" maxlength="320" required />
+            <p class="lead-error" id="leadError-email" hidden data-i18n="landing.form.error.email">Укажите электронную почту в формате name@company.ru.</p>
+          </div>
+          <div class="auth-field">
+            <label for="leadPhone" data-i18n="landing.form.phone">Телефон (необязательно)</label>
+            <input class="auth-input" id="leadPhone" name="phone" type="tel" autocomplete="tel" inputmode="tel" maxlength="40" />
+            <p class="lead-error" id="leadError-phone" hidden data-i18n="landing.form.error.phone">Телефон: цифры, пробелы, скобки, дефис и плюс, от 6 до 40 знаков.</p>
+          </div>
+          <div class="lead-consent">
+            <input type="checkbox" id="leadConsent" name="consent" value="true" />
+            <label for="leadConsent" data-i18n="landing.form.consent">Даю согласие на обработку персональных данных (имя, фамилия, электронная почта, телефон) для ответа на заявку и обсуждения условий сотрудничества, в том числе на их передачу через почтовый сервис Gmail (Google LLC, США).</label>
+            <a class="lead-consent-link" href="/privacy/" data-localized-href target="_blank" rel="noopener" data-i18n="landing.form.consentLink">Политика обработки персональных данных</a>
+            <p class="lead-error" id="leadError-consent" hidden data-i18n="landing.form.error.consent">Без согласия на обработку данных заявку принять не можем.</p>
+          </div>
+          <label class="lead-hp-wrap" aria-hidden="true">
+            <span data-i18n="landing.form.hp">Не заполняйте это поле</span>
+            <input type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" class="lead-hp" />
+          </label>
+          <button class="btn approve lead-submit" id="leadSubmit" type="submit" data-i18n="landing.form.submit">Отправить заявку</button>
+        </div>
+        <div id="leadStatus" class="lead-status" aria-live="polite">
+          <p id="leadStatusSending" hidden data-i18n="landing.form.status.sending">Отправляем заявку…</p>
+          <p id="leadStatusSent" hidden data-i18n="landing.form.status.sent">Заявка получена, обычно отвечаем в течение рабочего дня.</p>
+          <p id="leadStatusFailed" hidden data-i18n="landing.form.status.failed">Не удалось отправить заявку. Проверьте связь и попробуйте ещё раз — поля мы сохранили. Или напишите на ainewsdesk4u@gmail.com.</p>
+          <p id="leadStatusThrottled" hidden data-i18n="landing.form.status.throttled">Слишком много попыток. Подождите немного и отправьте снова.</p>
+          <p id="leadStatusOffline" hidden data-i18n="landing.form.status.offline">Нет соединения с сетью. Поля сохранены — отправьте, когда связь появится.</p>
+          <p id="leadStatusDisabled" hidden data-i18n="landing.form.status.disabled">Приём заявок через форму сейчас выключен. Напишите нам на ainewsdesk4u@gmail.com.</p>
+        </div>
+        <button class="btn tonal lead-done" id="leadDoneBtn" type="button" hidden aria-describedby="leadStatusSent" data-i18n="landing.form.done">Готово</button>
+      </form>
+      <div id="leadFallback" class="lead-fallback" hidden>
+        <p data-i18n="landing.form.fallbackText">Форма недоступна. Напишите нам:</p>
+        <a class="lead-fallback-link" href="mailto:ainewsdesk4u@gmail.com" data-i18n="landing.form.fallbackLink">ainewsdesk4u@gmail.com</a>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- The cookie notice is a static block above the footer, never fixed: it
+       covers none of the calls to action and stays visible without JS. -->
   <aside class="cookie-notice" id="cookieNotice" aria-labelledby="cookieNoticeText">
     <p>
       <span id="cookieNoticeText" data-i18n="landing.cookie.text">Сайт использует cookie и Яндекс.Метрику, чтобы считать посещения. Продолжая пользоваться сайтом, вы соглашаетесь с этим.</span>
-      <a class="cookie-notice-link" href="/privacy/" data-i18n="landing.cookie.link">Подробнее в политике</a>
+      <a class="cookie-notice-link" href="/privacy/" data-localized-href data-i18n="landing.cookie.link">Подробнее в политике</a>
     </p>
     <button class="btn tonal cookie-notice-btn" id="cookieAccept" type="button" data-i18n="landing.cookie.accept">Понятно</button>
   </aside>
@@ -448,9 +487,9 @@
   <footer class="site-footer landing-footer">
     <p data-i18n="landing.footer.operator">Оператор персональных данных — физическое лицо. Обращения: ainewsdesk4u@gmail.com</p>
     <nav class="footer-links" data-i18n-aria="landing.footer.linksAria" aria-label="Ссылки сайта">
-      <a href="/" data-i18n="landing.footer.home">Лента новостей</a>
-      <a href="/privacy/" data-i18n="landing.footer.privacy">Политика обработки персональных данных</a>
-      <a href="/#login" data-i18n="landing.footer.signIn">Вход для редакции</a>
+      <a href="/" data-localized-href data-i18n="landing.footer.home">Лента новостей</a>
+      <a href="/privacy/" data-localized-href data-i18n="landing.footer.privacy">Политика обработки персональных данных</a>
+      <a href="/#login" data-localized-href data-i18n="landing.footer.signIn">Вход для редакции</a>
     </nav>
   </footer>
   <script src="/landing.js"></script>

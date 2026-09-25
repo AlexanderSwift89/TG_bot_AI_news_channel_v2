@@ -77,6 +77,8 @@ PUBLIC_PATHS = frozenset(
         "/en/business/",
         "/privacy",
         "/privacy/",
+        "/en/privacy",
+        "/en/privacy/",
         "/landing.css",
         "/landing.js",
         "/og-business.png",
@@ -121,7 +123,7 @@ def classify(method: str, path: str) -> str:
 
 def test_every_route_is_classified() -> None:
     """A route with no kind is a route nobody decided about. The service has
-    159; a new one names its kind in the commit that adds it."""
+    161; a new one names its kind in the commit that adds it."""
 
     settings_free_app = _app()
     unclassified = sorted(
@@ -148,7 +150,8 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # (`presale-landing-leads-v1`).
         # 45 with the six page routes, two assets and the preview of the pre-sale.
         # 46 with the switch of the page as the pages read it.
-        PUBLIC: 46,
+        # 48 with the English edition of the policy, `/en/privacy` and `/en/privacy/`.
+        PUBLIC: 48,
         # `/api/security/*`: the asker's own sessions, password, 2FA, journal.
         ACCOUNT: 12,
         # `/api/admin/*`: accounts, roles, the service-wide session history,
@@ -162,7 +165,7 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # 72 with the automation flag of a desk's day, 73 with its budget.
         OWNED: 73,
     }
-    assert sum(counted.values()) == 159
+    assert sum(counted.values()) == 161
 
 
 def test_every_owned_route_carries_a_role_gate() -> None:

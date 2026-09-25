@@ -88,8 +88,9 @@ def test_only_a_named_administrator_reaches_the_desk(app, admin, moderator, sett
     assert service.db.find_lead("lead-1") is not None
 
 
-def test_the_desk_stays_open_while_the_intake_is_switched_off(admin, settings, service) -> None:
-    assert settings.leads_enabled is False, "the fixture app has the intake off"
+def test_the_desk_stays_open_while_the_intake_is_switched_off(admin, app, service) -> None:
+    # The page is off by default (`app/landing.py`), so the intake is closed.
+    assert TestClient(app).get("/api/public/landing").json()["leads_enabled"] is False
     _lead(service, "lead-1")
 
     listed = admin.get("/api/admin/leads")

@@ -131,11 +131,14 @@ Canonical Stage 1 API:
 - `GET|POST /api/admin/*` - administrator-only access management: account list, invitations,
   role changes, disabling an account, ending someone's sessions, and the service-wide journal.
 - `POST /api/public/leads` - an application from the landing page (`presale-landing-leads-v1`):
-  consent required, honeypot, per-address throttle and a service-wide hourly ceiling, a repeat
-  from the same contact merged into its row; always `202 {"status":"accepted"}`; `404` while
-  `LEADS_ENABLED` is off. `GET|PATCH|DELETE /api/admin/leads[/{lead_id}]` - the administrator's
-  desk for applications (list, status with a closing reason and a note, deletion), open
-  regardless of the switch.
+  `first_name` and `email` required, `last_name` and `phone` optional, `interest` named by the
+  button that opened the form (`pilot` or `other`), consent required; honeypot, per-address
+  throttle and a service-wide hourly ceiling, a repeat from the same contact merged into its row;
+  always `202 {"status":"accepted"}`, and every accepted application is mailed to
+  `LEADS_NOTIFY_EMAIL` (`ainewsdesk4u@gmail.com` by default) with the applicant as `Reply-To`;
+  `404` while the page is off or `LEADS_ENABLED=false`. `GET|PATCH|DELETE
+  /api/admin/leads[/{lead_id}]` - the administrator's desk for applications (list, status with a
+  closing reason and a note, deletion), open regardless of the switch.
 - `GET /api/public/landing` - whether the «Для бизнеса» page is on and the intake open
   (`{"enabled", "leads_enabled"}`, `no-store`), read by every page of the site on load.
   `GET|PUT /api/admin/landing` - the administrator's switch of the page, off by default; while it

@@ -42,12 +42,13 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   `_tick_for_owner`, `owner_generation(owner)`. Термины владельца —
   `openspec/specs/glossary-identifiers-and-keys.md`.
   Предпродажа (`presale-landing-leads-v1`): `app/leads.py` — словарь, троттл, приём заявки, письмо;
-  `app/api/leads.py` — `POST /api/public/leads` под флагом `LEADS_ENABLED` (гейты — `Depends` на
-  маршруте, чтобы ответить раньше 422) и стол администратора; `app/landing.py` — переключатель
-  страницы (`runtime_settings.landing_enabled`, копия в памяти, по умолчанию выключено; страницы
-  спрашивают `GET /api/public/landing`, приём закрыт, пока страница выключена); страницы `app/static/business/`,
-  `privacy/` — строки таблицы `PAGES` в `scripts/build_frontend.py`, словарь `landing.i18n.js`
-  (листовые `data-i18n`, в артефакт не выкладывается), `landing.js` без `app.js`.
+  `app/api/leads.py` — `POST /api/public/leads` (гейты — `Depends` на маршруте, чтобы ответить
+  раньше 422; `LEADS_ENABLED=false` — жёсткое выключение) и стол администратора; `app/landing.py` —
+  переключатель страницы (`runtime_settings.landing_enabled`, копия в памяти, по умолчанию выключено;
+  страницы спрашивают `GET /api/public/landing`, приём закрыт, пока страница выключена; флага формы в
+  сборке нет); страницы `app/static/business/`, `privacy/` с английскими изданиями — строки таблицы
+  `PAGES` в `scripts/build_frontend.py`, словарь `landing.i18n.js` (листовые `data-i18n`, в артефакт
+  не выкладывается; ссылка на страницу сайта — с `data-localized-href`), `landing.js` без `app.js`.
   Прогресс длительных задач — `job_progress.py` (реестр в памяти, отчёт стадий из `_log_prompt`,
   `GET /api/moderation/jobs/*`); визуальные правила кабинета — `docs/design/material-guide.ru.md`.
 - Замки: `db.lock` — только база; `generation_lock` — каждый разговор с моделями (`@generating`,

@@ -74,9 +74,10 @@ def test_the_administrator_turns_the_page_on_and_off(admin, app, service, settin
     assert state["enabled"] is True
     assert state["updated_by"] == f"admin:{settings.moderator_login}"
     assert state["updated_at"]
-    # The intake is the operator's second gate: on the page alone it stays shut.
-    assert state["leads_configured"] is False and state["leads_enabled"] is False
-    assert visitor.get("/api/public/landing").json() == {"enabled": True, "leads_enabled": False}
+    # `LEADS_ENABLED` is on by default (2026-09-25): the page switch alone opens
+    # the form. The server setting stays the hard off (`test_the_server_setting_...`).
+    assert state["leads_configured"] is True and state["leads_enabled"] is True
+    assert visitor.get("/api/public/landing").json() == {"enabled": True, "leads_enabled": True}
     assert admin.get("/api/admin/landing").json() == state
 
     turned_off = admin.put("/api/admin/landing", json={"enabled": False})
@@ -140,3 +141,18 @@ def test_the_desk_stays_open_while_the_page_is_off(admin, service) -> None:
 
     store_landing_enabled(service.db, False, by="test")
     assert admin.get("/api/admin/leads").status_code == 200
+
+
+def test_the_server_setting_keeps_the_intake_shut_whatever_the_page(settings, service, sign_in) -> None:
+    """`LEADS_ENABLED=false` in `.env` is the operator's hard off: the page may be
+    on, the form still does not accept."""
+
+    app = build_app(settings.model_copy(update={"leads_enabled": False}), service)
+    admin = TestClient(app)
+    sign_in(admin, settings.moderator_login, settings.moderator_password)
+
+    state = admin.put("/api/admin/landing", json={"enabled": True}).json()
+
+    assert state["enabled"] is True and state["leads_configured"] is False and state["leads_enabled"] is False
+    visitor = TestClient(app, client=("203.0.113.44", 1))
+    assert visitor.post("/api/public/leads", json=APPLICATION).status_code == 404

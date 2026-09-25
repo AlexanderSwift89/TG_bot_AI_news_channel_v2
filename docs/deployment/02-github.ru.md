@@ -62,10 +62,10 @@ Yandex Cloud ВМ и выкладывает frontend на REG.RU.
 Кнопка Yandex ID на статическом сайте включается отдельной переменной
 `PRODUCTION_YANDEX_LOGIN_ENABLED` — см. [06-access-manual-setup.ru.md](06-access-manual-setup.ru.md).
 
-`PRODUCTION_LEADS_ENABLED` — форма заявок на `/business/` (`presale-landing-leads-v1`). Не задана
-или `false` — страница показывает почтовый ящик вместо формы. Ставится в `true` на релизе R3
-одновременно с `LEADS_ENABLED=true` в `.env` на ВМ, одним деплоем
-([deployment-guide.ru.md](deployment-guide.ru.md) §7.1).
+Переменной для формы заявок на `/business/` нет: страницы спрашивают сервис при каждой загрузке, а
+приём включают страница в кабинете и `LEADS_ENABLED` в `.env` на ВМ
+([deployment-guide.ru.md](deployment-guide.ru.md) §7.1). Оставшуюся от прежних релизов
+`PRODUCTION_LEADS_ENABLED` workflow не читает — её можно удалить.
 Публичный smoke сравнивает её с `yandexLoginEnabled` в `runtime-config.js`.
 
 **Проверка.** В таблице Variables ровно четыре строки с ожидаемыми значениями.

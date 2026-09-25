@@ -9,11 +9,14 @@
   <meta name="robots" content="index, follow, max-image-preview:large" />
   <title>Политика обработки персональных данных — AI News Desk</title>
   <link rel="canonical" href="https://ainewsdesk.ru/privacy/" />
+  <link rel="alternate" hreflang="ru" href="https://ainewsdesk.ru/privacy/" />
+  <link rel="alternate" hreflang="en" href="https://ainewsdesk.ru/en/privacy/" />
+  <link rel="alternate" hreflang="x-default" href="https://ainewsdesk.ru/privacy/" />
   <meta property="og:locale" content="ru_RU" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="AI News Desk" />
   <meta property="og:title" content="Политика обработки персональных данных — AI News Desk" />
-  <meta property="og:description" content="Оператор, цели, состав данных, сроки хранения, права субъекта и порядок отзыва согласия на сайте ainewsdesk.ru." />
+  <meta property="og:description" content="Политика обработки персональных данных сайта ainewsdesk.ru: оператор, цели, состав данных, сроки хранения, права субъекта и порядок отзыва согласия." />
   <meta property="og:url" content="https://ainewsdesk.ru/privacy/" />
   <meta property="og:image" content="https://ainewsdesk.ru/icon-512.png" />
   <meta property="og:image:width" content="512" />
@@ -21,7 +24,7 @@
   <meta property="og:image:alt" content="Логотип AI News Desk" />
   <meta name="twitter:card" content="summary" />
   <meta name="twitter:title" content="Политика обработки персональных данных — AI News Desk" />
-  <meta name="twitter:description" content="Оператор, цели, состав данных, сроки хранения, права субъекта и порядок отзыва согласия на сайте ainewsdesk.ru." />
+  <meta name="twitter:description" content="Политика обработки персональных данных сайта ainewsdesk.ru: оператор, цели, состав данных, сроки хранения, права субъекта и порядок отзыва согласия." />
   <meta name="twitter:image" content="https://ainewsdesk.ru/icon-512.png" />
   <link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192" />
   <link rel="icon" href="/favicon.ico" type="image/x-icon" />
@@ -56,106 +59,108 @@
       />
     </div>
   </noscript>
-  <a class="skip-link" href="#main">К содержанию</a>
+  <a class="skip-link" href="#main" data-i18n="landing.nav.skip">К содержанию</a>
   <div class="container policy">
+    <!-- The English edition (`/en/privacy/`) is derived by the build from the
+         keys of `landing.i18n.js`, like the offer page: every text below is
+         a leaf, and a sentence with a link in it is two elements. Links marked
+         `data-localized-href` lead to the edition of the reader's language. -->
     <header class="topbar">
-      <a class="brand" href="/">AI News Desk</a>
-      <p class="chip"><span class="dot" aria-hidden="true"></span><span>Политика</span></p>
+      <a class="brand" href="/" data-localized-href>AI News Desk</a>
+      <p class="chip"><span class="dot" aria-hidden="true"></span><span data-i18n="privacy.nav.chip">Политика</span></p>
+      <div class="lang-switch" role="group" data-i18n-aria="landing.nav.langAria" aria-label="Язык страницы">
+        <a class="lang-btn" href="/privacy/" hreflang="ru" lang="ru" data-lang="ru">RU</a>
+        <a class="lang-btn" href="/en/privacy/" hreflang="en" lang="en" data-lang="en">EN</a>
+      </div>
     </header>
 
     <!-- `data-policy-version` equals the `data-consent-version` of the lead
          form on `/business/`; the build's test keeps the two the same. -->
     <main id="main" class="policy-main" data-policy-version="2026-10-01">
       <section class="policy-card" aria-labelledby="policyTitle">
-        <h1 id="policyTitle">Политика обработки персональных данных</h1>
-        <p class="policy-version">Редакция от 1 октября 2026 года. Действует для сайта ainewsdesk.ru и его страниц, включая кабинет редакции и форму заявки.</p>
+        <h1 id="policyTitle" data-i18n="privacy.h1">Политика обработки персональных данных</h1>
+        <p class="policy-version" data-i18n="privacy.version">Редакция от 1 октября 2026 года. Действует для сайта ainewsdesk.ru и его страниц, включая кабинет редакции и форму заявки.</p>
+        <p class="policy-version" data-i18n="privacy.languages">Политика опубликована на русском и английском языках; при расхождении текстов действует русская редакция.</p>
       </section>
 
       <section class="policy-card" id="operator" aria-labelledby="operatorTitle">
-        <h2 id="operatorTitle">1. Оператор</h2>
-        <p>Оператор персональных данных — физическое лицо. Оператор самостоятельно определяет цели и состав обрабатываемых данных и отвечает за их защиту.</p>
-        <p>Обращения по вопросам персональных данных принимаются по электронной почте <a href="mailto:ainewsdesk4u@gmail.com">ainewsdesk4u@gmail.com</a>. Обычно отвечаем в течение рабочего дня.</p>
+        <h2 id="operatorTitle" data-i18n="privacy.operator.h2">1. Оператор</h2>
+        <p data-i18n="privacy.operator.text">Оператор персональных данных — физическое лицо. Оператор самостоятельно определяет цели и состав обрабатываемых данных и отвечает за их защиту.</p>
+        <p><span data-i18n="privacy.operator.contact">Обращения по вопросам персональных данных принимаются по электронной почте:</span> <a href="mailto:ainewsdesk4u@gmail.com">ainewsdesk4u@gmail.com</a></p>
+        <p data-i18n="privacy.operator.reply">Обычно отвечаем в течение рабочего дня.</p>
       </section>
 
       <section class="policy-card" id="purposes" aria-labelledby="purposesTitle">
-        <h2 id="purposesTitle">2. Цели обработки</h2>
+        <h2 id="purposesTitle" data-i18n="privacy.purposes.h2">2. Цели обработки</h2>
         <ul>
-          <li>Ответ на заявку, оставленную через форму на странице <a href="/business/">/business/</a>, и обсуждение условий сотрудничества.</li>
-          <li>Предоставление доступа к кабинету редакции: создание учётной записи, вход, защита учётной записи.</li>
-          <li>Обеспечение безопасности сервиса: выявление злоупотреблений, ограничение частоты запросов, журнал событий безопасности.</li>
-          <li>Сбор обезличенной статистики посещений сайта.</li>
+          <li data-i18n="privacy.purposes.item1">Ответ на заявку, оставленную через форму на странице «Для бизнеса», и обсуждение условий сотрудничества.</li>
+          <li data-i18n="privacy.purposes.item2">Предоставление доступа к кабинету редакции: создание учётной записи, вход, защита учётной записи.</li>
+          <li data-i18n="privacy.purposes.item3">Обеспечение безопасности сервиса: выявление злоупотреблений, ограничение частоты запросов, журнал событий безопасности.</li>
+          <li data-i18n="privacy.purposes.item4">Сбор обезличенной статистики посещений сайта.</li>
         </ul>
       </section>
 
       <section class="policy-card" id="data" aria-labelledby="dataTitle">
-        <h2 id="dataTitle">3. Состав данных</h2>
-        <p>Форма заявки: имя, рабочий e-mail, название компании, телефон и текст сообщения (три последних — по желанию); выбранный интерес; язык страницы и адрес страницы, с которой отправлена заявка; параметры кампании (UTM) из адреса страницы; IP-адрес и строка user-agent браузера в момент отправки.</p>
-        <p>Кабинет редакции: логин, e-mail, IP-адрес и user-agent при входе и действиях с учётной записью; журнал событий безопасности.</p>
-        <p>Статистика: cookie и технические данные, которые собирает Яндекс Метрика (см. раздел 7). Запись действий посетителя (вебвизор) выключена на всех страницах; карта кликов включена только на ленте новостей, на странице предложения и на этой странице она выключена.</p>
-        <p>Мы не запрашиваем и не обрабатываем специальные категории персональных данных.</p>
+        <h2 id="dataTitle" data-i18n="privacy.data.h2">3. Состав данных</h2>
+        <p data-i18n="privacy.data.form">Форма заявки: имя и электронная почта (обязательно), фамилия и телефон (по желанию); кнопка, которой открыта форма («Оставить заявку» или «Записаться на пилот»); язык и адрес страницы, с которой отправлена заявка; параметры кампании (UTM) из адреса страницы; IP-адрес и строка user-agent браузера в момент отправки.</p>
+        <p data-i18n="privacy.data.desk">Кабинет редакции: логин, адрес электронной почты, IP-адрес и user-agent при входе и действиях с учётной записью; журнал событий безопасности.</p>
+        <p data-i18n="privacy.data.stats">Статистика: cookie и технические данные, которые собирает Яндекс Метрика (см. раздел 7). Запись действий посетителя (вебвизор) выключена на всех страницах; карта кликов включена только на ленте новостей, на странице предложения и на этой странице она выключена.</p>
+        <p data-i18n="privacy.data.special">Мы не запрашиваем и не обрабатываем специальные категории персональных данных.</p>
       </section>
 
       <section class="policy-card" id="legal-basis" aria-labelledby="legalTitle">
-        <h2 id="legalTitle">4. Правовое основание</h2>
-        <p>Обработка ведётся на основании согласия субъекта персональных данных — статья 6 часть 1 пункт 1 и статья 9 Федерального закона от 27.07.2006 № 152-ФЗ «О персональных данных». Согласие на обработку данных заявки даётся отметкой в форме; без неё заявка не принимается. Согласие на обработку данных учётной записи даётся при регистрации в кабинете.</p>
+        <h2 id="legalTitle" data-i18n="privacy.basis.h2">4. Правовое основание</h2>
+        <p data-i18n="privacy.basis.text">Обработка ведётся на основании согласия субъекта персональных данных — статья 6 часть 1 пункт 1 и статья 9 Федерального закона от 27.07.2006 № 152-ФЗ «О персональных данных». Согласие на обработку данных заявки даётся отметкой в форме; без неё заявка не принимается. Согласие на обработку данных учётной записи даётся при регистрации в кабинете.</p>
       </section>
 
       <section class="policy-card" id="retention" aria-labelledby="retentionTitle">
-        <h2 id="retentionTitle">5. Сроки хранения</h2>
+        <h2 id="retentionTitle" data-i18n="privacy.retention.h2">5. Сроки хранения</h2>
         <ul>
-          <li>Контактные данные заявки — 12 месяцев с момента последнего обращения или до отзыва согласия, в зависимости от того, что наступит раньше.</li>
-          <li>IP-адрес, user-agent и записи журнала безопасности — 180 дней, после чего удаляются или обезличиваются автоматически.</li>
-          <li>Данные учётной записи кабинета — пока действует учётная запись; после отключения — удаляются в течение десяти дней.</li>
+          <li data-i18n="privacy.retention.item1">Контактные данные заявки — 12 месяцев с момента последнего обращения или до отзыва согласия, в зависимости от того, что наступит раньше.</li>
+          <li data-i18n="privacy.retention.item2">IP-адрес, user-agent и записи журнала безопасности — 180 дней, после чего удаляются или обезличиваются автоматически.</li>
+          <li data-i18n="privacy.retention.item3">Данные учётной записи кабинета — пока действует учётная запись; после отключения — удаляются в течение десяти дней.</li>
         </ul>
       </section>
 
       <section class="policy-card" id="storage" aria-labelledby="storageTitle">
-        <h2 id="storageTitle">6. Где хранятся данные</h2>
-        <p>Запись и хранение данных ведутся на территории Российской Федерации: сервер и база сервиса — в Yandex Cloud, статические страницы сайта — на хостинге REG.RU, уведомления о заявках отправляются через Yandex Cloud Postbox. Данные заявок передаются с сайта на сервер по защищённому соединению (HTTPS) и хранятся в базе сервиса; учётные данные подключённых каналов хранятся в зашифрованном виде.</p>
-        <p>Переписка по заявкам ведётся с адреса ainewsdesk4u@gmail.com: на этот ящик приходит уведомление о новой заявке с её содержанием, с него же отправляется ответ заявителю. Почтовый сервис Gmail принадлежит Google LLC (США), поэтому данные заявки, которые попадают в переписку (имя, e-mail, компания, телефон, текст сообщения), передаются за пределы Российской Федерации — это трансграничная передача персональных данных. Она ведётся на основании согласия, которое даётся в форме заявки, и только для ответа на заявку.</p>
+        <h2 id="storageTitle" data-i18n="privacy.storage.h2">6. Где хранятся данные</h2>
+        <p data-i18n="privacy.storage.text">Запись и хранение данных ведутся на территории Российской Федерации: сервер и база сервиса — в Yandex Cloud, статические страницы сайта — на хостинге REG.RU, уведомления о заявках отправляются через Yandex Cloud Postbox. Данные заявок передаются с сайта на сервер по защищённому соединению (HTTPS) и хранятся в базе сервиса; учётные данные подключённых каналов хранятся в зашифрованном виде.</p>
+        <p data-i18n="privacy.storage.gmail">Переписка по заявкам ведётся с адреса ainewsdesk4u@gmail.com: на этот ящик приходит уведомление о новой заявке с её содержанием, с него же отправляется ответ заявителю. Почтовый сервис Gmail принадлежит Google LLC (США), поэтому данные заявки, которые попадают в переписку (имя, фамилия, электронная почта, телефон), передаются за пределы Российской Федерации — это трансграничная передача персональных данных. Она ведётся на основании согласия, которое даётся в форме заявки, и только для ответа на заявку.</p>
       </section>
 
       <section class="policy-card" id="third-parties" aria-labelledby="thirdTitle">
-        <h2 id="thirdTitle">7. Третьи лица</h2>
-        <p>Для статистики посещений сайт использует сервис Яндекс Метрика (ООО «Яндекс»). Сервис устанавливает cookie и получает технические данные о посещении: адрес страницы, источник перехода, тип устройства и браузера, обезличенный идентификатор посетителя. Данные обрабатываются Яндексом по его условиям использования. Отключить сбор можно средствами браузера — запретом cookie для домена mc.yandex.ru.</p>
-        <p>Для переписки по заявкам используется почтовый сервис Gmail (Google LLC, США): письма с данными заявки хранятся в почтовом ящике оператора у Google и обрабатываются по условиям Google (см. раздел 6).</p>
-        <p>Другим лицам персональные данные не передаются, за исключением случаев, прямо предусмотренных законом.</p>
+        <h2 id="thirdTitle" data-i18n="privacy.third.h2">7. Третьи лица</h2>
+        <p data-i18n="privacy.third.metrika">Для статистики посещений сайт использует сервис Яндекс Метрика (ООО «Яндекс»). Сервис устанавливает cookie и получает технические данные о посещении: адрес страницы, источник перехода, тип устройства и браузера, обезличенный идентификатор посетителя. Данные обрабатываются Яндексом по его условиям использования. Отключить сбор можно средствами браузера — запретом cookie для домена mc.yandex.ru.</p>
+        <p data-i18n="privacy.third.gmail">Для переписки по заявкам используется почтовый сервис Gmail (Google LLC, США): письма с данными заявки хранятся в почтовом ящике оператора у Google и обрабатываются по условиям Google (см. раздел 6).</p>
+        <p data-i18n="privacy.third.none">Другим лицам персональные данные не передаются, за исключением случаев, прямо предусмотренных законом.</p>
       </section>
 
       <section class="policy-card" id="external" aria-labelledby="externalTitle">
-        <h2 id="externalTitle">8. Внешние ресурсы</h2>
-        <p>Шрифты страниц загружаются с серверов Google Fonts. При загрузке страницы браузер посетителя обращается к серверам Google и передаёт им IP-адрес и технические заголовки запроса; персональные данные из форм и кабинета Google не передаются. Если для вас это существенно, используйте блокировку внешних шрифтов в браузере — страницы остаются читаемыми на системных шрифтах.</p>
+        <h2 id="externalTitle" data-i18n="privacy.external.h2">8. Внешние ресурсы</h2>
+        <p data-i18n="privacy.external.text">Шрифты страниц загружаются с серверов Google Fonts. При загрузке страницы браузер посетителя обращается к серверам Google и передаёт им IP-адрес и технические заголовки запроса; персональные данные из форм и кабинета Google не передаются. Если для вас это существенно, используйте блокировку внешних шрифтов в браузере — страницы остаются читаемыми на системных шрифтах.</p>
       </section>
 
       <section class="policy-card" id="rights" aria-labelledby="rightsTitle">
-        <h2 id="rightsTitle">9. Права субъекта и отзыв согласия</h2>
-        <p>Вы вправе получить сведения об обработке своих данных, потребовать их уточнения, блокирования или удаления, а также отозвать согласие в любой момент.</p>
-        <p>Для этого напишите на <a href="mailto:ainewsdesk4u@gmail.com">ainewsdesk4u@gmail.com</a> с адреса, указанного в заявке или учётной записи. Заявка и связанные с ней данные удаляются из кабинета оператора в течение десяти дней с момента получения обращения; учётная запись кабинета отключается и удаляется в тот же срок. Об исполнении мы сообщаем ответным письмом.</p>
-        <p>Отзыв согласия не влияет на законность обработки, выполненной до отзыва.</p>
-      </section>
-
-      <section lang="en" id="summary-en" class="policy-card" aria-labelledby="summaryTitle">
-        <h2 id="summaryTitle">Summary in English</h2>
-        <p>The operator of personal data is a private individual; contact: <a href="mailto:ainewsdesk4u@gmail.com">ainewsdesk4u@gmail.com</a>.</p>
-        <p>Purposes: answering an application left on <a href="/business/">/business/</a> and discussing the terms of cooperation; providing access to the editorial desk; keeping the service secure; anonymous visit statistics.</p>
-        <p>Data: name, work e-mail, company, phone and message from the form, the campaign (UTM) parameters, the IP address and the browser user-agent; login, e-mail, IP address and user-agent of desk accounts; Yandex Metrica cookies.</p>
-        <p>Retention: contact data of an application for 12 months or until consent is withdrawn; IP addresses and the security journal for 180 days. Data is recorded and stored in Russia (Yandex Cloud, REG.RU, Yandex Cloud Postbox). Correspondence about an application goes through the operator's Gmail mailbox (ainewsdesk4u@gmail.com, Google LLC, USA), which is a cross-border transfer of the data in that correspondence, made on the basis of the consent given in the form.</p>
-        <p>To withdraw consent or ask for deletion, write to <a href="mailto:ainewsdesk4u@gmail.com">ainewsdesk4u@gmail.com</a>; the data is deleted within ten days. This summary is for convenience only — the full and binding text of the policy is in Russian above.</p>
+        <h2 id="rightsTitle" data-i18n="privacy.rights.h2">9. Права субъекта и отзыв согласия</h2>
+        <p data-i18n="privacy.rights.text">Вы вправе получить сведения об обработке своих данных, потребовать их уточнения, блокирования или удаления, а также отозвать согласие в любой момент.</p>
+        <p><span data-i18n="privacy.rights.write">Для этого напишите на адрес:</span> <a href="mailto:ainewsdesk4u@gmail.com">ainewsdesk4u@gmail.com</a></p>
+        <p data-i18n="privacy.rights.how">Пишите с адреса, указанного в заявке или учётной записи. Заявка и связанные с ней данные удаляются из кабинета оператора в течение десяти дней с момента получения обращения; учётная запись кабинета отключается и удаляется в тот же срок. Об исполнении мы сообщаем ответным письмом.</p>
+        <p data-i18n="privacy.rights.past">Отзыв согласия не влияет на законность обработки, выполненной до отзыва.</p>
       </section>
 
       <section class="policy-card" id="history" aria-labelledby="historyTitle">
-        <h2 id="historyTitle">История редакций</h2>
+        <h2 id="historyTitle" data-i18n="privacy.history.h2">История редакций</h2>
         <table class="policy-table">
           <thead>
             <tr>
-              <th scope="col">Дата</th>
-              <th scope="col">Что изменилось</th>
+              <th scope="col" data-i18n="privacy.history.colDate">Дата</th>
+              <th scope="col" data-i18n="privacy.history.colChange">Что изменилось</th>
             </tr>
           </thead>
           <tbody>
             <tr>
               <td>2026-10-01</td>
-              <td>Первая редакция.</td>
+              <td data-i18n="privacy.history.row1">Первая редакция, на русском и английском языках.</td>
             </tr>
           </tbody>
         </table>
@@ -165,18 +170,18 @@
 
   <aside class="cookie-notice" id="cookieNotice" aria-labelledby="cookieNoticeText">
     <p>
-      <span id="cookieNoticeText">Сайт использует cookie и Яндекс.Метрику, чтобы считать посещения. Продолжая пользоваться сайтом, вы соглашаетесь с этим.</span>
-      <a class="cookie-notice-link" href="#third-parties">Подробнее в разделе 7</a>
+      <span id="cookieNoticeText" data-i18n="landing.cookie.text">Сайт использует cookie и Яндекс.Метрику, чтобы считать посещения. Продолжая пользоваться сайтом, вы соглашаетесь с этим.</span>
+      <a class="cookie-notice-link" href="#third-parties" data-i18n="privacy.cookie.link">Подробнее в разделе 7</a>
     </p>
-    <button class="btn tonal cookie-notice-btn" id="cookieAccept" type="button">Понятно</button>
+    <button class="btn tonal cookie-notice-btn" id="cookieAccept" type="button" data-i18n="landing.cookie.accept">Понятно</button>
   </aside>
 
   <footer class="site-footer landing-footer">
-    <p>Оператор персональных данных — физическое лицо. Обращения: ainewsdesk4u@gmail.com</p>
-    <nav class="footer-links" aria-label="Ссылки сайта">
-      <a href="/">Лента новостей</a>
-      <a href="/business/" data-landing-link hidden>Для бизнеса</a>
-      <a href="/#login">Вход для редакции</a>
+    <p data-i18n="landing.footer.operator">Оператор персональных данных — физическое лицо. Обращения: ainewsdesk4u@gmail.com</p>
+    <nav class="footer-links" data-i18n-aria="landing.footer.linksAria" aria-label="Ссылки сайта">
+      <a href="/" data-localized-href data-i18n="landing.footer.home">Лента новостей</a>
+      <a href="/business/" data-localized-href data-landing-link hidden data-i18n="privacy.footer.business">Для бизнеса</a>
+      <a href="/#login" data-localized-href data-i18n="landing.footer.signIn">Вход для редакции</a>
     </nav>
   </footer>
   <script src="/landing.js"></script>

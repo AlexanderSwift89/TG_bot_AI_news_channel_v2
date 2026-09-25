@@ -352,7 +352,9 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # without the slash), their stylesheet and script, and the link preview.
     # 46: `GET /api/public/landing`, the switch of the page as every page of
     # the site reads it on load -- a visitor has no session to show.
-    assert counts[frozenset()] == 46
+    # 48: `/en/privacy` with and without the slash -- the policy has an English
+    # edition like the offer (2026-09-25).
+    assert counts[frozenset()] == 48
     assert counts[frozenset({"account_auth"})] == 12
     # 16 = 9 plus the four surface-credential routes, plus the three that change
     # what the console reports as money: repricing the spend ledger, entering a

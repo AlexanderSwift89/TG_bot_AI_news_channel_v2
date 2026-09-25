@@ -263,31 +263,41 @@ def test_deploy_parameterizes_and_verifies_frontend_site_url() -> None:
         "put dist/frontend/og-business.png og-business.png",
         "put dist/frontend/llms.txt llms.txt",
         "-mkdir en/business",
+        "-mkdir en/privacy",
         "-mkdir business",
         "-mkdir privacy",
         "put dist/frontend/en/business/index.html en/business/index.html",
+        "put dist/frontend/en/privacy/index.html en/privacy/index.html",
         "put dist/frontend/privacy/index.html privacy/index.html",
         "put dist/frontend/business/index.html business/index.html",
-        "LEADS_ENABLED: ${{ vars.PRODUCTION_LEADS_ENABLED || 'false' }}",
-        'leads_flag="--leads-enabled"',
     ):
         assert line in workflow, line
+    # The form follows the service alone (`GET /api/public/landing`): no flag
+    # of the build, no variable of the environment (2026-09-25).
+    for gone in ("PRODUCTION_LEADS_ENABLED", "--leads-enabled", "LEADS_ENABLED"):
+        assert gone not in workflow, gone
     for probe in (
         '"$FRONTEND_URL/business/"',
         '"$FRONTEND_URL/en/business/"',
         '"$FRONTEND_URL/privacy/"',
+        '"$FRONTEND_URL/en/privacy/"',
         '"$FRONTEND_URL/landing.js"',
         '"$FRONTEND_URL/og-business.png"',
         '"$FRONTEND_URL/llms.txt"',
         "<loc>$FRONTEND_URL/business/</loc>",
         '"$API_BASE_URL/api/public/leads"',
-        'LEADS_ENABLED="$LEADS_ENABLED"',
         # The intake is checked against what the service reports, page switch
-        # included, not against the deploy's flag alone.
+        # included -- the same answer the pages read.
         '"$API_BASE_URL/api/public/landing"',
         'if [ "$intake_open" = "true" ]; then lead_expected=403; else lead_expected=404; fi',
     ):
         assert probe in smoke_test, probe
+    assert "leadsEnabled" not in smoke_test and "LEADS_ENABLED=" not in smoke_test
+    # The probe body is one the validator accepts -- the form's own fields --
+    # so the honeypot answers 202 rather than a 422 for a field that is gone.
+    body = json.loads(re.search(r"lead_body='(\{.*?\})'", smoke_test).group(1))
+    assert body["first_name"] and body["email"] and body["website"] and body["consent"] is True
+    assert "name" not in body
     assert 'assert "demoLoginEnabled" not in payload' in smoke_test
     assert "demoLoginEnabled\\\": false" not in smoke_test
     assert "yandexLoginEnabled" in smoke_test
@@ -320,7 +330,7 @@ def _run_smoke_runtime_config(payload: str, api_base_url: str, yandex: str) -> s
 def test_smoke_runtime_config_accepts_production_artifact_without_demo_login() -> None:
     payload = (
         'window.SIGNAL_DESK_CONFIG = Object.freeze('
-        '{"apiBaseUrl": "https://api.ainewsdesk.ru", "yandexLoginEnabled": true, "leadsEnabled": false}'
+        '{"apiBaseUrl": "https://api.ainewsdesk.ru", "yandexLoginEnabled": true}'
         ');\n'
     )
     result = _run_smoke_runtime_config(payload, "https://api.ainewsdesk.ru", "true")
@@ -331,7 +341,7 @@ def test_smoke_runtime_config_rejects_removed_demo_login_flag() -> None:
     payload = (
         'window.SIGNAL_DESK_CONFIG = Object.freeze('
         '{"apiBaseUrl": "https://api.ainewsdesk.ru", '
-        '"demoLoginEnabled": false, "yandexLoginEnabled": true, "leadsEnabled": false}'
+        '"demoLoginEnabled": false, "yandexLoginEnabled": true}'
         ');\n'
     )
     result = _run_smoke_runtime_config(payload, "https://api.ainewsdesk.ru", "true")
@@ -341,7 +351,7 @@ def test_smoke_runtime_config_rejects_removed_demo_login_flag() -> None:
 def test_smoke_runtime_config_rejects_yandex_flag_mismatch() -> None:
     payload = (
         'window.SIGNAL_DESK_CONFIG = Object.freeze('
-        '{"apiBaseUrl": "https://api.ainewsdesk.ru", "yandexLoginEnabled": false, "leadsEnabled": false}'
+        '{"apiBaseUrl": "https://api.ainewsdesk.ru", "yandexLoginEnabled": false}'
         ');\n'
     )
     result = _run_smoke_runtime_config(payload, "https://api.ainewsdesk.ru", "true")

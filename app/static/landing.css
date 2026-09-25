@@ -2,8 +2,9 @@
    Every colour, size, radius and duration is a `--md-sys-*` token from there
    (`docs/design/material-guide.ru.md`); the shared classes -- `.container`,
    `.topbar`, `.brand`, `.chip`, `.site-footer`, `.skip-link`, `.btn`,
-   `.auth-field`, `.auth-input` -- keep their look, this file only adds the
-   sections, the form states and the cookie notice. */
+   `.auth-field`, `.auth-input`, `.lang-btn`, `.auth-dialog` -- keep their
+   look, this file only adds the sections, the application dialog, the form
+   states and the cookie notice. */
 
 /* A closed thing is not drawn: an invisible block would still take clicks. */
 [hidden] { display: none !important; }
@@ -69,23 +70,20 @@
   line-height: 28px;
 }
 
-/* Language links: the current edition wears the selected chip. */
-.lang-link {
+/* The language switch is the showcase's (`.lang-btn` in `styles.css`), made
+   of links: the edition on screen wears the pressed look of the showcase,
+   chosen by the document's own language so it holds before any script.
+   Targets are 44 px, like every target of the public pages. */
+a.lang-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   min-height: 44px;
   min-width: 44px;
-  padding: 6px 12px;
-  border-radius: var(--md-sys-shape-full);
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-typescale-label-medium);
-  letter-spacing: 0.04em;
   text-decoration: none;
 }
-.lang-link:hover { color: var(--md-sys-color-on-surface); }
-html[lang="ru"] .lang-link[lang="ru"],
-html[lang="en"] .lang-link[lang="en"] {
+html[lang="ru"] .lang-btn[data-lang="ru"],
+html[lang="en"] .lang-btn[data-lang="en"] {
   background: var(--md-sys-color-primary-container);
   color: var(--md-sys-color-on-primary-container);
 }
@@ -155,8 +153,7 @@ a.btn { text-decoration: none; }
 }
 .landing-grid p,
 .landing-steps p,
-.landing-plan ul,
-.landing-faq-item p {
+.landing-plan ul {
   margin: 0;
   font: var(--md-sys-typescale-body-medium);
   color: var(--md-sys-color-on-surface-variant);
@@ -275,24 +272,90 @@ a.btn { text-decoration: none; }
   font: var(--md-sys-typescale-body-large);
 }
 
-/* --- 10. FAQ ------------------------------------------------------------ */
-.landing-faq { display: grid; gap: 4px; }
-.landing-faq-item { padding: 16px 0; border-top: 1px solid var(--md-sys-color-outline-variant); }
-.landing-faq-item:last-child { padding-bottom: 0; }
-.landing-faq-item h3 { font: var(--md-sys-typescale-title-large); font-size: 18px; }
-.landing-faq-item p { font: var(--md-sys-typescale-body-large); max-width: 76ch; }
+/* --- 10. FAQ: a question opens its answer (guide §7.7, §11) ------------- */
+.landing-faq { display: grid; }
+.landing-faq-item { border-top: 1px solid var(--md-sys-color-outline-variant); }
+.landing-faq-item:last-child { border-bottom: 1px solid var(--md-sys-color-outline-variant); }
+/* The whole row is the control: 56 px at the least, the chevron on the right;
+   the browser's own marker gives way to it. */
+.landing-faq-item summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 56px;
+  padding: 12px 8px;
+  border-radius: var(--md-sys-shape-small);
+  font: var(--md-sys-typescale-title-medium);
+  font-size: 18px;
+  line-height: 26px;
+  list-style: none;
+  cursor: pointer;
+}
+.landing-faq-item summary::-webkit-details-marker { display: none; }
+.landing-faq-item summary:hover { background: var(--md-sys-color-surface-container-low); }
+.landing-faq-chevron {
+  flex: none;
+  color: var(--md-sys-color-on-surface-variant);
+  transition: transform var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
+}
+.landing-faq-item[open] .landing-faq-chevron { transform: rotate(180deg); }
+.landing-faq-answer {
+  margin: 0;
+  padding: 0 8px 16px;
+  max-width: 76ch;
+  color: var(--md-sys-color-on-surface-variant);
+}
 
-/* --- 11. Form ----------------------------------------------------------- */
-.lead-form { max-width: 560px; }
-/* The form card is the one screen where every pixel is counted: heading,
-   two fields, the select, the consent and the button fit a 375×667 fold. */
-.landing-form-card .landing-lead { margin-bottom: 16px; }
-.lead-fields,
-.lead-more {
+/* --- 11. The call to action -------------------------------------------- */
+.landing-cta .landing-lead { margin-bottom: 16px; }
+.landing-cta .lead-fallback { margin-top: 16px; }
+
+/* --- The application dialog --------------------------------------------- */
+/* The console's dialog (`.auth-dialog`, guide §7.8), wider for the name row.
+   Taller than the screen, it scrolls inside, never the page under it. */
+.lead-dialog {
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+/* A browser older than the element draws an unknown block: closed, it is
+   not drawn at all; opened without `showModal` (`landing.js` marks it
+   `is-fallback`), it sits over the page, without the backdrop. */
+.lead-dialog:not([open]) { display: none; }
+.lead-dialog.is-fallback[open] {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  left: 16px;
+  z-index: 60;
+  margin: 0 auto;
+}
+.lead-box { gap: 16px; }
+.lead-intro {
+  margin: 0;
+  font: var(--md-sys-typescale-body-medium);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.lead-fields {
   display: grid;
   gap: 14px;
 }
-.lead-textarea { resize: vertical; min-height: 96px; }
+.lead-name-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+/* The console's field labels are small capitals for dense panels; a form a
+   visitor fills once reads better in sentence case. */
+.lead-dialog .auth-field label {
+  font: var(--md-sys-typescale-label-large);
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--md-sys-color-on-surface);
+}
 .auth-input[aria-invalid="true"] {
   border-color: var(--md-sys-color-error);
   box-shadow: inset 0 0 0 1px var(--md-sys-color-error);
@@ -333,19 +396,14 @@ a.btn { text-decoration: none; }
   height: 1px;
   overflow: hidden;
 }
-.lead-details summary {
-  display: flex;
-  align-items: center;
-  min-height: 44px;
-  font: var(--md-sys-typescale-title-medium);
-  cursor: pointer;
-}
-.lead-details[open] summary { margin-bottom: 12px; }
 .lead-submit { justify-self: start; }
-.lead-status { display: grid; gap: 8px; margin-top: 16px; }
-.lead-status:empty { margin-top: 0; }
+.lead-done { margin-top: 16px; }
+/* The live region stays drawn -- a region that appears with its message is
+   not announced -- and takes no room while every line in it is hidden: the
+   space above a line belongs to the line. */
+.lead-status { display: grid; }
 .lead-status p {
-  margin: 0;
+  margin: 16px 0 0;
   padding: 12px 16px;
   border-radius: var(--md-sys-shape-small);
   font: var(--md-sys-typescale-body-medium);
@@ -377,7 +435,7 @@ a.btn { text-decoration: none; }
 #leadStatusThrottled,
 #leadStatusDisabled { background: var(--md-sys-color-warning-container); color: var(--md-sys-color-on-warning-container); }
 .lead-fallback {
-  margin: 16px 0 0;
+  margin: 0;
   padding: 16px;
   border-radius: var(--md-sys-shape-small);
   background: var(--md-sys-color-surface-container-low);
@@ -436,6 +494,7 @@ a.btn { text-decoration: none; }
   letter-spacing: -0.03em;
 }
 .policy-version { margin: 0; color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-typescale-body-medium); }
+.policy-version + .policy-version { margin-top: 8px; }
 /* Zero specificity again, so `.policy-version` keeps its own font. */
 :where(.policy-card) p,
 :where(.policy-card) li { font: var(--md-sys-typescale-body-large); max-width: 76ch; }
@@ -452,6 +511,9 @@ a.btn { text-decoration: none; }
 .landing a:focus-visible,
 .landing button:focus-visible,
 .landing summary:focus-visible,
+.policy a:focus-visible,
+.lead-dialog a:focus-visible,
+.lead-dialog button:focus-visible,
 .cookie-notice a:focus-visible,
 .cookie-notice button:focus-visible,
 .landing-footer a:focus-visible {
@@ -487,13 +549,28 @@ a.btn { text-decoration: none; }
   .landing-card h2, .policy-card h2 { font-size: 24px; line-height: 32px; }
   .landing-actions .btn { width: 100%; }
   .landing-grid, .landing-grid-dense, .landing-plans { grid-template-columns: 1fr; }
-  .lead-submit { width: 100%; }
-  /* The hero's anchor lands on the form. The topbar is static at this width,
-     so the target would sit at the very top of the screen with the block's
-     heading and lead (132 px at 375 px) scrolled away; the margin keeps them
-     in view, and the submit still ends above a 667 px fold. */
-  #leadForm { scroll-margin-top: 140px; }
-  .lead-textarea { font-size: 16px; }
+  .lead-submit, .lead-done { width: 100%; }
+  /* On a phone the form takes the whole screen (guide §7.8: a full-screen
+     dialog on a compact window) and scrolls inside; 16 px text in the
+     fields keeps iOS from zooming in on focus. */
+  .lead-dialog {
+    width: 100%;
+    max-width: none;
+    height: 100vh;
+    height: 100dvh;
+    max-height: none;
+    margin: 0;
+    border-radius: 0;
+  }
+  .lead-dialog.is-fallback[open] { top: 0; right: 0; left: 0; }
+  .lead-box {
+    min-height: 100%;
+    align-content: start;
+    padding: 16px;
+    padding-bottom: calc(24px + env(safe-area-inset-bottom));
+  }
+  .lead-name-row { grid-template-columns: minmax(0, 1fr); }
+  .lead-dialog .auth-input { font-size: 16px; }
   .cookie-notice { padding: 16px; padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
   .cookie-notice-btn { width: 100%; }
 }
@@ -509,7 +586,8 @@ a.btn { text-decoration: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .landing *, .landing *::before, .landing *::after, .cookie-notice *, .landing-footer * {
+  .landing *, .landing *::before, .landing *::after, .lead-dialog *, .lead-dialog *::before,
+  .cookie-notice *, .landing-footer * {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
     scroll-behavior: auto !important;
