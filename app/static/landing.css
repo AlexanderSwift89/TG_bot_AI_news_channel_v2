@@ -42,7 +42,10 @@
   margin: 0 0 6px;
   font: var(--md-sys-typescale-title-medium);
 }
-.landing-card p { font: var(--md-sys-typescale-body-large); }
+/* `:where`, zero specificity: the body-large default of a paragraph in a
+   card must lose to any single class that sets its own font (the definition,
+   the plan price, the badge, the field error). */
+:where(.landing-card) p { font: var(--md-sys-typescale-body-large); }
 .landing-lead {
   margin: 0 0 20px;
   max-width: 72ch;
@@ -337,6 +340,27 @@ a.btn { text-decoration: none; }
   border-radius: var(--md-sys-shape-small);
   font: var(--md-sys-typescale-body-medium);
 }
+/* The sending state: an 18 px circular indicator (guide §7.10, the size of
+   one inside a button) in front of the line. The paragraph is a text-only
+   translatable node, so the ring is a pseudo-element; `md-spin` comes from
+   `styles.css`. */
+#leadStatusSending {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface-variant);
+}
+#leadStatusSending::before {
+  content: "";
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--md-sys-color-surface-container-highest);
+  border-top-color: var(--md-sys-color-primary);
+  border-radius: 50%;
+  animation: md-spin 1s linear infinite;
+}
 #leadStatusSent { background: var(--md-sys-color-tertiary-container); color: var(--md-sys-color-on-tertiary-container); }
 #leadStatusFailed,
 #leadStatusOffline { background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
@@ -402,10 +426,11 @@ a.btn { text-decoration: none; }
   letter-spacing: -0.03em;
 }
 .policy-version { margin: 0; color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-typescale-body-medium); }
-.policy-card p,
-.policy-card li { font: var(--md-sys-typescale-body-large); max-width: 76ch; }
-.policy-card p { margin: 0 0 12px; }
-.policy-card p:last-child { margin-bottom: 0; }
+/* Zero specificity again, so `.policy-version` keeps its own font. */
+:where(.policy-card) p,
+:where(.policy-card) li { font: var(--md-sys-typescale-body-large); max-width: 76ch; }
+:where(.policy-card) p { margin: 0 0 12px; }
+:where(.policy-card) p:last-child { margin-bottom: 0; }
 .policy-card ul,
 .policy-card ol { margin: 0 0 12px; padding-left: 20px; display: grid; gap: 6px; }
 .policy-card a { color: var(--md-sys-color-primary); }
@@ -453,6 +478,11 @@ a.btn { text-decoration: none; }
   .landing-actions .btn { width: 100%; }
   .landing-grid, .landing-grid-dense, .landing-plans { grid-template-columns: 1fr; }
   .lead-submit { width: 100%; }
+  /* The hero's anchor lands on the form. The topbar is static at this width,
+     so the target would sit at the very top of the screen with the block's
+     heading and lead (132 px at 375 px) scrolled away; the margin keeps them
+     in view, and the submit still ends above a 667 px fold. */
+  #leadForm { scroll-margin-top: 140px; }
   .lead-textarea { font-size: 16px; }
   .cookie-notice { padding: 16px; padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
   .cookie-notice-btn { width: 100%; }
@@ -469,7 +499,7 @@ a.btn { text-decoration: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .landing *, .cookie-notice *, .landing-footer * {
+  .landing *, .landing *::before, .landing *::after, .cookie-notice *, .landing-footer * {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
     scroll-behavior: auto !important;

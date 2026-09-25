@@ -29,6 +29,10 @@ USED_FAVICON_FILES = {
     "icon-192.png",
     "icon-512.png",
 }
+# Not a favicon: the 1200x630 link preview of the landing page
+# (`presale-landing-leads-v1`), written by scripts/generate_og_business.py and
+# served at /og-business.png. Listed so the sweep below keeps refusing strays.
+LINK_PREVIEW_FILES = {"og-business.png"}
 
 SEARCH_ICON_LINK = (
     '<link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192" />'
@@ -62,7 +66,7 @@ def test_static_dir_keeps_only_used_favicon_files() -> None:
         path.name
         for path in STATIC_DIR.iterdir()
         if path.suffix.lower() in {".png", ".ico", ".svg"}
-        and path.name not in USED_FAVICON_FILES
+        and path.name not in USED_FAVICON_FILES | LINK_PREVIEW_FILES
     )
     assert leftovers == []
 

@@ -80,6 +80,10 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             # not save" looked in production before PUT was listed here.
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
             allow_headers=["Content-Type", "X-Moderator-Token"],
+            # The landing page counts down from `Retry-After` on a 429; a header
+            # the browser does not expose cross-origin reads as absent, and the
+            # page would always fall back to its default wait.
+            expose_headers=["Retry-After"],
         )
 
     @app.middleware("http")

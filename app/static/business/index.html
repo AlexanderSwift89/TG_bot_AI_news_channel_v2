@@ -349,8 +349,10 @@
 
       <!-- 11. The form. Above the fold on a phone: heading, name, e-mail,
            interest, consent and the one filled button; the rest under <details>.
-           `novalidate`: the API's 422 is the validator, the page only marks
-           the fields it names. The honeypot `website` is off-screen, not
+           `novalidate`: the script checks the two required fields and the
+           consent before any request; for everything else the API's 422 is
+           the validator, and the page marks the fields it names. The
+           honeypot `website` is off-screen, not
            display:none, so a bot that reads computed styles still fills it. -->
       <section class="landing-card landing-form-card" id="lead" aria-labelledby="leadTitle">
         <h2 id="leadTitle" data-i18n="landing.form.h2">Оставить заявку на пилот</h2>
@@ -410,6 +412,7 @@
             <button class="btn approve lead-submit" id="leadSubmit" type="submit" data-i18n="landing.form.submit">Отправить заявку</button>
           </div>
           <div id="leadStatus" class="lead-status" aria-live="polite">
+            <p id="leadStatusSending" hidden data-i18n="landing.form.status.sending">Отправляем заявку…</p>
             <p id="leadStatusSent" hidden data-i18n="landing.form.status.sent">Заявка получена, обычно отвечаем в течение рабочего дня.</p>
             <p id="leadStatusFailed" hidden data-i18n="landing.form.status.failed">Не удалось отправить заявку. Проверьте связь и попробуйте ещё раз — поля мы сохранили. Или напишите на sales@ainewsdesk.ru.</p>
             <p id="leadStatusThrottled" hidden data-i18n="landing.form.status.throttled">Слишком много попыток. Подождите немного и отправьте снова.</p>
@@ -435,7 +438,7 @@
       <span id="cookieNoticeText" data-i18n="landing.cookie.text">Сайт использует cookie и Яндекс.Метрику, чтобы считать посещения. Продолжая пользоваться сайтом, вы соглашаетесь с этим.</span>
       <a class="cookie-notice-link" href="/privacy/" data-i18n="landing.cookie.link">Подробнее в политике</a>
     </p>
-    <button class="btn cookie-notice-btn" id="cookieAccept" type="button" data-i18n="landing.cookie.accept">Понятно</button>
+    <button class="btn tonal cookie-notice-btn" id="cookieAccept" type="button" data-i18n="landing.cookie.accept">Понятно</button>
   </aside>
 
   <!-- 12. Footer -->

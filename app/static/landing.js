@@ -40,14 +40,18 @@
     var seen = false;
     try { seen = window.localStorage.getItem(COOKIE_KEY) === "1"; } catch (error) { seen = false; }
     if (seen) { hide(notice); return; }
-    if (accept) {
-      accept.addEventListener("click", function () {
-        try { window.localStorage.setItem(COOKIE_KEY, "1"); } catch (error) { /* private mode */ }
-        hide(notice);
-      });
-    }
-    document.addEventListener("keydown", function (event) {
-      if (event.key === "Escape" && !notice.hidden) hide(notice);
+    // One way out: the button (a click, or Enter on it) or Escape while the
+    // focus is inside the notice. Either way the choice is remembered, so the
+    // notice does not come back on the next page. The key listener sits on
+    // the notice itself: an Escape that closes a <select> or a dialog
+    // elsewhere on the page never reaches it.
+    var dismiss = function () {
+      try { window.localStorage.setItem(COOKIE_KEY, "1"); } catch (error) { /* private mode */ }
+      hide(notice);
+    };
+    if (accept) accept.addEventListener("click", dismiss);
+    notice.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && !notice.hidden) dismiss();
     });
   }
 
@@ -146,18 +150,18 @@
       field.setAttribute("aria-invalid", "true");
       field.setAttribute("aria-describedby", error.id);
       show(error);
+      // Any marked field under the closed <details> opens it, not only the
+      // first one: an error on the phone must not stay folded away.
+      var details = field.closest ? field.closest("details") : null;
+      if (details) details.open = true;
       if (!first) first = field;
     });
-    if (first && first.closest) {
-      var details = first.closest("details");
-      if (details) details.open = true;
-      first.focus();
-    }
+    if (first) first.focus();
     return first !== null;
   }
 
   function hideStatuses() {
-    ["Sent", "Failed", "Throttled", "Offline", "Disabled"].forEach(function (name) {
+    ["Sending", "Sent", "Failed", "Throttled", "Offline", "Disabled"].forEach(function (name) {
       hide(byId("leadStatus" + name));
     });
   }
@@ -212,7 +216,12 @@
     if (window.navigator.onLine === false) { show(byId("leadStatusOffline")); return; }
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
+    // The intake sends its notification mail before it answers, so the wait
+    // can run for seconds: a visible line in the live region, not only a
+    // greyed button (guide §1.5).
+    show(byId("leadStatusSending"));
     var finish = function () {
+      hide(byId("leadStatusSending"));
       button.removeAttribute("aria-busy");
       button.disabled = false;
     };
