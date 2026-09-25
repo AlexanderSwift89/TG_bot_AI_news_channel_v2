@@ -514,6 +514,38 @@ class Database:
               payload_json TEXT NOT NULL DEFAULT '{}'
             );
 
+            -- Applications from the public landing page (presale-landing-leads-v1).
+            --
+            -- Personal data lives here and nowhere else: the security journal
+            -- carries only `lead_id`. `ip` is cleared after the journal's own
+            -- retention and the whole row after LEADS_RETENTION_DAYS, both from
+            -- the scheduler's purge. Additive table: no MIGRATIONS step, and an
+            -- older image simply never looks at it.
+            CREATE TABLE IF NOT EXISTS leads (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              lead_id TEXT NOT NULL UNIQUE,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              status TEXT NOT NULL DEFAULT 'new',
+              closed_reason TEXT,
+              admin_note TEXT,
+              name TEXT NOT NULL,
+              email TEXT NOT NULL,
+              company TEXT,
+              phone TEXT,
+              interest TEXT,
+              message TEXT,
+              language TEXT NOT NULL DEFAULT 'ru',
+              source_page TEXT,
+              utm_json TEXT NOT NULL DEFAULT '{}',
+              consent_version TEXT NOT NULL,
+              consent_at TEXT NOT NULL,
+              ip TEXT,
+              status_changed_at TEXT,
+              status_changed_by TEXT,
+              notified_at TEXT
+            );
+
             -- Spend ledger: one row per paid HTTP request to a model provider.
             --
             -- Tokens are stored as the provider reported them and are the source
@@ -689,6 +721,17 @@ class Database:
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_security_events_type "
             "ON security_events(event_type, created_at DESC)"
+        )
+        # The console lists leads newest first, optionally by status; the public
+        # intake looks a contact up by e-mail to merge a repeat into its row.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_leads_created ON leads(created_at DESC)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_leads_status ON leads(status, created_at DESC)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_leads_email ON leads(email, updated_at DESC)"
         )
         # A challenge is looked up by id on the hot path, but issuing one also has
         # to find the account's live challenge of the same purpose in order to
@@ -1635,6 +1678,177 @@ class Database:
             (before,),
         )
         self.conn.commit()
+        return int(cursor.rowcount)
+
+    # --- Leads (applications from the landing page) -------------------------
+    #
+    # Written by the public intake from HTTP threads and read, updated and
+    # deleted by the administrator from the console -- no caller holds the
+    # lock, so every method takes it itself (the accounts-module rule).
+
+    def insert_lead(
+        self,
+        lead_id: str,
+        name: str,
+        email: str,
+        company: str | None,
+        phone: str | None,
+        interest: str | None,
+        message: str | None,
+        language: str,
+        source_page: str | None,
+        utm_json: str,
+        consent_version: str,
+        consent_at: str,
+        ip: str | None,
+    ) -> None:
+        now = utc_now_naive().isoformat()
+        with self.lock:
+            self.conn.execute(
+                """
+                INSERT INTO leads(
+                  lead_id, created_at, updated_at, status, name, email, company, phone,
+                  interest, message, language, source_page, utm_json,
+                  consent_version, consent_at, ip
+                )
+                VALUES(?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    lead_id, now, now, name, email, company, phone,
+                    interest, message, language, source_page, utm_json,
+                    consent_version, consent_at, ip,
+                ),
+            )
+            self.conn.commit()
+
+    def find_lead(self, lead_id: str):
+        with self.lock:
+            return self.conn.execute(
+                "SELECT * FROM leads WHERE lead_id = ?",
+                (lead_id,),
+            ).fetchone()
+
+    def find_recent_lead_by_email(self, email: str, since: str):
+        """The contact's most recently touched lead inside the merge window.
+
+        `updated_at`, not `created_at`: a contact who writes again keeps
+        landing in the same row for as long as the conversation is alive.
+        The address is compared as stored; callers normalize it first.
+        """
+
+        with self.lock:
+            return self.conn.execute(
+                """
+                SELECT * FROM leads
+                WHERE email = ? AND updated_at >= ?
+                ORDER BY updated_at DESC, id DESC
+                LIMIT 1
+                """,
+                (email, since),
+            ).fetchone()
+
+    def append_lead_message(self, lead_id: str, text: str, at: str) -> None:
+        """Merge a repeat application into the existing row.
+
+        The new text is dated and appended, the row is touched, and a closed
+        lead reopens as `new`: the administrator's note stays, the reason it
+        was closed does not -- it no longer holds.
+        """
+
+        stamped = f"[{at}] {text}"
+        with self.lock:
+            self.conn.execute(
+                """
+                UPDATE leads
+                SET message = CASE
+                      WHEN message IS NULL OR message = '' THEN ?
+                      ELSE message || char(10) || char(10) || ?
+                    END,
+                    updated_at = ?,
+                    status = CASE WHEN status = 'closed' THEN 'new' ELSE status END,
+                    closed_reason = CASE WHEN status = 'closed' THEN NULL ELSE closed_reason END
+                WHERE lead_id = ?
+                """,
+                (stamped, stamped, at, lead_id),
+            )
+            self.conn.commit()
+
+    def list_leads(self, limit: int, offset: int = 0, status: str | None = None) -> tuple[list, int]:
+        where = ""
+        params: list[object] = []
+        if status is not None:
+            where = " WHERE status = ?"
+            params.append(status)
+        with self.lock:
+            total_row = self.conn.execute(
+                f"SELECT COUNT(*) AS total FROM leads{where}",
+                tuple(params),
+            ).fetchone()
+            rows = self.conn.execute(
+                f"SELECT * FROM leads{where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+                (*params, limit, offset),
+            ).fetchall()
+        return rows, int(total_row["total"])
+
+    def update_lead_status(
+        self,
+        lead_id: str,
+        status: str,
+        closed_reason: str | None,
+        admin_note: str | None,
+        by: str | None,
+    ) -> bool:
+        """Set the status, the reason it was closed and the note; False for an unknown id.
+
+        Vocabulary is the router's business (`app/leads.py`); this stores what it
+        was given.
+        """
+
+        now = utc_now_naive().isoformat()
+        with self.lock:
+            cursor = self.conn.execute(
+                """
+                UPDATE leads
+                SET status = ?, closed_reason = ?, admin_note = ?,
+                    status_changed_at = ?, status_changed_by = ?, updated_at = ?
+                WHERE lead_id = ?
+                """,
+                (status, closed_reason, admin_note, now, by, now, lead_id),
+            )
+            self.conn.commit()
+        return cursor.rowcount == 1
+
+    def mark_lead_notified(self, lead_id: str, at: str) -> None:
+        with self.lock:
+            self.conn.execute(
+                "UPDATE leads SET notified_at = ? WHERE lead_id = ?",
+                (at, lead_id),
+            )
+            self.conn.commit()
+
+    def delete_lead(self, lead_id: str) -> bool:
+        with self.lock:
+            cursor = self.conn.execute("DELETE FROM leads WHERE lead_id = ?", (lead_id,))
+            self.conn.commit()
+        return cursor.rowcount == 1
+
+    def delete_leads_before(self, before: str) -> int:
+        """Retention of the contact itself: rows not touched since `before` go."""
+
+        with self.lock:
+            cursor = self.conn.execute("DELETE FROM leads WHERE updated_at < ?", (before,))
+            self.conn.commit()
+        return int(cursor.rowcount)
+
+    def clear_lead_ips_before(self, before: str) -> int:
+        """The address follows the journal's retention, the contact its own."""
+
+        with self.lock:
+            cursor = self.conn.execute(
+                "UPDATE leads SET ip = NULL WHERE ip IS NOT NULL AND created_at < ?",
+                (before,),
+            )
+            self.conn.commit()
         return int(cursor.rowcount)
 
     def store_image(self, raw: bytes, media_type: str) -> int:

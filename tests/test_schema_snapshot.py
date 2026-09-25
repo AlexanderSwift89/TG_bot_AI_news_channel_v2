@@ -14,7 +14,9 @@ that form" for the migration test that starts from it: `schema_v2.sql` is the
 shape before the owner dimension (`docs/platform/adr/ADR-001-owner-is-account.md`),
 and `tests/test_migration_v3.py` builds a database from it; `schema_v3.sql` is
 the shape before a week became unique per owner, and `tests/test_migration_v4.py`
-builds a database from that one.
+builds a database from that one. `schema_v4.sql` is also the shape before the
+`leads` table (`presale-landing-leads-v1`): that one is additive, so `user_version`
+stayed at 4 and no migration test starts from it -- the snapshot alone records it.
 
 `CURRENT` names the shape a fresh database has today. Raising it is part of the
 schema change, in the same commit.
@@ -36,7 +38,7 @@ from app.db import Database
 from app.service import AINewsService
 
 SNAPSHOTS = Path(__file__).parent / "snapshots"
-CURRENT = "schema_v4.sql"
+CURRENT = "schema_v5.sql"
 
 
 def _normalize(sql: str) -> str:
