@@ -113,6 +113,12 @@ const ownerSelect = document.getElementById("ownerSelect");
 const signInBtn = document.getElementById("signInBtn");
 const signOutBtn = document.getElementById("signOutBtn");
 const openSignInBtn = document.getElementById("openSignInBtn");
+const adminLeads = document.getElementById("adminLeads");
+const adminLeadsHint = document.getElementById("adminLeadsHint");
+const adminLeadsFilter = document.getElementById("adminLeadsFilter");
+const adminLeadsCount = document.getElementById("adminLeadsCount");
+let adminLeadList = [];
+let adminLeadsTotal = 0;
 const cookieNotice = document.getElementById("cookieNotice");
 const cookieNoticeBtn = document.getElementById("cookieNoticeBtn");
 const closeAuthBtn = document.getElementById("closeAuthBtn");
@@ -4630,6 +4636,7 @@ async function loadSecurity() {
   await loadAdminAccounts();
   fillAdminSessionFilters();
   await loadAdminSessions();
+  await loadAdminLeads();
 }
 
 async function revokeUserSession(sessionId) {
@@ -4932,6 +4939,134 @@ async function loadAdminAccounts() {
     adminAccountsHint.textContent = t("security.loadFailed", { detail: error.message });
   }
 }
+
+
+// --- Applications from the landing page (`presale-landing-leads-v1`) --------
+//
+// The same rows as the accounts card: a title, chips, meta lines, actions.
+// Every string a visitor typed reaches the DOM through `textContent` only.
+
+const LEAD_STATUSES = ["new", "contacted", "closed"];
+const LEAD_CLOSED_REASONS = ["pilot_started", "declined", "no_response", "spam"];
+
+function leadStatusTone(status) {
+  if (status === "new") return "current";
+  if (status === "closed") return "denied";
+  return "";
+}
+
+function leadStatusSelect(item) {
+  const select = document.createElement("select");
+  select.className = "auth-input";
+  select.setAttribute("aria-label", t("adminLeads.statusAria"));
+  LEAD_STATUSES.forEach((status) => {
+    if (status === "closed") {
+      // Closing needs a reason -- that is what makes the funnel measurable.
+      LEAD_CLOSED_REASONS.forEach((reason) => {
+        const option = document.createElement("option");
+        option.value = `closed:${reason}`;
+        option.textContent = `${t("leadStatus.closed")} — ${t(`leadReason.${reason}`)}`;
+        select.appendChild(option);
+      });
+      return;
+    }
+    const option = document.createElement("option");
+    option.value = status;
+    option.textContent = t(`leadStatus.${status}`);
+    select.appendChild(option);
+  });
+  select.value = item.status === "closed" ? `closed:${item.closed_reason || "declined"}` : item.status;
+  select.addEventListener("change", () => updateLeadStatus(item, select.value));
+  return select;
+}
+
+function renderAdminLeads() {
+  if (!isAdmin) {
+    adminLeads.replaceChildren();
+    return;
+  }
+  adminLeadsCount.textContent = t("adminLeads.count", { count: adminLeadsTotal });
+  if (!adminLeadList.length) {
+    securityNotice(adminLeads, t("adminLeads.empty"));
+    adminLeadsHint.textContent = t("adminLeads.empty");
+    return;
+  }
+  adminLeads.replaceChildren();
+  adminLeadList.forEach((item) => {
+    const badges = [{ text: t(`leadStatus.${item.status}`), tone: leadStatusTone(item.status) }];
+    if (item.closed_reason) badges.push({ text: t(`leadReason.${item.closed_reason}`) });
+    if (item.interest) badges.push({ text: t(`leadInterest.${item.interest}`) });
+    const source = item.utm && item.utm.utm_source ? item.utm.utm_source : "—";
+    const meta = [
+      [item.email, item.phone, item.company].filter(Boolean).join(" · "),
+      item.message || "",
+      t("adminLeads.meta", { created: formatUtcStamp(item.created_at), source, language: item.language || "—" }),
+      item.admin_note ? t("adminLeads.note", { note: item.admin_note }) : "",
+    ];
+    const actions = document.createElement("div");
+    actions.className = "security-actions";
+    actions.appendChild(leadStatusSelect(item));
+    const remove = document.createElement("button");
+    remove.className = "btn reject";
+    remove.type = "button";
+    remove.textContent = t("adminLeads.delete");
+    remove.addEventListener("click", () => deleteLead(item));
+    actions.appendChild(remove);
+    adminLeads.appendChild(securityRow(item.name || item.email, badges, meta, actions));
+  });
+  adminLeadsHint.textContent = t("adminLeads.loaded", { shown: adminLeadList.length, count: adminLeadsTotal });
+}
+
+async function loadAdminLeads() {
+  if (!isAdmin) {
+    adminLeadList = [];
+    adminLeadsTotal = 0;
+    renderAdminLeads();
+    return;
+  }
+  const status = adminLeadsFilter.value || "all";
+  try {
+    const data = await apiFetch(`/api/admin/leads?status=${encodeURIComponent(status)}&limit=100`);
+    adminLeadList = Array.isArray(data.items) ? data.items : [];
+    adminLeadsTotal = Number(data.total) || 0;
+    renderAdminLeads();
+  } catch (error) {
+    adminLeadList = [];
+    adminLeadsTotal = 0;
+    renderAdminLeads();
+    adminLeadsHint.textContent = t("security.loadFailed", { detail: error.message });
+  }
+}
+
+async function updateLeadStatus(item, value) {
+  const [status, reason] = value.split(":");
+  const body = { status, closed_reason: status === "closed" ? reason : null };
+  try {
+    await apiFetch(`/api/admin/leads/${encodeURIComponent(item.lead_id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    });
+    showToast(t("adminLeads.updated"), "success");
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+  await loadAdminLeads();
+}
+
+async function deleteLead(item) {
+  if (!window.confirm(t("adminLeads.confirmDelete"))) return;
+  try {
+    await apiFetch(`/api/admin/leads/${encodeURIComponent(item.lead_id)}`, { method: "DELETE" });
+    showToast(t("adminLeads.deleted"), "success");
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+  await loadAdminLeads();
+}
+
+adminLeadsFilter.addEventListener("change", () => {
+  loadAdminLeads();
+});
 
 async function adminAction(request, successKey, extra) {
   try {

@@ -1058,6 +1058,29 @@
           </div>
         </details>
         </article>
+        <!-- Applications from the landing page (`presale-landing-leads-v1`). The
+             administrator's desk: status here, deletion on a data subject's request
+             here; the note is API-only for now (`PATCH /api/admin/leads/{lead_id}`). -->
+        <article class="card admin-only hidden" id="adminLeadsCard">
+          <div class="md-section-head">
+            <h2 class="title" data-i18n="adminLeads.title">Заявки</h2>
+            <span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="adminLeadsLedeTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="adminLeadsLedeTip"><p class="md-tooltip__text" data-i18n="adminLeads.lede">Заявки со страницы «Для бизнеса». Статус меняется здесь; удаление по запросу субъекта персональных данных — тоже здесь, в течение десяти дней с обращения. Персональные данные никуда не пересылаются.</p></div></span>
+          </div>
+          <div class="security-filters">
+            <label class="label" for="adminLeadsFilter" data-i18n="adminLeads.filter">Статус</label>
+            <select class="auth-input" id="adminLeadsFilter">
+              <option value="all" data-i18n="adminLeads.filterAll">Все</option>
+              <option value="new" data-i18n="leadStatus.new">Новая</option>
+              <option value="contacted" data-i18n="leadStatus.contacted">В работе</option>
+              <option value="closed" data-i18n="leadStatus.closed">Закрыта</option>
+            </select>
+            <span class="provider-hint" id="adminLeadsCount"></span>
+          </div>
+          <div class="security-rows" id="adminLeads">
+            <div class="notice" data-i18n="security.loading">Загружаем…</div>
+          </div>
+          <p class="provider-hint" id="adminLeadsHint" role="status" data-i18n="security.loading">Загружаем…</p>
+        </article>
         <article class="card admin-only hidden" id="securitySessionsAdminCard">
           <div class="md-section-head">
             <h2 class="title" data-i18n="adminSessions.title">История сессий</h2>
