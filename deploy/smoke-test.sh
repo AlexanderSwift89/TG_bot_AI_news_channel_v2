@@ -6,6 +6,9 @@ FRONTEND_URL=${2:-}
 # Matches PRODUCTION_YANDEX_LOGIN_ENABLED in deploy.yml; default off, as in
 # scripts/build_frontend.py when --yandex-login-enabled is omitted.
 YANDEX_LOGIN_ENABLED=${YANDEX_LOGIN_ENABLED:-false}
+# Matches PRODUCTION_LEADS_ENABLED in deploy.yml and LEADS_ENABLED in .env on the
+# VM; both halves of the intake are checked against this one value.
+LEADS_ENABLED=${LEADS_ENABLED:-false}
 
 curl --fail --silent --show-error --max-time 20 --retry 5 --retry-delay 3 \
   "$API_BASE_URL/healthz" | python -c "import json,sys; assert json.load(sys.stdin) == {'status': 'ok'}"
@@ -110,6 +113,49 @@ case "$login_status" in
     ;;
 esac
 
+# 2c. The landing page and its intake (presale-landing-leads-v1). The service
+#     reports whether the page is switched on and whether the intake is open;
+#     open means LEADS_ENABLED on the server *and* the page on in the console.
+#     The intake has to answer what the service reports: closed, the address
+#     does not exist (404); open, a POST with no Origin is refused like the
+#     sign-in (403). A form that the deploy switched on while the intake is
+#     closed is reported, not failed: the page switch is the administrator's,
+#     and until it is on the page shows the mailbox instead of the form.
+landing_state=$(curl --fail --silent --show-error --max-time 20 --retry 3 \
+  "$API_BASE_URL/api/public/landing" | python -c "
+import json, sys
+state = json.load(sys.stdin)
+assert isinstance(state.get('enabled'), bool) and isinstance(state.get('leads_enabled'), bool), state
+print('%s %s' % (str(state['enabled']).lower(), str(state['leads_enabled']).lower()))
+")
+landing_enabled=${landing_state% *}
+intake_open=${landing_state#* }
+echo "landing: page on: $landing_enabled, intake open: $intake_open"
+if [ "$LEADS_ENABLED" = "true" ] && [ "$intake_open" != "true" ]; then
+  echo "WARN: the form is on in the deploy (PRODUCTION_LEADS_ENABLED) but the intake is closed:" >&2
+  echo "      the page is off in the console, or LEADS_ENABLED is off on the server." >&2
+fi
+lead_body='{"name":"Smoke Test","email":"smoke-test@example.invalid","interest":"other","language":"ru","source_page":"/business/","consent":true,"consent_version":"2026-10-01","website":"smoke"}'
+lead_bare_status=$(curl --silent --show-error --max-time 20 --output /dev/null \
+  --write-out '%{http_code}' -X POST "$API_BASE_URL/api/public/leads" \
+  -H 'Content-Type: application/json' --data "$lead_body")
+if [ "$intake_open" = "true" ]; then lead_expected=403; else lead_expected=404; fi
+if [ "$lead_bare_status" != "$lead_expected" ]; then
+  echo "FAIL: /api/public/leads answered $lead_bare_status, but the service reports the intake open: $intake_open (expected $lead_expected)" >&2
+  exit 1
+fi
+# With the console origin and the honeypot filled the intake answers 202 and
+# stores nothing: a live probe of CORS and validation that leaves no row.
+if [ "$lead_bare_status" = "403" ] && [ -n "$FRONTEND_URL" ]; then
+  lead_probe_status=$(curl --silent --show-error --max-time 20 --output /dev/null \
+    --write-out '%{http_code}' -X POST "$API_BASE_URL/api/public/leads" \
+    -H 'Content-Type: application/json' -H "Origin: $FRONTEND_URL" --data "$lead_body")
+  if [ "$lead_probe_status" != "202" ]; then
+    echo "FAIL: a honeypot probe of /api/public/leads answered $lead_probe_status, expected 202" >&2
+    exit 1
+  fi
+fi
+
 # 3. The API domain must stay out of search indexes; the public site is served
 #    from elsewhere and is the only thing meant to be indexed.
 curl --fail --silent --show-error --max-time 20 --retry 3 --head "$API_BASE_URL/healthz" |
@@ -185,8 +231,29 @@ if [ -n "$FRONTEND_URL" ]; then
     grep --fixed-strings "hreflang=\"ru\" href=\"$FRONTEND_URL/\"" >/dev/null
   curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/" |
     grep --fixed-strings "hreflang=\"en\" href=\"$FRONTEND_URL/en/\"" >/dev/null
+  # The pre-sale pages (presale-landing-leads-v1): both editions of the
+  # landing, the policy, their assets, the preview, the crawler note.
+  curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/business/" |
+    grep --fixed-strings '<html lang="ru">' >/dev/null
+  curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/business/" |
+    grep --fixed-strings 'id="leadForm"' >/dev/null
+  curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/business/" |
+    grep --fixed-strings "hreflang=\"en\" href=\"$FRONTEND_URL/en/business/\"" >/dev/null
+  curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/en/business/" |
+    grep --fixed-strings '<html lang="en">' >/dev/null
+  curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/privacy/" |
+    grep --fixed-strings 'data-policy-version=' >/dev/null
+  curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/landing.js" |
+    grep --fixed-strings "leadForm" >/dev/null
+  curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/landing.css" |
+    grep --fixed-strings "cookie-notice" >/dev/null
+  curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/og-business.png" >/dev/null
+  curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/llms.txt" |
+    grep --fixed-strings "$FRONTEND_URL/business/" >/dev/null
+  curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/sitemap.xml" |
+    grep --fixed-strings "<loc>$FRONTEND_URL/business/</loc>" >/dev/null
   curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/runtime-config.js" |
-    API_BASE_URL="$API_BASE_URL" YANDEX_LOGIN_ENABLED="$YANDEX_LOGIN_ENABLED" python -c '
+    API_BASE_URL="$API_BASE_URL" YANDEX_LOGIN_ENABLED="$YANDEX_LOGIN_ENABLED" LEADS_ENABLED="$LEADS_ENABLED" python -c '
 import json, os, re, sys
 
 payload = sys.stdin.read()
@@ -197,6 +264,8 @@ config = json.loads(match.group(1))
 assert config.get("apiBaseUrl") == os.environ["API_BASE_URL"], config
 enabled = os.environ.get("YANDEX_LOGIN_ENABLED", "false").strip().lower() == "true"
 assert config.get("yandexLoginEnabled") is enabled, config
+leads = os.environ.get("LEADS_ENABLED", "false").strip().lower() == "true"
+assert config.get("leadsEnabled") is leads, config
 '
 fi
 

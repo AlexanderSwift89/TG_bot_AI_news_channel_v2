@@ -92,6 +92,16 @@ EVENT_USAGE_RATES_CHECKED = "usage_rates_checked"
 # will and will not spend, so they are journaled like a role change.
 EVENT_ACCOUNT_BUDGET_SET = "account_budget_set"
 EVENT_BUDGET_FX_SET = "budget_fx_set"
+# Applications from the landing page (`presale-landing-leads-v1`): the public
+# intake journals every attempt -- a row created or merged, a honeypot hit,
+# the hourly ceiling -- and the administrator's decisions on a lead. The
+# payload carries `lead_id` only; the contact itself stays in `leads`.
+EVENT_LEAD_SUBMITTED = "lead_submitted"
+EVENT_LEAD_UPDATED = "lead_updated"
+EVENT_LEAD_DELETED = "lead_deleted"
+# Whether the «Для бизнеса» page is shown to visitors: a publication decision
+# of the administrator, journaled like the other switches of the site.
+EVENT_LANDING_TOGGLED = "landing_toggled"
 
 EVENT_TYPES: tuple[str, ...] = (
     EVENT_LOGIN_SUCCEEDED,
@@ -133,6 +143,10 @@ EVENT_TYPES: tuple[str, ...] = (
     EVENT_USAGE_RATES_CHECKED,
     EVENT_ACCOUNT_BUDGET_SET,
     EVENT_BUDGET_FX_SET,
+    EVENT_LEAD_SUBMITTED,
+    EVENT_LEAD_UPDATED,
+    EVENT_LEAD_DELETED,
+    EVENT_LANDING_TOGGLED,
 )
 
 # `runtime_settings` key holding the last purge moment, so retention runs at most
@@ -355,6 +369,25 @@ def _retry_after_seconds(oldest: str | None, now: datetime, settings: Settings) 
     return max(1, math.ceil(window_seconds - elapsed))
 
 
+def public_post_throttle(db: Database, settings: Settings, event_type: str, ip: str | None) -> int | None:
+    """Seconds to wait when this address has spent its window on `event_type`, else `None`.
+
+    The per-address half of the sign-in throttle, for an anonymous endpoint
+    that creates rows: same window, same limit, so the operator has one knob.
+    Every outcome counts -- a bot that keeps hitting the honeypot spends its
+    budget too. No address (no peer, no trusted proxy) means no bucket.
+    """
+
+    if not ip:
+        return None
+    now = utc_now_naive()
+    window_start = (now - timedelta(minutes=settings.login_attempt_window_minutes)).isoformat()
+    if db.count_security_events(event_type, window_start, ip=ip) < settings.login_attempt_limit:
+        return None
+    oldest = db.oldest_security_event_at(event_type, window_start, ip=ip)
+    return _retry_after_seconds(oldest, now, settings)
+
+
 def purge_if_due(db: Database, settings: Settings) -> dict[str, int] | None:
     """Drop journal rows and dead sessions past their retention, at most hourly.
 
@@ -385,10 +418,19 @@ def purge_if_due(db: Database, settings: Settings) -> dict[str, int] | None:
     # need the journal's retention window.
     removed_challenges = db.delete_expired_challenges(now.isoformat())
     removed_states = db.delete_expired_oauth_states(now.isoformat())
+    # Applications from the landing page (`presale-landing-leads-v1`): the
+    # contact by its own window, counted from the last time the person wrote;
+    # the address it came from by the journal's window, like every other
+    # address the service keeps. Two different data, two horizons.
+    lead_cutoff = (now - timedelta(days=settings.leads_retention_days)).isoformat()
+    removed_leads = db.delete_leads_before(lead_cutoff)
+    cleared_lead_ips = db.clear_lead_ips_before(cutoff)
     db.write_runtime_setting(SECURITY_PURGE_SETTING_KEY, now.isoformat(), updated_by="scheduler")
     return {
         "events": removed_events,
         "sessions": removed_sessions,
         "challenges": removed_challenges,
         "oauth_states": removed_states,
+        "leads": removed_leads,
+        "lead_ips": cleared_lead_ips,
     }

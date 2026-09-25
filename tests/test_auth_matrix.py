@@ -342,7 +342,17 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # 35: `/digest/{key}` renders the weekly digest a channel's link names, for
     # the same reason `/news/{slug}` is anonymous -- a reader arriving from a
     # messenger has no session (`owner-surfaces-v1`).
-    assert counts[frozenset()] == 35
+    # 36: `POST /api/public/leads`, the landing page's intake
+    # (`presale-landing-leads-v1`). Anonymous by nature -- a visitor has no
+    # session -- and guarded by the origin check, the honeypot and the
+    # throttle instead; its `leads_intake_enabled` dependency is a switch,
+    # not a gate, and carries no `_auth` suffix on purpose.
+    # 45: the pre-sale pages on the API origin for local development -- six
+    # page routes (`/business`, `/en/business`, `/privacy`, each with and
+    # without the slash), their stylesheet and script, and the link preview.
+    # 46: `GET /api/public/landing`, the switch of the page as every page of
+    # the site reads it on load -- a visitor has no session to show.
+    assert counts[frozenset()] == 46
     assert counts[frozenset({"account_auth"})] == 12
     # 16 = 9 plus the four surface-credential routes, plus the three that change
     # what the console reports as money: repricing the spend ledger, entering a
@@ -362,7 +372,13 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # (`owner-surfaces-v1`). A channel belongs to whoever attached it, so
     # attaching, editing, deleting and checking one is theirs -- and the
     # administrator reaches a moderator's only through `?owner=`.
-    assert counts[frozenset({"account_auth", "admin_auth"})] == 24
+    # 27: the three routes of the administrator's desk for applications
+    # (`presale-landing-leads-v1`) -- list, status, delete. A named person:
+    # the rows are personal data, and deleting one is the erasure a data
+    # subject may ask for.
+    # 29: reading and flipping the switch of the «Для бизнеса» page. Whether
+    # the offer is public is the administrator's decision, never the token's.
+    assert counts[frozenset({"account_auth", "admin_auth"})] == 29
     # The four spend reads (tiles, summary, chart series, rates) are the first
     # routes on the named-moderator gate: a moderator sees their own bill, the
     # ownerless operations token sees none. 26 = 10 plus the sixteen tier-2

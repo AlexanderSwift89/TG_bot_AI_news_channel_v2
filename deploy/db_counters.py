@@ -76,6 +76,10 @@ CHANGING: tuple[tuple[str, str], ...] = (
     ),
     ("surface_accounts_ownerless", "SELECT COUNT(*) FROM surface_accounts WHERE owner_account_id IS NULL"),
     ("generation_usage_ownerless", "SELECT COUNT(*) FROM generation_usage WHERE account_id IS NULL"),
+    # Introduced by presale-landing-leads-v1 as an additive table: `None` on the
+    # pre-deploy backup, `0` after the first start of the new image. It moves to
+    # PRESERVED in the release that follows, once rows exist to lose.
+    ("leads", "SELECT COUNT(*) FROM leads"),
 )
 
 

@@ -33,6 +33,8 @@ BRAND_ASSETS: dict[str, str] = {
     "icon-192.png": "image/png",
     "icon-512.png": "image/png",
     "site.webmanifest": "application/manifest+json",
+    # The link preview of the landing page (`presale-landing-leads-v1`).
+    "og-business.png": "image/png",
 }
 
 
@@ -46,6 +48,17 @@ DOCUMENT_ASSETS: dict[str, str] = {
     "styles.css": "text/css",
     "i18n.js": "application/javascript",
     "app.js": "application/javascript",
+    # The landing and policy pages have their own script and stylesheet.
+    "landing.css": "text/css",
+    "landing.js": "application/javascript",
+}
+
+# The pages of the pre-sale, served as their Russian source the way `/` and
+# `/en/` are: the production artifact is the one with the English edition.
+PAGES: dict[str, str] = {
+    "business": "business/index.html",
+    "en/business": "business/index.html",
+    "privacy": "privacy/index.html",
 }
 
 
@@ -83,6 +96,17 @@ def web_ui_en(web_ui_path: Path = Depends(get_web_ui_path)) -> FileResponse:
     return _document(web_ui_path)
 
 
+def _register_page(prefix: str, source: str) -> None:
+    @router.get(f"/{prefix}", include_in_schema=False, name=f"page_{prefix.replace('/', '_')}")
+    @router.get(f"/{prefix}/", include_in_schema=False, name=f"page_{prefix.replace('/', '_')}_slash")
+    def _page(static_dir: Path = Depends(get_static_dir)) -> FileResponse:
+        return _document(static_dir / source)
+
+
+for _prefix, _source in PAGES.items():
+    _register_page(_prefix, _source)
+
+
 def _register_static_asset(filename: str, media_type: str, cache_control: str) -> None:
     @router.get(f"/{filename}", include_in_schema=False, name=f"asset_{filename.replace('.', '_')}")
     def _asset(static_dir: Path = Depends(get_static_dir)) -> FileResponse:
@@ -100,6 +124,7 @@ def runtime_config(settings: Settings = Depends(get_settings)) -> Response:
     payload = {
         "apiBaseUrl": settings.public_api_base_url.rstrip("/"),
         "yandexLoginEnabled": settings.yandex_oauth_enabled,
+        "leadsEnabled": settings.leads_enabled,
     }
     return Response(
         content=f"window.SIGNAL_DESK_CONFIG = Object.freeze({json.dumps(payload)});",

@@ -17,4 +17,25 @@
     <changefreq>daily</changefreq>
     <priority>0.9</priority>
   </url>
+  <url>
+    <loc>https://ainewsdesk.ru/business/</loc>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://ainewsdesk.ru/business/" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://ainewsdesk.ru/en/business/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://ainewsdesk.ru/business/" />
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://ainewsdesk.ru/en/business/</loc>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://ainewsdesk.ru/business/" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://ainewsdesk.ru/en/business/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://ainewsdesk.ru/business/" />
+    <changefreq>weekly</changefreq>
+    <priority>0.5</priority>
+  </url>
+  <url>
+    <loc>https://ainewsdesk.ru/privacy/</loc>
+    <changefreq>monthly</changefreq>
+    <priority>0.3</priority>
+  </url>
 </urlset>

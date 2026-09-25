@@ -6,6 +6,9 @@ import html as html_module
 import json
 import re
 import shutil
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -26,17 +29,31 @@ STATIC_ASSETS = (
     "site.webmanifest",
     "robots.txt",
     "sitemap.xml",
+    # The pre-sale (`presale-landing-leads-v1`): the landing page, the policy
+    # page, their stylesheet and script, the link preview and the note for
+    # language-model crawlers. The dictionary of the landing is not here: it
+    # serves the build, the visitor gets Russian inline and English derived.
+    "landing.css",
+    "landing.js",
+    "og-business.png",
+    "llms.txt",
+    "business/index.html",
+    "privacy/index.html",
 )
 
-# Files the document links to by absolute path (`/styles.css`, `/app.js`).
-# They are cached -- `max-age=86400` on the API origin, the browser's own
-# heuristics on the static host -- while the document is `no-store`, so a new
-# document would load the old file. The build therefore stamps every
-# reference with `?v=<sha256 of the file>[:10]`: a changed file is a new URL,
-# an unchanged one stays cached. `app.api.web.DOCUMENT_ASSETS` is the same
-# list, served `no-store` for local development; `tests/test_frontend_gates.py`
-# keeps the two equal.
-DOCUMENT_ASSETS: tuple[str, ...] = ("styles.css", "i18n.js", "app.js")
+LANDING_PAGE = "business/index.html"
+POLICY_PAGE = "privacy/index.html"
+LANDING_DICTIONARY = "landing.i18n.js"
+LANDING_ASSETS: tuple[str, ...] = ("styles.css", "landing.css", "landing.js")
+# The build fills this element with the structured data of the page.
+GRAPH_PLACEHOLDER = '<script type="application/ld+json" data-build="landing-graph"></script>'
+# The operator of personal data is a private individual whose name the site
+# does not publish (owner, 2026-09-25); what identifies the operator to a data
+# subject is the contact address. A build with the intake switched on refuses
+# a policy without it, or with the old name placeholder left in: a form that
+# collects personal data has to say who collects them and how to reach them.
+OPERATOR_PLACEHOLDER = "ФИО оператора"
+CONTACT_EMAIL = "ainewsdesk4u@gmail.com"
 
 # Assets that make up the English edition served from `<site>/en/`.
 EN_DIR = "en"
@@ -105,9 +122,69 @@ EN_HEAD_REPLACEMENTS: tuple[tuple[str, str], ...] = (
 )
 
 
+@dataclass(frozen=True)
+class Page:
+    """One HTML document of the artifact and how its English edition is made.
+
+    `source` is the Russian document under `app/static/` and its path in the
+    artifact; `english` is where the derived English document goes (`None`
+    for a page with no English edition). `assets` are the files the document
+    links to by absolute path -- stamped with a content hash on build, served
+    `no-store` by the API origin (`app.api.web.DOCUMENT_ASSETS`). The English
+    head comes from `head_replacements`, the English body from `dictionary`
+    (a file in the `i18n.js` shape, one `"key": "value",` per line).
+    """
+
+    source: str
+    assets: tuple[str, ...]
+    english: str | None
+    # A table, or a function that builds one from the dictionary at build
+    # time (the landing: its title and description are dictionary values).
+    head_replacements: tuple[tuple[str, str], ...] | Callable[[], tuple[tuple[str, str], ...]]
+    dictionary: str
+    # Whether the page carries `GRAPH_PLACEHOLDER` for structured data.
+    graph: bool = False
+
+
+PAGES: tuple[Page, ...] = (
+    Page(
+        source="index.html",
+        assets=("styles.css", "i18n.js", "app.js"),
+        english=f"{EN_DIR}/index.html",
+        head_replacements=EN_HEAD_REPLACEMENTS,
+        dictionary="i18n.js",
+    ),
+    Page(
+        source=LANDING_PAGE,
+        assets=LANDING_ASSETS,
+        english=f"{EN_DIR}/{LANDING_PAGE}",
+        head_replacements=lambda: landing_head_replacements(),
+        dictionary=LANDING_DICTIONARY,
+        graph=True,
+    ),
+    Page(
+        source=POLICY_PAGE,
+        assets=LANDING_ASSETS,
+        english=None,
+        head_replacements=(),
+        dictionary=LANDING_DICTIONARY,
+    ),
+)
+
+# Files the documents link to by absolute path (`/styles.css`, `/app.js`).
+# They are cached -- `max-age=86400` on the API origin, the browser's own
+# heuristics on the static host -- while the document is `no-store`, so a new
+# document would load the old file. The build therefore stamps every
+# reference with `?v=<sha256 of the file>[:10]`: a changed file is a new URL,
+# an unchanged one stays cached. `app.api.web.DOCUMENT_ASSETS` is the same
+# list, served `no-store` for local development; `tests/test_frontend_gates.py`
+# keeps the two equal. The union over `PAGES`, in first-seen order.
+DOCUMENT_ASSETS: tuple[str, ...] = tuple(dict.fromkeys(asset for page in PAGES for asset in page.assets))
+
+
 # One dictionary entry per line, `"key": "value",` -- the shape `i18n.js` has
 # kept since the dictionary was written, and what lets the build read it
-# without a JavaScript engine. Values use JSON escapes only (`\u2014`).
+# without a JavaScript engine. Values use JSON escapes only (`—`).
 _DICTIONARY_PAIR = re.compile(r'^\s+"((?:[^"\\]|\\.)*)": "((?:[^"\\]|\\.)*)",?$')
 _I18N_ATTRIBUTES = (
     ("data-i18n-aria", "aria-label"),
@@ -171,7 +248,11 @@ def _attribute(match: re.Match[str], attribute: str, table: dict[str, str]) -> s
     return tag[:-1].rstrip("/").rstrip() + f' {attribute}="{escaped}"' + (" />" if tag.endswith("/>") else ">")
 
 
-def build_english_document(html: str) -> str:
+def build_english_document(
+    html: str,
+    replacements: tuple[tuple[str, str], ...] = EN_HEAD_REPLACEMENTS,
+    dictionary_source: Path = STATIC_DIR / "i18n.js",
+) -> str:
     """Derive the English document from the Russian one.
 
     Every head replacement must apply: a silently skipped one would ship an
@@ -180,11 +261,125 @@ def build_english_document(html: str) -> str:
     reader before the script runs -- sees English rather than the Russian
     defaults the markup carries.
     """
-    for old, new in EN_HEAD_REPLACEMENTS:
+    for old, new in replacements:
         if old not in html:
             raise ValueError(f"English metadata anchor is missing in index.html: {old[:60]}")
         html = html.replace(old, new, 1)
-    return translate_markup(html, load_dictionary("en"))
+    return translate_markup(html, load_dictionary("en", dictionary_source))
+
+
+def landing_head_replacements() -> tuple[tuple[str, str], ...]:
+    """The English head of the landing page, from the dictionary.
+
+    The title, the description and the image alt of the landing are dictionary
+    values under both languages, so the anchors are the Russian values and the
+    replacements the English ones -- one source for the head and the body.
+    The fixed pairs are the console's.
+    """
+
+    ru = load_dictionary("ru", STATIC_DIR / LANDING_DICTIONARY)
+    en = load_dictionary("en", STATIC_DIR / LANDING_DICTIONARY)
+    title, description, alt = "landing.meta.title", "landing.meta.description", "landing.meta.ogImageAlt"
+    return (
+        ('<html lang="ru">', '<html lang="en">'),
+        (f"<title>{ru[title]}</title>", f"<title>{en[title]}</title>"),
+        (
+            f'<meta name="description" content="{ru[description]}" />',
+            f'<meta name="description" content="{en[description]}" />',
+        ),
+        (
+            f'<link rel="canonical" href="{DEFAULT_SITE_URL}/business/" />',
+            f'<link rel="canonical" href="{DEFAULT_SITE_URL}/en/business/" />',
+        ),
+        ('<meta property="og:locale" content="ru_RU" />', '<meta property="og:locale" content="en_US" />'),
+        (f'<meta property="og:title" content="{ru[title]}" />', f'<meta property="og:title" content="{en[title]}" />'),
+        (
+            f'<meta property="og:description" content="{ru[description]}" />',
+            f'<meta property="og:description" content="{en[description]}" />',
+        ),
+        (
+            f'<meta property="og:url" content="{DEFAULT_SITE_URL}/business/" />',
+            f'<meta property="og:url" content="{DEFAULT_SITE_URL}/en/business/" />',
+        ),
+        (f'<meta property="og:image:alt" content="{ru[alt]}" />', f'<meta property="og:image:alt" content="{en[alt]}" />'),
+        (f'<meta name="twitter:title" content="{ru[title]}" />', f'<meta name="twitter:title" content="{en[title]}" />'),
+        (
+            f'<meta name="twitter:description" content="{ru[description]}" />',
+            f'<meta name="twitter:description" content="{en[description]}" />',
+        ),
+        ('<link rel="manifest" href="/site.webmanifest" />', '<link rel="manifest" href="/en/site.webmanifest" />'),
+    )
+
+
+def render_landing_graph(table: dict[str, str], language: str, edition_path: str) -> str:
+    """The structured data of the landing, from the dictionary the visible text comes from.
+
+    One `@graph`: the organization (shared `@id` with the showcase's `WebSite`
+    publisher), the page, the service with a pre-order offer and no price,
+    the eight questions, the breadcrumb. Rendered with the default site URL so
+    the site-URL substitution of the build rewrites it like the rest.
+    """
+
+    site = DEFAULT_SITE_URL
+    page = f"{site}{edition_path}"
+    organization = f"{site}/#organization"
+    questions = [
+        {
+            "@type": "Question",
+            "name": table[f"landing.faq.q{index}"],
+            "acceptedAnswer": {"@type": "Answer", "text": table[f"landing.faq.a{index}"]},
+        }
+        for index in range(1, 9)
+    ]
+    graph = {
+        "@context": "https://schema.org",
+        "@graph": [
+            {
+                "@type": "Organization",
+                "@id": organization,
+                "name": "AI News Desk",
+                "url": f"{site}/",
+                "logo": f"{site}/icon-512.png",
+                "contactPoint": {
+                    "@type": "ContactPoint",
+                    "contactType": "sales",
+                    "email": CONTACT_EMAIL,
+                    "availableLanguage": ["ru", "en"],
+                },
+            },
+            {
+                "@type": "WebPage",
+                "@id": f"{page}#webpage",
+                "url": page,
+                "name": table["landing.meta.title"],
+                "description": table["landing.meta.description"],
+                "inLanguage": language,
+                "isPartOf": {"@id": f"{site}/#website"},
+                "about": {"@id": f"{page}#service"},
+                "dateModified": date.today().isoformat(),
+            },
+            {
+                "@type": "Service",
+                "@id": f"{page}#service",
+                "name": table["landing.meta.title"],
+                "description": table["landing.def.text"],
+                "provider": {"@id": organization},
+                "areaServed": "RU",
+                "url": page,
+                "offers": {"@type": "Offer", "availability": "https://schema.org/PreOrder", "url": f"{page}#leadForm"},
+            },
+            {"@type": "FAQPage", "@id": f"{page}#faq", "mainEntity": questions},
+            {
+                "@type": "BreadcrumbList",
+                "itemListElement": [
+                    {"@type": "ListItem", "position": 1, "name": "AI News Desk", "item": f"{site}/"},
+                    {"@type": "ListItem", "position": 2, "name": table["landing.meta.title"], "item": page},
+                ],
+            },
+        ],
+    }
+    rendered = json.dumps(graph, ensure_ascii=False, indent=2)
+    return GRAPH_PLACEHOLDER.replace("></script>", f">\n{rendered}\n  </script>", 1)
 
 
 def stamp_document_assets(html: str, assets_dir: Path, assets: tuple[str, ...] = DOCUMENT_ASSETS) -> str:
@@ -220,24 +415,43 @@ def build_frontend(
     output_dir: Path,
     site_url: str = DEFAULT_SITE_URL,
     yandex_login_enabled: bool = False,
+    leads_enabled: bool = False,
 ) -> None:
     normalized_api_url = _normalize_https_url(api_base_url, "api_base_url")
     normalized_site_url = _normalize_https_url(site_url, "site_url")
+    if leads_enabled:
+        policy = (STATIC_DIR / POLICY_PAGE).read_text(encoding="utf-8")
+        if OPERATOR_PLACEHOLDER in policy:
+            raise ValueError("the privacy policy still carries the operator placeholder; remove it before enabling the intake")
+        if CONTACT_EMAIL not in policy:
+            raise ValueError(f"the privacy policy does not name the operator's contact {CONTACT_EMAIL}; add it before enabling the intake")
 
     output_dir.mkdir(parents=True, exist_ok=True)
     for filename in STATIC_ASSETS:
         source = STATIC_DIR / filename
         if not source.exists():
             raise FileNotFoundError(f"missing frontend asset: {filename}")
-        shutil.copy2(source, output_dir / filename)
-    # The English document is derived before the site URL is rewritten, so both
-    # copies go through exactly the same substitution afterwards.
+        target = output_dir / filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+    # The English documents are derived before the site URL is rewritten, so both
+    # editions of a page go through exactly the same substitution afterwards.
+    for page in PAGES:
+        if page.english is None:
+            continue
+        english_path = output_dir / page.english
+        english_path.parent.mkdir(parents=True, exist_ok=True)
+        replacements = page.head_replacements() if callable(page.head_replacements) else page.head_replacements
+        english_path.write_text(
+            build_english_document(
+                (STATIC_DIR / page.source).read_text(encoding="utf-8"),
+                replacements=replacements,
+                dictionary_source=STATIC_DIR / page.dictionary,
+            ),
+            encoding="utf-8",
+        )
     en_dir = output_dir / EN_DIR
     en_dir.mkdir(parents=True, exist_ok=True)
-    (en_dir / "index.html").write_text(
-        build_english_document((STATIC_DIR / "index.html").read_text(encoding="utf-8")),
-        encoding="utf-8",
-    )
     en_manifest_source = STATIC_DIR / EN_MANIFEST_SOURCE
     if not en_manifest_source.exists():
         raise FileNotFoundError(f"missing frontend asset: {EN_MANIFEST_SOURCE}")
@@ -246,18 +460,35 @@ def build_frontend(
         encoding="utf-8",
     )
 
-    for filename in (
-        "index.html",
-        "robots.txt",
-        "sitemap.xml",
-        f"{EN_DIR}/index.html",
-        f"{EN_DIR}/site.webmanifest",
-    ):
+    # Every text file that names the site: the documents of each page (both
+    # editions, stamped with their own assets) and the crawler files.
+    documents: list[tuple[str, Page | None]] = [
+        ("robots.txt", None),
+        ("sitemap.xml", None),
+        ("llms.txt", None),
+        (f"{EN_DIR}/site.webmanifest", None),
+    ]
+    for page in PAGES:
+        documents.append((page.source, page))
+        if page.english is not None:
+            documents.append((page.english, page))
+    for filename, page in documents:
         output_path = output_dir / filename
         content = output_path.read_text(encoding="utf-8")
+        if page is not None and page.graph:
+            # Before the site URL is rewritten: the graph names the default
+            # site like the markup does, and goes through the same substitution.
+            english = filename == page.english
+            table = load_dictionary("en" if english else "ru", STATIC_DIR / page.dictionary)
+            edition_path = "/" + filename.removesuffix("index.html")
+            if GRAPH_PLACEHOLDER not in content:
+                raise ValueError(f"structured-data placeholder is missing in {filename}")
+            content = content.replace(
+                GRAPH_PLACEHOLDER, render_landing_graph(table, "en-GB" if english else "ru-RU", edition_path), 1
+            )
         content = content.replace(DEFAULT_SITE_URL, normalized_site_url)
-        if filename.endswith("index.html"):
-            content = stamp_document_assets(content, output_dir)
+        if page is not None:
+            content = stamp_document_assets(content, output_dir, page.assets)
         output_path.write_text(content, encoding="utf-8")
     # This file is the only configuration the static artifact gets: the console
     # served from REG.RU never reaches the API's own `/runtime-config.js`. A flag
@@ -265,6 +496,10 @@ def build_frontend(
     config = {
         "apiBaseUrl": normalized_api_url,
         "yandexLoginEnabled": bool(yandex_login_enabled),
+        # Mirrors LEADS_ENABLED on the API: off, the page shows the mailbox
+        # instead of the form. The script also treats a 404/405 from the API
+        # as off, so a stale copy of this file cannot show a form that fails.
+        "leadsEnabled": bool(leads_enabled),
     }
     runtime_config = f"window.SIGNAL_DESK_CONFIG = Object.freeze({json.dumps(config)});\n"
     (output_dir / "runtime-config.js").write_text(runtime_config, encoding="utf-8")
@@ -280,12 +515,18 @@ def main() -> None:
         action="store_true",
         help="draw the Yandex ID sign-in button; must match YANDEX_OAUTH_ENABLED on the API",
     )
+    parser.add_argument(
+        "--leads-enabled",
+        action="store_true",
+        help="show the application form on /business/; must match LEADS_ENABLED on the API",
+    )
     args = parser.parse_args()
     build_frontend(
         args.api_base_url,
         args.output_dir,
         site_url=args.site_url,
         yandex_login_enabled=args.yandex_login_enabled,
+        leads_enabled=args.leads_enabled,
     )
 
 

@@ -422,6 +422,43 @@ Open Graph, `robots.txt` и `sitemap.xml` — из `PRODUCTION_FRONTEND_URL`;
 
 В REG.RU включите HTTPS. Для `index.html` и `runtime-config.js` используйте `Cache-Control: no-cache` или короткий TTL, если панель хостинга позволяет управлять заголовками.
 
+### 7.1 Страницы предпродажи и флаг формы
+
+С change `presale-landing-leads-v1` артефакт статики несёт, кроме витрины и кабинета, страницы
+`/business/`, `/en/business/`, `/privacy/`, их `landing.css`/`landing.js`, превью `og-business.png`
+и `llms.txt`. Всё это выкладывает тот же `deploy-production` тем же SFTP-списком, перед
+`index.html` и `runtime-config.js`; SFTP каталоги `business/`, `privacy/`, `en/business/` создаёт
+сам (`-mkdir`). В `runtime-config.js` добавился `leadsEnabled` — из переменной GitHub
+`PRODUCTION_LEADS_ENABLED` (по умолчанию `false`). Он обязан совпадать с `LEADS_ENABLED` в `.env` на
+ВМ: сервер с выключенным флагом отвечает на `POST /api/public/leads` кодом `404`, страница с
+выключенным флагом показывает почтовый ящик вместо формы, а при рассинхроне страница сама
+считает форму выключенной по ответу `404`/`405` от API. Smoke-тест печатает предупреждение о
+рассинхроне, но релиз не валит: флаг, откаченный с одной стороны, не должен красить весь деплой.
+
+Включение (релиз R3) — одним деплоем: `LEADS_ENABLED=true` в `.env` на ВМ **и**
+`PRODUCTION_LEADS_ENABLED=true` в окружении GitHub, затем один ручной `deploy-production` с тем же
+`image_sha` — `deploy-backend.sh` пересоздаёт контейнер и подхватывает `.env`, а статика собирается с
+`--leads-enabled`. Сборка с этим флагом отказывает, если в `app/static/privacy/index.html` нет
+контактного адреса оператора (`ainewsdesk4u@gmail.com`) или осталась прежняя заглушка имени: форма, собирающая
+персональные данные, обязана сказать, кто их собирает и как с ним связаться.
+Предусловия включения — `docs/sales/presale-playbook.ru.md` §8 и задачи T16–T18 change.
+
+**Переключатель страницы.** После выкладки страница `/business/` выключена: её включает
+администратор в кабинете, вкладка «Доступ», карточка «Страница «Для бизнеса»», — без деплоя и
+перезапуска. Посмотреть выключенную страницу можно по адресу `/business/?preview=1`. Приём заявок
+открыт, только когда выполнены все три условия: `LEADS_ENABLED=true` на ВМ, `leadsEnabled` в
+`runtime-config.js` и включённая страница; smoke-тест сверяет ответ приёма с тем, что сервис
+сообщает о себе в `GET /api/public/landing`. Выключение мягкое: HTML остаётся на хостинге, его видят
+браузер без JavaScript и робот без JS, а `sitemap.xml` и `llms.txt` по-прежнему называют `/business/`.
+Снять страницу совсем — деплой без её файлов или перенаправление `/business/` на главную в панели
+ISPmanager; деплой такое перенаправление не затирает.
+
+Накануне выкладки страниц в панели ISPmanager: убедиться, что сертификат покрывает
+`www.ainewsdesk.ru`, и включить постоянный редирект `www` → `https://ainewsdesk.ru` (проверка —
+`curl -I https://www.ainewsdesk.ru/business/` отвечает `301`): `CORS_ALLOW_ORIGINS` называет только
+apex, и отправка формы с `www` упала бы на preflight. Для `runtime-config.js` и `index.html` —
+`Cache-Control: no-cache`, если панель это позволяет (03-reg-ru §6).
+
 ## 8. Настройка GitHub Environment
 
 Создайте `Settings → Environments → production`.
@@ -784,6 +821,15 @@ venv, ни контейнер, а базу он открывает только 
 > `git clone` в `/tmp`) и запускайте оттуда; со следующего релиза он уже лежит в
 > `/opt/signal-desk/deploy/`.
 
+**Таблица `leads` (change `presale-landing-leads-v1`, предпродажа)** — заявки с публичной страницы
+`/business/`. Аддитивна: создаётся `CREATE TABLE IF NOT EXISTS` при старте, шага в `app/migrations.py`
+нет, `user_version` остаётся `4`; прежний образ на файле с этой таблицей работает и просто её не
+видит, поэтому откат — штатный `rollback-backend.sh` без восстановления базы. Снимок счётчиков
+«до/после» снимается как обычно; в релизе, который вводит таблицу, счётчик `leads` стоит в блоке
+`changed as expected` (`leads: None -> 0`: в pre-deploy бэкапе таблицы ещё нет), а со следующего
+релиза переносится в сохраняемые (`PRESERVED` в `deploy/db_counters.py`) — с этого момента его
+сдвиг означает потерю заявок, то есть персональных данных.
+
 **Репетиция миграции v3 — проведена дважды, зафиксировано 2026-09-22 (владелец).** На той же ВМ,
 в каталоге `/opt/signal-desk-drill` и compose-проекте `signal-desk-drill`, без Caddy и без портов
 на хост, с `SCHEDULER_ENABLED=false` и `local`-провайдерами. Прод не останавливался и не менял образ.
@@ -904,6 +950,12 @@ YANDEX_LOGIN_ENABLED=true sh deploy/smoke-test.sh \
 Запустите deployment для предыдущего commit SHA. Workflow checkout'ит этот commit,
 заново создаст весь frontend-артефакт и загрузит его на REG.RU.
 
+SFTP не удаляет файлы: после отката на SHA до change `presale-landing-leads-v1` страницы
+`/business/`, `/privacy/` и их файлы остаются на хостинге, а форма на них бьёт в API, который
+отвечает `404` или `405` — страница показывает почтовый ящик, витрина не страдает. Убрать
+осиротевшие файлы можно только руками (`sftp … rm`); это единственное допустимое ручное действие
+в каталоге сайта, и оно записывается в журнал `docs/platform/00-registry.md`.
+
 ## 13. Обновление production-конфигурации
 
 Изменения `/opt/signal-desk/.env` не выполняются CI. Это намеренное разделение кода и секретов.
@@ -923,6 +975,14 @@ docker compose --env-file .release.env -f compose.production.yml up -d --force-r
 5. Выполните smoke и moderator login.
 
 При ротации `SESSION_SECRET` все текущие browser-сессии станут недействительными. При ротации `MODERATOR_PASSWORD_HASH` изменится пароль модератора. При ротации `SURFACE_SECRET_KEY` сохранённые токены Telegram, Дзена и MAX станут нечитаемыми — их нужно ввести в кабинете заново.
+
+Настройки приёма заявок (`presale-landing-leads-v1`): `LEADS_ENABLED` (по умолчанию `false`;
+закрывает только `POST /api/public/leads`, административные маршруты заявок открыты всегда),
+`LEADS_NOTIFY_EMAIL` (ящик заявок `ainewsdesk4u@gmail.com` — Gmail, трансграничная передача, см. playbook §8;
+пусто — `ADMIN_EMAIL`), `LEADS_RETENTION_DAYS`
+(по умолчанию 365; адрес в строке заявки чистится по `SECURITY_AUDIT_RETENTION_DAYS`). Меняются, как
+и остальные, правкой `.env` и `docker compose up -d api`; включение формы — одним деплоем с флагом
+статики (§7.1).
 
 ## 14. Диагностика
 

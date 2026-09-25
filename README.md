@@ -19,6 +19,8 @@ uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ## Local URLs
 
 - Web UI: `http://127.0.0.1:8000/`
+- Pre-sale pages: `http://127.0.0.1:8000/business/`, `/en/business/`, `/privacy/` (the Russian
+  source; the English edition and the structured data exist in the built artifact only)
 - Current week API: `GET http://127.0.0.1:8000/api/public/weeks/current`
 - OpenAPI docs: `http://127.0.0.1:8000/docs` (disabled in production)
 
@@ -128,6 +130,16 @@ Canonical Stage 1 API:
   here with `403`.
 - `GET|POST /api/admin/*` - administrator-only access management: account list, invitations,
   role changes, disabling an account, ending someone's sessions, and the service-wide journal.
+- `POST /api/public/leads` - an application from the landing page (`presale-landing-leads-v1`):
+  consent required, honeypot, per-address throttle and a service-wide hourly ceiling, a repeat
+  from the same contact merged into its row; always `202 {"status":"accepted"}`; `404` while
+  `LEADS_ENABLED` is off. `GET|PATCH|DELETE /api/admin/leads[/{lead_id}]` - the administrator's
+  desk for applications (list, status with a closing reason and a note, deletion), open
+  regardless of the switch.
+- `GET /api/public/landing` - whether the «Для бизнеса» page is on and the intake open
+  (`{"enabled", "leads_enabled"}`, `no-store`), read by every page of the site on load.
+  `GET|PUT /api/admin/landing` - the administrator's switch of the page, off by default; while it
+  is off the page sends visitors to the showcase and `POST /api/public/leads` answers `404`.
   `GET /api/admin/security/sessions` is the session history of every account -- filtered by
   `status` (`all|active|revoked|expired`), `account_id` and a `date_from`/`date_to` period, paged
   with `limit`/`offset` -- and `POST /api/admin/security/sessions/{id}/revoke` ends one of them.

@@ -202,6 +202,19 @@ def test_the_dzen_feed_and_publication_pages_are_crawlable() -> None:
     assert "x-robots-tag: all" in smoke_test
 
 
+def test_the_lead_intake_has_a_body_limit_at_the_proxy() -> None:
+    """`POST /api/public/leads` is anonymous and writes rows; the app bounds
+    every field, and the proxy bounds the whole body before the app sees it."""
+
+    caddyfile = (ROOT / "deploy" / "Caddyfile").read_text(encoding="utf-8")
+
+    assert "@leads path /api/public/leads" in caddyfile
+    assert "request_body @leads {" in caddyfile
+    assert "max_size 16KB" in caddyfile
+    # The limit is for the intake alone: covers and feeds keep their defaults.
+    assert "request_body {" not in caddyfile
+
+
 def test_cover_urls_are_fetchable_without_indexing_the_api_host() -> None:
     """Telegram/MAX must be able to download a cover; Google must not index it.
 
@@ -242,6 +255,39 @@ def test_deploy_parameterizes_and_verifies_frontend_site_url() -> None:
     assert "$FRONTEND_URL/favicon.ico" in smoke_test
     assert "<loc>$FRONTEND_URL/en/</loc>" in smoke_test
     assert "$FRONTEND_URL/en/" in smoke_test
+    # The pre-sale pages (`presale-landing-leads-v1`): uploaded before the
+    # documents, probed by the smoke test, listed in the sitemap.
+    for line in (
+        "put dist/frontend/landing.css landing.css",
+        "put dist/frontend/landing.js landing.js",
+        "put dist/frontend/og-business.png og-business.png",
+        "put dist/frontend/llms.txt llms.txt",
+        "-mkdir en/business",
+        "-mkdir business",
+        "-mkdir privacy",
+        "put dist/frontend/en/business/index.html en/business/index.html",
+        "put dist/frontend/privacy/index.html privacy/index.html",
+        "put dist/frontend/business/index.html business/index.html",
+        "LEADS_ENABLED: ${{ vars.PRODUCTION_LEADS_ENABLED || 'false' }}",
+        'leads_flag="--leads-enabled"',
+    ):
+        assert line in workflow, line
+    for probe in (
+        '"$FRONTEND_URL/business/"',
+        '"$FRONTEND_URL/en/business/"',
+        '"$FRONTEND_URL/privacy/"',
+        '"$FRONTEND_URL/landing.js"',
+        '"$FRONTEND_URL/og-business.png"',
+        '"$FRONTEND_URL/llms.txt"',
+        "<loc>$FRONTEND_URL/business/</loc>",
+        '"$API_BASE_URL/api/public/leads"',
+        'LEADS_ENABLED="$LEADS_ENABLED"',
+        # The intake is checked against what the service reports, page switch
+        # included, not against the deploy's flag alone.
+        '"$API_BASE_URL/api/public/landing"',
+        'if [ "$intake_open" = "true" ]; then lead_expected=403; else lead_expected=404; fi',
+    ):
+        assert probe in smoke_test, probe
     assert 'assert "demoLoginEnabled" not in payload' in smoke_test
     assert "demoLoginEnabled\\\": false" not in smoke_test
     assert "yandexLoginEnabled" in smoke_test
@@ -274,7 +320,7 @@ def _run_smoke_runtime_config(payload: str, api_base_url: str, yandex: str) -> s
 def test_smoke_runtime_config_accepts_production_artifact_without_demo_login() -> None:
     payload = (
         'window.SIGNAL_DESK_CONFIG = Object.freeze('
-        '{"apiBaseUrl": "https://api.ainewsdesk.ru", "yandexLoginEnabled": true}'
+        '{"apiBaseUrl": "https://api.ainewsdesk.ru", "yandexLoginEnabled": true, "leadsEnabled": false}'
         ');\n'
     )
     result = _run_smoke_runtime_config(payload, "https://api.ainewsdesk.ru", "true")
@@ -285,7 +331,7 @@ def test_smoke_runtime_config_rejects_removed_demo_login_flag() -> None:
     payload = (
         'window.SIGNAL_DESK_CONFIG = Object.freeze('
         '{"apiBaseUrl": "https://api.ainewsdesk.ru", '
-        '"demoLoginEnabled": false, "yandexLoginEnabled": true}'
+        '"demoLoginEnabled": false, "yandexLoginEnabled": true, "leadsEnabled": false}'
         ');\n'
     )
     result = _run_smoke_runtime_config(payload, "https://api.ainewsdesk.ru", "true")
@@ -295,7 +341,7 @@ def test_smoke_runtime_config_rejects_removed_demo_login_flag() -> None:
 def test_smoke_runtime_config_rejects_yandex_flag_mismatch() -> None:
     payload = (
         'window.SIGNAL_DESK_CONFIG = Object.freeze('
-        '{"apiBaseUrl": "https://api.ainewsdesk.ru", "yandexLoginEnabled": false}'
+        '{"apiBaseUrl": "https://api.ainewsdesk.ru", "yandexLoginEnabled": false, "leadsEnabled": false}'
         ');\n'
     )
     result = _run_smoke_runtime_config(payload, "https://api.ainewsdesk.ru", "true")

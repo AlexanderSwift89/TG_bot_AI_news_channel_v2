@@ -2281,6 +2281,51 @@ code {
 }
 .footer-signin:hover { color: var(--ink); }
 
+.footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.footer-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--ink-soft);
+}
+.footer-links a:hover { color: var(--ink); }
+
+/* The cookie notice: a block above the footer, never a fixed bar -- a fixed
+   one covers the control under it on a phone (guide §7.12). Shared with the
+   landing and policy pages, which load this file too. */
+.cookie-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  width: min(1440px, calc(100% - 48px));
+  margin: 8px auto 0;
+  padding: 12px 16px;
+  border-radius: var(--md-sys-shape-medium);
+  background: var(--md-sys-color-surface-container);
+  color: var(--ink-soft);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.cookie-notice p {
+  flex: 1 1 280px;
+  margin: 0;
+}
+.cookie-notice-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--ink-soft);
+}
+.cookie-notice-btn { min-height: 44px; }
+@media (max-width: 680px) {
+  .cookie-notice { width: calc(100% - 32px); }
+}
+
 /* Focus ring: see the Material block at the end of the file (guide §2.3). */
 
 @media (max-width: 1100px) {

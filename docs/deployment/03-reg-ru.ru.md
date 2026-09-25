@@ -164,14 +164,19 @@ GitHub Actions кладёт в каталог сайта frontend-артефак
 | Файл | Содержимое |
 |---|---|
 | `index.html` | публичная лента AI News Desk и кабинет модератора |
-| `runtime-config.js` | `apiBaseUrl` = `https://api.ainewsdesk.ru`, без `demoLoginEnabled`; `yandexLoginEnabled` = значение `PRODUCTION_YANDEX_LOGIN_ENABLED` (должно совпадать с `YANDEX_OAUTH_ENABLED` на API) |
+| `runtime-config.js` | `apiBaseUrl` = `https://api.ainewsdesk.ru`, без `demoLoginEnabled`; `yandexLoginEnabled` = значение `PRODUCTION_YANDEX_LOGIN_ENABLED` (должно совпадать с `YANDEX_OAUTH_ENABLED` на API); `leadsEnabled` = значение `PRODUCTION_LEADS_ENABLED` (должно совпадать с `LEADS_ENABLED` на API) |
 | `favicon.ico` | ICO со слоем 32×32 |
 | `apple-touch-icon.png` | 180×180, непрозрачный, домашний экран iOS |
 | `icon-192.png` | 192×192 PNG; первый `rel="icon"` для Google/Яндекс (сторона кратна 48) |
 | `icon-512.png` | 512×512 PNG; PWA и Open Graph |
 | `site.webmanifest` | имя **AI News Desk**, theme-color `#f4f1ea` |
 | `robots.txt` | разрешает обход публичного сайта и указывает sitemap |
-| `sitemap.xml` | содержит канонический URL главной страницы |
+| `sitemap.xml` | канонические URL главной, `/business/`, `/en/business/` и `/privacy/` с hreflang |
+| `business/index.html`, `en/business/index.html` | страница предложения «Для бизнеса» и её английское издание (`presale-landing-leads-v1`) |
+| `privacy/index.html` | политика обработки персональных данных |
+| `landing.css`, `landing.js` | стиль и скрипт страниц предложения и политики (кабинет их не грузит) |
+| `og-business.png` | превью ссылки 1200×630 для мессенджеров и соцсетей |
+| `llms.txt` | краткая справка о сервисе для ИИ-краулеров |
 
 Ничего вручную загружать не нужно. Не редактируйте эти файлы в менеджере файлов:
 следующий деплой перезапишет правки. Все изменения вносятся в репозиторий.
@@ -220,14 +225,15 @@ GitHub Actions кладёт в каталог сайта frontend-артефак
 3. В разделе **Индексирование → Файлы Sitemap** добавьте
    `https://ainewsdesk.ru/sitemap.xml`.
 4. В разделе **Индексирование → Переобход страниц** отправьте
-   `https://ainewsdesk.ru/`.
+   `https://ainewsdesk.ru/` и `https://ainewsdesk.ru/business/`.
 5. В **Оптимизация сайта → Диагностика** проверьте статус фавиконки
    («Всё в порядке»). Если в выдаче глобус, робот ещё не скачал PNG:
    после успешного деплоя подождите до двух недель или повторите переобход.
    Google Search игнорирует SVG; для сниппета нужен `/icon-192.png`
    (192×192, сторона кратна 48).
 6. Если используется `www.ainewsdesk.ru`, настройте постоянный редирект на
-   канонический `https://ainewsdesk.ru/`. Иконка на `http`/`www` должна
+   канонический `https://ainewsdesk.ru/` (со страницами предложения это обязательно:
+   `CORS_ALLOW_ORIGINS` называет только apex, и форма заявки с `www` не отправится). Иконка на `http`/`www` должна
    совпадать с каноническим доменом, иначе в сниппет может попасть
    favicon хостинга.
 

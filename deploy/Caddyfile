@@ -37,6 +37,16 @@ Disallow: /
 	@private not path /feeds/* /news/*
 	header @private X-Robots-Tag "noindex, nofollow"
 
+	# The landing page's intake (`presale-landing-leads-v1`) takes a small JSON
+	# body; every field of it is bounded again in the app. Anything larger is
+	# not a form, and it is refused here so it never reaches the app's shared
+	# connection. 413 from Caddy carries no CORS headers, which the page treats
+	# as a network failure and answers with the mailbox instead of the form.
+	@leads path /api/public/leads
+	request_body @leads {
+		max_size 16KB
+	}
+
 	reverse_proxy api:8000 {
 		health_uri /healthz
 		health_interval 30s

@@ -6,8 +6,21 @@ without importing the application module that mounts it.
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from typing import Literal
 
+from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
+
+from app.auth_accounts import AccountError, normalize_email
+from app.leads import (
+    CLOSED_REASONS,
+    INTERESTS,
+    LANGUAGES,
+    LEAD_STATUSES,
+    UTM_KEY_PATTERN,
+    UTM_MAX_KEYS,
+    UTM_MAX_VALUE_LENGTH,
+    UTM_SOURCES,
+)
 from app.service import MAX_MANUAL_BODY_CHARS, MAX_MANUAL_REVIEW_ROUNDS, MAX_MODERATOR_NOTE_CHARS
 
 
@@ -98,3 +111,81 @@ class DraftEditRequest(ModerationActionRequest):
     run_review: bool = False
     rounds: int = Field(default=1, ge=1, le=MAX_MANUAL_REVIEW_ROUNDS)
     regenerate_image: bool = False
+
+
+class LeadRequest(BaseModel):
+    """The landing page form (`POST /api/public/leads`).
+
+    Every limit here is the security control, not a style choice: each field
+    lands in SQLite under the shared lock, and the endpoint is anonymous.
+    `consent` must be literally true -- an unchecked box is a refused
+    application, not a default. `website` is the honeypot: it is *not*
+    validated as empty, because a bot that filled it must get the same 202 as
+    everybody else (`app.leads.accept_lead`).
+    """
+
+    name: str = Field(min_length=2, max_length=120)
+    email: str = Field(min_length=3, max_length=320)
+    company: str | None = Field(default=None, max_length=160)
+    phone: str | None = Field(default=None, max_length=40, pattern=r"^[+0-9()\s-]{6,40}$")
+    interest: str = Field(default="pilot", pattern="^(" + "|".join(INTERESTS) + ")$")
+    message: str | None = Field(default=None, max_length=2000)
+    language: str = Field(default="ru", pattern="^(" + "|".join(LANGUAGES) + ")$")
+    source_page: str | None = Field(default=None, max_length=120, pattern=r"^/")
+    utm: dict[str, str] = Field(default_factory=dict)
+    consent: Literal[True]
+    consent_version: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    website: str = Field(default="", max_length=200)
+
+    @field_validator("email")
+    @classmethod
+    def _valid_email(cls, value: str) -> str:
+        try:
+            return normalize_email(value)
+        except AccountError as exc:
+            raise ValueError(str(exc)) from exc
+
+    @field_validator("utm")
+    @classmethod
+    def _valid_utm(cls, value: dict[str, str]) -> dict[str, str]:
+        if len(value) > UTM_MAX_KEYS:
+            raise ValueError("too many utm keys")
+        for key, item in value.items():
+            if not UTM_KEY_PATTERN.match(key):
+                raise ValueError(f"unexpected utm key: {key}")
+            if len(item) > UTM_MAX_VALUE_LENGTH:
+                raise ValueError(f"utm value is too long: {key}")
+        source = value.get("utm_source")
+        if source is not None and source not in UTM_SOURCES:
+            raise ValueError("unknown utm_source")
+        return value
+
+
+class LeadStatusRequest(BaseModel):
+    """The administrator's decision on a lead (`PATCH /api/admin/leads/{lead_id}`).
+
+    Closing needs a reason -- that is what makes the funnel measurable -- and
+    any other status drops it: a reopened lead is not "declined" any more.
+    """
+
+    status: str = Field(pattern="^(" + "|".join(LEAD_STATUSES) + ")$")
+    closed_reason: str | None = Field(default=None, pattern="^(" + "|".join(CLOSED_REASONS) + ")$")
+    admin_note: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def _reason_follows_status(self) -> LeadStatusRequest:
+        if self.status == "closed" and self.closed_reason is None:
+            raise ValueError("closing a lead needs a closed_reason")
+        if self.status != "closed":
+            self.closed_reason = None
+        return self
+
+
+class LandingSwitchRequest(BaseModel):
+    """The administrator's switch of the «Для бизнеса» page (`PUT /api/admin/landing`).
+
+    A JSON boolean and nothing else: a toggle that read "no" or 0 as a value
+    would be a guess about what the console meant.
+    """
+
+    enabled: StrictBool

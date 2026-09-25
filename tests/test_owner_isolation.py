@@ -70,6 +70,16 @@ PUBLIC_PATHS = frozenset(
         "/healthz",
         "/readyz",
         "/feed",
+        # The pre-sale pages and their files (`presale-landing-leads-v1`).
+        "/business",
+        "/business/",
+        "/en/business",
+        "/en/business/",
+        "/privacy",
+        "/privacy/",
+        "/landing.css",
+        "/landing.js",
+        "/og-business.png",
     }
 )
 # Global by decision, not by omission: each is either the operations token's
@@ -111,7 +121,7 @@ def classify(method: str, path: str) -> str:
 
 def test_every_route_is_classified() -> None:
     """A route with no kind is a route nobody decided about. The service has
-    143; a new one names its kind in the commit that adds it."""
+    159; a new one names its kind in the commit that adds it."""
 
     settings_free_app = _app()
     unclassified = sorted(
@@ -134,19 +144,25 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
     assert counted == {
         # The reader's site and everything that signs somebody in. 35 with the
         # digest page a channel's link names (`owner-surfaces-v1`).
-        PUBLIC: 35,
+        # 36 with the landing page's intake, `POST /api/public/leads`
+        # (`presale-landing-leads-v1`).
+        # 45 with the six page routes, two assets and the preview of the pre-sale.
+        # 46 with the switch of the page as the pages read it.
+        PUBLIC: 46,
         # `/api/security/*`: the asker's own sessions, password, 2FA, journal.
         ACCOUNT: 12,
         # `/api/admin/*`: accounts, roles, the service-wide session history,
         # and the two money settings (an account's ceiling, the exchange rate).
-        PLATFORM: 11,
+        # 14 with the three lead routes of `presale-landing-leads-v1`.
+        # 16 with reading and flipping the switch of the «Для бизнеса» page.
+        PLATFORM: 16,
         # The price list, the provider catalogue, the ops token's paths, legacy.
         GLOBAL: 12,
         # The desk, digests, settings, surfaces, spend, jobs, pipeline status.
         # 72 with the automation flag of a desk's day, 73 with its budget.
         OWNED: 73,
     }
-    assert sum(counted.values()) == 143
+    assert sum(counted.values()) == 159
 
 
 def test_every_owned_route_carries_a_role_gate() -> None:

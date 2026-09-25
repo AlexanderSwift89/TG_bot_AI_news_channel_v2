@@ -514,6 +514,38 @@ class Database:
               payload_json TEXT NOT NULL DEFAULT '{}'
             );
 
+            -- Applications from the public landing page (presale-landing-leads-v1).
+            --
+            -- Personal data lives here and nowhere else: the security journal
+            -- carries only `lead_id`. `ip` is cleared after the journal's own
+            -- retention and the whole row after LEADS_RETENTION_DAYS, both from
+            -- the scheduler's purge. Additive table: no MIGRATIONS step, and an
+            -- older image simply never looks at it.
+            CREATE TABLE IF NOT EXISTS leads (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              lead_id TEXT NOT NULL UNIQUE,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              status TEXT NOT NULL DEFAULT 'new',
+              closed_reason TEXT,
+              admin_note TEXT,
+              name TEXT NOT NULL,
+              email TEXT NOT NULL,
+              company TEXT,
+              phone TEXT,
+              interest TEXT,
+              message TEXT,
+              language TEXT NOT NULL DEFAULT 'ru',
+              source_page TEXT,
+              utm_json TEXT NOT NULL DEFAULT '{}',
+              consent_version TEXT NOT NULL,
+              consent_at TEXT NOT NULL,
+              ip TEXT,
+              status_changed_at TEXT,
+              status_changed_by TEXT,
+              notified_at TEXT
+            );
+
             -- Spend ledger: one row per paid HTTP request to a model provider.
             --
             -- Tokens are stored as the provider reported them and are the source
@@ -690,6 +722,17 @@ class Database:
             "CREATE INDEX IF NOT EXISTS idx_security_events_type "
             "ON security_events(event_type, created_at DESC)"
         )
+        # The console lists leads newest first, optionally by status; the public
+        # intake looks a contact up by e-mail to merge a repeat into its row.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_leads_created ON leads(created_at DESC)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_leads_status ON leads(status, created_at DESC)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_leads_email ON leads(email, updated_at DESC)"
+        )
         # A challenge is looked up by id on the hot path, but issuing one also has
         # to find the account's live challenge of the same purpose in order to
         # supersede it and to apply the resend cooldown.
@@ -822,6 +865,19 @@ class Database:
         ).fetchone()
         return str(row["value"]) if row is not None else None
 
+    def read_runtime_setting_entry(self, key: str):
+        """The whole row -- value, when and by whom -- or `None`.
+
+        Read from HTTP threads with no lock of the caller's (the console card
+        of the landing switch), so it takes the lock itself.
+        """
+
+        with self.lock:
+            return self.conn.execute(
+                "SELECT key, value, updated_at, updated_by FROM runtime_settings WHERE key = ?",
+                (key,),
+            ).fetchone()
+
     def write_runtime_setting(self, key: str, value: str, updated_by: str | None = None) -> None:
         self.conn.execute(
             """
@@ -867,6 +923,18 @@ class Database:
         row = self.conn.execute("SELECT COUNT(*) AS total FROM moderator_accounts").fetchone()
         return int(row["total"])
 
+    # --- Accounts ----------------------------------------------------------
+    #
+    # Every writer below is called from HTTP threads with no lock of the
+    # caller's -- sign-in, session issue and revoke, account edits,
+    # invitations, identities, verification codes -- and all threads share
+    # the one connection. A `commit()` from such a thread would commit
+    # whatever the scheduler has half-written under `db.lock`, and the
+    # scheduler's rollback would then undo nothing. So each writer takes the
+    # lock itself, the rule `insert_security_event` set; `RLock` keeps
+    # callers that already hold it unaffected. Platform queue item U-1;
+    # `tests/test_account_writers_lock.py` holds every writer to it.
+
     def insert_account(
         self,
         account_id: str,
@@ -879,30 +947,31 @@ class Database:
         status: str = "active",
         created_by: str | None = None,
     ) -> None:
-        now = utc_now_naive().isoformat()
-        self.conn.execute(
-            """
-            INSERT INTO moderator_accounts(
-              account_id, login, role, password_hash, email, email_verified_at,
-              display_name, status, login_2fa_enabled, created_at, created_by, updated_at
+        with self.lock:
+            now = utc_now_naive().isoformat()
+            self.conn.execute(
+                """
+                INSERT INTO moderator_accounts(
+                  account_id, login, role, password_hash, email, email_verified_at,
+                  display_name, status, login_2fa_enabled, created_at, created_by, updated_at
+                )
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                """,
+                (
+                    account_id,
+                    login,
+                    role,
+                    password_hash,
+                    email,
+                    email_verified_at,
+                    display_name,
+                    status,
+                    now,
+                    created_by,
+                    now,
+                ),
             )
-            VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
-            """,
-            (
-                account_id,
-                login,
-                role,
-                password_hash,
-                email,
-                email_verified_at,
-                display_name,
-                status,
-                now,
-                created_by,
-                now,
-            ),
-        )
-        self.conn.commit()
+            self.conn.commit()
 
     def find_account_by_login(self, login: str) -> sqlite3.Row | None:
         # `login` is declared COLLATE NOCASE, so this comparison is already
@@ -937,20 +1006,21 @@ class Database:
         ).fetchall()
 
     def update_account(self, account_id: str, **fields: object) -> None:
-        unknown = set(fields) - self._ACCOUNT_UPDATABLE_COLUMNS
-        if unknown:
-            raise ValueError(f"unknown account columns: {sorted(unknown)}")
-        if not fields:
-            return
-        assignments = ", ".join(f"{column} = ?" for column in fields)
-        params = list(fields.values())
-        params.append(utc_now_naive().isoformat())
-        params.append(account_id)
-        self.conn.execute(
-            f"UPDATE moderator_accounts SET {assignments}, updated_at = ? WHERE account_id = ?",
-            tuple(params),
-        )
-        self.conn.commit()
+        with self.lock:
+            unknown = set(fields) - self._ACCOUNT_UPDATABLE_COLUMNS
+            if unknown:
+                raise ValueError(f"unknown account columns: {sorted(unknown)}")
+            if not fields:
+                return
+            assignments = ", ".join(f"{column} = ?" for column in fields)
+            params = list(fields.values())
+            params.append(utc_now_naive().isoformat())
+            params.append(account_id)
+            self.conn.execute(
+                f"UPDATE moderator_accounts SET {assignments}, updated_at = ? WHERE account_id = ?",
+                tuple(params),
+            )
+            self.conn.commit()
 
     # --- Sessions ----------------------------------------------------------
     #
@@ -967,18 +1037,19 @@ class Database:
         ip: str | None = None,
         user_agent: str | None = None,
     ) -> None:
-        now = utc_now_naive().isoformat()
-        self.conn.execute(
-            """
-            INSERT INTO moderator_sessions(
-              session_id, account_id, created_at, expires_at, last_seen_at,
-              auth_method, ip, user_agent
+        with self.lock:
+            now = utc_now_naive().isoformat()
+            self.conn.execute(
+                """
+                INSERT INTO moderator_sessions(
+                  session_id, account_id, created_at, expires_at, last_seen_at,
+                  auth_method, ip, user_agent
+                )
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (session_id, account_id, now, expires_at, now, auth_method, ip, user_agent),
             )
-            VALUES(?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (session_id, account_id, now, expires_at, now, auth_method, ip, user_agent),
-        )
-        self.conn.commit()
+            self.conn.commit()
 
     def find_session(self, session_id: str):
         """Any session row by id, live or not.
@@ -1041,16 +1112,17 @@ class Database:
         success.
         """
 
-        cursor = self.conn.execute(
-            """
-            UPDATE moderator_sessions
-            SET revoked_at = ?, revoked_by = ?, revoke_reason = ?
-            WHERE session_id = ? AND revoked_at IS NULL
-            """,
-            (utc_now_naive().isoformat(), revoked_by, reason, session_id),
-        )
-        self.conn.commit()
-        return cursor.rowcount == 1
+        with self.lock:
+            cursor = self.conn.execute(
+                """
+                UPDATE moderator_sessions
+                SET revoked_at = ?, revoked_by = ?, revoke_reason = ?
+                WHERE session_id = ? AND revoked_at IS NULL
+                """,
+                (utc_now_naive().isoformat(), revoked_by, reason, session_id),
+            )
+            self.conn.commit()
+            return cursor.rowcount == 1
 
     def revoke_account_sessions(
         self,
@@ -1059,23 +1131,24 @@ class Database:
         reason: str,
         except_session_id: str | None = None,
     ) -> int:
-        sql = """
-            UPDATE moderator_sessions
-            SET revoked_at = ?, revoked_by = ?, revoke_reason = ?
-            WHERE account_id = ? AND revoked_at IS NULL
-        """
-        params: list[object] = [
-            utc_now_naive().isoformat(),
-            revoked_by,
-            reason,
-            account_id,
-        ]
-        if except_session_id is not None:
-            sql += " AND session_id != ?"
-            params.append(except_session_id)
-        cursor = self.conn.execute(sql, tuple(params))
-        self.conn.commit()
-        return int(cursor.rowcount)
+        with self.lock:
+            sql = """
+                UPDATE moderator_sessions
+                SET revoked_at = ?, revoked_by = ?, revoke_reason = ?
+                WHERE account_id = ? AND revoked_at IS NULL
+            """
+            params: list[object] = [
+                utc_now_naive().isoformat(),
+                revoked_by,
+                reason,
+                account_id,
+            ]
+            if except_session_id is not None:
+                sql += " AND session_id != ?"
+                params.append(except_session_id)
+            cursor = self.conn.execute(sql, tuple(params))
+            self.conn.commit()
+            return int(cursor.rowcount)
 
     def list_account_sessions(self, account_id: str, now: str) -> list:
         return self.conn.execute(
@@ -1183,24 +1256,25 @@ class Database:
         email_hint: str | None = None,
         linked_by: str | None = None,
     ) -> None:
-        self.conn.execute(
-            """
-            INSERT INTO moderator_identities(
-              account_id, provider, subject, login_hint, email_hint, linked_at, linked_by
+        with self.lock:
+            self.conn.execute(
+                """
+                INSERT INTO moderator_identities(
+                  account_id, provider, subject, login_hint, email_hint, linked_at, linked_by
+                )
+                VALUES(?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    account_id,
+                    provider,
+                    subject,
+                    login_hint,
+                    email_hint,
+                    utc_now_naive().isoformat(),
+                    linked_by,
+                ),
             )
-            VALUES(?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                account_id,
-                provider,
-                subject,
-                login_hint,
-                email_hint,
-                utc_now_naive().isoformat(),
-                linked_by,
-            ),
-        )
-        self.conn.commit()
+            self.conn.commit()
 
     def find_identity(self, provider: str, subject: str):
         return self.conn.execute(
@@ -1215,19 +1289,21 @@ class Database:
         ).fetchall()
 
     def touch_identity_login(self, identity_id: int) -> None:
-        self.conn.execute(
-            "UPDATE moderator_identities SET last_login_at = ? WHERE id = ?",
-            (utc_now_naive().isoformat(), identity_id),
-        )
-        self.conn.commit()
+        with self.lock:
+            self.conn.execute(
+                "UPDATE moderator_identities SET last_login_at = ? WHERE id = ?",
+                (utc_now_naive().isoformat(), identity_id),
+            )
+            self.conn.commit()
 
     def delete_identity(self, account_id: str, provider: str) -> int:
-        cursor = self.conn.execute(
-            "DELETE FROM moderator_identities WHERE account_id = ? AND provider = ?",
-            (account_id, provider),
-        )
-        self.conn.commit()
-        return int(cursor.rowcount)
+        with self.lock:
+            cursor = self.conn.execute(
+                "DELETE FROM moderator_identities WHERE account_id = ? AND provider = ?",
+                (account_id, provider),
+            )
+            self.conn.commit()
+            return int(cursor.rowcount)
 
     # --- OAuth handshake state ----------------------------------------------
 
@@ -1242,27 +1318,28 @@ class Database:
         account_id: str | None = None,
         ip: str | None = None,
     ) -> None:
-        self.conn.execute(
-            """
-            INSERT INTO oauth_states(
-              state, provider, mode, code_verifier, account_id, redirect_to,
-              created_at, expires_at, ip
+        with self.lock:
+            self.conn.execute(
+                """
+                INSERT INTO oauth_states(
+                  state, provider, mode, code_verifier, account_id, redirect_to,
+                  created_at, expires_at, ip
+                )
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    state,
+                    provider,
+                    mode,
+                    code_verifier,
+                    account_id,
+                    redirect_to,
+                    utc_now_naive().isoformat(),
+                    expires_at,
+                    ip,
+                ),
             )
-            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                state,
-                provider,
-                mode,
-                code_verifier,
-                account_id,
-                redirect_to,
-                utc_now_naive().isoformat(),
-                expires_at,
-                ip,
-            ),
-        )
-        self.conn.commit()
+            self.conn.commit()
 
     def take_oauth_state(self, state: str, now: str):
         """Read a handshake state and delete it in the same breath.
@@ -1273,13 +1350,14 @@ class Database:
         finds nothing.
         """
 
-        row = self.conn.execute(
-            "SELECT * FROM oauth_states WHERE state = ? AND expires_at > ?",
-            (state, now),
-        ).fetchone()
-        cursor = self.conn.execute("DELETE FROM oauth_states WHERE state = ?", (state,))
-        self.conn.commit()
-        return row if cursor.rowcount == 1 else None
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT * FROM oauth_states WHERE state = ? AND expires_at > ?",
+                (state, now),
+            ).fetchone()
+            cursor = self.conn.execute("DELETE FROM oauth_states WHERE state = ?", (state,))
+            self.conn.commit()
+            return row if cursor.rowcount == 1 else None
 
     def delete_expired_oauth_states(self, before: str) -> int:
         cursor = self.conn.execute(
@@ -1307,30 +1385,31 @@ class Database:
         ip: str | None = None,
         payload_json: str = "{}",
     ) -> None:
-        now = utc_now_naive().isoformat()
-        self.conn.execute(
-            """
-            INSERT INTO auth_challenges(
-              challenge_id, purpose, account_id, destination, code_hash,
-              created_at, expires_at, last_sent_at, max_attempts, ip, payload_json
+        with self.lock:
+            now = utc_now_naive().isoformat()
+            self.conn.execute(
+                """
+                INSERT INTO auth_challenges(
+                  challenge_id, purpose, account_id, destination, code_hash,
+                  created_at, expires_at, last_sent_at, max_attempts, ip, payload_json
+                )
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    challenge_id,
+                    purpose,
+                    account_id,
+                    destination,
+                    code_hash,
+                    now,
+                    expires_at,
+                    now,
+                    max_attempts,
+                    ip,
+                    payload_json,
+                ),
             )
-            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                challenge_id,
-                purpose,
-                account_id,
-                destination,
-                code_hash,
-                now,
-                expires_at,
-                now,
-                max_attempts,
-                ip,
-                payload_json,
-            ),
-        )
-        self.conn.commit()
+            self.conn.commit()
 
     def find_challenge(self, challenge_id: str):
         return self.conn.execute(
@@ -1356,16 +1435,17 @@ class Database:
         racing on the same code cannot both be told they won.
         """
 
-        cursor = self.conn.execute(
-            """
-            UPDATE auth_challenges
-            SET consumed_at = ?, consumed_reason = ?
-            WHERE challenge_id = ? AND consumed_at IS NULL
-            """,
-            (utc_now_naive().isoformat(), reason, challenge_id),
-        )
-        self.conn.commit()
-        return cursor.rowcount == 1
+        with self.lock:
+            cursor = self.conn.execute(
+                """
+                UPDATE auth_challenges
+                SET consumed_at = ?, consumed_reason = ?
+                WHERE challenge_id = ? AND consumed_at IS NULL
+                """,
+                (utc_now_naive().isoformat(), reason, challenge_id),
+            )
+            self.conn.commit()
+            return cursor.rowcount == 1
 
     def supersede_challenges(self, account_id: str, purpose: str) -> int:
         """Retire an account's other live codes for the same purpose.
@@ -1374,16 +1454,17 @@ class Database:
         issuing a new one invalidates the previous.
         """
 
-        cursor = self.conn.execute(
-            """
-            UPDATE auth_challenges
-            SET consumed_at = ?, consumed_reason = 'superseded'
-            WHERE account_id = ? AND purpose = ? AND consumed_at IS NULL
-            """,
-            (utc_now_naive().isoformat(), account_id, purpose),
-        )
-        self.conn.commit()
-        return int(cursor.rowcount)
+        with self.lock:
+            cursor = self.conn.execute(
+                """
+                UPDATE auth_challenges
+                SET consumed_at = ?, consumed_reason = 'superseded'
+                WHERE account_id = ? AND purpose = ? AND consumed_at IS NULL
+                """,
+                (utc_now_naive().isoformat(), account_id, purpose),
+            )
+            self.conn.commit()
+            return int(cursor.rowcount)
 
     def supersede_account_challenges(self, account_id: str, reason: str) -> int:
         """Погасить все живые коды учётной записи, независимо от назначения.
@@ -1393,16 +1474,17 @@ class Database:
         старого ящика мог бы им воспользоваться.
         """
 
-        cursor = self.conn.execute(
-            """
-            UPDATE auth_challenges
-            SET consumed_at = ?, consumed_reason = ?
-            WHERE account_id = ? AND consumed_at IS NULL
-            """,
-            (utc_now_naive().isoformat(), reason, account_id),
-        )
-        self.conn.commit()
-        return int(cursor.rowcount)
+        with self.lock:
+            cursor = self.conn.execute(
+                """
+                UPDATE auth_challenges
+                SET consumed_at = ?, consumed_reason = ?
+                WHERE account_id = ? AND consumed_at IS NULL
+                """,
+                (utc_now_naive().isoformat(), reason, account_id),
+            )
+            self.conn.commit()
+            return int(cursor.rowcount)
 
     def register_challenge_attempt(self, challenge_id: str) -> int:
         """Count a verification attempt and return the new total.
@@ -1411,16 +1493,17 @@ class Database:
         crash mid-request cannot hand the caller a fresh budget.
         """
 
-        self.conn.execute(
-            "UPDATE auth_challenges SET attempts = attempts + 1 WHERE challenge_id = ?",
-            (challenge_id,),
-        )
-        self.conn.commit()
-        row = self.conn.execute(
-            "SELECT attempts FROM auth_challenges WHERE challenge_id = ?",
-            (challenge_id,),
-        ).fetchone()
-        return int(row["attempts"]) if row is not None else 0
+        with self.lock:
+            self.conn.execute(
+                "UPDATE auth_challenges SET attempts = attempts + 1 WHERE challenge_id = ?",
+                (challenge_id,),
+            )
+            self.conn.commit()
+            row = self.conn.execute(
+                "SELECT attempts FROM auth_challenges WHERE challenge_id = ?",
+                (challenge_id,),
+            ).fetchone()
+            return int(row["attempts"]) if row is not None else 0
 
     def count_challenges_since(self, account_id: str, purpose: str, since: str) -> int:
         row = self.conn.execute(
@@ -1609,6 +1692,187 @@ class Database:
         )
         self.conn.commit()
         return int(cursor.rowcount)
+
+    # --- Leads (applications from the landing page) -------------------------
+    #
+    # Written by the public intake from HTTP threads and read, updated and
+    # deleted by the administrator from the console -- no caller holds the
+    # lock, so every method takes it itself (the accounts-module rule).
+
+    def insert_lead(
+        self,
+        lead_id: str,
+        name: str,
+        email: str,
+        company: str | None,
+        phone: str | None,
+        interest: str | None,
+        message: str | None,
+        language: str,
+        source_page: str | None,
+        utm_json: str,
+        consent_version: str,
+        consent_at: str,
+        ip: str | None,
+    ) -> None:
+        now = utc_now_naive().isoformat()
+        with self.lock:
+            self.conn.execute(
+                """
+                INSERT INTO leads(
+                  lead_id, created_at, updated_at, status, name, email, company, phone,
+                  interest, message, language, source_page, utm_json,
+                  consent_version, consent_at, ip
+                )
+                VALUES(?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    lead_id, now, now, name, email, company, phone,
+                    interest, message, language, source_page, utm_json,
+                    consent_version, consent_at, ip,
+                ),
+            )
+            self.conn.commit()
+
+    def find_lead(self, lead_id: str):
+        with self.lock:
+            return self.conn.execute(
+                "SELECT * FROM leads WHERE lead_id = ?",
+                (lead_id,),
+            ).fetchone()
+
+    def find_recent_lead_by_email(self, email: str, since: str):
+        """The contact's most recently touched lead inside the merge window.
+
+        `updated_at`, not `created_at`: a contact who writes again keeps
+        landing in the same row for as long as the conversation is alive.
+        The address is compared as stored; callers normalize it first.
+        """
+
+        with self.lock:
+            return self.conn.execute(
+                """
+                SELECT * FROM leads
+                WHERE email = ? AND updated_at >= ?
+                ORDER BY updated_at DESC, id DESC
+                LIMIT 1
+                """,
+                (email, since),
+            ).fetchone()
+
+    def append_lead_message(self, lead_id: str, text: str, at: str) -> None:
+        """Merge a repeat application into the existing row.
+
+        The new text is dated and appended, the row is touched, and a closed
+        lead reopens as `new`: the administrator's note stays, the reason it
+        was closed does not -- it no longer holds.
+        """
+
+        stamped = f"[{at}] {text}"
+        with self.lock:
+            self.conn.execute(
+                """
+                UPDATE leads
+                SET message = CASE
+                      WHEN message IS NULL OR message = '' THEN ?
+                      ELSE message || char(10) || char(10) || ?
+                    END,
+                    updated_at = ?,
+                    status = CASE WHEN status = 'closed' THEN 'new' ELSE status END,
+                    closed_reason = CASE WHEN status = 'closed' THEN NULL ELSE closed_reason END
+                WHERE lead_id = ?
+                """,
+                (stamped, stamped, at, lead_id),
+            )
+            self.conn.commit()
+
+    def list_leads(self, limit: int, offset: int = 0, status: str | None = None) -> tuple[list, int]:
+        where = ""
+        params: list[object] = []
+        if status is not None:
+            where = " WHERE status = ?"
+            params.append(status)
+        with self.lock:
+            total_row = self.conn.execute(
+                f"SELECT COUNT(*) AS total FROM leads{where}",
+                tuple(params),
+            ).fetchone()
+            rows = self.conn.execute(
+                f"SELECT * FROM leads{where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+                (*params, limit, offset),
+            ).fetchall()
+        return rows, int(total_row["total"])
+
+    def update_lead_status(
+        self,
+        lead_id: str,
+        status: str,
+        closed_reason: str | None,
+        admin_note: str | None,
+        by: str | None,
+    ) -> bool:
+        """Set the status, the reason it was closed and the note; False for an unknown id.
+
+        Vocabulary is the router's business (`app/leads.py`); this stores what it
+        was given.
+        """
+
+        now = utc_now_naive().isoformat()
+        with self.lock:
+            cursor = self.conn.execute(
+                """
+                UPDATE leads
+                SET status = ?, closed_reason = ?, admin_note = ?,
+                    status_changed_at = ?, status_changed_by = ?, updated_at = ?
+                WHERE lead_id = ?
+                """,
+                (status, closed_reason, admin_note, now, by, now, lead_id),
+            )
+            self.conn.commit()
+        return cursor.rowcount == 1
+
+    def mark_lead_notified(self, lead_id: str, at: str) -> None:
+        with self.lock:
+            self.conn.execute(
+                "UPDATE leads SET notified_at = ? WHERE lead_id = ?",
+                (at, lead_id),
+            )
+            self.conn.commit()
+
+    def delete_lead(self, lead_id: str) -> bool:
+        with self.lock:
+            cursor = self.conn.execute("DELETE FROM leads WHERE lead_id = ?", (lead_id,))
+            self.conn.commit()
+        return cursor.rowcount == 1
+
+    def delete_leads_before(self, before: str) -> int:
+        """Retention of the contact itself: rows not touched since `before` go."""
+
+        with self.lock:
+            cursor = self.conn.execute("DELETE FROM leads WHERE updated_at < ?", (before,))
+            self.conn.commit()
+        return int(cursor.rowcount)
+
+    def clear_lead_ips_before(self, before: str) -> int:
+        """The address follows the journal's retention, the contact its own."""
+
+        with self.lock:
+            cursor = self.conn.execute(
+                "UPDATE leads SET ip = NULL WHERE ip IS NOT NULL AND created_at < ?",
+                (before,),
+            )
+            self.conn.commit()
+        return int(cursor.rowcount)
+
+    def leads_created_since(self, since: str) -> tuple[int, str | None]:
+        """How many rows the window holds and when its oldest was created -- the service ceiling."""
+
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT COUNT(*) AS total, MIN(created_at) AS oldest FROM leads WHERE created_at >= ?",
+                (since,),
+            ).fetchone()
+        return int(row["total"]), (str(row["oldest"]) if row["oldest"] is not None else None)
 
     def store_image(self, raw: bytes, media_type: str) -> int:
         """Keep cover bytes once, addressed by their own hash.

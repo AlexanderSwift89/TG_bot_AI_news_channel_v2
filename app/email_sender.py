@@ -42,6 +42,9 @@ class OutgoingEmail:
     to: str
     subject: str
     body: str
+    # Set on a notification the recipient answers by replying: the
+    # administrator's reply to a lead goes to the visitor, not to `From`.
+    reply_to: str | None = None
 
 
 class EmailSender(Protocol):
@@ -83,6 +86,8 @@ class SmtpEmailSender:
         payload["From"] = self._from_header()
         payload["To"] = message.to
         payload["Subject"] = message.subject
+        if message.reply_to:
+            payload["Reply-To"] = message.reply_to
         payload.set_content(message.body)
         try:
             with self._connect() as client:

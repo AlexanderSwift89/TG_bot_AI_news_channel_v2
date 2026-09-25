@@ -113,6 +113,18 @@ const ownerSelect = document.getElementById("ownerSelect");
 const signInBtn = document.getElementById("signInBtn");
 const signOutBtn = document.getElementById("signOutBtn");
 const openSignInBtn = document.getElementById("openSignInBtn");
+const adminLeads = document.getElementById("adminLeads");
+const adminLeadsHint = document.getElementById("adminLeadsHint");
+const adminLeadsFilter = document.getElementById("adminLeadsFilter");
+const adminLeadsCount = document.getElementById("adminLeadsCount");
+let adminLeadList = [];
+let adminLeadsTotal = 0;
+const cookieNotice = document.getElementById("cookieNotice");
+const footerBusinessLink = document.getElementById("footerBusinessLink");
+const adminLandingSwitch = document.getElementById("adminLandingSwitch");
+const adminLandingState = document.getElementById("adminLandingState");
+const adminLandingLeads = document.getElementById("adminLandingLeads");
+const cookieNoticeBtn = document.getElementById("cookieNoticeBtn");
 const closeAuthBtn = document.getElementById("closeAuthBtn");
 const sessionBar = document.getElementById("sessionBar");
 const topbar = document.querySelector(".topbar");
@@ -4364,6 +4376,10 @@ function fillSecurityFilters() {
     "usage_rates_checked",
     "account_budget_set",
     "budget_fx_set",
+    "lead_submitted",
+    "lead_updated",
+    "lead_deleted",
+    "landing_toggled",
   ];
   const selectedType = securityEventTypeSelect.value;
   const selectedOutcome = securityOutcomeSelect.value;
@@ -4625,6 +4641,8 @@ async function loadSecurity() {
   await loadAdminAccounts();
   fillAdminSessionFilters();
   await loadAdminSessions();
+  await loadAdminLanding();
+  await loadAdminLeads();
 }
 
 async function revokeUserSession(sessionId) {
@@ -4927,6 +4945,214 @@ async function loadAdminAccounts() {
     adminAccountsHint.textContent = t("security.loadFailed", { detail: error.message });
   }
 }
+
+
+// --- The switch of the «Для бизнеса» page (`presale-landing-leads-v1`) ------
+//
+// The page is static; the service holds the switch and every page of the site
+// asks it on load (`app/landing.py`). The administrator flips it here, and the
+// showcase shows its footer link to the page only while the page is on.
+
+async function loadAdminLanding() {
+  if (!isAdmin) {
+    renderAdminLanding(null);
+    return;
+  }
+  try {
+    renderAdminLanding(await apiFetch("/api/admin/landing"));
+  } catch (error) {
+    renderAdminLanding(null);
+    adminLandingState.textContent = t("security.loadFailed", { detail: error.message });
+  }
+}
+
+async function saveLandingEnabled(enabled) {
+  adminLandingSwitch.disabled = true;
+  try {
+    const data = await apiFetch("/api/admin/landing", {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    });
+    renderAdminLanding(data);
+    applyLandingState(data);
+    showToast(t(enabled ? "adminLanding.savedOn" : "adminLanding.savedOff"), "success");
+  } catch (error) {
+    showToast(error.message, "error");
+    // Put the switch back where the service says it is.
+    await loadAdminLanding();
+  }
+}
+
+// The form on the page needs three things: the server's `LEADS_ENABLED`, the
+// page switched on, and the build's `leadsEnabled` -- the console is served
+// by the same build, so it can read the last one from its own config.
+function landingLeadsKey(data) {
+  if (!data.leads_configured) return "adminLanding.leadsServerOff";
+  if (!data.enabled) return "adminLanding.leadsPageOff";
+  if (runtimeConfig.leadsEnabled === false) return "adminLanding.leadsBuildOff";
+  return "adminLanding.leadsOpen";
+}
+
+function renderAdminLanding(data) {
+  if (!data) {
+    adminLandingSwitch.checked = false;
+    adminLandingSwitch.disabled = true;
+    adminLandingLeads.textContent = "";
+    return;
+  }
+  adminLandingSwitch.disabled = false;
+  adminLandingSwitch.checked = Boolean(data.enabled);
+  const changed = data.updated_at
+    ? t("adminLanding.changed", { when: formatUtcStamp(data.updated_at), who: data.updated_by || "—" })
+    : "";
+  adminLandingState.textContent = [t(data.enabled ? "adminLanding.on" : "adminLanding.off"), changed]
+    .filter(Boolean)
+    .join(" ");
+  adminLandingLeads.textContent = t(landingLeadsKey(data));
+}
+
+async function loadLandingState() {
+  try {
+    applyLandingState(await apiFetch("/api/public/landing"));
+  } catch (_error) {
+    // The showcase works without the answer; the link simply stays hidden.
+  }
+}
+
+function applyLandingState(state) {
+  if (footerBusinessLink) footerBusinessLink.hidden = !(state && state.enabled);
+}
+
+adminLandingSwitch.addEventListener("change", () => {
+  void saveLandingEnabled(adminLandingSwitch.checked);
+});
+
+// --- Applications from the landing page (`presale-landing-leads-v1`) --------
+//
+// The same rows as the accounts card: a title, chips, meta lines, actions.
+// Every string a visitor typed reaches the DOM through `textContent` only.
+
+const LEAD_STATUSES = ["new", "contacted", "closed"];
+const LEAD_CLOSED_REASONS = ["pilot_started", "declined", "no_response", "spam"];
+
+function leadStatusTone(status) {
+  if (status === "new") return "current";
+  if (status === "closed") return "denied";
+  return "";
+}
+
+function leadStatusSelect(item) {
+  const select = document.createElement("select");
+  select.className = "auth-input";
+  select.setAttribute("aria-label", t("adminLeads.statusAria"));
+  LEAD_STATUSES.forEach((status) => {
+    if (status === "closed") {
+      // Closing needs a reason -- that is what makes the funnel measurable.
+      LEAD_CLOSED_REASONS.forEach((reason) => {
+        const option = document.createElement("option");
+        option.value = `closed:${reason}`;
+        option.textContent = `${t("leadStatus.closed")} — ${t(`leadReason.${reason}`)}`;
+        select.appendChild(option);
+      });
+      return;
+    }
+    const option = document.createElement("option");
+    option.value = status;
+    option.textContent = t(`leadStatus.${status}`);
+    select.appendChild(option);
+  });
+  select.value = item.status === "closed" ? `closed:${item.closed_reason || "declined"}` : item.status;
+  select.addEventListener("change", () => updateLeadStatus(item, select.value));
+  return select;
+}
+
+function renderAdminLeads() {
+  if (!isAdmin) {
+    adminLeads.replaceChildren();
+    return;
+  }
+  adminLeadsCount.textContent = t("adminLeads.count", { count: adminLeadsTotal });
+  if (!adminLeadList.length) {
+    securityNotice(adminLeads, t("adminLeads.empty"));
+    adminLeadsHint.textContent = t("adminLeads.empty");
+    return;
+  }
+  adminLeads.replaceChildren();
+  adminLeadList.forEach((item) => {
+    const badges = [{ text: t(`leadStatus.${item.status}`), tone: leadStatusTone(item.status) }];
+    if (item.closed_reason) badges.push({ text: t(`leadReason.${item.closed_reason}`) });
+    if (item.interest) badges.push({ text: t(`leadInterest.${item.interest}`) });
+    const source = item.utm && item.utm.utm_source ? item.utm.utm_source : "—";
+    const meta = [
+      [item.email, item.phone, item.company].filter(Boolean).join(" · "),
+      item.message || "",
+      t("adminLeads.meta", { created: formatUtcStamp(item.created_at), source, language: item.language || "—" }),
+      item.admin_note ? t("adminLeads.note", { note: item.admin_note }) : "",
+    ];
+    const actions = document.createElement("div");
+    actions.className = "security-actions";
+    actions.appendChild(leadStatusSelect(item));
+    const remove = document.createElement("button");
+    remove.className = "btn reject";
+    remove.type = "button";
+    remove.textContent = t("adminLeads.delete");
+    remove.addEventListener("click", () => deleteLead(item));
+    actions.appendChild(remove);
+    adminLeads.appendChild(securityRow(item.name || item.email, badges, meta, actions));
+  });
+  adminLeadsHint.textContent = t("adminLeads.loaded", { shown: adminLeadList.length, count: adminLeadsTotal });
+}
+
+async function loadAdminLeads() {
+  if (!isAdmin) {
+    adminLeadList = [];
+    adminLeadsTotal = 0;
+    renderAdminLeads();
+    return;
+  }
+  const status = adminLeadsFilter.value || "all";
+  try {
+    const data = await apiFetch(`/api/admin/leads?status=${encodeURIComponent(status)}&limit=100`);
+    adminLeadList = Array.isArray(data.items) ? data.items : [];
+    adminLeadsTotal = Number(data.total) || 0;
+    renderAdminLeads();
+  } catch (error) {
+    adminLeadList = [];
+    adminLeadsTotal = 0;
+    renderAdminLeads();
+    adminLeadsHint.textContent = t("security.loadFailed", { detail: error.message });
+  }
+}
+
+async function updateLeadStatus(item, value) {
+  const [status, reason] = value.split(":");
+  const body = { status, closed_reason: status === "closed" ? reason : null };
+  try {
+    await apiFetch(`/api/admin/leads/${encodeURIComponent(item.lead_id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    });
+    showToast(t("adminLeads.updated"), "success");
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+  await loadAdminLeads();
+}
+
+async function deleteLead(item) {
+  if (!window.confirm(t("adminLeads.confirmDelete"))) return;
+  try {
+    await apiFetch(`/api/admin/leads/${encodeURIComponent(item.lead_id)}`, { method: "DELETE" });
+    showToast(t("adminLeads.deleted"), "success");
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+  await loadAdminLeads();
+}
+
+adminLeadsFilter.addEventListener("change", () => {
+  loadAdminLeads();
+});
 
 async function adminAction(request, successKey, extra) {
   try {
@@ -9807,6 +10033,25 @@ deskDateTodayBtn.addEventListener("click", () => {
 });
 
 openSignInBtn.addEventListener("click", openAuthDialog);
+
+// The cookie notice (R-53): remembered per browser once dismissed; the
+// landing page reads and writes the same key in `landing.js`. Storage can
+// be blocked (private mode), in which case the notice simply shows again.
+const COOKIE_NOTICE_KEY = "ainewsdesk.cookieNotice";
+function dismissCookieNotice() {
+  try {
+    localStorage.setItem(COOKIE_NOTICE_KEY, "1");
+  } catch (_error) {
+    // Nothing to do: the notice is harmless.
+  }
+  cookieNotice.classList.add("hidden");
+}
+try {
+  if (localStorage.getItem(COOKIE_NOTICE_KEY) === "1") cookieNotice.classList.add("hidden");
+} catch (_error) {
+  // Same: an unreadable storage keeps the notice visible.
+}
+cookieNoticeBtn.addEventListener("click", dismissCookieNotice);
 closeAuthBtn.addEventListener("click", closeAuthDialog);
 authDialog.addEventListener("close", () => {
   resetAuthPasswordVisibility();
@@ -10006,6 +10251,8 @@ async function bootstrap() {
   setupMenu("digestMoreBtn", "digestMoreMenu");
   setupTooltips();
   watchExpansionStates();
+  // Independent of the session: whether the showcase links to the offer.
+  void loadLandingState();
   // The Yandex handshake returns here carrying its outcome in the fragment,
   // and the cookie it set is already in place -- so this runs before the
   // session check, and the fragment is cleared before the deep-link test

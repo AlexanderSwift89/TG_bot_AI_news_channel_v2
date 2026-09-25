@@ -379,3 +379,17 @@ callable'ами от фасада, потому что генерацию дня
 Защищают: весь набор (1500 зелёных на 2026-09-22), `test_owner_settings.py`, `test_owner_scope.py`,
 `test_schema_snapshot.py`. **Не сделано:** маршруты не берут `scope` параметром — это шаг T3
 `owner-scoped-desk-v1`, вместе с фильтрами по владельцу и матрицей изоляции.
+
+### Таблица страниц в сборке статики — `presale-landing-leads-v1` C2 (без изменения поведения)
+
+`scripts/build_frontend.py`: документ артефакта описан записью `Page(source, assets, english,
+head_replacements, dictionary)`, таблица `PAGES` пока из одной строки — `index.html` с `en/index.html`.
+`DOCUMENT_ASSETS` — объединение `page.assets` по таблице (тот же кортеж из трёх файлов);
+`build_english_document` получила параметры `replacements` и `dictionary_source` с прежними значениями
+по умолчанию; копирование `STATIC_ASSETS` создаёт подкаталоги; цикл подмены site URL и штампов
+идёт по документам таблицы плюс `robots.txt`, `sitemap.xml`, `en/site.webmanifest`. Артефакт, собранный
+старым и новым скриптом с одними параметрами, совпадает побайтово (`diff -r`). Два гейта
+`tests/test_frontend_gates.py` — набор `built` и штампы ссылок — читают таблицу, а не имена страниц,
+чтобы вторая страница (лендинг `/business/`) не потребовала их править. Зачем: лендинг предпродажи
+и страница политики добавляются строками таблицы, а не копией цикла сборки.
+Защищают: `tests/test_frontend_gates.py`, `tests/test_deployment_artifacts.py`, `tests/test_bilingual_ui.py`.

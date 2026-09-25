@@ -16,6 +16,7 @@ from app.api.digests import router as digests_router
 from app.api.drafts import router as drafts_router
 from app.api.errors import ModerationError, render_moderation_error
 from app.api.feeds import router as feeds_router
+from app.api.leads import leads_router
 from app.api.ops import router as ops_router
 from app.api.public import router as public_router
 from app.api.serializers import Serializers
@@ -79,6 +80,10 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
             # not save" looked in production before PUT was listed here.
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
             allow_headers=["Content-Type", "X-Moderator-Token"],
+            # The landing page counts down from `Retry-After` on a 429; a header
+            # the browser does not expose cross-origin reads as absent, and the
+            # page would always fall back to its default wait.
+            expose_headers=["Retry-After"],
         )
 
     @app.middleware("http")
@@ -115,6 +120,7 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     app.include_router(drafts_router)  # the draft desk and pipeline status
     app.include_router(digests_router)  # the Sunday digest desk
     app.include_router(accounts_router(settings, service, email_sender))  # sign-in, 2FA, security console, admin
+    app.include_router(leads_router(settings, service, email_sender))  # applications from the landing page
     app.include_router(ops_router)  # `/ops/*` and the legacy moderation routes
 
     return app
