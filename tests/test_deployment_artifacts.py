@@ -202,6 +202,19 @@ def test_the_dzen_feed_and_publication_pages_are_crawlable() -> None:
     assert "x-robots-tag: all" in smoke_test
 
 
+def test_the_lead_intake_has_a_body_limit_at_the_proxy() -> None:
+    """`POST /api/public/leads` is anonymous and writes rows; the app bounds
+    every field, and the proxy bounds the whole body before the app sees it."""
+
+    caddyfile = (ROOT / "deploy" / "Caddyfile").read_text(encoding="utf-8")
+
+    assert "@leads path /api/public/leads" in caddyfile
+    assert "request_body @leads {" in caddyfile
+    assert "max_size 16KB" in caddyfile
+    # The limit is for the intake alone: covers and feeds keep their defaults.
+    assert "request_body {" not in caddyfile
+
+
 def test_cover_urls_are_fetchable_without_indexing_the_api_host() -> None:
     """Telegram/MAX must be able to download a cover; Google must not index it.
 
