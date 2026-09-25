@@ -422,6 +422,32 @@ Open Graph, `robots.txt` и `sitemap.xml` — из `PRODUCTION_FRONTEND_URL`;
 
 В REG.RU включите HTTPS. Для `index.html` и `runtime-config.js` используйте `Cache-Control: no-cache` или короткий TTL, если панель хостинга позволяет управлять заголовками.
 
+### 7.1 Страницы предпродажи и флаг формы
+
+С change `presale-landing-leads-v1` артефакт статики несёт, кроме витрины и кабинета, страницы
+`/business/`, `/en/business/`, `/privacy/`, их `landing.css`/`landing.js`, превью `og-business.png`
+и `llms.txt`. Всё это выкладывает тот же `deploy-production` тем же SFTP-списком, перед
+`index.html` и `runtime-config.js`; SFTP каталоги `business/`, `privacy/`, `en/business/` создаёт
+сам (`-mkdir`). В `runtime-config.js` добавился `leadsEnabled` — из переменной GitHub
+`PRODUCTION_LEADS_ENABLED` (по умолчанию `false`). Он обязан совпадать с `LEADS_ENABLED` в `.env` на
+ВМ: сервер с выключенным флагом отвечает на `POST /api/public/leads` кодом `404`, страница с
+выключенным флагом показывает почтовый ящик вместо формы, а при рассинхроне страница сама
+считает форму выключенной по ответу `404`/`405` от API. Smoke-тест печатает предупреждение о
+рассинхроне, но релиз не валит: флаг, откаченный с одной стороны, не должен красить весь деплой.
+
+Включение (релиз R3) — одним деплоем: `LEADS_ENABLED=true` в `.env` на ВМ **и**
+`PRODUCTION_LEADS_ENABLED=true` в окружении GitHub, затем один ручной `deploy-production` с тем же
+`image_sha` — `deploy-backend.sh` пересоздаёт контейнер и подхватывает `.env`, а статика собирается с
+`--leads-enabled`. Сборка с этим флагом отказывает, пока в `app/static/privacy/index.html` стоит
+плейсхолдер «ФИО оператора»: форма, собирающая персональные данные, обязана назвать оператора.
+Предусловия включения — `docs/sales/presale-playbook.ru.md` §8 и задачи T16–T18 change.
+
+Накануне выкладки страниц в панели ISPmanager: убедиться, что сертификат покрывает
+`www.ainewsdesk.ru`, и включить постоянный редирект `www` → `https://ainewsdesk.ru` (проверка —
+`curl -I https://www.ainewsdesk.ru/business/` отвечает `301`): `CORS_ALLOW_ORIGINS` называет только
+apex, и отправка формы с `www` упала бы на preflight. Для `runtime-config.js` и `index.html` —
+`Cache-Control: no-cache`, если панель это позволяет (03-reg-ru §6).
+
 ## 8. Настройка GitHub Environment
 
 Создайте `Settings → Environments → production`.
@@ -913,6 +939,12 @@ YANDEX_LOGIN_ENABLED=true sh deploy/smoke-test.sh \
 Запустите deployment для предыдущего commit SHA. Workflow checkout'ит этот commit,
 заново создаст весь frontend-артефакт и загрузит его на REG.RU.
 
+SFTP не удаляет файлы: после отката на SHA до change `presale-landing-leads-v1` страницы
+`/business/`, `/privacy/` и их файлы остаются на хостинге, а форма на них бьёт в API, который
+отвечает `404` или `405` — страница показывает почтовый ящик, витрина не страдает. Убрать
+осиротевшие файлы можно только руками (`sftp … rm`); это единственное допустимое ручное действие
+в каталоге сайта, и оно записывается в журнал `docs/platform/00-registry.md`.
+
 ## 13. Обновление production-конфигурации
 
 Изменения `/opt/signal-desk/.env` не выполняются CI. Это намеренное разделение кода и секретов.
@@ -932,6 +964,13 @@ docker compose --env-file .release.env -f compose.production.yml up -d --force-r
 5. Выполните smoke и moderator login.
 
 При ротации `SESSION_SECRET` все текущие browser-сессии станут недействительными. При ротации `MODERATOR_PASSWORD_HASH` изменится пароль модератора. При ротации `SURFACE_SECRET_KEY` сохранённые токены Telegram, Дзена и MAX станут нечитаемыми — их нужно ввести в кабинете заново.
+
+Настройки приёма заявок (`presale-landing-leads-v1`): `LEADS_ENABLED` (по умолчанию `false`;
+закрывает только `POST /api/public/leads`, административные маршруты заявок открыты всегда),
+`LEADS_NOTIFY_EMAIL` (ящик продаж на домене; пусто — `ADMIN_EMAIL`), `LEADS_RETENTION_DAYS`
+(по умолчанию 365; адрес в строке заявки чистится по `SECURITY_AUDIT_RETENTION_DAYS`). Меняются, как
+и остальные, правкой `.env` и `docker compose up -d api`; включение формы — одним деплоем с флагом
+статики (§7.1).
 
 ## 14. Диагностика
 
