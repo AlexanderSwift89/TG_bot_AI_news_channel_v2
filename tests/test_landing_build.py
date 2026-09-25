@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -20,7 +21,9 @@ from tests import _frontend as fe
 
 ROOT = fe.ROOT
 sys.path.insert(0, str(ROOT / "scripts"))
+import build_frontend as build_module  # noqa: E402
 from build_frontend import (  # noqa: E402
+    CONTACT_EMAIL,
     LANDING_DICTIONARY,
     LANDING_PAGE,
     OPERATOR_PLACEHOLDER,
@@ -127,14 +130,30 @@ def test_the_artifact_carries_every_page_with_the_site_url_and_stamps(artifact: 
 def test_the_runtime_config_carries_the_intake_switch(tmp_path: Path) -> None:
     build_frontend("https://api.example.test", tmp_path)
     assert '"leadsEnabled": false' in _text(tmp_path / "runtime-config.js")
-    policy = _text(STATIC / POLICY_PAGE)
-    if OPERATOR_PLACEHOLDER in policy:
-        # The switch cannot go on while the policy names no operator.
-        with pytest.raises(ValueError, match="operator"):
-            build_frontend("https://api.example.test", tmp_path / "on", leads_enabled=True)
-    else:
-        build_frontend("https://api.example.test", tmp_path / "on", leads_enabled=True)
-        assert '"leadsEnabled": true' in _text(tmp_path / "on" / "runtime-config.js")
+    build_frontend("https://api.example.test", tmp_path / "on", leads_enabled=True)
+    assert '"leadsEnabled": true' in _text(tmp_path / "on" / "runtime-config.js")
+
+
+def test_the_intake_cannot_be_switched_on_without_the_operators_contact(tmp_path: Path, monkeypatch) -> None:
+    """A form that collects personal data has to say who collects them and how to
+    reach them. The owner decided (2026-09-25) that the policy names a private
+    individual without a name, so the contact address is what the build insists on."""
+
+    static = tmp_path / "static"
+    shutil.copytree(STATIC, static)
+    policy = static / POLICY_PAGE
+    monkeypatch.setattr(build_module, "STATIC_DIR", static)
+
+    policy.write_bytes(_text(POLICY).replace(CONTACT_EMAIL, "someone@example.test").encode("utf-8"))
+    with pytest.raises(ValueError, match="contact"):
+        build_frontend("https://api.example.test", tmp_path / "no-contact", leads_enabled=True)
+
+    policy.write_bytes((_text(POLICY) + f"<!-- {OPERATOR_PLACEHOLDER} -->\n").encode("utf-8"))
+    with pytest.raises(ValueError, match="placeholder"):
+        build_frontend("https://api.example.test", tmp_path / "placeholder", leads_enabled=True)
+
+    # Off, the switch asks nothing of the policy: the page ships with the mailbox.
+    build_frontend("https://api.example.test", tmp_path / "off")
 
 
 # --- the English edition -----------------------------------------------------
@@ -237,7 +256,7 @@ def test_the_form_is_built_as_the_threat_model_says() -> None:
     assert 'aria-live="polite"' in html
     assert re.search(r'id="leadFallback"[^>]*\bhidden\b|\bhidden\b[^>]*id="leadFallback"', html)
     assert "<noscript>" in form or "<noscript>" in html[html.index('<form id="leadForm"') :]
-    assert "mailto:sales@ainewsdesk.ru" in html
+    assert f"mailto:{CONTACT_EMAIL}" in html
 
 
 def test_the_script_never_writes_markup_and_treats_a_missing_intake_as_off() -> None:
@@ -274,16 +293,41 @@ def test_the_page_promises_only_what_the_service_does() -> None:
     assert not re.search(r"\d[\d\s]*(₽|руб)", body), "no prices on the page"
 
 
-def test_the_policy_page_is_complete_apart_from_the_operator_name() -> None:
+def test_the_policy_page_names_the_operator_and_where_the_data_goes() -> None:
     policy = _text(POLICY)
     assert "TODO" not in policy and "{{" not in policy
-    assert 'id="operatorName"' in policy
+    # A private individual, deliberately without a name (owner, 2026-09-25).
+    assert OPERATOR_PLACEHOLDER not in policy and 'id="operatorName"' not in policy
+    assert "физическое лицо" in policy
+    assert f'href="mailto:{CONTACT_EMAIL}"' in policy
     assert 'lang="en"' in policy, "an English summary for the English form"
-    assert "sales@ainewsdesk.ru" in policy
     assert "История редакций" in policy
     for term in ("152-ФЗ", "Метрик", "Google Fonts", "Yandex Cloud", "REG.RU"):
         assert term in policy, term
+    # The contact is a Gmail box, so correspondence about an application leaves
+    # Russia: the policy says so, in both languages, rather than promising the
+    # data stays in the country.
+    assert "Gmail" in policy and "Google LLC" in policy
+    assert "трансграничн" in policy
+    summary = policy[policy.index('id="summary-en"') :]
+    assert "Gmail" in summary and "cross-border" in summary
     assert "data-i18n" not in policy, "the policy has no English edition"
+
+
+def test_the_consent_names_the_transfer_through_gmail() -> None:
+    ru = load_dictionary("ru", STATIC / LANDING_DICTIONARY)
+    en = load_dictionary("en", STATIC / LANDING_DICTIONARY)
+    assert "Gmail" in ru["landing.form.consent"] and "Google LLC" in ru["landing.form.consent"]
+    assert "Gmail" in en["landing.form.consent"] and "Google LLC" in en["landing.form.consent"]
+
+
+def test_every_public_file_carries_the_operators_contact_and_not_the_old_one() -> None:
+    graph_source = (ROOT / "scripts" / "build_frontend.py").read_text(encoding="utf-8")
+    assert f'CONTACT_EMAIL = "{CONTACT_EMAIL}"' in graph_source
+    for path in (LANDING, POLICY, STATIC / LANDING_DICTIONARY, STATIC / "llms.txt"):
+        text = _text(path)
+        assert "sales@ainewsdesk.ru" not in text, path.name
+        assert CONTACT_EMAIL in text, path.name
 
 
 def test_the_pages_and_the_dictionary_use_lf() -> None:

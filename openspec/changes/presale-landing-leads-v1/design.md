@@ -184,7 +184,7 @@ eventTypes` (`app.js`) и ключи `event.*` в обоих словарях `i
 - **R3** — включение одним перезапуском: `LEADS_ENABLED=true` в `.env` на ВМ **и**
   `PRODUCTION_LEADS_ENABLED=true` в GitHub Environment, затем один ручной `deploy-production` с тем же
   `image_sha` (`deploy-backend.sh` пересоздаёт контейнер и подхватывает `.env`) → smoke.
-  Предусловия: текст оператора в политике, ящик `sales@`, playbook. Карточка кабинета — R3 или
+  Предусловия: контакт оператора в политике, `LEADS_NOTIFY_EMAIL`, уведомления РКН, playbook. Карточка кабинета — R3 или
   следующий релиз.
 
 Smoke (`deploy/smoke-test.sh`): `/business/` содержит `<html lang="ru">`, `id="leadForm"`,
@@ -230,7 +230,7 @@ replacements=…, dictionary_source=…)` с прежними значениям
 Один `@graph`, генерируется из словаря при сборке: плейсхолдер
 `<script type="application/ld+json" data-build="landing-graph"></script>`, функция
 `render_landing_graph(language, table)`. Узлы: `Organization` с `@id https://ainewsdesk.ru/#organization`,
-`contactPoint` (ящик на домене), `sameAs` (канал MAX); `Service` (`provider` → `@id`, `areaServed: RU`,
+`contactPoint` (ainewsdesk4u@gmail.com), `sameAs` (канал MAX); `Service` (`provider` → `@id`, `areaServed: RU`,
 `offers: {"@type": "Offer", "availability": "https://schema.org/PreOrder"}` без цены); `FAQPage` из
 ключей `landing.faq.*`; `WebPage` (`inLanguage`, `datePublished`, `dateModified` при сборке);
 `BreadcrumbList`. На `/` к существующему `WebSite` добавляется `"publisher": {"@id": …}` (правка
@@ -253,7 +253,7 @@ replacements=…, dictionary_source=…)` с прежними значениям
 | `leads` | имя, компания, e-mail, телефон, сообщение, язык, страница, UTM, версия и момент согласия | `LEADS_RETENTION_DAYS` (365 по умолчанию, `30…3650`) или до удаления по запросу субъекта из кабинета |
 | `leads.ip` | IP заявителя | `security_audit_retention_days` (180 дней), затем `NULL` — строка остаётся |
 | `security_events` | событие `lead_submitted`/`lead_updated`/`lead_deleted`: `lead_id`, IP, user-agent, исход, причина | 180 дней, как весь журнал; e-mail и имени в `payload_json` нет |
-| письмо на `LEADS_NOTIFY_EMAIL` | поля заявки с метками, `Reply-To` заявителя; тема — константа | по политике почтового ящика продаж; на личную почту не пересылается |
+| письмо на `LEADS_NOTIFY_EMAIL` (ainewsdesk4u@gmail.com, Gmail — Google LLC, США: трансграничная передача) | поля заявки с метками, `Reply-To` заявителя; тема — константа | по политике почтового ящика продаж; на личную почту не пересылается |
 | `sessionStorage` браузера | черновик полей до `202` | до закрытия вкладки |
 | `localStorage` браузера | `ainewsdesk.cookieNotice` — факт закрытия плашки | пока пользователь не очистит |
 | Яндекс.Метрика | cookie счётчика; на лендинге без `clickmap` и `webvisor` | по политике Яндекса; описано в `/privacy/` |
@@ -261,8 +261,11 @@ replacements=…, dictionary_source=…)` с прежними значениям
 Оба срока применяет `purge_if_due` (`app/security_audit.py`) в том же часовом проходе, что чистит
 журнал: `delete_leads_before(now − leads_retention_days)` и
 `clear_lead_ips_before(now − security_audit_retention_days)`. Политика `/privacy/` называет те же
-сроки: контакты — 12 месяцев или до отзыва согласия, IP и журнал — 180 дней; хранение в РФ (Yandex
-Cloud, REG.RU, Postbox); третьи лица — Яндекс (Метрика); внешние ресурсы — Google Fonts.
+сроки: контакты — 12 месяцев или до отзыва согласия, IP и журнал — 180 дней; запись и хранение в РФ
+(Yandex Cloud, REG.RU, Postbox); переписка по заявкам — через Gmail оператора (Google LLC, США), то
+есть трансграничная передача на основании согласия из формы; третьи лица — Яндекс (Метрика), Google
+(Gmail); внешние ресурсы — Google Fonts. Оператор — физическое лицо; имя на сайте не публикуется
+(решение владельца 2026-09-25), контакт — ainewsdesk4u@gmail.com.
 
 ## Схема без миграции: `user_version` остаётся 4
 

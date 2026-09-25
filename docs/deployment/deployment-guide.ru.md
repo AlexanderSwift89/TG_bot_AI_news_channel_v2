@@ -438,8 +438,9 @@ Open Graph, `robots.txt` и `sitemap.xml` — из `PRODUCTION_FRONTEND_URL`;
 Включение (релиз R3) — одним деплоем: `LEADS_ENABLED=true` в `.env` на ВМ **и**
 `PRODUCTION_LEADS_ENABLED=true` в окружении GitHub, затем один ручной `deploy-production` с тем же
 `image_sha` — `deploy-backend.sh` пересоздаёт контейнер и подхватывает `.env`, а статика собирается с
-`--leads-enabled`. Сборка с этим флагом отказывает, пока в `app/static/privacy/index.html` стоит
-плейсхолдер «ФИО оператора»: форма, собирающая персональные данные, обязана назвать оператора.
+`--leads-enabled`. Сборка с этим флагом отказывает, если в `app/static/privacy/index.html` нет
+контактного адреса оператора (`ainewsdesk4u@gmail.com`) или осталась прежняя заглушка имени: форма, собирающая
+персональные данные, обязана сказать, кто их собирает и как с ним связаться.
 Предусловия включения — `docs/sales/presale-playbook.ru.md` §8 и задачи T16–T18 change.
 
 Накануне выкладки страниц в панели ISPmanager: убедиться, что сертификат покрывает
@@ -967,7 +968,8 @@ docker compose --env-file .release.env -f compose.production.yml up -d --force-r
 
 Настройки приёма заявок (`presale-landing-leads-v1`): `LEADS_ENABLED` (по умолчанию `false`;
 закрывает только `POST /api/public/leads`, административные маршруты заявок открыты всегда),
-`LEADS_NOTIFY_EMAIL` (ящик продаж на домене; пусто — `ADMIN_EMAIL`), `LEADS_RETENTION_DAYS`
+`LEADS_NOTIFY_EMAIL` (ящик заявок `ainewsdesk4u@gmail.com` — Gmail, трансграничная передача, см. playbook §8;
+пусто — `ADMIN_EMAIL`), `LEADS_RETENTION_DAYS`
 (по умолчанию 365; адрес в строке заявки чистится по `SECURITY_AUDIT_RETENTION_DAYS`). Меняются, как
 и остальные, правкой `.env` и `docker compose up -d api`; включение формы — одним деплоем с флагом
 статики (§7.1).

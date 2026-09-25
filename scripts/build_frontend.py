@@ -47,11 +47,13 @@ LANDING_DICTIONARY = "landing.i18n.js"
 LANDING_ASSETS: tuple[str, ...] = ("styles.css", "landing.css", "landing.js")
 # The build fills this element with the structured data of the page.
 GRAPH_PLACEHOLDER = '<script type="application/ld+json" data-build="landing-graph"></script>'
-# What the policy page says in place of the operator's name until the owner
-# fills it in. A build with the intake switched on refuses it: a form that
-# collects personal data has to name who collects them.
+# The operator of personal data is a private individual whose name the site
+# does not publish (owner, 2026-09-25); what identifies the operator to a data
+# subject is the contact address. A build with the intake switched on refuses
+# a policy without it, or with the old name placeholder left in: a form that
+# collects personal data has to say who collects them and how to reach them.
 OPERATOR_PLACEHOLDER = "ФИО оператора"
-SALES_EMAIL = "sales@ainewsdesk.ru"
+CONTACT_EMAIL = "ainewsdesk4u@gmail.com"
 
 # Assets that make up the English edition served from `<site>/en/`.
 EN_DIR = "en"
@@ -341,7 +343,7 @@ def render_landing_graph(table: dict[str, str], language: str, edition_path: str
                 "contactPoint": {
                     "@type": "ContactPoint",
                     "contactType": "sales",
-                    "email": SALES_EMAIL,
+                    "email": CONTACT_EMAIL,
                     "availableLanguage": ["ru", "en"],
                 },
             },
@@ -417,8 +419,12 @@ def build_frontend(
 ) -> None:
     normalized_api_url = _normalize_https_url(api_base_url, "api_base_url")
     normalized_site_url = _normalize_https_url(site_url, "site_url")
-    if leads_enabled and OPERATOR_PLACEHOLDER in (STATIC_DIR / POLICY_PAGE).read_text(encoding="utf-8"):
-        raise ValueError("the privacy policy still carries the operator placeholder; name the operator before enabling the intake")
+    if leads_enabled:
+        policy = (STATIC_DIR / POLICY_PAGE).read_text(encoding="utf-8")
+        if OPERATOR_PLACEHOLDER in policy:
+            raise ValueError("the privacy policy still carries the operator placeholder; remove it before enabling the intake")
+        if CONTACT_EMAIL not in policy:
+            raise ValueError(f"the privacy policy does not name the operator's contact {CONTACT_EMAIL}; add it before enabling the intake")
 
     output_dir.mkdir(parents=True, exist_ok=True)
     for filename in STATIC_ASSETS:
