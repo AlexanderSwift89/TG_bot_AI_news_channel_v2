@@ -414,10 +414,19 @@ def purge_if_due(db: Database, settings: Settings) -> dict[str, int] | None:
     # need the journal's retention window.
     removed_challenges = db.delete_expired_challenges(now.isoformat())
     removed_states = db.delete_expired_oauth_states(now.isoformat())
+    # Applications from the landing page (`presale-landing-leads-v1`): the
+    # contact by its own window, counted from the last time the person wrote;
+    # the address it came from by the journal's window, like every other
+    # address the service keeps. Two different data, two horizons.
+    lead_cutoff = (now - timedelta(days=settings.leads_retention_days)).isoformat()
+    removed_leads = db.delete_leads_before(lead_cutoff)
+    cleared_lead_ips = db.clear_lead_ips_before(cutoff)
     db.write_runtime_setting(SECURITY_PURGE_SETTING_KEY, now.isoformat(), updated_by="scheduler")
     return {
         "events": removed_events,
         "sessions": removed_sessions,
         "challenges": removed_challenges,
         "oauth_states": removed_states,
+        "leads": removed_leads,
+        "lead_ips": cleared_lead_ips,
     }

@@ -121,7 +121,7 @@
       Проверка: `tests/test_bilingual_ui.py`, `tests/test_material_console_gates.py`,
       `tests/test_frontend_gates.py`; снапшоты `tests/snapshots/console_document_*.txt` — только
       добавления; `tests/test_landing_build.py` — плашка на `/`, `/business/`, `/privacy/`.
-- [ ] T13. C9 — `feat(leads): retention in purge_if_due`: `delete_leads_before(now − leads_retention_days)`
+- [x] T13. C9 — `feat(leads): retention in purge_if_due`: `delete_leads_before(now − leads_retention_days)`
       и `clear_lead_ips_before(now − security_audit_retention_days)` из `purge_if_due`;
       `runtime_scheduler.py` не трогается. Роль 6.
       Проверка: `tests/test_leads_retention.py` — удаление строк старше `LEADS_RETENTION_DAYS`,
