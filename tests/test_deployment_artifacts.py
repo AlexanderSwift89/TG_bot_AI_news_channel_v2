@@ -598,3 +598,90 @@ def test_the_image_and_ci_install_from_the_hashed_lock() -> None:
     for requirement in declared:
         name = re.split(r"[<>=!~\[ ]", requirement, 1)[0].lower()
         assert name in pinned, f"{name} declared in pyproject but absent from requirements.lock"
+
+
+def test_the_operator_cli_ships_in_the_image() -> None:
+    """The break-glass CLI must be part of what the image installs.
+
+    The image copies only `app/` and installs only the `app*` packages, so a
+    CLI kept under `scripts/` is absent in production: the documented
+    `docker compose exec api python -m scripts.manage_moderator` could not run
+    there, and the administrator had no working way back in.
+    """
+
+    import importlib
+    import tomllib
+
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert "COPY app ./app" in dockerfile
+    assert "COPY scripts" not in dockerfile
+    assert pyproject["tool"]["setuptools"]["packages"]["find"]["include"] == ["app*"]
+
+    assert (ROOT / "app" / "manage_moderator.py").is_file()
+    cli = importlib.import_module("app.manage_moderator")
+    assert cli.build_parser().prog == "manage_moderator"
+    # `python -m app.manage_moderator` is the command the documents give; it
+    # must start without the repository's `scripts/` on the path.
+    result = subprocess.run(
+        [sys.executable, "-m", "app.manage_moderator", "--help"],
+        cwd=ROOT, capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "hash-password" in result.stdout
+
+
+def test_the_scripts_entry_is_a_shim_over_the_package_cli() -> None:
+    """`python -m scripts.manage_moderator` keeps working locally, and runs the
+    one CLI there is rather than a second copy that could drift."""
+
+    import importlib
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "manage_moderator_shim", ROOT / "scripts" / "manage_moderator.py"
+    )
+    assert spec is not None and spec.loader is not None
+    shim = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(shim)
+    cli = importlib.import_module("app.manage_moderator")
+
+    assert shim.main is cli.main
+    assert not hasattr(shim, "build_parser")
+    assert not hasattr(shim, "cmd_hash_password")
+
+
+def test_the_package_cli_prints_a_hash_the_service_accepts(monkeypatch, capsys) -> None:
+    """Same behaviour after the move: the password comes from stdin (never from
+    argv) and the printed line is a hash the sign-in path verifies."""
+
+    import importlib
+    import io
+
+    from app.auth_passwords import MIN_PBKDF2_ITERATIONS, describe_hash_problem, verify_password
+
+    cli = importlib.import_module("app.manage_moderator")
+    monkeypatch.setattr(sys, "stdin", io.StringIO("operator-break-glass-pass\n"))
+
+    assert cli.main(["hash-password", "--iterations", str(MIN_PBKDF2_ITERATIONS)]) == 0
+    encoded = capsys.readouterr().out.strip()
+    assert describe_hash_problem(encoded) is None
+    assert verify_password("operator-break-glass-pass", encoded)
+
+
+def test_documented_operator_commands_name_the_package_module() -> None:
+    """Every operator document names the module the image carries."""
+
+    documents = [
+        ROOT / "README.md",
+        ROOT / "docs" / "runbook-local.md",
+        ROOT / "docs" / "runbook-local.ru.md",
+        *sorted((ROOT / "docs" / "deployment").glob("*.md")),
+        *sorted((ROOT / "openspec" / "specs").rglob("*.md")),
+    ]
+    stale = [
+        str(path.relative_to(ROOT))
+        for path in documents
+        if "scripts.manage_moderator" in path.read_text(encoding="utf-8")
+    ]
+    assert stale == []

@@ -69,11 +69,10 @@
    идентичностей, состояний OAuth и кодов подтверждения берут замок сами, по образцу
    `insert_security_event`; тест-ожидание `tests/test_account_writers_lock.py` (ждёт замок, повторный
    вход допустим). Найдено UX-аудитом 2026-09-24 (журнал ниже)
-10. **CLI оператора не в образе.** `Dockerfile` копирует только `app/`, пакет собирается из `app*`,
-    поэтому `docker compose exec api python -m scripts.manage_moderator` на проде не запускается:
-    документированный аварийный путь (`hash-password`) сломан уже сегодня, и у закреплённого
-    администратора нет рабочего восстановления доступа. Перенести CLI в пакет (`app/manage_moderator.py`),
-    `scripts/` — прокладка; поправить команды в документации
+10. ~~CLI оператора не в образе~~ — сделано 2026-09-27 (ветка `owner-remarks`, волна 0 серии OR):
+    CLI перенесён в пакет (`app/manage_moderator.py`, `python -m app.manage_moderator`),
+    `scripts/manage_moderator.py` — прокладка; команды в документах исправлены; тесты —
+    `tests/test_deployment_artifacts.py`. На проде заработает с деплоем R1
 11. ~~`leads` → PRESERVED~~ — сделано 2026-09-27 (ветка `owner-remarks`, волна 0 серии OR):
     счётчик заявок в сохраняемых с R1; `compare()` считает `None -> 0` сохраняемого счётчика
     введённой таблицей (блок «introduced»), а не потерей; тесты — `tests/test_db_counters.py`

@@ -1206,10 +1206,10 @@ and editing `.env` no longer changes the password.
 Generate a password hash with:
 
 ```bash
-python -m scripts.manage_moderator hash-password
+python -m app.manage_moderator hash-password
 ```
 
-In the container: `docker compose exec api python -m scripts.manage_moderator hash-password`.
+In the container: `docker compose exec api python -m app.manage_moderator hash-password`.
 The password is read from the terminal or stdin, never from command-line arguments -- those are
 visible in `ps` and land in shell history.
 
@@ -1227,7 +1227,8 @@ they started by hand; `X-Moderator-Token` gets `403`. Repricing
 
 **If nobody can sign in:** `X-Moderator-Token` still reaches the operations endpoints;
 `MODERATOR_BOOTSTRAP_RESET=true` re-seeds the account from `.env` at startup (refused in
-production); `python -m scripts.manage_moderator` works directly against the database file.
+production); `docker compose exec api python -m app.manage_moderator hash-password` prints the
+hash for `MODERATOR_PASSWORD_HASH` that the re-seed uses.
 
 Cookies issued by the previous format are not accepted, so everyone signs in once more after
 deploying this. Behind a reverse proxy `TRUSTED_PROXY_IPS` is required.

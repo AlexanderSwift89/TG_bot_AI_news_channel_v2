@@ -210,7 +210,8 @@ grants them rights.
 
 - **Accounts live in SQLite.** `MODERATOR_LOGIN` and `MODERATOR_PASSWORD_HASH` seed the first one
   and are then ignored. Generate a hash with
-  `python -m scripts.manage_moderator hash-password`.
+  `python -m app.manage_moderator hash-password` (in production:
+  `docker compose exec api python -m app.manage_moderator hash-password`).
 - **Sessions are revocable.** The cookie keeps its HMAC envelope but now references a row, so
   signing out, changing a password or disabling an account closes access immediately instead of
   waiting out the TTL. Cookies issued by the previous format are not accepted, so everyone signs
@@ -243,7 +244,8 @@ grants them rights.
   on its request, and every editorial route requires the `moderator` permission rather than just
   a session.
 - Locked out? `X-Moderator-Token` still reaches the operations endpoints (`/ops/*`, the reads, `reject`/`reopen`/`regenerate`), and
-  `python -m scripts.manage_moderator` works directly against the database on the server.
+  `docker compose exec api python -m app.manage_moderator hash-password` prints the hash for
+  `MODERATOR_PASSWORD_HASH` that the `.env` re-seed uses.
 
 Everything that has to be set by hand — the administrator's password hash, the Postbox
 credentials and DNS records, the Yandex ID application, and the one GitHub variable that decides
@@ -1255,6 +1257,6 @@ seed used until they save a plan of their own.
 - Local moderator credentials come from `MODERATOR_LOGIN`/`MODERATOR_PASSWORD` in `.env`, and
   only for the **first** start: they seed one account (role `admin`) into SQLite, after which the
   database is authoritative and editing `.env` no longer changes the password. Use the **Доступ**
-  tab to change credentials, or `python -m scripts.manage_moderator` if you are locked out.
+  tab to change credentials, or `python -m app.manage_moderator` if you are locked out.
 - There is no demo sign-in button. It used to ship working credentials as literals in the bundle
   published to the static host, hidden only by a client-side flag.

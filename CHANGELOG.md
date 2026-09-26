@@ -5,6 +5,15 @@
 
 ## Не выпущено
 
+### CLI оператора попадает в образ
+
+Пункт 10 очереди `docs/platform/00-registry.md`; команды — `docs/deployment/06-access-manual-setup.ru.md` §8.
+
+- **Оператору.** Аварийный CLI теперь часть пакета и запускается в контейнере:
+  `docker compose exec api python -m app.manage_moderator hash-password`. Прежняя команда
+  `python -m scripts.manage_moderator` на проде не работала: образ не несёт каталог `scripts/`.
+  Локально она продолжает работать — `scripts/manage_moderator.py` передаёт вызов пакету.
+
 ### Сверка счётчиков: заявки в сохраняемых
 
 Пункт 11 очереди `docs/platform/00-registry.md`; порядок сверки — `docs/deployment/deployment-guide.ru.md` §11.2.

@@ -1231,10 +1231,10 @@ docker compose down --remove-orphans
 Хеш пароля получают командой:
 
 ```bash
-python -m scripts.manage_moderator hash-password
+python -m app.manage_moderator hash-password
 ```
 
-В контейнере: `docker compose exec api python -m scripts.manage_moderator hash-password`.
+В контейнере: `docker compose exec api python -m app.manage_moderator hash-password`.
 Пароль читается из терминала или stdin, но никогда из аргументов командной строки — они видны
 в `ps` и попадают в историю оболочки.
 
@@ -1266,7 +1266,8 @@ python -m scripts.manage_moderator hash-password
 2. `MODERATOR_BOOTSTRAP_RESET=true` при старте пересевает учётку из `.env` и завершает её
    сессии. В production валидатор конфигурации этот флаг отвергает, поэтому его применение —
    осознанный двухшаговый манёвр.
-3. `python -m scripts.manage_moderator` работает напрямую с файлом базы на сервере.
+3. `docker compose exec api python -m app.manage_moderator hash-password` даёт хеш для
+   `MODERATOR_PASSWORD_HASH`, с которым работает пересев из п. 2.
 
 **Замечания по эксплуатации:**
 

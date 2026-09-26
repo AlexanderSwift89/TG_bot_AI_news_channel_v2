@@ -39,7 +39,7 @@ ADMIN_EMAIL=<адрес администратора>
 Хеш получается командой на сервере:
 
 ```bash
-docker compose exec api python -m scripts.manage_moderator hash-password
+docker compose exec api python -m app.manage_moderator hash-password
 ```
 
 Пароль вводится в приглашении и **никогда не передаётся аргументом командной строки** — там он
@@ -258,7 +258,7 @@ curl -s https://ainewsdesk.ru/runtime-config.js
 **2. CLI на сервере.**
 
 ```bash
-docker compose exec api python -m scripts.manage_moderator hash-password
+docker compose exec api python -m app.manage_moderator hash-password
 ```
 
 Полученный хеш подставляется в `MODERATOR_PASSWORD_HASH`, дальше — способ 3.
