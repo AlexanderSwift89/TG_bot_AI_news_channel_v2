@@ -158,7 +158,7 @@ def test_production_compose_uses_immutable_external_image_and_persistent_data() 
 
 
 def test_api_proxy_blocks_search_indexing() -> None:
-    """The API domain stays out of search results -- everywhere but two paths.
+    """The API domain stays out of search results -- everywhere but three paths.
 
     The blanket `Disallow` used to be the whole rule. It now carries an
     exception, because Dzen fetches the RSS feed as an anonymous crawler and
@@ -173,13 +173,21 @@ def test_api_proxy_blocks_search_indexing() -> None:
     assert "Disallow: /" in caddyfile
     assert 'X-Robots-Tag "noindex, nofollow"' in caddyfile
     # ...and the default must still be the closed one: the `noindex` header is
-    # bound to everything that is *not* the two crawlable paths, so a new route
-    # is private unless someone deliberately opens it. Covers must not join
-    # `@crawlable`: that would put the API host in image search.
-    assert '@private not path /feeds/* /news/*' in caddyfile
-    assert '@private not path /feeds/* /news/* /api/images/*' not in caddyfile
-    assert '@crawlable path /feeds/* /news/* /api/images/*' not in caddyfile
+    # bound to everything that is *not* the feed or a publication page, so a
+    # new route is private unless someone deliberately opens it. Covers must not
+    # join either matcher: that would put the API host in image search.
+    assert '@private not path /feeds/* /news/* /digest/*\n' in caddyfile
+    assert "/api/images/*" not in _matcher_line(caddyfile, "@private")
+    assert "/api/images/*" not in _matcher_line(caddyfile, "@crawlable")
     assert 'header @private X-Robots-Tag "noindex, nofollow"' in caddyfile
+
+
+def _matcher_line(caddyfile: str, name: str) -> str:
+    """The single line that defines the named Caddy matcher."""
+
+    lines = [line.strip() for line in caddyfile.splitlines() if line.strip().startswith(f"{name} ")]
+    assert len(lines) == 1, lines
+    return lines[0]
 
 
 def test_the_dzen_feed_and_publication_pages_are_crawlable() -> None:
@@ -187,19 +195,31 @@ def test_the_dzen_feed_and_publication_pages_are_crawlable() -> None:
 
     A header exemption without the matching `robots.txt` line, or the reverse,
     reads as working and is not.
+
+    The feed gets `all` from the proxy. A publication page (`/news/*`,
+    `/digest/*`) gets nothing from it: the page decides for itself -- `all`
+    while Dzen carries the material, `noindex` otherwise -- and the proxy
+    passing the application's header next to its own sent two contradicting
+    headers (`news-robots-single-source-v1`).
     """
 
     caddyfile = (ROOT / "deploy" / "Caddyfile").read_text(encoding="utf-8")
     smoke_test = (ROOT / "deploy" / "smoke-test.sh").read_text(encoding="utf-8")
 
-    assert '@crawlable path /feeds/* /news/*' in caddyfile
+    assert _matcher_line(caddyfile, "@crawlable") == "@crawlable path /feeds/*"
     assert 'header @crawlable X-Robots-Tag "all"' in caddyfile
     assert 'Allow: /feeds/' in caddyfile
-    assert 'Allow: /news/' in caddyfile
+    assert 'Allow: /news/\nAllow: /digest/\n' in caddyfile
     # And the deployment checks it against the running service, because the
     # Caddyfile is not exercised by any test that runs before it is deployed.
     assert '"$API_BASE_URL/feeds/dzen.xml"' in smoke_test
     assert "x-robots-tag: all" in smoke_test
+    # A publication page may carry one header or none (the probe slug is a
+    # 404, which the page leaves bare); two is the defect.
+    assert '"$API_BASE_URL/$page/probe"' in smoke_test
+    assert "for page in news digest; do" in smoke_test
+    assert 'grep --ignore-case --count "^x-robots-tag:"' in smoke_test
+    assert '"$API_BASE_URL/news/probe" |\n  grep --ignore-case --fixed-strings "x-robots-tag: all"' not in smoke_test
 
 
 def test_the_lead_intake_has_a_body_limit_at_the_proxy() -> None:

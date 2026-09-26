@@ -65,9 +65,11 @@ does not accept SVG favicons in results; a PNG whose side is a multiple of 48
 tab fallback is `/favicon.ico` (32×32). The deployment smoke test verifies the
 SEO files and the search favicon URLs.
 Caddy returns a restrictive `robots.txt` (`Disallow: /`, with `Allow` for the
-Dzen feed, article pages, and `/api/images/` so Telegram/MAX can download a
-cover) and `X-Robots-Tag: noindex, nofollow` on `https://api.ainewsdesk.ru`,
-except the Dzen paths which are `X-Robots-Tag: all`. Covers stay `noindex`:
+Dzen feed, the publication pages `/news/` and `/digest/`, and `/api/images/` so
+Telegram/MAX can download a cover) and `X-Robots-Tag: noindex, nofollow` on
+`https://api.ainewsdesk.ru`, except the Dzen feed (`X-Robots-Tag: all`) and the
+publication pages, which set their single header themselves
+(`news-robots-single-source-v1`). Covers stay `noindex`:
 messengers may fetch them; the API host is not an image-search origin.
 
 The artifact ships two locales: the Russian document at the site root and the

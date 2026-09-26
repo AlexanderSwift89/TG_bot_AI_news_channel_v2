@@ -604,9 +604,11 @@ Smoke, среди прочего, читает `https://ainewsdesk.ru/runtime-co
 12. `https://ainewsdesk.ru/icon-192.png` и `https://ainewsdesk.ru/favicon.ico`
     возвращают `200 OK`; главная содержит `rel="icon"` на PNG 192×192.
 13. `https://api.ainewsdesk.ru/robots.txt` запрещает обход API, кроме `/feeds/`,
-    `/news/` и `/api/images/` (скачивание обложки Telegram/MAX). Ответы API
-    содержат `X-Robots-Tag: noindex, nofollow`, кроме ленты и страниц Дзена
-    (`all`). `HEAD /api/images/<id>` — `200` или `404`, не `405`.
+    `/news/`, `/digest/` и `/api/images/` (скачивание обложки Telegram/MAX). Ответы
+    API содержат `X-Robots-Tag: noindex, nofollow`, кроме ленты (`all`) и страниц
+    публикаций `/news/`, `/digest/` — у них не больше одного `X-Robots-Tag`, и его
+    решает сама страница (`07-surfaces.ru.md`, «Техническая страница»).
+    `HEAD /api/images/<id>` — `200` или `404`, не `405`.
 
 14. `GET /readyz` отвечает `{"status":"ok","jobs":{...}}`: у каждого из трёх фоновых
     заданий (`surface_dispatch`, `price_check`, `editorial_tick`) есть `last_finished_at`

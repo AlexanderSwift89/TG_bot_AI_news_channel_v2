@@ -65,9 +65,11 @@
    `https://ainewsdesk.ru/sitemap.xml`: оба URL возвращают `200 OK`, а sitemap
    содержит каноническую главную.
 11. Проверьте `https://api.ainewsdesk.ru/robots.txt`: API запрещает обход, кроме
-   `/feeds/`, `/news/` и `/api/images/` (обложки для Telegram/MAX). Ответы API
-   содержат `X-Robots-Tag: noindex, nofollow`, кроме ленты и страниц Дзена
-   (`X-Robots-Tag: all`). `HEAD` обложки не должен отвечать `405`.
+   `/feeds/`, `/news/`, `/digest/` и `/api/images/` (обложки для Telegram/MAX).
+   Лента Дзена несёт `X-Robots-Tag: all`; страница публикации (`/news/…`,
+   `/digest/…`) — не больше одного `X-Robots-Tag`, его значение решает сама
+   страница (`07-surfaces.ru.md`, «Техническая страница»); остальные ответы API —
+   `X-Robots-Tag: noindex, nofollow`. `HEAD` обложки не должен отвечать `405`.
 
 **Ожидаемо на пустой базе.** Лента пуста, а в архиве недели показано сообщение об
 отсутствии публикаций. Это нормальное состояние до первой публикации.

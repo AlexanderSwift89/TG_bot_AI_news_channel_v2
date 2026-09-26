@@ -6,9 +6,13 @@
 {$API_DOMAIN} {
 	encode zstd gzip
 
-	# The API domain stays out of search results. Dzen needs two *indexable*
+	# The API domain stays out of search results. Dzen needs *indexable*
 	# paths (the RSS feed and each item's article URL): a blanket `Disallow`
 	# plus `noindex` made the import fail silently (feed fetched, items dropped).
+	# A publication page (`/news/*`, `/digest/*`) sets its own X-Robots-Tag --
+	# `all` only while Dzen carries the material -- so the proxy sets none
+	# there: its header went out next to the page's, and one page carried two
+	# contradicting answers (news-robots-single-source-v1).
 	# Telegram and MAX `sendPhoto` / attachments *fetch* covers from
 	# `/api/images/{id}` — that is a download, not an invitation to index the
 	# API host. `robots.txt` therefore Allows that prefix so Bot API is not
@@ -21,6 +25,7 @@
 		body "User-agent: *
 Allow: /feeds/
 Allow: /news/
+Allow: /digest/
 Allow: /api/images/
 Disallow: /
 "
@@ -31,10 +36,10 @@ Disallow: /
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 	}
 
-	@crawlable path /feeds/* /news/*
+	@crawlable path /feeds/*
 	header @crawlable X-Robots-Tag "all"
 
-	@private not path /feeds/* /news/*
+	@private not path /feeds/* /news/* /digest/*
 	header @private X-Robots-Tag "noindex, nofollow"
 
 	# The landing page's intake (`presale-landing-leads-v1`) takes a small JSON

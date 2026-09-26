@@ -159,14 +159,26 @@ curl --fail --silent --show-error --max-time 20 --retry 3 --head "$API_BASE_URL/
 # 3a. Dzen crawls the feed anonymously and follows each item to an article
 #     URL; served with `noindex` the import fails silently, so the exemption
 #     is asserted rather than assumed. Status does not matter -- Caddy sets
-#     the header either way, and the paths 404 until a Dzen surface is
+#     the header either way, and the feed 404s until a Dzen surface is
 #     configured. `--fail` is omitted for the same reason.
 curl --silent --show-error --max-time 20 --retry 3 --head "$API_BASE_URL/feeds/dzen.xml" |
   grep --ignore-case --fixed-strings "x-robots-tag: all" >/dev/null
-curl --silent --show-error --max-time 20 --retry 3 --head "$API_BASE_URL/news/probe" |
-  grep --ignore-case --fixed-strings "x-robots-tag: all" >/dev/null
+# A publication page decides its own X-Robots-Tag (`all` only while Dzen
+# carries the material) and Caddy adds none there. The probe slug is a 404
+# the page leaves bare, so zero headers is fine; two means the proxy is
+# answering again next to the page (news-robots-single-source-v1).
+for page in news digest; do
+  robots_headers=$(curl --silent --show-error --max-time 20 --retry 3 --head "$API_BASE_URL/$page/probe" |
+    grep --ignore-case --count "^x-robots-tag:" || true)
+  if [ "${robots_headers:-0}" -gt 1 ]; then
+    echo "FAIL: /$page/probe carries $robots_headers X-Robots-Tag headers; the page alone decides" >&2
+    exit 1
+  fi
+done
 curl --fail --silent --show-error --max-time 20 --retry 3 "$API_BASE_URL/robots.txt" |
   grep --fixed-strings "Allow: /feeds/" >/dev/null
+curl --fail --silent --show-error --max-time 20 --retry 3 "$API_BASE_URL/robots.txt" |
+  grep --fixed-strings "Allow: /digest/" >/dev/null
 # When a Dzen surface is configured the feed answers 200 and must be XML that
 # parses; Dzen drops a malformed feed without saying so. 404 (no surface) is fine.
 feed_status=$(curl --silent --show-error --max-time 20 --output /tmp/smoke-feed.xml \
