@@ -251,3 +251,120 @@ def test_a_shared_publication_that_is_gone_still_says_so() -> None:
 
 def test_the_desk_and_login_hashes_are_not_publications() -> None:
     assert _reload_an_empty_week("#desk")["toasts"] == []
+
+
+def _open_the_showcase(hash_: str, search: str, latest: object) -> dict:
+    """`bootstrap`'s call -- `loadPublicWeek(requestedWeekKey(), { applyDeepLink: true })`
+    -- against an API whose `digest/latest` answers `latest` (`"throw"`: a
+    network error). Returns the requests in order and the week rendered."""
+
+    html = fe.document()
+    helpers = fe.function_body(html, "const WEEK_KEY_PATTERN =", "// Shareable client URL")
+    latest_digest = fe.function_body(html, "async function latestDigestWeekKey(", "async function loadPublicWeek(")
+    load = fe.function_body(html, "async function loadPublicWeek(", "function renderPublicWeek(")
+    script = (
+        "globalThis.window = { location: { hash: " + json.dumps(hash_) + ", search: " + json.dumps(search) + " },"
+        " requestAnimationFrame: (fn) => fn() };\n"
+        "const toasts = [];\n"
+        "function showToast(message, kind) { toasts.push([message, kind]); }\n"
+        "function t(key) { return key; }\n"
+        "let lastWeekData = null;\n"
+        "const rendered = [];\n"
+        "const requests = [];\n"
+        "const deepLinks = [];\n"
+        "function renderPublicWeek(data) { rendered.push(data.week_key); }\n"
+        "function setPostFallback() { rendered.push('fallback'); }\n"
+        "function applyPublicDeepLink() { deepLinks.push(window.location.hash); }\n"
+        "const LATEST = " + json.dumps(latest) + ";\n"
+        "async function apiFetch(url) {\n"
+        "  requests.push(url);\n"
+        "  if (url === '/api/public/digest/latest') {\n"
+        "    if (LATEST === 'throw') throw new Error('Failed to fetch');\n"
+        "    return LATEST;\n"
+        "  }\n"
+        "  if (url.endsWith('/current')) return { week_key: '2026-09-27', posts: [] };\n"
+        "  return { week_key: decodeURIComponent(url.split('/').pop()), posts: [] };\n"
+        "}\n"
+        + helpers
+        + latest_digest
+        + load
+        + "\n(async () => {\n"
+        "  await loadPublicWeek(requestedWeekKey(), { applyDeepLink: true });\n"
+        "  console.log(JSON.stringify({ requests, rendered, toasts, deepLinks }));\n"
+        "})();\n"
+    )
+    return json.loads(fe.run_node(script))
+
+
+def test_a_bare_digest_anchor_opens_the_latest_published_digest() -> None:
+    """«Открыть дайджест недели» on the offer links to `/#digest`. The current
+    week holds a digest only from its Sunday on, so on a weekday the link used
+    to open a week without one; it now names the latest public digest, and the
+    week is the one that digest belongs to."""
+
+    outcome = _open_the_showcase("#digest", "", {"item": {"week_key": "2026-09-20"}})
+
+    assert outcome["requests"] == ["/api/public/digest/latest", "/api/public/weeks/2026-09-20"]
+    assert outcome["rendered"] == ["2026-09-20"]
+    assert outcome["deepLinks"] == ["#digest"], "the card is scrolled to as for a shared link"
+    assert outcome["toasts"] == []
+
+
+def test_a_digest_anchor_with_a_week_keeps_that_week() -> None:
+    outcome = _open_the_showcase("#digest", "?week=2026-09-13", {"item": {"week_key": "2026-09-20"}})
+
+    assert outcome["requests"] == ["/api/public/weeks/2026-09-13"]
+    assert outcome["rendered"] == ["2026-09-13"]
+
+
+def test_other_addresses_still_open_the_current_week() -> None:
+    for hash_ in ("", "#post-42", "#login"):
+        outcome = _open_the_showcase(hash_, "", {"item": {"week_key": "2026-09-20"}})
+        assert outcome["requests"] == ["/api/public/weeks/current"], hash_
+
+
+def test_no_public_digest_yet_falls_back_to_the_current_week() -> None:
+    for latest in ({"item": None}, "throw", {"item": {"week_key": "not-a-date"}}):
+        outcome = _open_the_showcase("#digest", "", latest)
+        assert outcome["requests"] == ["/api/public/digest/latest", "/api/public/weeks/current"], latest
+        assert outcome["rendered"] == ["2026-09-27"], latest
+
+
+def test_a_digest_anchor_never_lands_on_the_consoles_digest_tab() -> None:
+    """`digest` is also the id of the console's digest tab, which every
+    visitor's document carries, hidden. A week without its public digest used
+    to find that tab, scroll nowhere and say nothing; now it says the
+    publication is unavailable, as it does for a missing post."""
+
+    html = fe.document()
+    helpers = fe.function_body(html, "function isReservedHash(", "// Shareable client URL")
+    apply = fe.function_body(html, "function applyPublicDeepLink()", "function createShareButton(")
+    script = (
+        "const toasts = [];\n"
+        "function showToast(message, kind) { toasts.push([message, kind]); }\n"
+        "function t(key) { return key; }\n"
+        "function element(inFeed) {\n"
+        "  const classes = new Set();\n"
+        "  return { inFeed, scrolled: false, classList: { add: (name) => classes.add(name), remove: (name) => classes.delete(name), has: (name) => classes.has(name) },\n"
+        "    scrollIntoView() { this.scrolled = true; } };\n"
+        "}\n"
+        "const publicFeed = { contains: (node) => Boolean(node && node.inFeed) };\n"
+        "const consoleTab = element(false);\n"
+        "const card = element(true);\n"
+        "let elements = { digest: consoleTab };\n"
+        "globalThis.document = { getElementById: (id) => elements[id] || null };\n"
+        "globalThis.window = { location: { hash: '#digest' }, setTimeout: () => 0 };\n"
+        + helpers
+        + apply
+        + """
+applyPublicDeepLink();
+const missing = { toasts: toasts.splice(0), scrolled: consoleTab.scrolled };
+elements = { digest: card };
+applyPublicDeepLink();
+console.log(JSON.stringify({ missing, found: { toasts, scrolled: card.scrolled, marked: card.classList.has("is-shared-target") } }));
+"""
+    )
+    outcome = json.loads(fe.run_node(script))
+
+    assert outcome["missing"] == {"toasts": [["share.missing", "error"]], "scrolled": False}
+    assert outcome["found"] == {"toasts": [], "scrolled": True, "marked": True}

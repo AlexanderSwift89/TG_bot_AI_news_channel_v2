@@ -138,6 +138,7 @@ const adminLeadsCount = document.getElementById("adminLeadsCount");
 let adminLeadList = [];
 let adminLeadsTotal = 0;
 const cookieNotice = document.getElementById("cookieNotice");
+const topbarBusinessLink = document.getElementById("topbarBusinessLink");
 const footerBusinessLink = document.getElementById("footerBusinessLink");
 const adminLandingSwitch = document.getElementById("adminLandingSwitch");
 const adminLandingState = document.getElementById("adminLandingState");
@@ -3343,6 +3344,15 @@ function publicationHashRequested() {
   return Boolean(hash) && !isReservedHash(hash);
 }
 
+// `#digest` without `?week=` names the digest, not a week: the latest public
+// one, whatever week is current. The current week holds a digest only from
+// its Sunday on, so on a weekday that week has none to show. The offer's
+// «Открыть дайджест недели» links here (`presale-landing-leads-v1`, D18).
+function latestDigestRequested() {
+  const hash = String(window.location.hash || "").replace(/^#/, "").toLowerCase();
+  return hash === "digest" && !requestedWeekKey();
+}
+
 // Shareable client URL for the static REG.RU document. Do not copy API
 // `public_url` (`/news/{id}`): that path is not a registered HTML route.
 function shareUrlFor(item, isDigest, weekKey) {
@@ -3437,7 +3447,10 @@ function applyPublicDeepLink() {
   const hash = String(window.location.hash || "").replace(/^#/, "");
   if (!hash || isReservedHash(hash)) return;
   const target = document.getElementById(hash);
-  if (!target) {
+  // Only a node of the feed is a publication: `digest` is also the id of the
+  // console's digest tab, which every visitor's document carries, hidden --
+  // a week without its public digest used to find that tab and say nothing.
+  if (!target || !publicFeed.contains(target)) {
     showToast(t("share.missing"), "error");
     return;
   }
@@ -3537,10 +3550,27 @@ function weekArchiveEntries(data) {
   return entries;
 }
 
-async function loadPublicWeek(weekKey = null, options = {}) {
+// The week of the latest public digest, or `null` when there is none yet or
+// the API cannot say -- the reader then gets the current week.
+async function latestDigestWeekKey() {
   try {
-    const data = await apiFetch(weekKey
-      ? `/api/public/weeks/${encodeURIComponent(weekKey)}`
+    const data = await apiFetch("/api/public/digest/latest");
+    const week = data && data.item ? data.item.week_key : null;
+    return isWeekKey(week) ? week : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function loadPublicWeek(weekKey = null, options = {}) {
+  // Resolved before the week is fetched, so the reader never sees the current
+  // week flash by; `renderPublicWeek` then writes the week into the address,
+  // and `?week=…#digest` is the digest's own shareable link.
+  const week = weekKey
+    || (options.applyDeepLink && latestDigestRequested() ? await latestDigestWeekKey() : null);
+  try {
+    const data = await apiFetch(week
+      ? `/api/public/weeks/${encodeURIComponent(week)}`
       : "/api/public/weeks/current");
     lastWeekData = data;
     renderPublicWeek(data);
@@ -3548,7 +3578,7 @@ async function loadPublicWeek(weekKey = null, options = {}) {
       window.requestAnimationFrame(() => applyPublicDeepLink());
     }
   } catch (_) {
-    if (weekKey) {
+    if (week) {
       // A week with no public posts answers 404 by its key (the current week
       // answers 200 and empty) -- and the page itself writes the key into
       // the address, so a reload of an empty current week lands here too.
@@ -3619,7 +3649,8 @@ function applyDaySummary(summary) {
   moderation.className = "value";
   if (state === "approved" || state === "published") moderation.classList.add("ok");
   else if (state === "skipped" || state === "rejected" || state === "expired_sla") {
-    moderation.classList.add("danger");
+    // An outcome of the desk, not a failure: the accent, not red (guide §2.4).
+    moderation.classList.add("accent");
   } else {
     moderation.classList.add("warn");
   }
@@ -5029,16 +5060,44 @@ function renderAdminLanding(data) {
   adminLandingLeads.textContent = t(landingLeadsKey(data));
 }
 
+// The Metrika counter the document loads in its head. A goal never breaks the
+// page: without the counter (a blocker) or with a failing one it is silence.
+const METRIKA_ID = 112013823;
+
+function reachGoal(name, params) {
+  if (typeof ym !== "function") return;
+  try {
+    ym(METRIKA_ID, "reachGoal", name, params);
+  } catch (_error) {
+    // Analytics is not the reader's problem.
+  }
+}
+
+// The showcase's two ways to the offer, the top bar and the footer
+// (`presale-landing-leads-v1`, D17). A click on either is the first step of
+// the funnel, counted with the place it came from next to the landing's own
+// `lead_cta_click`.
+function trackBusinessLinks() {
+  [[topbarBusinessLink, "header"], [footerBusinessLink, "footer"]].forEach(([link, placement]) => {
+    if (link) link.addEventListener("click", () => reachGoal("business_nav_click", { placement }));
+  });
+}
+
 async function loadLandingState() {
   try {
     applyLandingState(await apiFetch("/api/public/landing"));
   } catch (_error) {
-    // The showcase works without the answer; the link simply stays hidden.
+    // The showcase works without the answer; the links simply stay hidden.
   }
 }
 
+// Both links lead to the page only while it is on: a page that is off sends
+// its visitor straight back here.
 function applyLandingState(state) {
-  if (footerBusinessLink) footerBusinessLink.hidden = !(state && state.enabled);
+  const enabled = Boolean(state && state.enabled);
+  [topbarBusinessLink, footerBusinessLink].forEach((link) => {
+    if (link) link.hidden = !enabled;
+  });
 }
 
 adminLandingSwitch.addEventListener("change", () => {
@@ -10270,6 +10329,7 @@ async function bootstrap() {
   setupTooltips();
   watchExpansionStates();
   // Independent of the session: whether the showcase links to the offer.
+  trackBusinessLinks();
   void loadLandingState();
   // The Yandex handshake returns here carrying its outcome in the fragment,
   // and the cookie it set is already in place -- so this runs before the

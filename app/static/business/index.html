@@ -386,15 +386,18 @@
         </div>
       </section>
 
-      <!-- 11. The call to action. Both buttons open the application form in a
-           dialog (`#leadDialog` below); without a script they land here, and
-           the mailbox stands in for the form. -->
+      <!-- 11. The call to action: one button (owner, 2026-09-26). The block is
+           titled by the pilot, so its button is the pilot, filled; a second
+           one (`other`) opened the same dialog and only made the visitor
+           choose between two equal doors -- the general application stays in
+           the hero. The button opens the form in a dialog (`#leadDialog`
+           below); without a script it lands here, and the mailbox stands in
+           for the form. -->
       <section class="landing-card landing-cta" id="lead" aria-labelledby="leadTitle">
         <h2 id="leadTitle" data-i18n="landing.cta.h2">Начнём с пилота</h2>
-        <p class="landing-lead" data-i18n="landing.cta.lead">Оставьте имя и электронную почту — обычно отвечаем в течение рабочего дня. Пилот — две недели, бесплатно, без карты.</p>
+        <p class="landing-lead" data-i18n="landing.cta.lead">Две недели и до 10 постов в вашем канале — бесплатно, без карты. Оставьте имя и электронную почту: обычно отвечаем в течение рабочего дня и вместе выбираем тематику и канал.</p>
         <div class="landing-actions">
-          <a class="btn landing-primary" href="#lead" data-lead-open="other" data-i18n="landing.cta.button">Оставить заявку</a>
-          <a class="btn tonal" href="#lead" data-lead-open="pilot" data-i18n="landing.cta.pilot">Записаться на пилот</a>
+          <a class="btn landing-primary" href="#lead" data-lead-open="pilot" data-i18n="landing.cta.pilot">Записаться на пилот</a>
         </div>
         <noscript>
           <p class="lead-fallback"><span data-i18n="landing.form.noscript">Без JavaScript форма не работает. Напишите нам:</span> <a class="lead-fallback-link" href="mailto:ainewsdesk4u@gmail.com">ainewsdesk4u@gmail.com</a></p>
