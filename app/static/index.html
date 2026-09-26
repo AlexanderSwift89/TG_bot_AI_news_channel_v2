@@ -75,6 +75,15 @@
     <header class="topbar">
       <a class="brand" href="/">AI News Desk</a>
       <p class="chip"><span class="dot" aria-hidden="true"></span><span data-i18n="nav.chip">Новости ИИ</span></p>
+      <!-- The way to the offer from the first screen (`presale-landing-leads-v1`,
+           D17; guide §7.13): the bar is the one block every screen of the
+           showcase carries, sticky on a desktop. Hidden until the service says
+           the page is on (`applyLandingState`), like the footer link; the
+           console's bar (`.topbar.is-moderator`) does not draw it. -->
+      <a class="topbar-business" id="topbarBusinessLink" href="/business/" data-localized-href hidden>
+        <span data-i18n="nav.business">Для бизнеса</span>
+        <svg class="topbar-business-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
+      </a>
       <div class="lang-switch" role="group" aria-label="Language" id="langSwitch">
         <button class="lang-btn" id="langRuBtn" type="button" data-lang="ru" lang="ru">RU</button>
         <button class="lang-btn" id="langEnBtn" type="button" data-lang="en" lang="en">EN</button>
@@ -195,7 +204,7 @@
               <button class="md-icon-btn" id="deskMoreBtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="deskMoreMenu" data-i18n-aria="desk.moreAria" aria-label="More actions"><svg class="md-icon md-icon--filled" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" /></svg></button>
               <ul class="md-menu" id="deskMoreMenu" role="menu" data-i18n-aria="desk.groupVisibility" aria-label="Visibility" hidden>
                 <li role="none"><button class="md-menu__item" id="unpublishBtn" role="menuitem" data-i18n="action.unpublish">Unpublish</button></li>
-                <li role="none"><button class="md-menu__item is-error" id="hideBtn" role="menuitem" data-i18n="action.hide">Hide from site</button></li>
+                <li role="none"><button class="md-menu__item is-accent" id="hideBtn" role="menuitem" data-i18n="action.hide">Hide from site</button></li>
                 <li role="none"><button class="md-menu__item" id="restoreBtn" role="menuitem" data-i18n="action.restore">Restore</button></li>
                 <li role="none"><button class="md-menu__item" id="reopenBtn" role="menuitem" data-i18n="action.reopen">Reopen</button></li>
                 <li class="md-menu__divider" role="separator" data-i18n-aria="desk.groupGeneration" aria-label="Generation"></li>
@@ -490,7 +499,7 @@
               <button class="md-icon-btn" id="digestMoreBtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="digestMoreMenu" data-i18n-aria="desk.moreAria" aria-label="More actions"><svg class="md-icon md-icon--filled" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" /></svg></button>
               <ul class="md-menu" id="digestMoreMenu" role="menu" data-i18n-aria="digest.groupVisibility" aria-label="Visibility" hidden>
                 <li role="none"><button class="md-menu__item" id="digestUnpublishBtn" role="menuitem" data-i18n="action.unpublish">Unpublish</button></li>
-                <li role="none"><button class="md-menu__item is-error" id="digestHideBtn" role="menuitem" data-i18n="action.hide">Hide from site</button></li>
+                <li role="none"><button class="md-menu__item is-accent" id="digestHideBtn" role="menuitem" data-i18n="action.hide">Hide from site</button></li>
                 <li role="none"><button class="md-menu__item" id="digestRestoreBtn" role="menuitem" data-i18n="action.restore">Restore</button></li>
                 <li role="none"><button class="md-menu__item" id="digestReopenBtn" role="menuitem" data-i18n="action.reopen">Reopen</button></li>
                 <li class="md-menu__divider" role="separator" data-i18n-aria="digest.groupGeneration" aria-label="Generation"></li>

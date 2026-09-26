@@ -344,15 +344,49 @@ def test_both_pages_carry_the_showcases_language_switch() -> None:
 def test_every_call_to_action_opens_the_application_dialog() -> None:
     html = _text(LANDING)
     openers = re.findall(r"<a [^>]*\bdata-lead-open=\"([a-z]+)\"[^>]*>", html)
-    # The hero and the foot open «Оставить заявку», the plans and the foot
-    # «Записаться на пилот».
-    assert sorted(openers) == ["other", "other", "pilot", "pilot"], openers
+    # The hero opens «Оставить заявку», the plans and the foot «Записаться на
+    # пилот».
+    assert sorted(openers) == ["other", "pilot", "pilot"], openers
     for tag in re.findall(r"<a [^>]*\bdata-lead-open=\"[a-z]+\"[^>]*>", html):
         assert 'href="#lead"' in tag, "without a script the button is a link to the call to action"
     section = html[html.index('<section class="landing-card landing-cta" id="lead"') :]
     section = section[: section.index("</section>")]
     assert "<noscript>" in section and f'href="mailto:{CONTACT_EMAIL}"' in section
     assert "#leadForm" not in html
+
+
+def test_the_pilot_block_has_one_door_into_the_form() -> None:
+    """«Начнём с пилота» carried «Оставить заявку» and «Записаться на пилот»
+    side by side: two buttons into the same dialog, and the visitor had to
+    choose between them (owner, 2026-09-26). The block is titled by the pilot,
+    so its one button is the pilot, filled -- the action of its screen."""
+
+    html = _text(LANDING)
+    section = html[html.index('<section class="landing-card landing-cta" id="lead"') :]
+    section = section[: section.index("</section>")]
+    buttons = re.findall(r"<a [^>]*>", section[: section.index("<noscript>")])
+    assert buttons == [
+        '<a class="btn landing-primary" href="#lead" data-lead-open="pilot" data-i18n="landing.cta.pilot">'
+    ], buttons
+    ru = load_dictionary("ru", STATIC / LANDING_DICTIONARY)
+    en = load_dictionary("en", STATIC / LANDING_DICTIONARY)
+    assert "landing.cta.button" not in ru and "landing.cta.button" not in en
+    assert ru["landing.cta.pilot"] == ru["landing.form.titlePilot"] == "Записаться на пилот"
+    assert en["landing.cta.pilot"] == en["landing.form.titlePilot"]
+
+
+def test_the_weekly_digest_link_asks_the_showcase_for_the_latest_digest(artifact: Path) -> None:
+    """«Открыть дайджест недели» names a publication, not a week: `/#digest`
+    without `?week=` is the showcase's address of the latest published digest
+    (`loadPublicWeek` in `app.js`). A week written into the link would go stale
+    the next Sunday; the current week has no digest until its own Sunday."""
+
+    html = _text(LANDING)
+    link = re.search(r'<a [^>]*data-i18n="landing.proof.linkDigest"[^>]*>', html).group(0)
+    assert 'href="/#digest"' in link and "data-localized-href" in link, link
+    english = _text(artifact / f"en/{LANDING_PAGE}")
+    link = re.search(r'<a [^>]*data-i18n="landing.proof.linkDigest"[^>]*>', english).group(0)
+    assert 'href="/en/#digest"' in link, link
 
 
 def test_the_form_is_built_as_the_threat_model_says() -> None:

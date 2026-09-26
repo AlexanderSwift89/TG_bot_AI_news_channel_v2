@@ -10,6 +10,7 @@ Access tab next to the applications it produces.
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -83,6 +84,74 @@ def test_links_to_the_landing_wait_for_the_service(tmp_path: Path) -> None:
     )
     english_policy = (tmp_path / "en" / POLICY_PAGE).read_text(encoding="utf-8")
     assert '<a href="/en/business/" data-localized-href data-landing-link hidden' in english_policy
+
+
+def test_both_links_of_the_showcase_follow_the_switch() -> None:
+    """The top bar and the footer lead to the page only while it is on."""
+
+    script = fe.script()
+    body = fe.function_body(script, "function applyLandingState(state)", "adminLandingSwitch.addEventListener")
+    case = (
+        "const topbarBusinessLink = { hidden: true };\n"
+        "const footerBusinessLink = { hidden: true };\n"
+        + body
+        + """
+const seen = [];
+applyLandingState({ enabled: true, leads_enabled: true });
+seen.push([topbarBusinessLink.hidden, footerBusinessLink.hidden]);
+applyLandingState({ enabled: false, leads_enabled: false });
+seen.push([topbarBusinessLink.hidden, footerBusinessLink.hidden]);
+applyLandingState(null);
+seen.push([topbarBusinessLink.hidden, footerBusinessLink.hidden]);
+console.log(JSON.stringify(seen));
+"""
+    )
+    assert json.loads(fe.run_node(case)) == [[False, False], [True, True], [True, True]]
+
+
+def test_a_hidden_link_to_the_landing_is_not_drawn() -> None:
+    """`display: inline-flex` of an author rule beats the browser's own
+    `[hidden] { display: none }`: the footer link of the showcase stayed on
+    screen while the page was off and led to a page that sent the visitor back.
+    `landing.css` has a global rule; the showcase loads `styles.css` alone."""
+
+    styles = fe.styles()
+    match = re.search(r"([^{}]*\.topbar-business\[hidden\][^{}]*)\{([^{}]*)\}", styles)
+    assert match, "a rule for the hidden top bar link"
+    assert ".footer-links a[hidden]" in match.group(1)
+    assert re.search(r"display:\s*none", match.group(2))
+
+
+def test_a_click_on_the_way_to_the_offer_is_a_metrika_goal() -> None:
+    """The transition is a target action of the funnel: Metrika counts it as
+    `business_nav_click` with where it was clicked, next to the landing's
+    `lead_cta_click`. No counter -- a blocker -- is silence, not an error."""
+
+    script = fe.script()
+    goal = fe.function_body(script, "const METRIKA_ID = ", "function trackBusinessLinks()")
+    track = fe.function_body(script, "function trackBusinessLinks()", "async function loadLandingState()")
+    assert "trackBusinessLinks();" in fe.function_body(script, "async function bootstrap() {", "bootstrap();")
+    case = (
+        "function link() { const handlers = []; return { handlers, addEventListener: (type, fn) => handlers.push([type, fn]) }; }\n"
+        "const topbarBusinessLink = link();\n"
+        "const footerBusinessLink = link();\n"
+        "const calls = [];\n"
+        "globalThis.ym = (...args) => calls.push(args);\n"
+        + goal
+        + track
+        + """
+trackBusinessLinks();
+for (const [type, fn] of topbarBusinessLink.handlers) if (type === "click") fn();
+for (const [type, fn] of footerBusinessLink.handlers) if (type === "click") fn();
+delete globalThis.ym;
+reachGoal("business_nav_click", { placement: "header" });
+console.log(JSON.stringify(calls));
+"""
+    )
+    assert json.loads(fe.run_node(case)) == [
+        [112013823, "reachGoal", "business_nav_click", {"placement": "header"}],
+        [112013823, "reachGoal", "business_nav_click", {"placement": "footer"}],
+    ]
 
 
 # --- the console -----------------------------------------------------------------

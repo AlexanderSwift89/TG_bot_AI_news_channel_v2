@@ -243,17 +243,19 @@ body {
   padding: 28px 0 calc(48px + env(safe-area-inset-bottom));
 }
 
+/* One row on a desktop: the brand takes the rest of it, and whatever else the
+   bar draws -- the chip, «Для бизнеса», the language, the session -- follows
+   in a column of its own. A hidden item takes no column and leaves no gap, so
+   the same rule holds for a visitor, a guest and the console. */
 .topbar {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: auto;
   align-items: center;
   gap: 16px 24px;
   padding: 0 0 24px;
   border-bottom: 1px solid var(--border-strong);
-}
-
-.topbar.is-moderator {
-  grid-template-columns: minmax(0, 1fr) auto auto auto;
 }
 
 .brand {
@@ -878,6 +880,9 @@ body {
 .value { font-size: 14px; line-height: 1.55; }
 .ok { color: var(--ok); }
 .warn { color: var(--warn); }
+/* A decision of the desk -- rejected, skipped, expired -- is not a failure:
+   the accent; `.danger` is left to a stage that failed (guide §2.4). */
+.accent { color: var(--accent-dark); }
 .danger { color: var(--danger); }
 
 .moderation-layout {
@@ -935,9 +940,9 @@ textarea:focus, .auth-input:focus {
 }
 
 .btn.reject {
-  background: var(--danger-soft);
-  border-color: #e7aeb8;
-  color: var(--danger);
+  background: transparent;
+  border-color: var(--accent);
+  color: var(--accent-dark);
 }
 
 .btn.hide-action {
@@ -1174,10 +1179,13 @@ select.auth-input:disabled {
   color: var(--accent-dark);
 }
 
+/* A failed sign-in in the journal, a disabled account: states worth seeing,
+   not failures to repair -- the blue highlight, filled, beside the outlined
+   «текущая» (guide §2.4). */
 .security-badge.is-failure {
-  background: var(--danger-soft);
-  border-color: var(--danger);
-  color: var(--danger);
+  background: var(--accent-soft);
+  border-color: var(--accent-soft);
+  color: var(--accent-dark);
 }
 
 .security-badge.is-denied {
@@ -2329,8 +2337,16 @@ code {
 /* Focus ring: see the Material block at the end of the file (guide §2.3). */
 
 @media (max-width: 1100px) {
-  .topbar, .topbar.is-moderator { grid-template-columns: minmax(0, 1fr) auto; }
-  .topbar.is-moderator .session-bar { grid-column: 1 / -1; justify-self: end; }
+  /* Two rows and two columns, each item in its cell: the brand with
+     «Для бизнеса» at the top right, the chip with the language under them,
+     the session on a row of its own. An empty cell -- the offer switched off,
+     the console -- leaves the others where they are. */
+  .topbar, .topbar.is-moderator { grid-template-columns: minmax(0, 1fr) auto; grid-auto-flow: row; }
+  .topbar .brand { grid-area: 1 / 1; }
+  .topbar .topbar-business { grid-area: 1 / 2; justify-self: end; }
+  .topbar .chip { grid-area: 2 / 1; justify-self: start; }
+  .topbar .lang-switch { grid-area: 2 / 2; }
+  .topbar .session-bar { grid-column: 1 / -1; justify-self: end; }
   .lang-switch { justify-self: end; }
   .grid-main, .moderation-layout, .public-layout.moderator-view { grid-template-columns: 1fr; }
   .topic-fields { grid-template-columns: 1fr; }
@@ -2877,13 +2893,14 @@ button.usage-badge.has-tip { cursor: pointer; }
   color: var(--md-sys-color-on-surface);
 }
 .md-btn--text { padding: 0 12px; }
-.md-btn--error {
-  border-color: var(--md-sys-color-outline);
-  color: var(--md-sys-color-error);
-}
-.md-btn--tonal-error {
-  background: var(--md-sys-color-error-container);
-  color: var(--md-sys-color-on-error-container);
+/* The rejecting action -- «Отклонить», «Удалить» -- is outlined in the blue
+   of the offer's highlighted column, and its state layer paints that
+   highlight. Red is the colour of a failure, not of an action (guide §1,
+   principle 2, §2.4); a confirmation, not the colour, guards what cannot be
+   undone. */
+.md-btn--accent {
+  border-color: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary-container);
 }
 .md-btn--tonal-warning {
   background: var(--md-sys-color-warning-container);
@@ -2895,11 +2912,11 @@ button.usage-badge.has-tip { cursor: pointer; }
   box-shadow: none;
   color: rgba(23, 32, 31, var(--md-sys-state-disabled-content));
 }
-.md-btn--filled:disabled, .md-btn--tonal:disabled, .md-btn--tonal-error:disabled, .md-btn--tonal-warning:disabled,
+.md-btn--filled:disabled, .md-btn--tonal:disabled, .md-btn--tonal-warning:disabled,
 .md-btn--filled[aria-disabled="true"], .md-btn--tonal[aria-disabled="true"] {
   background: rgba(23, 32, 31, var(--md-sys-state-disabled-container));
 }
-.md-btn--outlined:disabled, .md-btn--error:disabled {
+.md-btn--outlined:disabled, .md-btn--accent:disabled {
   border-color: rgba(23, 32, 31, var(--md-sys-state-disabled-container));
 }
 .md-btn[aria-busy="true"] { cursor: progress; }
@@ -3336,8 +3353,12 @@ button.usage-badge.has-tip { cursor: pointer; }
 .md-menu__item:focus-visible { outline: none; }
 .md-menu__item:disabled { color: rgba(23, 32, 31, var(--md-sys-state-disabled-content)); cursor: not-allowed; }
 .md-menu__item svg { width: 24px; height: 24px; color: var(--md-sys-color-on-surface-variant); flex: none; }
-.md-menu__item.is-error { color: var(--md-sys-color-error); }
-.md-menu__item.is-error svg { color: inherit; }
+/* «Скрыть с сайта», the item that takes a material off the site, in the
+   accent -- while it can be chosen. A disabled one greys like its neighbours:
+   written later, the colour used to beat `:disabled` and left an inert item
+   looking live. */
+.md-menu__item.is-accent:not(:disabled) { color: var(--md-sys-color-on-primary-container); }
+.md-menu__item.is-accent svg { color: inherit; }
 .md-menu__divider { height: 1px; margin: 8px 0; background: var(--md-sys-color-outline-variant); }
 
 /* Tooltip ------------------------------------------------------------------ */
@@ -3506,8 +3527,8 @@ a:focus-visible, summary:focus-visible, dialog:focus-visible, [tabindex]:focus-v
    --------------------------------------------------------------------------- */
 
 /* Buttons: `.btn` is outlined; `.approve` filled; `.tonal` tonal; `.reject`
-   outlined error; `.hide-action` tonal warning. The state layer replaces the
-   translateY hover of the old style. */
+   outlined accent (`md-btn--accent`); `.hide-action` tonal warning. The state
+   layer replaces the translateY hover of the old style. */
 .btn, .auth-btn {
   position: relative;
   isolation: isolate;
@@ -3557,11 +3578,15 @@ a:focus-visible, summary:focus-visible, dialog:focus-visible, [tabindex]:focus-v
   background: var(--md-sys-color-primary-container);
   color: var(--md-sys-color-on-primary-container);
 }
+/* «Отклонить», «Удалить»: outlined in the blue of the offer's highlighted
+   column, the state layer painting that highlight on hover -- apart from
+   the tonal «Опубликовать» beside it, and red nowhere (guide §1, §7.1). */
 .btn.reject {
-  border-color: var(--md-sys-color-outline);
+  border-color: var(--md-sys-color-primary);
   background: transparent;
-  color: var(--md-sys-color-error);
+  color: var(--md-sys-color-on-primary-container);
 }
+.btn.reject:hover:not(:disabled) { border-color: var(--md-sys-color-primary); }
 .btn.hide-action {
   border-color: transparent;
   background: var(--md-sys-color-warning-container);
@@ -3772,8 +3797,8 @@ aside.card .buttons, aside.card .notice, aside.card .queue-datebar { background:
 .auth-close { border-radius: var(--md-sys-shape-full); }
 .auth-close:hover { background: var(--md-sys-color-surface-container); }
 
-/* Top app bar: the brand, the language, the session; a shadow once the
-   page has scrolled under it. */
+/* Top app bar: the brand, the chip, «Для бизнеса», the language, the
+   session; a shadow once the page has scrolled under it. */
 .topbar {
   position: sticky;
   top: 0;
@@ -3793,6 +3818,58 @@ aside.card .buttons, aside.card .notice, aside.card .queue-datebar { background:
 }
 .brand { font: var(--md-sys-typescale-display-small); font-size: clamp(22px, 3vw, 30px); letter-spacing: -0.03em; }
 
+/* «Для бизнеса» (`presale-landing-leads-v1`, D17; guide §7.13): the way from
+   the showcase to the offer, on the first screen of every week. A tonal pill
+   in the blue of the offer's highlighted column -- the one coloured control
+   of the bar, seen without pulling the eye off the news -- 44 px whole like
+   every target of the public pages; the arrow says it leads to another page. */
+.topbar-business {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 16px 0 20px;
+  border-radius: var(--md-sys-shape-full);
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  font: var(--md-sys-typescale-label-large);
+  letter-spacing: 0.01em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.topbar-business::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: currentColor;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
+}
+.topbar-business:hover::before { opacity: var(--md-sys-state-hover); }
+.topbar-business:active::before { opacity: var(--md-sys-state-pressed); }
+.topbar-business-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* A closed link is not drawn. An author `display` beats the browser's own
+   `[hidden]`: the footer link stayed on screen while the page was off and led
+   to a page that sent the visitor straight back. */
+.topbar-business[hidden],
+.footer-links a[hidden] { display: none; }
+/* The console's bar holds the session and has no reader for the offer; the
+   footer keeps its link. */
+.topbar.is-moderator .topbar-business { display: none; }
+
 /* Headings: the material's title and the section titles on the type scale. */
 .title { font: var(--md-sys-typescale-headline-medium); font-size: clamp(26px, 3.6vw, 40px); line-height: 1.1; letter-spacing: -0.02em; }
 .archive-item .title, #draftTitle, #digestTitle { font: var(--md-sys-typescale-headline-medium); font-size: clamp(28px, 4vw, 48px); line-height: 1.05; letter-spacing: -0.03em; }
@@ -3811,11 +3888,11 @@ aside.card .buttons, aside.card .notice, aside.card .queue-datebar { background:
 @media (max-width: 680px) {
   .btn, .auth-btn { padding: 0 16px; }
   /* The bar's second row holds the chip and the language side by side;
-     the three stacked rows were a third of a phone screen. */
+     the three stacked rows were a third of a phone screen. The first row is
+     the brand and «Для бизнеса» (the cells are set at 1100 px). */
   .topbar, .topbar.is-moderator { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; }
-  .topbar .brand { grid-column: 1 / -1; }
   .topbar .lang-switch { justify-self: end; }
-  .topbar.is-moderator .session-bar { grid-column: 1 / -1; justify-self: stretch; }
+  .topbar .session-bar { grid-column: 1 / -1; justify-self: stretch; }
   /* The week and period arrows are 44 px circles on a phone. The 14 px side
      padding of the component block (written later, equal weight) beat the
      phone's `padding: 0` and left the icon 14 px of room: shaved at both sides. */
