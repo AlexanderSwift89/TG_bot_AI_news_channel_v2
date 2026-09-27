@@ -421,4 +421,9 @@ def test_the_phone_layout_keeps_the_date_whole_and_the_fields_at_sixteen_pixels(
     assert ".queue-datebar-row input.auth-input { flex: 1 1 136px; min-width: 136px; }" in phone
     assert ".topic-row-head { flex-direction: column; align-items: stretch; }" in phone
     assert ".week-nav .btn:not(.usage-current-btn) { padding: 0; }" in phone
-    assert "font-size: 16px;" in phone
+    # The 16 px fields moved to their own block, which a phone width and a
+    # touch device of any width both reach (`responsive-forms-v1`, OR-3).
+    touch = css[css.index("@media (any-pointer: coarse), (max-width: 680px)"):]
+    touch = touch[: touch.index("}\n}")]
+    assert ".queue-datebar-row input.auth-input," in touch
+    assert "font-size: 16px;" in touch

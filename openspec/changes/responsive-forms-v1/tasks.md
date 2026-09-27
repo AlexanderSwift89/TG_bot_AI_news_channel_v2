@@ -10,7 +10,7 @@
 После каждой правки статики — `python scripts/build_frontend.py --api-base-url https://api.example.test`;
 `index.html` остаётся CRLF.
 
-- [ ] T1. FORMS 10 — `fix(ui)`: блок `@media (any-pointer: coarse), (max-width: 680px)` в конце
+- [x] T1. FORMS 10 — `fix(ui)`: блок `@media (any-pointer: coarse), (max-width: 680px)` в конце
       `styles.css` (16 px во всех полях, включая селект размера страницы; `min-width: 0` и
       `text-align: start` у полей дат), блок `@media (pointer: coarse)` (44 px у кнопок, чипов и строки
       дат); прежний список 16 px из последнего блока 680 убирается. Гайд §7.1, §8, §9. Роль 9.

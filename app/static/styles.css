@@ -3933,14 +3933,42 @@ aside.card .buttons, aside.card .notice, aside.card .queue-datebar { background:
   /* A topic's identifier line and its delete button stack: a full-width
      button beside the line squeezed it to a hundred pixels. */
   .topic-row-head { flex-direction: column; align-items: stretch; }
-  /* iOS Safari zooms into a focused field whose text is under 16 px and
-     leaves the page zoomed; the dense fields of the desktop layout take the
-     body size on a phone. */
+}
+
+/* Fields at 16 px on a touch device and in a narrow window (guide §8).
+   iOS Safari zooms into a focused field whose text is under 16 px and leaves
+   the page zoomed. It decides on the device, not the width: an iPhone held
+   sideways is wider than 680 px and an iPad always is, so the block asks for
+   any coarse pointer as well as a phone width (an iPad with a trackpad has a
+   fine primary pointer but still zooms). Each selector repeats a smaller rule
+   with the same specificity -- the page selector of the journal (12 px), the
+   chart range and the rate form (13 px), the date bar (14 px), the edit text
+   (13 px) -- and the block stands last, after Stage 4, so it wins. The page
+   never forbids zoom: the viewport has no `user-scalable`/`maximum-scale`
+   (`tests/test_responsive_forms_ui.py`). */
+@media (any-pointer: coarse), (max-width: 680px) {
   .auth-input,
   select.auth-input,
+  textarea,
   .queue-datebar-row input.auth-input,
   .usage-chart-field .auth-input,
+  .usage-pager-size .auth-input,
   .edit-field textarea.edit-body { font-size: 16px; }
+  /* iOS centres the value of a date field; it reads as a label there. */
+  input[type="date"].auth-input::-webkit-date-and-time-value,
+  input[type="datetime-local"].auth-input::-webkit-date-and-time-value { text-align: start; }
+}
+
+/* Targets of 44 px for a finger (guide §7.1, §9). The mouse keeps Material's
+   40 px: this asks for a coarse primary pointer, not a narrow window. The
+   date bar's field grows with its arrows and «Сегодня», so the row stays one
+   height. */
+@media (pointer: coarse) {
+  .btn, .auth-btn { min-height: 44px; }
+  .usage-chip, .usage-chip.btn { min-height: 44px; }
+  .queue-datebar-row input.auth-input { min-height: 44px; }
+  .queue-datebar-row .queue-date-today { min-height: 44px; }
+  .queue-datebar-row .queue-date-step { min-height: 44px; min-width: 44px; width: 44px; flex-basis: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
