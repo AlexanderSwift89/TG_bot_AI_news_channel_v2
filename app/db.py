@@ -976,10 +976,13 @@ class Database:
     def find_account_by_login(self, login: str) -> sqlite3.Row | None:
         # `login` is declared COLLATE NOCASE, so this comparison is already
         # case-insensitive; callers normalize to lower case on write anyway.
-        return self.conn.execute(
-            "SELECT * FROM moderator_accounts WHERE login = ?",
-            (login,),
-        ).fetchone()
+        # Locked like the writers: the password reset calls it off the request,
+        # and so does every sign-in (`tests/test_account_writers_lock.py`).
+        with self.lock:
+            return self.conn.execute(
+                "SELECT * FROM moderator_accounts WHERE login = ?",
+                (login,),
+            ).fetchone()
 
     def find_account_by_email(self, email: str) -> sqlite3.Row | None:
         """Учётная запись с этим адресом, если она есть.
@@ -995,10 +998,11 @@ class Database:
         ).fetchone()
 
     def find_account(self, account_id: str) -> sqlite3.Row | None:
-        return self.conn.execute(
-            "SELECT * FROM moderator_accounts WHERE account_id = ?",
-            (account_id,),
-        ).fetchone()
+        with self.lock:
+            return self.conn.execute(
+                "SELECT * FROM moderator_accounts WHERE account_id = ?",
+                (account_id,),
+            ).fetchone()
 
     def list_accounts(self) -> list[sqlite3.Row]:
         return self.conn.execute(
@@ -1411,22 +1415,28 @@ class Database:
             )
             self.conn.commit()
 
+    # The readers below are locked as well: the password reset mints its link
+    # in a background task after the response, on a pool thread holding no lock
+    # of its own, and `issue_challenge` reads the send limits before it writes.
+
     def find_challenge(self, challenge_id: str):
-        return self.conn.execute(
-            "SELECT * FROM auth_challenges WHERE challenge_id = ?",
-            (challenge_id,),
-        ).fetchone()
+        with self.lock:
+            return self.conn.execute(
+                "SELECT * FROM auth_challenges WHERE challenge_id = ?",
+                (challenge_id,),
+            ).fetchone()
 
     def latest_live_challenge(self, account_id: str, purpose: str, now: str):
-        return self.conn.execute(
-            """
-            SELECT * FROM auth_challenges
-            WHERE account_id = ? AND purpose = ? AND consumed_at IS NULL AND expires_at > ?
-            ORDER BY created_at DESC
-            LIMIT 1
-            """,
-            (account_id, purpose, now),
-        ).fetchone()
+        with self.lock:
+            return self.conn.execute(
+                """
+                SELECT * FROM auth_challenges
+                WHERE account_id = ? AND purpose = ? AND consumed_at IS NULL AND expires_at > ?
+                ORDER BY created_at DESC
+                LIMIT 1
+                """,
+                (account_id, purpose, now),
+            ).fetchone()
 
     def consume_challenge(self, challenge_id: str, reason: str) -> bool:
         """Spend a challenge exactly once.
@@ -1506,13 +1516,14 @@ class Database:
             return int(row["attempts"]) if row is not None else 0
 
     def count_challenges_since(self, account_id: str, purpose: str, since: str) -> int:
-        row = self.conn.execute(
-            """
-            SELECT COUNT(*) AS total FROM auth_challenges
-            WHERE account_id = ? AND purpose = ? AND created_at >= ?
-            """,
-            (account_id, purpose, since),
-        ).fetchone()
+        with self.lock:
+            row = self.conn.execute(
+                """
+                SELECT COUNT(*) AS total FROM auth_challenges
+                WHERE account_id = ? AND purpose = ? AND created_at >= ?
+                """,
+                (account_id, purpose, since),
+            ).fetchone()
         return int(row["total"])
 
     def delete_expired_challenges(self, before: str) -> int:

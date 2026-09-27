@@ -20,7 +20,7 @@
       ссылки. Проверка: `tests/test_auth_challenges.py` (формат ссылки, нет шестизначного кода,
       срок, изоляция целей в обе стороны, пауза повтора, секрет не хранится),
       `tests/test_env_examples_parity.py`, `python -c "import app.main"`.
-- [ ] T4. `fix(db)`: читатели, которые зовёт выпуск ссылки из фоновой задачи и сброс
+- [x] T4. `fix(db)`: читатели, которые зовёт выпуск ссылки из фоновой задачи и сброс
       (`latest_live_challenge`, `count_challenges_since`, `find_challenge`, `find_account`,
       `find_account_by_login`), берут `db.lock` сами. Проверка: `tests/test_account_writers_lock.py`
       (читатель ждёт замок; повторный вход допустим) — красный до правки.
