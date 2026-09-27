@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sqlite3
 from pathlib import Path
 
@@ -347,18 +348,88 @@ def test_against_backup_with_a_prefix_takes_the_release_backup(tmp_path: Path, c
         assert "not a loss" in captured.err
 
 
-def test_against_backup_without_a_prefix_takes_the_newest_and_warns(tmp_path: Path, capsys) -> None:
-    live = _release_with_a_redeploy(tmp_path)
+def _stamps_only_in_the_listing(report: str) -> None:
+    for line in report.splitlines():
+        if re.search(r"\d{8}T\d{2}", line):
+            assert line.startswith("  service-"), line
 
-    assert main([str(live), "--against-backup"]) == 0
-    report = capsys.readouterr().err
-    # The nightly copy is newer, but it is not a pre-deploy backup.
-    assert "baseline: " in report
-    assert "service-20260927T213005Z-pre-deploy.sqlite3" in report.split("baseline: ", 1)[1].splitlines()[0]
+
+def _never_opened(monkeypatch) -> None:
+    def untouchable(*args, **kwargs):
+        raise AssertionError("a database was opened")
+
+    monkeypatch.setattr(db_counters.sqlite3, "connect", untouchable)
+
+
+@pytest.mark.parametrize("argv", [["--against-backup"], ["--against-backup", ""]], ids=["bare", "empty"])
+def test_against_backup_without_a_prefix_lists_the_backups_and_compares_nothing(
+    tmp_path: Path, capsys, monkeypatch, argv: list[str]
+) -> None:
+    """The newest pre-deploy backup is the wrong baseline after a re-deploy, and
+    `--against-backup "$PREFIX"` with the variable never set arrives as an empty
+    prefix. Either way a verdict against the newest backup looked like a clean
+    act (exit 0, "every preserved counter matches"), so there is no verdict."""
+
+    live = _release_with_a_redeploy(tmp_path)
+    _never_opened(monkeypatch)
+
+    assert main([str(live), *argv]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    report = captured.err
+    assert "baseline: " not in report
+    assert "every preserved counter matches" not in report
+    assert "nothing was compared" in report
+    assert "never set" in report
     assert "re-deploy" in report
+    # The listing is what the operator picks the prefix from; the nightly copy
+    # is newer, but it is not a pre-deploy backup.
     for stamp in ("2026-09-27 21:30:05 UTC", "2026-09-27 20:49:12 UTC", "2026-09-25 11:07:06 UTC"):
         assert stamp in report
-    assert "every preserved counter matches" in report
+    assert "nightly" not in report
+    # The advice carries no real stamp to paste back: a stale one would match a
+    # past release's backup. Stamps appear only in the listing.
+    assert "YYYYmmddTHH" in report
+    _stamps_only_in_the_listing(report)
+
+
+def test_against_backup_with_a_prefix_that_matches_several_is_refused(tmp_path: Path, capsys, monkeypatch) -> None:
+    """2026-09-27 had two deploys: R1 and PR #24 right after it. The date alone
+    matches both, and the newer backup -- already after the release -- would
+    have hidden a loss behind exit 0."""
+
+    live = _release_with_a_redeploy(tmp_path)
+    _never_opened(monkeypatch)
+
+    assert main([str(live), "--against-backup", "20260927"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "2 pre-deploy backups match 20260927" in captured.err
+    assert "nothing was compared" in captured.err
+    assert "longer prefix" in captured.err
+    assert "service-20260927T204912Z-pre-deploy.sqlite3" in captured.err
+    assert "service-20260927T213005Z-pre-deploy.sqlite3" in captured.err
+    assert "service-20260925T110706Z-pre-deploy.sqlite3" not in captured.err
+    assert "every preserved counter matches" not in captured.err
+
+
+def test_an_ambiguous_prefix_lists_every_match(tmp_path: Path, capsys) -> None:
+    """The refusal is where the operator reads the longer prefix off, so no
+    match is cut from it, however many deploys the day had."""
+
+    live = _migrated(tmp_path)
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    stamps = [f"20260927T{hour:02d}0000Z" for hour in range(10, 18)]
+    for stamp in stamps:
+        # The refusal comes before any backup is opened, so the names are enough.
+        (backups / f"service-{stamp}-pre-deploy.sqlite3").write_bytes(b"")
+
+    assert main([str(live), "--against-backup", "20260927"]) == 2
+    report = capsys.readouterr().err
+    assert f"{len(stamps)} pre-deploy backups match 20260927" in report
+    for stamp in stamps:
+        assert f"service-{stamp}-pre-deploy.sqlite3" in report
 
 
 def test_against_backup_reads_an_explicit_directory(tmp_path: Path, capsys) -> None:
@@ -401,6 +472,8 @@ def test_against_backup_refuses_a_placeholder_before_touching_a_file(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "UTC prefix" in captured.err
+    # The advice describes the form and carries no real stamp to paste back.
+    assert re.search(r"\d{8}T\d{2}", captured.err.replace(repr(prefix), "")) is None
     # Refused before the directory was read: nothing from it is listed.
     for stamp in ("20260925T110706Z", "20260927T204912Z", "20260927T213005Z"):
         assert stamp not in captured.err

@@ -18,9 +18,11 @@ UTC stamp in its name. The prefix is checked before any file is read, because
 a placeholder pasted into bash broke the act twice: `<name>` is a redirection
 there, the variable meant to hold the backup came out empty, and the empty
 snapshot it produced failed the comparison with a traceback instead of a
-reason. Without a prefix the newest pre-deploy backup is
-taken, loudly: a re-deploy after the release (a hotfix, a re-run workflow)
-takes a newer backup, and that one is already after the migration.
+reason. The prefix must name exactly one backup. Without one, with an empty
+one, or with one that several backups match, nothing is compared: the backups
+are listed and the exit is 2. A re-deploy after the release (a hotfix, a
+re-run workflow) takes a newer backup that is already after the migration, so
+"the newest" is precisely the baseline that proves nothing.
 
 Every move of a *preserved* count -- rows a migration must carry over
 untouched -- is labelled:
@@ -46,7 +48,8 @@ tables aside); 3 -- the only moves are growth and activity, i.e. the service
 worked since the baseline, NOT a loss; 1 -- a counter shrank or changed, or
 the live file fails `integrity_check`: the loss path; 2 -- the command itself
 was wrong (a missing or empty file, a baseline that is not a snapshot, a prefix
-that is not one), with the reason on stderr and nothing on stdout.
+that is not one, that is missing or that names more than one backup), with the
+reason on stderr and nothing on stdout.
 
 Standard library only, and nothing from `app`: it is uploaded to the VM with
 the other operations scripts and run by the host's `python3`, against a file
@@ -279,40 +282,54 @@ def _pre_deploy_backups(directory: Path) -> list[tuple[str, Path]]:
 
 
 def _listing(backups: list[tuple[str, Path]]) -> str:
-    return "\n".join(f"  {path.name}  {_moment(stamp)}" for stamp, path in backups[:_SHOWN_BACKUPS])
+    return "\n".join(f"  {path.name}  {_moment(stamp)}" for stamp, path in backups)
+
+
+# How the advice names the prefix. A form, not a stamp: an example stamp pasted
+# back at the next release would match a past release's backup -- still on the
+# VM for a month -- and compare against it without a word.
+_PREFIX_FORM = (
+    "YYYYmmddTHH -- the date and the hour of that deploy's backup, with more digits of the time\n"
+    "if two backups share the hour"
+)
 
 
 def choose_baseline(directory: Path, prefix: str) -> Path:
-    """The pre-deploy backup the act compares against, announced on stderr."""
+    """The one pre-deploy backup the prefix names, announced on stderr.
+
+    It never guesses. The backup a release took is the baseline of its act,
+    and the newest one is not it once anything was deployed after the release
+    (a hotfix, a re-run of the workflow): that backup is already after the
+    migration, and a comparison against it hides a loss behind exit 0. So no
+    prefix, an empty one (a shell variable that was never set) and one that
+    matches several backups all end with the list and exit 2.
+    """
 
     backups = _pre_deploy_backups(directory)
     if not backups:
         raise Refusal(f"no pre-deploy backup in {directory} (service-YYYYmmddTHHMMSSZ-pre-deploy.sqlite3)")
-    if prefix:
-        matching = [entry for entry in backups if entry[0].startswith(prefix)]
-        if not matching:
-            raise Refusal(
-                f"no pre-deploy backup in {directory} matches the UTC prefix {prefix}; "
-                f"the newest pre-deploy backups are:\n{_listing(backups)}"
-            )
-        if len(matching) > 1:
-            print(
-                f"{len(matching)} pre-deploy backups match {prefix}; the newest of them is the baseline:\n"
-                f"{_listing(matching)}",
-                file=sys.stderr,
-            )
-        stamp, path = matching[0]
-    else:
-        stamp, path = backups[0]
-        print(
-            "WARNING: no UTC prefix was given, so the newest pre-deploy backup is taken as the baseline.\n"
-            "A re-deploy after the release (a hotfix, a re-run of the workflow) takes a backup of its own,\n"
-            "and the newest one is then already after the migration: the comparison is against the wrong\n"
-            "baseline and proves nothing. Pass the prefix of the backup taken by the release you check,\n"
-            "e.g. --against-backup 20260927T20. The newest pre-deploy backups:\n"
-            f"{_listing(backups)}",
-            file=sys.stderr,
+    if not prefix:
+        raise Refusal(
+            "no UTC prefix was given (a bare --against-backup, or a shell variable that was never set),\n"
+            "so nothing was compared. The baseline is the backup the release you check took, and the\n"
+            "newest one is not it after a re-deploy (a hotfix, a re-run of the workflow): its backup is\n"
+            f"already after the migration. The newest pre-deploy backups:\n{_listing(backups[:_SHOWN_BACKUPS])}\n"
+            f"Run the command again with --against-backup and the prefix of the release's backup:\n{_PREFIX_FORM}."
         )
+    matching = [entry for entry in backups if entry[0].startswith(prefix)]
+    if not matching:
+        raise Refusal(
+            f"no pre-deploy backup in {directory} matches the UTC prefix {prefix}; "
+            f"the newest pre-deploy backups are:\n{_listing(backups[:_SHOWN_BACKUPS])}"
+        )
+    if len(matching) > 1:
+        raise Refusal(
+            f"{len(matching)} pre-deploy backups match {prefix}, so nothing was compared: after a re-deploy\n"
+            "the newer of them is already after the migration, and which one the release took is not\n"
+            f"for the script to guess. All of them:\n{_listing(matching)}\n"
+            "Run the command again with a longer prefix that matches only the release's backup."
+        )
+    stamp, path = matching[0]
     print(f"baseline: {path} (pre-deploy backup taken {_moment(stamp)})", file=sys.stderr)
     return path
 
@@ -375,8 +392,8 @@ def main(argv: list[str] | None = None) -> int:
         const="",
         default=None,
         metavar="UTC_PREFIX",
-        help="compare against the newest pre-deploy backup whose UTC stamp starts with UTC_PREFIX "
-        "(e.g. 20260927T20); without it, the newest pre-deploy backup, with a warning",
+        help="compare against the one pre-deploy backup whose UTC stamp starts with UTC_PREFIX "
+        "(YYYYmmddTHH...); without it, or when several match, list the backups and compare nothing",
     )
     parser.add_argument(
         "--backups",
@@ -392,9 +409,9 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"refused: {prefix!r} is not a UTC prefix of a backup stamp. Pass the leading digits of the\n"
             "stamp in the backup's name, service-YYYYmmddTHHMMSSZ-pre-deploy.sqlite3: eight digits of the\n"
-            "date, then optionally T and two to six digits of the time, e.g. 20260927T20 for a backup\n"
-            "taken on 2026-09-27 between 20:00 and 20:59 UTC. Never paste <...> into bash: it is read as\n"
-            "a redirection. Nothing was read.",
+            "date, then optionally T and two to six digits of the time, as many as make it match that\n"
+            f"backup only:\n{_PREFIX_FORM}.\n"
+            "Never paste <...> into bash: it is read as a redirection. Nothing was read.",
             file=sys.stderr,
         )
         return 2
