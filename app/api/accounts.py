@@ -1524,22 +1524,47 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
         except AccountError as exc:
             raise moderation_error(str(exc)) from exc
 
-        if service.db.find_account_by_login(login) is not None:
+        existing = service.db.find_account_by_login(login)
+        if existing is not None and not (
+            existing["status"] == STATUS_PENDING
+            and str(existing["email"] or "").casefold() == email.casefold()
+        ):
             raise HTTPException(status_code=409, detail="login is already taken")
 
-        account_id = new_account_id()
-        service.db.insert_account(
-            account_id=account_id,
-            login=login,
-            role=ROLE_GUEST,
-            password_hash=hash_password(payload.password),
-            email=email,
-            display_name=None,
-            # Войти нельзя, пока адрес не подтверждён: иначе публичный эндпойнт
-            # позволял бы занимать логины и рассылать письма от имени сервиса.
-            status=STATUS_PENDING,
-            created_by="self-registration",
-        )
+        if existing is not None:
+            # An unfinished registration, started again with the same login and
+            # the same address (`moderator-password-recovery-v1`). Without this
+            # an expired code left it stuck for good: the login taken, signing in
+            # refused, and the password reset serves no pending account. A new
+            # code goes out -- the previous one is retired, the send limits
+            # apply -- and the new password travels only as a hash in that code,
+            # taking effect on /register/verify: a stranger who restarts it can
+            # never set a password the mailbox owner did not confirm.
+            account_id = str(existing["account_id"])
+            code_payload: dict[str, object] = {
+                "email": email,
+                "register": True,
+                "password_hash": hash_password(payload.password),
+            }
+            registered_reason: str | None = "restarted"
+        else:
+            account_id = new_account_id()
+            service.db.insert_account(
+                account_id=account_id,
+                login=login,
+                role=ROLE_GUEST,
+                password_hash=hash_password(payload.password),
+                email=email,
+                display_name=None,
+                # Войти нельзя, пока адрес не подтверждён: иначе публичный эндпойнт
+                # позволял бы занимать логины и рассылать письма от имени сервиса.
+                status=STATUS_PENDING,
+                created_by="self-registration",
+            )
+            code_payload = {"email": email, "register": True}
+            registered_reason = None
+        # A restart is journaled as a registration too, so it counts toward the
+        # per-address ceiling above.
         record_event(
             service.db,
             EVENT_ACCOUNT_REGISTERED,
@@ -1548,10 +1573,9 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             login_attempted=login,
             ip=ip,
             user_agent=user_agent,
+            reason=registered_reason,
         )
-        issued = _issue_code(
-            account_id, PURPOSE_EMAIL_VERIFY, email, {"email": email, "register": True}, request
-        )
+        issued = _issue_code(account_id, PURPOSE_EMAIL_VERIFY, email, code_payload, request)
         response.status_code = status.HTTP_202_ACCEPTED
         return {
             "status": "verification_required",
@@ -1572,12 +1596,18 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             raise HTTPException(status_code=401, detail="verification code is not valid")
 
         now = utc_now_naive().isoformat()
-        service.db.update_account(
-            verified.account_id,
-            status=STATUS_ACTIVE,
-            email_verified_at=now,
-            last_login_at=now,
-        )
+        updates: dict[str, object] = {
+            "status": STATUS_ACTIVE,
+            "email_verified_at": now,
+            "last_login_at": now,
+        }
+        # A restarted registration carries the password chosen at the restart;
+        # only now, with the mailbox proven, does it replace the first one.
+        restarted_hash = verified.payload.get("password_hash")
+        if isinstance(restarted_hash, str) and restarted_hash:
+            updates["password_hash"] = restarted_hash
+            updates["password_changed_at"] = now
+        service.db.update_account(verified.account_id, **updates)
         ip = _client_ip(request)
         user_agent = _user_agent(request)
         session_id, cookie_value = issue_session(

@@ -475,6 +475,94 @@ def test_registration_is_rate_limited(app, settings) -> None:
     assert blocked.status_code == 429
 
 
+# --- An unfinished registration can be started again (`moderator-password-recovery-v1`)
+#
+# A registration whose code expired used to be stuck for good: the login was
+# taken, signing in was refused, and the password reset does not serve pending
+# accounts. The same login with the same address now starts it again.
+
+
+def _age_codes(service) -> None:
+    service.db.conn.execute(
+        "UPDATE auth_challenges SET last_sent_at = '2020-01-01T00:00:00', created_at = '2020-01-01T00:00:00'"
+    )
+    service.db.conn.commit()
+
+
+def test_an_unfinished_registration_can_be_started_again(app, service, email_outbox) -> None:
+    from app.auth_passwords import verify_password
+
+    client = TestClient(app)
+    first = client.post("/api/auth/register", json=NEW_USER)
+    first_code = _code(email_outbox)
+    _age_codes(service)
+    second_password = "a-second-choice-of-their-own"
+
+    again = client.post(
+        "/api/auth/register",
+        json={**NEW_USER, "email": NEW_USER["email"].upper(), "password": second_password},
+    )
+
+    assert again.status_code == 202
+    assert set(again.json()) == set(first.json()), "the same answer as a first registration"
+    account = service.db.find_account_by_login("new.person")
+    assert verify_password(NEW_USER["password"], account["password_hash"]), (
+        "nothing changes before the mailbox confirms"
+    )
+    stale = client.post(
+        "/api/auth/register/verify",
+        json={"challenge_id": first.json()["challenge_id"], "code": first_code},
+    )
+    assert stale.status_code == 401, "the first code is retired"
+
+    confirmed = client.post(
+        "/api/auth/register/verify",
+        json={"challenge_id": again.json()["challenge_id"], "code": _code(email_outbox)},
+    )
+    assert confirmed.status_code == 200
+    guest = TestClient(app)
+    assert guest.post(
+        "/api/auth/login", json={"login": "new.person", "password": NEW_USER["password"]}
+    ).status_code == 401
+    assert guest.post(
+        "/api/auth/login", json={"login": "new.person", "password": second_password}
+    ).status_code == 200
+
+
+def test_a_restart_needs_the_same_address(app, service) -> None:
+    client = TestClient(app)
+    client.post("/api/auth/register", json=NEW_USER)
+    _age_codes(service)
+
+    response = client.post("/api/auth/register", json={**NEW_USER, "email": "someone.else@example.com"})
+
+    assert response.status_code == 409
+
+
+def test_a_restart_counts_toward_the_registration_ceiling(app, service) -> None:
+    from app.security_audit import EVENT_ACCOUNT_REGISTERED
+
+    client = TestClient(app, client=("203.0.113.45", 1))
+    client.post("/api/auth/register", json=NEW_USER)
+    _age_codes(service)
+    client.post("/api/auth/register", json=NEW_USER)
+
+    rows, total = service.db.list_security_events(limit=10, event_type=EVENT_ACCOUNT_REGISTERED)
+    assert total == 2
+    assert {row["ip"] for row in rows} == {"203.0.113.45"}
+    assert sorted(str(row["reason"]) for row in rows) == ["None", "restarted"]
+
+
+def test_a_restart_within_the_resend_pause_is_refused(app, email_outbox) -> None:
+    client = TestClient(app)
+    client.post("/api/auth/register", json=NEW_USER)
+
+    again = client.post("/api/auth/register", json=NEW_USER)
+
+    assert again.status_code == 429
+    assert len(email_outbox.sent) == 1
+
+
 def test_a_weak_password_is_refused_at_registration(app) -> None:
     client = TestClient(app)
 
