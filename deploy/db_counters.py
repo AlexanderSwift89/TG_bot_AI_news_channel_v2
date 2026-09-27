@@ -73,6 +73,12 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+# The mark the service writes on the first start of the release that gave the
+# moderators without a topic plan the configured one
+# (`moderator-empty-topic-plan-v1`). Repeated here rather than imported: this
+# script must not import `app`. `tests/test_db_counters.py` keeps the two equal.
+TOPIC_PLAN_SEED_MARKER = "topic_plan_moderators_seeded"
+
 # Rows a migration carries over untouched. A difference here is a loss.
 PRESERVED: tuple[tuple[str, str], ...] = (
     ("post_drafts", "SELECT COUNT(*) FROM post_drafts"),
@@ -96,7 +102,12 @@ PRESERVED: tuple[tuple[str, str], ...] = (
     ("moderator_sessions_live", "SELECT COUNT(*) FROM moderator_sessions WHERE revoked_at IS NULL"),
     ("generation_usage", "SELECT COUNT(*) FROM generation_usage"),
     ("generation_usage_cost_micros", "SELECT COALESCE(SUM(cost_micros), 0) FROM generation_usage"),
-    ("runtime_settings", "SELECT COUNT(*) FROM runtime_settings"),
+    # The seed mark is a row the release adds on purpose, so it is left out
+    # here and reported under CHANGING instead; every other setting is kept.
+    (
+        "runtime_settings",
+        f"SELECT COUNT(*) FROM runtime_settings WHERE key != '{TOPIC_PLAN_SEED_MARKER}'",
+    ),
     ("security_events", "SELECT COUNT(*) FROM security_events"),
     ("usage_rates", "SELECT COUNT(*) FROM usage_rates"),
     # Applications from the landing page (presale-landing-leads-v1): the only
@@ -169,6 +180,14 @@ CHANGING: tuple[tuple[str, str], ...] = (
     # moves it to PRESERVED, because from then on a lost row is a dead link in
     # a message nobody can edit.
     ("surface_showcases", "SELECT COUNT(*) FROM surface_showcases"),
+    # The release that seeds the moderators' topic plans: the mark goes from
+    # absent to the number of plans written, and so many `topic_plan` rows
+    # appear. Both stay put on every later start.
+    (
+        "topic_plan_moderators_seeded",
+        f"SELECT value FROM runtime_settings WHERE key = '{TOPIC_PLAN_SEED_MARKER}'",
+    ),
+    ("account_settings_topic_plan", "SELECT COUNT(*) FROM account_settings WHERE key = 'topic_plan'"),
 )
 
 LOSS_LABELS: frozenset[str] = frozenset({"shrank", "changed"})

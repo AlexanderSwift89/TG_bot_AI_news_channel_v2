@@ -81,6 +81,18 @@ GENERATION_PROFILE_SETTING_KEY = "generation_profile"
 # service that has never been edited behaves exactly as it did before the key existed.
 TOPIC_PLAN_SETTING_KEY = "topic_plan"
 
+# `runtime_settings` key recording that the moderators who had no plan of their
+# own were given the configured one, once (`moderator-empty-topic-plan-v1`): a
+# moderator's missing plan now means an empty plan, and the ones already working
+# must not wake up on the new image without topics. The value is how many plans
+# were written; the key alone stops the step from running again, so a moderator
+# registered afterwards starts empty. `deploy/db_counters.py` repeats this key.
+TOPIC_PLAN_SEED_MARKER = "topic_plan_moderators_seeded"
+
+# The author of a plan the service wrote from the configuration rather than a
+# person: what the console shows as «План сохранил …» for a seeded plan.
+TOPIC_PLAN_SEED_ACTOR = "system:configuration"
+
 # `runtime_settings` key holding the moderator's publication time. While the row is
 # absent the service publishes at `PUBLISH_TIME` from `.env`, so an installation that
 # has never been edited behaves exactly as it did before the key existed.

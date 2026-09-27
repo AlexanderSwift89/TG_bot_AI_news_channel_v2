@@ -53,6 +53,8 @@ from app.editorial_settings import (  # noqa: F401 -- the setting keys are re-ex
     IMAGE_PROVIDER_SETTING_KEY,
     LANGUAGE_QUOTA_SETTING_KEY,
     PUBLISH_TIME_SETTING_KEY,
+    TOPIC_PLAN_SEED_ACTOR,
+    TOPIC_PLAN_SEED_MARKER,
     TOPIC_PLAN_SETTING_KEY,
     EditorialSettings,
 )
@@ -110,7 +112,7 @@ from app.time_utils import (
     local_date_from_utc,
     utc_now_naive,
 )
-from app.topic_plan import TopicSnapshot
+from app.topic_plan import TopicSnapshot, default_plan, serialize_plan, validate_plan_payload
 from app.usage_tracking import (
     ACTOR_SCHEDULER,
     UsageRecord,
@@ -273,6 +275,7 @@ class AINewsService:
         )
         self._bootstrap_moderator_account()
         self._adopt_ownerless_material()
+        self._seed_moderator_topic_plans()
         # The administrator's settings are what the generator starts with, as
         # before. Every generation re-applies its own owner's (`owner_generation`),
         # so this is the state of an idle process rather than a promise.
@@ -318,6 +321,74 @@ class AINewsService:
         if adopted:
             logger.info("adopted %d ownerless rows for the administrator", adopted)
         self._enforce_showcase_owner()
+
+    def _seed_moderator_topic_plans(self) -> None:
+        """Give every moderator who has no plan of their own the configured one, once.
+
+        A moderator's missing plan is an empty plan (`moderator-empty-topic-plan-v1`,
+        decision 14): a new desk builds its own line. The moderators already
+        working read the configuration until this release, so they are given
+        it as their own plan on the first start, and their days stay what they
+        were -- the pilot among them. The administrator gets no row: their
+        missing plan still means the configuration.
+
+        A start step rather than a migration: a migration sees the connection
+        and not `.env`, and production has topic keywords of its own. The plan
+        is validated first, because the configuration's validator is weaker
+        than the plan's; a plan nobody can read back must not be written, and
+        without the mark the next start, with `.env` fixed, tries again. The
+        rows and the mark are one transaction, and the mark is what makes the
+        step run once: a moderator registered afterwards starts empty.
+        """
+
+        with self.db.lock:
+            if self.db.read_runtime_setting(TOPIC_PLAN_SEED_MARKER) is not None:
+                return
+        try:
+            plan = validate_plan_payload(default_plan(self.settings).as_dict())
+        except ValueError as exc:
+            logger.error(
+                "moderators' topic plans not seeded: the configured topics do not make "
+                "a valid topic plan (%s); fix DAILY_TOPICS/TOPIC_KEYWORDS and restart",
+                exc,
+            )
+            return
+        value = serialize_plan(plan)
+        with self.db.lock:
+            try:
+                cursor = self.db.conn.execute(
+                    """
+                    INSERT INTO account_settings(account_id, key, value, updated_at, updated_by)
+                    SELECT account_id, ?, ?, ?, ?
+                    FROM moderator_accounts
+                    WHERE role = ?
+                      AND NOT EXISTS (
+                        SELECT 1 FROM account_settings AS stored
+                        WHERE stored.account_id = moderator_accounts.account_id
+                          AND stored.key = ?
+                      )
+                    """,
+                    (
+                        TOPIC_PLAN_SETTING_KEY,
+                        value,
+                        utc_now_naive().isoformat(),
+                        TOPIC_PLAN_SEED_ACTOR,
+                        ROLE_MODERATOR,
+                        TOPIC_PLAN_SETTING_KEY,
+                    ),
+                )
+                seeded = max(cursor.rowcount or 0, 0)
+                # Commits the rows above together with the mark.
+                self.db.write_runtime_setting(
+                    TOPIC_PLAN_SEED_MARKER, str(seeded), TOPIC_PLAN_SEED_ACTOR
+                )
+            except Exception:
+                self.db.conn.rollback()
+                raise
+        # A set read before the rows existed must not outlive them.
+        self.editorial_by_owner.invalidate()
+        if seeded:
+            logger.info("gave %d moderator(s) the configured topics as their own plan", seeded)
 
     def _enforce_showcase_owner(self) -> None:
         """Take any digest that is not the administrator's off the public site.

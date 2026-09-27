@@ -594,3 +594,38 @@ def test_against_backup_and_compare_do_not_mix(tmp_path: Path, capsys) -> None:
     with pytest.raises(SystemExit) as refused:
         main([str(live), "--compare", "before.json", "--against-backup", "20260927T20"])
     assert refused.value.code == 2
+
+
+def test_the_topic_plan_seed_moves_only_what_it_announces(tmp_path: Path, settings) -> None:
+    """The release that gives existing moderators their topic plan writes a mark
+    into `runtime_settings`, whose count is preserved. The mark is left out of
+    that count; the mark and the seeded rows are reported as expected changes
+    (`moderator-empty-topic-plan-v1`)."""
+
+    from app.auth_accounts import ROLE_MODERATOR, new_account_id
+    from app.content_generation import ContentGenerator
+    from app.editorial_settings import TOPIC_PLAN_SEED_MARKER
+    from app.service import AINewsService
+
+    path = tmp_path / "service.sqlite3"
+    previous = AINewsService(settings, Database(str(path)), ContentGenerator(settings))
+    # What the previous image left: everything a start does, except the seed.
+    previous.db.conn.execute("DELETE FROM runtime_settings WHERE key = ?", (TOPIC_PLAN_SEED_MARKER,))
+    previous.db.conn.commit()
+    previous.db.insert_account(
+        account_id=new_account_id(), login="pilot.editor", role=ROLE_MODERATOR,
+        password_hash=None, email="pilot.editor@ainewsdesk.ru",
+    )
+    previous.db.conn.close()
+    before = counters(path)
+
+    AINewsService(settings, Database(str(path)), ContentGenerator(settings)).db.conn.close()
+    after = counters(path)
+
+    assert compare(before, after) == []
+    assert before["changing"]["topic_plan_moderators_seeded"] is None
+    assert after["changing"]["topic_plan_moderators_seeded"] == "1"
+    assert after["changing"]["account_settings_topic_plan"] == before["changing"]["account_settings_topic_plan"] + 1
+    assert after["changing"]["account_settings"] == before["changing"]["account_settings"] + 1
+    # The script is standard library only and repeats the key; it must not drift.
+    assert db_counters.TOPIC_PLAN_SEED_MARKER == TOPIC_PLAN_SEED_MARKER
