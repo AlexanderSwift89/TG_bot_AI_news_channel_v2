@@ -8,7 +8,8 @@ make the comparison a command rather than a checklist item
 Read-only by construction: the database is opened with `mode=ro`, so this can
 be pointed at the live file on the VM while the service is serving.
 
-    python3 deploy/db_counters.py data/service.sqlite3 --against-backup 20260927T20
+    python3 deploy/db_counters.py data/service.sqlite3 --against-backup
+    python3 deploy/db_counters.py data/service.sqlite3 --against-backup YYYYmmddTHH
     python3 deploy/db_counters.py data/service.sqlite3 > before.json
     python3 deploy/db_counters.py data/service.sqlite3 --compare before.json
 
