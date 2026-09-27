@@ -51,7 +51,9 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   не выкладывается; ссылка на страницу сайта — с `data-localized-href`), `landing.js` без `app.js`.
   Витрина канала модератора (`channel-showcase-v1`; «витрина» без уточнения — сайт администратора):
   `app/channel_showcase.py` — годность, токен, адрес, выборка канала (таблица `surface_showcases`);
-  страница `app/static/c/` и `channel-showcase.js` без `app.js`, читает обе формы адреса.
+  страница `app/static/c/` и `channel-showcase.js` без `app.js`, читает обе формы адреса. Ссылку поста
+  модератора `build_payload` берёт через внедрённый `showcase_link`; строку витрины создаёт только
+  отправка (`sending=True` — один вызов, в `_prepare_dispatch`).
   Прогресс длительных задач — `job_progress.py` (реестр в памяти, отчёт стадий из `_log_prompt`,
   `GET /api/moderation/jobs/*`); визуальные правила кабинета — `docs/design/material-guide.ru.md`.
 - Замки: `db.lock` — только база; `generation_lock` — каждый разговор с моделями (`@generating`,
