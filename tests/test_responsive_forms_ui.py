@@ -265,3 +265,37 @@ def test_enter_still_signs_in() -> None:
     form = html[html.index('<form class="auth-box" id="authForm">') : html.index("</form>", html.index('id="authForm"'))]
     submits = re.findall(r'<button\b[^>]*type="submit"[^>]*>', form)
     assert len(submits) == 1 and 'id="signInBtn"' in submits[0]
+
+
+# --- nothing widens a page at 320 px (FORMS 12) ---------------------------------
+
+
+def test_long_strings_wrap_inside_their_row() -> None:
+    """An IPv6 address in a session row, a long e-mail in a lead row, a long
+    login, a channel's name or error: one word with no space, and the row
+    grew past a 320 px screen, so the whole Access tab scrolled sideways."""
+
+    rules = _parse(fe.styles())
+    for selector, needs_min_width in (
+        (".security-row-title > span:first-child", True),
+        (".surface-name", True),
+        (".surface-meta", False),
+        (".surface-error", False),
+        (".history", False),
+    ):
+        bodies = _rules_for(rules, selector)
+        assert any("overflow-wrap: anywhere;" in body for body in bodies), selector
+        if needs_min_width:
+            # A flex item keeps `min-width: auto` and will not shrink below
+            # its longest word without this.
+            assert any("min-width: 0;" in body for body in bodies), selector
+
+
+def test_date_fields_take_a_whole_row_on_a_phone() -> None:
+    """At 16 px a whole «дд.мм.гггг, чч:мм» needs the row: two date fields
+    side by side cut it at 375-430 px."""
+
+    rules = _parse(_last_phone_block(fe.styles()))
+    for selector in (".usage-chart-range .usage-chart-field", ".security-filters .publish-time-unit"):
+        bodies = _rules_for(rules, selector, at="@media (max-width: 680px)")
+        assert bodies and "flex-basis: 100%;" in bodies[0], selector

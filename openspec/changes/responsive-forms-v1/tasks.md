@@ -22,7 +22,7 @@
       Проверка: `tests/test_responsive_forms_ui.py` (порядок vh → dvh, лист, последняя кнопка ряда —
       `approve`), `tests/test_auth_password_toggle.py`, `tests/test_surface_ui.py`,
       `tests/test_generation_profile_ui.py`, `tests/test_landing_build.py`.
-- [ ] T3. FORMS 12 — `fix(ui)`: перенос длинных строк (`min-width: 0; overflow-wrap: anywhere`), поля
+- [x] T3. FORMS 12 — `fix(ui)`: перенос длинных строк (`min-width: 0; overflow-wrap: anywhere`), поля
       дат строкой на ≤ 680 px, фильтр заявок в `.publish-time-unit`; гайд §8 приводится к коду. Роль 9.
       Проверка: `tests/test_responsive_forms_ui.py`, `tests/test_leads_console_ui.py`;
       `tests/test_share_ui.py`, `tests/test_sidebar_independent_scroll.py` не меняются.

@@ -975,6 +975,7 @@ textarea:focus, .auth-input:focus {
   font-size: 12px;
   line-height: 1.65;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .prompt-logs {
@@ -1160,6 +1161,15 @@ select.auth-input:disabled {
   align-items: baseline;
   font-size: 14px;
   font-weight: 600;
+}
+
+/* The title is a login, an address, an IP (an IPv6 one is a single
+   word of 39 characters): a flex item keeps `min-width: auto` and will not
+   shrink below its longest word, which widened the Access tab past a 320 px
+   screen. It breaks anywhere instead (`responsive-forms-v1`). */
+.security-row-title > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .security-meta {
@@ -1773,6 +1783,9 @@ input.auth-input:disabled {
 
 .surface-name {
   font-weight: 600;
+  /* A channel named without a space still wraps inside its row. */
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .surface-badge {
@@ -1809,6 +1822,7 @@ input.auth-input:disabled {
   color: var(--ink-soft);
   font-size: 12px;
   line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
 .surface-error {
@@ -1816,6 +1830,7 @@ input.auth-input:disabled {
   color: var(--danger, #b3261e);
   font-size: 12px;
   line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
 .surface-counter.is-over,
@@ -3961,6 +3976,11 @@ aside.card .buttons, aside.card .notice, aside.card .queue-datebar { background:
   }
   .auth-actions { flex-direction: column; align-items: stretch; }
   .auth-actions .btn, .auth-actions .auth-btn { width: 100%; }
+  /* A date field takes the whole row: at 16 px a whole «дд.мм.гггг, чч:мм»
+     does not fit half of a 375-430 px row. Same weight as the 720 and
+     component rules they override, and later. */
+  .usage-chart-range .usage-chart-field { flex-basis: 100%; }
+  .security-filters .publish-time-unit { flex-basis: 100%; }
 }
 
 /* Fields at 16 px on a touch device and in a narrow window (guide §8).

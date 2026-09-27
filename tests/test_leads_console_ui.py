@@ -27,6 +27,21 @@ def test_the_card_sits_with_the_administrator_cards() -> None:
     assert 'value="all"' in card and 'value="closed"' in card
 
 
+def test_the_status_filter_lines_up_with_the_session_filters() -> None:
+    """The filter sits in the same `.publish-time-unit` wrapper as the session
+    history filters below it, so the label stays above its select and the row
+    lines up (`responsive-forms-v1`, OR-3); the count stays beside it."""
+
+    card = _card(fe.index())
+    filters = card[card.index('<div class="security-filters">') : card.index('id="adminLeadsCount"')]
+    unit = filters[filters.index('<div class="publish-time-unit">') :]
+    assert 'for="adminLeadsFilter"' in unit and 'id="adminLeadsFilter"' in unit
+    assert unit.index('for="adminLeadsFilter"') < unit.index('id="adminLeadsFilter"')
+    # The count is the unit's sibling, not a third cell inside it.
+    assert filters.rstrip().endswith('<span class="provider-hint"')
+    assert filters.count("</div>") == 1
+
+
 def test_the_desk_loads_renders_and_acts_through_the_shared_helpers() -> None:
     script = fe.script()
     assert "async function loadAdminLeads()" in script
