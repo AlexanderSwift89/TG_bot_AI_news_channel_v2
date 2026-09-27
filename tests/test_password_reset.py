@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import timedelta
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -323,6 +324,61 @@ def test_a_reset_changes_the_password_and_closes_every_door(app, client, service
     fresh = TestClient(app)
     assert fresh.post("/api/auth/login", json={"login": LOGIN, "password": OLD_PASSWORD}).status_code == 401
     assert fresh.post("/api/auth/login", json={"login": LOGIN, "password": NEW_PASSWORD}).status_code == 200
+
+
+@pytest.fixture()
+def intruders_yandex(monkeypatch):
+    """Yandex answers with the intruder's own account, stubbed at the transport seam."""
+
+    monkeypatch.setattr(
+        "app.yandex_oauth.post_bytes",
+        lambda *_args, **_kwargs: json.dumps({"access_token": "an-access-token"}).encode("utf-8"),
+    )
+    monkeypatch.setattr(
+        "app.yandex_oauth.get_json",
+        lambda *_args, **_kwargs: {"id": "intruder-subject", "login": "intruder", "default_email": "x@ya.ru"},
+    )
+
+
+def test_a_yandex_link_parked_before_the_reset_does_not_survive_it(
+    reset_settings, service, email_outbox, intruders_yandex
+) -> None:
+    # The intruder, holding the stolen password, starts linking their own
+    # Yandex account and leaves the handshake parked for the ten minutes it
+    # lives. The reset ends their session; the parked handshake must end too,
+    # or its callback would link a way back in that needs no password.
+    app = build_app(
+        settings=reset_settings.model_copy(
+            update={
+                "yandex_oauth_enabled": True,
+                "yandex_oauth_client_id": "client-id",
+                "yandex_oauth_client_secret": "client-secret",
+                "yandex_oauth_redirect_uri": "https://api.example.test/api/auth/yandex/callback",
+            }
+        ),
+        service=service,
+    )
+    account_id = _account(service)
+    intruder = TestClient(app, follow_redirects=False)
+    assert intruder.post("/api/auth/login", json={"login": LOGIN, "password": OLD_PASSWORD}).status_code == 200
+    started = intruder.get("/api/auth/yandex/start", params={"mode": "link"})
+    state = parse_qs(urlsplit(started.json()["authorize_url"]).query)["state"][0]
+
+    owner = TestClient(app)
+    _forgot(owner, LOGIN)
+    challenge_id, token = _link(email_outbox)
+    assert _reset(owner, challenge_id, token).status_code == 200
+
+    callback = TestClient(app, follow_redirects=False).get(
+        "/api/auth/yandex/callback", params={"state": state, "code": "the-intruders-code"}
+    )
+
+    assert callback.status_code == 400, "the parked handshake is gone"
+    assert service.db.list_identities(account_id) == []
+    remaining = service.db.conn.execute(
+        "SELECT COUNT(*) AS n FROM oauth_states WHERE account_id = ?", (account_id,)
+    ).fetchone()["n"]
+    assert remaining == 0
 
 
 def test_the_second_factor_survives_a_reset(app, client, service, email_outbox) -> None:

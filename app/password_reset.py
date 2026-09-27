@@ -183,7 +183,10 @@ def apply_new_password(
     of any purpose is retired, so a link or a code mailed earlier cannot be used
     afterwards. Linked external identities are removed: a Yandex ID sign-in
     needs neither the password nor the second factor, so an intruder who linked
-    one would walk straight back in. The owner re-links in one click.
+    one would walk straight back in. The owner re-links in one click. For the
+    same reason every Yandex handshake the account has in flight is dropped: a
+    link started under the old password would otherwise complete after the
+    reset and recreate the identity just removed.
     """
 
     account_id = str(account["account_id"])
@@ -195,6 +198,7 @@ def apply_new_password(
     )
     revoked = db.revoke_account_sessions(account_id, actor, reason)
     db.supersede_account_challenges(account_id, reason)
+    db.delete_account_oauth_states(account_id)
     providers = sorted({str(row["provider"]) for row in db.list_identities(account_id)})
     for provider in providers:
         db.delete_identity(account_id, provider)

@@ -92,7 +92,8 @@ def cmd_reset_password(args: argparse.Namespace) -> int:
 
     The same rule as every other new password, the same doors closed behind
     it: every session ends, every live code is retired, linked external
-    identities are removed (`app.password_reset.apply_new_password`). Status,
+    identities and Yandex handshakes in flight are removed
+    (`app.password_reset.apply_new_password`). Status,
     role and address are never touched -- this recovers access, it does not
     grant it.
 

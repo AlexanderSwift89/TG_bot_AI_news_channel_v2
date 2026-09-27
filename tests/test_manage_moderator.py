@@ -102,6 +102,27 @@ def test_a_piped_password_resets_the_account_and_closes_every_door(
     assert ADDRESS not in summary, "the address is masked on the operator's screen too"
 
 
+def test_a_yandex_link_parked_before_the_reset_does_not_survive_it(database, monkeypatch, outbox) -> None:
+    # An intruder who started linking their own Yandex ID while holding a
+    # session leaves a handshake behind; its callback must find nothing.
+    db = _seed(database)
+    db.insert_oauth_state(
+        state="parked-link",
+        provider="yandex",
+        mode="link",
+        code_verifier="the-intruders-verifier",
+        redirect_to="https://ainewsdesk.example",
+        expires_at=FAR_FUTURE,
+        account_id="acc-1",
+    )
+    _pipe(monkeypatch, NEW_PASSWORD)
+
+    assert _run(database) == 0
+
+    assert db.take_oauth_state("parked-link", utc_now_naive().isoformat()) is None
+    assert db.list_identities("acc-1") == []
+
+
 def test_the_administrator_recovers_this_way(database, monkeypatch, outbox) -> None:
     db = _seed(database, role=ROLE_ADMIN)
     _pipe(monkeypatch, NEW_PASSWORD)

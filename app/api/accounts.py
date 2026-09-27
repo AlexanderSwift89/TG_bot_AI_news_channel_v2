@@ -1126,10 +1126,40 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             return _link_yandex_identity(handshake, identity, target, ip, user_agent)
         return _sign_in_with_yandex(identity, target, ip, user_agent)
 
+    def _handshake_predates_password(handshake, account) -> bool:
+        """Whether the account's password changed after this handshake began.
+
+        The callback carries no session, so the handshake row is the only
+        evidence of who started it -- possibly whoever held the old password.
+        A reset deletes the account's handshakes; this refuses any that
+        outlived a change anyway. An unreadable stamp counts as "before".
+        """
+
+        changed = account["password_changed_at"]
+        if not changed:
+            return False
+        try:
+            started = datetime.fromisoformat(str(handshake["created_at"]))
+            return started < datetime.fromisoformat(str(changed))
+        except ValueError:
+            return True
+
     def _link_yandex_identity(handshake, identity, target, ip, user_agent) -> RedirectResponse:
         account_id = str(handshake["account_id"] or "")
         account = service.db.find_account(account_id)
         if account is None or account["status"] != "active":
+            return _oauth_return(target, "error")
+        if _handshake_predates_password(handshake, account):
+            record_event(
+                service.db,
+                EVENT_OAUTH_DENIED,
+                OUTCOME_DENIED,
+                account_id=account_id,
+                auth_method="yandex",
+                ip=ip,
+                user_agent=user_agent,
+                reason="state_predates_password_change",
+            )
             return _oauth_return(target, "error")
 
         existing = service.db.find_identity(PROVIDER_YANDEX, identity.subject)

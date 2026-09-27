@@ -1386,6 +1386,23 @@ class Database:
             self.conn.commit()
             return row if cursor.rowcount == 1 else None
 
+    def delete_account_oauth_states(self, account_id: str) -> int:
+        """Drop every handshake an account has in flight.
+
+        A link handshake carries the account it was started for; its callback
+        needs no session and no password. A password reset calls this so a
+        handshake parked by whoever held the old password cannot link a way
+        back in after it.
+        """
+
+        with self.lock:
+            cursor = self.conn.execute(
+                "DELETE FROM oauth_states WHERE account_id = ?",
+                (account_id,),
+            )
+            self.conn.commit()
+            return int(cursor.rowcount)
+
     def delete_expired_oauth_states(self, before: str) -> int:
         cursor = self.conn.execute(
             "DELETE FROM oauth_states WHERE expires_at <= ?",

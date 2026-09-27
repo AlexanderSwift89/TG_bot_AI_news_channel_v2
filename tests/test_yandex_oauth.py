@@ -288,6 +288,28 @@ def test_an_authenticated_moderator_links_their_identity(oauth_settings, service
     assert total == 1
 
 
+def test_a_link_started_before_the_password_changed_is_refused(
+    oauth_settings, service, yandex, sign_in
+) -> None:
+    # A handshake started under the old password belongs to whoever held it,
+    # possibly the reason for the change. A reset deletes the parked handshakes
+    # as well; this guard covers any handshake that outlives a change anyway.
+    from app.time_utils import utc_now_naive
+
+    client = _client(oauth_settings, service)
+    _sign_in_with_password(client, oauth_settings, sign_in)
+    state = _start(client, mode="link")
+    account_id = service.db.list_accounts()[0]["account_id"]
+    service.db.update_account(account_id, password_changed_at=utc_now_naive().isoformat())
+
+    response = client.get("/api/auth/yandex/callback", params={"code": "the-code", "state": state})
+
+    assert response.headers["location"] == f"{FRONTEND}#auth=error"
+    assert service.db.list_identities(account_id) == []
+    rows, _total = service.db.list_security_events(limit=5, event_type=EVENT_OAUTH_DENIED)
+    assert [row["reason"] for row in rows] == ["state_predates_password_change"]
+
+
 def test_one_yandex_account_cannot_serve_two_moderators(oauth_settings, service, yandex, sign_in) -> None:
     other_id = new_account_id()
     service.db.insert_account(

@@ -58,6 +58,7 @@ WRITERS: dict[str, Callable[[Database], object]] = {
     "delete_identity": lambda db: db.delete_identity("acc-1", "yandex"),
     "insert_oauth_state": lambda db: db.insert_oauth_state("state-2", "yandex", "login", "v", "/", FAR_FUTURE),
     "take_oauth_state": lambda db: db.take_oauth_state("state-1", utc_now_naive().isoformat()),
+    "delete_account_oauth_states": lambda db: db.delete_account_oauth_states("acc-1"),
     "insert_challenge": lambda db: db.insert_challenge("ch-3", "login", "acc-2", "two@example.test", "h", FAR_FUTURE, 5),
     "consume_challenge": lambda db: db.consume_challenge("ch-1", "verified"),
     "supersede_challenges": lambda db: db.supersede_challenges("acc-1", "login"),
