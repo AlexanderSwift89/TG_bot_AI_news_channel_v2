@@ -97,8 +97,11 @@ def _surface_owner(arguments: dict[str, Any]) -> str:
 MESSENGER_KINDS = frozenset({TELEGRAM_SPEC.kind, MAX_SPEC.kind})
 
 # What a messenger post says over the link when the material is not on the site:
-# the reader is going to a page of this material, not to the brand's archive, and
-# the label must not promise the second (`SurfacePayload.link_label`).
+# the reader is going to a page of this material -- its channel's showcase, or
+# its own `/news` page -- not to the brand's archive, and the label must not
+# promise the second (`SurfacePayload.link_label`). Both targets read the same:
+# the label names what the reader gets, the full text (decision 15,
+# channel-showcase-v1 design D6).
 READ_IN_FULL_LABEL = "Читать полностью"
 
 # The editorial gate, as the owner set it (2026-09-18): a material may reach a
@@ -281,6 +284,13 @@ def _no_owner_context(owner_account_id: str | None, *, budget: bool = True):  # 
     return nullcontext()
 
 
+def _no_showcase_link(row: Any, anchor: str, *, create: bool = False) -> str:  # pragma: no cover - replaced by the facade
+    """The channel showcase this service links to when nobody wired one: none."""
+
+    del row, anchor, create
+    return ""
+
+
 class SurfaceService:
     """Everything about publishing to Telegram, Dzen and MAX.
 
@@ -298,6 +308,7 @@ class SurfaceService:
         jobs: JobRegistry | None = None,
         default_owner: Callable[[], str | None] = lambda: None,
         owner_generation: Callable[..., AbstractContextManager[None]] = _no_owner_context,
+        showcase_link: Callable[..., str] = _no_showcase_link,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -309,6 +320,10 @@ class SurfaceService:
         # Enters the owner of the material before a model call: their preset and
         # their account on the bill. An adaptation is a paid call like any other.
         self.owner_generation = owner_generation
+        # The address of a moderator channel's showcase at one material, or ""
+        # (`ChannelShowcaseDesk.link_for`, channel-showcase-v1). Database only,
+        # under its own `db.lock`; `create=True` is passed by the send alone.
+        self.showcase_link = showcase_link
         # The console's progress registry (`app/job_progress.py`); a manual
         # "adapt" is one job in it, keyed by material and surface.
         self.jobs = jobs
@@ -988,7 +1003,9 @@ class SurfaceService:
         body = (override["body_override"] if override is not None else None) or entity["body_ru"]
         return str(body or ""), override, shared
 
-    def build_payload(self, row: Any, entity_kind: str, entity_key: str) -> SurfacePayload:
+    def build_payload(
+        self, row: Any, entity_kind: str, entity_key: str, *, sending: bool = False
+    ) -> SurfacePayload:
         """Resolve canonical content plus overrides into one payload.
 
         Inheritance is applied here and nowhere else: by the time an adapter sees
@@ -996,6 +1013,11 @@ class SurfaceService:
         a surface that shares another's version has already been handed that
         version. That is what lets `TelegramPublisher.render` stay ignorant of
         the fact that per-surface versions exist at all.
+
+        `sending` is the dispatcher's alone: the payload is about to become a
+        message, so a moderator channel that has no showcase yet gets one here
+        (channel-showcase-v1 design D5). Every other caller -- adapting, a
+        review, the Dzen feed -- leaves it off and creates nothing.
         """
 
         entity = self._entity_row(entity_kind, entity_key)
@@ -1027,16 +1049,25 @@ class SurfaceService:
         for_messenger = str(row["kind"]) in MESSENGER_KINDS
         # The site is the administrator's showcase, so a messenger post of
         # anybody else's material cannot send a reader there. It points at the
-        # material's own page on the API origin instead, under a label that does
-        # not name a site the reader will not see
-        # (`openspec/specs/product-decisions.md`, decision 7 and 11).
+        # showcase of the channel it goes to, at this material -- or, when that
+        # channel has no showcase to show (switched off, not created yet, no
+        # site origin), at the material's own page on the API origin -- under a
+        # label that does not name a site the reader will not see
+        # (`openspec/specs/product-decisions.md`, decisions 7, 11 and 15).
+        # Dzen keys an article by its URL and keeps `/news/{slug}`: it never
+        # carries a showcase token.
         own_site = self.owner_of_material(entity_kind, entity_key) == self.default_owner()
         link_label = "" if own_site else READ_IN_FULL_LABEL
+        channel_showcase = for_messenger and not own_site
         if entity_kind == ENTITY_DIGEST:
             if for_messenger and own_site:
                 public_url = self.reader_digest_url(entity_key)
             else:
-                public_url = self.public_digest_url(entity_key)
+                showcase = (
+                    self.showcase_link(row, f"digest-{entity['week_key']}", create=sending)
+                    if channel_showcase else ""
+                )
+                public_url = showcase or self.public_digest_url(entity_key)
         else:
             post_date = str(
                 (published["post_date"] if published is not None else None)
@@ -1047,7 +1078,13 @@ class SurfaceService:
                 post_id = int(published["id"]) if published is not None else None
                 public_url = self.reader_post_url(post_date, post_id)
             else:
-                public_url = self.public_post_url(post_date, entity_key)
+                # The anchor is the `/news` segment: the showcase finds the post
+                # by its id prefix, even after it moved to another day.
+                showcase = (
+                    self.showcase_link(row, publication_slug(post_date, entity_key), create=sending)
+                    if channel_showcase else ""
+                )
+                public_url = showcase or self.public_post_url(post_date, entity_key)
 
         return SurfacePayload(
             entity_kind=entity_kind,
@@ -1708,7 +1745,12 @@ class SurfaceService:
         if account is None:
             raise SurfaceError("поверхность удалена")
         publisher = self._publisher(account)
-        payload = self.build_payload(account, str(record["entity_kind"]), str(record["entity_key"]))
+        # The one place a payload becomes a message: a moderator channel's
+        # showcase is created here if it has none yet, while this row is
+        # claimed -- so no new token or switch-off can slip in before the send.
+        payload = self.build_payload(
+            account, str(record["entity_kind"]), str(record["entity_key"]), sending=True
+        )
         return account, publisher, payload
 
     @synchronized

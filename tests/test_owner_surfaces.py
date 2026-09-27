@@ -306,13 +306,12 @@ def test_with_the_showcase_off_a_moderators_post_points_at_its_own_page(
 # post in MAX or Telegram goes to the showcase of *that* channel, at the post,
 # under the same «Читать полностью»; a showcase switched off gives the old
 # address back. Dzen and the administrator's channels keep what they had. The
-# cases marked `xfail(strict=True)` are what release R3 must do; the others hold
-# before it and after it.
+# first seven cases were committed as `xfail(strict=True)` before release R3
+# touched `build_payload`; the guards after them held before it too.
 
 POST_DATE = "2026-09-14"
 WEEK_KEY = "2026-09-20"
 READ_IN_FULL = "Читать полностью"
-R3 = "release R3: build_payload does not ask for the channel showcase yet"
 
 
 def _showcase_link(showcase: dict, anchor: str, *, addressing: str = "fragment") -> str:
@@ -341,7 +340,6 @@ def _their_digest(service: AINewsService, sample_raw_items, moderator_id: str) -
     return service.digest_key(WEEK_KEY, moderator_id)
 
 
-@pytest.mark.xfail(strict=True, reason=R3)
 def test_a_moderators_max_post_links_to_its_channel_showcase_at_the_post(
     surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str
 ) -> None:
@@ -356,7 +354,6 @@ def test_a_moderators_max_post_links_to_its_channel_showcase_at_the_post(
     assert payload.link_label == READ_IN_FULL
 
 
-@pytest.mark.xfail(strict=True, reason=R3)
 def test_the_link_takes_the_configured_form_of_the_address(
     surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str, monkeypatch
 ) -> None:
@@ -373,7 +370,6 @@ def test_the_link_takes_the_configured_form_of_the_address(
     )
 
 
-@pytest.mark.xfail(strict=True, reason=R3)
 def test_each_channel_links_to_its_own_showcase(
     surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str
 ) -> None:
@@ -394,7 +390,6 @@ def test_each_channel_links_to_its_own_showcase(
     assert telegram_payload.link_label == READ_IN_FULL
 
 
-@pytest.mark.xfail(strict=True, reason=R3)
 def test_a_moderators_digest_links_to_its_week_on_the_showcase(
     surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str, monkeypatch
 ) -> None:
@@ -411,7 +406,6 @@ def test_a_moderators_digest_links_to_its_week_on_the_showcase(
     ).public_url.endswith(f"/{showcase['token']}#digest-{WEEK_KEY}")
 
 
-@pytest.mark.xfail(strict=True, reason=R3)
 def test_the_max_message_carries_the_showcase_link(
     surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str
 ) -> None:
@@ -431,7 +425,6 @@ def test_the_max_message_carries_the_showcase_link(
     assert "/news/" not in rendered.text
 
 
-@pytest.mark.xfail(strict=True, reason=R3)
 def test_the_first_message_of_a_channel_opens_its_showcase(
     surface_settings, surface_service: AINewsService, sample_raw_items, surfaces,
     moderator_id: str, publisher,
@@ -463,7 +456,6 @@ def test_the_first_message_of_a_channel_opens_its_showcase(
     assert answer.json()["focus"]["anchor"] == anchor
 
 
-@pytest.mark.xfail(strict=True, reason=R3)
 def test_after_a_new_link_the_next_post_carries_the_new_token(
     surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str
 ) -> None:

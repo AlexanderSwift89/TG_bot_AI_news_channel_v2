@@ -182,16 +182,6 @@ class AINewsService:
         # (`app/job_progress.py`); in memory, its own lock.
         self.jobs = JobRegistry()
         self.sources = SourceClient(settings)
-        # Publication to Telegram, Dzen and MAX. A collaborator rather than more
-        # methods here: this class is already the largest in the service, and
-        # surface publication shares nothing with draft generation but the
-        # database handle -- and the generator lock.
-        self.surfaces = SurfaceService(
-            settings, db, generator,
-            generation_lock=self.generation_lock, jobs=self.jobs,
-            default_owner=lambda: self.admin_account_id,
-            owner_generation=self.owner_generation,
-        )
         # The public page of each moderator channel in MAX and Telegram
         # (channel-showcase-v1): who has one, its address, what it shows.
         # Database only, no network; the reader's site is asked of the surface
@@ -200,6 +190,19 @@ class AINewsService:
             settings, db,
             default_owner=lambda: self.admin_account_id,
             origin=lambda: self.surfaces.reader_origin(),
+        )
+        # Publication to Telegram, Dzen and MAX. A collaborator rather than more
+        # methods here: this class is already the largest in the service, and
+        # surface publication shares nothing with draft generation but the
+        # database handle -- and the generator lock. A moderator's messenger
+        # post links to its channel's showcase (release R3), asked of the desk
+        # above for every message.
+        self.surfaces = SurfaceService(
+            settings, db, generator,
+            generation_lock=self.generation_lock, jobs=self.jobs,
+            default_owner=lambda: self.admin_account_id,
+            owner_generation=self.owner_generation,
+            showcase_link=self.channel_showcases.link_for,
         )
         # One process, one TLS policy: every outbound call reads it from
         # `http_client`, and this constructor is the one place both `app.main`

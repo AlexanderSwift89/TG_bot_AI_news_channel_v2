@@ -91,6 +91,10 @@ _CURSOR = re.compile(CURSOR_REGEX)
 
 DIGEST_ANCHOR_PREFIX = "digest-"
 
+# Who created a showcase that its owner never opened: the first message the
+# channel sent (`link_for(create=True)`), not a person.
+DISPATCH_ACTOR = "system:dispatch"
+
 # What the owner routes answer for a channel that has no showcase: the
 # administrator's own, or Dzen. `app/api/errors.py` files it with the other
 # "not found" refusals.
@@ -386,20 +390,27 @@ class ChannelShowcaseDesk:
         return self._describe(self.db.showcase_for_surface(surface_id))
 
     @synchronized
-    def link_for(self, surface: Any, anchor: str = "") -> str:
+    def link_for(self, surface: Any, anchor: str = "", *, create: bool = False) -> str:
         """The showcase address a post in this channel links to, or `""` when it has none.
 
-        For the link switch of release R3 (`SurfaceService(showcase_link=...)`),
-        which is where it gets wired. It creates no row: where a row is created
-        on the dispatch path is that release's decision (design D5). `""` for a
-        channel with no row, a showcase switched off, an owner who is not
-        active, and a service that has no site origin.
+        `SurfaceService(showcase_link=...)` asks this for every message it
+        assembles (release R3). Only a message that is being sent passes
+        `create`: an eligible channel with no showcase yet gets one then,
+        enabled, and no earlier -- adapting, reviewing and the Dzen feed build
+        a payload too, and none of them should mint a token nobody will carry
+        (design D5). An existing row is never touched, so a showcase its owner
+        switched off stays off. `""` for a channel with no row, a showcase
+        switched off, an owner who is not active, and a service that has no
+        site origin.
         """
 
         surface_id = surface if isinstance(surface, str) else str(surface["surface_id"])
         row = self.db.showcase_for_surface(surface_id)
         if row is None:
-            return ""
+            channel = self._channel(surface_id) if create else None
+            if channel is None or not self.eligible(channel["kind"], channel["owner_account_id"]):
+                return ""
+            row = self._ensure(channel, DISPATCH_ACTOR)
         head = self.db.showcase_by_token(str(row["token"]))
         if head is None or not self._live(head):
             return ""

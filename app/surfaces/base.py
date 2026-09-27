@@ -225,8 +225,12 @@ class SurfacePayload:
     image_url: str | None
     image_absolute_url: str | None
     source_links: list[dict[str, str]]
-    # Messengers: SPA archive `/?week={week_key}#post-{id}` (digest — `#digest`).
-    # Dzen: the resolvable `/news/{slug}` page the feed item points at.
+    # Messengers, the administrator's material: SPA archive
+    # `/?week={week_key}#post-{id}` (digest — `#digest`). Anybody else's: the
+    # showcase of this channel at the material (`/c/…`, channel-showcase-v1),
+    # or its `/news/{slug}` page when the channel shows no showcase.
+    # Dzen: the resolvable `/news/{slug}` page the feed item points at, never a
+    # showcase token.
     public_url: str
     topic: str
     topic_label: str
@@ -236,9 +240,10 @@ class SurfacePayload:
     # link text. Empty when the site has no public address configured.
     site_host: str = ""
     # The reading link's text when it is not "read on <site>": a moderator's
-    # post never reaches the site, so its messenger post points at the
-    # technical article page and says so. Empty means the site wording. The
-    # service decides the label by the material's owner; renderers only print.
+    # post never reaches the site, so its messenger post points at its
+    # channel's showcase or its technical article page, and says so. Empty
+    # means the site wording. The service decides the label by the material's
+    # owner; renderers only print.
     link_label: str = ""
 
 
