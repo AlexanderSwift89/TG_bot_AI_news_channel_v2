@@ -4429,6 +4429,9 @@ function fillSecurityFilters() {
     "lead_updated",
     "lead_deleted",
     "landing_toggled",
+    "password_reset_requested",
+    "password_reset_completed",
+    "password_reset_by_operator",
   ];
   const selectedType = securityEventTypeSelect.value;
   const selectedOutcome = securityOutcomeSelect.value;

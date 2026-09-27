@@ -228,6 +228,13 @@ class Settings(BaseSettings):
     # it is longer than a sign-in code's because a mail is read later than a
     # code is typed. The other limits above apply to it as they are.
     password_reset_ttl_minutes: int = Field(default=30, ge=10, le=60)
+    # Self-service password reset by emailed link. Off by default, so a release
+    # behaves as the one before it until the owner turns it on after checking
+    # the stand: off, `POST /api/auth/password/forgot` and `/reset` answer 404
+    # and `GET /api/auth/session` reports `password_reset: false`. It needs
+    # outgoing mail and an https FRONTEND_BASE_URL, which production already
+    # requires below.
+    password_reset_enabled: bool = False
     # Forces the second factor on for every account that has a verified address,
     # overriding the per-account switch. Off by default so a broken mail provider
     # can never lock the editorial team out of the console.

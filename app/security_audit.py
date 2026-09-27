@@ -102,6 +102,13 @@ EVENT_LEAD_DELETED = "lead_deleted"
 # Whether the «Для бизнеса» page is shown to visitors: a publication decision
 # of the administrator, journaled like the other switches of the site.
 EVENT_LANDING_TOGGLED = "landing_toggled"
+# Password recovery (`moderator-password-recovery-v1`): one row per request for
+# a link -- whatever the identifier matched, so the journal is the throttle's
+# counter -- one per completed reset by link, and one per reset the operator
+# made on the server (`python -m app.manage_moderator reset-password`).
+EVENT_PASSWORD_RESET_REQUESTED = "password_reset_requested"
+EVENT_PASSWORD_RESET_COMPLETED = "password_reset_completed"
+EVENT_PASSWORD_RESET_BY_OPERATOR = "password_reset_by_operator"
 
 EVENT_TYPES: tuple[str, ...] = (
     EVENT_LOGIN_SUCCEEDED,
@@ -147,6 +154,9 @@ EVENT_TYPES: tuple[str, ...] = (
     EVENT_LEAD_UPDATED,
     EVENT_LEAD_DELETED,
     EVENT_LANDING_TOGGLED,
+    EVENT_PASSWORD_RESET_REQUESTED,
+    EVENT_PASSWORD_RESET_COMPLETED,
+    EVENT_PASSWORD_RESET_BY_OPERATOR,
 )
 
 # `runtime_settings` key holding the last purge moment, so retention runs at most

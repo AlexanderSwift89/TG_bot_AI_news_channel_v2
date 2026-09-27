@@ -1,7 +1,8 @@
 """Accounts: sign-in, the second factor, the self-service security console, administration, Yandex ID.
 
-Thirty routes, moved out of `build_app()` as a *factory*: the body below is
-the original closure, unchanged, over `settings`, `service` and `email_sender`.
+Thirty-two routes -- thirty moved out of `build_app()`, plus the password reset
+(`moderator-password-recovery-v1`) -- as a *factory*: the body below is the
+original closure over `settings`, `service` and `email_sender`.
 A factory rather than module-level routes with `Depends`, because the block
 carries eleven helpers (`_issue_code`, `_send_invite`, the OAuth return path)
 that close over the same three objects and are called from dozens of places;
@@ -20,6 +21,7 @@ from datetime import (
 
 from fastapi import (
     APIRouter,
+    BackgroundTasks,
     Depends,
     HTTPException,
     Query,
@@ -58,10 +60,12 @@ from app.auth_accounts import (
     validate_new_password,
 )
 from app.auth_challenges import (
+    NOTICE_PASSWORD_RESET,
     PURPOSE_CREDENTIALS_CHANGE,
     PURPOSE_EMAIL_VERIFY,
     PURPOSE_INVITE,
     PURPOSE_LOGIN_2FA,
+    PURPOSE_PASSWORD_RESET,
     ChallengeError,
     authenticate_challenge,
     issue_challenge,
@@ -81,6 +85,13 @@ from app.auth_sessions import (
 )
 from app.config import Settings
 from app.email_sender import EmailDeliveryError
+from app.password_reset import (
+    apply_new_password,
+    is_eligible,
+    request_outcome,
+    resolve_targets,
+    send_link,
+)
 from app.security_audit import (
     EVENT_ACCESS_DECLINED,
     EVENT_ACCESS_GRANTED,
@@ -108,6 +119,8 @@ from app.security_audit import (
     EVENT_OAUTH_DENIED,
     EVENT_OAUTH_FAILED,
     EVENT_OAUTH_STARTED,
+    EVENT_PASSWORD_RESET_COMPLETED,
+    EVENT_PASSWORD_RESET_REQUESTED,
     EVENT_REGISTRATION_CONFIRMED,
     EVENT_SESSION_REVOKED,
     EVENT_TWO_FACTOR_DISABLED,
@@ -118,6 +131,7 @@ from app.security_audit import (
     OUTCOME_SUCCESS,
     list_events,
     login_throttle_state,
+    public_post_throttle,
     record_event,
 )
 from app.service import AINewsService
@@ -231,6 +245,18 @@ class UnlinkIdentityRequest(BaseModel):
     """Detaching an identity is a credential change, so it re-asks for one."""
 
     current_password: str = Field(min_length=1, max_length=256)
+
+
+class PasswordForgotRequest(BaseModel):
+    """A login or an address; bounded because it reaches the journal as a login."""
+
+    identifier: str = Field(min_length=1, max_length=320)
+
+
+class PasswordResetRequest(BaseModel):
+    challenge_id: str = Field(min_length=1, max_length=64)
+    token: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=1, max_length=NEW_PASSWORD_FIELD_LIMIT)
 
 
 
@@ -390,14 +416,22 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
 
     @router.get("/api/auth/session")
     def auth_session(request: Request) -> dict[str, object]:
+        # `password_reset` tells the sign-in dialog whether «Забыли пароль?»
+        # exists. Read from here, not from the static host's runtime config, so
+        # the console and the routes cannot disagree about the switch.
         auth = _authorize_via_session(request)
         if auth is None:
-            return {"authenticated": False, "role": "guest"}
+            return {
+                "authenticated": False,
+                "role": "guest",
+                "password_reset": settings.password_reset_enabled,
+            }
         account = service.db.find_account(auth.account_id or "")
         payload: dict[str, object] = {
             "authenticated": True,
             "role": auth.role,
             "auth_method": auth.auth_method,
+            "password_reset": settings.password_reset_enabled,
         }
         if account is not None:
             payload["account"] = serialize_account(account)
@@ -1704,6 +1738,143 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
         _set_session_cookie(response, cookie_value)
         refreshed = service.db.find_account(verified.account_id)
         return {"ok": True, "role": str(refreshed["role"]), "account": serialize_account(refreshed)}
+
+    # --- Password reset (`moderator-password-recovery-v1`) ---------------------
+    #
+    # Two public routes behind PASSWORD_RESET_ENABLED. The request answers the
+    # same for every identifier and mails after the response; the reset proves
+    # the link, checks it still points at the account's address, applies the
+    # password rule and only then spends the link. No session is issued: the
+    # next sign-in passes the second factor as before.
+
+    def password_reset_available() -> None:
+        """404 while the reset is switched off, before the body is read.
+
+        A dependency rather than a check in the handler, so an empty probe
+        learns nothing about the form (the `leads_intake_enabled` pattern). No
+        `_auth` suffix: a switch, not a gate of `tests/test_auth_matrix.py`.
+        """
+
+        if not settings.password_reset_enabled:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not found")
+
+    @router.post(
+        "/api/auth/password/forgot",
+        dependencies=[Depends(password_reset_available), Depends(_verify_browser_origin)],
+    )
+    def auth_password_forgot(
+        payload: PasswordForgotRequest,
+        request: Request,
+        response: Response,
+        background: BackgroundTasks,
+    ) -> dict[str, object]:
+        ip = _client_ip(request)
+        retry_after = public_post_throttle(service.db, settings, EVENT_PASSWORD_RESET_REQUESTED, ip)
+        if retry_after is not None:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="too many requests; try again later",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+        targets = resolve_targets(service.db, payload.identifier)
+        eligible = [account for account in targets.accounts if is_eligible(account, settings)]
+        outcome, reason = request_outcome(targets.accounts, eligible, settings)
+        # One row per request whatever it matched: the journal is the throttle's
+        # counter, and a row per account would make the count of rows say how
+        # many accounts share an address.
+        record_event(
+            service.db,
+            EVENT_PASSWORD_RESET_REQUESTED,
+            outcome,
+            account_id=str(targets.accounts[0]["account_id"]) if len(targets.accounts) == 1 else None,
+            login_attempted=targets.login_key,
+            ip=ip,
+            user_agent=_user_agent(request),
+            reason=reason,
+            payload={"matched": len(targets.accounts), "eligible": len(eligible)},
+        )
+        for account in eligible:
+            # After the response: minting, PBKDF2 and SMTP would otherwise make
+            # an existing account measurably slower to answer than a missing one.
+            background.add_task(
+                send_link,
+                service.db,
+                settings,
+                email_sender,
+                account_id=str(account["account_id"]),
+                email=str(account["email"]),
+                login=str(account["login"]),
+                ip=ip,
+                link_base=_invite_base(request),
+            )
+        response.status_code = status.HTTP_202_ACCEPTED
+        return {"status": "accepted", "expires_in_minutes": settings.password_reset_ttl_minutes}
+
+    @router.post(
+        "/api/auth/password/reset",
+        dependencies=[Depends(password_reset_available), Depends(_verify_browser_origin)],
+    )
+    def auth_password_reset(payload: PasswordResetRequest, request: Request) -> dict[str, object]:
+        ip = _client_ip(request)
+        user_agent = _user_agent(request)
+        # The half of the rule that needs no account: before the secret, so a
+        # refused password spends no attempt.
+        try:
+            validate_new_password(payload.new_password)
+        except AccountError as exc:
+            raise moderation_error(str(exc)) from exc
+
+        verified = _check_code(payload.challenge_id, payload.token, PURPOSE_PASSWORD_RESET, request)
+        account = service.db.find_account(verified.account_id)
+        # The link must still point at the account's current, proven address:
+        # one mailed to an address the owner has since moved away from must not
+        # outlive the move. And the account must still be one a link may serve
+        # -- the administrator never is.
+        if (
+            account is None
+            or not is_eligible(account, settings)
+            or str(account["email"] or "").casefold() != verified.destination.casefold()
+        ):
+            try:
+                spend_challenge(service.db, payload.challenge_id)
+            except ChallengeError:
+                pass
+            raise HTTPException(status_code=401, detail="verification code is not valid")
+        try:
+            validate_new_password(
+                payload.new_password, identity=(str(account["login"]), account["email"])
+            )
+        except AccountError as exc:
+            # The link stays live: the person picks another password.
+            raise moderation_error(str(exc)) from exc
+        _spend_code(payload.challenge_id, PURPOSE_PASSWORD_RESET, request, verified.account_id)
+
+        applied = apply_new_password(
+            service.db,
+            account,
+            payload.new_password,
+            actor="password_reset",
+            reason="password_reset",
+            ip=ip,
+            user_agent=user_agent,
+        )
+        record_event(
+            service.db,
+            EVENT_PASSWORD_RESET_COMPLETED,
+            OUTCOME_SUCCESS,
+            account_id=verified.account_id,
+            login_attempted=str(account["login"]),
+            ip=ip,
+            user_agent=user_agent,
+            payload={
+                "revoked_sessions": applied.revoked_sessions,
+                "unlinked_identities": len(applied.unlinked_providers),
+            },
+        )
+        # No lock is held here: the SMTP round trip happens outside `db.lock`.
+        send_credentials_changed_notice(email_sender, str(account["email"]), NOTICE_PASSWORD_RESET)
+        return {"ok": True, "login": str(account["login"])}
 
     def _session_created_bound(value: str | None, end: bool = False) -> str | None:
         """A period bound from the console, as the naive UTC the schema stores.

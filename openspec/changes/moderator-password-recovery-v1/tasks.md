@@ -24,7 +24,7 @@
       (`latest_live_challenge`, `count_challenges_since`, `find_challenge`, `find_account`,
       `find_account_by_login`), берут `db.lock` сами. Проверка: `tests/test_account_writers_lock.py`
       (читатель ждёт замок; повторный вход допустим) — красный до правки.
-- [ ] T5. `feat(auth)`: `POST /api/auth/password/forgot` и `/reset` за `PASSWORD_RESET_ENABLED`
+- [x] T5. `feat(auth)`: `POST /api/auth/password/forgot` и `/reset` за `PASSWORD_RESET_ENABLED`
       (`false`; `404` до разбора тела), `app/password_reset.py`, `list_accounts_by_email`, выпуск и
       письмо в `BackgroundTasks`, один ответ `202`, одна строка журнала на запрос; сброс — секрет,
       адрес ссылки = нынешний, правило, расход, отзыв всех сеансов, погашение всех кодов, удаление

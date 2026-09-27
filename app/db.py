@@ -997,6 +997,26 @@ class Database:
             (email,),
         ).fetchone()
 
+    def list_accounts_by_email(self, email: str, limit: int) -> list[sqlite3.Row]:
+        """The accounts that use this address, oldest first, at most `limit`.
+
+        The address is not unique -- the column has no index, and making it
+        unique is a schema change -- so a password reset requested by address
+        has to consider every holder rather than an arbitrary one, and the
+        bound caps the mail one request can cause.
+        """
+
+        with self.lock:
+            return self.conn.execute(
+                """
+                SELECT * FROM moderator_accounts
+                WHERE lower(email) = lower(?)
+                ORDER BY created_at ASC, login ASC
+                LIMIT ?
+                """,
+                (email, limit),
+            ).fetchall()
+
     def find_account(self, account_id: str) -> sqlite3.Row | None:
         with self.lock:
             return self.conn.execute(
@@ -1287,10 +1307,13 @@ class Database:
         ).fetchone()
 
     def list_identities(self, account_id: str) -> list:
-        return self.conn.execute(
-            "SELECT * FROM moderator_identities WHERE account_id = ? ORDER BY linked_at ASC",
-            (account_id,),
-        ).fetchall()
+        # Locked: a password reset reads it from an HTTP thread and the operator
+        # CLI next to the running service (`tests/test_account_writers_lock.py`).
+        with self.lock:
+            return self.conn.execute(
+                "SELECT * FROM moderator_identities WHERE account_id = ? ORDER BY linked_at ASC",
+                (account_id,),
+            ).fetchall()
 
     def touch_identity_login(self, identity_id: int) -> None:
         with self.lock:

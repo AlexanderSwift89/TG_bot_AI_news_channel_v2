@@ -106,6 +106,24 @@ NOTICE_BODY = (
     "Если это были не вы, обратитесь к администратору сервиса: доступ нужно восстановить вручную."
 )
 
+# Which change the notice reports. A reset ends *every* session and removes a
+# linked Yandex ID, and its owner can act on it alone, so it gets its own text
+# rather than the credential change's "other sessions" and "ask the admin".
+NOTICE_CREDENTIALS_CHANGED = "credentials_changed"
+NOTICE_PASSWORD_RESET = "password_reset"
+_NOTICES = {
+    NOTICE_CREDENTIALS_CHANGED: (NOTICE_SUBJECT, NOTICE_BODY),
+    NOTICE_PASSWORD_RESET: (
+        "AI News Desk — пароль изменён по ссылке восстановления",
+        "Пароль вашей учётной записи AI News Desk только что изменён по ссылке восстановления, "
+        "отправленной на этот адрес. Все сеансы завершены; привязка Yandex ID, если она была, "
+        "снята — войдите с новым паролем и при желании привяжите Yandex ID заново во вкладке "
+        "«Доступ».\n\n"
+        "Если восстановление запускали не вы, кто-то читает вашу почту: смените пароль почтового "
+        "ящика, затем снова воспользуйтесь «Забыли пароль?» в окне входа.",
+    ),
+}
+
 
 class ChallengeError(ValueError):
     """A refused challenge operation, mapped to a 4xx by the caller."""
@@ -328,7 +346,9 @@ def spend_challenge(db: Database, challenge_id: str) -> None:
         raise ChallengeError("verification code is not valid")
 
 
-def send_credentials_changed_notice(sender: EmailSender, destination: str) -> None:
+def send_credentials_changed_notice(
+    sender: EmailSender, destination: str, kind: str = NOTICE_CREDENTIALS_CHANGED
+) -> None:
     """Tell the previous address that the credentials moved.
 
     Sent to the address on record *before* the change, so a takeover cannot be
@@ -338,8 +358,9 @@ def send_credentials_changed_notice(sender: EmailSender, destination: str) -> No
 
     if not destination:
         return
+    subject, body = _NOTICES[kind]
     try:
-        sender.send(OutgoingEmail(to=destination, subject=NOTICE_SUBJECT, body=NOTICE_BODY))
+        sender.send(OutgoingEmail(to=destination, subject=subject, body=body))
     except EmailDeliveryError:
         pass
 

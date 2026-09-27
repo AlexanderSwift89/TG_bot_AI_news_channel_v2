@@ -110,6 +110,8 @@ def test_an_account_writer_is_reentrant_for_a_caller_holding_the_lock(name: str)
 READERS: dict[str, Callable[[Database], object]] = {
     "find_account": lambda db: db.find_account("acc-1"),
     "find_account_by_login": lambda db: db.find_account_by_login("one"),
+    "list_accounts_by_email": lambda db: db.list_accounts_by_email("one@example.test", 3),
+    "list_identities": lambda db: db.list_identities("acc-1"),
     "find_challenge": lambda db: db.find_challenge("ch-1"),
     "latest_live_challenge": lambda db: db.latest_live_challenge("acc-1", "login", utc_now_naive().isoformat()),
     "count_challenges_since": lambda db: db.count_challenges_since("acc-1", "login", "2000-01-01T00:00:00"),
