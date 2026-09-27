@@ -31,7 +31,7 @@ from app.budget import (
     to_rub,
 )
 from app.service import AINewsService
-from app.usage_pricing import MICRO
+from app.usage_pricing import MICRO, format_micros
 from app.usage_tracking import STATUS_OK
 
 # The month a budget is measured in is the month the desk is living through --
@@ -216,6 +216,26 @@ def test_a_limit_is_refused_rather_than_rounded_or_crashed(typed: str) -> None:
     assert moderation_error_code(str(refused.value)) == "budget_invalid"
 
 
+@pytest.mark.parametrize("kopecks", [0, 1, 10, 99, 100, 30_050, 150_000, 150_050, 150_001, 1_000_000_000])
+def test_the_budgets_own_format_is_accepted_back(kopecks: int) -> None:
+    """`limit_rub` in the budget answer is `format_micros`, six decimals.
+
+    Sent back unchanged -- the console fills its field from it -- it must read
+    as the same sum: zeros at the end of a fraction are not precision. That is
+    not rounding, so a sum with a third significant decimal is still refused.
+    """
+
+    micros = kopecks * (MICRO // 100)
+    assert rub_micros_from_text(format_micros(micros)) == micros
+    assert rub_micros_from_text(format_micros(micros).replace(".", ",")) == micros
+
+
+def test_zeros_at_the_end_do_not_hide_a_third_decimal() -> None:
+    for typed in ("300.505000", "300.5050001", "300,5050"):
+        with pytest.raises(ValueError, match="at most two decimal places"):
+            rub_micros_from_text(typed)
+
+
 def test_each_refusal_of_a_limit_says_what_is_wrong() -> None:
     with pytest.raises(ValueError, match="at most two decimal places"):
         rub_micros_from_text("300.505")
@@ -230,11 +250,17 @@ def test_each_refusal_of_a_limit_says_what_is_wrong() -> None:
 def test_a_rate_is_typed_like_money_and_stored_as_canonical_text() -> None:
     assert fx_from_text("92,5") == "92.5"
     assert fx_from_text(" 92.5 ") == "92.5"
-    assert fx_from_text("092,5000") == "92.5000"
+    # Canonical: zeros at the end of the fraction are not kept, so one rate
+    # typed two ways is stored as one text, and a legacy stored "92.500000"
+    # can be saved back.
+    assert fx_from_text("092,5000") == "92.5"
+    assert fx_from_text("92.500000") == "92.5"
+    assert fx_from_text("92.123400") == "92.1234"
+    assert fx_from_text("92.0000") == "92"
     assert fx_from_text("1") == "1"
     assert fx_from_text("1000") == "1000"
     for typed in (
-        "", "0", "0.99", "1000.0001", "92.12345", "Infinity", "NaN", "1e-30", "1e2", "-92", "９２",
+        "", "0", "0.99", "1000.0001", "92.12345", "92.123450", "Infinity", "NaN", "1e-30", "1e2", "-92", "９２",
     ):
         with pytest.raises(ValueError, match="^monthly budget must") as refused:
             fx_from_text(typed)
@@ -576,6 +602,21 @@ def test_a_limit_is_saved_as_typed_and_refused_without_a_500(
         assert refused.json()["code"] == "budget_invalid", typed
     assert service.db.find_account(moderator_id)["monthly_budget_rub_micros"] == 1_500_500_000
     assert _events(service, "account_budget_set") == journaled
+
+
+def test_the_limit_the_budget_answers_with_saves_back_unchanged(
+    budget_app, settings, service, sign_in, moderator_id
+) -> None:
+    admin, _ = _clients(budget_app, settings, service, sign_in, moderator_id)
+    first = admin.put(f"/api/admin/accounts/{moderator_id}/budget", json={"monthly_budget_rub": "1500"})
+    answered = first.json()["budget"]["limit_rub"]
+    assert answered == "1500.000000"
+
+    again = admin.put(f"/api/admin/accounts/{moderator_id}/budget", json={"monthly_budget_rub": answered})
+
+    assert again.status_code == 200, again.text
+    assert again.json()["budget"]["limit_rub"] == answered
+    assert service.db.find_account(moderator_id)["monthly_budget_rub_micros"] == 1_500 * MICRO
 
 
 def test_the_rate_is_stored_as_canonical_text_and_an_absurd_one_is_refused(

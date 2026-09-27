@@ -276,10 +276,16 @@ def rub_micros_from_text(value: str) -> int:
     """A limit as a person types it (`"1 500,50"`, `"300.50"`) in micro-roubles.
 
     Refused, never rounded: more than two decimals is a mistake the person
-    should see, not a sum quietly changed. `Decimal` alone would read an
-    exponent, a sign, full-width digits and underscores as numbers, and raise
-    `InvalidOperation` or `OverflowError` -- a 500 -- on NaN and Infinity, so it
-    is only reached once the text is plain ASCII digits within the ceiling.
+    should see, not a sum quietly changed. Zeros at the end of the fraction
+    are not decimals in that sense -- the budget answers with six of them
+    (`format_micros`, `"1500.000000"`), and that must save back unchanged --
+    so they are dropped before the count; `"300.505"` and `"300.5050001"` are
+    still refused.
+
+    `Decimal` alone would read an exponent, a sign, full-width digits and
+    underscores as numbers, and raise `InvalidOperation` or `OverflowError` --
+    a 500 -- on NaN and Infinity, so it is only reached once the text is plain
+    ASCII digits within the ceiling.
 
     Every refusal is a `ValueError` starting with "monthly budget must", which
     the transport answers as `budget_invalid` (`app/api/errors.py`).
@@ -293,7 +299,7 @@ def rub_micros_from_text(value: str) -> int:
     match = _AMOUNT.fullmatch(text)
     if match is None:
         raise ValueError("monthly budget must be a number of roubles, like 1500.50")
-    if len(match.group(2) or "") > BUDGET_FRACTION_DIGITS:
+    if len((match.group(2) or "").rstrip("0")) > BUDGET_FRACTION_DIGITS:
         raise ValueError("monthly budget must have at most two decimal places")
     roubles = Decimal(text)
     if roubles > MAX_MONTHLY_BUDGET_RUB:
@@ -306,17 +312,21 @@ def fx_from_text(value: str) -> str:
     """The USD -> RUB rate as the administrator types it, as canonical text.
 
     Typed like money (`"92,5"` -> `"92.5"`), with the four decimals a central
-    bank quotes and a range no real rouble has left. The refusal keeps the
-    "monthly budget must" prefix: the rate exists only to measure a budget, and
-    `budget_invalid` is the code the console already maps for this form.
+    bank quotes and a range no real rouble has left. Zeros at the end of the
+    fraction are not counted and not kept (`"92.500000"` -> `"92.5"`), so a
+    rate saved before this rule saves back and one rate has one text.
+
+    The refusal keeps the "monthly budget must" prefix: the rate exists only
+    to measure a budget, and `budget_invalid` is the code the console already
+    maps for this form.
     """
 
     text = _typed_amount(value)
     match = _AMOUNT.fullmatch(text)
-    if match is not None and len(match.group(2) or "") <= FX_FRACTION_DIGITS:
+    fraction = (match.group(2) or "").rstrip("0") if match is not None else ""
+    if match is not None and len(fraction) <= FX_FRACTION_DIGITS:
         if FX_MIN_USD_RUB <= Decimal(text) <= FX_MAX_USD_RUB:
             whole = match.group(1).lstrip("0") or "0"
-            fraction = match.group(2)
             return f"{whole}.{fraction}" if fraction else whole
     raise ValueError(
         f"monthly budget must be measured with a rate from {FX_MIN_USD_RUB} to {FX_MAX_USD_RUB} "
