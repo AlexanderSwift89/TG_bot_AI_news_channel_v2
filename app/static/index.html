@@ -1388,6 +1388,7 @@
             <button class="btn approve" id="securityCredentialsConfirmBtn" type="button" data-i18n="security.confirmChange">Подтвердить смену</button>
           </div>
           <p class="provider-hint" id="securityCredentialsHint" role="status" data-i18n="security.credentialsNeedsEmail">Смена учётных данных подтверждается кодом с почты — сначала подтвердите адрес.</p>
+          <p class="provider-hint hidden" id="securityForgotHint" data-i18n="security.forgotCurrent">Забыли текущий пароль? Выйдите и нажмите «Забыли пароль?» в окне входа.</p>
         </div>
 
           </div>
@@ -1562,7 +1563,7 @@
         <button class="auth-close" id="closeAuthBtn" type="button" data-i18n-aria="auth.close" aria-label="Закрыть">×</button>
       </div>
       <div class="auth-field">
-        <label for="loginInput" data-i18n="auth.login">Логин</label>
+        <label for="loginInput" id="loginLabel" data-i18n="auth.login">Логин</label>
         <input class="auth-input" id="loginInput" maxlength="64" type="text" autocomplete="username" required />
       </div>
       <div class="auth-field">
@@ -1589,6 +1590,7 @@
         </div>
         <p class="md-field__support password-rule hidden" id="passwordInputRule" data-i18n="password.rule">От 12 до 256 символов. Лучше всего — фраза из 3–4 несвязанных слов. Не используйте логин, почту и пароли с других сайтов.</p>
         <div class="password-assist hidden" id="passwordInputAssist"></div>
+        <button class="auth-link hidden" id="forgotPasswordBtn" type="button" data-i18n="auth.forgot">Забыли пароль?</button>
       </div>
       <div class="auth-field hidden" id="authRegisterEmailField">
         <label for="authRegisterEmail" data-i18n="auth.registerEmail">Электронная почта</label>
@@ -1620,6 +1622,33 @@
         <p class="md-field__support password-rule" id="authInvitePasswordRule" data-i18n="password.rule">От 12 до 256 символов. Лучше всего — фраза из 3–4 несвязанных слов. Не используйте логин, почту и пароли с других сайтов.</p>
         <div class="password-assist" id="authInvitePasswordAssist"></div>
       </div>
+      <!-- «Новый пароль» by the link from the mail (`consumeResetFragment`). -->
+      <div class="auth-field hidden" id="authResetField">
+        <label for="authResetPassword" data-i18n="auth.resetPassword">Новый пароль</label>
+        <div class="auth-password-wrap">
+          <input class="auth-input" id="authResetPassword" type="password" autocomplete="new-password"
+                 minlength="12" passwordrules="minlength: 12; maxlength: 256;" aria-describedby="authResetPasswordRule"
+                 spellcheck="false" autocapitalize="off" autocorrect="off" />
+          <button class="auth-password-toggle" id="resetPasswordToggleBtn" type="button"
+                  data-i18n-aria="auth.showPassword" aria-label="Показать пароль"
+                  aria-pressed="false" aria-controls="authResetPassword">
+            <svg class="icon-show" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+            <svg class="icon-hide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 3l18 18" />
+              <path d="M10.7 10.7a3 3 0 0 0 4.6 4.6" />
+              <path d="M9.9 5.2A10.4 10.4 0 0 1 12 5c6.4 0 10 7 10 7a18.3 18.3 0 0 1-3.3 4.1" />
+              <path d="M6.6 6.6C4 8.6 2 12 2 12s3.6 7 10 7a10.4 10.4 0 0 0 4.1-.8" />
+            </svg>
+          </button>
+        </div>
+        <p class="md-field__support password-rule" id="authResetPasswordRule" data-i18n="password.rule">От 12 до 256 символов. Лучше всего — фраза из 3–4 несвязанных слов. Не используйте логин, почту и пароли с других сайтов.</p>
+        <div class="password-assist" id="authResetPasswordAssist"></div>
+      </div>
       <div class="auth-field hidden" id="authCodeField">
         <label for="authCodeInput" data-i18n="auth.code">Код из письма</label>
         <input class="auth-input" id="authCodeInput" type="text" inputmode="numeric"
@@ -1629,6 +1658,7 @@
       <div class="auth-actions">
         <button class="auth-btn" id="toggleRegisterBtn" type="button" data-i18n="auth.toRegister">Зарегистрироваться</button>
         <button class="auth-btn hidden" id="yandexSignInBtn" type="button" data-i18n="auth.yandex">Войти через Yandex ID</button>
+        <button class="auth-btn hidden" id="authBackBtn" type="button" data-i18n="auth.backToSignIn">Вернуться ко входу</button>
         <button class="auth-btn approve" id="signInBtn" type="submit" data-i18n="auth.submit">Войти</button>
       </div>
     </form>

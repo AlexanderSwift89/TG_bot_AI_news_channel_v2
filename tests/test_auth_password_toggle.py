@@ -20,6 +20,7 @@ TOGGLE_IDS = (
     "securityCurrentPasswordToggleBtn",
     "securityNewPasswordToggleBtn",
     "securityNewPasswordRepeatToggleBtn",
+    "resetPasswordToggleBtn",
 )
 FIELD_IDS = (
     "passwordInput",
@@ -28,6 +29,7 @@ FIELD_IDS = (
     "securityCurrentPassword",
     "securityNewPassword",
     "securityNewPasswordRepeat",
+    "authResetPassword",
 )
 SECURITY_HIDERS = (
     "hideSecurityYandexPassword",
@@ -168,6 +170,7 @@ def test_a_closed_dialog_and_a_submit_forget_the_reveal() -> None:
     assert "function resetAuthPasswordVisibility(" in html
     assert "hidePasswordInput()" in html
     assert "hideInvitePassword()" in html
+    assert "hideResetPassword()" in html
     assert 'authDialog.addEventListener("close"' in html
     assert "resetAuthPasswordVisibility();" in html
     # The submit `finally` is the path that still runs when 2FA keeps the
@@ -180,7 +183,7 @@ def test_a_closed_dialog_and_a_submit_forget_the_reveal() -> None:
 def test_the_access_form_forgets_the_reveal() -> None:
     script = fe.app_js()
 
-    for field_id, toggle_id, hider in zip(FIELD_IDS[2:], TOGGLE_IDS[2:], SECURITY_HIDERS):
+    for field_id, toggle_id, hider in zip(FIELD_IDS[2:6], TOGGLE_IDS[2:6], SECURITY_HIDERS):
         assert f"const {hider} = bindPasswordVisibilityToggle({field_id}, {toggle_id});" in script
     reset = fe.function_body(script, "function resetSecurityPasswordVisibility(", FUNCTION_END)
     for hider in SECURITY_HIDERS:

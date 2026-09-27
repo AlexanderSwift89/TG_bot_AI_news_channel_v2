@@ -54,7 +54,7 @@
       адреса в `window.__passwordResetFragment`, а `?invite=` — в `window.__inviteChallengeId`
       (остальные параметры адреса остаются). Проверка: `tests/test_password_reset_ui.py`
       (порядок в исходнике и в обоих собранных документах, `webvisor:false`); сборка фронтенда.
-- [ ] T10. `feat(console)`: «Забыли пароль?», шаг запроса, шаг нового пароля, разбор ссылки до
+- [x] T10. `feat(console)`: «Забыли пароль?», шаг запроса, шаг нового пароля, разбор ссылки до
       глубоких ссылок и в `hashchange`; `auth.*` в `i18n.js` (ru/en). Проверка:
       `tests/test_password_reset_ui.py` (статика и Node), `tests/test_auth_password_toggle.py`,
       `tests/test_security_ui.py`; сборка фронтенда.

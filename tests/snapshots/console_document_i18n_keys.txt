@@ -26,13 +26,16 @@ adminSessions.filterTo
 adminSessions.lede
 adminSessions.reset
 adminSessions.title
+auth.backToSignIn
 auth.close
 auth.code
+auth.forgot
 auth.invitePassword
 auth.login
 auth.moderator
 auth.password
 auth.registerEmail
+auth.resetPassword
 auth.showPassword
 auth.signOut
 auth.submit
@@ -173,6 +176,7 @@ security.eventsTitle
 security.filterOutcome
 security.filterScope
 security.filterType
+security.forgotCurrent
 security.loading
 security.login
 security.more

@@ -148,10 +148,17 @@ const closeAuthBtn = document.getElementById("closeAuthBtn");
 const sessionBar = document.getElementById("sessionBar");
 const topbar = document.querySelector(".topbar");
 const loginInput = document.getElementById("loginInput");
+const loginLabel = document.getElementById("loginLabel");
 const passwordInput = document.getElementById("passwordInput");
 const passwordToggleBtn = document.getElementById("passwordToggleBtn");
 const passwordInputRule = document.getElementById("passwordInputRule");
 const passwordInputAssist = document.getElementById("passwordInputAssist");
+const forgotPasswordBtn = document.getElementById("forgotPasswordBtn");
+const authResetField = document.getElementById("authResetField");
+const authResetPassword = document.getElementById("authResetPassword");
+const resetPasswordToggleBtn = document.getElementById("resetPasswordToggleBtn");
+const authBackBtn = document.getElementById("authBackBtn");
+const securityForgotHint = document.getElementById("securityForgotHint");
 const dailySummary = document.getElementById("dailySummary");
 const queueList = document.getElementById("queueList");
 const deskDateInput = document.getElementById("deskDateInput");
@@ -428,6 +435,15 @@ let pendingInvite = null;
 let hasAccount = false;
 let registerMode = false;
 let pendingRegistration = null;
+// Password recovery (`moderator-password-recovery-v1`): whether the service
+// has it switched on (`GET /api/auth/session`), whether the dialog is on the
+// request step, the link being redeemed (`{challengeId, token}`, memory
+// only), and the minute before another link may be asked for.
+let passwordResetAvailable = false;
+let forgotMode = false;
+let pendingReset = null;
+let forgotCooldownUntil = 0;
+let forgotCooldownTimer = null;
 
 // The service stores timestamps as naive UTC, so a bare `new Date(value)`
 // would read them as local time and mis-date the journal by the reader's
@@ -2088,13 +2104,14 @@ function closeAuthDialog() {
   if (typeof setRegisterMode === "function" && registerMode) setRegisterMode(false);
   if (typeof resetAuthPasswordVisibility === "function") resetAuthPasswordVisibility();
   if (typeof resetPasswordAssists === "function") resetPasswordAssists(authDialog);
+  if (forgotMode || pendingReset !== null) returnToSignIn();
 }
 
 function refreshYandexSignInButton() {
   const available = runtimeConfig.yandexLoginEnabled === true;
   yandexSignInBtn.classList.toggle(
     "hidden",
-    !available || isModeratorAuthorized || pendingLoginChallenge !== null,
+    !available || isModeratorAuthorized || pendingLoginChallenge !== null || forgotMode || pendingReset !== null,
   );
 }
 
@@ -2122,6 +2139,7 @@ function refreshAuthUi() {
   if (isModeratorAuthorized) void loadSurfaceAccounts();
   guestOnlyNodes.forEach((node) => node.classList.toggle("hidden", isModeratorAuthorized));
   refreshYandexSignInButton();
+  refreshForgotPasswordButton();
   if (isModeratorAuthorized) closeAuthDialog();
 }
 
@@ -3715,10 +3733,14 @@ async function checkAuth() {
     isModeratorAuthorized =
       hasAccount && (session.role === "moderator" || session.role === "admin");
     isAdmin = hasAccount && session.role === "admin";
+    // «Забыли пароль?» exists only while `PASSWORD_RESET_ENABLED` is on: one
+    // switch, read from the service, not from the static host's config.
+    passwordResetAvailable = session.password_reset === true;
   } catch (_) {
     hasAccount = false;
     isModeratorAuthorized = false;
     isAdmin = false;
+    passwordResetAvailable = false;
   }
   refreshAuthUi();
 }
@@ -3747,7 +3769,7 @@ function publicationAnchor(item, isDigest) {
 
 function isReservedHash(hash) {
   const key = String(hash || "").replace(/^#/, "").toLowerCase();
-  return key === "desk" || key === "login";
+  return key === "desk" || key === "login" || key.startsWith("reset=") || key.startsWith("auth=");
 }
 
 // The address points at one publication (`#post-42`, `#digest`), not only
@@ -10904,10 +10926,12 @@ function bindPasswordVisibilityToggle(input, button) {
 
 const hidePasswordInput = bindPasswordVisibilityToggle(passwordInput, passwordToggleBtn);
 const hideInvitePassword = bindPasswordVisibilityToggle(authInvitePassword, invitePasswordToggleBtn);
+const hideResetPassword = bindPasswordVisibilityToggle(authResetPassword, resetPasswordToggleBtn);
 
 function resetAuthPasswordVisibility() {
   hidePasswordInput();
   hideInvitePassword();
+  hideResetPassword();
 }
 
 // The four password fields of «Доступ» carry the same control
@@ -10933,6 +10957,8 @@ const registerPasswordAssist = createPasswordAssist(passwordInput, {
 });
 if (registerPasswordAssist) registerPasswordAssist.setActive(false);
 const invitePasswordAssist = createPasswordAssist(authInvitePassword, { reveal: [invitePasswordToggleBtn] });
+// The link names no login, so the login part of the rule is the service's.
+const resetPasswordAssist = createPasswordAssist(authResetPassword, { reveal: [resetPasswordToggleBtn] });
 const securityPasswordAssist = createPasswordAssist(securityNewPassword, {
   identity: () => [securityAccountData ? securityAccountData.login : "", securityNewLogin.value],
   alsoFill: [securityNewPasswordRepeat],
@@ -10944,12 +10970,22 @@ const securityPasswordAssist = createPasswordAssist(securityNewPassword, {
 // checks what it can itself, and each refusal is a sentence under its field.
 function checkAuthForm() {
   clearFieldErrors(authForm);
-  const missing = [loginInput, passwordInput, authRegisterEmail, authInvitePassword, authCodeInput]
+  const missing = [loginInput, passwordInput, authRegisterEmail, authInvitePassword, authResetPassword, authCodeInput]
     .find((field) => field.required && !field.closest(".hidden") && !String(field.value).trim());
   if (missing) {
     setFieldError(missing, t("form.error.empty"));
     return false;
   }
+  if (pendingReset) {
+    const refusal = checkNewPassword(authResetPassword.value, []);
+    if (refusal) {
+      setFieldError(authResetPassword, t("error." + refusal));
+      return false;
+    }
+    return true;
+  }
+  // The request step: a login or an address, whatever the service finds.
+  if (forgotMode) return true;
   if (registerMode && !pendingRegistration) {
     if (!isConsoleLogin(loginInput.value)) {
       setFieldError(loginInput, t("form.error.login"));
@@ -10980,6 +11016,8 @@ function checkAuthForm() {
 // code, never by the English detail.
 function passwordRefusalField(error) {
   if (!error || typeof error.code !== "string" || !error.code.startsWith("password_")) return null;
+  // The link stays live after a refused password: the service keeps it.
+  if (pendingReset) return authResetPassword;
   if (registerMode && !pendingRegistration) return passwordInput;
   if (pendingInvite) return authInvitePassword;
   return null;
@@ -11014,7 +11052,7 @@ function setInviteStep(active) {
   authInvitePassword.required = active;
   authCodeInput.required = active;
   if (active) {
-    authDialogTitle.textContent = t("auth.inviteTitle");
+    setI18nText(authDialogTitle, "auth.inviteTitle");
     authCodeHint.textContent = t("auth.inviteHint");
   }
   // Регистрироваться посреди принятия приглашения незачем.
@@ -11082,9 +11120,9 @@ function setRegisterMode(active) {
   authCodeHint.classList.toggle("hidden", !active);
   authCodeInput.required = false;
   authCodeInput.value = "";
-  authDialogTitle.textContent = t(active ? "auth.registerTitle" : "auth.title");
-  signInBtn.textContent = t(active ? "auth.registerSubmit" : "auth.submit");
-  toggleRegisterBtn.textContent = t(active ? "auth.toSignIn" : "auth.toRegister");
+  setI18nText(authDialogTitle, active ? "auth.registerTitle" : "auth.title");
+  setI18nText(signInBtn, active ? "auth.registerSubmit" : "auth.submit");
+  setI18nText(toggleRegisterBtn, active ? "auth.toSignIn" : "auth.toRegister");
   if (active) authCodeHint.textContent = t("auth.registerHint");
   passwordInput.autocomplete = active ? "new-password" : "current-password";
   // A new password: `minlength` and `passwordrules` for the browser and the
@@ -11185,6 +11223,227 @@ async function submitLoginCode() {
   return true;
 }
 
+// --- password recovery (`moderator-password-recovery-v1`, OR-8) ---
+//
+// «Забыли пароль?» asks the service to mail a link; the link opens the
+// «Новый пароль» step. Both live in the sign-in dialog, like registration and
+// the invitation. The service answers a request the same way whatever it
+// found, and so does the console: one sentence for every 202. A reset issues
+// no session -- the account's second factor still stands at the next sign-in
+// -- so success returns to sign-in with the login filled in. Everything the
+// console decides here is decided by the status and the code of an answer,
+// never by the English detail.
+
+// The service's pause between two links for one account
+// (`AUTH_CHALLENGE_RESEND_SECONDS`): the button waits as long.
+const FORGOT_COOLDOWN_SECONDS = 60;
+// `#reset=<challenge id>.<secret>`: 32 hex characters, a dot, and a
+// `token_urlsafe(32)` secret, case-sensitive.
+const RESET_FRAGMENT_PATTERN = /^([0-9a-f]{32})\.([A-Za-z0-9_-]{20,128})$/;
+const RESET_FRAGMENT_PREFIX = /^#reset=/i;
+
+// A label that follows the language switch: `applyStaticTranslations`
+// rewrites every `data-i18n` node, so a step that changes a label changes
+// its key as well as its text.
+function setI18nText(node, key) {
+  node.setAttribute("data-i18n", key);
+  node.textContent = t(key);
+}
+
+function refreshForgotPasswordButton() {
+  forgotPasswordBtn.classList.toggle("hidden", !passwordResetAvailable);
+  // «Доступ»: the way back for someone who has forgotten the current
+  // password. Not the administrator's: their way is the operator's command.
+  securityForgotHint.classList.toggle("hidden", !passwordResetAvailable || !hasAccount || isAdmin);
+}
+
+// The request step keeps its button shut until the minute is up.
+function refreshForgotCooldown() {
+  const left = Math.ceil((forgotCooldownUntil - Date.now()) / 1000);
+  if (!forgotMode || left <= 0) {
+    if (forgotCooldownTimer !== null) {
+      clearInterval(forgotCooldownTimer);
+      forgotCooldownTimer = null;
+    }
+    if (forgotMode) {
+      signInBtn.disabled = false;
+      setI18nText(signInBtn, "auth.forgotSubmit");
+    }
+    return;
+  }
+  signInBtn.disabled = true;
+  signInBtn.textContent = t("auth.forgotResendIn", { seconds: left });
+  if (forgotCooldownTimer === null) forgotCooldownTimer = setInterval(refreshForgotCooldown, 1000);
+}
+
+// «Восстановление доступа»: the login field takes a login or an address, and
+// nothing else of the dialog shows. The field holds 320 characters here (an
+// address) and 64 again at sign-in (a login), so neither is cut.
+function setForgotMode(active) {
+  forgotMode = active;
+  const passwordField = passwordInput.closest(".auth-field");
+  if (passwordField) passwordField.classList.toggle("hidden", active);
+  passwordInput.required = !active;
+  authRegisterEmailField.classList.add("hidden");
+  authInviteField.classList.add("hidden");
+  authCodeField.classList.add("hidden");
+  authResetField.classList.add("hidden");
+  loginInput.readOnly = false;
+  loginInput.maxLength = active ? FIELD_LIMITS.email : FIELD_LIMITS.login;
+  setI18nText(loginLabel, active ? "auth.forgotIdentifier" : "auth.login");
+  setI18nText(authDialogTitle, active ? "auth.forgotTitle" : "auth.title");
+  setI18nText(signInBtn, active ? "auth.forgotSubmit" : "auth.submit");
+  authCodeHint.classList.toggle("hidden", !active);
+  if (active) authCodeHint.textContent = t("auth.forgotHint");
+  toggleRegisterBtn.classList.toggle("hidden", active);
+  authBackBtn.classList.toggle("hidden", !active);
+  if (!active) signInBtn.disabled = false;
+  clearFieldErrors(authForm);
+  refreshYandexSignInButton();
+  refreshForgotCooldown();
+}
+
+// «Новый пароль»: one field, its rule and its generator.
+function setResetStep(active) {
+  const loginField = loginInput.closest(".auth-field");
+  const passwordField = passwordInput.closest(".auth-field");
+  if (loginField) loginField.classList.toggle("hidden", active);
+  if (passwordField) passwordField.classList.toggle("hidden", active);
+  authRegisterEmailField.classList.add("hidden");
+  authInviteField.classList.add("hidden");
+  authCodeField.classList.add("hidden");
+  authResetField.classList.toggle("hidden", !active);
+  loginInput.required = !active;
+  passwordInput.required = !active;
+  authResetPassword.required = active;
+  authCodeHint.classList.toggle("hidden", !active);
+  if (active) authCodeHint.textContent = t("auth.resetHint");
+  setI18nText(authDialogTitle, active ? "auth.resetTitle" : "auth.title");
+  setI18nText(signInBtn, active ? "auth.resetSubmit" : "auth.submit");
+  toggleRegisterBtn.classList.toggle("hidden", active);
+  authBackBtn.classList.toggle("hidden", !active);
+  if (resetPasswordAssist) resetPasswordAssist.reset();
+  clearFieldErrors(authForm);
+  refreshYandexSignInButton();
+}
+
+function returnToSignIn() {
+  pendingReset = null;
+  authResetPassword.value = "";
+  setResetStep(false);
+  setForgotMode(false);
+}
+
+function scrubResetHash() {
+  try {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  } catch (error) { /* a blocked history API must not stop the step */ }
+}
+
+// The link from the mail. The script in `<head>` has already taken the
+// fragment off the address (before the Metrika counter read it) and left it in
+// `window.__passwordResetFragment`; a link followed while the page is open
+// arrives through `hashchange` as `rawHash`, and the address itself is read
+// only where the `<head>` script could not rewrite it. Runs before the
+// deep-link logic, which would otherwise look for a publication called
+// `reset=...`. A malformed link leads to the request step, like a dead one.
+function consumeResetFragment(rawHash) {
+  let fragment = null;
+  if (typeof rawHash === "string") {
+    if (!RESET_FRAGMENT_PREFIX.test(rawHash)) return false;
+    fragment = rawHash.replace(RESET_FRAGMENT_PREFIX, "");
+    scrubResetHash();
+  } else if (typeof window.__passwordResetFragment === "string") {
+    fragment = window.__passwordResetFragment;
+    window.__passwordResetFragment = undefined;
+  } else {
+    const hash = String(window.location.hash || "");
+    if (!RESET_FRAGMENT_PREFIX.test(hash)) return false;
+    fragment = hash.replace(RESET_FRAGMENT_PREFIX, "");
+    scrubResetHash();
+  }
+  if (registerMode) setRegisterMode(false);
+  resetLoginCodeStep();
+  if (pendingInvite !== null) {
+    pendingInvite = null;
+    setInviteStep(false);
+  }
+  const match = RESET_FRAGMENT_PATTERN.exec(fragment);
+  if (match) {
+    if (forgotMode) setForgotMode(false);
+    pendingReset = { challengeId: match[1], token: match[2] };
+    setResetStep(true);
+  } else {
+    pendingReset = null;
+    setResetStep(false);
+    setForgotMode(true);
+    authCodeHint.textContent = t("auth.resetLinkInvalid");
+  }
+  if (typeof authDialog.showModal === "function" && !authDialog.open) authDialog.showModal();
+  (match ? authResetPassword : loginInput).focus();
+  return Boolean(match);
+}
+
+async function submitForgot() {
+  const result = await apiFetch("/api/auth/password/forgot", {
+    method: "POST",
+    body: JSON.stringify({ identifier: loginInput.value.trim() }),
+  });
+  // The link's lifetime is the service's (`PASSWORD_RESET_TTL_MINUTES`, 30 by
+  // default); the answer carries it and is the same for every identifier.
+  const minutes = Number(result && result.expires_in_minutes) > 0 ? Number(result.expires_in_minutes) : 30;
+  authCodeHint.textContent = t("auth.forgotSent", { minutes });
+  forgotCooldownUntil = Date.now() + FORGOT_COOLDOWN_SECONDS * 1000;
+}
+
+function failForgot(error) {
+  if (error.status === 429) authCodeHint.textContent = t("auth.forgotThrottled");
+  else if (error.status === 404) authCodeHint.textContent = t("auth.forgotUnavailable");
+  else authCodeHint.textContent = t("auth.forgotFailed", { detail: error.message });
+}
+
+async function submitReset() {
+  const reset = pendingReset;
+  const result = await apiFetch("/api/auth/password/reset", {
+    method: "POST",
+    body: JSON.stringify({
+      challenge_id: reset.challengeId,
+      token: reset.token,
+      new_password: authResetPassword.value,
+    }),
+  });
+  returnToSignIn();
+  loginInput.value = result && typeof result.login === "string" ? result.login : "";
+  passwordInput.value = "";
+  // The outcome stays in the dialog's status line, not in a snackbar behind
+  // the scrim (guide §7.8).
+  authCodeHint.classList.remove("hidden");
+  authCodeHint.textContent = t("auth.resetDone");
+  passwordInput.focus();
+  // Every session of the account has ended, this browser's too.
+  await checkAuth();
+}
+
+function failReset(error) {
+  if (error.status === 401 || error.status === 410 || error.status === 429) {
+    // Spent, expired, worn out by attempts, or mailed to an address the
+    // account has since left: the link is dead, and the way on is a new one.
+    returnToSignIn();
+    setForgotMode(true);
+    authCodeHint.textContent = t("auth.resetLinkInvalid");
+    loginInput.focus();
+    return;
+  }
+  if (error.status === 404) {
+    // The switch is off (`PASSWORD_RESET_ENABLED`).
+    returnToSignIn();
+    authCodeHint.classList.remove("hidden");
+    authCodeHint.textContent = t("auth.forgotUnavailable");
+    return;
+  }
+  authCodeHint.textContent = t("auth.resetFailed", { detail: error.message });
+}
+
 authForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!checkAuthForm()) return;
@@ -11194,6 +11453,14 @@ authForm.addEventListener("submit", async (event) => {
   signInBtn.disabled = true;
   signInBtn.setAttribute("aria-busy", "true");
   try {
+    if (pendingReset) {
+      await submitReset();
+      return;
+    }
+    if (forgotMode) {
+      await submitForgot();
+      return;
+    }
     const acceptedInvite = pendingInvite !== null;
     const registered = registerMode;
     let signedIn;
@@ -11218,7 +11485,7 @@ authForm.addEventListener("submit", async (event) => {
     if (pendingInvite) {
       pendingInvite = null;
       setInviteStep(false);
-      authDialogTitle.textContent = t("auth.title");
+      setI18nText(authDialogTitle, "auth.title");
       authInvitePassword.value = "";
       authCodeInput.value = "";
     }
@@ -11257,6 +11524,14 @@ authForm.addEventListener("submit", async (event) => {
       setFieldError(refusedField, error.message);
       return;
     }
+    if (pendingReset) {
+      failReset(error);
+      return;
+    }
+    if (forgotMode) {
+      failForgot(error);
+      return;
+    }
     passwordInput.value = "";
     if (registerMode) {
       authCodeInput.value = "";
@@ -11283,14 +11558,27 @@ authForm.addEventListener("submit", async (event) => {
     resetAuthPasswordVisibility();
     // Values cleared by script fire no `input`: the meters follow here.
     resetPasswordAssists(authForm);
+    refreshForgotCooldown();
   }
 });
 
 accessRequestBtn.addEventListener("click", requestAccess);
 adminInviteBtn.addEventListener("click", inviteAccount);
 adminInviteLogin.addEventListener("input", () => clearFieldError(adminInviteLogin));
-[loginInput, passwordInput, authRegisterEmail, authInvitePassword, authCodeInput].forEach((field) => {
+[loginInput, passwordInput, authRegisterEmail, authInvitePassword, authResetPassword, authCodeInput].forEach((field) => {
   field.addEventListener("input", () => clearFieldError(field));
+});
+// From sign-in or from the first step of registration: the login typed so far
+// becomes the identifier.
+forgotPasswordBtn.addEventListener("click", () => {
+  if (registerMode) setRegisterMode(false);
+  resetLoginCodeStep();
+  setForgotMode(true);
+  loginInput.focus();
+});
+authBackBtn.addEventListener("click", () => {
+  returnToSignIn();
+  loginInput.focus();
 });
 toggleRegisterBtn.addEventListener("click", () => {
   resetLoginCodeStep();
@@ -11474,11 +11762,20 @@ cookieNoticeBtn.addEventListener("click", dismissCookieNotice);
 closeAuthBtn.addEventListener("click", closeAuthDialog);
 authDialog.addEventListener("close", () => {
   resetAuthPasswordVisibility();
+  // Esc closes the dialog without `closeAuthDialog`; the next opening starts
+  // at sign-in all the same.
+  if (forgotMode || pendingReset !== null) returnToSignIn();
 });
 authDialog.addEventListener("click", (event) => {
   if (event.target === authDialog) closeAuthDialog();
 });
 window.addEventListener("hashchange", () => {
+  // The prefix is matched without case; the secret is case-sensitive and is
+  // passed on exactly as it arrived, then taken off the address.
+  if (RESET_FRAGMENT_PREFIX.test(location.hash || "")) {
+    consumeResetFragment(location.hash);
+    return;
+  }
   const hash = (location.hash || "").toLowerCase();
   if (hash === "#desk" || hash === "#login") {
     openAuthDialog();
@@ -11689,6 +11986,9 @@ async function bootstrap() {
   await checkAuth();
   consumeAuthFragment();
   consumeInviteParam();
+  // After the session check (it says whether recovery is on) and before the
+  // deep-link test below, which would look for a publication `reset=...`.
+  consumeResetFragment();
   const hash = (location.hash || "").toLowerCase();
   if (hash === "#desk" || hash === "#login") openAuthDialog();
   await loadPublicWeek(requestedWeekKey(), { applyDeepLink: true });

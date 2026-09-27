@@ -67,6 +67,26 @@ SECURITY_KEYS = (
     "admin.confirmRevokeModerator",
     "admin.actionFor",
     "admin.accountsCount",
+    # Password recovery (`moderator-password-recovery-v1`).
+    "security.forgotCurrent",
+    "auth.forgot",
+    "auth.forgotTitle",
+    "auth.forgotIdentifier",
+    "auth.forgotHint",
+    "auth.forgotSubmit",
+    "auth.forgotSent",
+    "auth.forgotResendIn",
+    "auth.forgotThrottled",
+    "auth.forgotUnavailable",
+    "auth.forgotFailed",
+    "auth.backToSignIn",
+    "auth.resetTitle",
+    "auth.resetPassword",
+    "auth.resetHint",
+    "auth.resetSubmit",
+    "auth.resetDone",
+    "auth.resetLinkInvalid",
+    "auth.resetFailed",
 )
 
 
@@ -512,3 +532,8 @@ def test_the_dialog_switches_between_its_three_shapes(settings, service) -> None
     assert "function setLoginCodeStep(" in page
     assert "function setInviteStep(" in page
     assert "passwordInput.required = !active;" in page
+    # Recovery adds two shapes: the request (a login or an address) and the
+    # new password by the link. Each keeps `required` in step with what shows.
+    assert "function setForgotMode(" in page
+    assert "function setResetStep(" in page
+    assert "authResetPassword.required = active;" in page
