@@ -245,6 +245,66 @@ def test_the_probe_slugs_carry_no_robots_header_from_the_app(settings, service) 
             assert "x-robots-tag" not in response.headers, (page, method)
 
 
+def _smoke_session_check() -> str:
+    """The Python the smoke test runs on the anonymous `GET /api/auth/session`."""
+
+    smoke_test = (ROOT / "deploy" / "smoke-test.sh").read_text(encoding="utf-8")
+    match = re.search(
+        r'"\$API_BASE_URL/api/auth/session" \| python -c \\\n\s*"(.*?)"\n', smoke_test, re.S
+    )
+    assert match, "the smoke test no longer checks the anonymous session"
+    return match.group(1)
+
+
+def _run_smoke_check(check: str, payload: dict) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-c", check],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("password_reset_enabled", [False, True])
+def test_the_smoke_session_check_accepts_what_the_app_answers(settings, service, password_reset_enabled) -> None:
+    """The deploy of R1 failed here: the check compared the anonymous session
+    with an exact dictionary, and `password_reset` (moderator-password-recovery-v1)
+    joined the answer. The production service was healthy; its verification was
+    not. The check is run on the real answer, with the flag off and on, so the
+    next field added to the session fails this test, not a production deploy.
+    """
+
+    settings.password_reset_enabled = password_reset_enabled
+    anonymous = TestClient(build_app(settings=settings, service=service)).get("/api/auth/session")
+    assert anonymous.status_code == 200
+
+    result = _run_smoke_check(_smoke_session_check(), anonymous.json())
+
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"authenticated": True, "role": "guest", "password_reset": False},
+        {"authenticated": False, "role": "admin", "password_reset": False},
+        {"authenticated": False, "role": "guest", "password_reset": "false"},
+        {"authenticated": False, "role": "guest", "password_reset": False, "account": {"login": "x"}},
+    ],
+)
+def test_the_smoke_session_check_still_refuses_what_an_anonymous_answer_must_not_carry(payload) -> None:
+    """Loosening the equality must not turn the check into a formality: a
+    signed-in answer, a role, a non-boolean flag or any extra field (an account
+    leaking to an anonymous caller) still fails the deploy, and says why."""
+
+    result = _run_smoke_check(_smoke_session_check(), payload)
+
+    assert result.returncode != 0
+    assert "AssertionError" in result.stderr
+    assert repr(payload) in result.stderr, "the failure must print the answer it refused"
+
+
 def test_the_lead_intake_has_a_body_limit_at_the_proxy() -> None:
     """`POST /api/public/leads` is anonymous and writes rows; the app bounds
     every field, and the proxy bounds the whole body before the app sees it."""
