@@ -449,11 +449,15 @@ def test_a_refused_password_keeps_the_link(client, service, email_outbox) -> Non
     challenge_id, token = _link(email_outbox)
 
     short = _reset(client, challenge_id, token, "short")
+    after_short = service.db.find_challenge(challenge_id)["attempts"]
     with_login = _reset(client, challenge_id, token, "Reader.One-and-more")
+    after_login = service.db.find_challenge(challenge_id)["attempts"]
     accepted = _reset(client, challenge_id, token)
 
     assert (short.status_code, short.json()["code"]) == (422, "password_too_short")
+    assert after_short == 0, "the general rule answers before the secret and spends no attempt"
     assert (with_login.status_code, with_login.json()["code"]) == (422, "password_contains_identity")
+    assert after_login == 1, "the identity rule answers after the secret is proven and counts one"
     assert accepted.status_code == 200, "the link stayed live"
 
 
