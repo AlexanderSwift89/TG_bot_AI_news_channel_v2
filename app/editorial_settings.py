@@ -58,6 +58,7 @@ from app.generation_profile import (
 )
 from app.owner_settings import RuntimeSettingsStore, SettingsStore
 from app.topic_plan import (
+    EMPTY_PLAN_DETAIL,
     TopicPlan,
     default_plan,
     read_stored_plan,
@@ -275,7 +276,15 @@ class EditorialSettings:
 
     @synchronized
     def update_daily_schedule(self, enabled: bool, actor: str | None = None) -> dict[str, object]:
-        """Turn automatic publication of this owner's day on or off."""
+        """Turn automatic publication of this owner's day on or off.
+
+        Switching on over a plan with no topics is refused: the scheduler could
+        release nothing, and a switch that promises a release it cannot make
+        is worse than a refusal naming the reason. Switching off is always
+        allowed (`moderator-empty-topic-plan-v1`).
+        """
+        if enabled and not self._topic_plan.topics:
+            raise ValueError(EMPTY_PLAN_DETAIL)
         self.store.write(DAILY_SCHEDULE_SETTING_KEY, "true" if enabled else "false", actor)
         self._apply_stored_daily_schedule()
         return self.publication_schedule()

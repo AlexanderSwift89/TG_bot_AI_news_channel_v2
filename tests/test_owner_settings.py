@@ -343,6 +343,15 @@ def test_the_scheduler_works_the_administrators_desk_and_not_a_new_ones(
 
 def test_the_automation_flag_is_saved_per_owner(service: AINewsService, moderator_id: str) -> None:
     theirs = service.editorial_for(moderator_id)
+    # Automation needs topics, and a moderator starts without any
+    # (`moderator-empty-topic-plan-v1`).
+    theirs.update_topic_plan(
+        {
+            "topics": [{"slug": "pharma_rules", "label_ru": "Фарма", "label_en": "Pharma", "keywords": []}],
+            "schedule": {str(weekday): "pharma_rules" for weekday in range(5)},
+        },
+        actor="moderator:editor.two",
+    )
 
     card = theirs.update_daily_schedule(True, actor="moderator:editor.two")
 

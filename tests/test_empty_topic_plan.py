@@ -291,3 +291,43 @@ def test_regenerating_an_existing_draft_does_not_need_the_plan(
 
     assert result["effective_draft_id"] != draft.draft_id
     assert service.draft_store.owner_of(str(result["effective_draft_id"])) == moderator_id
+
+
+# --- Automation needs topics -------------------------------------------------------
+
+
+def test_automation_cannot_be_switched_on_over_an_empty_plan(
+    service: AINewsService, moderator_id: str
+) -> None:
+    """A switch that cannot release anything would be a false promise; switching
+    off is never refused."""
+
+    theirs = service.editorial_for(moderator_id)
+
+    with pytest.raises(ValueError) as refused:
+        theirs.update_daily_schedule(True, actor="moderator:new.editor")
+
+    assert str(refused.value) == EMPTY_PLAN_DETAIL
+    assert theirs.daily_schedule_enabled is False
+    assert theirs.store.read(DAILY_SCHEDULE_SETTING_KEY) is None
+    assert theirs.update_daily_schedule(False, actor="moderator:new.editor")["daily_schedule_enabled"] is False
+
+    _save_plan(service, moderator_id)
+
+    assert theirs.update_daily_schedule(True, actor="moderator:new.editor")["daily_schedule_enabled"] is True
+
+
+def test_over_http_switching_automation_on_over_an_empty_plan_is_409(
+    settings, service: AINewsService, moderator_id: str, sign_in
+) -> None:
+    client = TestClient(build_app(settings=settings, service=service))
+    sign_in(client, "new.editor", PASSWORD)
+
+    refused = client.post("/api/moderation/schedule/automation", json={"enabled": True})
+
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "topic_plan_empty"
+    assert service.editorial_for(moderator_id).daily_schedule_enabled is False
+    off = client.post("/api/moderation/schedule/automation", json={"enabled": False})
+    assert off.status_code == 200
+    assert off.json()["daily_schedule_enabled"] is False

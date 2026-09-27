@@ -206,11 +206,15 @@ def moderation_schedule_automation(
     """Turn automatic publication of this owner's day on or off.
 
     A named person, not the shared token: this decides whether a desk starts
-    spending on its own every morning.
+    spending on its own every morning. Switching on over an empty topic plan
+    is a `409 topic_plan_empty`; switching off always goes through.
     """
-    result = service.editorial_for(owner_of(scope)).update_daily_schedule(
-        payload.enabled, actor=scope.auth.audit_actor
-    )
+    try:
+        result = service.editorial_for(owner_of(scope)).update_daily_schedule(
+            payload.enabled, actor=scope.auth.audit_actor
+        )
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
     return {"message": "daily schedule automation updated", **result}
 
 @router.get("/api/moderation/quota")

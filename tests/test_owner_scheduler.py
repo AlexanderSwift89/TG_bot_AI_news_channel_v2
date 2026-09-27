@@ -42,6 +42,9 @@ def moderator_id(service: AINewsService) -> str:
         password_hash=hash_password("owner-scheduler-pass"),
         email="editor.two@ainewsdesk.ru",
     )
+    # Automation is refused over an empty plan, and a moderator starts with one
+    # (`moderator-empty-topic-plan-v1`): the desk is set up first, as in life.
+    _save_one_topic_plan(service, account_id)
     service.editorial_for(account_id).update_daily_schedule(True, actor="moderator:editor.two")
     return account_id
 

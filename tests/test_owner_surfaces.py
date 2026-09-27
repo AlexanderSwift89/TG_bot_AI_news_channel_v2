@@ -580,6 +580,15 @@ def test_the_tick_arms_the_moderators_channels_once(
     """An approved post of a moderator whose automation is on goes to their
     channels at their publication time -- and never to the administrator's."""
 
+    # Automation needs topics, and a moderator starts without any
+    # (`moderator-empty-topic-plan-v1`).
+    surface_service.editorial_for(moderator_id).update_topic_plan(
+        {
+            "topics": [{"slug": "pharma_rules", "label_ru": "Фарма", "label_en": "Pharma", "keywords": ["ai"]}],
+            "schedule": {str(weekday): "pharma_rules" for weekday in range(5)},
+        },
+        actor="moderator:editor.two",
+    )
     surface_service.editorial_for(moderator_id).update_daily_schedule(
         True, actor="moderator:editor.two"
     )
