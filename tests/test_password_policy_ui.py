@@ -179,6 +179,161 @@ def test_the_meter_speaks_only_its_level() -> None:
     assert "if (strength.level !== lastLevel)" in assist
 
 
+ASSIST_DOM = r"""
+class Node {
+  constructor(tagName) {
+    this.tagName = tagName.toUpperCase();
+    this.attrs = {};
+    this.children = [];
+    this.parentNode = null;
+    this.listeners = {};
+    this.textContent = "";
+    this.value = "";
+    const names = new Set();
+    this.classList = {
+      add: (...list) => list.forEach((name) => names.add(name)),
+      remove: (...list) => list.forEach((name) => names.delete(name)),
+      contains: (name) => names.has(name),
+      toggle: (name, force) => {
+        const on = force === undefined ? !names.has(name) : Boolean(force);
+        if (on) names.add(name); else names.delete(name);
+        return on;
+      },
+      names,
+    };
+  }
+  get id() { return this.attrs.id || ""; }
+  set id(value) { this.attrs.id = value; }
+  set className(value) { this.classList.names.clear(); String(value).split(/\s+/).filter(Boolean).forEach((n) => this.classList.names.add(n)); }
+  get className() { return [...this.classList.names].join(" "); }
+  setAttribute(name, value) { if (name === "class") this.className = value; else this.attrs[name] = String(value); }
+  getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
+  appendChild(child) { child.parentNode = this; this.children.push(child); return child; }
+  append(...nodes) { nodes.forEach((node) => this.appendChild(node)); }
+  after(node) {
+    const siblings = this.parentNode.children;
+    node.parentNode = this.parentNode;
+    siblings.splice(siblings.indexOf(this) + 1, 0, node);
+  }
+  addEventListener(type, handler) { this.listeners[type] = handler; }
+  closest(selector) {
+    for (let node = this; node; node = node.parentNode) {
+      if (selector.startsWith(".") && node.classList && node.classList.contains(selector.slice(1))) return node;
+    }
+    return null;
+  }
+}
+const body = new Node("body");
+function walk(node, test) {
+  for (const child of node.children) {
+    if (test(child)) return child;
+    const deeper = walk(child, test);
+    if (deeper) return deeper;
+  }
+  return null;
+}
+globalThis.document = {
+  createElement: (tag) => new Node(tag),
+  getElementById: (id) => walk(body, (node) => node.id === id),
+};
+function el(tag, attrs = {}, ...children) {
+  const node = new Node(tag);
+  Object.entries(attrs).forEach(([name, value]) => node.setAttribute(name, value));
+  node.append(...children);
+  return node;
+}
+function copyText() {}
+function hiddenAncestor(node) {
+  for (let cursor = node; cursor; cursor = cursor.parentNode) {
+    if (cursor.classList && cursor.classList.contains("hidden")) return true;
+  }
+  return false;
+}
+"""
+
+
+def _assist(body: str) -> object:
+    assist = fe.function_body(fe.app_js(), BLOCK_END, "function bindPasswordVisibilityToggle(")
+    return _run(ASSIST_DOM + assist + "\n" + body)
+
+
+def test_a_new_password_field_reads_rule_refusal_meter_generator() -> None:
+    """material-guide §7.2: under the field the rule line, under it the
+    refusal, then the meter, then the generator. The refusal and the meter
+    used to go right under the field, above the rule."""
+
+    result = _assist(
+        """
+const input = el("input", { id: "newPass" });
+const field = el("div", { class: "auth-field" },
+  el("label", { for: "newPass" }),
+  el("div", { class: "auth-password-wrap" }, input),
+  el("p", { id: "newPassRule", class: "md-field__support password-rule" }),
+  el("div", { id: "newPassAssist", class: "password-assist" }),
+);
+body.appendChild(field);
+createPasswordAssist(input);
+console.log(JSON.stringify(field.children.map((node) => node.id || node.className)));
+"""
+    )
+    assert result == [
+        "",
+        "auth-password-wrap",
+        "newPassRule",
+        "newPassError",
+        "newPassMeter",
+        "password-meter__status",
+        "newPassAssist",
+    ]
+
+
+def test_the_rule_line_is_followed_by_the_assist_in_every_new_password_field() -> None:
+    """The assist puts the refusal and the meter right after `#<id>Rule`, so
+    the generator's container has to follow the rule line."""
+
+    html = fe.index()
+    for field_id in ("passwordInput", "authInvitePassword", "securityNewPassword", "authResetPassword"):
+        rule = html.index(f'id="{field_id}Rule"')
+        rule_end = html.index("</p>", rule) + len("</p>")
+        after = html[rule_end : html.index(f'id="{field_id}Assist"')]
+        assert re.fullmatch(r"\s*<div class=\"password-assist[^\"]*\"\s*", after), field_id
+
+
+def test_the_meters_live_region_is_rendered_before_the_first_keystroke() -> None:
+    """A live region that joins the accessibility tree already filled is
+    usually not announced. The status used to sit inside the meter, which is
+    `display: none` while the field is empty, and was filled in the tick the
+    meter appeared -- so «shorter than 12» was never spoken."""
+
+    result = _assist(
+        """
+const input = el("input", { id: "newPass" });
+const field = el("div", { class: "auth-field" },
+  el("div", { class: "auth-password-wrap" }, input),
+  el("p", { id: "newPassRule" }),
+  el("div", { id: "newPassAssist" }),
+);
+body.appendChild(field);
+createPasswordAssist(input);
+const status = walk(field, (node) => node.getAttribute("role") === "status" && node.getAttribute("aria-live") === "polite");
+const meter = document.getElementById("newPassMeter");
+const before = { hidden: hiddenAncestor(status), text: status.textContent, meterHidden: meter.classList.contains("hidden") };
+input.value = "a";
+input.listeners.input();
+const typed = { hidden: hiddenAncestor(status), text: status.textContent, same: walk(field, (node) => node === status) === status };
+input.value = "";
+input.listeners.input();
+const cleared = { hidden: hiddenAncestor(status), text: status.textContent };
+console.log(JSON.stringify({ before, typed, cleared, inMeter: meter.children.includes(status) }));
+"""
+    )
+    assert result["before"] == {"hidden": False, "text": "", "meterHidden": True}
+    assert result["typed"]["hidden"] is False and result["typed"]["same"] is True
+    assert result["typed"]["text"].startswith("password.strength.shortStatus")
+    assert result["cleared"] == {"hidden": False, "text": ""}
+    assert result["inMeter"] is False
+
+
 def _rules(css: str, needle: str) -> list[tuple[str, str]]:
     css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
     return [

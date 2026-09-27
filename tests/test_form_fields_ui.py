@@ -771,6 +771,41 @@ console.log(JSON.stringify({ marked, after: input.getAttribute("aria-invalid"),
     assert result == {"marked": "true", "after": None, "describedBy": "quotaHint", "children": 1}
 
 
+def test_a_tuning_parameter_is_described_by_its_range_line() -> None:
+    """`validateTuningDraft` marks a refused parameter `aria-invalid` only,
+    because its range line says why -- which holds only if the field is
+    described by that line. It had no id, so a screen reader heard
+    «недопустимое значение» and nothing else."""
+
+    script = fe.script()
+    build = fe.function_body(script, "function buildTuningParamField(", "function buildTuningModelField(")
+    result = _run(
+        """
+FakeElement.prototype.append = function (...nodes) { nodes.forEach((node) => this.appendChild(node)); };
+FakeElement.prototype.addEventListener = function () {};
+let currentLanguage = "ru";
+function tuningEditable() { return true; }
+function tuningEffectiveMinimum(spec) { return spec.minimum; }
+function tuningEditorDefault() { return 0.7; }
+function tuningCoerceParam(spec, value) { return Number(value); }
+function tuningRangeText() { return "0 - 2"; }
+function assignTuningParam() {}
+function validateTuningDraft() { return true; }
+"""
+        + build
+        + """
+const field = buildTuningParamField(
+  { name: "temperature", kind: "float", minimum: 0, maximum: 2, step: 0.1, label_ru: "t", label_en: "t" },
+  {}, "deepseek", true,
+);
+const input = field.children.find((node) => node.tagName === "INPUT");
+const range = field.children.find((node) => node.tagName === "P");
+console.log(JSON.stringify({ rangeId: range.id, describedBy: input.getAttribute("aria-describedby") }));
+"""
+    )
+    assert result == {"rangeId": "tuningParam-temperature-range", "describedBy": "tuningParam-temperature-range"}
+
+
 def test_a_tuning_number_reaches_validation_uncut() -> None:
     script = fe.script()
     coerce = fe.function_body(script, "function tuningCoerceParam(", "function hydrateTuningDraft(")

@@ -6564,9 +6564,14 @@ function buildTuningParamField(spec, params, provider, enabled) {
     params[spec.name] = spec.kind === "enum" ? usable : tuningCoerceParam(spec, usable);
   }
 
+  // The range line is the field's description: a refused value is only
+  // marked `aria-invalid` (`markFieldInvalid`), and this line, red then, says
+  // why.
   const range = document.createElement("p");
   range.className = "tuning-range";
+  range.id = `${id}-range`;
   range.textContent = tuningRangeText(spec, provider);
+  input.setAttribute("aria-describedby", range.id);
 
   input.addEventListener("input", () => {
     if (!input.value.trim()) {
@@ -10688,18 +10693,19 @@ function passwordAssistNode(tag, className, attributes = {}) {
 }
 
 // The meter under a new-password field and the generator behind a text button,
-// built into the field's `#<id>Assist` container. The field's refusal line
-// (`setFieldError` finds it by id) is placed right under the field, above the
-// meter, so a refusal is read next to what it refuses. Options: `identity()`
-// (the login and the address the password must not hold), `alsoFill` (the
-// repeat field) and `reveal` (the toggles a generated password is shown with).
+// built into the field's `#<id>Assist` container. Under the field, in the
+// order of material-guide §7.2: the rule line (`#<id>Rule`), the refusal line
+// (`setFieldError` finds it by id), the meter, the generator -- a refusal is
+// read right after the rule it breaks. Options: `identity()` (the login and
+// the address the password must not hold), `alsoFill` (the repeat field) and
+// `reveal` (the toggles a generated password is shown with).
 function createPasswordAssist(input, options = {}) {
   const container = input ? document.getElementById(`${input.id}Assist`) : null;
   if (!input || !container) return null;
   const identity = typeof options.identity === "function" ? options.identity : () => [];
   const alsoFill = options.alsoFill || [];
   const reveal = options.reveal || [];
-  const anchor = input.closest(".auth-password-wrap") || input;
+  const anchor = document.getElementById(`${input.id}Rule`) || input.closest(".auth-password-wrap") || input;
 
   if (!document.getElementById(`${input.id}Error`)) {
     anchor.after(passwordAssistNode("p", "md-field__support field-error hidden", { id: `${input.id}Error` }));
@@ -10708,10 +10714,15 @@ function createPasswordAssist(input, options = {}) {
   const bar = passwordAssistNode("div", "password-meter__bar", { "aria-hidden": "true" });
   for (let index = 0; index < 4; index += 1) bar.appendChild(passwordAssistNode("span", "password-meter__segment"));
   const meterText = passwordAssistNode("span", "password-meter__text", { "aria-hidden": "true" });
-  // Spoken only when the level changes, not on every character.
+  meter.append(bar, meterText);
+  // Spoken only when the level changes, not on every character. The live
+  // region stays rendered (visually hidden, never `display: none`) beside the
+  // meter, not inside it: the meter is hidden while the field is empty, and a
+  // region that joins the page already filled is usually not announced -- the
+  // first level, «shorter than 12», was never spoken.
   const meterStatus = passwordAssistNode("span", "password-meter__status", { role: "status", "aria-live": "polite" });
-  meter.append(bar, meterText, meterStatus);
   (document.getElementById(`${input.id}Error`) || anchor).after(meter);
+  meter.after(meterStatus);
 
   const toggle = passwordAssistNode("button", "auth-link", {
     type: "button",
