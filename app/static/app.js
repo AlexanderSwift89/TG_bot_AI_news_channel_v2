@@ -658,6 +658,13 @@ const FIELD_LIMITS = Object.freeze({
   // A channel's settings and secrets (`app/api/surfaces.py`).
   surfaceConfig: 2048,
   surfaceSecret: 4096,
+  // A manual price: six decimals (a micro-unit), at most a million units
+  // (`app/usage_rate_sync.py`).
+  priceFraction: 6,
+  priceMax: 1000000,
+  // How far ahead a publication can be scheduled, desk and channels alike
+  // (`MAX_MANUAL_SCHEDULE_DAYS`).
+  scheduleDays: 90,
 });
 
 // `auth_accounts.LOGIN_PATTERN`. The service trims and lowercases a login
@@ -784,6 +791,35 @@ function moneyInputValue(fixed, locale) {
   return `${kopecks.sign}${kopecks.whole}${separator}${kopecks.cents}`;
 }
 
+// A bound a refusal names, grouped as the reader writes a number
+// ("10 000 000" in Russian, "10,000,000" in English).
+function fieldBound(value) {
+  try {
+    return new Intl.NumberFormat(dateLocale()).format(value);
+  } catch (_) {
+    return String(value);
+  }
+}
+
+// The wall clock of a time zone as a `datetime-local` value
+// ("2026-09-27T15:04"). A picker's `min` and `max` are wall-clock text, and
+// the service's windows run on the material's clock, not the browser's. A zone
+// the browser does not know falls back to the browser's own.
+function wallClockIn(timeZone, date) {
+  const options = {
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  };
+  let parts;
+  try {
+    parts = new Intl.DateTimeFormat("en-CA", { ...options, timeZone: timeZone || undefined }).formatToParts(date);
+  } catch (_) {
+    parts = new Intl.DateTimeFormat("en-CA", options).formatToParts(date);
+  }
+  const get = (type) => (parts.find((part) => part.type === type) || {}).value || "00";
+  const hour = get("hour") === "24" ? "00" : get("hour");
+  return `${get("year")}-${get("month")}-${get("day")}T${hour}:${get("minute")}`;
+}
+
 // The sentence for a `parse*Field` refusal: `form.error.<error>`.
 function fieldProblem(error, params) {
   return t("form.error." + error, params);
@@ -855,6 +891,16 @@ function clearFieldError(input) {
 function clearFieldErrors(root) {
   if (!root) return;
   root.querySelectorAll('[aria-invalid="true"]').forEach((input) => clearFieldError(input));
+}
+
+// A field whose refusal is said by a status line it is already described by
+// (`aria-describedby`: the review cycles, the language quota, a tuning
+// parameter's range). Only the field's own state changes; a second line under
+// it would say the same thing twice.
+function markFieldInvalid(input, invalid) {
+  if (!input) return;
+  if (invalid) input.setAttribute("aria-invalid", "true");
+  else input.removeAttribute("aria-invalid");
 }
 
 function formatDate(value) {
@@ -1951,11 +1997,31 @@ function formatScheduledMoment(localValue) {
   return String(localValue || "").replace("T", " ");
 }
 
+// The service schedules from now to `scheduleDays` ahead on the material's
+// clock, the desk and the channels alike (`site_publisher.py`,
+// `app/api/surfaces.py`). The pickers are told the same window so they do not
+// offer a moment the service refuses; the service stays the gate.
+function applyScheduleWindow(timezone) {
+  const now = new Date();
+  const min = wallClockIn(timezone, now);
+  const max = wallClockIn(timezone, new Date(now.getTime() + FIELD_LIMITS.scheduleDays * 86400000));
+  [
+    scheduleAtInput,
+    document.getElementById("surfaceBulkAt"),
+    document.getElementById("digestSurfaceBulkAt"),
+  ].forEach((input) => {
+    if (!input) return;
+    input.min = min;
+    input.max = max;
+  });
+}
+
 function renderSchedule(draft) {
   const actions = new Set(
     draft && Array.isArray(draft.allowed_actions) ? draft.allowed_actions : [],
   );
   const timezone = (draft && draft.timezone) || "";
+  applyScheduleWindow(timezone || deskTimezone);
   scheduleAtLabel.textContent = timezone
     ? t("schedule.field", { timezone })
     : t("schedule.fieldPlain");
@@ -6113,18 +6179,18 @@ async function loadLanguageQuota() {
 
 async function saveLanguageQuota() {
   if (quotaSaveInFlight || !languageQuota) return;
-  const percent = Number.parseInt(quotaInput.value, 10);
-  if (
-    !Number.isInteger(percent)
-    || percent < MIN_RU_PERCENT
-    || percent > MAX_RU_PERCENT
-  ) {
+  // A whole number: `parseInt` sent "50.7" as 50.
+  const parsed = parseIntegerField(quotaInput.value, { min: MIN_RU_PERCENT, max: MAX_RU_PERCENT });
+  if (!parsed.ok) {
     quotaHint.textContent = t("quota.invalid", {
       min: MIN_RU_PERCENT,
       max: MAX_RU_PERCENT,
     });
+    markFieldInvalid(quotaInput, true);
     return;
   }
+  markFieldInvalid(quotaInput, false);
+  const percent = parsed.value;
   quotaSaveInFlight = true;
   renderLanguageQuota(languageQuota);
   try {
@@ -6263,9 +6329,11 @@ function tuningEditorDefault(spec) {
   return null;
 }
 
+// `Number`, not `parseInt`/`parseFloat`: "2.5" in a whole-number parameter
+// reaches `validateTuningDraft` as 2.5 and is refused there, instead of being
+// saved as 2.
 function tuningCoerceParam(spec, raw) {
-  if (spec.kind === "int") return parseInt(raw, 10);
-  if (spec.kind === "float") return parseFloat(raw);
+  if (spec.kind === "int" || spec.kind === "float") return Number(raw);
   return raw;
 }
 
@@ -6367,11 +6435,7 @@ function assignTuningParam(spec, params, provider, input) {
     input.value = String(params[spec.name]);
     return;
   }
-  if (spec.kind === "float" || spec.kind === "int") {
-    params[spec.name] = spec.kind === "int" ? parseInt(raw, 10) : parseFloat(raw);
-  } else {
-    params[spec.name] = raw;
-  }
+  params[spec.name] = tuningCoerceParam(spec, raw);
 }
 
 function buildTuningParamField(spec, params, provider, enabled) {
@@ -6733,15 +6797,18 @@ function validateTuningDraft() {
     if (value !== undefined && value !== null && value !== "") {
       if (spec.kind === "float" || spec.kind === "int") {
         const min = tuningEffectiveMinimum(spec, provider);
+        const number = Number(value);
         bad =
-          Number.isNaN(Number(value)) ||
-          (min !== null && min !== undefined && Number(value) < min) ||
-          (spec.maximum !== null && Number(value) > spec.maximum);
+          !Number.isFinite(number) ||
+          (spec.kind === "int" && !Number.isInteger(number)) ||
+          (min !== null && min !== undefined && number < min) ||
+          (spec.maximum !== null && number > spec.maximum);
       } else if (spec.pattern) {
         bad = !new RegExp(spec.pattern).test(String(value));
       }
     }
     node.classList.toggle("tuning-invalid", bad);
+    markFieldInvalid(node, bad);
     if (range) range.classList.toggle("is-error", bad);
     if (bad) ok = false;
   };
@@ -7653,11 +7720,14 @@ function reportReviewOutcome(data) {
 }
 
 async function runExtraReviewCycles() {
-  const rounds = Number.parseInt(reviewRoundsInput.value, 10);
-  if (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_REVIEW_ROUNDS) {
+  // A whole number: `parseInt` sent "2.5" as 2.
+  const parsed = parseIntegerField(reviewRoundsInput.value, { min: 1, max: MAX_REVIEW_ROUNDS });
+  markFieldInvalid(reviewRoundsInput, !parsed.ok);
+  if (!parsed.ok) {
     setReviewStatus(t("reviewAgain.range", { max: MAX_REVIEW_ROUNDS }), true);
     return;
   }
+  const rounds = parsed.value;
   // Each round is two provider calls, so the wait is long enough to need saying.
   setReviewStatus(t("reviewAgain.running", { rounds }));
   try {
@@ -8036,9 +8106,9 @@ function createCorrectionEditor(config) {
     }
     const snapshot = editFormSnapshot || editSnapshotOf(null);
     const form = currentEditForm();
-    const rounds = Number.parseInt(config.roundsValue(), 10);
+    const parsedRounds = parseIntegerField(config.roundsValue(), { min: 1, max: MAX_REVIEW_ROUNDS });
     const runReview = fields.runReview.checked;
-    if (runReview && (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_REVIEW_ROUNDS)) {
+    if (runReview && !parsedRounds.ok) {
       setStatus(t("reviewAgain.range", { max: MAX_REVIEW_ROUNDS }), true);
       return;
     }
@@ -8051,7 +8121,7 @@ function createCorrectionEditor(config) {
       image_guidance: noteFieldForSave(form.imageGuidance, snapshot.imageGuidance),
       image_prompt: noteFieldForSave(form.imagePrompt, snapshot.imagePrompt),
       run_review: runReview,
-      rounds: Number.isInteger(rounds) ? rounds : 1,
+      rounds: parsedRounds.ok ? parsedRounds.value : 1,
       regenerate_image: fields.regenerateImage.checked,
     };
     const touched = [
@@ -8664,12 +8734,14 @@ async function loadDigests() {
 }
 
 async function runExtraDigestReviewCycles() {
-  const rounds = Number.parseInt(digestReviewRoundsInput.value, 10);
-  if (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_REVIEW_ROUNDS) {
+  const parsed = parseIntegerField(digestReviewRoundsInput.value, { min: 1, max: MAX_REVIEW_ROUNDS });
+  markFieldInvalid(digestReviewRoundsInput, !parsed.ok);
+  if (!parsed.ok) {
     digestReviewAgainStatus.textContent = t("reviewAgain.range", { max: MAX_REVIEW_ROUNDS });
     digestReviewAgainStatus.classList.add("is-error");
     return;
   }
+  const rounds = parsed.value;
   digestReviewAgainStatus.classList.remove("is-error");
   digestReviewAgainStatus.textContent = t("reviewAgain.running", { rounds });
   await submitDigestAction("review", { rounds });
@@ -9593,15 +9665,6 @@ function acceptBudgetEdit(input) {
   if (button) button.disabled = false;
 }
 
-// The bounds a refusal names, grouped as the reader writes a sum.
-function budgetBound(value) {
-  try {
-    return new Intl.NumberFormat(dateLocale()).format(value);
-  } catch (_) {
-    return String(value);
-  }
-}
-
 // «Мой стол» names nobody: a limit on the administrator's own desk would stop
 // the site's release and the production channel, and that is an owner decision
 // still open (`form-input-contracts-v1` design). The form asks for an owner.
@@ -9668,8 +9731,8 @@ function bindBudgetControls() {
       if (!parsed.ok) {
         refuseBudgetField(limitInput, fieldProblem(parsed.error, {
           digits: FIELD_LIMITS.budgetFraction,
-          min: budgetBound(0),
-          max: budgetBound(FIELD_LIMITS.budgetMaxRub),
+          min: fieldBound(0),
+          max: fieldBound(FIELD_LIMITS.budgetMaxRub),
         }));
         return;
       }
@@ -9694,8 +9757,8 @@ function bindBudgetControls() {
       if (!parsed.ok) {
         refuseBudgetField(fxInput, fieldProblem(parsed.error, {
           digits: FIELD_LIMITS.fxFraction,
-          min: budgetBound(FIELD_LIMITS.fxMin),
-          max: budgetBound(FIELD_LIMITS.fxMax),
+          min: fieldBound(FIELD_LIMITS.fxMin),
+          max: fieldBound(FIELD_LIMITS.fxMax),
         }));
         return;
       }
@@ -9778,6 +9841,7 @@ async function loadUsage() {
   } catch (error) {
     usageOverviewError = error.message || String(error);
   }
+  applyUsageDateWindow();
   await loadUsageSummary();
 }
 
@@ -9826,12 +9890,7 @@ document.getElementById("tab-usage").addEventListener("click", () => {
 
 // The desk's wall clock as `YYYY-MM-DDTHH:MM`, the value a datetime-local field takes.
 function usageLocalNow() {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: deskTimezone || "Europe/Moscow",
-    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
-  }).formatToParts(new Date());
-  const get = (type) => parts.find((part) => part.type === type)?.value || "00";
-  return `${get("year")}-${get("month")}-${get("day")}T${get("hour") === "24" ? "00" : get("hour")}:${get("minute")}`;
+  return wallClockIn(deskTimezone || "Europe/Moscow", new Date());
 }
 
 function usageShiftLocal(value, { days = 0, months = 0 } = {}) {
@@ -9840,6 +9899,17 @@ function usageShiftLocal(value, { days = 0, months = 0 } = {}) {
   date.setUTCMonth(date.getUTCMonth() + months);
   date.setUTCDate(date.getUTCDate() + days);
   return date.toISOString().slice(0, 16);
+}
+
+// The spend range and a price's start run from `USAGE_EARLIEST_DAY` (a static
+// `min` in the markup) to tomorrow on the desk's clock (`app/api/usage.py`,
+// `app/usage_rate_sync.py`). Set on every load of the tab, so a console left
+// open overnight moves its window with the day.
+function applyUsageDateWindow() {
+  const tomorrow = usageShiftLocal(usageLocalNow(), { days: 1 });
+  usageChartFrom.max = tomorrow;
+  usageChartTo.max = tomorrow;
+  usageRateFromField.max = tomorrow.slice(0, 10);
 }
 
 function applyUsageChartPreset(preset) {
@@ -10220,6 +10290,23 @@ async function saveUsageRate() {
     usageRateHint.textContent = t("usage.rates.fillFields");
     return;
   }
+  // Read the way the service reads a price (six decimals, a finite number up
+  // to a million units), so "Infinity" or a sub-micro price is refused under
+  // the field instead of after a round trip.
+  const price = parseDecimalField(payload.price, {
+    fraction: FIELD_LIMITS.priceFraction,
+    min: 0,
+    max: FIELD_LIMITS.priceMax,
+  });
+  if (!price.ok) {
+    setFieldError(usageRatePrice, fieldProblem(price.error, {
+      digits: FIELD_LIMITS.priceFraction,
+      min: fieldBound(0),
+      max: fieldBound(FIELD_LIMITS.priceMax),
+    }));
+    return;
+  }
+  payload.price = price.value;
   usageRatesBusy = true;
   usageRateSaveBtn.disabled = true;
   usageRateHint.textContent = "";
@@ -10242,7 +10329,9 @@ async function saveUsageRate() {
 
 usageRatesSyncBtn.addEventListener("click", () => void syncUsageRates());
 usageRateSaveBtn.addEventListener("click", () => void saveUsageRate());
+usageRatePrice.addEventListener("input", () => clearFieldError(usageRatePrice));
 usageRateFromField.value = usageLocalNow().slice(0, 10);
+applyUsageDateWindow();
 renderUsageRateModels("");
 
 function activateTab(tab) {
@@ -10791,7 +10880,10 @@ document.getElementById("requestBtn").addEventListener("click", () => submitMode
 document.getElementById("regenerateImageBtn").addEventListener("click", () => submitModeration("regenerate_image"));
 regenerateTranslationBtn.addEventListener("click", () => submitModeration("regenerate_translation"));
 reviewAgainBtn.addEventListener("click", () => runExtraReviewCycles());
-reviewRoundsInput.addEventListener("input", () => setReviewStatus(t("reviewAgain.idle")));
+reviewRoundsInput.addEventListener("input", () => {
+  setReviewStatus(t("reviewAgain.idle"));
+  markFieldInvalid(reviewRoundsInput, false);
+});
 generateDraftBtn.addEventListener("click", () => generateDraftNow());
 saveProvidersBtn.addEventListener("click", () => saveProviderSettings());
 openTuningBtn.addEventListener("click", () => openTuningDialog());
@@ -10810,6 +10902,7 @@ tuningCancelBtn.addEventListener("click", () => tuningDialog.close());
 savePublishTimeBtn.addEventListener("click", () => savePublishTime());
 resetPublishTimeBtn.addEventListener("click", () => resetPublishTime());
 saveQuotaBtn.addEventListener("click", () => saveLanguageQuota());
+quotaInput.addEventListener("input", () => markFieldInvalid(quotaInput, false));
 resetQuotaBtn.addEventListener("click", () => resetLanguageQuota());
 addTopicBtn.addEventListener("click", () => addTopicRow());
 saveTopicsBtn.addEventListener("click", () => saveTopicPlan());
@@ -10826,6 +10919,7 @@ digestRegenerateImageBtn.addEventListener("click", () => submitDigestAction("reg
 digestRegenerateTranslationBtn.addEventListener("click", () => submitDigestAction("regenerate_translation"));
 digestReviewAgainBtn.addEventListener("click", () => runExtraDigestReviewCycles());
 digestReviewRoundsInput.addEventListener("input", () => {
+  markFieldInvalid(digestReviewRoundsInput, false);
   digestReviewAgainStatus.textContent = t("reviewAgain.idle");
   digestReviewAgainStatus.classList.remove("is-error");
 });

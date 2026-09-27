@@ -39,7 +39,7 @@
 - [x] T6. FORMS 8 — `feat(console)`: `maxlength` каждого текстового поля равен серверному пределу;
       гейт полноты в `tests/test_form_limits.py` с единственным исключением `autocomplete="new-password"`;
       правило логина под полем. Роль 9, проверка — роль 12.
-- [ ] T7. FORMS 9 — `fix(console)`: `parseIntegerField` вместо `parseInt` (квота, раунды), проверка
+- [x] T7. FORMS 9 — `fix(console)`: `parseIntegerField` вместо `parseInt` (квота, раунды), проверка
       цены до отправки, `min`/`max` у полей дат. Роль 9.
       Проверка: `tests/test_form_fields_ui.py`, `tests/test_manual_review_cycles.py`,
       `tests/test_language_quota.py`, `tests/test_generation_profile_ui.py`.

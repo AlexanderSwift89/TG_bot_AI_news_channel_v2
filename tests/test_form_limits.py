@@ -14,7 +14,7 @@ import re
 
 from annotated_types import Ge, Le, MaxLen, MinLen
 
-from app import budget, topic_plan
+from app import budget, topic_plan, usage_rate_sync
 from app.api import surfaces as surfaces_api
 from app.api.accounts import (
     AccessRequest,
@@ -31,6 +31,7 @@ from app.api.settings import GenerationPresetRequest, LanguageQuotaRequest, Topi
 from app.api.surfaces import SurfaceAccountRequest, SurfaceContentRequest, SurfaceReviewRequest
 from app.api.usage import UsageRateRequest
 from app.auth_accounts import MAX_PASSWORD_LENGTH
+from app.site_publisher import MAX_MANUAL_SCHEDULE_DAYS
 from tests import _frontend as fe
 
 
@@ -67,6 +68,12 @@ def test_field_limits_repeat_the_server_bounds() -> None:
     assert limits["fxMin"] == budget.FX_MIN_USD_RUB
     assert limits["fxMax"] == budget.FX_MAX_USD_RUB
     assert limits["fxFraction"] == budget.FX_FRACTION_DIGITS
+    # A manual price: six decimals are one micro-unit, the ceiling a million
+    # units (`app/usage_rate_sync.py`).
+    assert 10 ** limits["priceFraction"] == usage_rate_sync.MICRO
+    assert limits["priceMax"] * usage_rate_sync.MICRO == usage_rate_sync._PRICE_LIMIT_MICROS
+    # The schedule window of the desk and the channels.
+    assert limits["scheduleDays"] == MAX_MANUAL_SCHEDULE_DAYS
 
 
 def test_the_budget_fields_carry_their_bounds_in_the_markup() -> None:

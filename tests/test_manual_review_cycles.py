@@ -511,7 +511,9 @@ def test_the_console_checks_the_count_before_spending_a_request() -> None:
     start = html.index("async function runExtraReviewCycles()")
     body = html[start : html.index("async function submitModeration", start)]
 
-    assert "rounds < 1 || rounds > MAX_REVIEW_ROUNDS" in body
+    # A whole number only: `parseInt` sent "2.5" as 2 (form-input-contracts-v1).
+    assert "parseIntegerField(reviewRoundsInput.value, { min: 1, max: MAX_REVIEW_ROUNDS })" in body
+    assert "Number.parseInt" not in body
     assert 't("reviewAgain.range"' in body
     # A long wait needs saying before it starts, not after.
     assert 't("reviewAgain.running"' in body

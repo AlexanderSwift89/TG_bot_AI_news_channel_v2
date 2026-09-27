@@ -886,11 +886,11 @@
             <div class="usage-chart-group usage-chart-range">
               <label class="usage-chart-field">
                 <span class="label" data-i18n="usage.chart.from">С</span>
-                <input class="auth-input" id="usageChartFrom" type="datetime-local" step="60" />
+                <input class="auth-input" id="usageChartFrom" type="datetime-local" step="60" min="2024-01-01T00:00" />
               </label>
               <label class="usage-chart-field">
                 <span class="label" data-i18n="usage.chart.to">По</span>
-                <input class="auth-input" id="usageChartTo" type="datetime-local" step="60" />
+                <input class="auth-input" id="usageChartTo" type="datetime-local" step="60" min="2024-01-01T00:00" />
               </label>
               <label class="usage-chart-field">
                 <span class="label" data-i18n="usage.chart.bucket">Агрегация</span>
@@ -968,7 +968,7 @@
             <label class="usage-chart-field"><span class="label" data-i18n="usage.rates.field.price">Цена</span>
               <input class="auth-input" id="usageRatePrice" type="text" inputmode="decimal" maxlength="32" placeholder="1380" /></label>
             <label class="usage-chart-field"><span class="label" data-i18n="usage.rates.field.effectiveFrom">Действует с</span>
-              <input class="auth-input" id="usageRateFrom" type="date" /></label>
+              <input class="auth-input" id="usageRateFrom" type="date" min="2024-01-01" /></label>
             <label class="usage-chart-field usage-rate-note"><span class="label" data-i18n="usage.rates.field.note">Примечание</span>
               <input class="auth-input" id="usageRateNote" type="text" maxlength="200" data-i18n-placeholder="usage.rates.field.notePlaceholder" placeholder="источник цены" /></label>
           </div>

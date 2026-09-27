@@ -574,3 +574,228 @@ def test_a_refused_field_stays_red_while_it_has_the_focus() -> None:
     # Visibility is the `.hidden` class: the stylesheet has no global rule for
     # the attribute, and an author `display` would beat it.
     assert not any("[hidden]" == selector for selectors, _ in rules for selector in selectors)
+
+
+
+# --- whole numbers, prices, date windows (FORMS 9) ------------------------------
+
+
+def _helpers() -> str:
+    """The parsing half of the section: everything before the field refusal,
+    which the handler harnesses below stub to see which field was refused."""
+
+    return fe.function_body(fe.script(), SECTION_START, "// The refusal of one field, under that field")
+
+
+def _run_handlers(prelude: str, slices: list[tuple[str, str]], body: str) -> dict:
+    script = fe.script()
+    return json.loads(fe.run_node(
+        "function t(key, params) { return params ? `${key}:${JSON.stringify(params)}` : key; }\n"
+        "function dateLocale() { return 'ru-RU'; }\n"
+        + _helpers()
+        + prelude
+        + "".join(fe.function_body(script, start, end) for start, end in slices)
+        + "\n(async () => {\n"
+        + body
+        + "\nconsole.log(JSON.stringify(seen));\n})();\n"
+    ))
+
+
+HANDLER_STUBS = r"""
+function control(id, value = "") {
+  const node = { id, value, disabled: false, textContent: "", attrs: {}, focus() {} };
+  node.setAttribute = (key, val) => { node.attrs[key] = String(val); };
+  node.removeAttribute = (key) => { delete node.attrs[key]; };
+  node.classList = { add() {}, remove() {}, toggle() {} };
+  return node;
+}
+const seen = { requests: [], statuses: [], errors: [], invalid: {} };
+function setFieldError(input, message) { seen.errors.push([input.id, message]); }
+function clearFieldError() {}
+function markFieldInvalid(input, invalid) { seen.invalid[input.id] = Boolean(invalid); }
+function showToast() {}
+"""
+
+
+def test_extra_review_cycles_are_a_whole_number() -> None:
+    seen = _run_handlers(
+        HANDLER_STUBS
+        + "const reviewRoundsInput = control('reviewRoundsInput');\n"
+        "const MAX_REVIEW_ROUNDS = 5;\n"
+        "function setReviewStatus(message, isError) { seen.statuses.push([message, Boolean(isError)]); }\n"
+        "async function submitModeration(action, extras) { seen.requests.push([action, extras]); }\n",
+        [("async function runExtraReviewCycles(", "function setEditStatus(")],
+        "reviewRoundsInput.value = '2.5'; await runExtraReviewCycles();\n"
+        "const refused = { ...seen.invalid };\n"
+        "reviewRoundsInput.value = '3'; await runExtraReviewCycles();\n"
+        "seen.refused = refused;\n",
+    )
+
+    # "2.5" went out as 2 through parseInt; now nothing goes out.
+    assert seen["requests"] == [["review", {"rounds": 3}]]
+    assert seen["statuses"][0] == ['reviewAgain.range:{"max":5}', True]
+    assert seen["refused"] == {"reviewRoundsInput": True}
+    assert seen["invalid"] == {"reviewRoundsInput": False}
+
+
+def test_digest_review_cycles_are_a_whole_number() -> None:
+    seen = _run_handlers(
+        HANDLER_STUBS
+        + "const digestReviewRoundsInput = control('digestReviewRoundsInput');\n"
+        "const digestReviewAgainStatus = control('digestReviewAgainStatus');\n"
+        "const MAX_REVIEW_ROUNDS = 5;\n"
+        "async function submitDigestAction(action, extras) { seen.requests.push([action, extras]); }\n",
+        [("async function runExtraDigestReviewCycles(", "async function submitDigestAction(")],
+        "digestReviewRoundsInput.value = '1e1'; await runExtraDigestReviewCycles();\n"
+        "seen.statuses.push(digestReviewAgainStatus.textContent);\n"
+        "digestReviewRoundsInput.value = '5'; await runExtraDigestReviewCycles();\n",
+    )
+
+    assert seen["requests"] == [["review", {"rounds": 5}]]
+    assert seen["statuses"] == ['reviewAgain.range:{"max":5}']
+    assert seen["invalid"] == {"digestReviewRoundsInput": False}
+
+
+def test_the_edit_form_does_not_cut_its_rounds() -> None:
+    body = fe.function_body(fe.script(), "async function saveDraftEdits(", "const touched = [")
+
+    assert "parseIntegerField(config.roundsValue(), { min: 1, max: MAX_REVIEW_ROUNDS })" in body
+    assert "Number.parseInt" not in body
+
+
+def test_the_language_quota_is_a_whole_number() -> None:
+    seen = _run_handlers(
+        HANDLER_STUBS
+        + "const quotaInput = control('quotaInput');\n"
+        "const quotaHint = control('quotaHint');\n"
+        "const MIN_RU_PERCENT = 1;\nconst MAX_RU_PERCENT = 99;\n"
+        "let quotaSaveInFlight = false;\nlet languageQuota = { ru_percent: 50 };\n"
+        "function renderLanguageQuota() {}\nasync function loadPipeline() {}\nasync function loadLanguageQuota() {}\n"
+        "async function apiFetch(url, options) { seen.requests.push([url, JSON.parse(options.body)]); return { ru_percent: 60, en_percent: 40 }; }\n",
+        [("async function saveLanguageQuota(", "async function resetLanguageQuota(")],
+        "quotaInput.value = '50.7'; await saveLanguageQuota();\n"
+        "seen.statuses.push(quotaHint.textContent);\n"
+        "seen.refused = { ...seen.invalid };\n"
+        "quotaInput.value = '60'; await saveLanguageQuota();\n",
+    )
+
+    assert seen["requests"] == [["/api/moderation/quota", {"ru_percent": 60}]]
+    assert seen["statuses"] == ['quota.invalid:{"min":1,"max":99}']
+    assert seen["refused"] == {"quotaInput": True}
+    assert seen["invalid"] == {"quotaInput": False}
+
+
+def test_a_status_line_refusal_only_marks_the_field() -> None:
+    """Where a status line the field is described by already says why, the
+    field is only marked: a second line under it would say it twice."""
+
+    result = _run(
+        """
+const input = el("input", { id: "quotaInput", "aria-describedby": "quotaHint" });
+body.appendChild(el("div", { class: "publish-time-field" }, input));
+markFieldInvalid(input, true);
+const marked = input.getAttribute("aria-invalid");
+markFieldInvalid(input, false);
+console.log(JSON.stringify({ marked, after: input.getAttribute("aria-invalid"),
+  describedBy: input.getAttribute("aria-describedby"), children: body.children[0].children.length }));
+"""
+    )
+    assert result == {"marked": "true", "after": None, "describedBy": "quotaHint", "children": 1}
+
+
+def test_a_tuning_number_reaches_validation_uncut() -> None:
+    script = fe.script()
+    coerce = fe.function_body(script, "function tuningCoerceParam(", "function hydrateTuningDraft(")
+    result = json.loads(fe.run_node(
+        coerce
+        + "console.log(JSON.stringify([tuningCoerceParam({kind: 'int'}, '2.5'),"
+        " tuningCoerceParam({kind: 'float'}, '0.7'), tuningCoerceParam({kind: 'int'}, '3')]));"
+    ))
+    assert result == [2.5, 0.7, 3]
+    assign = fe.function_body(script, "function assignTuningParam(", "function buildTuningParamField(")
+    assert "parseInt(raw" not in assign and "parseFloat(raw" not in assign
+    check = fe.function_body(script, "function validateTuningDraft(", "function writeTuningHint(")
+    assert "!Number.isFinite(number)" in check
+    assert '(spec.kind === "int" && !Number.isInteger(number))' in check
+    assert "markFieldInvalid(node, bad)" in check
+
+
+def test_a_price_is_checked_before_it_is_sent() -> None:
+    prelude = (
+        HANDLER_STUBS
+        + "const USAGE_CUSTOM_MODEL = '__custom__';\nlet usageRatesBusy = false;\n"
+        "const usageRateModel = control('usageRateModel', 'deepseek-v4-flash');\n"
+        "const usageRateModelCustom = control('usageRateModelCustom');\n"
+        "const usageRateProvider = control('usageRateProvider', 'deepseek');\n"
+        "const usageRateUnit = control('usageRateUnit', 'input');\n"
+        "const usageRateWindow = control('usageRateWindow', 'any');\n"
+        "const usageRateCurrency = control('usageRateCurrency', 'USD');\n"
+        "const usageRatePrice = control('usageRatePrice');\n"
+        "const usageRateFromField = control('usageRateFrom', '2026-09-01');\n"
+        "const usageRateNote = control('usageRateNote');\n"
+        "const usageRateHint = control('usageRateHint');\n"
+        "const usageRateSaveBtn = control('usageRateSaveBtn');\n"
+        "function usageDateLabel(value) { return value; }\nasync function loadUsage() {}\n"
+        "async function apiFetch(url, options) { seen.requests.push([url, JSON.parse(options.body).price]); return { repriced: 0 }; }\n"
+    )
+    seen = _run_handlers(
+        prelude,
+        [("async function saveUsageRate(", "usageRatesSyncBtn.addEventListener(")],
+        "usageRatePrice.value = '0,0000001'; await saveUsageRate();\n"
+        "usageRatePrice.value = 'Infinity'; await saveUsageRate();\n"
+        "usageRatePrice.value = '1 380,50'; await saveUsageRate();\n",
+    )
+
+    assert [field for field, _ in seen["errors"]] == ["usageRatePrice", "usageRatePrice"]
+    assert seen["errors"][0][1].startswith("form.error.decimals:")
+    assert seen["errors"][1][1].startswith("form.error.number:")
+    # What goes out is the service's reading of the typed price.
+    assert seen["requests"] == [["/api/moderation/usage/rates", "1380.50"]]
+
+
+# --- the date pickers carry the service's windows -----------------------------
+
+
+def test_the_wall_clock_of_a_zone_is_a_datetime_local_value() -> None:
+    result = _run(
+        "console.log(JSON.stringify(["
+        "wallClockIn('Europe/Moscow', new Date('2026-09-27T12:04:00Z')),"
+        # Midnight is 00, never 24.
+        "wallClockIn('Asia/Vladivostok', new Date('2026-09-27T14:30:00Z')),"
+        "wallClockIn('UTC', new Date('2026-12-31T23:59:00Z')),"
+        # A zone the browser does not know is the browser's own, not a crash.
+        "wallClockIn('Nowhere/Invalid', new Date('2026-09-27T12:04:00Z')).length,"
+        "]));"
+    )
+    assert result == ["2026-09-27T15:04", "2026-09-28T00:30", "2026-12-31T23:59", 16]
+
+
+def test_the_schedule_pickers_offer_the_services_window() -> None:
+    script = fe.script()
+    window = fe.function_body(script, "function applyScheduleWindow(", "function renderSchedule(")
+    for element in ("scheduleAtInput", '"surfaceBulkAt"', '"digestSurfaceBulkAt"'):
+        assert element in window, element
+    assert "FIELD_LIMITS.scheduleDays" in window
+    assert "input.min = min;" in window and "input.max = max;" in window
+    render = fe.function_body(script, "function renderSchedule(", "function setActionBusy(")
+    assert "applyScheduleWindow(timezone || deskTimezone);" in render
+
+
+def test_the_spend_pickers_offer_the_services_window() -> None:
+    from app.api.usage import USAGE_EARLIEST_DAY
+
+    markup = fe.index()
+    for element_id, earliest in (
+        ("usageChartFrom", f"{USAGE_EARLIEST_DAY.isoformat()}T00:00"),
+        ("usageChartTo", f"{USAGE_EARLIEST_DAY.isoformat()}T00:00"),
+        ("usageRateFrom", USAGE_EARLIEST_DAY.isoformat()),
+    ):
+        start = markup.rindex("<", 0, markup.index(f'id="{element_id}"'))
+        tag = markup[start : markup.index(">", start)]
+        assert f'min="{earliest}"' in tag, element_id
+    window = fe.function_body(fe.script(), "function applyUsageDateWindow(", "function applyUsageChartPreset(")
+    # Tomorrow on the desk's clock: the service's own latest moment.
+    assert "usageShiftLocal(usageLocalNow(), { days: 1 })" in window
+    for element in ("usageChartFrom.max", "usageChartTo.max", "usageRateFromField.max"):
+        assert element in window, element
+    assert "applyUsageDateWindow();" in fe.function_body(fe.script(), "async function loadUsage(", "function usageShiftRange(")
