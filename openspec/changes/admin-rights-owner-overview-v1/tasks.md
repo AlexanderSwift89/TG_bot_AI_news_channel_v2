@@ -45,7 +45,7 @@
       Проверка: `tests/test_owner_console_ui.py`.
 - [x] T11. Кабинет: выход сбрасывает `isAdmin` и `hasAccount`. Роль 9.
       Проверка: `tests/test_owner_console_ui.py`, `tests/test_security_ui.py`.
-- [ ] T12. Документы: `05-acceptance-ui.ru.md` §8a, `01-acceptance.md` П-0.2/П-2.2,
+- [x] T12. Документы: `05-acceptance-ui.ru.md` §8a, `01-acceptance.md` П-0.2/П-2.2,
       `06-access-manual-setup.ru.md` (ссылка на контракт, не пересказ), чек-лист, глоссарий,
       `plan-owner-model.md` (матрица изоляции), CHANGELOG, журнал реестра. Роли 4, 13.
       Проверка: `openspec validate --all`.
