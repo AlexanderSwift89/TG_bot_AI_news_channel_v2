@@ -3625,6 +3625,18 @@ a:focus-visible, summary:focus-visible, dialog:focus-visible, [tabindex]:focus-v
   box-shadow: inset 0 0 0 1px var(--md-sys-color-primary);
   outline: none;
 }
+/* A refused field (`setFieldError`, guide §7.2). After the focus rule and with
+   a focused variant: the helper moves the focus into the refused field, and
+   the primary focus colour would otherwise repaint the error the moment it is
+   read. Red is a failure here, as guide §2.4 allows. */
+.auth-input[aria-invalid="true"], textarea[aria-invalid="true"] {
+  border-color: var(--md-sys-color-error);
+}
+.auth-input[aria-invalid="true"]:focus-visible, textarea[aria-invalid="true"]:focus-visible {
+  border-color: var(--md-sys-color-error);
+  box-shadow: inset 0 0 0 1px var(--md-sys-color-error);
+}
+.field-error { color: var(--md-sys-color-error); }
 select.auth-input {
   appearance: none;
   padding-right: 40px;

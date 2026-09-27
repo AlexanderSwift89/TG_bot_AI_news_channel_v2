@@ -152,6 +152,80 @@ apiFetch("/api/moderation/pending").catch((error) => console.log(JSON.stringify(
     assert payload["message"] == "<html>Bad Gateway</html>"
 
 
+def _validation_refusal(detail: list, *, i18n: str = "") -> dict:
+    script = (
+        i18n
+        + _harness(_fetch_returning(422, json.dumps({"detail": detail})))
+        + """
+apiFetch("/api/admin/accounts", { method: "POST" }).catch((error) => console.log(JSON.stringify({
+  isApiError: error instanceof ApiError, status: error.status, message: error.message,
+  fields: error.fields, detail: error.detail, code: error.code, toasts: calls.toasts,
+})));
+"""
+    )
+    return json.loads(fe.run_node(script))
+
+
+def test_a_validation_refusal_reads_as_a_sentence_not_an_object() -> None:
+    """A pydantic 422 carries a list in `detail`. `Error(list)` made its
+    message "[object Object]", which is what an administrator read after
+    inviting the login `ab` (form-input-contracts-v1)."""
+
+    detail = [
+        {"loc": ["body", "login"], "msg": "String should have at least 3 characters", "type": "string_too_short"},
+        {"loc": ["body", "email"], "msg": "String should have at least 3 characters", "type": "string_too_short"},
+        {"loc": ["body", "login"], "msg": "again", "type": "value_error"},
+    ]
+    out = _validation_refusal(
+        detail,
+        i18n="const I18N = { ru: { 'field.login': 'Login', 'field.email': 'E-mail' } };\n",
+    )
+
+    assert out["isApiError"] and out["status"] == 422
+    assert "[object Object]" not in out["message"]
+    assert out["message"] == 'error.validation:{"fields":"field.login, field.email"}'
+    assert out["fields"] == ["login", "email"]
+    # `detail` stays the service's list: the landing page reads it the same way.
+    assert out["detail"] == detail
+    assert out["code"] == ""
+    assert out["toasts"] == []
+
+
+def test_a_refusal_naming_no_known_field_reads_as_the_generic_line() -> None:
+    """The API's identifiers are not the reader's words: a field without a
+    dictionary label is not named, and a malformed body names none at all."""
+
+    unknown = _validation_refusal([{"loc": ["body", "request_id"], "msg": "too long", "type": "string_too_long"}])
+    assert unknown["message"] == "error.validationGeneric"
+    assert unknown["fields"] == ["request_id"]
+
+    malformed = _validation_refusal([{"loc": ["body", 12], "msg": "JSON decode error", "type": "json_invalid"}])
+    assert malformed["message"] == "error.validationGeneric"
+    assert malformed["fields"] == []
+
+    whole_body = _validation_refusal([{"loc": ["body"], "msg": "closing a lead needs a reason", "type": "value_error"}])
+    assert whole_body["fields"] == []
+
+
+def test_the_field_is_the_name_after_the_source_even_for_a_key_or_a_query() -> None:
+    out = _validation_refusal([
+        {"loc": ["body", "config", "chat_id", "[key]"], "msg": "too long", "type": "string_too_long"},
+        {"loc": ["query", "date_from"], "msg": "too long", "type": "string_too_long"},
+        {"loc": ["body", "surface_ids", 0], "msg": "too long", "type": "string_too_long"},
+    ])
+    assert out["fields"] == ["config", "date_from", "surface_ids"]
+
+
+def test_a_coded_refusal_has_no_fields() -> None:
+    script = (
+        _harness(_fetch_returning(422, json.dumps({"detail": "monthly budget must be a number", "code": "budget_invalid"})))
+        + """
+apiFetch("/x", { method: "PUT" }).catch((error) => console.log(JSON.stringify({ fields: error.fields })));
+"""
+    )
+    assert json.loads(fe.run_node(script)) == {"fields": []}
+
+
 def test_the_two_new_keys_exist_in_both_dictionaries() -> None:
     html = fe.document()
     russian = html[html.index("ru: {"):html.index("en: {")]

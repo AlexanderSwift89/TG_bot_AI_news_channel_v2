@@ -520,7 +520,9 @@ function setPostFallback() {
 // What a failed request throws. `message` is still the service's `detail`,
 // so every caller that shows `error.message` reads as before; `status` is
 // what they lost until now -- a 401 of a dead session, a 409 of a state
-// conflict and a 502 of a proxy all arrived as the same string.
+// conflict and a 502 of a proxy all arrived as the same string. `fields`
+// names the fields a validation refusal (a list in `detail`) is about, so a
+// form can put the refusal under the right input (`setFieldError` below).
 class ApiError extends Error {
   constructor(status, detail, payload) {
     const code = payload && typeof payload.code === "string" ? payload.code : "";
@@ -530,6 +532,7 @@ class ApiError extends Error {
     this.detail = detail;
     this.code = code;
     this.payload = payload || {};
+    this.fields = validationFields(detail);
   }
 }
 
@@ -537,8 +540,11 @@ class ApiError extends Error {
 // `code`, stable. What the moderator reads is the dictionary's line for the
 // code; a code the dictionary does not know (or no code at all: the auth
 // routes, a proxy) reads as the detail, exactly as before. Anything that
-// *decides* on an error branches on `code`, never on the text.
+// *decides* on an error branches on `code`, never on the text. A validation
+// refusal has no code and a list for a detail -- `Error(list)` read
+// "[object Object]" -- so it reads as the fields it names.
 function errorMessageFor(code, detail) {
+  if (Array.isArray(detail)) return validationMessage(detail);
   if (!code || typeof I18N === "undefined") return detail;
   const key = "error." + code;
   if (I18N.ru[key] === undefined) return detail;
@@ -611,6 +617,225 @@ async function apiFetch(url, options = {}) {
     throw new ApiError(response.status, payload.detail || payload.raw || `HTTP ${response.status}`, payload);
   }
   return payload;
+}
+
+// --- form fields: limits, parsing, errors ---
+//
+// What every form of the console shares (`form-input-contracts-v1`): the
+// service's field limits, one reading of a typed number, and one way to say
+// "this field was refused" under the field itself. The forms of the other
+// steps (the monthly limit, the invite, the topics, the passwords, the channel
+// showcase) use these; nothing here touches the page until a helper is called.
+
+// The service's bounds, kept once for the whole console. Each entry is pinned
+// to its server constant by `tests/test_form_limits.py`; a form reads its
+// `maxlength` from here instead of carrying its own copy.
+const FIELD_LIMITS = Object.freeze({
+  login: 64,
+  loginMin: 3,
+  email: 320,
+  password: 256,
+  signInPassword: 1024,
+  topicLabel: 80,
+  topicKeyword: 60,
+  topicSlug: 40,
+});
+
+// `auth_accounts.LOGIN_PATTERN`. The service trims and lowercases a login
+// before it matches, so the console does the same: "Editor.One" is a login the
+// service accepts and stores as "editor.one", not a mistake to point at.
+const CONSOLE_LOGIN_PATTERN = /^[a-z0-9._-]{3,64}$/;
+
+function isConsoleLogin(value) {
+  const text = value === null || value === undefined ? "" : String(value);
+  return CONSOLE_LOGIN_PATTERN.test(text.trim().toLowerCase());
+}
+
+// A validation refusal is a list of `{loc, msg, type}`. `loc` starts with
+// where the value came from and names the field next -- the reading of
+// `fieldsFromDetail` in `landing.js`. A malformed body (`["body", 12]`) or a
+// check of the whole body (`["body"]`) names no field.
+const VALIDATION_SOURCES = ["body", "query", "path", "header", "cookie"];
+
+function validationFields(detail) {
+  const names = [];
+  if (!Array.isArray(detail)) return names;
+  detail.forEach((item) => {
+    const loc = item && Array.isArray(item.loc) ? item.loc : [];
+    const name = VALIDATION_SOURCES.includes(loc[0]) ? loc[1] : loc[0];
+    if (typeof name === "string" && name && !names.includes(name)) names.push(name);
+  });
+  return names;
+}
+
+// `comment_text` and `monthly_budget_rub` are the API's words, not the
+// reader's: a field is named only when the dictionary has a label for it, and
+// a refusal that names none reads as the generic line.
+function validationMessage(detail) {
+  const labels = validationFields(detail)
+    .filter((name) => typeof I18N !== "undefined" && I18N.ru["field." + name] !== undefined)
+    .map((name) => t("field." + name));
+  if (!labels.length) return t("error.validationGeneric");
+  return t("error.validation", { fields: labels.join(", ") });
+}
+
+// A number as a person types it: grouping spaces (plain, no-break, thin --
+// `\s` covers them), one currency sign before or after, a comma or a dot.
+// Refused with a reason, never rounded. The value is a string, so a sum is
+// never pushed through a double; `Number` only compares it with the bounds.
+// Zeros at the end of a fraction are not precision -- the budget answers
+// "1500.000000" -- so they are dropped before the count, as on the server.
+function parseDecimalField(raw, { fraction = 2, min = null, max = null } = {}) {
+  const text = String(raw === null || raw === undefined ? "" : raw)
+    .replace(/\s+/g, "")
+    .replace(/^[₽$]/, "")
+    .replace(/[₽$]$/, "");
+  if (!text) return { ok: false, error: "empty" };
+  const match = /^(-?)([0-9]+)(?:[.,]([0-9]+))?$/.exec(text);
+  if (!match) return { ok: false, error: "number" };
+  let decimals = match[3] || "";
+  if (decimals.length > fraction) decimals = decimals.replace(/0+$/, "");
+  if (decimals.length > fraction) return { ok: false, error: "decimals" };
+  const whole = match[2].replace(/^0+(?=[0-9])/, "");
+  const value = `${match[1]}${decimals ? `${whole}.${decimals}` : whole}`;
+  // A minus in a field that starts at zero is out of range, "-0" included:
+  // the service refuses it as negative rather than reading it as zero.
+  if (match[1] && min !== null && min >= 0) return { ok: false, error: "range" };
+  const amount = Number(value);
+  if ((min !== null && amount < min) || (max !== null && amount > max)) {
+    return { ok: false, error: "range" };
+  }
+  return { ok: true, value };
+}
+
+// A whole number: digits only, so "2.5" and "1e1" are refused instead of
+// being cut to 2 and 1 the way `parseInt` did.
+function parseIntegerField(raw, { min = null, max = null } = {}) {
+  const text = String(raw === null || raw === undefined ? "" : raw).trim();
+  if (!text) return { ok: false, error: "empty" };
+  if (!/^[0-9]+$/.test(text)) return { ok: false, error: "integer" };
+  const value = Number(text);
+  if ((min !== null && value < min) || (max !== null && value > max)) {
+    return { ok: false, error: "range" };
+  }
+  return { ok: true, value };
+}
+
+// "300.505000" -> { whole: "300", cents: "51" }: half up on the third
+// decimal, carried into the whole part, all on the digit string.
+function kopecksOf(fixed) {
+  const text = fixed === null || fixed === undefined ? "" : String(fixed).trim();
+  const match = /^(-?)([0-9]+)(?:\.([0-9]+))?$/.exec(text);
+  if (!match) return null;
+  const decimals = match[3] || "";
+  let digits = match[2] + decimals.padEnd(2, "0").slice(0, 2);
+  if (decimals.length > 2 && decimals[2] >= "5") {
+    const chars = digits.split("");
+    let index = chars.length - 1;
+    while (index >= 0 && chars[index] === "9") {
+      chars[index] = "0";
+      index -= 1;
+    }
+    if (index < 0) chars.unshift("1");
+    else chars[index] = String(Number(chars[index]) + 1);
+    digits = chars.join("");
+  }
+  const whole = digits.slice(0, -2).replace(/^0+(?=[0-9])/, "");
+  const cents = digits.slice(-2);
+  const sign = match[1] && /[1-9]/.test(whole + cents) ? "-" : "";
+  return { sign, whole, cents };
+}
+
+function decimalSeparator(locale) {
+  try {
+    const part = new Intl.NumberFormat(locale).formatToParts(1.1).find((item) => item.type === "decimal");
+    return part ? part.value : ".";
+  } catch (_) {
+    return ".";
+  }
+}
+
+// A sum the API gives as fixed point, put back into a field to the kopeck in
+// the reader's notation: "300.505000" -> "300,51". Nothing is grouped, so the
+// value reads back through `parseDecimalField` in either language.
+function moneyInputValue(fixed, locale) {
+  const kopecks = kopecksOf(fixed);
+  if (!kopecks) return "";
+  const separator = decimalSeparator(locale || dateLocale());
+  return `${kopecks.sign}${kopecks.whole}${separator}${kopecks.cents}`;
+}
+
+// The sentence for a `parse*Field` refusal: `form.error.<error>`.
+function fieldProblem(error, params) {
+  return t("form.error." + error, params);
+}
+
+// The refusal of one field, under that field: a `.md-field__support` line
+// after the input inside its wrapper, `aria-invalid`, and the line's id added
+// to `aria-describedby` next to the hint already there -- never replacing it.
+// A wrapper that is a `<label>` gets the line after it: inside, the line would
+// become part of the field's name. Visibility is the `.hidden` class, not the
+// attribute: the stylesheet has no global rule for `[hidden]`, and an author
+// `display` beats it. The field takes the focus unless told not to, so a
+// refusal that arrives after an await is read out, not only drawn.
+const FIELD_ERROR_WRAPPERS = ".auth-field, .publish-time-unit, .publish-time-field, .review-field, label";
+let fieldErrorSerial = 0;
+
+function fieldDescribedBy(input) {
+  return String(input.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean);
+}
+
+function fieldErrorNode(input) {
+  if (!input.id) {
+    do {
+      fieldErrorSerial += 1;
+    } while (document.getElementById(`field-${fieldErrorSerial}`));
+    input.id = `field-${fieldErrorSerial}`;
+  }
+  const id = `${input.id}Error`;
+  let node = document.getElementById(id);
+  if (node) return node;
+  node = document.createElement("p");
+  node.className = "md-field__support field-error hidden";
+  node.id = id;
+  const wrapper = input.closest(FIELD_ERROR_WRAPPERS);
+  if (!wrapper) input.after(node);
+  else if (wrapper.tagName === "LABEL") wrapper.after(node);
+  else wrapper.appendChild(node);
+  return node;
+}
+
+function setFieldError(input, message, { focus = true } = {}) {
+  if (!input) return null;
+  const node = fieldErrorNode(input);
+  node.textContent = message;
+  node.classList.remove("hidden");
+  input.setAttribute("aria-invalid", "true");
+  const tokens = fieldDescribedBy(input);
+  if (!tokens.includes(node.id)) tokens.push(node.id);
+  input.setAttribute("aria-describedby", tokens.join(" "));
+  if (focus && typeof input.focus === "function") input.focus();
+  return node;
+}
+
+function clearFieldError(input) {
+  if (!input) return;
+  input.removeAttribute("aria-invalid");
+  if (!input.id) return;
+  const id = `${input.id}Error`;
+  const tokens = fieldDescribedBy(input).filter((token) => token !== id);
+  if (tokens.length) input.setAttribute("aria-describedby", tokens.join(" "));
+  else input.removeAttribute("aria-describedby");
+  const node = document.getElementById(id);
+  if (node) {
+    node.classList.add("hidden");
+    node.textContent = "";
+  }
+}
+
+function clearFieldErrors(root) {
+  if (!root) return;
+  root.querySelectorAll('[aria-invalid="true"]').forEach((input) => clearFieldError(input));
 }
 
 function formatDate(value) {

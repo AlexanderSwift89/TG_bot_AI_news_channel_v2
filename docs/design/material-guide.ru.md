@@ -214,6 +214,14 @@ long 500 мс (смена вкладки, диалог). Кривые: `standard
 — `body-small`, для ошибки — `error` и `aria-describedby`. `<select>` — тот же контур
 с шевроном (`md-select`). `<input type="date|datetime-local|number">` — тот же контур.
 
+Отказ поля показывает `setFieldError` (`app.js`, раздел «form fields»): строка
+`md-field__support field-error` под полем внутри его обёртки (после обёртки, если это
+`<label>`), `aria-invalid="true"`, контур `error` — и в фокусе тоже, потому что помощник
+переводит фокус в поле. Id строки дописывается в `aria-describedby` рядом с id подсказки, а
+`clearFieldError` при исправлении убирает только его. Отказ сервера списком pydantic читается
+как `error.validation` с названиями полей из словаря (`field.<имя>`), а не как «[object Object]».
+Правила разбора и пределы полей — `form-input-contracts-v1`.
+
 ### 7.3 Переключатели
 
 `md-switch` — для булевых настроек, которые действуют сразу или сохраняются вместе с

@@ -23,7 +23,7 @@
       Проверка: `tests/test_usage_rates_sync.py` (функция и `POST /api/moderation/usage/rates` с
       `Infinity` → 422 без строки и события), `tests/test_generation_profile.py` (`NaN`, `inf`, целое
       из 400 цифр; сырой JSON `NaN` через API → 422, профиль читается).
-- [ ] T3. FORMS 5 — `feat(console)`: помощники раздела «form fields» (`ApiError.fields`,
+- [x] T3. FORMS 5 — `feat(console)`: помощники раздела «form fields» (`ApiError.fields`,
       `error.validation`, `setFieldError`/`clearFieldError`, `parseDecimalField`, `parseIntegerField`,
       `moneyInputValue`, `FIELD_LIMITS`, `CONSOLE_LOGIN_PATTERN`), словарь RU/EN, стиль ошибки поля.
       Роль 9. Проверка: `tests/test_api_error_ui.py`, новые `tests/test_form_fields_ui.py`,
