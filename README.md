@@ -210,8 +210,9 @@ grants them rights.
 
 - **Accounts live in SQLite.** `MODERATOR_LOGIN` and `MODERATOR_PASSWORD_HASH` seed the first one
   and are then ignored. Generate a hash with
-  `python -m app.manage_moderator hash-password` (in production:
-  `docker compose exec api python -m app.manage_moderator hash-password`).
+  `python -m app.manage_moderator hash-password` (in production, on the VM:
+  `cd /opt/signal-desk && docker compose --env-file .release.env -f compose.production.yml exec api python -m app.manage_moderator hash-password`;
+  the bare `docker compose exec api …` works only with the local `docker-compose.yml`).
 - **Sessions are revocable.** The cookie keeps its HMAC envelope but now references a row, so
   signing out, changing a password or disabling an account closes access immediately instead of
   waiting out the TTL. Cookies issued by the previous format are not accepted, so everyone signs
@@ -244,7 +245,7 @@ grants them rights.
   on its request, and every editorial route requires the `moderator` permission rather than just
   a session.
 - Locked out? `X-Moderator-Token` still reaches the operations endpoints (`/ops/*`, the reads, `reject`/`reopen`/`regenerate`), and
-  `docker compose exec api python -m app.manage_moderator hash-password` prints the hash for
+  `hash-password` in the `api` container (the production command above) prints the hash for
   `MODERATOR_PASSWORD_HASH` that the `.env` re-seed uses.
 
 Everything that has to be set by hand — the administrator's password hash, the Postbox

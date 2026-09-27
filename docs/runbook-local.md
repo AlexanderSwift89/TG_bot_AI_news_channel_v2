@@ -1209,7 +1209,9 @@ Generate a password hash with:
 python -m app.manage_moderator hash-password
 ```
 
-In the container: `docker compose exec api python -m app.manage_moderator hash-password`.
+In the container of the local `docker-compose.yml`: `docker compose exec api python -m
+app.manage_moderator hash-password`. On the production VM the command names the production
+compose file: `docs/deployment/deployment-guide.ru.md`, «Доступ, аудит и восстановление».
 The password is read from the terminal or stdin, never from command-line arguments -- those are
 visible in `ps` and land in shell history.
 

@@ -708,3 +708,34 @@ def test_documented_operator_commands_name_the_package_module() -> None:
         if "scripts.manage_moderator" in path.read_text(encoding="utf-8")
     ]
     assert stale == []
+
+
+PRODUCTION_OPERATOR_COMMAND = (
+    "cd /opt/signal-desk && docker compose --env-file .release.env -f compose.production.yml "
+    "exec api python -m app.manage_moderator"
+)
+
+
+def test_production_documents_run_the_operator_cli_with_the_production_compose_file() -> None:
+    """`/opt/signal-desk` holds `compose.production.yml` and `.release.env` only.
+
+    A bare `docker compose exec api ...` there answers "no configuration file
+    provided", so the break-glass command an operator copies from a
+    deployment document must name both, as every operator script does
+    (`deploy/deploy-backend.sh`). The bare form belongs to the local
+    `docker-compose.yml` alone.
+    """
+
+    documents = sorted((ROOT / "docs" / "deployment").glob("*.md"))
+    bare = re.compile(r"docker compose exec[^\n`]*app\.manage_moderator")
+    stale = [
+        str(path.relative_to(ROOT))
+        for path in documents
+        if bare.search(path.read_text(encoding="utf-8"))
+    ]
+    assert stale == []
+    for name in ("06-access-manual-setup.ru.md", "deployment-guide.ru.md"):
+        text = (ROOT / "docs" / "deployment" / name).read_text(encoding="utf-8")
+        assert PRODUCTION_OPERATOR_COMMAND in text, name
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert PRODUCTION_OPERATOR_COMMAND in readme

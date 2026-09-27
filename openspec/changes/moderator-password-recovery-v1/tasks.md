@@ -47,7 +47,8 @@
       создаётся, нет параметра пароля, `--no-notify`).
 - [ ] T8. Деплой R1 (GitHub Actions `deploy-production` → Yandex Cloud) с выключенным флагом:
       `GET /api/auth/session` — `password_reset: false`; `POST /api/auth/password/forgot` — `404`;
-      `docker compose exec api python -m app.manage_moderator reset-password --help` работает.
+      `cd /opt/signal-desk && docker compose --env-file .release.env -f compose.production.yml exec api python -m app.manage_moderator reset-password --help`
+      работает.
       Проверка: смоук деплоя зелёный; `/readyz` отвечает; журнал не изменился.
 - [ ] T9. `fix(site)`: скрипт в `<head>` `index.html` до счётчика Метрики снимает `#reset=…` с
       адреса в `window.__passwordResetFragment`. Проверка: `tests/test_password_reset_ui.py`

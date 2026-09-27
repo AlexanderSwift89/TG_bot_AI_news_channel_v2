@@ -9,8 +9,9 @@
 
 Пункт 10 очереди `docs/platform/00-registry.md`; команды — `docs/deployment/06-access-manual-setup.ru.md` §8.
 
-- **Оператору.** Аварийный CLI теперь часть пакета и запускается в контейнере:
-  `docker compose exec api python -m app.manage_moderator hash-password`. Прежняя команда
+- **Оператору.** Аварийный CLI теперь часть пакета и запускается в контейнере; на ВМ —
+  `cd /opt/signal-desk && docker compose --env-file .release.env -f compose.production.yml exec api python -m app.manage_moderator hash-password`
+  (короткая форма `docker compose exec api …` — только для локального `docker-compose.yml`). Прежняя команда
   `python -m scripts.manage_moderator` на проде не работала: образ не несёт каталог `scripts/`.
   Локально она продолжает работать — `scripts/manage_moderator.py` передаёт вызов пакету.
 

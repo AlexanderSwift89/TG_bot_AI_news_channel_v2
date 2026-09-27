@@ -1151,7 +1151,16 @@ sudo chown -R 10001:10001 /opt/signal-desk/data
 python -m app.manage_moderator hash-password
 ```
 
-В контейнере: `docker compose exec api python -m app.manage_moderator hash-password`.
+На ВМ, в контейнере `api`:
+
+```bash
+cd /opt/signal-desk && docker compose --env-file .release.env -f compose.production.yml exec api python -m app.manage_moderator hash-password
+```
+
+Файл compose и `.release.env` названы явно, как в `deploy/*.sh`: в `/opt/signal-desk` нет
+`docker-compose.yml`, и короткая форма `docker compose exec api …` там отвечает «no configuration
+file provided». Короткая форма — только для локального `docker-compose.yml`.
+
 Пароль читается из терминала или stdin, но никогда из аргументов командной строки — они видны
 в `ps` и попадают в историю оболочки.
 
@@ -1174,7 +1183,7 @@ python -m app.manage_moderator hash-password
 2. `MODERATOR_BOOTSTRAP_RESET=true` при старте пересевает учётку из `.env` и завершает её
    сессии. В production валидатор конфигурации этот флаг отвергает, поэтому его применение —
    осознанный двухшаговый манёвр.
-3. `docker compose exec api python -m app.manage_moderator hash-password` даёт хеш для
+3. Команда `hash-password` на ВМ (выше, в полной форме с `compose.production.yml`) даёт хеш для
    `MODERATOR_PASSWORD_HASH`, с которым работает пересев из п. 2.
 
 **Смена адреса администратора:**

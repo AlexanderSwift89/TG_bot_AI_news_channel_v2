@@ -1234,7 +1234,9 @@ docker compose down --remove-orphans
 python -m app.manage_moderator hash-password
 ```
 
-В контейнере: `docker compose exec api python -m app.manage_moderator hash-password`.
+В контейнере локального `docker-compose.yml`: `docker compose exec api python -m
+app.manage_moderator hash-password`. На продовой ВМ команда называет продовый файл compose:
+`docs/deployment/deployment-guide.ru.md`, «Доступ, аудит и восстановление».
 Пароль читается из терминала или stdin, но никогда из аргументов командной строки — они видны
 в `ps` и попадают в историю оболочки.
 

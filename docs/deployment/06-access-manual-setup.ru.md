@@ -36,10 +36,11 @@ MODERATOR_PASSWORD_HASH=<результат команды ниже>
 ADMIN_EMAIL=<адрес администратора>
 ```
 
-Хеш получается командой на сервере:
+Хеш получается командой на ВМ — с продовым файлом compose и `.release.env`, как в скриптах
+`deploy/*.sh` (почему — `deployment-guide.ru.md`, «Доступ, аудит и восстановление»):
 
 ```bash
-docker compose exec api python -m app.manage_moderator hash-password
+cd /opt/signal-desk && docker compose --env-file .release.env -f compose.production.yml exec api python -m app.manage_moderator hash-password
 ```
 
 Пароль вводится в приглашении и **никогда не передаётся аргументом командной строки** — там он
@@ -258,7 +259,7 @@ curl -s https://ainewsdesk.ru/runtime-config.js
 **2. CLI на сервере.**
 
 ```bash
-docker compose exec api python -m app.manage_moderator hash-password
+cd /opt/signal-desk && docker compose --env-file .release.env -f compose.production.yml exec api python -m app.manage_moderator hash-password
 ```
 
 Полученный хеш подставляется в `MODERATOR_PASSWORD_HASH`, дальше — способ 3.
