@@ -5,11 +5,11 @@
 
 ## Сервер
 
-- [ ] T1. Промпт обложки называет тему: `_generate_image_prompt_via_llm` и `_build_image_prompt`
+- [x] T1. Промпт обложки называет тему: `_generate_image_prompt_via_llm` и `_build_image_prompt`
       получают `topic_label(topic)` вместо идентификатора.
       Проверка: `tests/test_topic_rename.py` (промпт арт-директора, локальный промпт, обложка
       дайджеста) — тесты красные до правки.
-- [ ] T2. Рубрика черновика: `TopicSnapshot`, `topic_snapshot()` и правило разрешения рубрики в
+- [x] T2. Рубрика черновика: `TopicSnapshot`, `topic_snapshot()` и правило разрешения рубрики в
       `app/topic_plan.py`; ключ `topic_keywords_json` в `app/material.py`;
       `ContentGenerator.pinned_topic()`; перегенерация, раунды редактуры и обложка черновика идут
       под его рубрикой; новые черновики записывают `topic_keywords_json`.
