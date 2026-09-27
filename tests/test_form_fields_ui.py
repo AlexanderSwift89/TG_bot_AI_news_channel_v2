@@ -289,6 +289,87 @@ def test_the_login_pattern_is_the_services() -> None:
     assert source == LOGIN_PATTERN.pattern
 
 
+# The two forms that send a new login: the invite and the credentials change.
+# `ab` used to reach the service and come back as a 422 the reader could not
+# place; now it is refused under the field and nothing is sent.
+LOGIN_FORMS = r"""
+function control(id, value = "") {
+  return { id, value, disabled: false, focus() {} };
+}
+const adminInviteLogin = control("adminInviteLogin");
+const adminInviteEmail = control("adminInviteEmail", "editor@example.test");
+const adminInviteRole = control("adminInviteRole", "moderator");
+const adminInviteBtn = control("adminInviteBtn");
+const adminInviteHint = control("adminInviteHint");
+const securityCurrentPassword = control("securityCurrentPassword", "old password here");
+const securityNewLogin = control("securityNewLogin");
+const securityNewPassword = control("securityNewPassword");
+const securityNewPasswordRepeat = control("securityNewPasswordRepeat");
+const securityCredentialsSendBtn = control("securityCredentialsSendBtn");
+const securityCredentialsHint = control("securityCredentialsHint");
+const securityCredentialsCodeInput = control("securityCredentialsCodeInput");
+const seen = { requests: [], errors: [] };
+let credentialsChallenge = null;
+function setFieldError(input, message) { seen.errors.push([input.id, message]); }
+function clearFieldError() {}
+function showToast() {}
+function renderSecurityCredentials() {}
+async function loadAdminAccounts() {}
+async function apiFetch(url, options) {
+  seen.requests.push([url, JSON.parse(options.body)]);
+  return { destination_masked: "e***@example.test", challenge_id: "c1" };
+}
+"""
+
+
+def _login_forms(body: str) -> dict:
+    """The two handlers with the parsing half of the helpers (the field refusal
+    itself is stubbed, so the test sees which field was refused and why)."""
+
+    script = fe.script()
+    return json.loads(fe.run_node(
+        "function t(key, params) { return params ? `${key}:${JSON.stringify(params)}` : key; }\n"
+        + fe.function_body(script, SECTION_START, "// The refusal of one field, under that field")
+        + LOGIN_FORMS
+        + fe.function_body(script, "async function sendCredentialsCode(", "async function confirmCredentialsCode(")
+        + fe.function_body(script, "async function inviteAccount(", "async function startYandexHandshake(")
+        + "\n(async () => {\n"
+        + body
+        + "\nconsole.log(JSON.stringify(seen));\n})();\n"
+    ))
+
+
+def test_an_invite_with_a_login_the_service_refuses_is_not_sent() -> None:
+    seen = _login_forms(
+        "adminInviteLogin.value = 'ab'; await inviteAccount();\n"
+        "adminInviteLogin.value = 'ivan petrov'; await inviteAccount();\n"
+        "adminInviteLogin.value = 'Editor.One'; await inviteAccount();\n"
+    )
+
+    assert seen["errors"] == [["adminInviteLogin", "form.error.login"], ["adminInviteLogin", "form.error.login"]]
+    # The service lowercases a login before it checks it; the console sends
+    # what was typed and lets the service store it.
+    assert [url for url, _ in seen["requests"]] == ["/api/admin/accounts"]
+    assert seen["requests"][0][1]["login"] == "Editor.One"
+
+
+def test_a_new_login_the_service_refuses_is_not_sent() -> None:
+    seen = _login_forms(
+        "securityNewLogin.value = 'ivan petrov'; await sendCredentialsCode();\n"
+        "securityNewLogin.value = 'ivan.petrov'; await sendCredentialsCode();\n"
+    )
+
+    assert seen["errors"] == [["securityNewLogin", "form.error.login"]]
+    assert [url for url, _ in seen["requests"]] == ["/api/security/credentials/start"]
+    assert seen["requests"][0][1]["new_login"] == "ivan.petrov"
+
+
+def test_editing_a_refused_login_clears_its_error() -> None:
+    script = fe.app_js()
+    for element in ("adminInviteLogin", "securityNewLogin"):
+        assert f'{element}.addEventListener("input", () => clearFieldError({element}));' in script, element
+
+
 # --- setFieldError / clearFieldError ------------------------------------------
 
 

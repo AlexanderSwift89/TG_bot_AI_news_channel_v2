@@ -36,7 +36,7 @@
 - [x] T5. FORMS 7 — `feat(console)`: форма лимита и курса — две формы в `#usageBudgetAdmin`,
       `inputmode=decimal`, подсказка с примером, ошибка под полем, копейки в поле и в карточке. Роль 9.
       Проверка: `tests/test_owner_console_ui.py`, `tests/test_form_limits.py`, снимки id и ключей словаря.
-- [ ] T6. FORMS 8 — `feat(console)`: `maxlength` каждого текстового поля равен серверному пределу;
+- [x] T6. FORMS 8 — `feat(console)`: `maxlength` каждого текстового поля равен серверному пределу;
       гейт полноты в `tests/test_form_limits.py` с единственным исключением `autocomplete="new-password"`;
       правило логина под полем. Роль 9, проверка — роль 12.
 - [ ] T7. FORMS 9 — `fix(console)`: `parseIntegerField` вместо `parseInt` (квота, раунды), проверка

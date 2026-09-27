@@ -655,6 +655,9 @@ const FIELD_LIMITS = Object.freeze({
   fxMin: 1,
   fxMax: 1000,
   fxFraction: 4,
+  // A channel's settings and secrets (`app/api/surfaces.py`).
+  surfaceConfig: 2048,
+  surfaceSecret: 4096,
 });
 
 // `auth_accounts.LOGIN_PATTERN`. The service trims and lowercases a login
@@ -3325,6 +3328,7 @@ function openSurfaceAccountDialog(kind, account) {
     input.type = field.secret ? "password" : "text";
     input.autocomplete = "off";
     input.spellcheck = false;
+    input.maxLength = field.secret ? FIELD_LIMITS.surfaceSecret : FIELD_LIMITS.surfaceConfig;
     input.placeholder = field.placeholder || "";
     if (!field.secret && account) {
       input.value = (account.config || {})[field.name] || "";
@@ -5159,6 +5163,10 @@ async function sendCredentialsCode() {
     securityCredentialsHint.textContent = t("security.nothingToChange");
     return;
   }
+  if (newLogin && !isConsoleLogin(newLogin)) {
+    setFieldError(securityNewLogin, t("form.error.login"));
+    return;
+  }
   // Checked here as well as by length on the server: a typo repeated into
   // both fields is the one mistake the server cannot catch.
   if (newPassword && newPassword !== securityNewPasswordRepeat.value) {
@@ -5694,6 +5702,13 @@ async function inviteAccount() {
   const email = adminInviteEmail.value.trim();
   if (!login || !email) {
     adminInviteHint.textContent = t("admin.inviteIncomplete");
+    return;
+  }
+  // The service's rule, checked the way the service reads a login (trimmed,
+  // lowercased): "ab" used to go out and come back as a refusal nobody could
+  // place. What was typed is sent as is; the service stores it lowercased.
+  if (!isConsoleLogin(login)) {
+    setFieldError(adminInviteLogin, t("form.error.login"));
     return;
   }
   adminInviteBtn.disabled = true;
@@ -7295,7 +7310,9 @@ function topicsEditable() {
   return isModeratorAuthorized && !ownerScopeIsAll() && !topicsSaveInFlight;
 }
 
-function buildTopicField(labelKey, value, placeholderKey, onInput, describedBy = "") {
+// `maxLength` is the service's bound on the value (`FIELD_LIMITS`); the
+// keywords are a comma list bounded word by word, so they pass none.
+function buildTopicField(labelKey, value, placeholderKey, onInput, describedBy = "", maxLength = 0) {
   const field = document.createElement("div");
   field.className = "topic-field";
   const label = document.createElement("label");
@@ -7304,6 +7321,7 @@ function buildTopicField(labelKey, value, placeholderKey, onInput, describedBy =
   const input = document.createElement("input");
   input.className = "auth-input";
   input.type = "text";
+  if (maxLength) input.maxLength = maxLength;
   input.value = value || "";
   if (placeholderKey) input.placeholder = t(placeholderKey);
   input.disabled = !topicsEditable();
@@ -7350,11 +7368,11 @@ function renderTopicRows() {
       setTopicRowSlug(row, derivedTopicSlug(row, value));
       note.sync();
       renderTopicSchedule();
-    }, note.node.id));
+    }, note.node.id, FIELD_LIMITS.topicLabel));
     fields.appendChild(buildTopicField("topics.nameEn", row.label_en, "topics.nameEnPlaceholder", (value) => {
       row.label_en = value;
       renderTopicSchedule();
-    }));
+    }, "", FIELD_LIMITS.topicLabel));
     const keywords = buildTopicField("topics.keywords", row.keywords.join(", "), null, (value) => {
       row.keywords = value.split(",").map((word) => word.trim()).filter(Boolean);
     });
@@ -10562,6 +10580,7 @@ authForm.addEventListener("submit", async (event) => {
 
 accessRequestBtn.addEventListener("click", requestAccess);
 adminInviteBtn.addEventListener("click", inviteAccount);
+adminInviteLogin.addEventListener("input", () => clearFieldError(adminInviteLogin));
 toggleRegisterBtn.addEventListener("click", () => {
   resetLoginCodeStep();
   loginInput.readOnly = false;
@@ -10583,6 +10602,7 @@ securityEmailSendBtn.addEventListener("click", sendEmailCode);
 securityEmailConfirmBtn.addEventListener("click", confirmEmailCode);
 securityTwoFactorToggle.addEventListener("change", toggleTwoFactor);
 securityCredentialsSendBtn.addEventListener("click", sendCredentialsCode);
+securityNewLogin.addEventListener("input", () => clearFieldError(securityNewLogin));
 securityCredentialsConfirmBtn.addEventListener("click", confirmCredentialsCode);
 
 securityEventTypeSelect.addEventListener("change", () => loadSecurityEvents());

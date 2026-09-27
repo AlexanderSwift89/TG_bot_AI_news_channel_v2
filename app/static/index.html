@@ -193,7 +193,7 @@
           </div>
         </details>
         <label for="comment" class="label" data-i18n="common.note">Moderator note (optional)</label>
-        <textarea id="comment" data-i18n-placeholder="desk.notePlaceholder" placeholder="For example: paragraph 2 sounds too promotional."></textarea>
+        <textarea id="comment" maxlength="4000" data-i18n-placeholder="desk.notePlaceholder" placeholder="For example: paragraph 2 sounds too promotional."></textarea>
 
         <div class="buttons">
           <div class="button-group" role="group" data-i18n-aria="desk.groupDecision" aria-label="Decision">
@@ -225,27 +225,27 @@
           <div class="edit-group" role="group" data-i18n-aria="edit.group" aria-label="Draft corrections">
             <div class="edit-field">
               <label class="label" for="editBodyRu" data-i18n="edit.bodyRu">Текст поста (RU)</label>
-              <textarea class="edit-body" id="editBodyRu" data-i18n-placeholder="edit.bodyRuPlaceholder"
+              <textarea class="edit-body" id="editBodyRu" maxlength="20000" data-i18n-placeholder="edit.bodyRuPlaceholder"
                         placeholder="Заголовок отдельной строкой, далее блоки через пустую строку."></textarea>
             </div>
             <div class="edit-field">
               <label class="label" for="editBodyEn" data-i18n="edit.bodyEn">Текст поста (EN)</label>
-              <textarea class="edit-body" id="editBodyEn" data-i18n-placeholder="edit.bodyEnPlaceholder"
+              <textarea class="edit-body" id="editBodyEn" maxlength="20000" data-i18n-placeholder="edit.bodyEnPlaceholder"
                         placeholder="Оставьте пустым, чтобы пересобрать перевод автоматически."></textarea>
             </div>
             <div class="edit-field">
               <label class="label" for="editTextGuidance" data-i18n="edit.textGuidance">Рекомендации по тексту</label>
-              <textarea id="editTextGuidance" data-i18n-placeholder="edit.textGuidancePlaceholder"
+              <textarea id="editTextGuidance" maxlength="4000" data-i18n-placeholder="edit.textGuidancePlaceholder"
                         placeholder="Например: убрать оценочные формулировки, добавить цифры по рынку РФ."></textarea>
             </div>
             <div class="edit-field">
               <label class="label" for="editImageGuidance" data-i18n="edit.imageGuidance">Рекомендации по обложке</label>
-              <textarea id="editImageGuidance" data-i18n-placeholder="edit.imageGuidancePlaceholder"
+              <textarea id="editImageGuidance" maxlength="4000" data-i18n-placeholder="edit.imageGuidancePlaceholder"
                         placeholder="Например: холодная палитра, крупный план, без людей."></textarea>
             </div>
             <div class="edit-field">
               <label class="label" for="editImagePrompt" data-i18n="edit.imagePrompt">Промпт изображения</label>
-              <textarea id="editImagePrompt" data-i18n-placeholder="edit.imagePromptPlaceholder"
+              <textarea id="editImagePrompt" maxlength="4000" data-i18n-placeholder="edit.imagePromptPlaceholder"
                         placeholder="Пустое поле — промпт пишет арт-директор-модель."></textarea>
             </div>
             <div class="edit-toggles">
@@ -489,7 +489,7 @@
           </div>
         </details>
         <label for="digestComment" class="label" data-i18n="common.note">Moderator note (optional)</label>
-        <textarea id="digestComment" data-i18n-placeholder="digest.notePlaceholder" placeholder="For example: clarify the weekly conclusion."></textarea>
+        <textarea id="digestComment" maxlength="4000" data-i18n-placeholder="digest.notePlaceholder" placeholder="For example: clarify the weekly conclusion."></textarea>
 
         <div class="buttons">
           <div class="button-group" role="group" data-i18n-aria="digest.groupDecision" aria-label="Digest decision">
@@ -521,27 +521,27 @@
           <div class="edit-group" role="group" data-i18n-aria="digest.editGroup" aria-label="Digest corrections">
             <div class="edit-field">
               <label class="label" for="digestEditBodyRu" data-i18n="digest.bodyRu">Текст дайджеста (RU)</label>
-              <textarea class="edit-body" id="digestEditBodyRu" data-i18n-placeholder="edit.bodyRuPlaceholder"
+              <textarea class="edit-body" id="digestEditBodyRu" maxlength="20000" data-i18n-placeholder="edit.bodyRuPlaceholder"
                         placeholder="Заголовок отдельной строкой, далее блоки через пустую строку."></textarea>
             </div>
             <div class="edit-field">
               <label class="label" for="digestEditBodyEn" data-i18n="digest.bodyEn">Текст дайджеста (EN)</label>
-              <textarea class="edit-body" id="digestEditBodyEn" data-i18n-placeholder="edit.bodyEnPlaceholder"
+              <textarea class="edit-body" id="digestEditBodyEn" maxlength="20000" data-i18n-placeholder="edit.bodyEnPlaceholder"
                         placeholder="Оставьте пустым, чтобы пересобрать перевод автоматически."></textarea>
             </div>
             <div class="edit-field">
               <label class="label" for="digestEditTextGuidance" data-i18n="edit.textGuidance">Рекомендации по тексту</label>
-              <textarea id="digestEditTextGuidance" data-i18n-placeholder="edit.textGuidancePlaceholder"
+              <textarea id="digestEditTextGuidance" maxlength="4000" data-i18n-placeholder="edit.textGuidancePlaceholder"
                         placeholder="Например: убрать оценочные формулировки, добавить цифры по рынку РФ."></textarea>
             </div>
             <div class="edit-field">
               <label class="label" for="digestEditImageGuidance" data-i18n="edit.imageGuidance">Рекомендации по обложке</label>
-              <textarea id="digestEditImageGuidance" data-i18n-placeholder="edit.imageGuidancePlaceholder"
+              <textarea id="digestEditImageGuidance" maxlength="4000" data-i18n-placeholder="edit.imageGuidancePlaceholder"
                         placeholder="Например: холодная палитра, крупный план, без людей."></textarea>
             </div>
             <div class="edit-field">
               <label class="label" for="digestEditImagePrompt" data-i18n="edit.imagePrompt">Промпт изображения</label>
-              <textarea id="digestEditImagePrompt" data-i18n-placeholder="edit.imagePromptPlaceholder"
+              <textarea id="digestEditImagePrompt" maxlength="4000" data-i18n-placeholder="edit.imagePromptPlaceholder"
                         placeholder="Пустое поле — промпт пишет арт-директор-модель."></textarea>
             </div>
             <div class="edit-toggles">
@@ -1061,11 +1061,11 @@
           <div class="publish-time-settings">
             <div class="publish-time-field">
               <label class="label" for="adminInviteLogin" data-i18n="admin.inviteLogin">Логин</label>
-              <input class="auth-input" id="adminInviteLogin" type="text" autocomplete="off" />
+              <input class="auth-input" id="adminInviteLogin" maxlength="64" autocapitalize="off" spellcheck="false" type="text" autocomplete="off" />
             </div>
             <div class="publish-time-field">
               <label class="label" for="adminInviteEmail" data-i18n="admin.inviteEmail">Почта</label>
-              <input class="auth-input" id="adminInviteEmail" type="email" autocomplete="off" />
+              <input class="auth-input" id="adminInviteEmail" maxlength="320" type="email" autocomplete="off" />
             </div>
             <div class="publish-time-field">
               <label class="label" for="adminInviteRole" data-i18n="admin.inviteRole">Роль</label>
@@ -1181,7 +1181,7 @@
         <div class="publish-time-settings">
           <div class="publish-time-field">
             <label class="label" for="securityEmailInput" data-i18n="security.emailField">Адрес для кодов подтверждения</label>
-            <input class="auth-input" id="securityEmailInput" type="email" autocomplete="email" />
+            <input class="auth-input" id="securityEmailInput" maxlength="320" type="email" autocomplete="email" />
           </div>
           <div class="publish-time-actions">
             <button class="btn approve" id="securityEmailSendBtn" type="button" data-i18n="security.sendCode">Отправить код</button>
@@ -1231,7 +1231,7 @@
           </div>
           <div class="publish-time-field hidden" id="securityYandexUnlinkField">
             <label class="label" for="securityYandexPassword" data-i18n="security.currentPassword">Текущий пароль</label>
-            <input class="auth-input" id="securityYandexPassword" type="password" autocomplete="current-password" />
+            <input class="auth-input" id="securityYandexPassword" maxlength="256" type="password" autocomplete="current-password" />
           </div>
           <div class="publish-time-actions hidden" id="securityYandexConfirmActions">
             <button class="btn approve" id="securityYandexConfirmBtn" type="button" data-i18n="security.yandexUnlinkConfirm">Подтвердить отвязку</button>
@@ -1250,11 +1250,11 @@
         <div class="publish-time-settings">
           <div class="publish-time-field">
             <label class="label" for="securityCurrentPassword" data-i18n="security.currentPassword">Текущий пароль</label>
-            <input class="auth-input" id="securityCurrentPassword" type="password" autocomplete="current-password" />
+            <input class="auth-input" id="securityCurrentPassword" maxlength="256" type="password" autocomplete="current-password" />
           </div>
           <div class="publish-time-field">
             <label class="label" for="securityNewLogin" data-i18n="security.newLogin">Новый логин (можно оставить пустым)</label>
-            <input class="auth-input" id="securityNewLogin" type="text" autocomplete="username" />
+            <input class="auth-input" id="securityNewLogin" maxlength="64" autocapitalize="off" spellcheck="false" type="text" autocomplete="username" />
           </div>
           <div class="publish-time-field">
             <label class="label" for="securityNewPassword" data-i18n="security.newPassword">Новый пароль (можно оставить пустым)</label>
@@ -1346,7 +1346,7 @@
       <p class="provider-hint" id="surfaceEditLede"></p>
       <div class="auth-field">
         <label for="surfaceEditBody" data-i18n="surfaces.editBody">Текст публикации</label>
-        <textarea id="surfaceEditBody" rows="14" aria-describedby="surfaceEditCounter"></textarea>
+        <textarea id="surfaceEditBody" maxlength="20000" rows="14" aria-describedby="surfaceEditCounter"></textarea>
       </div>
       <p class="surface-counter" id="surfaceEditCounter" role="status"></p>
       <div class="surface-progress" id="surfaceEditProgress" hidden>
@@ -1388,7 +1388,7 @@
       <p class="provider-hint" id="surfaceAccountKind"></p>
       <div class="auth-field">
         <label for="surfaceAccountName" data-i18n="surfaces.name">Название</label>
-        <input class="auth-input" id="surfaceAccountName" type="text" autocomplete="off" />
+        <input class="auth-input" id="surfaceAccountName" maxlength="120" type="text" autocomplete="off" />
       </div>
       <!-- Filled by `openSurfaceAccountDialog` from the field description the
            API returns, one `.auth-field` per input. -->
@@ -1451,12 +1451,12 @@
       </div>
       <div class="auth-field">
         <label for="loginInput" data-i18n="auth.login">Логин</label>
-        <input class="auth-input" id="loginInput" type="text" autocomplete="username" required />
+        <input class="auth-input" id="loginInput" maxlength="64" type="text" autocomplete="username" required />
       </div>
       <div class="auth-field">
         <label for="passwordInput" data-i18n="auth.password">Пароль</label>
         <div class="auth-password-wrap">
-          <input class="auth-input" id="passwordInput" type="password" autocomplete="current-password"
+          <input class="auth-input" id="passwordInput" maxlength="1024" type="password" autocomplete="current-password"
                  spellcheck="false" autocapitalize="off" autocorrect="off" required />
           <button class="auth-password-toggle" id="passwordToggleBtn" type="button"
                   data-i18n-aria="auth.showPassword" aria-label="Показать пароль"
@@ -1478,7 +1478,7 @@
       </div>
       <div class="auth-field hidden" id="authRegisterEmailField">
         <label for="authRegisterEmail" data-i18n="auth.registerEmail">Электронная почта</label>
-        <input class="auth-input" id="authRegisterEmail" type="email" autocomplete="email" />
+        <input class="auth-input" id="authRegisterEmail" maxlength="320" type="email" autocomplete="email" />
       </div>
       <div class="auth-field hidden" id="authInviteField">
         <label for="authInvitePassword" data-i18n="auth.invitePassword">Придумайте пароль</label>
