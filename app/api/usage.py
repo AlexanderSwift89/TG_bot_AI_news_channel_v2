@@ -245,6 +245,9 @@ def _usage_range_bounds(from_at: str, to_at: str, settings: Settings) -> tuple[d
     """Local `from` / `to` fields as naive-UTC bounds; the defaults are the last 30 days."""
 
     now_utc = utc_now_naive()
+    # A year the zone cannot shift into UTC, or a range pushed past year 1 or
+    # 9999 by the defaults below, is an `OverflowError`, not a `ValueError`:
+    # it reached the client as a 500.
     try:
         end = parse_local_datetime(to_at, settings.timezone) if to_at.strip() else now_utc + timedelta(minutes=1)
         start = (
@@ -252,14 +255,14 @@ def _usage_range_bounds(from_at: str, to_at: str, settings: Settings) -> tuple[d
             if from_at.strip()
             else end - timedelta(days=30)
         )
-    except ValueError as exc:
+        if to_at.strip() and len(to_at.strip()) == 10:
+            # A bare date means the whole of that day.
+            end = end + timedelta(days=1)
+    except (ValueError, OverflowError) as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="from and to must be local moments in YYYY-MM-DDTHH:MM format",
         ) from exc
-    if to_at.strip() and len(to_at.strip()) == 10:
-        # A bare date means the whole of that day.
-        end = end + timedelta(days=1)
     earliest = datetime.combine(USAGE_EARLIEST_DAY, datetime.min.time())
     if start < earliest or end > now_utc + timedelta(days=1) or end <= start:
         raise HTTPException(

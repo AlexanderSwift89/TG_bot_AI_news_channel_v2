@@ -701,8 +701,12 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
         auth: AuthContext = Depends(account_auth),
         limit: int = Query(default=50, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
-        event_type: str | None = Query(default=None),
-        outcome: str | None = Query(default=None),
+        # Bounded like the session history filters, before the handler runs:
+        # an event type is at most 28 characters and an outcome 7. The type
+        # is then checked against `EVENT_TYPES`; the outcome went to the
+        # query as typed, at any length.
+        event_type: str | None = Query(default=None, max_length=64),
+        outcome: str | None = Query(default=None, max_length=16),
         scope: str = Query(default="self", pattern="^(self|all)$"),
     ) -> dict[str, object]:
         if event_type is not None and event_type not in EVENT_TYPES:

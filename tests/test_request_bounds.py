@@ -219,6 +219,61 @@ def test_the_desk_schedule_and_unpublish_notes_are_bounded(desk) -> None:
     assert _state(service, draft_id) == "approved"
 
 
+UNSHIFTABLE_MOMENTS = (
+    # Moscow is ahead of UTC, so the first minute of year 1 has no UTC.
+    "0001-01-01T00:00",
+    # An explicit offset that carries the last minute past year 9999.
+    "9999-12-31T23:59-12:00",
+)
+
+
+def test_the_desk_schedule_refuses_a_moment_that_cannot_reach_utc(desk) -> None:
+    """The surface route already answered `publish_time_invalid` for a year
+    the zone cannot shift into UTC; the desk's own schedule let the
+    `OverflowError` through as a 500."""
+
+    client, service, draft_id = desk
+    service.moderate(draft_id=draft_id, request_id="bounds-approve", action="approve", actor="moderator")
+
+    for moment in UNSHIFTABLE_MOMENTS:
+        refused = client.post(f"/api/moderation/{draft_id}/schedule", json={"publish_at": moment})
+        assert refused.status_code == 422, (moment, refused.text)
+        assert refused.json()["code"] == "publish_time_invalid", (moment, refused.text)
+    row = service.db.conn.execute(
+        "SELECT scheduled_publish_at FROM post_drafts WHERE draft_id = ?", (draft_id,)
+    ).fetchone()
+    assert row["scheduled_publish_at"] is None
+
+
+def test_the_spend_range_refuses_a_moment_that_cannot_reach_utc(desk) -> None:
+    """The same `OverflowError`, three ways into the spend tab's range: the
+    moment itself, a bare last date whose whole day runs past year 9999, and
+    the default 30 days back from an end near year 1."""
+
+    client, _service, _draft_id = desk
+    for query in (
+        *(f"to={moment}" for moment in UNSHIFTABLE_MOMENTS[:1]),
+        "to=9999-12-31",
+        "to=0001-01-20T00:00",
+        "from=0001-01-01T00:00&to=2026-09-01T00:00",
+    ):
+        for path in ("/api/moderation/usage/series", "/api/moderation/usage/summary"):
+            refused = client.get(f"{path}?{query}")
+            assert refused.status_code == 422, (path, query, refused.text)
+
+
+def test_the_security_event_filters_are_bounded(desk) -> None:
+    client, _service, _draft_id = desk
+
+    for query in ("event_type=" + "e" * 65, "outcome=" + "o" * 17):
+        refused = client.get(f"/api/security/events?{query}")
+        assert _is_validation_refusal(refused), (query, refused.text)
+        assert refused.json()["detail"][0]["loc"][0] == "query"
+
+    accepted = client.get("/api/security/events?event_type=login_failed&outcome=denied")
+    assert accepted.status_code == 200, accepted.text
+
+
 def test_the_session_history_filters_are_bounded(desk) -> None:
     client, _service, _draft_id = desk
 

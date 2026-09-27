@@ -123,7 +123,8 @@
 
 Кабинет — `app/static/index.html` и поля, которые строит `app/static/app.js`; сайт —
 `app/static/business/`, `privacy/`. «Шаг» — номер шага плана серии (FORMS n, ACCESS n, TOPICS n,
-AUTH n, SHOWCASE n); строки 46–51 — поля, которые добавляют или убирают другие потоки серии.
+AUTH n, SHOWCASE n); строки 46–51 — поля, которые добавляют или убирают другие потоки серии;
+строки 52–54 — остатки ревизии, найденные ревью фронтенда R1 (шаг «R1»).
 
 | № | Место | Клиент сейчас | Сервер сейчас | Вердикт | Шаг |
 |---|---|---|---|---|---|
@@ -178,6 +179,9 @@ AUTH n, SHOWCASE n); строки 46–51 — поля, которые доба�
 | 49 | Витрина канала: адрес `#showcaseSlug` | — | 3…40, `[a-z0-9-]`, отказ `showcase_slug_invalid` | `maxlength = FIELD_LIMITS.channelShowcaseSlug` (40), ошибка через `setFieldError` | SHOWCASE 7 |
 | 50 | Витрина канала: ссылка (только чтение), переключатель `#showcaseEnabled` | — | логическое значение | в порядке | SHOWCASE 7 |
 | 51 | «Взять темы из шаблона» | кнопка без поля | — | заполняет строки тем, к ним применяются строки 35–37 | TOPICS 13 |
+| 52 | `#scheduleAtInput` (строка 7): год, который зона не сдвигает в UTC (`0001-01-01T00:00`, `9999-12-31T23:59-12:00`) | `datetime-local` с `min`/`max` | `OverflowError` вместо `ValueError` — 500 (`site_publisher.py`, `schedule_publication`) | `422 publish_time_invalid`, как у публикации в поверхности (`surfaces.py`, `_publication_moment`) | R1 |
+| 53 | `#usageChartFrom`, `#usageChartTo` (строка 14): тот же год, последний день 9999 года, конец у 1 года при начале по умолчанию | `datetime-local` с `min`/`max` | `OverflowError` — 500 (`usage.py`, `_usage_range_bounds`) | `422` с текстом неверного формата | R1 |
+| 54 | Фильтры журнала «Доступа»: тип события и исход | селекты | `event_type` и `outcome` без предела длины; тип сверяется с `EVENT_TYPES`, исход уходит в запрос как есть (`accounts.py`, `/api/security/events`) | `event_type` ≤ 64, `outcome` ≤ 16, отказ pydantic до обработчика | R1 |
 
 ### Сквозные находки
 
