@@ -16,7 +16,7 @@
       дат); прежний список 16 px из последнего блока 680 убирается. Гайд §7.1, §8, §9. Роль 9.
       Проверка: новый `tests/test_responsive_forms_ui.py` (каждое правило поля мельче 16 px повторено в
       блоке; цели 44 px; `viewport` без `user-scalable`/`maximum-scale`), `tests/test_floating_ui.py`.
-- [ ] T2. FORMS 11 — `feat(ui)`: ограничение высоты `100vh` → `100dvh` у каждого `.auth-dialog`; лист во
+- [x] T2. FORMS 11 — `feat(ui)`: ограничение высоты `100vh` → `100dvh` у каждого `.auth-dialog`; лист во
       весь экран на ≤ 680 px (порт `landing.css:556-571`); главное действие последним в разметке четырёх
       рядов `.auth-actions`. Гайд §7.8. Роль 9.
       Проверка: `tests/test_responsive_forms_ui.py` (порядок vh → dvh, лист, последняя кнопка ряда —

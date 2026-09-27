@@ -301,8 +301,16 @@ body {
 .session-bar > .auth-btn { flex: none; }
 .session-bar > select.auth-input { width: auto; flex: 0 1 auto; min-width: 0; max-width: 100%; }
 
+/* Every dialog stays inside what the screen shows and scrolls within itself,
+   never the page under it (guide §7.8). `100vh` first for a browser without
+   `dvh`; `100dvh` is the visible height while a mobile browser's bar is out,
+   where `100vh` hid the last row of actions under the bar. */
 .auth-dialog {
   width: min(420px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  overscroll-behavior: contain;
   padding: 0;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
@@ -1905,8 +1913,6 @@ input.auth-input:disabled {
    the console's dialogs use. */
 .auth-dialog-wide {
   width: min(680px, calc(100vw - 32px));
-  max-height: calc(100vh - 32px);
-  overflow: auto;
 }
 
 #surfaceEditBody {
@@ -3933,6 +3939,28 @@ aside.card .buttons, aside.card .notice, aside.card .queue-datebar { background:
   /* A topic's identifier line and its delete button stack: a full-width
      button beside the line squeezed it to a hundred pixels. */
   .topic-row-head { flex-direction: column; align-items: stretch; }
+  /* A dialog is a full-screen sheet on a phone (guide §7.8), like the
+     application form of /business/ (`landing.css`): the whole visible height,
+     scrolled inside, the bottom padding clear of the home indicator, the
+     actions stacked at full width with the main one last, at the bottom. No
+     `display` here: a closed dialog stays undrawn. */
+  .auth-dialog {
+    width: 100%;
+    max-width: none;
+    height: 100vh;
+    height: 100dvh;
+    max-height: none;
+    margin: 0;
+    border-radius: 0;
+  }
+  .auth-dialog .auth-box {
+    min-height: 100%;
+    align-content: start;
+    padding: 16px;
+    padding-bottom: calc(24px + env(safe-area-inset-bottom));
+  }
+  .auth-actions { flex-direction: column; align-items: stretch; }
+  .auth-actions .btn, .auth-actions .auth-btn { width: 100%; }
 }
 
 /* Fields at 16 px on a touch device and in a narrow window (guide §8).

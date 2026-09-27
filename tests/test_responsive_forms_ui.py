@@ -173,3 +173,95 @@ def test_zoom_is_never_disabled() -> None:
         assert "user-scalable" not in content, page
         assert "maximum-scale" not in content, page
         assert "width=device-width" in content, page
+
+
+# --- dialogs (FORMS 11) ---------------------------------------------------------
+
+
+def _rules_for(rules, selector: str, *, at: str = "") -> list[str]:
+    return [body for prelude, selectors, body in rules if prelude == at and selector in _selectors(selectors)]
+
+
+def _last_phone_block(css: str) -> str:
+    start = css.rindex("@media (max-width: 680px)")
+    return css[start : css.index(COARSE_FIELDS, start)]
+
+
+def test_every_dialog_is_bounded_by_the_visible_viewport() -> None:
+    """On iOS and Android `100vh` is taller than what shows while the
+    browser's bar is out, and the last action of a tall dialog went under it.
+    `100dvh` is the visible height; the `100vh` line before it is what a
+    browser without `dvh` keeps. Every dialog, not only the wide ones: the
+    credential form grows with its channel's fields."""
+
+    rules = _parse(fe.styles())
+    bounded = [body for body in _rules_for(rules, ".auth-dialog") if "max-height" in body]
+    assert len(bounded) == 1, bounded
+    body = bounded[0]
+    vh = body.index("max-height: calc(100vh - 32px);")
+    dvh = body.index("max-height: calc(100dvh - 32px);")
+    assert vh < dvh
+    assert "overflow: auto;" in body
+    assert "overscroll-behavior: contain;" in body
+    # The wide variant only widens; a `100vh` of its own, written later,
+    # would undo the `100dvh` above.
+    for wide in _rules_for(rules, ".auth-dialog-wide"):
+        assert "max-height" not in wide
+
+
+def test_a_console_dialog_is_a_full_screen_sheet_on_a_phone() -> None:
+    css = fe.styles()
+    phone = _last_phone_block(css)
+    rules = _parse(phone)
+    sheet = _rules_for(rules, ".auth-dialog", at="@media (max-width: 680px)")
+    assert len(sheet) == 1, sheet
+    for declaration in (
+        "width: 100%;",
+        "max-width: none;",
+        "height: 100vh;",
+        "height: 100dvh;",
+        "max-height: none;",
+        "margin: 0;",
+        "border-radius: 0;",
+    ):
+        assert declaration in sheet[0], declaration
+    assert sheet[0].index("height: 100vh;") < sheet[0].index("height: 100dvh;")
+    # A closed dialog stays undrawn: the sheet never sets `display`.
+    assert "display" not in sheet[0]
+    box = _rules_for(rules, ".auth-dialog .auth-box", at="@media (max-width: 680px)")
+    assert box and "padding-bottom: calc(24px + env(safe-area-inset-bottom));" in box[0]
+    assert "min-height: 100%;" in box[0]
+    actions = _rules_for(rules, ".auth-actions", at="@media (max-width: 680px)")
+    assert actions and "flex-direction: column;" in actions[0] and "align-items: stretch;" in actions[0]
+    for selector in (".auth-actions .btn", ".auth-actions .auth-btn"):
+        stretched = _rules_for(rules, selector, at="@media (max-width: 680px)")
+        assert stretched and "width: 100%;" in stretched[0], selector
+
+
+def test_the_main_action_is_last_in_every_console_dialog() -> None:
+    """The filled action comes last in the markup, so the focus order is the
+    order on screen (WCAG 2.4.3) and, stacked on a phone, it sits at the
+    bottom under the thumb. `column-reverse` would have drawn it there while
+    the focus still met it first."""
+
+    html = fe.index()
+    dialogs = re.findall(r'<dialog class="auth-dialog[^"]*"[^>]*>.*?</dialog>', html, re.S)
+    assert len(dialogs) >= 4
+    rows = re.findall(r'<div class="auth-actions">(.*?)</div>', html, re.S)
+    assert len(rows) == 4
+    for row in rows:
+        buttons = re.findall(r"<button\b[^>]*>", row)
+        assert buttons, row
+        filled = [button for button in buttons if re.search(r'class="[^"]*\bapprove\b', button)]
+        assert len(filled) == 1, row
+        assert buttons[-1] == filled[0], buttons[-1]
+
+
+def test_enter_still_signs_in() -> None:
+    """The sign-in button moved to the end of its row; it stays the form's
+    only submit button, so Enter in a field still presses it."""
+
+    html = fe.index()
+    form = html[html.index('<form class="auth-box" id="authForm">') : html.index("</form>", html.index('id="authForm"'))]
+    submits = re.findall(r'<button\b[^>]*type="submit"[^>]*>', form)
+    assert len(submits) == 1 and 'id="signInBtn"' in submits[0]
