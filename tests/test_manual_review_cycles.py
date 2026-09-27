@@ -522,8 +522,9 @@ def test_the_button_follows_the_allowed_actions() -> None:
 
     assert '[reviewAgainBtn, "review"],' in html
     assert '[digestReviewAgainBtn, "review"],' in html
-    # The field is disabled with its button, as the schedule field is with its own.
-    assert 'const reviewDisabled = actionInFlight || !actions.has("review");' in html
+    # The field is disabled with its button, as the schedule field is with its own
+    # -- and under «Все владельцы (обзор)», which decides nothing (OR-6).
+    assert 'const reviewDisabled = actionInFlight || overview || !actions.has("review");' in html
 
 
 def test_the_digest_workspace_offers_the_same_control() -> None:

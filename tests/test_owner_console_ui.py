@@ -70,9 +70,11 @@ def test_the_forms_that_need_one_owner_are_marked_in_the_markup() -> None:
         assert anchor in markup, anchor
     # The publication-time, quota and provider panels say it in their own
     # status line (`owner.singleOnly`), so a static note there would say it
-    # twice. The note stays where no status line exists: under «Сгенерировать».
+    # twice. The note stays where no status line exists: under «Сгенерировать»
+    # and after the two decision groups (see
+    # `test_the_overview_notes_stand_where_no_status_line_does`).
     note = 'class="provider-hint owner-scope-note hidden"'
-    assert markup.count(note) == 1
+    assert markup.count(note) == 3
     queue = markup[markup.index('<div class="queue-actions">') : markup.index('<div class="queue-datebar">')]
     assert note in queue
     for panel, end in (
@@ -872,3 +874,135 @@ def test_the_digest_editor_knows_one_digest_from_another_of_the_same_week() -> N
     assert "getSelectedId: () => selectedDigestKey" in config
     assert "addressOf: (digest) => (digest ? digest.week_key : null)" in config
     assert "digestEditor.ownerChanged(digestEntityKey(digest))" in script
+
+
+# --- The overview decides nothing (`admin-rights-owner-overview-v1`, OR-6) ---
+
+
+def _button_stubs() -> str:
+    return (
+        "function stub(name) {\n"
+        "  return { name, disabled: false, textContent: '', attrs: {},\n"
+        "    setAttribute(key, value) { this.attrs[key] = String(value); } };\n"
+        "}\n"
+        "const nodes = {};\n"
+        "globalThis.document = { getElementById: (id) => (nodes[id] = nodes[id] || stub(id)) };\n"
+        "function t(key) { return key; }\n"
+        "let isAdmin = true;\nlet isModeratorAuthorized = true;\n"
+        "const OWNER_SCOPE_ALL = 'all';\n"
+        + fe.function_body(fe.script(), "function ownerScopeIsAll(", "function withOwnerScope(")
+    )
+
+
+def _desk_buttons(scope: str) -> dict:
+    names = (
+        "regenerateTranslationBtn reviewAgainBtn scheduleBtn unscheduleBtn reviewRoundsInput editBodyRu editBodyEn "
+        "editTextGuidance editImageGuidance editImagePrompt editRunReview editRegenerateImage scheduleAtInput "
+        "generateDraftBtn"
+    ).split()
+    script = (
+        _button_stubs()
+        + f"let ownerScope = {json.dumps(scope)};\n"
+        + "".join(f"const {name} = document.getElementById({json.dumps(name)});\n" for name in names)
+        + "let actionInFlight = false, generationInFlight = false;\n"
+        "function syncEditSaveState() {}\nfunction renderSchedule() {}\n"
+        + fe.function_body(fe.script(), "function updateActionButtons(", "// `scheduled_publish_at` is naive UTC")
+        + """
+updateActionButtons({ allowed_actions: ["approve", "publish", "reject", "edit", "review", "schedule", "hide"] });
+console.log(JSON.stringify(Object.values(nodes).filter((node) => !node.disabled).map((node) => node.name).sort()));
+"""
+    )
+    return json.loads(fe.run_node(script))
+
+
+def test_the_desk_decides_nothing_under_the_overview() -> None:
+    """«Опубликовать» under «all» still reaches the owner's site and channels on
+    the server (a backlog item); the overview is read-only in the console."""
+
+    assert _desk_buttons("all") == []
+    enabled = _desk_buttons("acc-42")
+    for name in ("approveBtn", "publishBtn", "rejectBtn", "editBodyRu", "scheduleAtInput", "generateDraftBtn"):
+        assert name in enabled, name
+
+
+def test_the_digest_decides_nothing_under_the_overview() -> None:
+    names = (
+        "digestApproveBtn digestPublishBtn digestRejectBtn digestUnpublishBtn digestHideBtn digestRestoreBtn "
+        "digestReopenBtn digestRegenerateBtn digestRegenerateImageBtn digestRegenerateTranslationBtn "
+        "digestReviewAgainBtn"
+    ).split()
+
+    def run(scope: str) -> dict:
+        script = (
+            _button_stubs()
+            + f"let ownerScope = {json.dumps(scope)};\n"
+            + "".join(f"const {name} = document.getElementById({json.dumps(name)});\n" for name in names)
+            + "let digestActionInFlight = false;\n"
+            "const form = [];\n"
+            "const digestEditor = { disableForm: (value) => form.push(value), syncSaveState() {} };\n"
+            + fe.function_body(fe.script(), "function updateDigestButtons(", "function setDigestBusy(")
+            + """
+updateDigestButtons({ allowed_actions: ["approve", "publish", "reject", "edit", "regenerate"] });
+console.log(JSON.stringify({ enabled: Object.values(nodes).filter((node) => !node.disabled).map((node) => node.name),
+  form }));
+"""
+        )
+        return json.loads(fe.run_node(script))
+
+    overview = run("all")
+    assert overview == {"enabled": [], "form": [True]}
+    single = run("acc-42")
+    assert "digestApproveBtn" in single["enabled"]
+    assert single["form"] == [False]
+
+
+def test_the_correction_form_and_the_cover_choice_are_closed_under_the_overview() -> None:
+    script = fe.script()
+    factory = fe.function_body(script, "function createCorrectionEditor(", "async function submitModeration(")
+    save = factory[factory.index("function syncEditSaveState(") : factory.index("function renderDraftEditor(")]
+    assert "!ownerScopeIsAll()" in save
+    gallery = factory[factory.index("function renderCoverHistory(") : factory.index("function previewCover(")]
+    assert "!ownerScopeIsAll()" in gallery
+    # The post's gallery is read under «all» (its route answers); the digest's
+    # answers 422 owner_required, so it is not asked.
+    load = factory[factory.index("async function loadCoverHistory(") : factory.index("function bodyFieldForSave(")]
+    assert "config.historyNeedsOneOwner && ownerScopeIsAll()" in load
+    digest = fe.function_body(script, "digestEditor = createCorrectionEditor({", "digestEditor.bind();")
+    assert "historyNeedsOneOwner: true" in digest
+    draft = fe.function_body(script, "draftEditor = createCorrectionEditor({", "draftEditor.bind();")
+    assert "historyNeedsOneOwner" not in draft
+
+
+def test_the_channel_buttons_and_the_decisions_refuse_under_the_overview() -> None:
+    script = fe.script()
+    panel = fe.function_body(script, "function createSurfacePanel(", "const postSurfaces = createSurfacePanel(")
+    busy = panel[panel.index("function setBusy(") : panel.index("function materialPublishable(")]
+    assert "ownerScopeIsAll()" in busy
+    run = panel[panel.index("async function run(") : panel.index("async function publishAll(")]
+    assert "ownerScopeIsAll()" in run
+    publish_all = panel[panel.index("async function publishAll(") : panel.index("const publishAllBtn")]
+    assert "ownerScopeIsAll()" in publish_all
+    refusal = fe.function_body(script, "function refusedByOverview(", "async function submitModeration(")
+    assert "ownerScopeIsAll()" in refusal
+    for start, end in (
+        ("async function submitModeration(", "async function generateDraftNow("),
+        ("async function submitPublishNow(", "async function submitSchedule("),
+        ("async function submitSchedule(", "async function submitUnschedule("),
+        ("async function submitUnschedule(", "\n    }"),
+        ("async function submitDigestAction(", "// --- Spend"),
+    ):
+        assert "if (refusedByOverview()) return;" in fe.function_body(script, start, end), start
+
+
+def test_the_overview_notes_stand_where_no_status_line_does() -> None:
+    markup = fe.index()
+
+    note = 'class="provider-hint owner-scope-note hidden"'
+    assert markup.count(note) == 3
+    for start, end in (
+        ('data-i18n-aria="desk.groupDecision"', 'id="deskEditPanel"'),
+        ('<div class="queue-actions">', '<div class="queue-datebar">'),
+        ('data-i18n-aria="digest.groupDecision"', 'id="digestEditPanel"'),
+    ):
+        region = markup[markup.index(start) : markup.index(end)]
+        assert region.count(note) == 1, start

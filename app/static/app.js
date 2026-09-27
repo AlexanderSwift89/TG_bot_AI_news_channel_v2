@@ -1889,19 +1889,23 @@ function updateActionButtons(draft) {
     [scheduleBtn, "schedule"],
     [unscheduleBtn, "unschedule"],
   ];
+  // «Все владельцы (обзор)» decides nothing (decision 6 of 2026-09-27): the
+  // server still takes post decisions under «all», so the console holds the
+  // line -- every decision, the correction form and the schedule are off.
+  const overview = ownerScopeIsAll();
   actionButtons.forEach(([button, action]) => {
-    const disabled = actionInFlight || !actions.has(action);
+    const disabled = actionInFlight || overview || !actions.has(action);
     button.disabled = disabled;
     button.setAttribute("aria-disabled", String(disabled));
     button.setAttribute("aria-busy", String(actionInFlight));
   });
-  const reviewDisabled = actionInFlight || !actions.has("review");
+  const reviewDisabled = actionInFlight || overview || !actions.has("review");
   reviewRoundsInput.disabled = reviewDisabled;
   reviewRoundsInput.setAttribute("aria-disabled", String(reviewDisabled));
   // The whole correction form follows one action. A read-only draft still
   // shows its text and its cover history -- that is worth reading -- but
   // nothing in the form can be typed into or sent.
-  const editDisabled = actionInFlight || !actions.has("edit");
+  const editDisabled = actionInFlight || overview || !actions.has("edit");
   [
     editBodyRu, editBodyEn, editTextGuidance, editImageGuidance, editImagePrompt,
     editRunReview, editRegenerateImage,
@@ -1910,7 +1914,7 @@ function updateActionButtons(draft) {
     node.setAttribute("aria-disabled", String(editDisabled));
   });
   syncEditSaveState(draft);
-  const scheduleDisabled = actionInFlight || !actions.has("schedule");
+  const scheduleDisabled = actionInFlight || overview || !actions.has("schedule");
   scheduleAtInput.disabled = scheduleDisabled;
   scheduleAtInput.setAttribute("aria-disabled", String(scheduleDisabled));
   // A day's draft belongs to one owner; under the overview «Сгенерировать»
@@ -2551,13 +2555,17 @@ function createSurfacePanel(entityKind, ids) {
 
   function setBusy(value) {
     busy = value;
+    // «Все владельцы (обзор)» reads the rows and sends nothing: under «all»
+    // the server would still carry «опубликовать везде» to the owner's
+    // channels, where a message cannot be taken back.
+    const overview = ownerScopeIsAll();
     if (panel.list) {
       panel.list.setAttribute("aria-busy", value ? "true" : "false");
-      panel.list.querySelectorAll("button").forEach((button) => { button.disabled = value; });
+      panel.list.querySelectorAll("button").forEach((button) => { button.disabled = value || overview; });
     }
     [ids.publishAll, ids.scheduleAll].forEach((id) => {
       const button = document.getElementById(id);
-      if (button) button.disabled = value || !materialPublishable();
+      if (button) button.disabled = value || overview || !materialPublishable();
     });
   }
 
@@ -2809,6 +2817,9 @@ function createSurfacePanel(entityKind, ids) {
       panel.adaptation = payload.adaptation || null;
       render();
       renderAdaptation();
+      // Say why the buttons are off; drop the line again for one owner.
+      if (ownerScopeIsAll()) setStatus(t("owner.singleOnly"));
+      else if (panel.status && panel.status.textContent === t("owner.singleOnly")) setStatus(t("surfaces.hint"));
     } catch (error) {
       if (panel.entityKey !== entityKey) return;
       panel.entries = [];
@@ -2826,6 +2837,10 @@ function createSurfacePanel(entityKind, ids) {
 
   async function run(entry, action) {
     if (!panel.entityKey) return;
+    if (ownerScopeIsAll()) {
+      setStatus(t("owner.singleOnly"));
+      return;
+    }
     const base = "/api/moderation/" + encodeURIComponent(panel.entityKey) + "/surfaces";
     const surface = surfaceLabel(entry);
 
@@ -2906,6 +2921,10 @@ function createSurfacePanel(entityKind, ids) {
 
   async function publishAll(scheduled) {
     if (!panel.entityKey || !panel.entries.length || busy) return;
+    if (ownerScopeIsAll()) {
+      setStatus(t("owner.singleOnly"));
+      return;
+    }
     if (!materialPublishable()) {
       setStatus(t("surfaces.needsApproval"));
       return;
@@ -7696,7 +7715,8 @@ function createCorrectionEditor(config) {
     const actions = new Set(
       target && Array.isArray(target.allowed_actions) ? target.allowed_actions : [],
     );
-    const canEdit = !config.isBusy() && !editInFlight && actions.has("edit");
+    // Nothing is saved from «Все владельцы (обзор)».
+    const canEdit = !config.isBusy() && !editInFlight && actions.has("edit") && !ownerScopeIsAll();
     const dirty = editFormIsDirty();
     const saveDisabled = !canEdit || !dirty;
     fields.saveBtn.disabled = saveDisabled;
@@ -7758,7 +7778,9 @@ function createCorrectionEditor(config) {
     const actions = new Set(
       draft && Array.isArray(draft.allowed_actions) ? draft.allowed_actions : [],
     );
-    const canSelect = actions.has("select_image") && !config.isBusy() && !editInFlight;
+    // The overview reads the gallery but chooses no cover.
+    const canSelect = actions.has("select_image") && !config.isBusy() && !editInFlight
+      && !ownerScopeIsAll();
     const pendingDirty = coverSelectionIsDirty();
     items.forEach((item) => {
       const card = document.createElement("div");
@@ -7870,7 +7892,7 @@ function createCorrectionEditor(config) {
   }
 
   function previewCover(imageId) {
-    if (config.isBusy() || editInFlight) return;
+    if (config.isBusy() || editInFlight || ownerScopeIsAll()) return;
     const draft = config.getMaterial();
     const actions = new Set(
       draft && Array.isArray(draft.allowed_actions) ? draft.allowed_actions : [],
@@ -7923,6 +7945,14 @@ function createCorrectionEditor(config) {
   async function loadCoverHistory(draftId, draft) {
     if (!draftId) {
       renderCoverHistory(null, null);
+      return;
+    }
+    // A post's gallery answers under «Все владельцы (обзор)»; a digest's
+    // refuses it with 422 owner_required, so it is not asked, and the line
+    // says why instead of reading as a failure.
+    if (config.historyNeedsOneOwner && ownerScopeIsAll()) {
+      renderCoverHistory(null, draft);
+      fields.galleryStatus.textContent = t("owner.singleOnly");
       return;
     }
     try {
@@ -8167,8 +8197,18 @@ function coverSelectionIsDirty() {
   return Boolean(draftEditor && draftEditor.coverSelectionIsDirty());
 }
 
+// Behind the disabled buttons: «Все владельцы (обзор)» decides nothing
+// (decision 6 of 2026-09-27). The server still accepts post decisions under
+// «all», so every sender of a decision asks here first.
+function refusedByOverview() {
+  if (!ownerScopeIsAll()) return false;
+  showToast(t("owner.singleOnly"), "info");
+  return true;
+}
+
 async function submitModeration(action, extras = null) {
   if (actionInFlight) return;
+  if (refusedByOverview()) return;
   if (!selectedDraftId) {
     showToast(t("desk.selectFirst"), "error");
     return;
@@ -8288,6 +8328,7 @@ async function generateDraftNow(allowSkippedDay = false) {
 
 async function submitPublishNow() {
   if (actionInFlight) return;
+  if (refusedByOverview()) return;
   if (!selectedDraftId) {
     showToast(t("desk.selectFirst"), "error");
     return;
@@ -8313,6 +8354,7 @@ async function submitPublishNow() {
 
 async function submitSchedule() {
   if (actionInFlight) return;
+  if (refusedByOverview()) return;
   if (!selectedDraftId) {
     showToast(t("desk.selectFirst"), "error");
     return;
@@ -8356,6 +8398,7 @@ async function submitSchedule() {
 
 async function submitUnschedule() {
   if (actionInFlight) return;
+  if (refusedByOverview()) return;
   if (!selectedDraftId) {
     showToast(t("desk.selectFirst"), "error");
     return;
@@ -8387,6 +8430,9 @@ function updateDigestButtons(digest) {
   const actions = new Set(
     digest && Array.isArray(digest.allowed_actions) ? digest.allowed_actions : [],
   );
+  // The overview decides nothing (`updateActionButtons`); the digest actions
+  // refuse «all» with 422 owner_required anyway.
+  const overview = ownerScopeIsAll();
   [
     [digestApproveBtn, "approve"],
     [digestPublishBtn, "publish"],
@@ -8400,12 +8446,12 @@ function updateDigestButtons(digest) {
     [digestRegenerateTranslationBtn, "regenerate_translation"],
     [digestReviewAgainBtn, "review"],
   ].forEach(([button, action]) => {
-    const disabled = digestActionInFlight || !actions.has(action);
+    const disabled = digestActionInFlight || overview || !actions.has(action);
     button.disabled = disabled;
     button.setAttribute("aria-disabled", String(disabled));
     button.setAttribute("aria-busy", String(digestActionInFlight));
   });
-  const editDisabled = digestActionInFlight || !actions.has("edit");
+  const editDisabled = digestActionInFlight || overview || !actions.has("edit");
   if (digestEditor) {
     digestEditor.disableForm(editDisabled);
     digestEditor.syncSaveState(digest);
@@ -8600,6 +8646,7 @@ async function runExtraDigestReviewCycles() {
 
 async function submitDigestAction(action, extras = null) {
   if (digestActionInFlight) return;
+  if (refusedByOverview()) return;
   if (!selectedDigestKey) {
     showToast(t("digest.selectWeek"), "error");
     return;
@@ -10685,6 +10732,7 @@ digestEditor = createCorrectionEditor({
   // cover state; the gallery is still asked by the week.
   ownerIdOf: (digest) => (digest ? digestEntityKey(digest) : null),
   addressOf: (digest) => (digest ? digest.week_key : null),
+  historyNeedsOneOwner: true,
   isBusy: () => digestActionInFlight,
   setBusy: (busy) => setDigestBusy(busy),
   applyHero: applyDigestCover,
