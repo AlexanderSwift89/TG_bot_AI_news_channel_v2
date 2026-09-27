@@ -15,12 +15,14 @@ derived from the channel's title and may be anything; a wrong slug with the
 right token opens the same showcase, and the page corrects the address.
 
 **A showcase shows what its channel carried.** The rows of this one channel
-in `surface_publications` that are `claimed` or `published`, for a post that
-is approved or published and a digest with a live publication -- the rule
-`SurfaceService.publication_by_slug` and `digest_by_key` apply to the whole
-service, narrowed to one `surface_id`. The owner of the material must be the
-owner of the channel (invariant I-3), so a crossed row inserted by hand is not
-shown.
+in `surface_publications` that are `claimed` or `published`, for a post or a
+digest that is itself approved or published -- the rule
+`SurfaceService.publication_by_slug` applies to the whole service, narrowed to
+one `surface_id`. The digest needs its own state as well because taking a sent
+digest back (reject, reopen, regenerate) leaves its publication row
+`published`: only a scheduled row is disarmed. The owner of the material must
+be the owner of the channel (invariant I-3), so a crossed row inserted by hand
+is not shown.
 
 **Everything that is not there is one answer.** An unknown, malformed or
 rotated token, a showcase switched off, a deleted or ineligible channel, an
@@ -217,6 +219,7 @@ _CARRIED_DIGESTS = f"""
     JOIN weekly_summaries w ON w.digest_id = sp.entity_key
     WHERE sp.surface_id = :surface_id AND sp.entity_kind = '{ENTITY_DIGEST}'
       AND sp.state IN {_LIVE}
+      AND w.state IN {_PUBLISHABLE}
       AND w.owner_account_id = :owner
 """
 

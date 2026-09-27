@@ -306,6 +306,45 @@ def test_a_digest_is_shown_with_its_week_as_the_anchor(
     assert post not in {item["key"] for item in page["items"]}
 
 
+@pytest.mark.parametrize("step", ["reject", "reopen", "regenerate"])
+def test_a_rejected_reopened_or_regenerated_digest_leaves_the_showcase(
+    surface_service: AINewsService, sample_raw_items, channels, moderator_id: str, local_publisher, step: str
+) -> None:
+    """Owner fact 4 for a digest: nothing awaiting moderation or rejected is
+    public. Taking a sent digest back leaves its publication row `published`
+    (only a scheduled one is disarmed), so the showcase asks the digest's own
+    state, as it does a post's -- otherwise a rejected text, or a regenerated
+    one nobody approved, stays on the page the channel's messages link to."""
+
+    _approved(surface_service, sample_raw_items, moderator_id, "2026-09-15")
+    surface_service.build_weekly_digest(WEEK_KEY, ["2026-09-15"], owner_account_id=moderator_id)
+    digest_key = surface_service.digest_key(WEEK_KEY, moderator_id)
+    surface_service.moderate_weekly_digest(
+        WEEK_KEY, "approve-their-digest", "approve", "moderator:editor.two", owner_account_id=moderator_id,
+    )
+    token = _token(surface_service, channels["their_max"])
+    surface_service.surfaces.publish_now(
+        surface_id=channels["their_max"], entity_kind="digest", entity_key=digest_key,
+        actor="moderator:editor.two",
+    )
+    assert [item["key"] for item in _page(surface_service, token)["items"]] == [digest_key]
+
+    if step == "regenerate":
+        surface_service.regenerate_weekly_digest(
+            WEEK_KEY, "regenerate-their-digest", "moderator:editor.two", owner_account_id=moderator_id,
+        )
+    else:
+        surface_service.moderate_weekly_digest(
+            WEEK_KEY, f"{step}-their-digest", step, "moderator:editor.two", owner_account_id=moderator_id,
+        )
+
+    page = _page(surface_service, token, focus=f"digest-{WEEK_KEY}")
+    assert page["items"] == []
+    assert page["focus"] is None
+    # The channel still carries the message: only the digest's state decides.
+    assert surface_service.surfaces.has_live_publication("digest", digest_key)
+
+
 def test_pages_run_newest_first_and_a_focus_is_found_beyond_the_first(
     surface_service: AINewsService, sample_raw_items, channels, moderator_id: str
 ) -> None:
