@@ -409,12 +409,17 @@ def test_one_grant_and_one_revoke_per_row() -> None:
         ["admin.revokeModerator", "admin.disable", "admin.revokeSessions"],
         ["admin.revokeModerator", "admin.enable", "admin.revokeSessions"],
     ]
-    # The grant is the row's main action; revoking and declining wear the
-    # accent (material-guide §1 p.2), everything else stays outlined.
-    assert rows[3][0]["cls"] == "btn approve"
+    # The grant confirms, so it is tonal: a list carries one per guest row, and
+    # material-guide §1 p.1 allows one filled button in view (the filled one
+    # below the list is «Пригласить»). Revoking and declining wear the accent
+    # (§1 p.2), everything else stays outlined.
+    assert rows[3][0]["cls"] == "btn tonal"
     assert rows[3][1]["cls"] == "btn reject"
     assert rows[4][0]["cls"] == "btn reject"
     assert rows[0][1]["cls"] == "btn"
+    assert not [
+        button for row in rows for button in row if "approve" in button["cls"].split()
+    ], "no row of the list wears the filled style"
     # Every row carries identically labelled buttons, so the accessible name
     # says whose row a button acts on.
     assert rows[4][0]["aria"] == 'admin.actionFor:{"action":"admin.revokeModerator","login":"editor"}'

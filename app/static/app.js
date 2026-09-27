@@ -5353,13 +5353,16 @@ async function confirmCredentialsCode() {
 // A registration whose address was never confirmed gets no grant: the service
 // refuses it with 409 `email_unverified` whatever the status, since «disable,
 // grant, enable» would otherwise walk around the check.
+//
+// The grant is tonal, not filled: the list carries one per guest row, and
+// material-guide §1 p.1 allows one filled button in view.
 function accountRoleActions(item) {
   if (item.role === "admin") return [];
   if (item.role === "moderator") {
     return [{ key: "admin.revokeModerator", tone: "reject", kind: "revoke" }];
   }
   if (item.self_registered_unverified || item.status === "pending") return [];
-  const actions = [{ key: "admin.grant", tone: "approve", kind: "grant" }];
+  const actions = [{ key: "admin.grant", tone: "tonal", kind: "grant" }];
   if (item.access_requested_at) {
     actions.push({ key: "admin.decline", tone: "reject", kind: "decline" });
   }
