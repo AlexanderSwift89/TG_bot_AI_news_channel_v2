@@ -387,7 +387,11 @@ body {
   min-width: 0;
 }
 
+/* The wrap is the item that stretches in its grid; the field inside it has
+   to fill it, or it keeps its intrinsic width, narrower than the fields
+   above and below it. */
 .auth-password-wrap .auth-input {
+  width: 100%;
   padding-right: 48px;
 }
 

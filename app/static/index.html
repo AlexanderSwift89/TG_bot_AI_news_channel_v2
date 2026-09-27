@@ -1263,7 +1263,26 @@
           </div>
           <div class="publish-time-field hidden" id="securityYandexUnlinkField">
             <label class="label" for="securityYandexPassword" data-i18n="security.currentPassword">Текущий пароль</label>
-            <input class="auth-input" id="securityYandexPassword" maxlength="256" type="password" autocomplete="current-password" />
+            <div class="auth-password-wrap">
+              <input class="auth-input" id="securityYandexPassword" maxlength="256" type="password" autocomplete="current-password"
+                     spellcheck="false" autocapitalize="off" autocorrect="off" />
+              <button class="auth-password-toggle" id="securityYandexPasswordToggleBtn" type="button"
+                      data-i18n-aria="auth.showPassword" aria-label="Показать пароль"
+                      aria-pressed="false" aria-controls="securityYandexPassword">
+                <svg class="icon-show" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+                <svg class="icon-hide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 3l18 18" />
+                  <path d="M10.7 10.7a3 3 0 0 0 4.6 4.6" />
+                  <path d="M9.9 5.2A10.4 10.4 0 0 1 12 5c6.4 0 10 7 10 7a18.3 18.3 0 0 1-3.3 4.1" />
+                  <path d="M6.6 6.6C4 8.6 2 12 2 12s3.6 7 10 7a10.4 10.4 0 0 0 4.1-.8" />
+                </svg>
+              </button>
+            </div>
           </div>
           <div class="publish-time-actions hidden" id="securityYandexConfirmActions">
             <button class="btn approve" id="securityYandexConfirmBtn" type="button" data-i18n="security.yandexUnlinkConfirm">Подтвердить отвязку</button>
@@ -1282,7 +1301,26 @@
         <div class="publish-time-settings">
           <div class="publish-time-field">
             <label class="label" for="securityCurrentPassword" data-i18n="security.currentPassword">Текущий пароль</label>
-            <input class="auth-input" id="securityCurrentPassword" maxlength="256" type="password" autocomplete="current-password" />
+            <div class="auth-password-wrap">
+              <input class="auth-input" id="securityCurrentPassword" maxlength="256" type="password" autocomplete="current-password"
+                     spellcheck="false" autocapitalize="off" autocorrect="off" />
+              <button class="auth-password-toggle" id="securityCurrentPasswordToggleBtn" type="button"
+                      data-i18n-aria="auth.showPassword" aria-label="Показать пароль"
+                      aria-pressed="false" aria-controls="securityCurrentPassword">
+                <svg class="icon-show" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+                <svg class="icon-hide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 3l18 18" />
+                  <path d="M10.7 10.7a3 3 0 0 0 4.6 4.6" />
+                  <path d="M9.9 5.2A10.4 10.4 0 0 1 12 5c6.4 0 10 7 10 7a18.3 18.3 0 0 1-3.3 4.1" />
+                  <path d="M6.6 6.6C4 8.6 2 12 2 12s3.6 7 10 7a10.4 10.4 0 0 0 4.1-.8" />
+                </svg>
+              </button>
+            </div>
           </div>
           <div class="publish-time-field">
             <label class="label" for="securityNewLogin" data-i18n="security.newLogin">Новый логин (можно оставить пустым)</label>
@@ -1290,11 +1328,49 @@
           </div>
           <div class="publish-time-field">
             <label class="label" for="securityNewPassword" data-i18n="security.newPassword">Новый пароль (можно оставить пустым)</label>
-            <input class="auth-input" id="securityNewPassword" type="password" autocomplete="new-password" />
+            <div class="auth-password-wrap">
+              <input class="auth-input" id="securityNewPassword" type="password" autocomplete="new-password"
+                     spellcheck="false" autocapitalize="off" autocorrect="off" />
+              <button class="auth-password-toggle" id="securityNewPasswordToggleBtn" type="button"
+                      data-i18n-aria="auth.showPassword" aria-label="Показать пароль"
+                      aria-pressed="false" aria-controls="securityNewPassword">
+                <svg class="icon-show" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+                <svg class="icon-hide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 3l18 18" />
+                  <path d="M10.7 10.7a3 3 0 0 0 4.6 4.6" />
+                  <path d="M9.9 5.2A10.4 10.4 0 0 1 12 5c6.4 0 10 7 10 7a18.3 18.3 0 0 1-3.3 4.1" />
+                  <path d="M6.6 6.6C4 8.6 2 12 2 12s3.6 7 10 7a10.4 10.4 0 0 0 4.1-.8" />
+                </svg>
+              </button>
+            </div>
           </div>
           <div class="publish-time-field">
             <label class="label" for="securityNewPasswordRepeat" data-i18n="security.newPasswordRepeat">Повторите новый пароль</label>
-            <input class="auth-input" id="securityNewPasswordRepeat" type="password" autocomplete="new-password" />
+            <div class="auth-password-wrap">
+              <input class="auth-input" id="securityNewPasswordRepeat" type="password" autocomplete="new-password"
+                     spellcheck="false" autocapitalize="off" autocorrect="off" />
+              <button class="auth-password-toggle" id="securityNewPasswordRepeatToggleBtn" type="button"
+                      data-i18n-aria="auth.showPassword" aria-label="Показать пароль"
+                      aria-pressed="false" aria-controls="securityNewPasswordRepeat">
+                <svg class="icon-show" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+                <svg class="icon-hide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 3l18 18" />
+                  <path d="M10.7 10.7a3 3 0 0 0 4.6 4.6" />
+                  <path d="M9.9 5.2A10.4 10.4 0 0 1 12 5c6.4 0 10 7 10 7a18.3 18.3 0 0 1-3.3 4.1" />
+                  <path d="M6.6 6.6C4 8.6 2 12 2 12s3.6 7 10 7a10.4 10.4 0 0 0 4.1-.8" />
+                </svg>
+              </button>
+            </div>
           </div>
           <div class="publish-time-actions">
             <button class="btn approve" id="securityCredentialsSendBtn" type="button" data-i18n="security.sendCode">Отправить код</button>

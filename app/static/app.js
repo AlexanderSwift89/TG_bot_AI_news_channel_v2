@@ -331,6 +331,9 @@ const securityCurrentPassword = document.getElementById("securityCurrentPassword
 const securityNewLogin = document.getElementById("securityNewLogin");
 const securityNewPassword = document.getElementById("securityNewPassword");
 const securityNewPasswordRepeat = document.getElementById("securityNewPasswordRepeat");
+const securityCurrentPasswordToggleBtn = document.getElementById("securityCurrentPasswordToggleBtn");
+const securityNewPasswordToggleBtn = document.getElementById("securityNewPasswordToggleBtn");
+const securityNewPasswordRepeatToggleBtn = document.getElementById("securityNewPasswordRepeatToggleBtn");
 const securityCredentialsSendBtn = document.getElementById("securityCredentialsSendBtn");
 const securityCredentialsCodeField = document.getElementById("securityCredentialsCodeField");
 const securityCredentialsCodeInput = document.getElementById("securityCredentialsCodeInput");
@@ -346,6 +349,7 @@ const securityYandexLinkBtn = document.getElementById("securityYandexLinkBtn");
 const securityYandexUnlinkBtn = document.getElementById("securityYandexUnlinkBtn");
 const securityYandexUnlinkField = document.getElementById("securityYandexUnlinkField");
 const securityYandexPassword = document.getElementById("securityYandexPassword");
+const securityYandexPasswordToggleBtn = document.getElementById("securityYandexPasswordToggleBtn");
 const securityYandexConfirmActions = document.getElementById("securityYandexConfirmActions");
 const securityYandexConfirmBtn = document.getElementById("securityYandexConfirmBtn");
 const adminAccounts = document.getElementById("adminAccounts");
@@ -4706,6 +4710,7 @@ function clearCredentialsForm() {
   securityNewPasswordRepeat.value = "";
   securityCredentialsCodeInput.value = "";
   credentialsChallenge = null;
+  resetSecurityPasswordVisibility();
 }
 
 function renderSecuritySessions() {
@@ -5102,6 +5107,9 @@ async function loadSecurity() {
   emailChallenge = null;
   credentialsChallenge = null;
   yandexUnlinkArmed = false;
+  // A sign-in or a sign-out reloads the tab; a revealed password does not
+  // outlive either.
+  resetSecurityPasswordVisibility();
   await loadSecurityAccount();
   await loadSecuritySessions();
   await loadSecurityEvents();
@@ -5250,6 +5258,8 @@ async function sendCredentialsCode() {
       }),
     });
     renderSecurityCredentials();
+    // Sent: the passwords stay in their fields, hidden again.
+    resetSecurityPasswordVisibility();
     securityCredentialsCodeInput.focus();
   } catch (error) {
     credentialsChallenge = null;
@@ -5822,6 +5832,7 @@ async function confirmYandexUnlink() {
     });
     yandexUnlinkArmed = false;
     securityYandexPassword.value = "";
+    resetSecurityPasswordVisibility();
     showToast(t("security.yandexUnlinked"), "success");
     await loadSecurity();
   } catch (error) {
@@ -10409,6 +10420,21 @@ const hideInvitePassword = bindPasswordVisibilityToggle(authInvitePassword, invi
 function resetAuthPasswordVisibility() {
   hidePasswordInput();
   hideInvitePassword();
+}
+
+// The four password fields of «Доступ» carry the same control
+// (`moderator-password-policy-v1`). They forget the reveal when the change is
+// sent or confirmed, the Yandex ID is unlinked, or the tab reloads.
+const hideSecurityYandexPassword = bindPasswordVisibilityToggle(securityYandexPassword, securityYandexPasswordToggleBtn);
+const hideSecurityCurrentPassword = bindPasswordVisibilityToggle(securityCurrentPassword, securityCurrentPasswordToggleBtn);
+const hideSecurityNewPassword = bindPasswordVisibilityToggle(securityNewPassword, securityNewPasswordToggleBtn);
+const hideSecurityNewPasswordRepeat = bindPasswordVisibilityToggle(securityNewPasswordRepeat, securityNewPasswordRepeatToggleBtn);
+
+function resetSecurityPasswordVisibility() {
+  hideSecurityYandexPassword();
+  hideSecurityCurrentPassword();
+  hideSecurityNewPassword();
+  hideSecurityNewPasswordRepeat();
 }
 
 // The dialog is one form in two steps. The password field carries `required`,
