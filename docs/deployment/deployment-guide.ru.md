@@ -969,6 +969,53 @@ sudo python3 deploy/db_counters.py data/service.sqlite3 --compare /tmp/counters-
 таблицу не видит), но с момента первой отправки ссылка витрины в отправленных постах после отката
 показывает «Витрина недоступна», как и восстановление бэкапа старше отправки (design D11 change).
 
+**Посев планов тем модераторам (change `moderator-empty-topic-plan-v1`, релиз R2 серии замечаний
+владельца).** Не миграция схемы: шага в `app/migrations.py` нет, `user_version` остаётся `4`. С этого
+релиза план модератора без сохранённой записи пуст, поэтому при первом старте нового образа сервис
+один раз записывает каждому модератору без плана его нынешние пять тем из `DAILY_TOPICS` /
+`TOPIC_KEYWORDS` (`account_settings`, ключ `topic_plan`, автор `system:configuration`) и ставит
+отметку `runtime_settings.topic_plan_moderators_seeded` — одной транзакцией. Администратору строка не
+пишется. Если план конфигурации не проходит валидатор плана, в журнале контейнера ошибка
+`moderators' topic plans not seeded`, строк и отметки нет — исправьте `.env` и перезапустите `api`.
+
+До выкладки (только чтение, по свежему pre-deploy бэкапу, `python3` на ВМ, как `db_counters.py`):
+
+```bash
+sudo python3 - "$BEFORE" <<'PY'
+import sqlite3, sys
+conn = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+print("marker:", conn.execute("SELECT value FROM runtime_settings WHERE key = 'topic_plan_moderators_seeded'").fetchall())
+for row in conn.execute("""
+    SELECT a.login, a.status,
+           (SELECT value FROM account_settings s WHERE s.account_id = a.account_id AND s.key = 'daily_schedule_enabled')
+    FROM moderator_accounts a
+    WHERE a.role = 'moderator' AND NOT EXISTS (
+      SELECT 1 FROM account_settings s WHERE s.account_id = a.account_id AND s.key = 'topic_plan')"""):
+    print(row)
+PY
+```
+
+Отметки быть не должно; список — модераторы, которым посев запишет план (их число — ожидаемое
+`K`). Проверка P-5 плана серии: план конфигурации проходит валидатор новым образом —
+`docker compose run --rm api python -c "from app.config import get_settings; from app.topic_plan import default_plan, validate_plan_payload; validate_plan_payload(default_plan(get_settings()).as_dict()); print('ok')"`.
+
+Ожидаемое в сверке счётчиков после старта (`changed as expected`; сохраняемые — без сдвигов, отметка
+из счётчика `runtime_settings` исключена):
+
+- `topic_plan_moderators_seeded: None -> K`
+- `account_settings_topic_plan: N -> N+K`
+- `account_settings: M -> M+K`
+
+После выкладки повтор запроса выше по живой базе возвращает ноль строк, а у каждого модератора из
+списка «до» — `updated_by = 'system:configuration'`. Откат — штатный `rollback-backend.sh` без
+восстановления базы: прежний образ читает записанный план (он совпадает с его собственным умолчанием)
+и не знает об отметке. Модератор, заведённый в окне отката, при повторной выкладке плана не получит —
+отметка уже стоит, и он начнёт с пустого плана; если он успел включить автовыпуск, тик отвечает ему
+`no_topics` без трат. Такие учётные записи — тот же запрос с условием
+`AND EXISTS (SELECT 1 FROM account_settings s WHERE s.account_id = a.account_id AND s.key = 'daily_schedule_enabled' AND s.value = 'true')`:
+их владелец набирает темы сам («Взять темы из шаблона»), либо администратор делает это за него через
+селектор владельца.
+
 **Репетиция миграции v3 — проведена дважды, зафиксировано 2026-09-22 (владелец).** На той же ВМ,
 в каталоге `/opt/signal-desk-drill` и compose-проекте `signal-desk-drill`, без Caddy и без портов
 на хост, с `SCHEDULER_ENABLED=false` и `local`-провайдерами. Прод не останавливался и не менял образ.

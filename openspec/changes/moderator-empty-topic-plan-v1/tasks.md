@@ -6,23 +6,23 @@
 
 ## Сервер
 
-- [ ] T1. Ошибка подготовки дня пишется и снимается в слоте владельца (`_create_daily_draft`).
+- [x] T1. Ошибка подготовки дня пишется и снимается в слоте владельца (`_create_daily_draft`).
       Проверка: `tests/test_owner_scheduler.py` — тесты красные до правки.
-- [ ] T2. Разовый посев действующим модераторам при старте: проверка плана конфигурации, одна
+- [x] T2. Разовый посев действующим модераторам при старте: проверка плана конфигурации, одна
       транзакция под `db.lock`, отметка `runtime_settings.topic_plan_moderators_seeded`, автор
       `system:configuration`, сброс кэша настроек; счётчики `deploy/db_counters.py`.
       Проверка: `tests/test_topic_plan_seed.py`, `tests/test_db_counters.py`.
-- [ ] T3. Пустой план модератора без записи; нечитаемая запись — конфигурация и `plan_error`;
+- [x] T3. Пустой план модератора без записи; нечитаемая запись — конфигурация и `plan_error`;
       `default_source` и `template` в ответе; `409 topic_plan_empty` у «Собрать черновик дня» и
       `ingest_from_sources`; `no_topics` в тике; отказ пустого плана — не сбой в карточке «Контроль
       выпуска»; фикстуры модераторов, которые генерируют, сохраняют план.
       Проверка: `tests/test_empty_topic_plan.py`, `tests/test_api_error_codes.py`.
-- [ ] T4. Включение автовыпуска на пустом плане — `409 topic_plan_empty`, выключение — всегда.
+- [x] T4. Включение автовыпуска на пустом плане — `409 topic_plan_empty`, выключение — всегда.
       Проверка: `tests/test_empty_topic_plan.py`; фикстуры, включающие автовыпуск модератору.
 
 ## Кабинет
 
-- [ ] T5. «Взять темы из шаблона» (при `default_source = empty`, с подтверждением над непустой
+- [x] T5. «Взять темы из шаблона» (при `default_source = empty`, с подтверждением над непустой
       формой, без запроса), «Вернуть из конфигурации» только при `configuration`, подсказка пустого
       плана, удаление последней несохранённой темы при пустом сохранённом плане, `plan_error` в
       подсказке. Проверка: `tests/test_topic_plan.py`, `tests/test_owner_console_ui.py`,
@@ -30,7 +30,7 @@
 
 ## Документы
 
-- [ ] T6. Глоссарий (`account_settings.topic_plan`, отметка посева), `docs/platform/01-acceptance.md`
+- [x] T6. Глоссарий (`account_settings.topic_plan`, отметка посева), `docs/platform/01-acceptance.md`
       П-2, `docs/deployment/deployment-guide.ru.md` §11.2 (ожидания счётчиков R2, запросы до и после),
       README «Topic configuration», `docs/runbook-local*.md` §7.8, контракт §5.4b, `CHANGELOG.md`;
       `openspec validate --all`.
