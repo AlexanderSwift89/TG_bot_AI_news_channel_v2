@@ -337,14 +337,16 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 
 Требуют роль `admin` и сессию с учётной записью.
 
-- `GET /accounts` -> список учётных записей и допустимые роли.
+- `GET /accounts` -> список учётных записей и допустимые роли; строка несёт
+  `self_registered_unverified` — учётная запись из открытой регистрации, чей адрес не подтверждён.
 - `POST /accounts` `{login,email,role,display_name?}` -> `201` с приглашением; занятый логин ->
   `409`, неизвестная роль или неверный адрес -> `422`.
 - `POST /accounts/{id}/invite` -> повторная отправка приглашения.
-- `POST /accounts/{id}/role` `{role}` -> `200`; понижение последнего активного администратора ->
-  `409`.
-- `POST /accounts/{id}/status` `{active}` -> `200`; отключение отзывает сессии; отключение
-  последнего активного администратора -> `409`.
+- `POST /accounts/{id}/role` `{role}` -> `200`; неизвестная роль -> `422`; выдача `moderator`
+  учётной записи с `self_registered_unverified` -> `409` с `code = email_unverified`, ничего не
+  меняется (`admin-rights-owner-overview-v1`).
+- `POST /accounts/{id}/status` `{active}` -> `200`; отключение отзывает сессии; включение учётной
+  записи с `self_registered_unverified` -> `409` с `code = email_unverified`.
 - `POST /accounts/{id}/revoke-sessions` -> `200 {"ok":true,"revoked":N}`.
 - `POST /accounts/{id}/access-request/decline` -> `200`. Роль не меняется, заявку можно подать
   заново. `409` — нерассмотренной заявки нет.

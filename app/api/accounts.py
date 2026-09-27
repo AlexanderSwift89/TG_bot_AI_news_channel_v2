@@ -35,6 +35,7 @@ from pydantic import (
 
 from app.api import auth as auth_module
 from app.api.auth import AuthContext
+from app.api.errors import moderation_error
 from app.auth_accounts import (
     ASSIGNABLE_ROLES,
     ROLE_ADMIN,
@@ -48,6 +49,7 @@ from app.auth_accounts import (
     assert_email_not_reserved,
     has_permission,
     is_admin_email,
+    is_unverified_self_registration,
     mask_email,
     new_account_id,
     normalize_email,
@@ -1301,6 +1303,13 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
                 status_code=409,
                 detail="the administrator role follows the configured address",
             )
+        # A self-registration proves its address with the emailed code, and the
+        # verification keeps whatever role it finds: rights granted before it
+        # would travel through it, to a person who has proven nothing and who
+        # signs in without a second factor meanwhile. Keyed on origin and
+        # confirmation, not on status (`is_unverified_self_registration`).
+        if has_permission(payload.role, ROLE_MODERATOR) and is_unverified_self_registration(account):
+            raise moderation_error("the email address is not confirmed yet")
 
         service.db.update_account(
             account_id,
@@ -1340,6 +1349,11 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             # оставило бы сервис без единственного человека, способного выдать
             # доступ.
             raise HTTPException(status_code=409, detail="the administrator cannot be disabled")
+        # Enabling is not a way to confirm an address either: a `pending`
+        # registration, or one disabled before its code, stays out until the
+        # person enters the code. Disabling it remains possible.
+        if payload.active and is_unverified_self_registration(account):
+            raise moderation_error("the email address is not confirmed yet")
 
         # An account is never deleted, only disabled -- the same rule the
         # moderator specification applies to publications.

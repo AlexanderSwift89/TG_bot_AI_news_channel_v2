@@ -92,6 +92,10 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
         "image is not in this post's cover history",
         "image is not in this digest's cover history",
     }, status.HTTP_404_NOT_FOUND, "cover_not_in_history"),
+    # Moderator rights, or enabling, for a self-registration whose address was
+    # never confirmed (`admin-rights-owner-overview-v1`). A conflict: the
+    # request is well formed, and the answer changes once the code is entered.
+    (lambda d: d == "the email address is not confirmed yet", status.HTTP_409_CONFLICT, "email_unverified"),
 ]
 
 

@@ -174,6 +174,29 @@ def mask_email(email: str | None) -> str:
     return f"{local[0]}***@{domain}"
 
 
+# `created_by` of an account the open registration form made (`auth_register`
+# in `app/api/accounts.py` writes this value).
+SELF_REGISTRATION = "self-registration"
+
+
+def is_unverified_self_registration(row) -> bool:
+    """An account from the open registration whose address nobody confirmed.
+
+    Such a person has proven nothing yet, and the second factor does not apply
+    to them either (`_two_factor_applies` needs a confirmed address), so they
+    get neither moderator rights nor an enabled status until they enter the
+    code (`admin-rights-owner-overview-v1`).
+
+    Keyed on the origin and the confirmation, never on `status`: the status is
+    the administrator's to change, and disable -> grant -> enable would
+    otherwise turn a `pending` registration into an active moderator. The
+    origin is immutable, and only a code sets `email_verified_at`. An invited
+    account is not one of these: its invitation code confirms the address.
+    """
+
+    return row["created_by"] == SELF_REGISTRATION and row["email_verified_at"] is None
+
+
 def serialize_account(row, include_admin_fields: bool = False) -> dict[str, object]:  # noqa: C901
     """Public shape of an account. Never carries `password_hash`."""
 
@@ -207,6 +230,13 @@ def serialize_account(row, include_admin_fields: bool = False) -> dict[str, obje
             payload["monthly_budget_rub"] = format_micros(row["monthly_budget_rub_micros"])
         except (IndexError, KeyError):
             payload["monthly_budget_rub"] = None
+        # The console offers such a row neither the grant nor «Включить».
+        # `email_verified` alone would also hide an invitee who has not
+        # accepted yet, whose rights may be granted in advance.
+        try:
+            payload["self_registered_unverified"] = is_unverified_self_registration(row)
+        except (IndexError, KeyError):
+            payload["self_registered_unverified"] = False
     return payload
 
 

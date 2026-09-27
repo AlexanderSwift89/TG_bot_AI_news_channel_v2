@@ -33,6 +33,7 @@ from tests import _frontend as fe
         ("review rounds must be between 1 and 5", 422, "review_rounds_invalid"),
         ("body_ru must be at most 4000 characters", 422, "field_too_long"),
         ("something nobody classified", 400, CODE_BAD_REQUEST),
+        ("the email address is not confirmed yet", 409, "email_unverified"),
     ],
 )
 def test_status_and_code_come_from_one_table(detail: str, status: int, code: str) -> None:

@@ -18,6 +18,8 @@ from app.moderation_api import build_app
 from app.security_audit import (
     EVENT_ACCESS_GRANTED,
     EVENT_ACCESS_REQUESTED,
+    EVENT_ACCOUNT_ENABLED,
+    EVENT_ACCOUNT_ROLE_CHANGED,
     EVENT_REGISTRATION_CONFIRMED,
 )
 
@@ -298,6 +300,141 @@ def test_an_administrator_can_decline_a_request(app, admin, service, email_outbo
     assert user.get("/api/moderation/pending").status_code == 403
     # Отклонение не запирает человека: заявку можно подать заново.
     assert user.post("/api/security/access-request", json={}).status_code == 200
+
+
+def _start_registration(app) -> tuple[TestClient, str]:
+    """Отправить форму регистрации и не вводить код: адрес остаётся неподтверждённым."""
+
+    client = TestClient(app)
+    started = client.post("/api/auth/register", json=NEW_USER)
+    assert started.status_code == 202, started.text
+    return client, started.json()["challenge_id"]
+
+
+def _role_events(service) -> int:
+    _rows, changed = service.db.list_security_events(limit=5, event_type=EVENT_ACCOUNT_ROLE_CHANGED)
+    _rows, granted = service.db.list_security_events(limit=5, event_type=EVENT_ACCESS_GRANTED)
+    return changed + granted
+
+
+def test_an_unconfirmed_address_is_not_granted_rights(app, admin, service, email_outbox) -> None:
+    """Права модератора ждут подтверждённого адреса.
+
+    Иначе права переживали бы подтверждение: `auth_register_verify` сохраняет
+    роль, а до подтверждения человек не доказал, что ящик его, — и второй
+    фактор ему не применяется.
+    """
+
+    client, challenge_id = _start_registration(app)
+    account_id = service.db.find_account_by_login("new.person")["account_id"]
+
+    refused = admin.post(f"/api/admin/accounts/{account_id}/role", json={"role": ROLE_MODERATOR})
+
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "email_unverified"
+    account = service.db.find_account(account_id)
+    assert (account["role"], account["status"]) == (ROLE_GUEST, "pending")
+    assert _role_events(service) == 0
+
+    # После ввода кода та же выдача проходит.
+    confirmed = client.post(
+        "/api/auth/register/verify",
+        json={"challenge_id": challenge_id, "code": _code(email_outbox)},
+    )
+    assert confirmed.status_code == 200
+    granted = admin.post(f"/api/admin/accounts/{account_id}/role", json={"role": ROLE_MODERATOR})
+    assert granted.status_code == 200
+    assert service.db.find_account(account_id)["role"] == ROLE_MODERATOR
+
+
+def test_disabling_first_does_not_open_a_way_around(app, admin, service, email_outbox) -> None:
+    """Отказ держится на происхождении и подтверждении, а не на статусе.
+
+    Статус меняет сам администратор: «отключить → выдать права → включить»
+    иначе дало бы активного модератора, чей адрес не подтверждал никто.
+    """
+
+    _start_registration(app)
+    account_id = service.db.find_account_by_login("new.person")["account_id"]
+
+    # Прямое включение `pending` тоже не подтверждает адрес.
+    enabled_directly = admin.post(f"/api/admin/accounts/{account_id}/status", json={"active": True})
+    assert enabled_directly.status_code == 409
+    assert enabled_directly.json()["code"] == "email_unverified"
+    assert service.db.find_account(account_id)["status"] == "pending"
+
+    disabled = admin.post(f"/api/admin/accounts/{account_id}/status", json={"active": False})
+    assert disabled.status_code == 200
+
+    granted = admin.post(f"/api/admin/accounts/{account_id}/role", json={"role": ROLE_MODERATOR})
+    enabled = admin.post(f"/api/admin/accounts/{account_id}/status", json={"active": True})
+
+    assert (granted.status_code, enabled.status_code) == (409, 409)
+    assert granted.json()["code"] == enabled.json()["code"] == "email_unverified"
+    account = service.db.find_account(account_id)
+    assert (account["role"], account["status"]) == (ROLE_GUEST, "disabled")
+    assert _role_events(service) == 0
+    _rows, enabled_events = service.db.list_security_events(limit=5, event_type=EVENT_ACCOUNT_ENABLED)
+    assert enabled_events == 0
+
+
+def test_an_invited_account_is_not_affected(admin, service) -> None:
+    """Приглашённого правило не касается: его адрес подтверждает код приглашения,
+    поэтому отключённого до принятия приглашения по-прежнему можно повысить."""
+
+    created = admin.post(
+        "/api/admin/accounts",
+        json={"login": "invited.one", "email": "invited@example.com", "role": ROLE_GUEST},
+    )
+    assert created.status_code == 201
+    account_id = created.json()["account"]["account_id"]
+    assert admin.post(f"/api/admin/accounts/{account_id}/status", json={"active": False}).status_code == 200
+
+    granted = admin.post(f"/api/admin/accounts/{account_id}/role", json={"role": ROLE_MODERATOR})
+
+    assert granted.status_code == 200
+    assert service.db.find_account(account_id)["role"] == ROLE_MODERATOR
+
+
+def test_a_grant_without_a_request_is_journalled_as_a_role_change(
+    app, admin, service, email_outbox
+) -> None:
+    import json
+
+    _register(app, email_outbox)
+    account_id = service.db.find_account_by_login("new.person")["account_id"]
+
+    granted = admin.post(f"/api/admin/accounts/{account_id}/role", json={"role": ROLE_MODERATOR})
+
+    assert granted.status_code == 200
+    rows, changed = service.db.list_security_events(limit=5, event_type=EVENT_ACCOUNT_ROLE_CHANGED)
+    assert changed == 1
+    assert rows[0]["target_account_id"] == account_id
+    assert json.loads(rows[0]["payload_json"]) == {"from": ROLE_GUEST, "to": ROLE_MODERATOR}
+    _rows, access_granted = service.db.list_security_events(limit=5, event_type=EVENT_ACCESS_GRANTED)
+    assert access_granted == 0
+
+
+def test_the_admin_list_flags_an_unconfirmed_self_registration(
+    app, admin, service, email_outbox
+) -> None:
+    """Кабинет прячет выдачу прав и «Включить» по этому признаку; `email_verified`
+    один не годится — он ложен и у приглашённого, не принявшего приглашение."""
+
+    _start_registration(app)
+    _register(app, email_outbox, login="confirmed.person", email="confirmed@example.com")
+    admin.post(
+        "/api/admin/accounts",
+        json={"login": "invited.one", "email": "invited@example.com", "role": ROLE_GUEST},
+    )
+
+    items = {item["login"]: item for item in admin.get("/api/admin/accounts").json()["items"]}
+
+    assert items["new.person"]["self_registered_unverified"] is True
+    assert items["confirmed.person"]["self_registered_unverified"] is False
+    assert items["invited.one"]["self_registered_unverified"] is False
+    assert items["invited.one"]["email_verified"] is False
+    assert items["moderator"]["self_registered_unverified"] is False
 
 
 def test_a_moderator_has_nothing_to_request(app, admin, service, email_outbox) -> None:

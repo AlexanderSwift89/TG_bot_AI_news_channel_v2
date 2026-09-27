@@ -8,7 +8,7 @@
 
 - [x] T1. Change: `proposal.md`, `design.md`, `tasks.md`, дельта `specs/service-v1/spec.md`. Роль 4.
       Проверка: `openspec validate --all` — новый change проходит, прежние итоги не ухудшились.
-- [ ] T2. Сервер: `409` с `code = email_unverified` в `admin_set_role` (выдача `moderator`) и в
+- [x] T2. Сервер: `409` с `code = email_unverified` в `admin_set_role` (выдача `moderator`) и в
       `admin_set_status` (`active: true`) для `created_by = 'self-registration'` с
       `email_verified_at IS NULL`; признак `self_registered_unverified` в админских полях
       `serialize_account`; правило в `app/api/errors.py`, `error.email_unverified` RU/EN; канон
