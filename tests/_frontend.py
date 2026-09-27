@@ -117,11 +117,15 @@ def require_node() -> str:
     return node
 
 
-def run_node(script_text: str) -> str:
+def run_node(script_text: str, *, timeout: float | None = None) -> str:
     """Run `script_text` from a file rather than through `node -e`.
 
     The script carries whole slices of `index.html`, translation dictionaries
     included, and a command line has a hard length ceiling -- 32 KiB on Windows.
+
+    `timeout` (seconds) is for a case whose regression is a loop that never
+    ends: node is killed and `subprocess.TimeoutExpired` fails the test instead
+    of hanging the suite.
     """
 
     with tempfile.TemporaryDirectory() as workdir:
@@ -133,6 +137,7 @@ def run_node(script_text: str) -> str:
             capture_output=True,
             text=True,
             encoding="utf-8",
+            timeout=timeout,
         )
     return completed.stdout
 

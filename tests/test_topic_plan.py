@@ -492,6 +492,70 @@ def test_the_console_validates_an_identifier_the_way_the_server_does() -> None:
     assert "if (topicPlanHasSlugProblem()) {" in html
 
 
+def _slug_harness(rows: list[dict]) -> str:
+    """The console's identifier functions under node, over a plan draft of `rows`.
+
+    The slice runs from the transliteration table to `topicRowLabel`, so a
+    helper added between them is exercised as shipped, not as a copy.
+    """
+
+    script = fe.script()
+    return (
+        "const t = (key) => key;\n"
+        + fe.function_body(script, "const FIELD_LIMITS", "const CONSOLE_LOGIN_PATTERN")
+        + f"let topicPlanDraft = {json.dumps({'topics': rows, 'schedule': {}})};\n"
+        + fe.function_body(script, "const SLUG_TRANSLIT", "function topicRowLabel(")
+    )
+
+
+# A regression here is a `while` that never ends; the timeout turns it into a failure.
+NODE_TIMEOUT = 10
+
+
+def test_a_derived_identifier_is_never_the_reserved_one() -> None:
+    """«Weekly digest» transliterates to the one slug the service refuses."""
+
+    script = _slug_harness([]) + (
+        'console.log(JSON.stringify(uniqueTopicSlug(slugifyTopic("Weekly digest"), null)));\n'
+    )
+
+    derived = json.loads(fe.run_node(script, timeout=NODE_TIMEOUT))
+
+    assert derived == "weekly_digest_2"
+    assert derived not in RESERVED_SLUGS
+    assert SLUG_PATTERN.match(derived)
+
+
+def test_long_names_with_one_start_get_distinct_identifiers_within_forty_characters() -> None:
+    """Both names transliterate past 40 characters and agree on the first 40:
+    the suffix has to fit inside the limit, or the candidate never changes."""
+
+    script = _slug_harness([]) + """
+const names = [
+  "Искусственный интеллект в промышленной автоматизации: заводы",
+  "Искусственный интеллект в промышленной автоматизации: склады",
+  "Искусственный интеллект в промышленной автоматизации: порты",
+];
+const shared = names.every((name) => slugifyTopic(name) === slugifyTopic(names[0]));
+names.forEach((name) => {
+  const row = { slug: "", label_ru: name };
+  topicPlanDraft.topics.push(row);
+  row.slug = uniqueTopicSlug(slugifyTopic(name), row);
+});
+console.log(JSON.stringify({ shared, slugs: topicPlanDraft.topics.map((row) => row.slug) }));
+"""
+
+    seen = json.loads(fe.run_node(script, timeout=NODE_TIMEOUT))
+
+    assert seen["shared"] is True
+    slugs = seen["slugs"]
+    assert len(set(slugs)) == 3, slugs
+    for slug in slugs:
+        assert len(slug) <= 40, slug
+        assert SLUG_PATTERN.match(slug), slug
+    assert slugs[1].endswith("_2") and slugs[2].endswith("_3")
+
+
 def test_a_typed_identifier_is_not_overwritten_by_the_name() -> None:
     html = _index_html()
 

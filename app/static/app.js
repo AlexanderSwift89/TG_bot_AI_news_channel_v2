@@ -7204,17 +7204,24 @@ function topicPlanHasSlugProblem() {
 }
 
 function uniqueTopicSlug(base, ignoreRow) {
-  const taken = new Set(
-    (topicPlanDraft ? topicPlanDraft.topics : [])
-      .filter((row) => row !== ignoreRow)
-      .map((row) => row.slug),
-  );
+  // A reserved identifier is taken whatever the plan holds: «Weekly digest»
+  // would otherwise derive the one slug the service refuses.
+  const taken = new Set(RESERVED_TOPIC_SLUGS);
+  (topicPlanDraft ? topicPlanDraft.topics : [])
+    .filter((row) => row !== ignoreRow)
+    .forEach((row) => taken.add(row.slug));
+  const limit = FIELD_LIMITS.topicSlug;
   // `topic` keeps a nameless row addressable: the slug pattern needs 2+ characters,
   // and the server would otherwise reject the row before reaching the empty-name check.
-  let candidate = base && base.length >= 2 ? base : "topic";
+  const stem = (base && base.length >= 2 ? base : "topic").slice(0, limit);
+  let candidate = stem;
   let suffix = 2;
   while (taken.has(candidate)) {
-    candidate = `${base && base.length >= 2 ? base : "topic"}_${suffix}`.slice(0, 40);
+    // The suffix stays whole and the stem gives way. Cutting the joined string
+    // to the limit handed a 40-character stem back unchanged, and the loop never
+    // ended on a long name whose transliteration was already taken.
+    const tail = `_${suffix}`;
+    candidate = `${stem.slice(0, limit - tail.length).replace(/_+$/, "")}${tail}`;
     suffix += 1;
   }
   return candidate;
