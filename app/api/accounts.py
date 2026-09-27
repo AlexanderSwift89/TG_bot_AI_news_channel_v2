@@ -1,7 +1,8 @@
 """Accounts: sign-in, the second factor, the self-service security console, administration, Yandex ID.
 
-Thirty routes, moved out of `build_app()` as a *factory*: the body below is
-the original closure, unchanged, over `settings`, `service` and `email_sender`.
+Thirty-two routes -- thirty moved out of `build_app()`, plus the password reset
+(`moderator-password-recovery-v1`) -- as a *factory*: the body below is the
+original closure over `settings`, `service` and `email_sender`.
 A factory rather than module-level routes with `Depends`, because the block
 carries eleven helpers (`_issue_code`, `_send_invite`, the OAuth return path)
 that close over the same three objects and are called from dozens of places;
@@ -20,6 +21,7 @@ from datetime import (
 
 from fastapi import (
     APIRouter,
+    BackgroundTasks,
     Depends,
     HTTPException,
     Query,
@@ -35,6 +37,7 @@ from pydantic import (
 
 from app.api import auth as auth_module
 from app.api.auth import AuthContext
+from app.api.errors import moderation_error
 from app.auth_accounts import (
     ASSIGNABLE_ROLES,
     ROLE_ADMIN,
@@ -48,6 +51,7 @@ from app.auth_accounts import (
     assert_email_not_reserved,
     has_permission,
     is_admin_email,
+    is_unverified_self_registration,
     mask_email,
     new_account_id,
     normalize_email,
@@ -56,13 +60,17 @@ from app.auth_accounts import (
     validate_new_password,
 )
 from app.auth_challenges import (
+    NOTICE_PASSWORD_RESET,
     PURPOSE_CREDENTIALS_CHANGE,
     PURPOSE_EMAIL_VERIFY,
     PURPOSE_INVITE,
     PURPOSE_LOGIN_2FA,
+    PURPOSE_PASSWORD_RESET,
     ChallengeError,
+    authenticate_challenge,
     issue_challenge,
     send_credentials_changed_notice,
+    spend_challenge,
     verify_challenge,
 )
 from app.auth_passwords import (
@@ -77,6 +85,15 @@ from app.auth_sessions import (
 )
 from app.config import Settings
 from app.email_sender import EmailDeliveryError
+from app.password_reset import (
+    MAX_ACCOUNTS_PER_EMAIL,
+    apply_new_password,
+    eligible_accounts,
+    is_eligible,
+    request_outcome,
+    resolve_targets,
+    send_link,
+)
 from app.security_audit import (
     EVENT_ACCESS_DECLINED,
     EVENT_ACCESS_GRANTED,
@@ -104,6 +121,8 @@ from app.security_audit import (
     EVENT_OAUTH_DENIED,
     EVENT_OAUTH_FAILED,
     EVENT_OAUTH_STARTED,
+    EVENT_PASSWORD_RESET_COMPLETED,
+    EVENT_PASSWORD_RESET_REQUESTED,
     EVENT_REGISTRATION_CONFIRMED,
     EVENT_SESSION_REVOKED,
     EVENT_TWO_FACTOR_DISABLED,
@@ -114,7 +133,9 @@ from app.security_audit import (
     OUTCOME_SUCCESS,
     list_events,
     login_throttle_state,
+    public_post_throttle,
     record_event,
+    registration_throttled,
 )
 from app.service import AINewsService
 from app.time_utils import (
@@ -134,6 +155,12 @@ from app.yandex_oauth import (
     new_state,
     new_verifier,
 )
+
+# The form bound of every field that carries a new password. Above the rule's
+# 256 on purpose: 257-1024 characters reach `validate_new_password` and get the
+# coded `password_too_long` instead of a nameless form refusal. The bound stays,
+# because PBKDF2 is CPU to burn on whatever arrives.
+NEW_PASSWORD_FIELD_LIMIT = 1024
 
 
 class LoginRequest(BaseModel):
@@ -166,7 +193,7 @@ class CredentialsChangeRequest(BaseModel):
 
     current_password: str = Field(min_length=1, max_length=256)
     new_login: str | None = Field(default=None, max_length=64)
-    new_password: str | None = Field(default=None, max_length=256)
+    new_password: str | None = Field(default=None, max_length=NEW_PASSWORD_FIELD_LIMIT)
 
 
 class TwoFactorRequest(BaseModel):
@@ -196,7 +223,7 @@ class RegisterRequest(BaseModel):
 
     login: str = Field(min_length=3, max_length=64)
     email: str = Field(min_length=3, max_length=320)
-    password: str = Field(min_length=1, max_length=256)
+    password: str = Field(min_length=1, max_length=NEW_PASSWORD_FIELD_LIMIT)
 
 
 class AccessRequest(BaseModel):
@@ -214,13 +241,25 @@ class AccountStatusRequest(BaseModel):
 class InviteAcceptRequest(BaseModel):
     challenge_id: str = Field(min_length=1, max_length=64)
     code: str = Field(min_length=1, max_length=16)
-    password: str = Field(min_length=1, max_length=256)
+    password: str = Field(min_length=1, max_length=NEW_PASSWORD_FIELD_LIMIT)
 
 
 class UnlinkIdentityRequest(BaseModel):
     """Detaching an identity is a credential change, so it re-asks for one."""
 
     current_password: str = Field(min_length=1, max_length=256)
+
+
+class PasswordForgotRequest(BaseModel):
+    """A login or an address; bounded because it reaches the journal as a login."""
+
+    identifier: str = Field(min_length=1, max_length=320)
+
+
+class PasswordResetRequest(BaseModel):
+    challenge_id: str = Field(min_length=1, max_length=64)
+    token: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=1, max_length=NEW_PASSWORD_FIELD_LIMIT)
 
 
 
@@ -380,14 +419,22 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
 
     @router.get("/api/auth/session")
     def auth_session(request: Request) -> dict[str, object]:
+        # `password_reset` tells the sign-in dialog whether «Забыли пароль?»
+        # exists. Read from here, not from the static host's runtime config, so
+        # the console and the routes cannot disagree about the switch.
         auth = _authorize_via_session(request)
         if auth is None:
-            return {"authenticated": False, "role": "guest"}
+            return {
+                "authenticated": False,
+                "role": "guest",
+                "password_reset": settings.password_reset_enabled,
+            }
         account = service.db.find_account(auth.account_id or "")
         payload: dict[str, object] = {
             "authenticated": True,
             "role": auth.role,
             "auth_method": auth.auth_method,
+            "password_reset": settings.password_reset_enabled,
         }
         if account is not None:
             payload["account"] = serialize_account(account)
@@ -438,26 +485,49 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             return True
         return bool(account["login_2fa_enabled"]) or settings.login_2fa_required
 
+    def _refuse_challenge(exc: ChallengeError, purpose: str, request: Request, account_id=None):
+        """Journal a refused code and turn it into its HTTP answer.
+
+        One mapping for every route that takes a code, whether it proves and
+        spends in one step or validates something in between.
+        """
+
+        record_event(
+            service.db,
+            EVENT_CHALLENGE_FAILED,
+            OUTCOME_FAILURE,
+            account_id=account_id,
+            ip=_client_ip(request),
+            user_agent=_user_agent(request),
+            reason=str(exc),
+            payload={"purpose": purpose},
+        )
+        detail = str(exc)
+        if "expired" in detail:
+            return HTTPException(status_code=410, detail=detail)
+        if "too many" in detail:
+            return HTTPException(status_code=429, detail=detail)
+        return HTTPException(status_code=401, detail=detail)
+
     def _consume_code(challenge_id: str, code: str, purpose: str, request: Request, account_id=None):
         try:
             return verify_challenge(service.db, settings, challenge_id, code, purpose)
         except ChallengeError as exc:
-            record_event(
-                service.db,
-                EVENT_CHALLENGE_FAILED,
-                OUTCOME_FAILURE,
-                account_id=account_id,
-                ip=_client_ip(request),
-                user_agent=_user_agent(request),
-                reason=str(exc),
-                payload={"purpose": purpose},
-            )
-            detail = str(exc)
-            if "expired" in detail:
-                raise HTTPException(status_code=410, detail=detail) from exc
-            if "too many" in detail:
-                raise HTTPException(status_code=429, detail=detail) from exc
-            raise HTTPException(status_code=401, detail=detail) from exc
+            raise _refuse_challenge(exc, purpose, request, account_id) from exc
+
+    def _check_code(challenge_id: str, code: str, purpose: str, request: Request, account_id=None):
+        """Prove a code and leave it live, for a route that validates before spending."""
+
+        try:
+            return authenticate_challenge(service.db, settings, challenge_id, code, purpose)
+        except ChallengeError as exc:
+            raise _refuse_challenge(exc, purpose, request, account_id) from exc
+
+    def _spend_code(challenge_id: str, purpose: str, request: Request, account_id=None) -> None:
+        try:
+            spend_challenge(service.db, challenge_id)
+        except ChallengeError as exc:
+            raise _refuse_challenge(exc, purpose, request, account_id) from exc
 
     def _issue_code(
         account_id: str,
@@ -631,8 +701,12 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
         auth: AuthContext = Depends(account_auth),
         limit: int = Query(default=50, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
-        event_type: str | None = Query(default=None),
-        outcome: str | None = Query(default=None),
+        # Bounded like the session history filters, before the handler runs:
+        # an event type is at most 28 characters and an outcome 7. The type
+        # is then checked against `EVENT_TYPES`; the outcome went to the
+        # query as typed, at any length.
+        event_type: str | None = Query(default=None, max_length=64),
+        outcome: str | None = Query(default=None, max_length=16),
         scope: str = Query(default="self", pattern="^(self|all)$"),
     ) -> dict[str, object]:
         if event_type is not None and event_type not in EVENT_TYPES:
@@ -795,6 +869,9 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
 
         pending: dict[str, object] = {}
         changed_fields: list[str] = []
+        # The password must not hold the login it will be used with -- the
+        # current one or the one the same request moves to -- nor the mailbox.
+        identity: list[str | None] = [str(account["login"]), account["email"]]
         if payload.new_login:
             try:
                 new_login = normalize_login(payload.new_login)
@@ -803,14 +880,15 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             existing = service.db.find_account_by_login(new_login)
             if existing is not None and str(existing["account_id"]) != auth.account_id:
                 raise HTTPException(status_code=409, detail="login is already taken")
+            identity.append(new_login)
             if new_login != str(account["login"]):
                 pending["new_login"] = new_login
                 changed_fields.append("login")
         if payload.new_password:
             try:
-                validate_new_password(payload.new_password)
+                validate_new_password(payload.new_password, identity=identity)
             except AccountError as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
+                raise moderation_error(str(exc)) from exc
             # Hashed before it is stored, so the pending row never holds a usable
             # secret even though it is written before the code is confirmed.
             pending["new_password_hash"] = hash_password(payload.new_password)
@@ -1055,10 +1133,40 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             return _link_yandex_identity(handshake, identity, target, ip, user_agent)
         return _sign_in_with_yandex(identity, target, ip, user_agent)
 
+    def _handshake_predates_password(handshake, account) -> bool:
+        """Whether the account's password changed after this handshake began.
+
+        The callback carries no session, so the handshake row is the only
+        evidence of who started it -- possibly whoever held the old password.
+        A reset deletes the account's handshakes; this refuses any that
+        outlived a change anyway. An unreadable stamp counts as "before".
+        """
+
+        changed = account["password_changed_at"]
+        if not changed:
+            return False
+        try:
+            started = datetime.fromisoformat(str(handshake["created_at"]))
+            return started < datetime.fromisoformat(str(changed))
+        except ValueError:
+            return True
+
     def _link_yandex_identity(handshake, identity, target, ip, user_agent) -> RedirectResponse:
         account_id = str(handshake["account_id"] or "")
         account = service.db.find_account(account_id)
         if account is None or account["status"] != "active":
+            return _oauth_return(target, "error")
+        if _handshake_predates_password(handshake, account):
+            record_event(
+                service.db,
+                EVENT_OAUTH_DENIED,
+                OUTCOME_DENIED,
+                account_id=account_id,
+                auth_method="yandex",
+                ip=ip,
+                user_agent=user_agent,
+                reason="state_predates_password_change",
+            )
             return _oauth_return(target, "error")
 
         existing = service.db.find_identity(PROVIDER_YANDEX, identity.subject)
@@ -1279,6 +1387,12 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             raise HTTPException(status_code=404, detail="account is not available")
         if not account["email"]:
             raise HTTPException(status_code=409, detail="the account has no email address")
+        # An invitation sets a first password. Resent to an account that has
+        # one, it would be a second way to replace it -- one that skips the
+        # self-service reset's rules (the administrator is excluded there, and
+        # every session ends) -- so it is refused (`moderator-password-recovery-v1`).
+        if account["password_hash"]:
+            raise HTTPException(status_code=409, detail="the account already has a password")
         return _send_invite(account, request, auth)
 
     @router.post("/api/admin/accounts/{account_id}/role")
@@ -1301,6 +1415,13 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
                 status_code=409,
                 detail="the administrator role follows the configured address",
             )
+        # A self-registration proves its address with the emailed code, and the
+        # verification keeps whatever role it finds: rights granted before it
+        # would travel through it, to a person who has proven nothing and who
+        # signs in without a second factor meanwhile. Keyed on origin and
+        # confirmation, not on status (`is_unverified_self_registration`).
+        if has_permission(payload.role, ROLE_MODERATOR) and is_unverified_self_registration(account):
+            raise moderation_error("the email address is not confirmed yet")
 
         service.db.update_account(
             account_id,
@@ -1340,17 +1461,35 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             # оставило бы сервис без единственного человека, способного выдать
             # доступ.
             raise HTTPException(status_code=409, detail="the administrator cannot be disabled")
+        # Enabling is not a way to confirm an address either: a self-
+        # registration nobody confirmed goes back to `pending`, not `active`,
+        # and only the code takes it further -- a live one, or a new one from
+        # registering again with the same login, address and password. A
+        # refusal here (R1) left a registration disabled before its code stuck
+        # for good: the code, the restart and the sign-in all refuse
+        # `disabled`, and accounts are never deleted.
+        awaiting_code = payload.active and is_unverified_self_registration(account)
 
         # An account is never deleted, only disabled -- the same rule the
         # moderator specification applies to publications.
-        next_status = STATUS_ACTIVE if payload.active else STATUS_DISABLED
+        if not payload.active:
+            next_status = STATUS_DISABLED
+        elif awaiting_code:
+            next_status = STATUS_PENDING
+        else:
+            next_status = STATUS_ACTIVE
         service.db.update_account(account_id, status=next_status)
         revoked = 0
-        if not payload.active:
+        if next_status != STATUS_ACTIVE:
             # A live session must not outlive the access it was granted under.
             revoked = service.db.revoke_account_sessions(
-                account_id, auth.audit_actor, "account_disabled"
+                account_id,
+                auth.audit_actor,
+                "email_unverified" if awaiting_code else "account_disabled",
             )
+        event_payload: dict[str, object] = {"revoked_sessions": revoked}
+        if awaiting_code:
+            event_payload["status"] = STATUS_PENDING
         record_event(
             service.db,
             EVENT_ACCOUNT_ENABLED if payload.active else EVENT_ACCOUNT_DISABLED,
@@ -1360,7 +1499,8 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             session_id=auth.session_id,
             ip=_client_ip(request),
             user_agent=_user_agent(request),
-            payload={"revoked_sessions": revoked},
+            reason="email_unverified" if awaiting_code else None,
+            payload=event_payload,
         )
         return {
             "account": serialize_account(service.db.find_account(account_id), True),
@@ -1409,45 +1549,92 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
 
         # Публичный эндпойнт, создающий строки, нуждается в ограничителе. Окно
         # и счётчик те же, что у входа, и считаются по тому же журналу.
-        window_start = (
-            utc_now_naive() - timedelta(minutes=settings.login_attempt_window_minutes)
-        ).isoformat()
-        if (
-            ip
-            and service.db.count_security_events(EVENT_ACCOUNT_REGISTERED, window_start, ip=ip)
-            >= settings.login_attempt_limit
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="too many registrations; try again later",
-            )
+        too_many = HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="too many registrations; try again later",
+        )
+        if registration_throttled(service.db, settings, ip, None):
+            raise too_many
 
         try:
             login = normalize_login(payload.login)
             email = normalize_email(payload.email)
-            validate_new_password(payload.password)
             # Адрес администратора зарезервирован: занять его регистрацией
             # значило бы получить право на роль, которая за ним закреплена.
             assert_email_not_reserved(email, settings, ROLE_GUEST)
         except AccountError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        try:
+            validate_new_password(payload.password, identity=(login, email))
+        except AccountError as exc:
+            raise moderation_error(str(exc)) from exc
+        # The login's own bucket, checked before any password comparison: a
+        # request past the ceiling learns nothing and costs no PBKDF2.
+        if registration_throttled(service.db, settings, None, login):
+            raise too_many
 
-        if service.db.find_account_by_login(login) is not None:
-            raise HTTPException(status_code=409, detail="login is already taken")
+        existing = service.db.find_account_by_login(login)
+        if existing is not None:
+            # An unfinished registration can be started again with the same
+            # login, the same address and the password it was registered with
+            # (`moderator-password-recovery-v1`). Without this an expired code
+            # left it stuck for good: the login taken, signing in refused, and
+            # the password reset serves no pending account. Anything less gets
+            # exactly the answer of a taken login: a restart on the login and
+            # the address alone told a stranger the pair was right, retired the
+            # owner's live code and handed the stranger fresh codes to guess.
+            # Every refusal here costs one password comparison, so the time
+            # taken does not tell a pending pair from any other taken login.
+            pending_pair = existing["status"] == STATUS_PENDING and str(
+                existing["email"] or ""
+            ).casefold() == email.casefold()
+            stored_hash = existing["password_hash"] if pending_pair else None
+            if stored_hash:
+                restartable = verify_password(payload.password, str(stored_hash))
+            else:
+                burn_password_comparison()
+                restartable = False
+            if not restartable:
+                # One row for every refusal, whatever the reason: it spends the
+                # address's and the login's registration budget, so guessing
+                # the password of a pending account runs into the ceiling. The
+                # row names the attempted login only -- nothing in it tells a
+                # wrong password on a pending pair from any other taken login,
+                # and it stays out of the account holder's own history.
+                record_event(
+                    service.db,
+                    EVENT_ACCOUNT_REGISTERED,
+                    OUTCOME_DENIED,
+                    login_attempted=login,
+                    ip=ip,
+                    user_agent=user_agent,
+                    reason="login_taken",
+                )
+                raise HTTPException(status_code=409, detail="login is already taken")
 
-        account_id = new_account_id()
-        service.db.insert_account(
-            account_id=account_id,
-            login=login,
-            role=ROLE_GUEST,
-            password_hash=hash_password(payload.password),
-            email=email,
-            display_name=None,
-            # Войти нельзя, пока адрес не подтверждён: иначе публичный эндпойнт
-            # позволял бы занимать логины и рассылать письма от имени сервиса.
-            status=STATUS_PENDING,
-            created_by="self-registration",
-        )
+            # A new code goes out: the previous one is retired, and the send
+            # limits apply -- the pause, the hourly and the daily ceiling.
+            account_id = str(existing["account_id"])
+            code_payload: dict[str, object] = {"email": email, "register": True}
+            registered_reason: str | None = "restarted"
+        else:
+            account_id = new_account_id()
+            service.db.insert_account(
+                account_id=account_id,
+                login=login,
+                role=ROLE_GUEST,
+                password_hash=hash_password(payload.password),
+                email=email,
+                display_name=None,
+                # Войти нельзя, пока адрес не подтверждён: иначе публичный эндпойнт
+                # позволял бы занимать логины и рассылать письма от имени сервиса.
+                status=STATUS_PENDING,
+                created_by="self-registration",
+            )
+            code_payload = {"email": email, "register": True}
+            registered_reason = None
+        # A restart is journaled as a registration too, so it counts toward the
+        # per-address and per-login ceilings above.
         record_event(
             service.db,
             EVENT_ACCOUNT_REGISTERED,
@@ -1456,10 +1643,9 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             login_attempted=login,
             ip=ip,
             user_agent=user_agent,
+            reason=registered_reason,
         )
-        issued = _issue_code(
-            account_id, PURPOSE_EMAIL_VERIFY, email, {"email": email, "register": True}, request
-        )
+        issued = _issue_code(account_id, PURPOSE_EMAIL_VERIFY, email, code_payload, request)
         response.status_code = status.HTTP_202_ACCEPTED
         return {
             "status": "verification_required",
@@ -1585,15 +1771,33 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
         """
 
         _verify_browser_origin(request)
+        # The rule in two halves around the code. What needs no account is
+        # checked first and spends no attempt; the login and the mailbox are
+        # checked only once the code is proven -- earlier, a bare challenge id
+        # would answer "whose invitation is this" -- and a refusal there leaves
+        # the invitation live for a better password.
         try:
             validate_new_password(payload.password)
         except AccountError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise moderation_error(str(exc)) from exc
 
-        verified = _consume_code(payload.challenge_id, payload.code, PURPOSE_INVITE, request)
+        verified = _check_code(payload.challenge_id, payload.code, PURPOSE_INVITE, request)
         account = service.db.find_account(verified.account_id)
-        if account is None or account["status"] == STATUS_DISABLED:
+        # An account that already has a password is not invited any more: the
+        # code must not overwrite that password and open a session beside the
+        # live ones. Keyed on the password rather than the status, so an account
+        # an administrator enabled before it was ever accepted still accepts.
+        if account is None or account["status"] == STATUS_DISABLED or account["password_hash"]:
+            try:
+                spend_challenge(service.db, payload.challenge_id)
+            except ChallengeError:
+                pass
             raise HTTPException(status_code=401, detail="invalid credentials")
+        try:
+            validate_new_password(payload.password, identity=(str(account["login"]), account["email"]))
+        except AccountError as exc:
+            raise moderation_error(str(exc)) from exc
+        _spend_code(payload.challenge_id, PURPOSE_INVITE, request)
 
         service.db.update_account(
             verified.account_id,
@@ -1629,6 +1833,143 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
         refreshed = service.db.find_account(verified.account_id)
         return {"ok": True, "role": str(refreshed["role"]), "account": serialize_account(refreshed)}
 
+    # --- Password reset (`moderator-password-recovery-v1`) ---------------------
+    #
+    # Two public routes behind PASSWORD_RESET_ENABLED. The request answers the
+    # same for every identifier and mails after the response; the reset proves
+    # the link, checks it still points at the account's address, applies the
+    # password rule and only then spends the link. No session is issued: the
+    # next sign-in passes the second factor as before.
+
+    def password_reset_available() -> None:
+        """404 while the reset is switched off, before the body is read.
+
+        A dependency rather than a check in the handler, so an empty probe
+        learns nothing about the form (the `leads_intake_enabled` pattern). No
+        `_auth` suffix: a switch, not a gate of `tests/test_auth_matrix.py`.
+        """
+
+        if not settings.password_reset_enabled:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not found")
+
+    @router.post(
+        "/api/auth/password/forgot",
+        dependencies=[Depends(password_reset_available), Depends(_verify_browser_origin)],
+    )
+    def auth_password_forgot(
+        payload: PasswordForgotRequest,
+        request: Request,
+        response: Response,
+        background: BackgroundTasks,
+    ) -> dict[str, object]:
+        ip = _client_ip(request)
+        retry_after = public_post_throttle(service.db, settings, EVENT_PASSWORD_RESET_REQUESTED, ip)
+        if retry_after is not None:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="too many requests; try again later",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+        targets = resolve_targets(service.db, payload.identifier)
+        eligible = eligible_accounts(targets.accounts, settings)
+        outcome, reason = request_outcome(targets.accounts, eligible, settings)
+        # One row per request whatever it matched: the journal is the throttle's
+        # counter, and a row per account would make the count of rows say how
+        # many accounts share an address.
+        record_event(
+            service.db,
+            EVENT_PASSWORD_RESET_REQUESTED,
+            outcome,
+            account_id=str(targets.accounts[0]["account_id"]) if len(targets.accounts) == 1 else None,
+            login_attempted=targets.login_key,
+            ip=ip,
+            user_agent=_user_agent(request),
+            reason=reason,
+            payload={"matched": len(targets.accounts), "eligible": len(eligible)},
+        )
+        for account in eligible[:MAX_ACCOUNTS_PER_EMAIL]:
+            # After the response: minting, PBKDF2 and SMTP would otherwise make
+            # an existing account measurably slower to answer than a missing one.
+            background.add_task(
+                send_link,
+                service.db,
+                settings,
+                email_sender,
+                account_id=str(account["account_id"]),
+                email=str(account["email"]),
+                login=str(account["login"]),
+                ip=ip,
+                link_base=_invite_base(request),
+            )
+        response.status_code = status.HTTP_202_ACCEPTED
+        return {"status": "accepted", "expires_in_minutes": settings.password_reset_ttl_minutes}
+
+    @router.post(
+        "/api/auth/password/reset",
+        dependencies=[Depends(password_reset_available), Depends(_verify_browser_origin)],
+    )
+    def auth_password_reset(payload: PasswordResetRequest, request: Request) -> dict[str, object]:
+        ip = _client_ip(request)
+        user_agent = _user_agent(request)
+        # The half of the rule that needs no account: before the secret, so a
+        # refused password spends no attempt.
+        try:
+            validate_new_password(payload.new_password)
+        except AccountError as exc:
+            raise moderation_error(str(exc)) from exc
+
+        verified = _check_code(payload.challenge_id, payload.token, PURPOSE_PASSWORD_RESET, request)
+        account = service.db.find_account(verified.account_id)
+        # The link must still point at the account's current, proven address:
+        # one mailed to an address the owner has since moved away from must not
+        # outlive the move. And the account must still be one a link may serve
+        # -- the administrator never is.
+        if (
+            account is None
+            or not is_eligible(account, settings)
+            or str(account["email"] or "").casefold() != verified.destination.casefold()
+        ):
+            try:
+                spend_challenge(service.db, payload.challenge_id)
+            except ChallengeError:
+                pass
+            raise HTTPException(status_code=401, detail="verification code is not valid")
+        try:
+            validate_new_password(
+                payload.new_password, identity=(str(account["login"]), account["email"])
+            )
+        except AccountError as exc:
+            # The link stays live: the person picks another password.
+            raise moderation_error(str(exc)) from exc
+        _spend_code(payload.challenge_id, PURPOSE_PASSWORD_RESET, request, verified.account_id)
+
+        applied = apply_new_password(
+            service.db,
+            account,
+            payload.new_password,
+            actor="password_reset",
+            reason="password_reset",
+            ip=ip,
+            user_agent=user_agent,
+        )
+        record_event(
+            service.db,
+            EVENT_PASSWORD_RESET_COMPLETED,
+            OUTCOME_SUCCESS,
+            account_id=verified.account_id,
+            login_attempted=str(account["login"]),
+            ip=ip,
+            user_agent=user_agent,
+            payload={
+                "revoked_sessions": applied.revoked_sessions,
+                "unlinked_identities": len(applied.unlinked_providers),
+            },
+        )
+        # No lock is held here: the SMTP round trip happens outside `db.lock`.
+        send_credentials_changed_notice(email_sender, str(account["email"]), NOTICE_PASSWORD_RESET)
+        return {"ok": True, "login": str(account["login"])}
+
     def _session_created_bound(value: str | None, end: bool = False) -> str | None:
         """A period bound from the console, as the naive UTC the schema stores.
 
@@ -1662,9 +2003,11 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
         session_status: str = Query(
             default="active", alias="status", pattern="^(all|active|revoked|expired)$"
         ),
-        account_id: str | None = Query(default=None),
-        date_from: str | None = Query(default=None),
-        date_to: str | None = Query(default=None),
+        # Bounded like every field the console sends (form-input-contracts-v1):
+        # the console's own values are an account uuid and a `toISOString()`.
+        account_id: str | None = Query(default=None, max_length=64),
+        date_from: str | None = Query(default=None, max_length=32),
+        date_to: str | None = Query(default=None, max_length=32),
     ) -> dict[str, object]:
         """Every account's sessions, live and ended.
 

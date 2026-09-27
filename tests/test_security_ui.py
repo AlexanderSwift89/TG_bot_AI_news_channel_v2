@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 
 from fastapi.testclient import TestClient
@@ -58,8 +59,37 @@ SECURITY_KEYS = (
     "sessionStatus.revoked",
     "sessionStatus.expired",
     "revokeReason.admin_revoked",
-    "admin.makeGuest",
+    "revokeReason.email_unverified",
+    "admin.grant",
+    "admin.decline",
+    "admin.granted",
+    "admin.revokeModerator",
+    "admin.revoked",
+    "admin.confirmRevokeModerator",
+    "admin.actionFor",
     "admin.accountsCount",
+    "admin.unverifiedNote",
+    "admin.unverifiedDisabledNote",
+    # Password recovery (`moderator-password-recovery-v1`).
+    "security.forgotCurrent",
+    "auth.forgot",
+    "auth.forgotTitle",
+    "auth.forgotIdentifier",
+    "auth.forgotHint",
+    "auth.forgotSubmit",
+    "auth.forgotSent",
+    "auth.forgotResendIn",
+    "auth.forgotThrottled",
+    "auth.forgotUnavailable",
+    "auth.forgotFailed",
+    "auth.backToSignIn",
+    "auth.resetTitle",
+    "auth.resetPassword",
+    "auth.resetHint",
+    "auth.resetSubmit",
+    "auth.resetDone",
+    "auth.resetLinkInvalid",
+    "auth.resetFailed",
 )
 
 
@@ -302,9 +332,233 @@ def test_the_console_no_longer_offers_the_administrator_role(settings, service) 
 
     # `admin` follows ADMIN_EMAIL: the service answers 422 to granting it and 409
     # to taking it away, so both halves of the old toggle could only ever fail.
-    assert '"admin.makeAdmin"' not in page
-    assert "admin.makeGuest" in page
-    assert 'item.role !== "admin"' in page
+    # The guest/moderator toggle that replaced it sent the very request «Выдать
+    # права модератора» sent, so the two buttons were one (OR-1); both are gone
+    # with their dictionary lines.
+    for key in ('"admin.makeAdmin"', '"admin.makeModerator"', '"admin.makeGuest"', '"admin.roleChanged"'):
+        assert key not in page, key
+    assert "function setAccountRole(" not in page
+    assert "function grantAccess(" not in page
+    assert _row_buttons([{"account_id": "acc-admin", "login": "chief", "role": "admin", "status": "active"}]) == [
+        [{"text": "admin.disable", "cls": "btn", "aria": 'admin.actionFor:{"action":"admin.disable","login":"chief"}'},
+         {"text": "admin.revokeSessions", "cls": "btn",
+          "aria": 'admin.actionFor:{"action":"admin.revokeSessions","login":"chief"}'}],
+    ]
+
+
+# --- The row actions of «Пользователи» (`admin-rights-owner-overview-v1`, OR-1) ---
+
+
+def _row_buttons(items: list[dict]) -> list[list[dict]]:
+    """Render the user list under node and read back each row's buttons."""
+
+    return _render_admin_list(
+        items,
+        """
+console.log(JSON.stringify(adminAccounts.children.map((row) => row.actions.children.map((button) => ({
+  text: button.textContent, cls: button.className, aria: button.attrs["aria-label"],
+})))));
+""",
+    )
+
+
+def _row_texts(items: list[dict]) -> list[dict]:
+    """Render the user list under node and read back each row's badges and meta lines."""
+
+    return _render_admin_list(
+        items,
+        "console.log(JSON.stringify(adminAccounts.children.map((row) => "
+        "({ badges: row.badges, meta: row.meta.filter(Boolean) }))));\n",
+    )
+
+
+def _render_admin_list(items: list[dict], output: str) -> object:
+    script = (
+        "function makeNode(tag) {\n"
+        "  return {\n"
+        "    tag, children: [], attrs: {}, listeners: {}, className: '', textContent: '', value: '',\n"
+        "    appendChild(child) { this.children.push(child); return child; },\n"
+        "    append(...nodes) { this.children.push(...nodes); },\n"
+        "    replaceChildren(...nodes) { this.children = nodes; },\n"
+        "    setAttribute(name, value) { this.attrs[name] = String(value); },\n"
+        "    addEventListener(type, handler) { this.listeners[type] = handler; },\n"
+        "  };\n"
+        "}\n"
+        "globalThis.document = { createElement: makeNode };\n"
+        "let isAdmin = true;\n"
+        "let adminAccountRoles = ['moderator', 'guest'];\n"
+        "const adminInviteRole = makeNode('select');\n"
+        "const adminAccounts = makeNode('div');\n"
+        "const adminAccountsHint = makeNode('p');\n"
+        "let securityAccountData = { account_id: 'acc-admin' };\n"
+        f"let adminAccountList = {json.dumps(items)};\n"
+        "function t(key, params) { return params ? `${key}:${JSON.stringify(params)}` : key; }\n"
+        "function formatUtcStamp(value) { return value || '-'; }\n"
+        "function securityNotice() {}\n"
+        "function securityRow(title, badges, meta, actions) { return { title, badges, meta, actions }; }\n"
+        + fe.function_body(fe.script(), "function accountRoleActions(", "function renderAccessRequest(")
+        + "\nrenderAdminAccounts();\n"
+        + output
+    )
+    return json.loads(fe.run_node(script))
+
+
+def _labels(rows: list[list[dict]]) -> list[list[str]]:
+    return [[button["text"] for button in row] for row in rows]
+
+
+def test_one_grant_and_one_revoke_per_row() -> None:
+    """A guest gets one «Выдать права модератора» whatever brought them here, a
+    moderator one «Снять права модератора», and the administrator neither."""
+
+    rows = _row_buttons([
+        {"account_id": "a1", "login": "guest.active", "role": "guest", "status": "active"},
+        {"account_id": "a2", "login": "guest.invited", "role": "guest", "status": "invited"},
+        {"account_id": "a3", "login": "guest.off", "role": "guest", "status": "disabled"},
+        {"account_id": "a4", "login": "guest.asks", "role": "guest", "status": "active",
+         "access_requested_at": "2026-09-26T10:00:00", "access_request_note": "please"},
+        {"account_id": "a5", "login": "editor", "role": "moderator", "status": "active"},
+        {"account_id": "a6", "login": "editor.off", "role": "moderator", "status": "disabled"},
+    ])
+
+    assert _labels(rows) == [
+        ["admin.grant", "admin.disable", "admin.revokeSessions"],
+        ["admin.grant", "admin.disable", "admin.revokeSessions", "admin.resend"],
+        ["admin.grant", "admin.enable", "admin.revokeSessions"],
+        ["admin.grant", "admin.decline", "admin.disable", "admin.revokeSessions"],
+        ["admin.revokeModerator", "admin.disable", "admin.revokeSessions"],
+        ["admin.revokeModerator", "admin.enable", "admin.revokeSessions"],
+    ]
+    # The grant confirms, so it is tonal: a list carries one per guest row, and
+    # material-guide §1 p.1 allows one filled button in view (the filled one
+    # below the list is «Пригласить»). Revoking and declining wear the accent
+    # (§1 p.2), everything else stays outlined.
+    assert rows[3][0]["cls"] == "btn tonal"
+    assert rows[3][1]["cls"] == "btn reject"
+    assert rows[4][0]["cls"] == "btn reject"
+    assert rows[0][1]["cls"] == "btn"
+    assert not [
+        button for row in rows for button in row if "approve" in button["cls"].split()
+    ], "no row of the list wears the filled style"
+    # Every row carries identically labelled buttons, so the accessible name
+    # says whose row a button acts on.
+    assert rows[4][0]["aria"] == 'admin.actionFor:{"action":"admin.revokeModerator","login":"editor"}'
+    assert rows[0][0]["aria"] == 'admin.actionFor:{"action":"admin.grant","login":"guest.active"}'
+
+
+def test_an_unconfirmed_registration_is_offered_no_rights_and_a_disabled_one_is_offered_enabling() -> None:
+    """The service refuses the grant with 409 `email_unverified`; a button that
+    can only fail is not offered. «Включить» on a disabled one is: it returns
+    the registration to `pending`, where the person can confirm the address
+    again. Disabling stays: it grants nothing."""
+
+    rows = _row_buttons([
+        {"account_id": "p1", "login": "new.person", "role": "guest", "status": "pending",
+         "self_registered_unverified": True},
+        {"account_id": "p2", "login": "new.off", "role": "guest", "status": "disabled",
+         "self_registered_unverified": True},
+        # An invitee who never accepted is not one of these: the invitation
+        # code confirms the address, so rights may be granted in advance.
+        {"account_id": "p3", "login": "invitee.off", "role": "guest", "status": "disabled",
+         "self_registered_unverified": False},
+    ])
+
+    assert _labels(rows) == [
+        ["admin.disable", "admin.revokeSessions"],
+        ["admin.enable", "admin.revokeSessions"],
+        ["admin.grant", "admin.enable", "admin.revokeSessions"],
+    ]
+
+
+def test_an_unconfirmed_registration_says_what_comes_next() -> None:
+    """A disabled, unconfirmed self-registration showed «гость · отключена»
+    and «Завершить сессии» only; then a note promised enabling «после
+    подтверждения адреса», which a disabled row can never reach. A pending
+    row keeps that note; a disabled one says that after «Включить» the person
+    can confirm the address again. Neutral meta lines, not red -- nothing
+    failed."""
+
+    rows = _row_texts([
+        {"account_id": "p1", "login": "new.person", "role": "guest", "status": "pending",
+         "self_registered_unverified": True},
+        {"account_id": "p2", "login": "new.off", "role": "guest", "status": "disabled",
+         "self_registered_unverified": True},
+        {"account_id": "p3", "login": "invitee.off", "role": "guest", "status": "disabled",
+         "self_registered_unverified": False},
+        {"account_id": "p4", "login": "old.active", "role": "guest", "status": "active",
+         "self_registered_unverified": True},
+    ])
+
+    for row in (rows[0], rows[3]):
+        assert "admin.unverifiedNote" in row["meta"], row
+        assert "admin.unverifiedDisabledNote" not in row["meta"], row
+    assert "admin.unverifiedDisabledNote" in rows[1]["meta"]
+    assert "admin.unverifiedNote" not in rows[1]["meta"]
+    for row in rows[:2]:
+        assert not [badge for badge in row["badges"] if badge.get("tone") == "failure" and "unverified" in badge["text"]]
+    assert not {"admin.unverifiedNote", "admin.unverifiedDisabledNote"} & set(rows[2]["meta"])
+
+
+def _rights_harness(confirmed: bool) -> str:
+    return (
+        "const calls = { fetches: [], toasts: [], confirms: [], reloads: 0, owners: 0 };\n"
+        f"globalThis.window = {{ confirm: (text) => {{ calls.confirms.push(text); return {'true' if confirmed else 'false'}; }} }};\n"
+        "function t(key, params) { return params ? `${key}:${JSON.stringify(params)}` : key; }\n"
+        "function showToast(message, tone) { calls.toasts.push([message, tone]); }\n"
+        "async function apiFetch(url, options) { calls.fetches.push([url, options.method, options.body]); return {}; }\n"
+        "async function loadAdminAccounts() { calls.reloads += 1; return true; }\n"
+        "async function loadSecuritySessions() {}\n"
+        "let adminAccountList = [];\n"
+        "async function refreshOwnerAccounts() { calls.owners += 1; }\n"
+        + fe.function_body(fe.script(), "async function adminAction(", "function setAccountStatus(")
+    )
+
+
+def test_revoking_asks_first_and_granting_does_not() -> None:
+    editor = '{ account_id: "acc 42", login: "editor.two" }'
+    cancelled = json.loads(fe.run_node(
+        _rights_harness(False)
+        + f"(async () => {{ await setModeratorRights({editor}, false); console.log(JSON.stringify(calls)); }})();\n"
+    ))
+    # «Отмена» sends nothing: the confirmation guards the action, not a colour.
+    assert cancelled["fetches"] == []
+    assert cancelled["toasts"] == []
+    assert cancelled["confirms"] == ['admin.confirmRevokeModerator:{"login":"editor.two"}']
+
+    revoked = json.loads(fe.run_node(
+        _rights_harness(True)
+        + f"(async () => {{ await setModeratorRights({editor}, false); console.log(JSON.stringify(calls)); }})();\n"
+    ))
+    assert revoked["fetches"] == [["/api/admin/accounts/acc%2042/role", "POST", '{"role":"guest"}']]
+    assert revoked["toasts"] == [['admin.revoked:{"login":"editor.two"}', "success"]]
+    assert revoked["reloads"] == 1
+    # The owner selector follows the role change.
+    assert revoked["owners"] == 1
+
+    granted = json.loads(fe.run_node(
+        _rights_harness(False)
+        + f"(async () => {{ await setModeratorRights({editor}, true); console.log(JSON.stringify(calls)); }})();\n"
+    ))
+    # Granting is undone by the button next to it, so it does not ask.
+    assert granted["confirms"] == []
+    assert granted["fetches"] == [["/api/admin/accounts/acc%2042/role", "POST", '{"role":"moderator"}']]
+    assert granted["toasts"] == [['admin.granted:{"login":"editor.two"}', "success"]]
+
+
+def test_the_revoke_confirmation_names_only_what_the_code_does() -> None:
+    """The consequences in the text are the verified ones: the role is re-read
+    on every request (`load_active_session`), the scheduler passes only active
+    moderators (`_scheduled_owners`), and demotion writes the role alone."""
+
+    dictionary = fe.i18n()
+    ru = dictionary[dictionary.index("ru: {"):dictionary.index("en: {")]
+    en = dictionary[dictionary.index("en: {"):]
+    for block in (ru, en):
+        line = next(row for row in block.splitlines() if '"admin.confirmRevokeModerator"' in row)
+        assert "{login}" in line
+    ru_line = next(row for row in ru.splitlines() if '"admin.confirmRevokeModerator"' in row)
+    for phrase in ("сразу", "открытых сеансах", "автовыпуск", "сохранятся"):
+        assert phrase in ru_line, phrase
 
 
 def test_the_invitable_roles_come_from_the_service(settings, service) -> None:
@@ -334,3 +588,8 @@ def test_the_dialog_switches_between_its_three_shapes(settings, service) -> None
     assert "function setLoginCodeStep(" in page
     assert "function setInviteStep(" in page
     assert "passwordInput.required = !active;" in page
+    # Recovery adds two shapes: the request (a login or an address) and the
+    # new password by the link. Each keeps `required` in step with what shows.
+    assert "function setForgotMode(" in page
+    assert "function setResetStep(" in page
+    assert "authResetPassword.required = active;" in page

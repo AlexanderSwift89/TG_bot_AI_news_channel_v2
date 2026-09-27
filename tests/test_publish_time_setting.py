@@ -339,17 +339,19 @@ def test_the_console_talks_to_the_schedule_endpoints() -> None:
     assert '"/api/moderation/schedule"' in html
     assert '"/api/moderation/schedule/reset"' in html
     # Reloaded on every authentication transition, as the providers and the plan are:
-    # signing in, signing out, and first paint. Counting raw occurrences would also
-    # catch the two failure-recovery reloads, so the transitions are matched instead.
+    # first paint and signing in share `reloadOwnedViews`, signing out has its own
+    # list. Counting raw occurrences would also catch the failure-recovery
+    # reloads, so the transitions are matched instead.
     newline = "\n"
-    assert html.count(f"await loadTopicPlan();{newline}") == 3
-    for indent in ("      ", "        "):
-        block = (
-            f"{indent}await loadTopicPlan();{newline}"
-            f"{indent}await loadPublishTime();{newline}"
-        )
-        assert block in html
+    assert html.count(f"await loadTopicPlan();{newline}") == 2
+    block = (
+        f"      await loadTopicPlan();{newline}"
+        f"      await loadPublishTime();{newline}"
+    )
+    assert html.count(block) == 2
+    handler = html[html.index('authForm.addEventListener("submit"') :]
+    assert "await reloadOwnedViews();" in handler[: handler.index("accessRequestBtn.addEventListener(")]
     # The extra calls are the failure-recovery reloads: inside save, inside reset,
     # and inside the automation switch, which puts itself back where the service
     # says it is when the write is refused (`owner-console-v1` T4).
-    assert html.count(f"await loadPublishTime();{newline}") == 6
+    assert html.count(f"await loadPublishTime();{newline}") == 5

@@ -511,7 +511,9 @@ def test_the_console_checks_the_count_before_spending_a_request() -> None:
     start = html.index("async function runExtraReviewCycles()")
     body = html[start : html.index("async function submitModeration", start)]
 
-    assert "rounds < 1 || rounds > MAX_REVIEW_ROUNDS" in body
+    # A whole number only: `parseInt` sent "2.5" as 2 (form-input-contracts-v1).
+    assert "parseIntegerField(reviewRoundsInput.value, { min: 1, max: MAX_REVIEW_ROUNDS })" in body
+    assert "Number.parseInt" not in body
     assert 't("reviewAgain.range"' in body
     # A long wait needs saying before it starts, not after.
     assert 't("reviewAgain.running"' in body
@@ -522,8 +524,9 @@ def test_the_button_follows_the_allowed_actions() -> None:
 
     assert '[reviewAgainBtn, "review"],' in html
     assert '[digestReviewAgainBtn, "review"],' in html
-    # The field is disabled with its button, as the schedule field is with its own.
-    assert 'const reviewDisabled = actionInFlight || !actions.has("review");' in html
+    # The field is disabled with its button, as the schedule field is with its own
+    # -- and under «Все владельцы (обзор)», which decides nothing (OR-6).
+    assert 'const reviewDisabled = actionInFlight || overview || !actions.has("review");' in html
 
 
 def test_the_digest_workspace_offers_the_same_control() -> None:

@@ -32,7 +32,13 @@ from tests import _frontend as fe
         ("image is not in this post's cover history", 404, "cover_not_in_history"),
         ("review rounds must be between 1 and 5", 422, "review_rounds_invalid"),
         ("body_ru must be at most 4000 characters", 422, "field_too_long"),
+        ("password must contain at least 12 characters", 422, "password_too_short"),
+        ("password must not exceed 256 characters", 422, "password_too_long"),
+        ("password must not start or end with whitespace", 422, "password_whitespace"),
+        ("password is too common or predictable", 422, "password_common"),
+        ("password must not contain the login or the email address", 422, "password_contains_identity"),
         ("something nobody classified", 400, CODE_BAD_REQUEST),
+        ("the email address is not confirmed yet", 409, "email_unverified"),
     ],
 )
 def test_status_and_code_come_from_one_table(detail: str, status: int, code: str) -> None:

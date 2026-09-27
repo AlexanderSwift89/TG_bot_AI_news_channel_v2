@@ -46,6 +46,36 @@
     }
   </script>
   <script src="/runtime-config.js"></script>
+  <!-- Before the counter, which reports `location.href` with its fragment:
+       a password-reset link carries its whole secret in `#reset=<id>.<secret>`,
+       and an invitation its id in `?invite=`. Both leave the address here and
+       wait in a variable of the window for the console (`consumeResetFragment`,
+       `consumeInviteParam` in app.js). No storage, no cookie, no request. A
+       strict CSP (registry N-33) has to hash this block next to the counter's. -->
+  <script type="text/javascript">
+    (function () {
+      try {
+        var hash = window.location.hash || "";
+        var search = window.location.search || "";
+        var changed = false;
+        if (/^#reset=/i.test(hash)) {
+          window.__passwordResetFragment = hash.slice(7);
+          hash = "";
+          changed = true;
+        }
+        if (search) {
+          var params = new URLSearchParams(search);
+          if (params.has("invite")) {
+            window.__inviteChallengeId = params.get("invite");
+            params.delete("invite");
+            search = params.toString() ? "?" + params.toString() : "";
+            changed = true;
+          }
+        }
+        if (changed) window.history.replaceState(null, "", window.location.pathname + search + hash);
+      } catch (error) { /* an old browser keeps the address; the console reads it there */ }
+    })();
+  </script>
   <!-- Yandex.Metrika counter -->
   <script type="text/javascript">
     (function(m,e,t,r,i,k,a){
@@ -193,7 +223,7 @@
           </div>
         </details>
         <label for="comment" class="label" data-i18n="common.note">Moderator note (optional)</label>
-        <textarea id="comment" data-i18n-placeholder="desk.notePlaceholder" placeholder="For example: paragraph 2 sounds too promotional."></textarea>
+        <textarea id="comment" maxlength="4000" data-i18n-placeholder="desk.notePlaceholder" placeholder="For example: paragraph 2 sounds too promotional."></textarea>
 
         <div class="buttons">
           <div class="button-group" role="group" data-i18n-aria="desk.groupDecision" aria-label="Decision">
@@ -214,6 +244,7 @@
               </ul>
             </div>
           </div>
+          <p class="provider-hint owner-scope-note hidden" data-i18n="owner.singleOnly">Обзор только для чтения: чтобы что-то изменить или запустить, выберите одного владельца.</p>
         <details class="md-expansion" id="deskEditPanel">
           <summary class="md-expansion__summary">
             <h3 class="md-expansion__title" data-i18n="edit.title">Правки черновика</h3>
@@ -224,27 +255,27 @@
           <div class="edit-group" role="group" data-i18n-aria="edit.group" aria-label="Draft corrections">
             <div class="edit-field">
               <label class="label" for="editBodyRu" data-i18n="edit.bodyRu">Текст поста (RU)</label>
-              <textarea class="edit-body" id="editBodyRu" data-i18n-placeholder="edit.bodyRuPlaceholder"
+              <textarea class="edit-body" id="editBodyRu" maxlength="20000" data-i18n-placeholder="edit.bodyRuPlaceholder"
                         placeholder="Заголовок отдельной строкой, далее блоки через пустую строку."></textarea>
             </div>
             <div class="edit-field">
               <label class="label" for="editBodyEn" data-i18n="edit.bodyEn">Текст поста (EN)</label>
-              <textarea class="edit-body" id="editBodyEn" data-i18n-placeholder="edit.bodyEnPlaceholder"
+              <textarea class="edit-body" id="editBodyEn" maxlength="20000" data-i18n-placeholder="edit.bodyEnPlaceholder"
                         placeholder="Оставьте пустым, чтобы пересобрать перевод автоматически."></textarea>
             </div>
             <div class="edit-field">
               <label class="label" for="editTextGuidance" data-i18n="edit.textGuidance">Рекомендации по тексту</label>
-              <textarea id="editTextGuidance" data-i18n-placeholder="edit.textGuidancePlaceholder"
+              <textarea id="editTextGuidance" maxlength="4000" data-i18n-placeholder="edit.textGuidancePlaceholder"
                         placeholder="Например: убрать оценочные формулировки, добавить цифры по рынку РФ."></textarea>
             </div>
             <div class="edit-field">
               <label class="label" for="editImageGuidance" data-i18n="edit.imageGuidance">Рекомендации по обложке</label>
-              <textarea id="editImageGuidance" data-i18n-placeholder="edit.imageGuidancePlaceholder"
+              <textarea id="editImageGuidance" maxlength="4000" data-i18n-placeholder="edit.imageGuidancePlaceholder"
                         placeholder="Например: холодная палитра, крупный план, без людей."></textarea>
             </div>
             <div class="edit-field">
               <label class="label" for="editImagePrompt" data-i18n="edit.imagePrompt">Промпт изображения</label>
-              <textarea id="editImagePrompt" data-i18n-placeholder="edit.imagePromptPlaceholder"
+              <textarea id="editImagePrompt" maxlength="4000" data-i18n-placeholder="edit.imagePromptPlaceholder"
                         placeholder="Пустое поле — промпт пишет арт-директор-модель."></textarea>
             </div>
             <div class="edit-toggles">
@@ -422,7 +453,6 @@
           <button class="btn approve" id="applyPresetBtn" type="button" data-i18n="tuning.apply" disabled>Применить пресет</button>
           <p class="provider-hint" id="presetActive" role="status" data-i18n="tuning.activeUnknown">Активный пресет: неизвестен</p>
           <button class="btn" id="openTuningBtn" type="button" data-i18n="tuning.open">Тонкие настройки</button>
-          <p class="provider-hint owner-scope-note hidden" data-i18n="owner.singleOnly">Выберите одного владельца: настройки и генерация сохраняются по одному.</p>
           <p class="provider-hint" id="providerHint" data-i18n="providers.loading">Загружаем настройки провайдеров…</p>
         </div>
 
@@ -439,6 +469,7 @@
             <progress class="md-progress-linear" id="generateProgressBar" max="100" value="0" aria-labelledby="generateProgressLabel"></progress>
             <p class="md-progress__meta" id="generateProgressMeta"></p>
           </div>
+          <p class="provider-hint owner-scope-note hidden" data-i18n="owner.singleOnly">Обзор только для чтения: чтобы что-то изменить или запустить, выберите одного владельца.</p>
         </div>
         <div class="queue-datebar">
           <div class="queue-datebar-row">
@@ -488,7 +519,7 @@
           </div>
         </details>
         <label for="digestComment" class="label" data-i18n="common.note">Moderator note (optional)</label>
-        <textarea id="digestComment" data-i18n-placeholder="digest.notePlaceholder" placeholder="For example: clarify the weekly conclusion."></textarea>
+        <textarea id="digestComment" maxlength="4000" data-i18n-placeholder="digest.notePlaceholder" placeholder="For example: clarify the weekly conclusion."></textarea>
 
         <div class="buttons">
           <div class="button-group" role="group" data-i18n-aria="digest.groupDecision" aria-label="Digest decision">
@@ -509,6 +540,7 @@
               </ul>
             </div>
           </div>
+          <p class="provider-hint owner-scope-note hidden" data-i18n="owner.singleOnly">Обзор только для чтения: чтобы что-то изменить или запустить, выберите одного владельца.</p>
         <details class="md-expansion" id="digestEditPanel">
           <summary class="md-expansion__summary">
             <h3 class="md-expansion__title" data-i18n="digest.editTitle">Правки дайджеста</h3>
@@ -519,27 +551,27 @@
           <div class="edit-group" role="group" data-i18n-aria="digest.editGroup" aria-label="Digest corrections">
             <div class="edit-field">
               <label class="label" for="digestEditBodyRu" data-i18n="digest.bodyRu">Текст дайджеста (RU)</label>
-              <textarea class="edit-body" id="digestEditBodyRu" data-i18n-placeholder="edit.bodyRuPlaceholder"
+              <textarea class="edit-body" id="digestEditBodyRu" maxlength="20000" data-i18n-placeholder="edit.bodyRuPlaceholder"
                         placeholder="Заголовок отдельной строкой, далее блоки через пустую строку."></textarea>
             </div>
             <div class="edit-field">
               <label class="label" for="digestEditBodyEn" data-i18n="digest.bodyEn">Текст дайджеста (EN)</label>
-              <textarea class="edit-body" id="digestEditBodyEn" data-i18n-placeholder="edit.bodyEnPlaceholder"
+              <textarea class="edit-body" id="digestEditBodyEn" maxlength="20000" data-i18n-placeholder="edit.bodyEnPlaceholder"
                         placeholder="Оставьте пустым, чтобы пересобрать перевод автоматически."></textarea>
             </div>
             <div class="edit-field">
               <label class="label" for="digestEditTextGuidance" data-i18n="edit.textGuidance">Рекомендации по тексту</label>
-              <textarea id="digestEditTextGuidance" data-i18n-placeholder="edit.textGuidancePlaceholder"
+              <textarea id="digestEditTextGuidance" maxlength="4000" data-i18n-placeholder="edit.textGuidancePlaceholder"
                         placeholder="Например: убрать оценочные формулировки, добавить цифры по рынку РФ."></textarea>
             </div>
             <div class="edit-field">
               <label class="label" for="digestEditImageGuidance" data-i18n="edit.imageGuidance">Рекомендации по обложке</label>
-              <textarea id="digestEditImageGuidance" data-i18n-placeholder="edit.imageGuidancePlaceholder"
+              <textarea id="digestEditImageGuidance" maxlength="4000" data-i18n-placeholder="edit.imageGuidancePlaceholder"
                         placeholder="Например: холодная палитра, крупный план, без людей."></textarea>
             </div>
             <div class="edit-field">
               <label class="label" for="digestEditImagePrompt" data-i18n="edit.imagePrompt">Промпт изображения</label>
-              <textarea id="digestEditImagePrompt" data-i18n-placeholder="edit.imagePromptPlaceholder"
+              <textarea id="digestEditImagePrompt" maxlength="4000" data-i18n-placeholder="edit.imagePromptPlaceholder"
                         placeholder="Пустое поле — промпт пишет арт-директор-модель."></textarea>
             </div>
             <div class="edit-toggles">
@@ -718,7 +750,6 @@
             <input type="checkbox" id="publishTimeAutomation" />
             <span data-i18n="publishTime.automation">Автовыпуск по расписанию</span>
           </label>
-          <p class="provider-hint owner-scope-note hidden" data-i18n="owner.singleOnly">Выберите одного владельца: настройки и генерация сохраняются по одному.</p>
           <p class="provider-hint" id="publishTimeHint" role="status" data-i18n="publishTime.loading">Загружаем время публикации…</p>
         </div>
 
@@ -742,7 +773,6 @@
             <button class="btn approve" id="saveQuotaBtn" type="button" data-i18n="quota.save">Сохранить квоту</button>
             <button class="btn" id="resetQuotaBtn" type="button" data-i18n="quota.reset">Вернуть из конфигурации</button>
           </div>
-          <p class="provider-hint owner-scope-note hidden" data-i18n="owner.singleOnly">Выберите одного владельца: настройки и генерация сохраняются по одному.</p>
           <p class="provider-hint" id="quotaHint" role="status" data-i18n="quota.loading">Загружаем языковую квоту…</p>
         </div>
 
@@ -816,18 +846,30 @@
           <p class="usage-budget__figures" id="usageBudgetFigures" role="status"></p>
           <p class="provider-hint usage-budget__note hidden" id="usageBudgetNote" role="status"></p>
           <div class="usage-budget__admin admin-only hidden" id="usageBudgetAdmin">
-            <label class="publish-time-unit">
-              <span class="label" data-i18n="usage.budget.limitField">Лимит на месяц, ₽</span>
-              <input class="auth-input" id="usageBudgetLimitInput" type="text" inputmode="decimal"
-                     data-i18n-placeholder="usage.budget.limitPlaceholder" placeholder="без лимита" />
-            </label>
-            <button class="btn approve" id="usageBudgetSaveBtn" type="button" data-i18n="usage.budget.save">Сохранить лимит</button>
-            <button class="btn" id="usageBudgetClearBtn" type="button" data-i18n="usage.budget.clear">Снять лимит</button>
-            <label class="publish-time-unit">
-              <span class="label" data-i18n="usage.budget.fxField">Курс USD → RUB</span>
-              <input class="auth-input" id="usageBudgetFxInput" type="text" inputmode="decimal" />
-            </label>
-            <button class="btn" id="usageBudgetFxSaveBtn" type="button" data-i18n="usage.budget.fxSave">Сохранить курс</button>
+            <form class="usage-budget__form" id="usageBudgetLimitForm" novalidate>
+              <div class="publish-time-unit">
+                <label class="label" for="usageBudgetLimitInput" data-i18n="usage.budget.limitField">Лимит на месяц, ₽</label>
+                <input class="auth-input" id="usageBudgetLimitInput" type="text" inputmode="decimal" autocomplete="off" maxlength="16"
+                       aria-describedby="usageBudgetLimitHint"
+                       data-i18n-placeholder="usage.budget.limitPlaceholder" placeholder="без лимита" />
+              </div>
+              <p class="md-field__support" id="usageBudgetLimitHint" data-i18n="usage.budget.limitHint">От 0 до 10 000 000 ₽, не больше двух знаков после запятой: 1500,50. 0 — генерация запрещена; «Снять лимит» — без ограничения.</p>
+              <div class="usage-budget__actions">
+                <button class="btn" id="usageBudgetClearBtn" type="button" data-i18n="usage.budget.clear">Снять лимит</button>
+                <button class="btn approve" id="usageBudgetSaveBtn" type="submit" data-i18n="usage.budget.save">Сохранить лимит</button>
+              </div>
+            </form>
+            <form class="usage-budget__form" id="usageBudgetFxForm" novalidate>
+              <div class="publish-time-unit">
+                <label class="label" for="usageBudgetFxInput" data-i18n="usage.budget.fxField">Курс USD → RUB</label>
+                <input class="auth-input" id="usageBudgetFxInput" type="text" inputmode="decimal" autocomplete="off" maxlength="12"
+                       aria-describedby="usageBudgetFxHint" />
+              </div>
+              <p class="md-field__support" id="usageBudgetFxHint" data-i18n="usage.budget.fxHint">Рублей за доллар, от 1 до 1000, не больше четырёх знаков после запятой: 92,5.</p>
+              <div class="usage-budget__actions">
+                <button class="btn" id="usageBudgetFxSaveBtn" type="submit" data-i18n="usage.budget.fxSave">Сохранить курс</button>
+              </div>
+            </form>
           </div>
         </section>
         <div class="usage-tiles" id="usageTiles" role="group" data-i18n-aria="usage.tilesAria" aria-label="Период"></div>
@@ -874,11 +916,11 @@
             <div class="usage-chart-group usage-chart-range">
               <label class="usage-chart-field">
                 <span class="label" data-i18n="usage.chart.from">С</span>
-                <input class="auth-input" id="usageChartFrom" type="datetime-local" step="60" />
+                <input class="auth-input" id="usageChartFrom" type="datetime-local" step="60" min="2024-01-01T00:00" />
               </label>
               <label class="usage-chart-field">
                 <span class="label" data-i18n="usage.chart.to">По</span>
-                <input class="auth-input" id="usageChartTo" type="datetime-local" step="60" />
+                <input class="auth-input" id="usageChartTo" type="datetime-local" step="60" min="2024-01-01T00:00" />
               </label>
               <label class="usage-chart-field">
                 <span class="label" data-i18n="usage.chart.bucket">Агрегация</span>
@@ -953,10 +995,10 @@
                 <option value="RUB">RUB</option>
                 <option value="USD">USD</option>
               </select></label>
-            <label class="usage-chart-field"><span class="label" data-i18n="usage.rates.field.price">Цена</span>
-              <input class="auth-input" id="usageRatePrice" type="text" inputmode="decimal" maxlength="32" placeholder="1380" /></label>
+            <div class="usage-chart-field"><label class="label" for="usageRatePrice" data-i18n="usage.rates.field.price">Цена</label>
+              <input class="auth-input" id="usageRatePrice" type="text" inputmode="decimal" maxlength="32" placeholder="1380" /></div>
             <label class="usage-chart-field"><span class="label" data-i18n="usage.rates.field.effectiveFrom">Действует с</span>
-              <input class="auth-input" id="usageRateFrom" type="date" /></label>
+              <input class="auth-input" id="usageRateFrom" type="date" min="2024-01-01" /></label>
             <label class="usage-chart-field usage-rate-note"><span class="label" data-i18n="usage.rates.field.note">Примечание</span>
               <input class="auth-input" id="usageRateNote" type="text" maxlength="200" data-i18n-placeholder="usage.rates.field.notePlaceholder" placeholder="источник цены" /></label>
           </div>
@@ -991,7 +1033,7 @@
         </div>
         <div class="topics-rows" id="topicsRows"></div>
         <div class="topics-toolbar">
-          <button class="btn" id="addTopicBtn" type="button" data-i18n="topics.add">Добавить тему</button>
+          <button class="btn" id="addTopicBtn" type="button" data-owner-single data-i18n="topics.add">Добавить тему</button>
         </div>
       </article>
       <aside class="card">
@@ -1002,7 +1044,7 @@
         <div class="topics-schedule" id="topicsSchedule"></div>
         <div class="topics-actions">
           <button class="btn approve" id="saveTopicsBtn" type="button" data-owner-single data-i18n="topics.save">Сохранить план</button>
-          <button class="btn" id="resetTopicsBtn" type="button" data-i18n="topics.reset">Вернуть из конфигурации</button>
+          <button class="btn" id="resetTopicsBtn" type="button" data-owner-single data-i18n="topics.reset">Вернуть из конфигурации</button>
         </div>
         <p class="provider-hint" id="topicsHint" data-i18n="topics.loading">Загружаем план тематик…</p>
       </aside>
@@ -1049,11 +1091,11 @@
           <div class="publish-time-settings">
             <div class="publish-time-field">
               <label class="label" for="adminInviteLogin" data-i18n="admin.inviteLogin">Логин</label>
-              <input class="auth-input" id="adminInviteLogin" type="text" autocomplete="off" />
+              <input class="auth-input" id="adminInviteLogin" maxlength="64" autocapitalize="off" spellcheck="false" type="text" autocomplete="off" />
             </div>
             <div class="publish-time-field">
               <label class="label" for="adminInviteEmail" data-i18n="admin.inviteEmail">Почта</label>
-              <input class="auth-input" id="adminInviteEmail" type="email" autocomplete="off" />
+              <input class="auth-input" id="adminInviteEmail" maxlength="320" type="email" autocomplete="off" />
             </div>
             <div class="publish-time-field">
               <label class="label" for="adminInviteRole" data-i18n="admin.inviteRole">Роль</label>
@@ -1094,13 +1136,15 @@
             <span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="adminLeadsLedeTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="adminLeadsLedeTip"><p class="md-tooltip__text" data-i18n="adminLeads.lede">Заявки со страницы «Для бизнеса». Статус меняется здесь; удаление по запросу субъекта персональных данных — тоже здесь, в течение десяти дней с обращения. Персональные данные никуда не пересылаются.</p></div></span>
           </div>
           <div class="security-filters">
-            <label class="label" for="adminLeadsFilter" data-i18n="adminLeads.filter">Статус</label>
-            <select class="auth-input" id="adminLeadsFilter">
-              <option value="all" data-i18n="adminLeads.filterAll">Все</option>
-              <option value="new" data-i18n="leadStatus.new">Новая</option>
-              <option value="contacted" data-i18n="leadStatus.contacted">В работе</option>
-              <option value="closed" data-i18n="leadStatus.closed">Закрыта</option>
-            </select>
+            <div class="publish-time-unit">
+              <label class="label" for="adminLeadsFilter" data-i18n="adminLeads.filter">Статус</label>
+              <select class="auth-input" id="adminLeadsFilter">
+                <option value="all" data-i18n="adminLeads.filterAll">Все</option>
+                <option value="new" data-i18n="leadStatus.new">Новая</option>
+                <option value="contacted" data-i18n="leadStatus.contacted">В работе</option>
+                <option value="closed" data-i18n="leadStatus.closed">Закрыта</option>
+              </select>
+            </div>
             <span class="provider-hint" id="adminLeadsCount"></span>
           </div>
           <div class="security-rows" id="adminLeads">
@@ -1169,7 +1213,7 @@
         <div class="publish-time-settings">
           <div class="publish-time-field">
             <label class="label" for="securityEmailInput" data-i18n="security.emailField">Адрес для кодов подтверждения</label>
-            <input class="auth-input" id="securityEmailInput" type="email" autocomplete="email" />
+            <input class="auth-input" id="securityEmailInput" maxlength="320" type="email" autocomplete="email" />
           </div>
           <div class="publish-time-actions">
             <button class="btn approve" id="securityEmailSendBtn" type="button" data-i18n="security.sendCode">Отправить код</button>
@@ -1219,7 +1263,26 @@
           </div>
           <div class="publish-time-field hidden" id="securityYandexUnlinkField">
             <label class="label" for="securityYandexPassword" data-i18n="security.currentPassword">Текущий пароль</label>
-            <input class="auth-input" id="securityYandexPassword" type="password" autocomplete="current-password" />
+            <div class="auth-password-wrap">
+              <input class="auth-input" id="securityYandexPassword" maxlength="256" type="password" autocomplete="current-password"
+                     spellcheck="false" autocapitalize="off" autocorrect="off" />
+              <button class="auth-password-toggle" id="securityYandexPasswordToggleBtn" type="button"
+                      data-i18n-aria="auth.showPassword" aria-label="Показать пароль"
+                      aria-pressed="false" aria-controls="securityYandexPassword">
+                <svg class="icon-show" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+                <svg class="icon-hide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 3l18 18" />
+                  <path d="M10.7 10.7a3 3 0 0 0 4.6 4.6" />
+                  <path d="M9.9 5.2A10.4 10.4 0 0 1 12 5c6.4 0 10 7 10 7a18.3 18.3 0 0 1-3.3 4.1" />
+                  <path d="M6.6 6.6C4 8.6 2 12 2 12s3.6 7 10 7a10.4 10.4 0 0 0 4.1-.8" />
+                </svg>
+              </button>
+            </div>
           </div>
           <div class="publish-time-actions hidden" id="securityYandexConfirmActions">
             <button class="btn approve" id="securityYandexConfirmBtn" type="button" data-i18n="security.yandexUnlinkConfirm">Подтвердить отвязку</button>
@@ -1238,19 +1301,80 @@
         <div class="publish-time-settings">
           <div class="publish-time-field">
             <label class="label" for="securityCurrentPassword" data-i18n="security.currentPassword">Текущий пароль</label>
-            <input class="auth-input" id="securityCurrentPassword" type="password" autocomplete="current-password" />
+            <div class="auth-password-wrap">
+              <input class="auth-input" id="securityCurrentPassword" maxlength="256" type="password" autocomplete="current-password"
+                     spellcheck="false" autocapitalize="off" autocorrect="off" />
+              <button class="auth-password-toggle" id="securityCurrentPasswordToggleBtn" type="button"
+                      data-i18n-aria="auth.showPassword" aria-label="Показать пароль"
+                      aria-pressed="false" aria-controls="securityCurrentPassword">
+                <svg class="icon-show" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+                <svg class="icon-hide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 3l18 18" />
+                  <path d="M10.7 10.7a3 3 0 0 0 4.6 4.6" />
+                  <path d="M9.9 5.2A10.4 10.4 0 0 1 12 5c6.4 0 10 7 10 7a18.3 18.3 0 0 1-3.3 4.1" />
+                  <path d="M6.6 6.6C4 8.6 2 12 2 12s3.6 7 10 7a10.4 10.4 0 0 0 4.1-.8" />
+                </svg>
+              </button>
+            </div>
           </div>
           <div class="publish-time-field">
             <label class="label" for="securityNewLogin" data-i18n="security.newLogin">Новый логин (можно оставить пустым)</label>
-            <input class="auth-input" id="securityNewLogin" type="text" autocomplete="username" />
+            <input class="auth-input" id="securityNewLogin" maxlength="64" autocapitalize="off" spellcheck="false" type="text" autocomplete="username" />
           </div>
           <div class="publish-time-field">
             <label class="label" for="securityNewPassword" data-i18n="security.newPassword">Новый пароль (можно оставить пустым)</label>
-            <input class="auth-input" id="securityNewPassword" type="password" autocomplete="new-password" />
+            <div class="auth-password-wrap">
+              <input class="auth-input" id="securityNewPassword" type="password" autocomplete="new-password"
+                     minlength="12" passwordrules="minlength: 12; maxlength: 256;" aria-describedby="securityNewPasswordRule"
+                     spellcheck="false" autocapitalize="off" autocorrect="off" />
+              <button class="auth-password-toggle" id="securityNewPasswordToggleBtn" type="button"
+                      data-i18n-aria="auth.showPassword" aria-label="Показать пароль"
+                      aria-pressed="false" aria-controls="securityNewPassword">
+                <svg class="icon-show" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+                <svg class="icon-hide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 3l18 18" />
+                  <path d="M10.7 10.7a3 3 0 0 0 4.6 4.6" />
+                  <path d="M9.9 5.2A10.4 10.4 0 0 1 12 5c6.4 0 10 7 10 7a18.3 18.3 0 0 1-3.3 4.1" />
+                  <path d="M6.6 6.6C4 8.6 2 12 2 12s3.6 7 10 7a10.4 10.4 0 0 0 4.1-.8" />
+                </svg>
+              </button>
+            </div>
+            <p class="md-field__support password-rule" id="securityNewPasswordRule" data-i18n="password.rule">От 12 до 256 символов. Лучше всего — фраза из 3–4 несвязанных слов. Не используйте логин, почту и пароли с других сайтов.</p>
+            <div class="password-assist" id="securityNewPasswordAssist"></div>
           </div>
           <div class="publish-time-field">
             <label class="label" for="securityNewPasswordRepeat" data-i18n="security.newPasswordRepeat">Повторите новый пароль</label>
-            <input class="auth-input" id="securityNewPasswordRepeat" type="password" autocomplete="new-password" />
+            <div class="auth-password-wrap">
+              <input class="auth-input" id="securityNewPasswordRepeat" type="password" autocomplete="new-password"
+                     minlength="12" passwordrules="minlength: 12; maxlength: 256;" aria-describedby="securityNewPasswordRule"
+                     spellcheck="false" autocapitalize="off" autocorrect="off" />
+              <button class="auth-password-toggle" id="securityNewPasswordRepeatToggleBtn" type="button"
+                      data-i18n-aria="auth.showPassword" aria-label="Показать пароль"
+                      aria-pressed="false" aria-controls="securityNewPasswordRepeat">
+                <svg class="icon-show" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+                <svg class="icon-hide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 3l18 18" />
+                  <path d="M10.7 10.7a3 3 0 0 0 4.6 4.6" />
+                  <path d="M9.9 5.2A10.4 10.4 0 0 1 12 5c6.4 0 10 7 10 7a18.3 18.3 0 0 1-3.3 4.1" />
+                  <path d="M6.6 6.6C4 8.6 2 12 2 12s3.6 7 10 7a10.4 10.4 0 0 0 4.1-.8" />
+                </svg>
+              </button>
+            </div>
           </div>
           <div class="publish-time-actions">
             <button class="btn approve" id="securityCredentialsSendBtn" type="button" data-i18n="security.sendCode">Отправить код</button>
@@ -1264,6 +1388,7 @@
             <button class="btn approve" id="securityCredentialsConfirmBtn" type="button" data-i18n="security.confirmChange">Подтвердить смену</button>
           </div>
           <p class="provider-hint" id="securityCredentialsHint" role="status" data-i18n="security.credentialsNeedsEmail">Смена учётных данных подтверждается кодом с почты — сначала подтвердите адрес.</p>
+          <p class="provider-hint hidden" id="securityForgotHint" data-i18n="security.forgotCurrent">Забыли текущий пароль? Выйдите и нажмите «Забыли пароль?» в окне входа.</p>
         </div>
 
           </div>
@@ -1334,7 +1459,7 @@
       <p class="provider-hint" id="surfaceEditLede"></p>
       <div class="auth-field">
         <label for="surfaceEditBody" data-i18n="surfaces.editBody">Текст публикации</label>
-        <textarea id="surfaceEditBody" rows="14" aria-describedby="surfaceEditCounter"></textarea>
+        <textarea id="surfaceEditBody" maxlength="20000" rows="14" aria-describedby="surfaceEditCounter"></textarea>
       </div>
       <p class="surface-counter" id="surfaceEditCounter" role="status"></p>
       <div class="surface-progress" id="surfaceEditProgress" hidden>
@@ -1359,10 +1484,10 @@
         </p>
       </div>
       <div class="auth-actions">
-        <button class="btn approve" id="surfaceEditSaveBtn" type="button" data-i18n="surfaces.editSave">Сохранить версию</button>
-        <button class="btn" id="surfaceEditAdaptBtn" type="button" data-i18n="surfaces.adapt">Адаптировать</button>
-        <button class="btn" id="surfaceEditClearBtn" type="button" data-i18n="surfaces.editClear">Вернуть общий текст</button>
         <button class="btn" id="surfaceEditCancelBtn" type="button" value="cancel" data-i18n="surfaces.editCancel">Закрыть</button>
+        <button class="btn" id="surfaceEditClearBtn" type="button" data-i18n="surfaces.editClear">Вернуть общий текст</button>
+        <button class="btn" id="surfaceEditAdaptBtn" type="button" data-i18n="surfaces.adapt">Адаптировать</button>
+        <button class="btn approve" id="surfaceEditSaveBtn" type="button" data-i18n="surfaces.editSave">Сохранить версию</button>
       </div>
     </form>
   </dialog>
@@ -1376,7 +1501,7 @@
       <p class="provider-hint" id="surfaceAccountKind"></p>
       <div class="auth-field">
         <label for="surfaceAccountName" data-i18n="surfaces.name">Название</label>
-        <input class="auth-input" id="surfaceAccountName" type="text" autocomplete="off" />
+        <input class="auth-input" id="surfaceAccountName" maxlength="120" type="text" autocomplete="off" />
       </div>
       <!-- Filled by `openSurfaceAccountDialog` from the field description the
            API returns, one `.auth-field` per input. -->
@@ -1387,10 +1512,10 @@
       </label>
       <p class="provider-hint" id="surfaceAccountHint" role="status"></p>
       <div class="auth-actions">
-        <button class="btn approve" id="surfaceAccountSaveBtn" type="button" data-i18n="surfaces.save">Сохранить</button>
-        <button class="btn" id="surfaceAccountCheckBtn" type="button" data-i18n="surfaces.check">Проверить связь</button>
-        <button class="btn reject" id="surfaceAccountDeleteBtn" type="button" data-i18n="surfaces.delete">Удалить</button>
         <button class="btn" id="surfaceAccountCancelBtn" type="button" value="cancel" data-i18n="surfaces.editCancel">Закрыть</button>
+        <button class="btn reject" id="surfaceAccountDeleteBtn" type="button" data-i18n="surfaces.delete">Удалить</button>
+        <button class="btn" id="surfaceAccountCheckBtn" type="button" data-i18n="surfaces.check">Проверить связь</button>
+        <button class="btn approve" id="surfaceAccountSaveBtn" type="button" data-i18n="surfaces.save">Сохранить</button>
       </div>
     </form>
   </dialog>
@@ -1422,29 +1547,29 @@
       <button class="btn" id="tuningRefreshModelsBtn" type="button" data-i18n="tuning.refreshModels">Обновить список моделей</button>
       <p class="provider-hint" id="tuningHint" role="status"></p>
       <div class="auth-actions">
-        <button class="btn approve" id="tuningSaveBtn" type="button" data-i18n="tuning.save">Сохранить</button>
-        <button class="btn" id="tuningSaveAsBtn" type="button" data-i18n="tuning.saveAs">Сохранить как новый</button>
-        <button class="btn reject" id="tuningDeleteBtn" type="button" data-i18n="tuning.delete">Удалить</button>
-        <button class="btn" id="tuningResetBtn" type="button" data-i18n="tuning.reset">Вернуть стандартные</button>
         <button class="btn" id="tuningCancelBtn" type="button" value="cancel" data-i18n="tuning.close">Закрыть</button>
+        <button class="btn" id="tuningResetBtn" type="button" data-i18n="tuning.reset">Вернуть стандартные</button>
+        <button class="btn reject" id="tuningDeleteBtn" type="button" data-i18n="tuning.delete">Удалить</button>
+        <button class="btn" id="tuningSaveAsBtn" type="button" data-i18n="tuning.saveAs">Сохранить как новый</button>
+        <button class="btn approve" id="tuningSaveBtn" type="button" data-i18n="tuning.save">Сохранить</button>
       </div>
     </form>
   </dialog>
 
   <dialog class="auth-dialog" id="authDialog" aria-labelledby="authDialogTitle">
-    <form class="auth-box" id="authForm">
+    <form class="auth-box" id="authForm" novalidate>
       <div class="auth-dialog-head">
         <h2 class="auth-dialog-title" id="authDialogTitle" data-i18n="auth.title">Вход для редакции</h2>
         <button class="auth-close" id="closeAuthBtn" type="button" data-i18n-aria="auth.close" aria-label="Закрыть">×</button>
       </div>
       <div class="auth-field">
-        <label for="loginInput" data-i18n="auth.login">Логин</label>
-        <input class="auth-input" id="loginInput" type="text" autocomplete="username" required />
+        <label for="loginInput" id="loginLabel" data-i18n="auth.login">Логин</label>
+        <input class="auth-input" id="loginInput" maxlength="64" type="text" autocomplete="username" required />
       </div>
       <div class="auth-field">
         <label for="passwordInput" data-i18n="auth.password">Пароль</label>
         <div class="auth-password-wrap">
-          <input class="auth-input" id="passwordInput" type="password" autocomplete="current-password"
+          <input class="auth-input" id="passwordInput" maxlength="1024" type="password" autocomplete="current-password"
                  spellcheck="false" autocapitalize="off" autocorrect="off" required />
           <button class="auth-password-toggle" id="passwordToggleBtn" type="button"
                   data-i18n-aria="auth.showPassword" aria-label="Показать пароль"
@@ -1463,15 +1588,19 @@
             </svg>
           </button>
         </div>
+        <p class="md-field__support password-rule hidden" id="passwordInputRule" data-i18n="password.rule">От 12 до 256 символов. Лучше всего — фраза из 3–4 несвязанных слов. Не используйте логин, почту и пароли с других сайтов.</p>
+        <div class="password-assist hidden" id="passwordInputAssist"></div>
+        <button class="auth-link hidden" id="forgotPasswordBtn" type="button" data-i18n="auth.forgot">Забыли пароль?</button>
       </div>
       <div class="auth-field hidden" id="authRegisterEmailField">
         <label for="authRegisterEmail" data-i18n="auth.registerEmail">Электронная почта</label>
-        <input class="auth-input" id="authRegisterEmail" type="email" autocomplete="email" />
+        <input class="auth-input" id="authRegisterEmail" maxlength="320" type="email" autocomplete="email" />
       </div>
       <div class="auth-field hidden" id="authInviteField">
         <label for="authInvitePassword" data-i18n="auth.invitePassword">Придумайте пароль</label>
         <div class="auth-password-wrap">
           <input class="auth-input" id="authInvitePassword" type="password" autocomplete="new-password"
+                 minlength="12" passwordrules="minlength: 12; maxlength: 256;" aria-describedby="authInvitePasswordRule"
                  spellcheck="false" autocapitalize="off" autocorrect="off" />
           <button class="auth-password-toggle" id="invitePasswordToggleBtn" type="button"
                   data-i18n-aria="auth.showPassword" aria-label="Показать пароль"
@@ -1490,6 +1619,35 @@
             </svg>
           </button>
         </div>
+        <p class="md-field__support password-rule" id="authInvitePasswordRule" data-i18n="password.rule">От 12 до 256 символов. Лучше всего — фраза из 3–4 несвязанных слов. Не используйте логин, почту и пароли с других сайтов.</p>
+        <div class="password-assist" id="authInvitePasswordAssist"></div>
+      </div>
+      <!-- «Новый пароль» by the link from the mail (`consumeResetFragment`). -->
+      <div class="auth-field hidden" id="authResetField">
+        <label for="authResetPassword" data-i18n="auth.resetPassword">Новый пароль</label>
+        <div class="auth-password-wrap">
+          <input class="auth-input" id="authResetPassword" type="password" autocomplete="new-password"
+                 minlength="12" passwordrules="minlength: 12; maxlength: 256;" aria-describedby="authResetPasswordRule"
+                 spellcheck="false" autocapitalize="off" autocorrect="off" />
+          <button class="auth-password-toggle" id="resetPasswordToggleBtn" type="button"
+                  data-i18n-aria="auth.showPassword" aria-label="Показать пароль"
+                  aria-pressed="false" aria-controls="authResetPassword">
+            <svg class="icon-show" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+            <svg class="icon-hide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 3l18 18" />
+              <path d="M10.7 10.7a3 3 0 0 0 4.6 4.6" />
+              <path d="M9.9 5.2A10.4 10.4 0 0 1 12 5c6.4 0 10 7 10 7a18.3 18.3 0 0 1-3.3 4.1" />
+              <path d="M6.6 6.6C4 8.6 2 12 2 12s3.6 7 10 7a10.4 10.4 0 0 0 4.1-.8" />
+            </svg>
+          </button>
+        </div>
+        <p class="md-field__support password-rule" id="authResetPasswordRule" data-i18n="password.rule">От 12 до 256 символов. Лучше всего — фраза из 3–4 несвязанных слов. Не используйте логин, почту и пароли с других сайтов.</p>
+        <div class="password-assist" id="authResetPasswordAssist"></div>
       </div>
       <div class="auth-field hidden" id="authCodeField">
         <label for="authCodeInput" data-i18n="auth.code">Код из письма</label>
@@ -1498,9 +1656,10 @@
       </div>
       <p class="auth-hint hidden" id="authCodeHint" role="status"></p>
       <div class="auth-actions">
-        <button class="auth-btn approve" id="signInBtn" type="submit" data-i18n="auth.submit">Войти</button>
         <button class="auth-btn" id="toggleRegisterBtn" type="button" data-i18n="auth.toRegister">Зарегистрироваться</button>
         <button class="auth-btn hidden" id="yandexSignInBtn" type="button" data-i18n="auth.yandex">Войти через Yandex ID</button>
+        <button class="auth-btn hidden" id="authBackBtn" type="button" data-i18n="auth.backToSignIn">Вернуться ко входу</button>
+        <button class="auth-btn approve" id="signInBtn" type="submit" data-i18n="auth.submit">Войти</button>
       </div>
     </form>
   </dialog>

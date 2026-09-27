@@ -65,9 +65,11 @@ does not accept SVG favicons in results; a PNG whose side is a multiple of 48
 tab fallback is `/favicon.ico` (32×32). The deployment smoke test verifies the
 SEO files and the search favicon URLs.
 Caddy returns a restrictive `robots.txt` (`Disallow: /`, with `Allow` for the
-Dzen feed, article pages, and `/api/images/` so Telegram/MAX can download a
-cover) and `X-Robots-Tag: noindex, nofollow` on `https://api.ainewsdesk.ru`,
-except the Dzen paths which are `X-Robots-Tag: all`. Covers stay `noindex`:
+Dzen feed, the publication pages `/news/` and `/digest/`, and `/api/images/` so
+Telegram/MAX can download a cover) and `X-Robots-Tag: noindex, nofollow` on
+`https://api.ainewsdesk.ru`, except the Dzen feed (`X-Robots-Tag: all`) and the
+publication pages, which set their single header themselves
+(`news-robots-single-source-v1`). Covers stay `noindex`:
 messengers may fetch them; the API host is not an image-search origin.
 
 The artifact ships two locales: the Russian document at the site root and the
@@ -90,12 +92,19 @@ Canonical Stage 1 API:
 - `POST /api/auth/login`, `POST /api/auth/logout` - moderator cookie session backed by a
   revocable row. Login answers `202 {"status":"2fa_required", ...}` and no cookie when the
   account has the second factor switched on; `POST /api/auth/login/verify` then completes it.
-- `GET /api/auth/session` - current guest/moderator session state. The guest shape is unchanged;
-  an authenticated answer carries `role`, `auth_method` and the account card.
-- `POST /api/auth/invite/accept` - redeem an invitation by choosing a first password.
+- `GET /api/auth/session` - current guest/moderator session state. Both shapes carry
+  `password_reset` (whether «Забыли пароль?» is switched on); an authenticated answer also carries
+  `role`, `auth_method` and the account card.
+- `POST /api/auth/invite/accept` - redeem an invitation by choosing a first password. An account
+  that already has a password is refused (`401`), and resending its invitation answers `409`.
 - `POST /api/auth/register`, `POST /api/auth/register/verify` - open registration. The account is
   created in a pending state and becomes an active `guest` once the emailed code confirms the
-  address; it carries no rights.
+  address; it carries no rights. Registering again with the same login, address and password
+  restarts an unfinished registration with a fresh code.
+- `POST /api/auth/password/forgot`, `POST /api/auth/password/reset` - password recovery by an
+  emailed link, behind `PASSWORD_RESET_ENABLED` (off by default, both routes then answer `404`).
+  `forgot` answers the same `202` for any login or address; `reset` sets the password, ends every
+  session and issues none. Contract: `openspec/changes/moderator-password-recovery-v1`.
 - `GET /api/surfaces` - configured publication surfaces plus the field descriptions the
   credential form is rendered from. `POST|PATCH|DELETE /api/surfaces[/{id}]` and
   `POST /api/surfaces/{id}/check` manage them and are `admin_auth`; the shared token is
@@ -208,7 +217,9 @@ grants them rights.
 
 - **Accounts live in SQLite.** `MODERATOR_LOGIN` and `MODERATOR_PASSWORD_HASH` seed the first one
   and are then ignored. Generate a hash with
-  `python -m scripts.manage_moderator hash-password`.
+  `python -m app.manage_moderator hash-password` (in production, on the VM:
+  `cd /opt/signal-desk && docker compose --env-file .release.env -f compose.production.yml exec api python -m app.manage_moderator hash-password`;
+  the bare `docker compose exec api …` works only with the local `docker-compose.yml`).
 - **Sessions are revocable.** The cookie keeps its HMAC envelope but now references a row, so
   signing out, changing a password or disabling an account closes access immediately instead of
   waiting out the TTL. Cookies issued by the previous format are not accepted, so everyone signs
@@ -230,6 +241,16 @@ grants them rights.
   every caller shares one bucket and a single attacker can lock out the whole team.
 - **Credentials are changed from the console** under a code emailed to a verified address. The
   change ends every other session and notifies the previous address.
+- **One password rule, stated where it applies.** Every new-password field (registration,
+  invitation, the **Доступ** tab, recovery) shows the rule, a strength meter and a generator with
+  a choice of complexity; the server refuses a password that breaks the rule with a coded `422`
+  (`password_*`), read under the field in the interface language. The rule and its reasons:
+  `openspec/changes/moderator-password-policy-v1`.
+- **A forgotten password is recovered by the person**, except the administrator: «Забыли пароль?»
+  mails a link to the account's confirmed address, once `PASSWORD_RESET_ENABLED=true`. The
+  administrator recovers only through `python -m app.manage_moderator reset-password` on the
+  server — a link to the mailbox that also receives their second factor would leave them one
+  factor.
 - **A second factor at sign-in is optional**, per account, off by default: a broken mail provider
   must not be able to close the console.
 - **Yandex ID is an additional way in**, never the only one. Only an account a moderator has
@@ -240,8 +261,10 @@ grants them rights.
 - **Registration grants nothing.** A registered account is a `guest` until an administrator acts
   on its request, and every editorial route requires the `moderator` permission rather than just
   a session.
-- Locked out? `X-Moderator-Token` still reaches the operations endpoints (`/ops/*`, the reads, `reject`/`reopen`/`regenerate`), and
-  `python -m scripts.manage_moderator` works directly against the database on the server.
+- Locked out? The recovery ladder — «Забыли пароль?», then `reset-password` in the `api`
+  container (the production command form above), then `X-Moderator-Token` on the operations
+  endpoints, then the `.env` re-seed with a `hash-password` hash — is in
+  [docs/deployment/06-access-manual-setup.ru.md](docs/deployment/06-access-manual-setup.ru.md) §8.
 
 Everything that has to be set by hand — the administrator's password hash, the Postbox
 credentials and DNS records, the Yandex ID application, and the one GitHub variable that decides
@@ -1174,8 +1197,10 @@ seed used until they save a plan of their own.
 - The plan is one persistent revision, not a per-week document. A saved plan governs every
   following week until it is edited again — there is no weekly re-approval.
 - A change applies to the **next generation run**. Material already generated keeps the
-  topic and the labels frozen into its `metadata_json`, so renaming a topic never rewrites
-  what has already been published.
+  topic, the labels and the keywords (`topic_keywords_json`) frozen into its `metadata_json`,
+  so renaming a topic never rewrites what has already been published. Regenerating, reviewing
+  or re-covering an existing draft runs under that draft's rubric; the rule that picks the live
+  definition or the snapshot is in `openspec/changes/topic-rename-new-entity-v1/design.md`.
 - Until a moderator saves anything, the plan is derived from `DAILY_TOPICS` (JSON list, at
   least 5 items) and `TOPIC_KEYWORDS` (JSON object `{topic: [keywords...]}`), with the
   display names from `TOPIC_LABELS_RU` / `TOPIC_LABELS_EN`. A service that has never been
@@ -1183,12 +1208,15 @@ seed used until they save a plan of their own.
 - Stored under the `topic_plan` key of `runtime_settings`, which also records who saved the
   revision and when. **Restore from configuration** deletes the row and returns to `.env`.
 - A rubric carries a slug, a Russian and an English name, and its keywords. The slug is
-  the moderator's to set: it is proposed by transliterating the Russian name and stays
-  editable until the rubric is saved, after which it is immutable — it is what published
-  material is filed under. Lowercase Latin letters, digits and underscore, 2 to 40
-  characters, unique in the catalogue; `weekly_digest` is reserved for the Sunday digest.
-  The console states these rules under the field and refuses to save a plan that breaks
-  them, so a rejected identifier never has to be discovered from a `422`.
+  what published material is filed under, and the console derives it from the Russian name
+  (transliterated, made unique within 40 characters, never `weekly_digest`) and shows it as
+  read-only text; nobody types it. A rubric is the pair of slug and Russian name: **a new
+  Russian name is a new rubric** with a new slug, the old one leaves the plan, and its
+  material stays filed under the old slug — no aliases, no archive rewrite (owner decision
+  13, `openspec/specs/product-decisions.md`). Typing the saved name back before saving
+  restores the saved slug; editing only the English name or the keywords keeps it. The
+  server still validates the plan: lowercase Latin letters, digits and underscore, 2 to 40
+  characters, unique, `weekly_digest` reserved.
 - The GNews query for the day is built from that topic's keywords; RSS+GNews candidates are
   then filtered by thematic relevance, and the topic's *name* — not its slug — is what the
   selection model is asked to judge against.
@@ -1253,6 +1281,7 @@ seed used until they save a plan of their own.
 - Local moderator credentials come from `MODERATOR_LOGIN`/`MODERATOR_PASSWORD` in `.env`, and
   only for the **first** start: they seed one account (role `admin`) into SQLite, after which the
   database is authoritative and editing `.env` no longer changes the password. Use the **Доступ**
-  tab to change credentials, or `python -m scripts.manage_moderator` if you are locked out.
+  tab to change credentials, or `python -m app.manage_moderator reset-password --login <login>`
+  if you are locked out.
 - There is no demo sign-in button. It used to ship working credentials as literals in the bundle
   published to the static host, hidden only by a client-side flag.

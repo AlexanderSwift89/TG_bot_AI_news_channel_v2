@@ -17,7 +17,10 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import lru_cache
+from importlib import resources
 
 from app.auth_passwords import hash_password
 from app.config import Settings
@@ -142,21 +145,134 @@ def normalize_email(email: str) -> str:
     return candidate
 
 
-def validate_new_password(password: str) -> str:
-    """Policy for a password a human chooses in the console.
+def validate_new_password(password: str, *, identity: Iterable[str | None] = ()) -> str:
+    """Policy for a password a human chooses: the console, a reset, the operator CLI.
 
-    It does not apply to the bootstrap seed: that value arrives already hashed
-    from `.env`, and rejecting it at startup would strand an existing
-    installation rather than protect it.
+    Length and edges first, then the list of common passwords and the
+    predictable patterns, then the account's own login and mailbox name
+    (`identity`) -- the order a caller that knows the account only after a
+    secret is proven relies on (`openspec/changes/moderator-password-policy-v1`).
+    No composition rules ("an upper-case letter, a digit, a symbol"): NIST SP
+    800-63B finds they add nothing and push people to `Password1!`.
+
+    It does not apply to stored passwords or to the bootstrap seed: that value
+    arrives already hashed from `.env`, and rejecting it at startup would strand
+    an existing installation rather than protect it. The texts are the keys of
+    `app/api/errors.py`, which turns each into a stable code for the console.
     """
 
+    # `len` counts code points, as the console does with `[...value].length`.
     if len(password or "") < MIN_PASSWORD_LENGTH:
         raise AccountError(f"password must contain at least {MIN_PASSWORD_LENGTH} characters")
     if len(password) > MAX_PASSWORD_LENGTH:
         raise AccountError(f"password must not exceed {MAX_PASSWORD_LENGTH} characters")
     if password.strip() != password:
         raise AccountError("password must not start or end with whitespace")
+    folded = password.casefold()
+    if folded in _common_passwords() or _is_predictable(folded):
+        raise AccountError("password is too common or predictable")
+    if _contains_identity(folded, _identity_tokens(identity)):
+        raise AccountError("password must not contain the login or the email address")
     return password
+
+
+@lru_cache(maxsize=1)
+def _common_passwords() -> frozenset[str]:
+    """The bundled list, read once: `app/password_blocklist.txt`, package data.
+
+    Hand-curated, entries of 12 characters or more only -- anything shorter is
+    already refused by length. Loading a public breach list instead is a
+    download the owner has to agree to; until then the predictable-pattern
+    rules below carry what a short list cannot.
+    """
+
+    text = resources.files("app").joinpath("password_blocklist.txt").read_text(encoding="utf-8")
+    return frozenset(
+        line.strip().casefold()
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    )
+
+
+# Sequences a person types without thinking. The keyboard rows are written one
+# after another, so `qwertyuiopas` -- running off the end of the top row onto
+# the next -- is one run too. Each is checked doubled (a run may wrap past the
+# end) and in both directions.
+_RUN_SOURCES: tuple[str, ...] = (
+    "abcdefghijklmnopqrstuvwxyz",
+    "0123456789",
+    "1234567890",
+    "qwertyuiopasdfghjklzxcvbnm",
+    "йцукенгшщзхъфывапролджэячсмитьбю",
+    "абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+    "абвгдежзийклмнопрстуфхцчшщъыьэюя",
+)
+_RUNS: tuple[str, ...] = tuple(
+    run for source in _RUN_SOURCES for run in (source * 2, source[::-1] * 2)
+)
+_MIN_RUN_SEGMENT = 3
+# A password that is one short unit said again (`abc123abc123`) holds no more
+# secret than the unit, and six characters is half the minimum.
+_MAX_REPEATED_UNIT = 6
+_MIN_DISTINCT_CHARACTERS = 4
+
+
+def _is_run(segment: str) -> bool:
+    return len(set(segment)) == 1 or any(segment in run for run in _RUNS)
+
+
+def _is_predictable(folded: str) -> bool:
+    if len(set(folded)) < _MIN_DISTINCT_CHARACTERS:
+        return True
+    for size in range(1, _MAX_REPEATED_UNIT + 1):
+        if len(folded) % size == 0 and folded == folded[:size] * (len(folded) // size):
+            return True
+    # Covered end to end by runs of at least three characters (`qwerty123456`).
+    # Greedy, longest segment first: it can miss an unusual cover, which only
+    # means accepting a password, never refusing one it should not.
+    position = 0
+    while position < len(folded):
+        end = position + _MIN_RUN_SEGMENT
+        if end > len(folded) or not _is_run(folded[position:end]):
+            return False
+        while end < len(folded) and _is_run(folded[position : end + 1]):
+            end += 1
+        position = end
+    return True
+
+
+_IDENTITY_SEPARATORS = re.compile(r"[._+\-]+")
+# Parts shorter than this are ignored; parts up to `_SHORT_IDENTITY_TOKEN`
+# refuse a password only when little else is left of it, so a login such as
+# `news` does not forbid "the good news of today".
+_MIN_IDENTITY_TOKEN = 3
+_SHORT_IDENTITY_TOKEN = 4
+
+
+def _identity_tokens(identity: Iterable[str | None]) -> set[str]:
+    """The login and the mailbox name, whole and split at `.`, `_`, `-`, `+`."""
+
+    tokens: set[str] = set()
+    for raw in identity:
+        value = (raw or "").strip().casefold()
+        if "@" in value:
+            value = value.partition("@")[0]
+        if not value:
+            continue
+        tokens.add(value)
+        tokens.update(part for part in _IDENTITY_SEPARATORS.split(value) if part)
+    return {token for token in tokens if len(token) >= _MIN_IDENTITY_TOKEN}
+
+
+def _contains_identity(folded: str, tokens: set[str]) -> bool:
+    for token in tokens:
+        if token not in folded:
+            continue
+        if len(token) > _SHORT_IDENTITY_TOKEN:
+            return True
+        if len(folded.replace(token, "")) < MIN_PASSWORD_LENGTH:
+            return True
+    return False
 
 
 def mask_email(email: str | None) -> str:
@@ -172,6 +288,29 @@ def mask_email(email: str | None) -> str:
     if len(local) <= 1:
         return f"{local}***@{domain}"
     return f"{local[0]}***@{domain}"
+
+
+# `created_by` of an account the open registration form made (`auth_register`
+# in `app/api/accounts.py` writes this value).
+SELF_REGISTRATION = "self-registration"
+
+
+def is_unverified_self_registration(row) -> bool:
+    """An account from the open registration whose address nobody confirmed.
+
+    Such a person has proven nothing yet, and the second factor does not apply
+    to them either (`_two_factor_applies` needs a confirmed address), so they
+    get neither moderator rights nor an enabled status until they enter the
+    code (`admin-rights-owner-overview-v1`).
+
+    Keyed on the origin and the confirmation, never on `status`: the status is
+    the administrator's to change, and disable -> grant -> enable would
+    otherwise turn a `pending` registration into an active moderator. The
+    origin is immutable, and only a code sets `email_verified_at`. An invited
+    account is not one of these: its invitation code confirms the address.
+    """
+
+    return row["created_by"] == SELF_REGISTRATION and row["email_verified_at"] is None
 
 
 def serialize_account(row, include_admin_fields: bool = False) -> dict[str, object]:  # noqa: C901
@@ -207,6 +346,13 @@ def serialize_account(row, include_admin_fields: bool = False) -> dict[str, obje
             payload["monthly_budget_rub"] = format_micros(row["monthly_budget_rub_micros"])
         except (IndexError, KeyError):
             payload["monthly_budget_rub"] = None
+        # The console offers such a row neither the grant nor «Включить».
+        # `email_verified` alone would also hide an invitee who has not
+        # accepted yet, whose rights may be granted in advance.
+        try:
+            payload["self_registered_unverified"] = is_unverified_self_registration(row)
+        except (IndexError, KeyError):
+            payload["self_registered_unverified"] = False
     return payload
 
 

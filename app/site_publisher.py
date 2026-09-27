@@ -186,7 +186,13 @@ class SitePublisher:
         current = normalize_state(row["state"])
         if "schedule" not in actions_for_state(current):
             raise ValueError(f"action 'schedule' is unavailable for status '{current}'")
-        moment = parse_local_datetime(publish_at, self.settings.timezone)
+        try:
+            moment = parse_local_datetime(publish_at, self.settings.timezone)
+        except OverflowError as exc:
+            # A year the zone cannot shift into UTC (`0001-01-01T00:00`) is an
+            # `OverflowError`, not a `ValueError`, and reached the client as a
+            # 500; the surface route already refuses it this way.
+            raise ValueError("publish time must be a local moment in YYYY-MM-DDTHH:MM format") from exc
         now = now or utc_now_naive()
         if moment <= now:
             raise ValueError("publish time must be in the future")

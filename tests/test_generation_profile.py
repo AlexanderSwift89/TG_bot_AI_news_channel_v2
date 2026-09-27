@@ -245,6 +245,29 @@ def test_a_value_outside_its_range_is_refused_and_the_bounds_are_accepted() -> N
         )
 
 
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("temperature", float("nan")),
+        ("temperature", float("inf")),
+        ("temperature", float("-inf")),
+        ("temperature", 10**400),
+        ("max_tokens", 10**400),
+    ],
+)
+def test_a_number_that_is_not_finite_is_refused_with_the_reason(name: str, value: object) -> None:
+    """Raw JSON can carry `NaN` and `Infinity`, and an integer of any length.
+
+    NaN used to pass every bound (each comparison is false) and be stored; an
+    integer too large for a float raised `OverflowError`, which is a 500.
+    """
+
+    with pytest.raises(ValueError, match="конечным числом"):
+        validate_profile_payload(
+            {"presets": [preset_payload(text_params={name: value})]}, tuning_settings()
+        )
+
+
 def test_the_floor_actually_checked_is_the_one_the_chosen_network_enforces() -> None:
     """GigaChat rejects an exact 0 temperature that DeepSeek accepts.
 
@@ -706,6 +729,31 @@ def test_an_invalid_profile_is_refused_with_422_and_the_russian_reason(signed_cl
 
     assert response.status_code == 422
     assert "не может быть больше 2" in response.json()["detail"]
+
+
+def _no_constants(token: str) -> object:
+    raise AssertionError(f"the profile answer carries {token}, which is not JSON")
+
+
+@pytest.mark.parametrize("raw", ["NaN", "Infinity", "1" + "0" * 400])
+def test_a_raw_json_number_that_is_not_finite_is_refused_and_the_profile_still_reads(
+    signed_client, raw: str
+) -> None:
+    service = build_service(tuning_settings())
+    client = signed_client_for(service, signed_client)
+    body = json.dumps({"presets": [preset_payload(text_params={"temperature": 0.25})]})
+
+    response = client.post(
+        PROFILE_URL,
+        content=body.replace("0.25", raw),
+        headers={**AUTH_HEADERS, "Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 422, response.text
+    assert "конечным числом" in response.json()["detail"]
+    profile = client.get(PROFILE_URL, headers=AUTH_HEADERS)
+    assert profile.status_code == 200
+    json.loads(profile.text, parse_constant=_no_constants)
 
 
 def test_activating_an_unknown_preset_is_refused_with_422(signed_client) -> None:

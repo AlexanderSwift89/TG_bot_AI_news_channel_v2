@@ -22,6 +22,7 @@ from app.config import Settings
 from app.content_generation import WEEKLY_DIGEST_TOPIC
 from app.db import Database
 from app.material import merge_prompt_logs, parse_metadata
+from app.topic_plan import topic_snapshot
 from app.usage_tracking import usage_owned
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -235,16 +236,16 @@ class CoverStore:
         topic = str(metadata.get("topic") or self.default_topic(None, row["owner_account_id"]))
 
         self.generator.drain_prompt_logs()
-        image_url = self.persist(
-            self.generator.generate_image(
+        # Drawn for the rubric the post was written under, not for whatever the
+        # plan calls that slug now: a renamed topic is a new topic.
+        with self.generator.pinned_topic(topic_snapshot(metadata)):
+            generated = self.generator.generate_image(
                 row["body_ru"],
                 topic=topic,
                 guidance=metadata.get(IMAGE_GUIDANCE_METADATA_KEY),
                 prompt_override=metadata.get(IMAGE_PROMPT_METADATA_KEY),
-            ),
-            owner_kind=IMAGE_OWNER_DRAFT,
-            owner_id=draft_id,
-        )
+            )
+        image_url = self.persist(generated, owner_kind=IMAGE_OWNER_DRAFT, owner_id=draft_id)
         new_logs = self.generator.drain_prompt_logs()
         merge_prompt_logs(metadata, new_logs)
         metadata["image_provider"] = (

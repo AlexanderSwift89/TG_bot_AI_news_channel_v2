@@ -58,6 +58,7 @@ WRITERS: dict[str, Callable[[Database], object]] = {
     "delete_identity": lambda db: db.delete_identity("acc-1", "yandex"),
     "insert_oauth_state": lambda db: db.insert_oauth_state("state-2", "yandex", "login", "v", "/", FAR_FUTURE),
     "take_oauth_state": lambda db: db.take_oauth_state("state-1", utc_now_naive().isoformat()),
+    "delete_account_oauth_states": lambda db: db.delete_account_oauth_states("acc-1"),
     "insert_challenge": lambda db: db.insert_challenge("ch-3", "login", "acc-2", "two@example.test", "h", FAR_FUTURE, 5),
     "consume_challenge": lambda db: db.consume_challenge("ch-1", "verified"),
     "supersede_challenges": lambda db: db.supersede_challenges("acc-1", "login"),
@@ -91,6 +92,58 @@ def test_an_account_writer_is_reentrant_for_a_caller_holding_the_lock(name: str)
     def run() -> None:
         with db.lock:
             WRITERS[name](db)
+        finished.set()
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    assert finished.wait(2.0), f"{name} deadlocked for a caller that already held db.lock"
+
+
+# --- the readers a reset calls off the request (`moderator-password-recovery-v1`)
+#
+# The password-reset request mints and mails its link in a FastAPI background
+# task, after the response, on a pool thread that holds no lock of its own --
+# and `issue_challenge` reads the send limits before it writes. The reset
+# itself reads the challenge and the account the same way. On the one shared
+# connection an unlocked read can see another thread's half-written
+# transaction, so these readers take the lock like the writers above.
+
+READERS: dict[str, Callable[[Database], object]] = {
+    "find_account": lambda db: db.find_account("acc-1"),
+    "find_account_by_login": lambda db: db.find_account_by_login("one"),
+    "list_accounts_by_email": lambda db: db.list_accounts_by_email("one@example.test", 3),
+    "list_identities": lambda db: db.list_identities("acc-1"),
+    "find_challenge": lambda db: db.find_challenge("ch-1"),
+    "latest_live_challenge": lambda db: db.latest_live_challenge("acc-1", "login", utc_now_naive().isoformat()),
+    "count_challenges_since": lambda db: db.count_challenges_since("acc-1", "login", "2000-01-01T00:00:00"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(READERS))
+def test_a_reader_called_off_the_request_waits_for_the_database_lock(name: str) -> None:
+    db = _database()
+    read = READERS[name]
+    done = threading.Event()
+
+    def run() -> None:
+        read(db)
+        done.set()
+
+    with db.lock:
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        assert not done.wait(0.3), f"{name} read while another thread held db.lock"
+    assert done.wait(2.0), f"{name} never finished after the lock was released"
+
+
+@pytest.mark.parametrize("name", sorted(READERS))
+def test_a_reader_is_reentrant_for_a_caller_holding_the_lock(name: str) -> None:
+    db = _database()
+    finished = threading.Event()
+
+    def run() -> None:
+        with db.lock:
+            READERS[name](db)
         finished.set()
 
     worker = threading.Thread(target=run, daemon=True)

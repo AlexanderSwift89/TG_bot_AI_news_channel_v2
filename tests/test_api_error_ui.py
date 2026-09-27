@@ -13,6 +13,7 @@ These run the real `apiFetch` under node with `fetch` replaced.
 from __future__ import annotations
 
 import json
+import re
 
 from tests import _frontend as fe
 
@@ -152,6 +153,105 @@ apiFetch("/api/moderation/pending").catch((error) => console.log(JSON.stringify(
     assert payload["message"] == "<html>Bad Gateway</html>"
 
 
+def _validation_refusal(detail: list, *, i18n: str = "") -> dict:
+    script = (
+        i18n
+        + _harness(_fetch_returning(422, json.dumps({"detail": detail})))
+        + """
+apiFetch("/api/admin/accounts", { method: "POST" }).catch((error) => console.log(JSON.stringify({
+  isApiError: error instanceof ApiError, status: error.status, message: error.message,
+  fields: error.fields, detail: error.detail, code: error.code, toasts: calls.toasts,
+})));
+"""
+    )
+    return json.loads(fe.run_node(script))
+
+
+def test_a_validation_refusal_reads_as_a_sentence_not_an_object() -> None:
+    """A pydantic 422 carries a list in `detail`. `Error(list)` made its
+    message "[object Object]", which is what an administrator read after
+    inviting the login `ab` (form-input-contracts-v1)."""
+
+    detail = [
+        {"loc": ["body", "login"], "msg": "String should have at least 3 characters", "type": "string_too_short"},
+        {"loc": ["body", "email"], "msg": "String should have at least 3 characters", "type": "string_too_short"},
+        {"loc": ["body", "login"], "msg": "again", "type": "value_error"},
+    ]
+    out = _validation_refusal(
+        detail,
+        i18n="const I18N = { ru: { 'field.login': 'Login', 'field.email': 'E-mail' } };\n",
+    )
+
+    assert out["isApiError"] and out["status"] == 422
+    assert "[object Object]" not in out["message"]
+    # Two fields take the plural line: «проверьте поля: …», not «поле: A, B».
+    assert out["message"] == 'error.validationMany:{"fields":"field.login, field.email"}'
+    assert out["fields"] == ["login", "email"]
+    # `detail` stays the service's list: the landing page reads it the same way.
+    assert out["detail"] == detail
+    assert out["code"] == ""
+    assert out["toasts"] == []
+
+
+def test_one_refused_field_takes_the_singular_line() -> None:
+    out = _validation_refusal(
+        [{"loc": ["body", "login"], "msg": "too short", "type": "string_too_short"}],
+        i18n="const I18N = { ru: { 'field.login': 'Login' } };\n",
+    )
+    assert out["message"] == 'error.validation:{"fields":"field.login"}'
+
+
+def test_the_validation_lines_read_for_one_field_and_for_several() -> None:
+    i18n = fe.i18n()
+    russian = i18n[i18n.index("ru: {") : i18n.index("en: {")]
+    english = i18n[i18n.index("en: {") :]
+
+    def entry(dictionary: str, key: str) -> str:
+        match = re.search(rf'"{re.escape(key)}":\s*"([^"]*)"', dictionary)
+        assert match, key
+        return match.group(1)
+
+    assert "проверьте поле: {fields}" in entry(russian, "error.validation")
+    assert "проверьте поля: {fields}" in entry(russian, "error.validationMany")
+    assert "check the field: {fields}" in entry(english, "error.validation")
+    assert "check the fields: {fields}" in entry(english, "error.validationMany")
+
+
+def test_a_refusal_naming_no_known_field_reads_as_the_generic_line() -> None:
+    """The API's identifiers are not the reader's words: a field without a
+    dictionary label is not named, and a malformed body names none at all."""
+
+    unknown = _validation_refusal([{"loc": ["body", "request_id"], "msg": "too long", "type": "string_too_long"}])
+    assert unknown["message"] == "error.validationGeneric"
+    assert unknown["fields"] == ["request_id"]
+
+    malformed = _validation_refusal([{"loc": ["body", 12], "msg": "JSON decode error", "type": "json_invalid"}])
+    assert malformed["message"] == "error.validationGeneric"
+    assert malformed["fields"] == []
+
+    whole_body = _validation_refusal([{"loc": ["body"], "msg": "closing a lead needs a reason", "type": "value_error"}])
+    assert whole_body["fields"] == []
+
+
+def test_the_field_is_the_name_after_the_source_even_for_a_key_or_a_query() -> None:
+    out = _validation_refusal([
+        {"loc": ["body", "config", "chat_id", "[key]"], "msg": "too long", "type": "string_too_long"},
+        {"loc": ["query", "date_from"], "msg": "too long", "type": "string_too_long"},
+        {"loc": ["body", "surface_ids", 0], "msg": "too long", "type": "string_too_long"},
+    ])
+    assert out["fields"] == ["config", "date_from", "surface_ids"]
+
+
+def test_a_coded_refusal_has_no_fields() -> None:
+    script = (
+        _harness(_fetch_returning(422, json.dumps({"detail": "monthly budget must be a number", "code": "budget_invalid"})))
+        + """
+apiFetch("/x", { method: "PUT" }).catch((error) => console.log(JSON.stringify({ fields: error.fields })));
+"""
+    )
+    assert json.loads(fe.run_node(script)) == {"fields": []}
+
+
 def test_the_two_new_keys_exist_in_both_dictionaries() -> None:
     html = fe.document()
     russian = html[html.index("ru: {"):html.index("en: {")]
@@ -196,3 +296,46 @@ def test_every_loader_reports_its_failure() -> None:
         start = js.index(f"async function {loader}(")
         body = js[start:start + 900]
         assert "reportLoadFailure(error)" in body, loader
+
+
+def _report_harness(calls: str) -> str:
+    helper = fe.function_body(fe.script(), "let loadFailureAnnouncedAt = 0;", "async function apiFetch(")
+    return (
+        "const calls = { toasts: [] };\n"
+        "function t(key, params) { return params ? `${key}:${JSON.stringify(params)}` : key; }\n"
+        "function showToast(message, tone) { calls.toasts.push([message, tone]); }\n"
+        "let now = 1_000_000; Date.now = () => now;\n"
+        + helper
+        + calls
+        + "console.log(JSON.stringify(calls.toasts));\n"
+    )
+
+
+def test_an_owner_refusal_is_not_a_load_failure() -> None:
+    """«Все владельцы (обзор)» names nobody, and a card of one owner refuses it
+    by design (422 owner_required); «Обновите страницу» would not cure that.
+    Nor may the refusal use up the burst window: a real failure right after it
+    is still news (`admin-rights-owner-overview-v1`)."""
+
+    toasts = json.loads(fe.run_node(_report_harness("""
+reportLoadFailure({ status: 422, code: "owner_required", message: "Выберите одного владельца." });
+reportLoadFailure({ status: 500, message: "internal server error" });
+""")))
+
+    assert toasts == [["common.loadFailed:{\"detail\":\"internal server error\"}", "error"]]
+
+
+def test_the_load_failure_toast_has_one_period() -> None:
+    """The dictionary line is «{detail}. Обновите…»; a detail that ends with its
+    own period read «…по одному.. Обновите»."""
+
+    toasts = json.loads(fe.run_node(_report_harness("""
+reportLoadFailure({ status: 409, message: "Материал не найден.  " });
+""")))
+
+    assert toasts == [["common.loadFailed:{\"detail\":\"Материал не найден\"}", "error"]]
+    dictionary = fe.i18n()
+    assert dictionary.count('"common.loadFailed": "') == 2
+    for line in dictionary.splitlines():
+        if '"common.loadFailed"' in line:
+            assert "{detail}. " in line

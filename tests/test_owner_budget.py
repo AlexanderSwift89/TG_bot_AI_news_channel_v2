@@ -1,10 +1,11 @@
 """The monthly ceiling: refused before the call, never in the middle of one.
 
-Decision 9 of `openspec/specs/product-decisions.md`. What matters here is the
+Decision 8 of `openspec/specs/product-decisions.md`. What matters here is the
 *moment* of the refusal -- the generator must not be reached and the ledger must
 not gain a line -- and the arithmetic behind the number the refusal quotes: the
 desk's month, no floats, and a currency with no exchange rate reported instead
-of counted as nothing.
+of counted as nothing. How a limit and a rate are typed, and what is refused
+rather than rounded, is `form-input-contracts-v1`.
 """
 
 from __future__ import annotations
@@ -15,11 +16,14 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from app.api.errors import moderation_error_code
 from app.auth_accounts import ROLE_MODERATOR, new_account_id
 from app.auth_passwords import hash_password
 from app.budget import (
     BUDGET_FX_SETTING_KEY,
     BudgetExhausted,
+    ensure_budget,
+    fx_from_text,
     month_bounds,
     month_key,
     parse_fx,
@@ -27,7 +31,7 @@ from app.budget import (
     to_rub,
 )
 from app.service import AINewsService
-from app.usage_pricing import MICRO
+from app.usage_pricing import MICRO, format_micros
 from app.usage_tracking import STATUS_OK
 
 # The month a budget is measured in is the month the desk is living through --
@@ -147,12 +151,130 @@ def test_dollars_are_converted_and_anything_else_is_reported() -> None:
 
 
 def test_a_limit_is_read_as_a_person_types_it() -> None:
+    """A Russian keypad types a comma, and a sum is grouped by spaces -- the
+    plain one, or the no-break, thin and narrow no-break ones a copied figure
+    brings along. None of that changes the amount."""
+
     assert rub_micros_from_text("300") == 300 * MICRO
     assert rub_micros_from_text(" 300.50 ") == 300_500_000
+    for typed in (
+        "1 500,50",
+        " 1 500,50 ₽",
+        "1\u00a0500,50",
+        "1\u2009500,50",
+        "1\u202f500,50",
+        "1500.50",
+        "1500,5",
+    ):
+        assert rub_micros_from_text(typed) == 1_500_500_000, typed
+    # Zero is kept as "generation forbidden"; the ceiling itself is allowed.
+    assert rub_micros_from_text("0") == 0
+    assert rub_micros_from_text("10000000") == 10_000_000 * MICRO
+    assert rub_micros_from_text("10 000 000,00") == 10_000_000 * MICRO
     with pytest.raises(ValueError, match="monthly budget must"):
         rub_micros_from_text("")
     with pytest.raises(ValueError, match="monthly budget must not be negative"):
         rub_micros_from_text("-5")
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "300.505",
+        "300,505",
+        "1e5",
+        "NaN",
+        "sNaN",
+        "Infinity",
+        "-Infinity",
+        "-0.01",
+        "-0",
+        "１２３",
+        "1_000",
+        "+5",
+        ".5",
+        "5.",
+        "1,2,3",
+        "1,500.50",
+        "1.500,50",
+        "10000000.01",
+        "9" * 32,
+        "₽",
+        "abc",
+    ],
+)
+def test_a_limit_is_refused_rather_than_rounded_or_crashed(typed: str) -> None:
+    """Every refusal is a `ValueError` the transport reads as `budget_invalid`.
+
+    `Decimal` alone would round the first one, read the exponent, full-width
+    digits and underscores as numbers, and raise `InvalidOperation` or
+    `OverflowError` -- a 500 -- on NaN and Infinity.
+    """
+
+    with pytest.raises(ValueError, match="^monthly budget must") as refused:
+        rub_micros_from_text(typed)
+    assert moderation_error_code(str(refused.value)) == "budget_invalid"
+
+
+@pytest.mark.parametrize("kopecks", [0, 1, 10, 99, 100, 30_050, 150_000, 150_050, 150_001, 1_000_000_000])
+def test_the_budgets_own_format_is_accepted_back(kopecks: int) -> None:
+    """`limit_rub` in the budget answer is `format_micros`, six decimals.
+
+    Sent back unchanged -- the console fills its field from it -- it must read
+    as the same sum: zeros at the end of a fraction are not precision. That is
+    not rounding, so a sum with a third significant decimal is still refused.
+    """
+
+    micros = kopecks * (MICRO // 100)
+    assert rub_micros_from_text(format_micros(micros)) == micros
+    assert rub_micros_from_text(format_micros(micros).replace(".", ",")) == micros
+
+
+def test_zeros_at_the_end_do_not_hide_a_third_decimal() -> None:
+    for typed in ("300.505000", "300.5050001", "300,5050"):
+        with pytest.raises(ValueError, match="at most two decimal places"):
+            rub_micros_from_text(typed)
+
+
+def test_each_refusal_of_a_limit_says_what_is_wrong() -> None:
+    with pytest.raises(ValueError, match="at most two decimal places"):
+        rub_micros_from_text("300.505")
+    with pytest.raises(ValueError, match="must not exceed 10000000 roubles"):
+        rub_micros_from_text("10000000.01")
+    with pytest.raises(ValueError, match="must not be negative"):
+        rub_micros_from_text("-0")
+    with pytest.raises(ValueError, match="like 1500.50"):
+        rub_micros_from_text("1e5")
+
+
+def test_a_rate_is_typed_like_money_and_stored_as_canonical_text() -> None:
+    assert fx_from_text("92,5") == "92.5"
+    assert fx_from_text(" 92.5 ") == "92.5"
+    # Canonical: zeros at the end of the fraction are not kept, so one rate
+    # typed two ways is stored as one text, and a legacy stored "92.500000"
+    # can be saved back.
+    assert fx_from_text("092,5000") == "92.5"
+    assert fx_from_text("92.500000") == "92.5"
+    assert fx_from_text("92.123400") == "92.1234"
+    assert fx_from_text("92.0000") == "92"
+    assert fx_from_text("1") == "1"
+    assert fx_from_text("1000") == "1000"
+    for typed in (
+        "", "0", "0.99", "1000.0001", "92.12345", "92.123450", "Infinity", "NaN", "1e-30", "1e2", "-92", "９２",
+    ):
+        with pytest.raises(ValueError, match="^monthly budget must") as refused:
+            fx_from_text(typed)
+        assert moderation_error_code(str(refused.value)) == "budget_invalid", typed
+
+
+def test_a_stored_rate_is_read_leniently_but_never_as_infinity() -> None:
+    """A rate saved before the input rule keeps working; one that is not a
+    sane finite number is "no rate", never an exception on every budget read."""
+
+    assert parse_fx("92.5") == Decimal("92.5")
+    assert parse_fx("1e2") == Decimal("100")
+    for stored in ("Infinity", "-Infinity", "NaN", "sNaN", "1e999999", "0", "-1", "abc"):
+        assert parse_fx(stored) is None, stored
 
 
 # --- The state --------------------------------------------------------------------
@@ -209,6 +331,40 @@ def test_the_dollar_half_of_a_bill_needs_the_administrators_rate(
         "usd_rub": "90",
         "updated_at": with_rate.fx_updated_at,
     }
+
+
+@pytest.mark.parametrize("stored", ["Infinity", "NaN", "1e999999", "not a rate"])
+def test_a_stored_rate_that_is_not_a_number_is_no_rate_rather_than_a_crash(
+    service: AINewsService, moderator_id: str, stored: str
+) -> None:
+    """The route used to accept `Infinity`, and once stored it made every budget
+    read raise -- the card and the check on the way into a paid generation. A
+    value like that now reads as "no rate": dollars are reported, not converted."""
+
+    service.runtime_settings.write(BUDGET_FX_SETTING_KEY, stored, "admin:alexa")
+    _limit(service, moderator_id, "300")
+    _spend(service, moderator_id, 2, currency="USD")
+
+    state = service.budget_state(moderator_id)
+    ensure_budget(state)
+
+    assert state.spent_micros == 0
+    assert state.unconverted == {"USD": 2 * MICRO}
+    assert state.as_dict()["fx"] == {"usd_rub": None, "updated_at": None}
+
+
+def test_a_generation_runs_while_a_broken_rate_is_stored(
+    service: AINewsService, sample_raw_items, moderator_id: str
+) -> None:
+    service.runtime_settings.write(BUDGET_FX_SETTING_KEY, "Infinity", "admin:alexa")
+    _limit(service, moderator_id, "300")
+    _spend(service, moderator_id, 2, currency="USD")
+
+    draft = service.ingest_and_prepare(
+        sample_raw_items, scheduled_post_date="2026-09-14", owner_account_id=moderator_id
+    )
+
+    assert draft.draft_id
 
 
 def test_calls_with_no_price_are_counted_apart(service: AINewsService, moderator_id: str) -> None:
@@ -421,3 +577,93 @@ def test_a_rouble_ceiling_needs_a_rate_while_a_provider_bills_in_dollars(
     assert service.db.conn.execute(
         "SELECT COUNT(*) FROM security_events WHERE event_type = 'budget_fx_set'"
     ).fetchone()[0] == 1
+
+
+def _events(service: AINewsService, event_type: str) -> int:
+    return service.db.conn.execute(
+        "SELECT COUNT(*) FROM security_events WHERE event_type = ?", (event_type,)
+    ).fetchone()[0]
+
+
+def test_a_limit_is_saved_as_typed_and_refused_without_a_500(
+    budget_app, settings, service, sign_in, moderator_id
+) -> None:
+    admin, theirs = _clients(budget_app, settings, service, sign_in, moderator_id)
+
+    saved = admin.put(f"/api/admin/accounts/{moderator_id}/budget", json={"monthly_budget_rub": "1 500,50"})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["budget"]["limit_rub"] == "1500.500000"
+    assert theirs.get("/api/moderation/budget").json()["limit_rub"] == "1500.500000"
+    journaled = _events(service, "account_budget_set")
+
+    for typed in ("300.505", "1e5", "NaN", "Infinity", "１２３", "10000000.01", "9" * 32):
+        refused = admin.put(f"/api/admin/accounts/{moderator_id}/budget", json={"monthly_budget_rub": typed})
+        assert refused.status_code == 422, (typed, refused.status_code, refused.text)
+        assert refused.json()["code"] == "budget_invalid", typed
+    assert service.db.find_account(moderator_id)["monthly_budget_rub_micros"] == 1_500_500_000
+    assert _events(service, "account_budget_set") == journaled
+
+
+def test_the_limit_the_budget_answers_with_saves_back_unchanged(
+    budget_app, settings, service, sign_in, moderator_id
+) -> None:
+    admin, _ = _clients(budget_app, settings, service, sign_in, moderator_id)
+    first = admin.put(f"/api/admin/accounts/{moderator_id}/budget", json={"monthly_budget_rub": "1500"})
+    answered = first.json()["budget"]["limit_rub"]
+    assert answered == "1500.000000"
+
+    again = admin.put(f"/api/admin/accounts/{moderator_id}/budget", json={"monthly_budget_rub": answered})
+
+    assert again.status_code == 200, again.text
+    assert again.json()["budget"]["limit_rub"] == answered
+    assert service.db.find_account(moderator_id)["monthly_budget_rub_micros"] == 1_500 * MICRO
+
+
+def test_the_rate_is_stored_as_canonical_text_and_an_absurd_one_is_refused(
+    budget_app, settings, service, sign_in, moderator_id
+) -> None:
+    admin, _ = _clients(budget_app, settings, service, sign_in, moderator_id)
+
+    rate = admin.put("/api/admin/budget/fx", json={"usd_rub": "92,5"})
+    assert rate.status_code == 200, rate.text
+    assert rate.json()["budget"]["fx"]["usd_rub"] == "92.5"
+    assert service.runtime_settings.read(BUDGET_FX_SETTING_KEY) == "92.5"
+    journal = service.db.conn.execute(
+        "SELECT payload_json FROM security_events WHERE event_type = 'budget_fx_set' ORDER BY id DESC LIMIT 1"
+    ).fetchone()[0]
+    assert '"92.5"' in journal
+
+    for typed in ("Infinity", "NaN", "1e-30", "1000.0001", "92.12345", "0.99"):
+        refused = admin.put("/api/admin/budget/fx", json={"usd_rub": typed})
+        assert refused.status_code == 422, (typed, refused.status_code, refused.text)
+        assert refused.json()["code"] == "budget_invalid", typed
+    assert service.runtime_settings.read(BUDGET_FX_SETTING_KEY) == "92.5"
+    assert _events(service, "budget_fx_set") == 1
+
+
+def test_a_broken_stored_rate_is_no_rate_for_the_card_and_for_a_new_ceiling(
+    settings, service, sign_in, moderator_id
+) -> None:
+    """A rate stored before the input rule that is not a number is "no rate":
+    the card answers, and a finite ceiling asks for a real rate while a
+    provider bills in dollars."""
+
+    from fastapi.testclient import TestClient
+
+    from app.moderation_api import build_app
+
+    app = build_app(settings=settings.model_copy(update={"deepseek_api_key": "a-key"}), service=service)
+    admin = TestClient(app)
+    sign_in(admin, settings.moderator_login, settings.moderator_password)
+    theirs = TestClient(app)
+    sign_in(theirs, "editor.two", "owner-budget-pass")
+    service.runtime_settings.write(BUDGET_FX_SETTING_KEY, "Infinity", "admin:alexa")
+    _spend(service, moderator_id, 2, currency="USD")
+
+    card = theirs.get("/api/moderation/budget")
+    assert card.status_code == 200, card.text
+    assert card.json()["fx"]["usd_rub"] is None
+    assert card.json()["unconverted"] == {"USD": "2.000000"}
+
+    refused = admin.put(f"/api/admin/accounts/{moderator_id}/budget", json={"monthly_budget_rub": "300"})
+    assert refused.status_code == 422 and refused.json()["code"] == "budget_fx_required"

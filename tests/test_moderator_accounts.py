@@ -146,7 +146,19 @@ def test_logins_are_folded_to_lower_case() -> None:
     assert normalize_login("  Editor.One  ") == "editor.one"
 
 
-@pytest.mark.parametrize("value", ["short", "           ", " has-leading-space-and-more"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "short",
+        "           ",
+        " has-leading-space-and-more",
+        # Long enough, and still refused (`moderator-password-policy-v1`).
+        "passwordpassword",
+        "123456789012",
+        "qwertyuiopas",
+        "aaaaaaaaaaaa",
+    ],
+)
 def test_weak_passwords_are_rejected(value: str) -> None:
     with pytest.raises(AccountError):
         validate_new_password(value)

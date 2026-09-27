@@ -49,6 +49,13 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
     # the wire, so this is the same limit reached from an internal caller --
     # and it is a malformed request either way, not a state conflict.
     (lambda d: " must be at most " in d and d.endswith(" characters"), status.HTTP_422_UNPROCESSABLE_CONTENT, "field_too_long"),
+    # The rule for a password a person chooses (`moderator-password-policy-v1`):
+    # one code per reason, so the console says which one in the reader's language.
+    (lambda d: d.startswith("password must contain at least"), status.HTTP_422_UNPROCESSABLE_CONTENT, "password_too_short"),
+    (lambda d: d.startswith("password must not exceed"), status.HTTP_422_UNPROCESSABLE_CONTENT, "password_too_long"),
+    (lambda d: d == "password must not start or end with whitespace", status.HTTP_422_UNPROCESSABLE_CONTENT, "password_whitespace"),
+    (lambda d: d == "password is too common or predictable", status.HTTP_422_UNPROCESSABLE_CONTENT, "password_common"),
+    (lambda d: d == "password must not contain the login or the email address", status.HTTP_422_UNPROCESSABLE_CONTENT, "password_contains_identity"),
     (lambda d: d.startswith("language quota must"), status.HTTP_422_UNPROCESSABLE_CONTENT, "quota_invalid"),
     # The month's ceiling is spent. A conflict rather than a payment error: the
     # request is well formed, the material is fine, and the answer changes by
@@ -92,6 +99,10 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
         "image is not in this post's cover history",
         "image is not in this digest's cover history",
     }, status.HTTP_404_NOT_FOUND, "cover_not_in_history"),
+    # Moderator rights, or enabling, for a self-registration whose address was
+    # never confirmed (`admin-rights-owner-overview-v1`). A conflict: the
+    # request is well formed, and the answer changes once the code is entered.
+    (lambda d: d == "the email address is not confirmed yet", status.HTTP_409_CONFLICT, "email_unverified"),
 ]
 
 

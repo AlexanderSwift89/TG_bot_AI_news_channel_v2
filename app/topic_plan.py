@@ -15,8 +15,11 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
+
+from app.material import TOPIC_KEYWORDS_METADATA_KEY
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle guard, typing only
     from app.config import Settings
@@ -294,6 +297,122 @@ def validate_plan_payload(payload: Any) -> TopicPlan:
         names = ", ".join(WEEKDAY_LABELS_RU[day] for day in missing)
         raise ValueError(f"не заданы темы для дней: {names}")
 
+    return TopicPlan(topics=topics, schedule=schedule)
+
+
+@dataclass(frozen=True, slots=True)
+class TopicSnapshot:
+    """The rubric a draft was written under, as frozen into its `metadata_json`.
+
+    `keywords` is `None` for a draft generated before the vocabulary was frozen
+    with it: a vocabulary nobody recorded is not an empty one.
+    """
+
+    slug: str
+    label_ru: str
+    label_en: str
+    keywords: tuple[str, ...] | None = None
+
+
+def topic_snapshot(metadata: Mapping[str, Any] | None) -> TopicSnapshot | None:
+    """Read a draft's rubric back from its metadata, or `None` when it has none.
+
+    A draft without `topic_label` predates the topic plan, which is when the
+    names started to be frozen; for it the slug is all there is, and it
+    resolves through the plan like before.
+    """
+
+    if not metadata:
+        return None
+    slug = str(metadata.get("topic") or "").strip()
+    label_ru = str(metadata.get("topic_label") or "").strip()
+    if not slug or not label_ru:
+        return None
+    label_en = str(metadata.get("topic_label_en") or "").strip() or label_ru
+    return TopicSnapshot(
+        slug=slug,
+        label_ru=label_ru,
+        label_en=label_en,
+        keywords=_snapshot_keywords(metadata.get(TOPIC_KEYWORDS_METADATA_KEY)),
+    )
+
+
+def _snapshot_keywords(raw: Any) -> tuple[str, ...] | None:
+    if raw is None:
+        return None
+    value = raw
+    if not isinstance(raw, list):
+        try:
+            value = json.loads(str(raw))
+        except ValueError:
+            return None
+    if not isinstance(value, list):
+        return None
+    return tuple(word.strip() for word in value if isinstance(word, str) and word.strip())
+
+
+def same_topic_name(left: str, right: str) -> bool:
+    """Whether two Russian names name one rubric: case and repeated spaces aside.
+
+    A new name is a new rubric (`topic-rename-new-entity-v1`), but a changed
+    capital letter is not a new name. Without the normalisation the same edit
+    would make a new rubric of a configuration topic and not of a moderator's.
+    """
+
+    return " ".join(left.split()).casefold() == " ".join(right.split()).casefold()
+
+
+def draft_topic_definition(
+    snapshot: TopicSnapshot | None,
+    plan: TopicPlan | None,
+    settings: "Settings",
+) -> TopicDefinition | None:
+    """The rubric an action on an existing draft runs under, `None` for the live one.
+
+    A rubric is the pair (slug, Russian name). While the owner's plan holds the
+    same pair, the draft belongs to that rubric as it is now -- a fixed keyword
+    list or English name should reach a regeneration -- and nothing needs to be
+    pinned. Otherwise the rubric was renamed, deleted or its slug was taken by
+    another one, and the draft keeps the rubric it was written under.
+
+    A snapshot from before the vocabulary was frozen falls back to the
+    configured words of its slug, never to the plan: if another rubric holds
+    that slug now, its words belong to a different topic.
+    """
+
+    if snapshot is None:
+        return None
+    live = plan.definition(snapshot.slug) if plan is not None else None
+    if live is not None and same_topic_name(live.label_ru, snapshot.label_ru):
+        return None
+    if snapshot.keywords is not None:
+        keywords = list(snapshot.keywords)
+    else:
+        keywords = list(settings.topic_keywords.get(snapshot.slug, []))
+    return TopicDefinition(
+        slug=snapshot.slug,
+        label_ru=snapshot.label_ru,
+        label_en=snapshot.label_en,
+        keywords=keywords,
+    )
+
+
+def pin_topic(plan: TopicPlan | None, definition: TopicDefinition) -> TopicPlan:
+    """A copy of `plan` in which `definition` answers for its slug.
+
+    The rest of the catalogue and the schedule are kept as they are, and
+    `plan` itself is not touched: it is the owner's plan in force, shared with
+    their settings.
+    """
+
+    topics = list(plan.topics) if plan is not None else []
+    for index, topic in enumerate(topics):
+        if topic.slug == definition.slug:
+            topics[index] = definition
+            break
+    else:
+        topics.append(definition)
+    schedule = dict(plan.schedule) if plan is not None else {}
     return TopicPlan(topics=topics, schedule=schedule)
 
 

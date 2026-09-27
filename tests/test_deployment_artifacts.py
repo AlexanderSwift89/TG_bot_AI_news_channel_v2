@@ -158,7 +158,7 @@ def test_production_compose_uses_immutable_external_image_and_persistent_data() 
 
 
 def test_api_proxy_blocks_search_indexing() -> None:
-    """The API domain stays out of search results -- everywhere but two paths.
+    """The API domain stays out of search results -- everywhere but three paths.
 
     The blanket `Disallow` used to be the whole rule. It now carries an
     exception, because Dzen fetches the RSS feed as an anonymous crawler and
@@ -173,13 +173,21 @@ def test_api_proxy_blocks_search_indexing() -> None:
     assert "Disallow: /" in caddyfile
     assert 'X-Robots-Tag "noindex, nofollow"' in caddyfile
     # ...and the default must still be the closed one: the `noindex` header is
-    # bound to everything that is *not* the two crawlable paths, so a new route
-    # is private unless someone deliberately opens it. Covers must not join
-    # `@crawlable`: that would put the API host in image search.
-    assert '@private not path /feeds/* /news/*' in caddyfile
-    assert '@private not path /feeds/* /news/* /api/images/*' not in caddyfile
-    assert '@crawlable path /feeds/* /news/* /api/images/*' not in caddyfile
+    # bound to everything that is *not* the feed or a publication page, so a
+    # new route is private unless someone deliberately opens it. Covers must not
+    # join either matcher: that would put the API host in image search.
+    assert '@private not path /feeds/* /news/* /digest/*\n' in caddyfile
+    assert "/api/images/*" not in _matcher_line(caddyfile, "@private")
+    assert "/api/images/*" not in _matcher_line(caddyfile, "@crawlable")
     assert 'header @private X-Robots-Tag "noindex, nofollow"' in caddyfile
+
+
+def _matcher_line(caddyfile: str, name: str) -> str:
+    """The single line that defines the named Caddy matcher."""
+
+    lines = [line.strip() for line in caddyfile.splitlines() if line.strip().startswith(f"{name} ")]
+    assert len(lines) == 1, lines
+    return lines[0]
 
 
 def test_the_dzen_feed_and_publication_pages_are_crawlable() -> None:
@@ -187,19 +195,54 @@ def test_the_dzen_feed_and_publication_pages_are_crawlable() -> None:
 
     A header exemption without the matching `robots.txt` line, or the reverse,
     reads as working and is not.
+
+    The feed gets `all` from the proxy. A publication page (`/news/*`,
+    `/digest/*`) gets nothing from it: the page decides for itself -- `all`
+    while Dzen carries the material, `noindex` otherwise -- and the proxy
+    passing the application's header next to its own sent two contradicting
+    headers (`news-robots-single-source-v1`).
     """
 
     caddyfile = (ROOT / "deploy" / "Caddyfile").read_text(encoding="utf-8")
     smoke_test = (ROOT / "deploy" / "smoke-test.sh").read_text(encoding="utf-8")
 
-    assert '@crawlable path /feeds/* /news/*' in caddyfile
+    assert _matcher_line(caddyfile, "@crawlable") == "@crawlable path /feeds/*"
     assert 'header @crawlable X-Robots-Tag "all"' in caddyfile
     assert 'Allow: /feeds/' in caddyfile
-    assert 'Allow: /news/' in caddyfile
+    assert 'Allow: /news/\nAllow: /digest/\n' in caddyfile
     # And the deployment checks it against the running service, because the
     # Caddyfile is not exercised by any test that runs before it is deployed.
     assert '"$API_BASE_URL/feeds/dzen.xml"' in smoke_test
     assert "x-robots-tag: all" in smoke_test
+    # The probe slug is a 404, and the application sends no X-Robots-Tag on
+    # it (`test_the_probe_slugs_carry_no_robots_header_from_the_app`), so any
+    # header there came from the proxy: one is already the defect -- the old
+    # Caddyfile's `all`, or a `noindex` that makes Dzen drop the items.
+    assert '"$API_BASE_URL/$page/probe"' in smoke_test
+    assert "for page in news digest; do" in smoke_test
+    assert 'grep --ignore-case --count "^x-robots-tag:"' in smoke_test
+    assert '[ "$robots_headers" -gt 0 ]' in smoke_test
+    assert "-gt 1" not in smoke_test, "a single proxy header must fail the check"
+    # A request that fails is a failed check, not "no header".
+    assert 'page_headers=$(curl --silent --show-error --max-time 20 --retry 3 --head "$API_BASE_URL/$page/probe")' in smoke_test
+    assert '"$API_BASE_URL/$page/probe" |' not in smoke_test
+    assert '"$API_BASE_URL/news/probe" |\n  grep --ignore-case --fixed-strings "x-robots-tag: all"' not in smoke_test
+
+
+def test_the_probe_slugs_carry_no_robots_header_from_the_app(settings, service) -> None:
+    """What the smoke test's `/news/probe` and `/digest/probe` rely on.
+
+    The page sets X-Robots-Tag only on a page it renders; on the probe slug
+    (no such publication) it sends none, for HEAD and GET alike. That is what
+    lets the smoke test read any header there as the proxy's.
+    """
+
+    client = TestClient(build_app(settings=settings, service=service))
+    for page in ("news", "digest"):
+        for method in ("HEAD", "GET"):
+            response = client.request(method, f"/{page}/probe")
+            assert response.status_code >= 400, (page, method)
+            assert "x-robots-tag" not in response.headers, (page, method)
 
 
 def test_the_lead_intake_has_a_body_limit_at_the_proxy() -> None:
@@ -578,3 +621,121 @@ def test_the_image_and_ci_install_from_the_hashed_lock() -> None:
     for requirement in declared:
         name = re.split(r"[<>=!~\[ ]", requirement, 1)[0].lower()
         assert name in pinned, f"{name} declared in pyproject but absent from requirements.lock"
+
+
+def test_the_operator_cli_ships_in_the_image() -> None:
+    """The break-glass CLI must be part of what the image installs.
+
+    The image copies only `app/` and installs only the `app*` packages, so a
+    CLI kept under `scripts/` is absent in production: the documented
+    `docker compose exec api python -m scripts.manage_moderator` could not run
+    there, and the administrator had no working way back in.
+    """
+
+    import importlib
+    import tomllib
+
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert "COPY app ./app" in dockerfile
+    assert "COPY scripts" not in dockerfile
+    assert pyproject["tool"]["setuptools"]["packages"]["find"]["include"] == ["app*"]
+
+    assert (ROOT / "app" / "manage_moderator.py").is_file()
+    cli = importlib.import_module("app.manage_moderator")
+    assert cli.build_parser().prog == "manage_moderator"
+    # `python -m app.manage_moderator` is the command the documents give; it
+    # must start without the repository's `scripts/` on the path.
+    result = subprocess.run(
+        [sys.executable, "-m", "app.manage_moderator", "--help"],
+        cwd=ROOT, capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "hash-password" in result.stdout
+
+
+def test_the_scripts_entry_is_a_shim_over_the_package_cli() -> None:
+    """`python -m scripts.manage_moderator` keeps working locally, and runs the
+    one CLI there is rather than a second copy that could drift."""
+
+    import importlib
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "manage_moderator_shim", ROOT / "scripts" / "manage_moderator.py"
+    )
+    assert spec is not None and spec.loader is not None
+    shim = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(shim)
+    cli = importlib.import_module("app.manage_moderator")
+
+    assert shim.main is cli.main
+    assert not hasattr(shim, "build_parser")
+    assert not hasattr(shim, "cmd_hash_password")
+
+
+def test_the_package_cli_prints_a_hash_the_service_accepts(monkeypatch, capsys) -> None:
+    """Same behaviour after the move: the password comes from stdin (never from
+    argv) and the printed line is a hash the sign-in path verifies."""
+
+    import importlib
+    import io
+
+    from app.auth_passwords import MIN_PBKDF2_ITERATIONS, describe_hash_problem, verify_password
+
+    cli = importlib.import_module("app.manage_moderator")
+    monkeypatch.setattr(sys, "stdin", io.StringIO("operator-break-glass-pass\n"))
+
+    assert cli.main(["hash-password", "--iterations", str(MIN_PBKDF2_ITERATIONS)]) == 0
+    encoded = capsys.readouterr().out.strip()
+    assert describe_hash_problem(encoded) is None
+    assert verify_password("operator-break-glass-pass", encoded)
+
+
+def test_documented_operator_commands_name_the_package_module() -> None:
+    """Every operator document names the module the image carries."""
+
+    documents = [
+        ROOT / "README.md",
+        ROOT / "docs" / "runbook-local.md",
+        ROOT / "docs" / "runbook-local.ru.md",
+        *sorted((ROOT / "docs" / "deployment").glob("*.md")),
+        *sorted((ROOT / "openspec" / "specs").rglob("*.md")),
+    ]
+    stale = [
+        str(path.relative_to(ROOT))
+        for path in documents
+        if "scripts.manage_moderator" in path.read_text(encoding="utf-8")
+    ]
+    assert stale == []
+
+
+PRODUCTION_OPERATOR_COMMAND = (
+    "cd /opt/signal-desk && docker compose --env-file .release.env -f compose.production.yml "
+    "exec api python -m app.manage_moderator"
+)
+
+
+def test_production_documents_run_the_operator_cli_with_the_production_compose_file() -> None:
+    """`/opt/signal-desk` holds `compose.production.yml` and `.release.env` only.
+
+    A bare `docker compose exec api ...` there answers "no configuration file
+    provided", so the break-glass command an operator copies from a
+    deployment document must name both, as every operator script does
+    (`deploy/deploy-backend.sh`). The bare form belongs to the local
+    `docker-compose.yml` alone.
+    """
+
+    documents = sorted((ROOT / "docs" / "deployment").glob("*.md"))
+    bare = re.compile(r"docker compose exec[^\n`]*app\.manage_moderator")
+    stale = [
+        str(path.relative_to(ROOT))
+        for path in documents
+        if bare.search(path.read_text(encoding="utf-8"))
+    ]
+    assert stale == []
+    for name in ("06-access-manual-setup.ru.md", "deployment-guide.ru.md"):
+        text = (ROOT / "docs" / "deployment" / name).read_text(encoding="utf-8")
+        assert PRODUCTION_OPERATOR_COMMAND in text, name
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert PRODUCTION_OPERATOR_COMMAND in readme

@@ -26,13 +26,16 @@ adminSessions.filterTo
 adminSessions.lede
 adminSessions.reset
 adminSessions.title
+auth.backToSignIn
 auth.close
 auth.code
+auth.forgot
 auth.invitePassword
 auth.login
 auth.moderator
 auth.password
 auth.registerEmail
+auth.resetPassword
 auth.showPassword
 auth.signOut
 auth.submit
@@ -126,6 +129,7 @@ ops.idempotencyText
 ops.latestPrompts
 ops.promptsLoading
 ops.title
+password.rule
 providers.content
 providers.image
 providers.loading
@@ -172,6 +176,7 @@ security.eventsTitle
 security.filterOutcome
 security.filterScope
 security.filterType
+security.forgotCurrent
 security.loading
 security.login
 security.more
@@ -245,6 +250,8 @@ tuning.reset
 tuning.save
 tuning.saveAs
 tuning.title
+usage.budget.fxHint
+usage.budget.limitHint
 usage.calculating
 usage.chart.apply
 usage.chart.bars

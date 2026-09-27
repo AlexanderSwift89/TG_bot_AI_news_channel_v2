@@ -23,10 +23,19 @@ from app.leads import (
 )
 from app.service import MAX_MANUAL_BODY_CHARS, MAX_MANUAL_REVIEW_ROUNDS, MAX_MODERATOR_NOTE_CHARS
 
+# Every free-text field the console sends has a bound here, not only a
+# `maxlength` in the form (form-input-contracts-v1): each value is written
+# under the one shared database lock. A moderator note is bounded like the
+# edit form's recommendations; a request id is the console's own retry key
+# (`web-surface-publish-all-<ms>` is under 40 characters).
+MAX_REQUEST_ID_CHARS = 128
+# A publication moment is `YYYY-MM-DDTHH:MM`, with an optional offset.
+MAX_PUBLISH_AT_CHARS = 40
+
 
 class ModerationActionRequest(BaseModel):
-    request_id: str | None = None
-    comment_text: str | None = None
+    request_id: str | None = Field(default=None, max_length=MAX_REQUEST_ID_CHARS)
+    comment_text: str | None = Field(default=None, max_length=MAX_MODERATOR_NOTE_CHARS)
 
 
 class GenerateDraftRequest(BaseModel):
@@ -35,9 +44,9 @@ class GenerateDraftRequest(BaseModel):
 
 class ModerationRequest(BaseModel):
     draft_id: str = Field(min_length=1)
-    request_id: str = Field(min_length=1)
+    request_id: str = Field(min_length=1, max_length=MAX_REQUEST_ID_CHARS)
     action: str = Field(pattern="^(approve|reject|regenerate|reopen)$")
-    comment_text: str | None = None
+    comment_text: str | None = Field(default=None, max_length=MAX_MODERATOR_NOTE_CHARS)
 
 
 class PublishRequest(BaseModel):
@@ -50,8 +59,8 @@ class PublishNowRequest(BaseModel):
 
 
 class UnpublishRequest(BaseModel):
-    request_id: str | None = None
-    comment_text: str | None = None
+    request_id: str | None = Field(default=None, max_length=MAX_REQUEST_ID_CHARS)
+    comment_text: str | None = Field(default=None, max_length=MAX_MODERATOR_NOTE_CHARS)
 
 
 class SchedulePublicationRequest(BaseModel):
@@ -62,9 +71,9 @@ class SchedulePublicationRequest(BaseModel):
     explicit UTC offset is also accepted.
     """
 
-    publish_at: str = Field(min_length=10, max_length=40)
-    request_id: str | None = None
-    comment_text: str | None = None
+    publish_at: str = Field(min_length=10, max_length=MAX_PUBLISH_AT_CHARS)
+    request_id: str | None = Field(default=None, max_length=MAX_REQUEST_ID_CHARS)
+    comment_text: str | None = Field(default=None, max_length=MAX_MODERATOR_NOTE_CHARS)
 
 
 class ReviewAgainRequest(ModerationActionRequest):

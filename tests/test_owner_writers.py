@@ -13,6 +13,9 @@ and so does its spend.
 
 from __future__ import annotations
 
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 import pytest
 
 from app.auth_accounts import ROLE_MODERATOR, new_account_id
@@ -63,9 +66,13 @@ def test_the_manual_run_lands_on_the_desk_of_whoever_asked(service, moderator_id
 
     monkeypatch.setattr(service, "_create_daily_draft", fake_create)
     monkeypatch.setattr(service, "_draft_state", lambda draft_id: "awaiting_moderation")
+    # A fixed weekday: without it the run follows the calendar of the day the
+    # suite runs, and on a Sunday the manual run is refused before any owner is
+    # chosen. 2026-08-03 is a Monday.
+    monday = datetime(2026, 8, 3, 7, 0, tzinfo=ZoneInfo(service.settings.timezone))
 
-    service.generate_daily_draft_now(owner_account_id=moderator_id, allow_skipped_day=True)
-    service.generate_daily_draft_now(owner_account_id=None, allow_skipped_day=True)
+    service.generate_daily_draft_now(now=monday, owner_account_id=moderator_id)
+    service.generate_daily_draft_now(now=monday, owner_account_id=None)
 
     assert seen == [moderator_id, service.admin_account_id]
 

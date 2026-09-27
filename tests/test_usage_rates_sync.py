@@ -103,6 +103,32 @@ def test_manual_fields_refuse_nonsense() -> None:
         validate_rate_fields(provider="deepseek", model="x y", unit="input", window="any", currency="USD", price="1", effective_from="2026-09-01")
 
 
+def _price(price: str):
+    return validate_rate_fields(
+        provider="deepseek", model="x", unit="input", window="any", currency="USD",
+        price=price, effective_from="2026-09-01",
+    )
+
+
+@pytest.mark.parametrize(
+    "price", ["Infinity", "-Infinity", "inf", "NaN", "sNaN", "1e999999", "0.0000001", "0,0000004"],
+)
+def test_a_price_that_is_not_finite_or_below_one_micro_unit_is_refused(price: str) -> None:
+    """Infinity used to reach `int()` and raise `OverflowError` -- a 500 on the
+    manual form -- and a price below one micro-unit was stored as free."""
+
+    with pytest.raises(ValueError, match="price"):
+        _price(price)
+
+
+def test_zero_and_one_micro_unit_are_still_prices() -> None:
+    """Six decimals stay: a price per million tokens can be below a kopeck."""
+
+    assert _price("0").price_micros == 0
+    assert _price("0.000001").price_micros == 1
+    assert _price("$0,28").price_micros == 280_000
+
+
 # --- The check --------------------------------------------------------------------------
 
 
@@ -251,6 +277,27 @@ def test_an_admin_enters_a_price_by_hand_and_the_ledger_is_repriced(rates_app, s
     assert {c["provider"] for c in listing["checks"]} == {"deepseek", "gigachat", "yandexart"}
     gigachat = next(c for c in listing["checks"] if c["provider"] == "gigachat")
     assert gigachat["status"] == MANUAL and gigachat["manual_by"] == f"admin:{settings.moderator_login}"
+
+
+def test_a_price_that_is_not_a_number_is_a_422_and_nothing_is_stored(
+    rates_app, settings, service: AINewsService, sign_in
+) -> None:
+    admin = TestClient(rates_app)
+    sign_in(admin, settings.moderator_login, settings.moderator_password)
+    rates_before = len(service.db.list_usage_rates())
+
+    for price in ("Infinity", "NaN", "1e999999", "0.0000001"):
+        refused = admin.post("/api/moderation/usage/rates", json={
+            "provider": "gigachat", "model": "GigaChat-2-Pro", "unit": "input", "currency": "RUB",
+            "price": price, "effective_from": "2026-09-01",
+        })
+        assert refused.status_code == 422, (price, refused.status_code, refused.text)
+        assert "price" in refused.json()["detail"]
+
+    assert len(service.db.list_usage_rates()) == rates_before
+    assert service.db.conn.execute(
+        "SELECT COUNT(*) FROM security_events WHERE event_type = 'usage_rate_added'"
+    ).fetchone()[0] == 0
 
 
 def test_only_an_admin_may_enter_prices_or_run_the_check(rates_app, settings, service, sign_in, monkeypatch) -> None:

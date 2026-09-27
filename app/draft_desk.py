@@ -59,6 +59,7 @@ from app.models import Draft, RawNewsItem
 from app.state_machine import actions_for_state, normalize_state, transition_state
 from app.surface_service import SurfaceService
 from app.time_utils import utc_now_naive
+from app.topic_plan import TopicSnapshot, topic_snapshot
 from app.usage_tracking import usage_owned, usage_scoped
 
 
@@ -324,13 +325,17 @@ class DraftDesk:
         source_links = resolve_source_links_json(self.db, row["source_links_json"])
 
         self.generator.drain_prompt_logs()
-        reviewed = self.generator.run_editorial_review(
-            body,
-            topic=topic,
-            sources=self.generator.source_digest_from_links(source_links),
-            max_rounds=rounds,
-            moderator_notes=metadata.get(TEXT_GUIDANCE_METADATA_KEY),
-        )
+        # The editor reads the text under the rubric it was written under, not
+        # under whatever the plan calls that slug now: a renamed topic is a new
+        # topic (`ContentGenerator.pinned_topic`).
+        with self.generator.pinned_topic(topic_snapshot(metadata)):
+            reviewed = self.generator.run_editorial_review(
+                body,
+                topic=topic,
+                sources=self.generator.source_digest_from_links(source_links),
+                max_rounds=rounds,
+                moderator_notes=metadata.get(TEXT_GUIDANCE_METADATA_KEY),
+            )
         review = self.generator.last_editorial_review
         new_logs = self.generator.drain_prompt_logs()
 
@@ -827,13 +832,14 @@ class DraftDesk:
         action: str,
         actor: str,
         comment_text: str | None,
-        checked: dict[str, str | None],
+        checked: dict[str, Any],
     ) -> dict[str, str | None]:
         new_draft = self._regenerate_from_sources(
             scheduled_post_date=str(checked["target_date"]),
             topic=str(checked["topic"]),
             parent_draft_id=draft_id,
             regenerate_attempts=int(str(checked["attempts"])) + 1,
+            topic_snapshot=checked.get("topic_snapshot"),
         )
         return self._record_regeneration_locked(draft_id, new_draft, request_id, actor, comment_text)
 
@@ -855,7 +861,7 @@ class DraftDesk:
         action: str,
         actor: str,
         comment_text: str | None = None,
-    ) -> dict[str, str | None]:
+    ) -> dict[str, Any]:
         existing = event_for_request(self.db, request_id)
         if existing is not None:
             row = self.db.conn.execute(
@@ -940,6 +946,9 @@ class DraftDesk:
                 "target_date": str(target_date),
                 "topic": topic,
                 "attempts": str(int(row["regenerate_attempts"])),
+                # The new version is written under the rubric of the one it
+                # replaces, even if the plan has renamed or dropped it since.
+                "topic_snapshot": topic_snapshot(metadata),
             }
         else:
             raise ValueError("unsupported action")
@@ -966,6 +975,7 @@ class DraftDesk:
         topic: str,
         parent_draft_id: str,
         regenerate_attempts: int,
+        topic_snapshot: TopicSnapshot | None = None,
     ) -> Draft:
         target_date = date.fromisoformat(scheduled_post_date)
         local_tz = ZoneInfo(self.settings.timezone)
@@ -1048,6 +1058,7 @@ class DraftDesk:
             persist_raw_items=False,
             fallback_image_url=fallback_image_url,
             fallback_body_en=fallback_body_en,
+            topic_snapshot=topic_snapshot,
         )
 
     @synchronized

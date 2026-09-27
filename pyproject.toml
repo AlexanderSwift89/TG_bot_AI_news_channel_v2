@@ -84,4 +84,7 @@ skip_covered = false
 include = ["app*"]
 
 [tool.setuptools.package-data]
-app = ["static/*"]
+# The password rule reads its list of common passwords through
+# importlib.resources; the image installs the package, so the list has to
+# travel as package data or production would refuse on import.
+app = ["static/*", "password_blocklist.txt"]

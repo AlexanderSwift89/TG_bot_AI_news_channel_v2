@@ -148,8 +148,17 @@ const closeAuthBtn = document.getElementById("closeAuthBtn");
 const sessionBar = document.getElementById("sessionBar");
 const topbar = document.querySelector(".topbar");
 const loginInput = document.getElementById("loginInput");
+const loginLabel = document.getElementById("loginLabel");
 const passwordInput = document.getElementById("passwordInput");
 const passwordToggleBtn = document.getElementById("passwordToggleBtn");
+const passwordInputRule = document.getElementById("passwordInputRule");
+const passwordInputAssist = document.getElementById("passwordInputAssist");
+const forgotPasswordBtn = document.getElementById("forgotPasswordBtn");
+const authResetField = document.getElementById("authResetField");
+const authResetPassword = document.getElementById("authResetPassword");
+const resetPasswordToggleBtn = document.getElementById("resetPasswordToggleBtn");
+const authBackBtn = document.getElementById("authBackBtn");
+const securityForgotHint = document.getElementById("securityForgotHint");
 const dailySummary = document.getElementById("dailySummary");
 const queueList = document.getElementById("queueList");
 const deskDateInput = document.getElementById("deskDateInput");
@@ -331,6 +340,9 @@ const securityCurrentPassword = document.getElementById("securityCurrentPassword
 const securityNewLogin = document.getElementById("securityNewLogin");
 const securityNewPassword = document.getElementById("securityNewPassword");
 const securityNewPasswordRepeat = document.getElementById("securityNewPasswordRepeat");
+const securityCurrentPasswordToggleBtn = document.getElementById("securityCurrentPasswordToggleBtn");
+const securityNewPasswordToggleBtn = document.getElementById("securityNewPasswordToggleBtn");
+const securityNewPasswordRepeatToggleBtn = document.getElementById("securityNewPasswordRepeatToggleBtn");
 const securityCredentialsSendBtn = document.getElementById("securityCredentialsSendBtn");
 const securityCredentialsCodeField = document.getElementById("securityCredentialsCodeField");
 const securityCredentialsCodeInput = document.getElementById("securityCredentialsCodeInput");
@@ -346,6 +358,7 @@ const securityYandexLinkBtn = document.getElementById("securityYandexLinkBtn");
 const securityYandexUnlinkBtn = document.getElementById("securityYandexUnlinkBtn");
 const securityYandexUnlinkField = document.getElementById("securityYandexUnlinkField");
 const securityYandexPassword = document.getElementById("securityYandexPassword");
+const securityYandexPasswordToggleBtn = document.getElementById("securityYandexPasswordToggleBtn");
 const securityYandexConfirmActions = document.getElementById("securityYandexConfirmActions");
 const securityYandexConfirmBtn = document.getElementById("securityYandexConfirmBtn");
 const adminAccounts = document.getElementById("adminAccounts");
@@ -422,6 +435,15 @@ let pendingInvite = null;
 let hasAccount = false;
 let registerMode = false;
 let pendingRegistration = null;
+// Password recovery (`moderator-password-recovery-v1`): whether the service
+// has it switched on (`GET /api/auth/session`), whether the dialog is on the
+// request step, the link being redeemed (`{challengeId, token}`, memory
+// only), and the minute before another link may be asked for.
+let passwordResetAvailable = false;
+let forgotMode = false;
+let pendingReset = null;
+let forgotCooldownUntil = 0;
+let forgotCooldownTimer = null;
 
 // The service stores timestamps as naive UTC, so a bare `new Date(value)`
 // would read them as local time and mis-date the journal by the reader's
@@ -473,7 +495,12 @@ let currentWeekKey = null;
 let previousWeekKey = null;
 let nextWeekKey = null;
 let digestWeeks = [];
+// The week of the digest on screen: what the digest routes, the job tracker
+// and the progress speak. Which digest it is -- two owners can both have one
+// for a week under «Все владельцы (обзор)» -- is `selectedDigestId`, its
+// `digest_id` (`digestEntityKey`).
 let selectedDigestKey = null;
+let selectedDigestId = null;
 let digestActionInFlight = false;
 let draftEditor = null;
 let digestEditor = null;
@@ -520,7 +547,9 @@ function setPostFallback() {
 // What a failed request throws. `message` is still the service's `detail`,
 // so every caller that shows `error.message` reads as before; `status` is
 // what they lost until now -- a 401 of a dead session, a 409 of a state
-// conflict and a 502 of a proxy all arrived as the same string.
+// conflict and a 502 of a proxy all arrived as the same string. `fields`
+// names the fields a validation refusal (a list in `detail`) is about, so a
+// form can put the refusal under the right input (`setFieldError` below).
 class ApiError extends Error {
   constructor(status, detail, payload) {
     const code = payload && typeof payload.code === "string" ? payload.code : "";
@@ -530,6 +559,7 @@ class ApiError extends Error {
     this.detail = detail;
     this.code = code;
     this.payload = payload || {};
+    this.fields = validationFields(detail);
   }
 }
 
@@ -537,8 +567,11 @@ class ApiError extends Error {
 // `code`, stable. What the moderator reads is the dictionary's line for the
 // code; a code the dictionary does not know (or no code at all: the auth
 // routes, a proxy) reads as the detail, exactly as before. Anything that
-// *decides* on an error branches on `code`, never on the text.
+// *decides* on an error branches on `code`, never on the text. A validation
+// refusal has no code and a list for a detail -- `Error(list)` read
+// "[object Object]" -- so it reads as the fields it names.
 function errorMessageFor(code, detail) {
+  if (Array.isArray(detail)) return validationMessage(detail);
   if (!code || typeof I18N === "undefined") return detail;
   const key = "error." + code;
   if (I18N.ru[key] === undefined) return detail;
@@ -567,10 +600,15 @@ let loadFailureAnnouncedAt = 0;
 
 function reportLoadFailure(error) {
   if (error && error.status === 401) return;
+  // «Все владельцы (обзор)» names nobody, and a card of one owner refuses it
+  // by design; «Обновите страницу» would not cure that. Checked before the
+  // burst window, so the refusal cannot swallow a real failure behind it.
+  if (error && error.code === "owner_required") return;
   const now = Date.now();
   if (now - loadFailureAnnouncedAt < 1000) return;
   loadFailureAnnouncedAt = now;
-  const detail = error && error.message ? error.message : String(error);
+  // The dictionary line puts its own period after the detail.
+  const detail = (error && error.message ? error.message : String(error)).replace(/[.\s]+$/, "");
   showToast(t("common.loadFailed", { detail }), "error");
 }
 
@@ -611,6 +649,299 @@ async function apiFetch(url, options = {}) {
     throw new ApiError(response.status, payload.detail || payload.raw || `HTTP ${response.status}`, payload);
   }
   return payload;
+}
+
+// --- form fields: limits, parsing, errors ---
+//
+// What every form of the console shares (`form-input-contracts-v1`): the
+// service's field limits, one reading of a typed number, and one way to say
+// "this field was refused" under the field itself. The forms of the other
+// steps (the monthly limit, the invite, the topics, the passwords, the channel
+// showcase) use these; nothing here touches the page until a helper is called.
+
+// The service's bounds, kept once for the whole console. Each entry is pinned
+// to its server constant by `tests/test_form_limits.py`; a form reads its
+// `maxlength` from here instead of carrying its own copy.
+const FIELD_LIMITS = Object.freeze({
+  login: 64,
+  loginMin: 3,
+  email: 320,
+  password: 256,
+  // The shortest password a person may choose (`MIN_PASSWORD_LENGTH`); the
+  // password rule and the generator read it (`PASSWORD_POLICY`).
+  passwordMin: 12,
+  signInPassword: 1024,
+  topicLabel: 80,
+  topicKeyword: 60,
+  topicSlug: 40,
+  // The monthly limit and the USD -> RUB rate (`app/budget.py`).
+  budgetMaxRub: 10000000,
+  budgetFraction: 2,
+  fxMin: 1,
+  fxMax: 1000,
+  fxFraction: 4,
+  // A channel's settings and secrets (`app/api/surfaces.py`).
+  surfaceConfig: 2048,
+  surfaceSecret: 4096,
+  // A manual price: six decimals (a micro-unit), at most a million units
+  // (`app/usage_rate_sync.py`).
+  priceFraction: 6,
+  priceMax: 1000000,
+  // How far ahead a publication can be scheduled, desk and channels alike
+  // (`MAX_MANUAL_SCHEDULE_DAYS`).
+  scheduleDays: 90,
+});
+
+// `auth_accounts.LOGIN_PATTERN`. The service trims and lowercases a login
+// before it matches, so the console does the same: "Editor.One" is a login the
+// service accepts and stores as "editor.one", not a mistake to point at.
+const CONSOLE_LOGIN_PATTERN = /^[a-z0-9._-]{3,64}$/;
+
+function isConsoleLogin(value) {
+  const text = value === null || value === undefined ? "" : String(value);
+  return CONSOLE_LOGIN_PATTERN.test(text.trim().toLowerCase());
+}
+
+// `auth_accounts.EMAIL_PATTERN`: something, one @, and a domain with a dot.
+const CONSOLE_EMAIL_PATTERN = /^[^@\s]+@[^@\s.]+(\.[^@\s.]+)+$/;
+
+// A validation refusal is a list of `{loc, msg, type}`. `loc` starts with
+// where the value came from and names the field next -- the reading of
+// `fieldsFromDetail` in `landing.js`. A malformed body (`["body", 12]`) or a
+// check of the whole body (`["body"]`) names no field.
+const VALIDATION_SOURCES = ["body", "query", "path", "header", "cookie"];
+
+function validationFields(detail) {
+  const names = [];
+  if (!Array.isArray(detail)) return names;
+  detail.forEach((item) => {
+    const loc = item && Array.isArray(item.loc) ? item.loc : [];
+    const name = VALIDATION_SOURCES.includes(loc[0]) ? loc[1] : loc[0];
+    if (typeof name === "string" && name && !names.includes(name)) names.push(name);
+  });
+  return names;
+}
+
+// `comment_text` and `monthly_budget_rub` are the API's words, not the
+// reader's: a field is named only when the dictionary has a label for it, and
+// a refusal that names none reads as the generic line.
+function validationMessage(detail) {
+  const labels = validationFields(detail)
+    .filter((name) => typeof I18N !== "undefined" && I18N.ru["field." + name] !== undefined)
+    .map((name) => t("field." + name));
+  if (!labels.length) return t("error.validationGeneric");
+  // "check the field: A" for one, "check the fields: A, B" for several.
+  return t(labels.length > 1 ? "error.validationMany" : "error.validation", { fields: labels.join(", ") });
+}
+
+// A number as a person types it: grouping spaces (plain, no-break, thin --
+// `\s` covers them), one currency sign before or after, a comma or a dot.
+// Refused with a reason, never rounded. The value is a string, so a sum is
+// never pushed through a double; `Number` only compares it with the bounds.
+// Zeros at the end of a fraction are not precision -- the budget answers
+// "1500.000000" -- so they are dropped before the count, as on the server.
+function parseDecimalField(raw, { fraction = 2, min = null, max = null } = {}) {
+  const text = String(raw === null || raw === undefined ? "" : raw)
+    .replace(/\s+/g, "")
+    .replace(/^[₽$]/, "")
+    .replace(/[₽$]$/, "");
+  if (!text) return { ok: false, error: "empty" };
+  const match = /^(-?)([0-9]+)(?:[.,]([0-9]+))?$/.exec(text);
+  if (!match) return { ok: false, error: "number" };
+  let decimals = match[3] || "";
+  if (decimals.length > fraction) decimals = decimals.replace(/0+$/, "");
+  if (decimals.length > fraction) return { ok: false, error: "decimals" };
+  const whole = match[2].replace(/^0+(?=[0-9])/, "");
+  const value = `${match[1]}${decimals ? `${whole}.${decimals}` : whole}`;
+  // A minus in a field that starts at zero is out of range, "-0" included:
+  // the service refuses it as negative rather than reading it as zero.
+  if (match[1] && min !== null && min >= 0) return { ok: false, error: "range" };
+  const amount = Number(value);
+  if ((min !== null && amount < min) || (max !== null && amount > max)) {
+    return { ok: false, error: "range" };
+  }
+  return { ok: true, value };
+}
+
+// A whole number: digits only, so "2.5" and "1e1" are refused instead of
+// being cut to 2 and 1 the way `parseInt` did.
+function parseIntegerField(raw, { min = null, max = null } = {}) {
+  const text = String(raw === null || raw === undefined ? "" : raw).trim();
+  if (!text) return { ok: false, error: "empty" };
+  if (!/^[0-9]+$/.test(text)) return { ok: false, error: "integer" };
+  const value = Number(text);
+  if ((min !== null && value < min) || (max !== null && value > max)) {
+    return { ok: false, error: "range" };
+  }
+  return { ok: true, value };
+}
+
+// "300.505000" -> { whole: "300", cents: "51" }: half up on the third
+// decimal, carried into the whole part, all on the digit string.
+function kopecksOf(fixed) {
+  const text = fixed === null || fixed === undefined ? "" : String(fixed).trim();
+  const match = /^(-?)([0-9]+)(?:\.([0-9]+))?$/.exec(text);
+  if (!match) return null;
+  const decimals = match[3] || "";
+  let digits = match[2] + decimals.padEnd(2, "0").slice(0, 2);
+  if (decimals.length > 2 && decimals[2] >= "5") {
+    const chars = digits.split("");
+    let index = chars.length - 1;
+    while (index >= 0 && chars[index] === "9") {
+      chars[index] = "0";
+      index -= 1;
+    }
+    if (index < 0) chars.unshift("1");
+    else chars[index] = String(Number(chars[index]) + 1);
+    digits = chars.join("");
+  }
+  const whole = digits.slice(0, -2).replace(/^0+(?=[0-9])/, "");
+  const cents = digits.slice(-2);
+  const sign = match[1] && /[1-9]/.test(whole + cents) ? "-" : "";
+  return { sign, whole, cents };
+}
+
+function decimalSeparator(locale) {
+  try {
+    const part = new Intl.NumberFormat(locale).formatToParts(1.1).find((item) => item.type === "decimal");
+    return part ? part.value : ".";
+  } catch (_) {
+    return ".";
+  }
+}
+
+// A sum the API gives as fixed point, put back into a field to the kopeck in
+// the reader's notation: "300.505000" -> "300,51". Nothing is grouped, so the
+// value reads back through `parseDecimalField` in either language.
+function moneyInputValue(fixed, locale) {
+  const kopecks = kopecksOf(fixed);
+  if (!kopecks) return "";
+  const separator = decimalSeparator(locale || dateLocale());
+  return `${kopecks.sign}${kopecks.whole}${separator}${kopecks.cents}`;
+}
+
+// The example a "not a number" refusal gives, in the reader's notation
+// ("1500.50" -> "1500,50" in Russian). Each field names its own, inside its
+// own bounds: the limit's 1500,50 under the USD->RUB rate was refused again.
+function decimalExample(fixed) {
+  return String(fixed).replace(".", decimalSeparator(dateLocale()));
+}
+
+// A bound a refusal names, grouped as the reader writes a number
+// ("10 000 000" in Russian, "10,000,000" in English).
+function fieldBound(value) {
+  try {
+    return new Intl.NumberFormat(dateLocale()).format(value);
+  } catch (_) {
+    return String(value);
+  }
+}
+
+// The wall clock of a time zone as a `datetime-local` value
+// ("2026-09-27T15:04"). A picker's `min` and `max` are wall-clock text, and
+// the service's windows run on the material's clock, not the browser's. A zone
+// the browser does not know falls back to the browser's own.
+function wallClockIn(timeZone, date) {
+  const options = {
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  };
+  let parts;
+  try {
+    parts = new Intl.DateTimeFormat("en-CA", { ...options, timeZone: timeZone || undefined }).formatToParts(date);
+  } catch (_) {
+    parts = new Intl.DateTimeFormat("en-CA", options).formatToParts(date);
+  }
+  const get = (type) => (parts.find((part) => part.type === type) || {}).value || "00";
+  const hour = get("hour") === "24" ? "00" : get("hour");
+  return `${get("year")}-${get("month")}-${get("day")}T${hour}:${get("minute")}`;
+}
+
+// The sentence for a `parse*Field` refusal: `form.error.<error>`.
+function fieldProblem(error, params) {
+  return t("form.error." + error, params);
+}
+
+// The refusal of one field, under that field: a `.md-field__support` line
+// after the input inside its wrapper, `aria-invalid`, and the line's id added
+// to `aria-describedby` next to the hint already there -- never replacing it.
+// A wrapper that is a `<label>` gets the line after it: inside, the line would
+// become part of the field's name. After a label that is itself a grid cell
+// the line became the next cell, beside the field (the rate price), so
+// a refusable field sits in a `<div>` container with `<label for>` and the
+// line goes inside it; the label branch is only a fallback. Visibility is the
+// `.hidden` class, not the attribute: the stylesheet has no global rule for
+// `[hidden]`, and an author `display` beats it. The field takes the focus
+// unless told not to, so a refusal that arrives after an await is read out,
+// not only drawn.
+const FIELD_ERROR_WRAPPERS =
+  ".auth-field, .publish-time-unit, .publish-time-field, .review-field, .usage-chart-field, label";
+let fieldErrorSerial = 0;
+
+function fieldDescribedBy(input) {
+  return String(input.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean);
+}
+
+function fieldErrorNode(input) {
+  if (!input.id) {
+    do {
+      fieldErrorSerial += 1;
+    } while (document.getElementById(`field-${fieldErrorSerial}`));
+    input.id = `field-${fieldErrorSerial}`;
+  }
+  const id = `${input.id}Error`;
+  let node = document.getElementById(id);
+  if (node) return node;
+  node = document.createElement("p");
+  node.className = "md-field__support field-error hidden";
+  node.id = id;
+  const wrapper = input.closest(FIELD_ERROR_WRAPPERS);
+  if (!wrapper) input.after(node);
+  else if (wrapper.tagName === "LABEL") wrapper.after(node);
+  else wrapper.appendChild(node);
+  return node;
+}
+
+function setFieldError(input, message, { focus = true } = {}) {
+  if (!input) return null;
+  const node = fieldErrorNode(input);
+  node.textContent = message;
+  node.classList.remove("hidden");
+  input.setAttribute("aria-invalid", "true");
+  const tokens = fieldDescribedBy(input);
+  if (!tokens.includes(node.id)) tokens.push(node.id);
+  input.setAttribute("aria-describedby", tokens.join(" "));
+  if (focus && typeof input.focus === "function") input.focus();
+  return node;
+}
+
+function clearFieldError(input) {
+  if (!input) return;
+  input.removeAttribute("aria-invalid");
+  if (!input.id) return;
+  const id = `${input.id}Error`;
+  const tokens = fieldDescribedBy(input).filter((token) => token !== id);
+  if (tokens.length) input.setAttribute("aria-describedby", tokens.join(" "));
+  else input.removeAttribute("aria-describedby");
+  const node = document.getElementById(id);
+  if (node) {
+    node.classList.add("hidden");
+    node.textContent = "";
+  }
+}
+
+function clearFieldErrors(root) {
+  if (!root) return;
+  root.querySelectorAll('[aria-invalid="true"]').forEach((input) => clearFieldError(input));
+}
+
+// A field whose refusal is said by a status line it is already described by
+// (`aria-describedby`: the review cycles, the language quota, a tuning
+// parameter's range). Only the field's own state changes; a second line under
+// it would say the same thing twice.
+function markFieldInvalid(input, invalid) {
+  if (!input) return;
+  if (invalid) input.setAttribute("aria-invalid", "true");
+  else input.removeAttribute("aria-invalid");
 }
 
 function formatDate(value) {
@@ -1654,19 +1985,23 @@ function updateActionButtons(draft) {
     [scheduleBtn, "schedule"],
     [unscheduleBtn, "unschedule"],
   ];
+  // «Все владельцы (обзор)» decides nothing (decision 6 of 2026-09-27): the
+  // server still takes post decisions under «all», so the console holds the
+  // line -- every decision, the correction form and the schedule are off.
+  const overview = ownerScopeIsAll();
   actionButtons.forEach(([button, action]) => {
-    const disabled = actionInFlight || !actions.has(action);
+    const disabled = actionInFlight || overview || !actions.has(action);
     button.disabled = disabled;
     button.setAttribute("aria-disabled", String(disabled));
     button.setAttribute("aria-busy", String(actionInFlight));
   });
-  const reviewDisabled = actionInFlight || !actions.has("review");
+  const reviewDisabled = actionInFlight || overview || !actions.has("review");
   reviewRoundsInput.disabled = reviewDisabled;
   reviewRoundsInput.setAttribute("aria-disabled", String(reviewDisabled));
   // The whole correction form follows one action. A read-only draft still
   // shows its text and its cover history -- that is worth reading -- but
   // nothing in the form can be typed into or sent.
-  const editDisabled = actionInFlight || !actions.has("edit");
+  const editDisabled = actionInFlight || overview || !actions.has("edit");
   [
     editBodyRu, editBodyEn, editTextGuidance, editImageGuidance, editImagePrompt,
     editRunReview, editRegenerateImage,
@@ -1675,11 +2010,13 @@ function updateActionButtons(draft) {
     node.setAttribute("aria-disabled", String(editDisabled));
   });
   syncEditSaveState(draft);
-  const scheduleDisabled = actionInFlight || !actions.has("schedule");
+  const scheduleDisabled = actionInFlight || overview || !actions.has("schedule");
   scheduleAtInput.disabled = scheduleDisabled;
   scheduleAtInput.setAttribute("aria-disabled", String(scheduleDisabled));
-  generateDraftBtn.disabled = actionInFlight;
-  generateDraftBtn.setAttribute("aria-disabled", String(actionInFlight));
+  // A day's draft belongs to one owner; under the overview «Сгенерировать»
+  // would have spent money on the administrator's own desk.
+  generateDraftBtn.disabled = actionInFlight || ownerScopeIsAll();
+  generateDraftBtn.setAttribute("aria-disabled", String(actionInFlight || ownerScopeIsAll()));
   generateDraftBtn.setAttribute("aria-busy", String(generationInFlight));
   generateDraftBtn.textContent = generationInFlight
     ? t("desk.generating")
@@ -1701,11 +2038,31 @@ function formatScheduledMoment(localValue) {
   return String(localValue || "").replace("T", " ");
 }
 
+// The service schedules from now to `scheduleDays` ahead on the material's
+// clock, the desk and the channels alike (`site_publisher.py`,
+// `app/api/surfaces.py`). The pickers are told the same window so they do not
+// offer a moment the service refuses; the service stays the gate.
+function applyScheduleWindow(timezone) {
+  const now = new Date();
+  const min = wallClockIn(timezone, now);
+  const max = wallClockIn(timezone, new Date(now.getTime() + FIELD_LIMITS.scheduleDays * 86400000));
+  [
+    scheduleAtInput,
+    document.getElementById("surfaceBulkAt"),
+    document.getElementById("digestSurfaceBulkAt"),
+  ].forEach((input) => {
+    if (!input) return;
+    input.min = min;
+    input.max = max;
+  });
+}
+
 function renderSchedule(draft) {
   const actions = new Set(
     draft && Array.isArray(draft.allowed_actions) ? draft.allowed_actions : [],
   );
   const timezone = (draft && draft.timezone) || "";
+  applyScheduleWindow(timezone || deskTimezone);
   scheduleAtLabel.textContent = timezone
     ? t("schedule.field", { timezone })
     : t("schedule.fieldPlain");
@@ -1759,13 +2116,15 @@ function closeAuthDialog() {
   if (typeof resetLoginCodeStep === "function") resetLoginCodeStep();
   if (typeof setRegisterMode === "function" && registerMode) setRegisterMode(false);
   if (typeof resetAuthPasswordVisibility === "function") resetAuthPasswordVisibility();
+  if (typeof resetPasswordAssists === "function") resetPasswordAssists(authDialog);
+  if (forgotMode || pendingReset !== null) returnToSignIn();
 }
 
 function refreshYandexSignInButton() {
   const available = runtimeConfig.yandexLoginEnabled === true;
   yandexSignInBtn.classList.toggle(
     "hidden",
-    !available || isModeratorAuthorized || pendingLoginChallenge !== null,
+    !available || isModeratorAuthorized || pendingLoginChallenge !== null || forgotMode || pendingReset !== null,
   );
 }
 
@@ -1790,9 +2149,13 @@ function refreshAuthUi() {
   ownerScope = isAdmin ? readStoredOwnerScope() : OWNER_SCOPE_OWN;
   renderOwnerSelect();
   applyOwnerScopeToForms();
-  if (isModeratorAuthorized) void loadSurfaceAccounts();
+  // No channel list here: the session check runs before the owner list is
+  // in, so it asked for the remembered moderator's channels even when that
+  // moderator had left the list. `bootstrap` and the sign-in load them with
+  // the other owned views once the owner is settled (`reloadOwnedViews`).
   guestOnlyNodes.forEach((node) => node.classList.toggle("hidden", isModeratorAuthorized));
   refreshYandexSignInButton();
+  refreshForgotPasswordButton();
   if (isModeratorAuthorized) closeAuthDialog();
 }
 
@@ -1818,6 +2181,14 @@ const OWNER_SCOPED_PREFIXES = ["/api/moderation/", "/api/surfaces", "/api/pipeli
 
 let ownerScope = OWNER_SCOPE_OWN;
 let ownerAccounts = [];
+// Whether `ownerAccounts` came from the service. The first render of the
+// selector happens in the session check, before the list has loaded; judged
+// against that empty list, a remembered moderator used to be wiped.
+let ownerAccountsLoaded = false;
+// Whether the last attempt to load the list failed. The placeholder of a
+// remembered moderator then stops saying «Загрузка…», which it used to say
+// for the rest of the session; `reloadOwnedViews` asks for the list again.
+let ownerAccountsFailed = false;
 
 function readStoredOwnerScope() {
   try {
@@ -1837,8 +2208,11 @@ function storeOwnerScope(value) {
   }
 }
 
+// «Все владельцы (обзор)»: a read-only overview of every desk. Only a
+// signed-in administrator has it -- after a sign-out the scope left behind
+// means nothing, and the cards must ask for a sign-in, not for an owner.
 function ownerScopeIsAll() {
-  return isAdmin && ownerScope === OWNER_SCOPE_ALL;
+  return isAdmin && isModeratorAuthorized && ownerScope === OWNER_SCOPE_ALL;
 }
 
 function withOwnerScope(url) {
@@ -1867,18 +2241,25 @@ function renderOwnerSelect() {
     { value: OWNER_SCOPE_ALL, label: t("owner.all") },
     ...ownerAccounts.map((account) => ({ value: account.account_id, label: ownerLabel(account) })),
   ];
+  if (!options.some((option) => option.value === ownerScope)) {
+    if (ownerAccountsLoaded) {
+      // An owner who has since been disabled leaves the list; the console
+      // falls back to the administrator's own desk rather than asking for a
+      // stranger.
+      ownerScope = OWNER_SCOPE_OWN;
+      storeOwnerScope(ownerScope);
+    } else {
+      // The list is not in yet: keep the remembered choice behind a
+      // placeholder until it is, and store nothing.
+      options.push({ value: ownerScope, label: t(ownerAccountsFailed ? "owner.remembered" : "common.loading") });
+    }
+  }
   options.forEach((option) => {
     const node = document.createElement("option");
     node.value = option.value;
     node.textContent = option.label;
     ownerSelect.appendChild(node);
   });
-  // An owner who has since been disabled leaves the list; the console falls
-  // back to the administrator's own desk rather than asking for a stranger.
-  if (!options.some((option) => option.value === ownerScope)) {
-    ownerScope = OWNER_SCOPE_OWN;
-    storeOwnerScope(ownerScope);
-  }
   ownerSelect.value = ownerScope;
 }
 
@@ -1898,21 +2279,51 @@ function applyOwnerScopeToForms() {
   document.querySelectorAll(".owner-scope-note").forEach((note) => {
     note.classList.toggle("hidden", single);
   });
+  // The day summary is one owner's day; the overview has none to show.
+  if (dailySummary) dailySummary.classList.toggle("hidden", !isModeratorAuthorized || ownerScopeIsAll());
+}
+
+// Whose desk the selector offers: an active account with the moderator role.
+function ownerAccountsFrom(items) {
+  return (Array.isArray(items) ? items : []).filter(
+    (item) => item.role === "moderator" && item.status === "active",
+  );
 }
 
 async function loadOwnerAccounts() {
   if (!isAdmin) {
     ownerAccounts = [];
+    ownerAccountsLoaded = false;
+    ownerAccountsFailed = false;
     return;
   }
   try {
     const payload = await apiFetch("/api/admin/accounts");
-    ownerAccounts = (payload.items || []).filter(
-      (item) => item.role === "moderator" && item.status === "active",
-    );
+    ownerAccounts = ownerAccountsFrom(payload.items);
+    ownerAccountsLoaded = true;
+    ownerAccountsFailed = false;
   } catch (_) {
     // The selector is a convenience; a failed list must not stop the console.
-    ownerAccounts = [];
+    // Nor may it switch the desk on screen: the previous list stays, so the
+    // moderator being viewed is not dropped for a request that failed.
+    ownerAccountsFailed = true;
+  }
+}
+
+// «Пользователи» changes who belongs in the selector: a grant adds a
+// moderator, a revoke or a disable removes one. The list the action has just
+// loaded is reused, and the views reload only when the desk on screen has
+// left it -- then `renderOwnerSelect` falls back to the administrator's own.
+async function refreshOwnerAccounts(items) {
+  if (!isAdmin) return;
+  const before = ownerScope;
+  ownerAccounts = ownerAccountsFrom(items);
+  ownerAccountsLoaded = true;
+  ownerAccountsFailed = false;
+  renderOwnerSelect();
+  if (ownerScope !== before) {
+    applyOwnerScopeToForms();
+    await reloadOwnedViews();
   }
 }
 
@@ -1940,7 +2351,13 @@ if (ownerSelect) {
 
 let surfaceKinds = [];
 let surfaceAccounts = [];
-let surfacesEnabled = false;
+// `SURFACES_ENABLED`, as `GET /api/surfaces` reported it; `null` until it has.
+// The switch is the service's, not an owner's, but it rides on one owner's
+// channel list, which «Все владельцы (обзор)» does not ask for: after a
+// reload there every panel used to say the channels were switched off and
+// hid its rows. A flag never reported claims nothing -- and sends nothing: a
+// panel draws its rows with their buttons shut until the flag is `true`.
+let surfacesEnabled = null;
 // Starts non-empty: the credential form must be closed until a load has
 // actually reported that storage works. Starting empty means "everything is
 // fine" is the state shown before anything is known, and the state left
@@ -2288,14 +2705,41 @@ function createSurfacePanel(entityKind, ids) {
 
   function setBusy(value) {
     busy = value;
+    // «Все владельцы (обзор)» reads the rows and sends nothing: under «all»
+    // the server would still carry «опубликовать везде» to the owner's
+    // channels, where a message cannot be taken back. Nor does a panel whose
+    // service switch is not known to be on: `reloadOwnedViews` used to open
+    // the material before the channel list that reports SURFACES_ENABLED, and
+    // the rows drawn in between kept live buttons after the switch came back
+    // off -- the server's manual send does not check it.
+    const locked = value || ownerScopeIsAll() || surfacesEnabled !== true;
     if (panel.list) {
       panel.list.setAttribute("aria-busy", value ? "true" : "false");
-      panel.list.querySelectorAll("button").forEach((button) => { button.disabled = value; });
+      panel.list.querySelectorAll("button").forEach((button) => { button.disabled = locked; });
     }
     [ids.publishAll, ids.scheduleAll].forEach((id) => {
       const button = document.getElementById(id);
-      if (button) button.disabled = value || !materialPublishable();
+      if (button) button.disabled = locked || !materialPublishable();
     });
+  }
+
+  // Defence in depth, as for the overview: a click that reaches an action
+  // while the switch is off or not reported yet sends nothing.
+  function refusedBySwitch() {
+    if (surfacesEnabled === true) return false;
+    setStatus(t(surfacesEnabled === false ? "surfaces.off" : "surfaces.switchUnknown"));
+    return true;
+  }
+
+  // The line under the rows says why their buttons are off -- the overview,
+  // or a switch the service has not reported -- and goes back to the hint
+  // once neither holds. Only a line written here is replaced: the outcome of
+  // an action stays.
+  function explainLock() {
+    const locks = [t("owner.singleOnly"), t("surfaces.switchUnknown")];
+    if (ownerScopeIsAll()) setStatus(locks[0]);
+    else if (surfacesEnabled === null && panel.entries.length) setStatus(locks[1]);
+    else if (panel.status && locks.includes(panel.status.textContent)) setStatus(t("surfaces.hint"));
   }
 
   // The editorial gate, mirrored on the client: nothing goes to a channel
@@ -2377,15 +2821,20 @@ function createSurfacePanel(entityKind, ids) {
   function render() {
     if (!panel.list) return;
     panel.list.replaceChildren();
+    // Only a switch the service reported off is said to be off (`null`:
+    // not reported yet, see `surfacesEnabled`).
+    const switchedOff = surfacesEnabled === false;
     refreshSurfacePanelState(
       ids.stateLine, ids.panel, panel.entries,
-      !surfacesEnabled ? t("surfaces.off") : (panel.entries.length ? "" : t("surfaces.none")),
+      switchedOff ? t("surfaces.off") : (panel.entries.length ? "" : t("surfaces.none")),
     );
-    if (!surfacesEnabled) {
+    if (switchedOff) {
       const note = document.createElement("p");
       note.className = "provider-hint";
       note.textContent = t("surfaces.off");
       panel.list.append(note);
+      // «Опубликовать везде» sits outside the list and used to stay live here.
+      setBusy(busy);
       return;
     }
     if (!panel.entries.length) {
@@ -2393,7 +2842,7 @@ function createSurfacePanel(entityKind, ids) {
       note.className = "provider-hint";
       note.textContent = t("surfaces.none");
       panel.list.append(note);
-      setBusy(false);
+      setBusy(busy);
       return;
     }
 
@@ -2517,7 +2966,16 @@ function createSurfacePanel(entityKind, ids) {
       row.append(actions);
       panel.list.append(row);
     });
-    setBusy(false);
+    // `busy` as it is, not false: a redraw that lands while a send is in
+    // flight (`redraw`, the adaptation poll) must not open the buttons for
+    // a second one. `run` and `publishAll` clear it when they end.
+    setBusy(busy);
+  }
+
+  // `loadSurfaceAccounts` calls this once it learns the switch.
+  function redraw() {
+    render();
+    explainLock();
   }
 
   async function load(entityKey, materialState) {
@@ -2546,6 +3004,7 @@ function createSurfacePanel(entityKind, ids) {
       panel.adaptation = payload.adaptation || null;
       render();
       renderAdaptation();
+      explainLock();
     } catch (error) {
       if (panel.entityKey !== entityKey) return;
       panel.entries = [];
@@ -2563,6 +3022,11 @@ function createSurfacePanel(entityKind, ids) {
 
   async function run(entry, action) {
     if (!panel.entityKey) return;
+    if (ownerScopeIsAll()) {
+      setStatus(t("owner.singleOnly"));
+      return;
+    }
+    if (refusedBySwitch()) return;
     const base = "/api/moderation/" + encodeURIComponent(panel.entityKey) + "/surfaces";
     const surface = surfaceLabel(entry);
 
@@ -2643,6 +3107,11 @@ function createSurfacePanel(entityKind, ids) {
 
   async function publishAll(scheduled) {
     if (!panel.entityKey || !panel.entries.length || busy) return;
+    if (ownerScopeIsAll()) {
+      setStatus(t("owner.singleOnly"));
+      return;
+    }
+    if (refusedBySwitch()) return;
     if (!materialPublishable()) {
       setStatus(t("surfaces.needsApproval"));
       return;
@@ -2692,6 +3161,7 @@ function createSurfacePanel(entityKind, ids) {
   panel.load = load;
   panel.run = run;
   panel.render = render;
+  panel.redraw = redraw;
   panel.setStatus = setStatus;
   return panel;
 }
@@ -2872,6 +3342,12 @@ function digestEntityKey(item) {
   return (item && (item.digest_id || item.week_key)) || "";
 }
 
+// The digest on screen, found by its identity rather than by its week.
+function selectedDigest() {
+  if (!selectedDigestId) return null;
+  return digestWeeks.find((item) => digestEntityKey(item) === selectedDigestId) || null;
+}
+
 // --- Surface credentials (administrator only) ---------------------------
 
 function renderSurfaceAccounts() {
@@ -2947,8 +3423,18 @@ function renderSurfaceStorageState() {
   // form cannot save anything, and the failure used to arrive as a network
   // error after the token had already been typed. Say so first, and take the
   // Add button away rather than letting it lead nowhere.
-  const blocked = Boolean(surfaceStorageProblem);
   const addBtn = document.getElementById("surfaceAddBtn");
+  // Under the overview there is no owner to add a channel for. Not red: it
+  // is not a failure, and the storage state of nobody is not known anyway.
+  if (ownerScopeIsAll()) {
+    if (addBtn) addBtn.disabled = true;
+    if (surfaceAdminHint) {
+      surfaceAdminHint.textContent = t("owner.singleOnly");
+      surfaceAdminHint.classList.toggle("surface-error", false);
+    }
+    return;
+  }
+  const blocked = Boolean(surfaceStorageProblem);
   if (addBtn) addBtn.disabled = blocked;
   if (surfaceAdminHint) {
     surfaceAdminHint.textContent = blocked ? surfaceStorageMessage() : "";
@@ -2962,6 +3448,10 @@ function openSurfaceAccountDialog(kind, account) {
   // Guarded here as well as on the button. A disabled button is a hint, not
   // a rule: it renders enabled until the first load returns, and this is the
   // only check that holds if that load never happens.
+  if (ownerScopeIsAll()) {
+    renderSurfaceStorageState();
+    return;
+  }
   if (surfaceStorageProblem) {
     surfaceAdminHint.textContent = surfaceStorageMessage();
     surfaceAdminHint.classList.add("surface-error");
@@ -3003,6 +3493,7 @@ function openSurfaceAccountDialog(kind, account) {
     input.type = field.secret ? "password" : "text";
     input.autocomplete = "off";
     input.spellcheck = false;
+    input.maxLength = field.secret ? FIELD_LIMITS.surfaceSecret : FIELD_LIMITS.surfaceConfig;
     input.placeholder = field.placeholder || "";
     if (!field.secret && account) {
       input.value = (account.config || {})[field.name] || "";
@@ -3048,6 +3539,15 @@ function collectSurfaceAccountForm() {
 
 async function loadSurfaceAccounts() {
   if (!isModeratorAuthorized) return;
+  // The channels are one owner's: `GET /api/surfaces` refuses «all». The
+  // previous owner's list must not stay on screen either. `surfacesEnabled`
+  // stays as it was: the service's switch, not the owner's.
+  if (ownerScopeIsAll()) {
+    surfaceAccounts = [];
+    renderSurfaceAccounts();
+    renderSurfaceStorageState();
+    return;
+  }
   try {
     const payload = await apiFetch("/api/surfaces");
     surfaceAccounts = payload.surfaces || [];
@@ -3056,6 +3556,10 @@ async function loadSurfaceAccounts() {
     surfaceStorageProblem = payload.storage_problem || "";
     renderSurfaceAccounts();
     renderSurfaceStorageState();
+    // A panel drawn before the switch was known holds its buttons shut
+    // (`setBusy`); now it is known, every open panel is drawn again -- from
+    // the rows it has, without asking for them twice.
+    surfacePanels.forEach((panel) => { if (panel.entityKey) panel.redraw(); });
     const select = document.getElementById("surfaceKindSelect");
     if (select && !select.options.length) {
       surfaceKinds.forEach((spec) => {
@@ -3302,10 +3806,14 @@ async function checkAuth() {
     isModeratorAuthorized =
       hasAccount && (session.role === "moderator" || session.role === "admin");
     isAdmin = hasAccount && session.role === "admin";
+    // «Забыли пароль?» exists only while `PASSWORD_RESET_ENABLED` is on: one
+    // switch, read from the service, not from the static host's config.
+    passwordResetAvailable = session.password_reset === true;
   } catch (_) {
     hasAccount = false;
     isModeratorAuthorized = false;
     isAdmin = false;
+    passwordResetAvailable = false;
   }
   refreshAuthUi();
 }
@@ -3334,7 +3842,7 @@ function publicationAnchor(item, isDigest) {
 
 function isReservedHash(hash) {
   const key = String(hash || "").replace(/^#/, "").toLowerCase();
-  return key === "desk" || key === "login";
+  return key === "desk" || key === "login" || key.startsWith("reset=") || key.startsWith("auth=");
 }
 
 // The address points at one publication (`#post-42`, `#digest`), not only
@@ -3679,6 +4187,9 @@ function rerenderForLanguage() {
   }
   if (typeof renderTopicPlan === "function" && topicPlanDraft) {
     renderTopicPlan();
+  } else if (typeof renderTopicsHint === "function") {
+    // No plan on screen (signed out, the overview): the hint alone.
+    renderTopicsHint();
   }
   if (typeof renderUsage === "function") {
     // Tiles, rows and the rate list are all composed in JS.
@@ -3710,12 +4221,14 @@ function rerenderForLanguage() {
   if (typeof renderAccessRequest === "function") renderAccessRequest();
   if (typeof renderAdminAccounts === "function") renderAdminAccounts();
   if (typeof refreshYandexSignInButton === "function") refreshYandexSignInButton();
+  // The password meters and generators are composed in JS.
+  if (typeof renderPasswordAssists === "function") renderPasswordAssists();
   if (typeof applyDaySummary === "function") {
     applyDaySummary(lastDaySummary);
   }
   if (typeof renderDigestList === "function" && digestWeeks.length) {
     renderDigestList();
-    const selected = digestWeeks.find((item) => item.week_key === selectedDigestKey);
+    const selected = selectedDigest();
     if (selected && typeof renderDigestDetails === "function") {
       renderDigestDetails(selected);
     }
@@ -3723,6 +4236,15 @@ function rerenderForLanguage() {
   if (selectedDraftId && typeof renderDraftDetails === "function") {
     renderDraftDetails(pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null);
   }
+  // «Моя редакция», «Все владельцы (обзор)» and the lines that say why a card
+  // of one owner is shut under the overview are written by script too.
+  if (typeof renderOwnerSelect === "function") renderOwnerSelect();
+  if (typeof renderPresetChoice === "function") {
+    renderPresetChoice();
+    writeProviderHint();
+  }
+  if (typeof renderSurfaceStorageState === "function") renderSurfaceStorageState();
+  if (ownerScopeIsAll() && typeof renderPipelineOverview === "function") renderPipelineOverview();
 }
 
 function bindCoverFallback(cover) {
@@ -3887,8 +4409,12 @@ async function loadDraftEvents(draftId) {
   return loadDecisionEvents(draftId, historyBox);
 }
 
-async function loadDigestEvents(weekKey) {
-  const subjectId = weekKey ? `digest:${weekKey}` : null;
+// Digest decisions are filed under `digest:<digest_id>` -- the bare week for
+// the administrator's digest, the week and an owner for anybody else's.
+// Asking by the week showed the administrator's history under another
+// owner's digest of the same week.
+async function loadDigestEvents(digestId) {
+  const subjectId = digestId ? `digest:${digestId}` : null;
   return loadDecisionEvents(subjectId, digestHistoryBox);
 }
 
@@ -4290,6 +4816,9 @@ function clearCredentialsForm() {
   securityNewPasswordRepeat.value = "";
   securityCredentialsCodeInput.value = "";
   credentialsChallenge = null;
+  resetSecurityPasswordVisibility();
+  clearFieldError(securityNewPassword);
+  if (typeof resetPasswordAssists === "function") resetPasswordAssists(securityNewPassword.closest(".publish-time-settings"));
 }
 
 function renderSecuritySessions() {
@@ -4429,6 +4958,9 @@ function fillSecurityFilters() {
     "lead_updated",
     "lead_deleted",
     "landing_toggled",
+    "password_reset_requested",
+    "password_reset_completed",
+    "password_reset_by_operator",
   ];
   const selectedType = securityEventTypeSelect.value;
   const selectedOutcome = securityOutcomeSelect.value;
@@ -4683,6 +5215,9 @@ async function loadSecurity() {
   emailChallenge = null;
   credentialsChallenge = null;
   yandexUnlinkArmed = false;
+  // A sign-in or a sign-out reloads the tab; a revealed password does not
+  // outlive either.
+  resetSecurityPasswordVisibility();
   await loadSecurityAccount();
   await loadSecuritySessions();
   await loadSecurityEvents();
@@ -4810,6 +5345,17 @@ async function sendCredentialsCode() {
     securityCredentialsHint.textContent = t("security.nothingToChange");
     return;
   }
+  if (newLogin && !isConsoleLogin(newLogin)) {
+    setFieldError(securityNewLogin, t("form.error.login"));
+    return;
+  }
+  if (newPassword) {
+    const refusal = checkNewPassword(newPassword, [securityAccountData ? securityAccountData.login : "", newLogin]);
+    if (refusal) {
+      setFieldError(securityNewPassword, t("error." + refusal));
+      return;
+    }
+  }
   // Checked here as well as by length on the server: a typo repeated into
   // both fields is the one mistake the server cannot catch.
   if (newPassword && newPassword !== securityNewPasswordRepeat.value) {
@@ -4827,11 +5373,17 @@ async function sendCredentialsCode() {
       }),
     });
     renderSecurityCredentials();
+    // Sent: the passwords stay in their fields, hidden again.
+    resetSecurityPasswordVisibility();
     securityCredentialsCodeInput.focus();
   } catch (error) {
     credentialsChallenge = null;
     renderSecurityCredentials();
-    securityCredentialsHint.textContent = t("security.sendFailed", { detail: error.message });
+    if (typeof error.code === "string" && error.code.startsWith("password_")) {
+      setFieldError(securityNewPassword, error.message);
+    } else {
+      securityCredentialsHint.textContent = t("security.sendFailed", { detail: error.message });
+    }
   } finally {
     securityCredentialsSendBtn.disabled = false;
   }
@@ -4861,6 +5413,52 @@ async function confirmCredentialsCode() {
   } finally {
     securityCredentialsConfirmBtn.disabled = false;
   }
+}
+
+// What a row of «Пользователи» offers about the role. There used to be two
+// buttons for one request: the guest/moderator toggle (re-pointed from the
+// administrator role by `admin-session-history-v1`) and «Выдать права
+// модератора» of a pending request both sent `POST .../role {"role":
+// "moderator"}`; the service picks the journal event from the account's state
+// itself (`access_granted` when a request was open). Now there is one grant
+// and one revoke (`admin-rights-owner-overview-v1`, OR-1).
+//
+// A registration whose address was never confirmed gets no grant: the service
+// refuses it with 409 `email_unverified` whatever the status, since «disable,
+// grant, enable» would otherwise walk around the check.
+//
+// The grant is tonal, not filled: the list carries one per guest row, and
+// material-guide §1 p.1 allows one filled button in view.
+function accountRoleActions(item) {
+  if (item.role === "admin") return [];
+  if (item.role === "moderator") {
+    return [{ key: "admin.revokeModerator", tone: "reject", kind: "revoke" }];
+  }
+  if (item.self_registered_unverified || item.status === "pending") return [];
+  const actions = [{ key: "admin.grant", tone: "tonal", kind: "grant" }];
+  if (item.access_requested_at) {
+    actions.push({ key: "admin.decline", tone: "reject", kind: "decline" });
+  }
+  return actions;
+}
+
+// «Включить» on an unconfirmed registration returns it to `pending`, not
+// `active` (`admin_set_status`): the person then confirms the address with the
+// code, a live one or a new one from registering again with the same login,
+// address and password. It used to be refused and hidden, and a registration
+// disabled before its code had no way back at all. Disabling stays possible,
+// it grants nothing.
+function accountStatusAction(item) {
+  if (item.status !== "disabled") return { key: "admin.disable", active: false };
+  return { key: "admin.enable", active: true };
+}
+
+// Why an unconfirmed registration offers no rights, and what comes next. A
+// disabled one is told apart: «after the address is confirmed» can only
+// happen once «Включить» has returned it to `pending`.
+function unverifiedAccountNote(item) {
+  if (!item.self_registered_unverified) return "";
+  return t(item.status === "disabled" ? "admin.unverifiedDisabledNote" : "admin.unverifiedNote");
 }
 
 function renderAdminAccounts() {
@@ -4899,36 +5497,38 @@ function renderAdminAccounts() {
 
     const actions = document.createElement("div");
     actions.className = "security-actions";
-    const addAction = (labelKey, handler) => {
+    // Every row carries the same labels, so the accessible name says whose
+    // row a button acts on (the `surfaces.actionFor` pattern).
+    const addAction = (labelKey, handler, tone) => {
       const button = document.createElement("button");
       button.type = "button";
-      button.className = "btn";
+      button.className = tone ? `btn ${tone}` : "btn";
       button.textContent = t(labelKey);
+      button.setAttribute("aria-label", t("admin.actionFor", { action: t(labelKey), login: item.login }));
       button.addEventListener("click", handler);
       actions.appendChild(button);
     };
     // The administrator's role follows ADMIN_EMAIL rather than any decision
     // made here: the service answers 422 to granting it and 409 to taking it
-    // away, so the old toggle could only ever fail -- in both directions.
-    if (item.role !== "admin") {
-      addAction(
-        item.role === "moderator" ? "admin.makeGuest" : "admin.makeModerator",
-        () =>
-          setAccountRole(item.account_id, item.role === "moderator" ? "guest" : "moderator"),
-      );
+    // away, so `accountRoleActions` offers that row nothing.
+    const roleHandlers = {
+      grant: () => setModeratorRights(item, true),
+      revoke: () => setModeratorRights(item, false),
+      decline: () => declineAccess(item.account_id),
+    };
+    if (item.access_requested_at) {
+      badges.push({ text: t("admin.pending"), tone: "denied" });
     }
-    addAction(
-      item.status === "disabled" ? "admin.enable" : "admin.disable",
-      () => setAccountStatus(item.account_id, item.status === "disabled"),
-    );
+    accountRoleActions(item).forEach((action) => {
+      addAction(action.key, roleHandlers[action.kind], action.tone);
+    });
+    const statusAction = accountStatusAction(item);
+    if (statusAction) {
+      addAction(statusAction.key, () => setAccountStatus(item.account_id, statusAction.active));
+    }
     addAction("admin.revokeSessions", () => revokeAccountSessions(item.account_id));
     if (item.status === "invited") {
       addAction("admin.resend", () => resendInvite(item.account_id));
-    }
-    if (item.access_requested_at) {
-      badges.push({ text: t("admin.pending"), tone: "denied" });
-      addAction("admin.grant", () => grantAccess(item.account_id));
-      addAction("admin.decline", () => declineAccess(item.account_id));
     }
 
     adminAccounts.appendChild(
@@ -4937,6 +5537,9 @@ function renderAdminAccounts() {
         badges,
         [
           item.email_masked ? `${t("security.email")}: ${item.email_masked}` : "",
+          // Why the row offers no rights, and what comes next. A neutral
+          // line, not a red badge -- nothing failed.
+          unverifiedAccountNote(item),
           item.access_request_note ? `${t("security.accessNote")}: ${item.access_request_note}` : "",
           `${t("security.lastLogin")}: ${formatUtcStamp(item.last_login_at)}`,
         ],
@@ -4986,12 +5589,14 @@ async function loadAdminAccounts() {
     adminAccountList = Array.isArray(data.items) ? data.items : [];
     adminAccountRoles = Array.isArray(data.roles) ? data.roles : [];
     renderAdminAccounts();
+    return true;
   } catch (error) {
     adminAccountList = [];
     renderAdminAccounts();
     // The failure used to be swallowed, so an unreachable service and an empty
     // service looked exactly alike in the one panel that grants access.
     adminAccountsHint.textContent = t("security.loadFailed", { detail: error.message });
+    return false;
   }
 }
 
@@ -5235,20 +5840,31 @@ async function adminAction(request, successKey, extra) {
   try {
     const result = await request();
     showToast(t(successKey, extra ? extra(result) : undefined), "success");
-    await loadAdminAccounts();
+    // A role or a status change moves somebody in or out of the owner
+    // selector. Only a list that did load is passed on: an empty one after a
+    // failure would read as "every moderator is gone".
+    if (await loadAdminAccounts()) await refreshOwnerAccounts(adminAccountList);
     await loadSecuritySessions();
   } catch (error) {
     showToast(t("admin.actionFailed", { detail: error.message }), "error");
   }
 }
 
-function setAccountRole(accountId, role) {
-  return adminAction(
-    () => apiFetch(`/api/admin/accounts/${encodeURIComponent(accountId)}/role`, {
+// The one handler of both role buttons. Granting is undone by the button that
+// replaces it, so it does not ask; revoking closes somebody's desk at once, so
+// it names the person and what follows -- only what the code does: the role
+// is re-read on every request (`load_active_session`), the scheduler passes
+// only active moderators (`_scheduled_owners`), and nothing but the role is
+// written. Open sessions are not ended; they simply lose the rights.
+async function setModeratorRights(item, grant) {
+  if (!grant && !window.confirm(t("admin.confirmRevokeModerator", { login: item.login }))) return;
+  await adminAction(
+    () => apiFetch(`/api/admin/accounts/${encodeURIComponent(item.account_id)}/role`, {
       method: "POST",
-      body: JSON.stringify({ role }),
+      body: JSON.stringify({ role: grant ? "moderator" : "guest" }),
     }),
-    "admin.roleChanged",
+    grant ? "admin.granted" : "admin.revoked",
+    () => ({ login: item.login }),
   );
 }
 
@@ -5270,16 +5886,6 @@ function revokeAccountSessions(accountId) {
     }),
     "admin.sessionsRevoked",
     (result) => ({ count: result.revoked }),
-  );
-}
-
-function grantAccess(accountId) {
-  return adminAction(
-    () => apiFetch(`/api/admin/accounts/${encodeURIComponent(accountId)}/role`, {
-      method: "POST",
-      body: JSON.stringify({ role: "moderator" }),
-    }),
-    "admin.granted",
   );
 }
 
@@ -5308,6 +5914,13 @@ async function inviteAccount() {
   const email = adminInviteEmail.value.trim();
   if (!login || !email) {
     adminInviteHint.textContent = t("admin.inviteIncomplete");
+    return;
+  }
+  // The service's rule, checked the way the service reads a login (trimmed,
+  // lowercased): "ab" used to go out and come back as a refusal nobody could
+  // place. What was typed is sent as is; the service stores it lowercased.
+  if (!isConsoleLogin(login)) {
+    setFieldError(adminInviteLogin, t("form.error.login"));
     return;
   }
   adminInviteBtn.disabled = true;
@@ -5355,6 +5968,7 @@ async function confirmYandexUnlink() {
     });
     yandexUnlinkArmed = false;
     securityYandexPassword.value = "";
+    resetSecurityPasswordVisibility();
     showToast(t("security.yandexUnlinked"), "success");
     await loadSecurity();
   } catch (error) {
@@ -5388,6 +6002,10 @@ async function loadPipeline() {
   if (!isModeratorAuthorized) {
     pipelineList.innerHTML = "<div class='status'><span class='label'>Pipeline</span><div class='value'>Moderator sign-in required</div></div>";
     renderPromptLogs(pipelinePromptLogs, [], "Moderator sign-in required");
+    return;
+  }
+  if (ownerScopeIsAll()) {
+    renderPipelineOverview();
     return;
   }
   try {
@@ -5432,6 +6050,25 @@ async function loadPipeline() {
   }
 }
 
+// The release status is one owner's run. Under «Все владельцы (обзор)» the
+// status route does not refuse -- it quietly answers with the administrator's
+// run -- so the tab asks nobody and says, calmly, to pick an owner.
+function renderPipelineOverview() {
+  pipelineList.replaceChildren();
+  const item = document.createElement("div");
+  item.className = "status";
+  const label = document.createElement("span");
+  label.className = "label";
+  label.textContent = t("owner.all");
+  const value = document.createElement("div");
+  value.className = "value";
+  value.textContent = t("owner.pickForStatus");
+  item.append(label, value);
+  pipelineList.appendChild(item);
+  renderPromptLogs(pipelinePromptLogs, [], t("owner.pickForStatus"));
+  applyDaySummary(null);
+}
+
 // "DeepSeek · deepseek-v4-flash": the network and the model id the
 // active preset makes it call, so switching a preset is visible in the
 // field itself and not only in the hint under it. `Auto` names the
@@ -5456,9 +6093,19 @@ function fillProviderSelect(select, options, selected) {
   });
 }
 
+// The line under the provider selects when there is nothing to show. Under
+// the overview it stays empty: the preset line above already says why.
+function providerUnavailableHint() {
+  if (!isModeratorAuthorized) return t("providers.authRequired");
+  return ownerScopeIsAll() ? "" : t("providers.loadFailed");
+}
+
 function renderProviderSettings(data) {
-  providerSettings = data || null;
-  const editable = isModeratorAuthorized && !providerSaveInFlight;
+  // The providers are one owner's; the overview has none, whatever it is
+  // handed, so no later redraw can switch the form back on.
+  const overview = ownerScopeIsAll();
+  providerSettings = overview ? null : data || null;
+  const editable = isModeratorAuthorized && !overview && !providerSaveInFlight;
   [contentProviderSelect, imageProviderSelect, saveProvidersBtn].forEach((node) => {
     node.disabled = !editable;
     node.setAttribute("aria-disabled", String(!editable));
@@ -5466,9 +6113,7 @@ function renderProviderSettings(data) {
   if (!providerSettings) {
     contentProviderSelect.replaceChildren();
     imageProviderSelect.replaceChildren();
-    providerHint.textContent = isModeratorAuthorized
-      ? t("providers.loadFailed")
-      : t("providers.authRequired");
+    providerHint.textContent = providerUnavailableHint();
     return;
   }
   fillProviderSelect(
@@ -5486,17 +6131,21 @@ function renderProviderSettings(data) {
 }
 
 function renderPublishTime(data) {
-  publishTimeSettings = data || null;
-  const editable = isModeratorAuthorized && !publishTimeSaveInFlight;
+  // The schedule is one owner's (see `renderProviderSettings`).
+  const overview = ownerScopeIsAll();
+  publishTimeSettings = overview ? null : data || null;
+  const editable = isModeratorAuthorized && !overview && !publishTimeSaveInFlight;
   [publishTimeHourSelect, publishTimeMinuteSelect, savePublishTimeBtn, resetPublishTimeBtn].forEach((node) => {
     node.disabled = !editable;
     node.setAttribute("aria-disabled", String(!editable));
   });
   if (!publishTimeSettings) {
     writePublishTime("");
-    publishTimeHint.textContent = isModeratorAuthorized
-      ? t("publishTime.loadFailed")
-      : t("publishTime.authRequired");
+    publishTimeHint.textContent = !isModeratorAuthorized
+      ? t("publishTime.authRequired")
+      : overview ? t("owner.singleOnly") : t("publishTime.loadFailed");
+    // The switch must not keep the previous owner's state on screen.
+    renderPublishAutomation(null, false);
     return;
   }
   // Only overwrite the picker when it is not being edited, so a save that
@@ -5533,7 +6182,11 @@ function renderPublishAutomation(data, editable) {
     toggle.disabled = !editable || ownerScopeIsAll();
   }
   if (state) {
-    const owner = ownerScopeIsAll() ? "" : ownerViewingLabel();
+    if (ownerScopeIsAll()) {
+      state.textContent = t("owner.singleOnly");
+      return;
+    }
+    const owner = ownerViewingLabel();
     const status = data && data.daily_schedule_enabled
       ? t("publishTime.automationOn", { time: (data && data.publish_time) || "n/a" })
       : t("publishTime.automationOff");
@@ -5565,7 +6218,7 @@ async function savePublishAutomation(enabled) {
 }
 
 async function loadPublishTime() {
-  if (!isModeratorAuthorized) {
+  if (!isModeratorAuthorized || ownerScopeIsAll()) {
     renderPublishTime(null);
     return;
   }
@@ -5623,17 +6276,19 @@ async function resetPublishTime() {
 }
 
 function renderLanguageQuota(data) {
-  languageQuota = data || null;
-  const editable = isModeratorAuthorized && !quotaSaveInFlight;
+  // The quota is one owner's (see `renderProviderSettings`).
+  const overview = ownerScopeIsAll();
+  languageQuota = overview ? null : data || null;
+  const editable = isModeratorAuthorized && !overview && !quotaSaveInFlight;
   [quotaInput, saveQuotaBtn, resetQuotaBtn].forEach((node) => {
     node.disabled = !editable;
     node.setAttribute("aria-disabled", String(!editable));
   });
   if (!languageQuota) {
     quotaInput.value = "";
-    quotaHint.textContent = isModeratorAuthorized
-      ? t("quota.loadFailed")
-      : t("quota.authRequired");
+    quotaHint.textContent = !isModeratorAuthorized
+      ? t("quota.authRequired")
+      : overview ? t("owner.singleOnly") : t("quota.loadFailed");
     return;
   }
   if (document.activeElement !== quotaInput) {
@@ -5657,7 +6312,7 @@ function renderLanguageQuota(data) {
 }
 
 async function loadLanguageQuota() {
-  if (!isModeratorAuthorized) {
+  if (!isModeratorAuthorized || ownerScopeIsAll()) {
     renderLanguageQuota(null);
     return;
   }
@@ -5671,18 +6326,18 @@ async function loadLanguageQuota() {
 
 async function saveLanguageQuota() {
   if (quotaSaveInFlight || !languageQuota) return;
-  const percent = Number.parseInt(quotaInput.value, 10);
-  if (
-    !Number.isInteger(percent)
-    || percent < MIN_RU_PERCENT
-    || percent > MAX_RU_PERCENT
-  ) {
+  // A whole number: `parseInt` sent "50.7" as 50.
+  const parsed = parseIntegerField(quotaInput.value, { min: MIN_RU_PERCENT, max: MAX_RU_PERCENT });
+  if (!parsed.ok) {
     quotaHint.textContent = t("quota.invalid", {
       min: MIN_RU_PERCENT,
       max: MAX_RU_PERCENT,
     });
+    markFieldInvalid(quotaInput, true);
     return;
   }
+  markFieldInvalid(quotaInput, false);
+  const percent = parsed.value;
   quotaSaveInFlight = true;
   renderLanguageQuota(languageQuota);
   try {
@@ -5727,7 +6382,7 @@ async function resetLanguageQuota() {
 }
 
 async function loadProviderSettings() {
-  if (!isModeratorAuthorized) {
+  if (!isModeratorAuthorized || ownerScopeIsAll()) {
     renderProviderSettings(null);
     return;
   }
@@ -5821,9 +6476,11 @@ function tuningEditorDefault(spec) {
   return null;
 }
 
+// `Number`, not `parseInt`/`parseFloat`: "2.5" in a whole-number parameter
+// reaches `validateTuningDraft` as 2.5 and is refused there, instead of being
+// saved as 2.
 function tuningCoerceParam(spec, raw) {
-  if (spec.kind === "int") return parseInt(raw, 10);
-  if (spec.kind === "float") return parseFloat(raw);
+  if (spec.kind === "int" || spec.kind === "float") return Number(raw);
   return raw;
 }
 
@@ -5925,11 +6582,7 @@ function assignTuningParam(spec, params, provider, input) {
     input.value = String(params[spec.name]);
     return;
   }
-  if (spec.kind === "float" || spec.kind === "int") {
-    params[spec.name] = spec.kind === "int" ? parseInt(raw, 10) : parseFloat(raw);
-  } else {
-    params[spec.name] = raw;
-  }
+  params[spec.name] = tuningCoerceParam(spec, raw);
 }
 
 function buildTuningParamField(spec, params, provider, enabled) {
@@ -5993,9 +6646,14 @@ function buildTuningParamField(spec, params, provider, enabled) {
     params[spec.name] = spec.kind === "enum" ? usable : tuningCoerceParam(spec, usable);
   }
 
+  // The range line is the field's description: a refused value is only
+  // marked `aria-invalid` (`markFieldInvalid`), and this line, red then, says
+  // why.
   const range = document.createElement("p");
   range.className = "tuning-range";
+  range.id = `${id}-range`;
   range.textContent = tuningRangeText(spec, provider);
+  input.setAttribute("aria-describedby", range.id);
 
   input.addEventListener("input", () => {
     if (!input.value.trim()) {
@@ -6291,15 +6949,18 @@ function validateTuningDraft() {
     if (value !== undefined && value !== null && value !== "") {
       if (spec.kind === "float" || spec.kind === "int") {
         const min = tuningEffectiveMinimum(spec, provider);
+        const number = Number(value);
         bad =
-          Number.isNaN(Number(value)) ||
-          (min !== null && min !== undefined && Number(value) < min) ||
-          (spec.maximum !== null && Number(value) > spec.maximum);
+          !Number.isFinite(number) ||
+          (spec.kind === "int" && !Number.isInteger(number)) ||
+          (min !== null && min !== undefined && number < min) ||
+          (spec.maximum !== null && number > spec.maximum);
       } else if (spec.pattern) {
         bad = !new RegExp(spec.pattern).test(String(value));
       }
     }
     node.classList.toggle("tuning-invalid", bad);
+    markFieldInvalid(node, bad);
     if (range) range.classList.toggle("is-error", bad);
     if (bad) ok = false;
   };
@@ -6418,9 +7079,7 @@ function activePresetSideHint() {
 
 function writeProviderHint() {
   if (!providerSettings) {
-    providerHint.textContent = isModeratorAuthorized
-      ? t("providers.loadFailed")
-      : t("providers.authRequired");
+    providerHint.textContent = providerUnavailableHint();
     return;
   }
   const credit = t("providers.hint", { credit: providerSettings.generated_by || "n/a" });
@@ -6505,14 +7164,16 @@ function presetEngineLabel(preset, side) {
 function renderPresetChoice() {
   if (!tuningProfile) {
     applyPresetBtn.disabled = true;
-    presetActive.textContent = isModeratorAuthorized
-      ? t("tuning.activeUnknown")
-      : t("tuning.authRequired");
+    // The status line of the providers panel: under the overview it is the
+    // line that says why the panel is shut.
+    presetActive.textContent = !isModeratorAuthorized
+      ? t("tuning.authRequired")
+      : ownerScopeIsAll() ? t("owner.singleOnly") : t("tuning.activeUnknown");
     return;
   }
   const active = tuningProfile.active_preset || tuningProfile.default_preset || {};
   const pending = presetSelect.value && presetSelect.value !== tuningProfile.active_preset_id;
-  const editable = isModeratorAuthorized && !tuningSaveInFlight;
+  const editable = isModeratorAuthorized && !ownerScopeIsAll() && !tuningSaveInFlight;
   applyPresetBtn.disabled = !editable || !pending;
   const line = t("tuning.activeLine", {
     name: presetDisplayName(active),
@@ -6531,7 +7192,7 @@ function renderPresetChoice() {
 }
 
 function renderPresetSelect() {
-  const editable = isModeratorAuthorized && !tuningSaveInFlight;
+  const editable = isModeratorAuthorized && !ownerScopeIsAll() && !tuningSaveInFlight;
   presetSelect.disabled = !editable;
   openTuningBtn.disabled = !editable;
   presetSelect.replaceChildren();
@@ -6565,7 +7226,7 @@ async function applyChosenPreset() {
 }
 
 async function loadGenerationProfile() {
-  if (!isModeratorAuthorized) {
+  if (!isModeratorAuthorized || ownerScopeIsAll()) {
     tuningProfile = null;
     renderPresetSelect();
     return;
@@ -6735,8 +7396,10 @@ function openTuningDialog() {
   if (!tuningDialog.open) tuningDialog.showModal();
 }
 
-// Cyrillic names have to become `^[a-z0-9_]+$` slugs, because the slug is what
-// freezes into a published draft's metadata and addresses the topic forever after.
+// Cyrillic names have to become `^[a-z0-9_]+$` slugs. A topic's identifier is
+// derived from its Russian name and is never typed (OR-4): it is the key a draft
+// keeps in its metadata, so a new name makes a new topic and the archive keeps
+// the old key (decision 13, `topic-rename-new-entity-v1`).
 const SLUG_TRANSLIT = {
   "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
   "ж": "zh", "з": "z", "и": "i", "й": "i", "к": "k", "л": "l", "м": "m",
@@ -6782,21 +7445,64 @@ function topicPlanHasSlugProblem() {
     .some((row) => topicSlugProblem(row.slug, row));
 }
 
-function uniqueTopicSlug(base, ignoreRow) {
-  const taken = new Set(
-    (topicPlanDraft ? topicPlanDraft.topics : [])
-      .filter((row) => row !== ignoreRow)
-      .map((row) => row.slug),
-  );
+function uniqueTopicSlug(base, ignoreRow, alsoTaken = []) {
+  // A reserved identifier is taken whatever the plan holds: «Weekly digest»
+  // would otherwise derive the one slug the service refuses.
+  const taken = new Set([...RESERVED_TOPIC_SLUGS, ...alsoTaken]);
+  (topicPlanDraft ? topicPlanDraft.topics : [])
+    .filter((row) => row !== ignoreRow)
+    .forEach((row) => taken.add(row.slug));
+  const limit = FIELD_LIMITS.topicSlug;
   // `topic` keeps a nameless row addressable: the slug pattern needs 2+ characters,
   // and the server would otherwise reject the row before reaching the empty-name check.
-  let candidate = base && base.length >= 2 ? base : "topic";
+  const stem = (base && base.length >= 2 ? base : "topic").slice(0, limit);
+  let candidate = stem;
   let suffix = 2;
   while (taken.has(candidate)) {
-    candidate = `${base && base.length >= 2 ? base : "topic"}_${suffix}`.slice(0, 40);
+    // The suffix stays whole and the stem gives way. Cutting the joined string
+    // to the limit handed a 40-character stem back unchanged, and the loop never
+    // ended on a long name whose transliteration was already taken.
+    const tail = `_${suffix}`;
+    candidate = `${stem.slice(0, limit - tail.length).replace(/_+$/, "")}${tail}`;
     suffix += 1;
   }
   return candidate;
+}
+
+// One name in two spellings: case and runs of whitespace do not make a new
+// topic. Mirrors `same_topic_name` in app/topic_plan.py, which decides whether
+// an existing draft still belongs to the topic of the same identifier.
+function sameTopicName(left, right) {
+  const key = (name) => String(name || "").trim().split(/\s+/).join(" ").toLowerCase();
+  return key(left) === key(right);
+}
+
+// The identifier of a row whose Russian name is now `name`. The saved name
+// (up to case and spacing) keeps the saved identifier, so a moderator who
+// changes their mind before saving gets no extra topic -- unless another row
+// has derived that identifier since, which would make a duplicate nobody can
+// fix by hand. Any other name is a new topic and never keeps the saved
+// identifier, even when it transliterates to it («Этика ИИ.»): the service
+// would read the pair as a new topic while the console showed nothing new.
+function derivedTopicSlug(row, name) {
+  const saved = row.saved_slug || "";
+  if (saved && sameTopicName(name, row.saved_label_ru)) {
+    const held = (topicPlanDraft ? topicPlanDraft.topics : [])
+      .some((other) => other !== row && other.slug === saved);
+    if (!held) return saved;
+  }
+  return uniqueTopicSlug(slugifyTopic(name), row, saved ? [saved] : []);
+}
+
+// A row takes a new identifier and exactly the weekdays that named the old
+// one follow it; another topic's days stay where they are.
+function setTopicRowSlug(row, next) {
+  const previous = row.slug;
+  if (next === previous) return;
+  row.slug = next;
+  Object.keys(topicPlanDraft.schedule).forEach((day) => {
+    if (topicPlanDraft.schedule[day] === previous) topicPlanDraft.schedule[day] = next;
+  });
 }
 
 function topicRowLabel(row) {
@@ -6819,10 +7525,13 @@ function scheduledWeekdays() {
 }
 
 function topicsEditable() {
-  return isModeratorAuthorized && !topicsSaveInFlight;
+  // The topic plan is one owner's; the overview reads nothing and saves nothing.
+  return isModeratorAuthorized && !ownerScopeIsAll() && !topicsSaveInFlight;
 }
 
-function buildTopicField(labelKey, value, placeholderKey, onInput) {
+// `maxLength` is the service's bound on the value (`FIELD_LIMITS`); the
+// keywords are a comma list bounded word by word, so they pass none.
+function buildTopicField(labelKey, value, placeholderKey, onInput, describedBy = "", maxLength = 0) {
   const field = document.createElement("div");
   field.className = "topic-field";
   const label = document.createElement("label");
@@ -6831,12 +7540,14 @@ function buildTopicField(labelKey, value, placeholderKey, onInput) {
   const input = document.createElement("input");
   input.className = "auth-input";
   input.type = "text";
+  if (maxLength) input.maxLength = maxLength;
   input.value = value || "";
   if (placeholderKey) input.placeholder = t(placeholderKey);
   input.disabled = !topicsEditable();
   const id = `topicField-${Math.random().toString(36).slice(2, 10)}`;
   input.id = id;
   label.setAttribute("for", id);
+  if (describedBy) input.setAttribute("aria-describedby", describedBy);
   input.addEventListener("input", () => onInput(input.value));
   field.append(label, input);
   return field;
@@ -6858,34 +7569,29 @@ function renderTopicRows() {
 
     const head = document.createElement("div");
     head.className = "topic-row-head";
-    const slugField = buildTopicSlugField(row);
+    const note = buildTopicSlugNote(row);
     const remove = document.createElement("button");
     remove.className = "btn reject";
     remove.type = "button";
     remove.textContent = t("topics.remove");
     remove.disabled = !topicsEditable();
     remove.addEventListener("click", () => removeTopicRow(row));
-    head.append(slugField.field, remove);
+    head.append(note.node, remove);
 
     const fields = document.createElement("div");
     fields.className = "topic-fields";
     fields.appendChild(buildTopicField("topics.nameRu", row.label_ru, null, (value) => {
       row.label_ru = value;
-      // A row that has never been saved still owns its slug, so the identifier
-      // keeps tracking the name -- until the moderator types one themselves, which
-      // sets `slug_touched` and makes their value authoritative. A saved row's slug
-      // is immutable: material already published under it must keep resolving.
-      if (row.is_new && !row.slug_touched) {
-        row.slug = uniqueTopicSlug(slugifyTopic(value), row);
-        slugField.sync();
-        retargetScheduleForRow(row);
-      }
+      // The identifier follows the Russian name on every change (OR-4); the
+      // English name and the keywords below leave it alone.
+      setTopicRowSlug(row, derivedTopicSlug(row, value));
+      note.sync();
       renderTopicSchedule();
-    }));
+    }, note.node.id, FIELD_LIMITS.topicLabel));
     fields.appendChild(buildTopicField("topics.nameEn", row.label_en, "topics.nameEnPlaceholder", (value) => {
       row.label_en = value;
       renderTopicSchedule();
-    }));
+    }, "", FIELD_LIMITS.topicLabel));
     const keywords = buildTopicField("topics.keywords", row.keywords.join(", "), null, (value) => {
       row.keywords = value.split(",").map((word) => word.trim()).filter(Boolean);
     });
@@ -6897,78 +7603,30 @@ function renderTopicRows() {
   });
 }
 
-function buildTopicSlugField(row) {
-  const locked = !row.is_new;
-  const field = document.createElement("div");
-  field.className = "topic-field topic-slug-field";
-  const label = document.createElement("label");
-  label.className = "label";
-  label.textContent = t("topics.slug");
-  const input = document.createElement("input");
-  input.className = "auth-input";
-  input.type = "text";
-  input.value = row.slug || "";
-  input.spellcheck = false;
-  input.autocapitalize = "none";
-  input.disabled = locked || !topicsEditable();
-  const id = `topicSlug-${Math.random().toString(36).slice(2, 10)}`;
-  input.id = id;
-  label.setAttribute("for", id);
-
-  const hint = document.createElement("p");
-  hint.className = "topic-slug-hint";
-  hint.id = `${id}-hint`;
-  input.setAttribute("aria-describedby", hint.id);
-
-  function refreshHint() {
-    const problem = locked ? "" : topicSlugProblem(row.slug, row);
-    // A locked row explains why it cannot change; an editable one shows the
-    // constraint until it is broken, then the specific breach.
-    hint.textContent = locked ? t("topics.slugLocked") : (problem || t("topics.slugHint"));
-    hint.classList.toggle("is-error", Boolean(problem));
-    input.setAttribute("aria-invalid", String(Boolean(problem)));
-  }
+// The identifier as a line of text in the row's head, described to a screen
+// reader with the Russian name it follows. It says what the topic is filed
+// under or, once a new Russian name made a new topic, that the saved one leaves
+// the plan and keeps its archive. Neither is an error, so neither is red. Only
+// an identifier the service would refuse is (a configuration topic whose slug
+// breaks the pattern), and the name is what fixes it.
+function buildTopicSlugNote(row) {
+  const note = document.createElement("p");
+  note.className = "md-field__support topic-slug-note";
+  note.id = `topicSlugNote-${Math.random().toString(36).slice(2, 10)}`;
 
   function sync() {
-    input.value = row.slug || "";
-    refreshHint();
+    const renamed = Boolean(row.saved_slug) && row.slug !== row.saved_slug;
+    const problem = topicSlugProblem(row.slug, row);
+    const text = renamed
+      ? t("topics.slugRenamed", { slug: row.slug, previous: row.saved_label_ru })
+      : t("topics.slugNote", { slug: row.slug });
+    note.textContent = problem ? `${text} ${problem}` : text;
+    note.classList.toggle("is-changed", renamed && !problem);
+    note.classList.toggle("is-error", Boolean(problem));
   }
 
-  input.addEventListener("input", () => {
-    row.slug_touched = true;
-    const previous = row.slug;
-    row.slug = input.value.trim().toLowerCase();
-    // Keep the week schedule pointing at this row while its identifier changes,
-    // so a rename cannot silently drop the topic off a weekday.
-    scheduledWeekdays().forEach((day) => {
-      if (topicPlanDraft.schedule[day] === previous) {
-        topicPlanDraft.schedule[day] = row.slug;
-      }
-    });
-    // Only the hint is repainted while typing. Writing the normalised value back
-    // into the box on every keystroke would drag the caret to the end, so an
-    // edit in the middle of an identifier became impossible.
-    refreshHint();
-    renderTopicSchedule();
-  });
-
-  // Leaving the field is where the value is normalised on screen, so what the
-  // moderator sees is exactly what will be sent.
-  input.addEventListener("change", sync);
-
   sync();
-  field.append(label, input, hint);
-  return { field, sync };
-}
-
-function retargetScheduleForRow(row) {
-  // The row's slug just changed under an assignment that still names the old one.
-  const known = new Set(topicPlanDraft.topics.map((item) => item.slug));
-  scheduledWeekdays().forEach((day) => {
-    if (!known.has(topicPlanDraft.schedule[day])) {
-      topicPlanDraft.schedule[day] = row.slug;
-    }
-  });
+  return { node: note, sync };
 }
 
 function renderTopicSchedule() {
@@ -7013,6 +7671,10 @@ function renderTopicsHint() {
     topicsHint.textContent = t("topics.authRequired");
     return;
   }
+  if (ownerScopeIsAll()) {
+    topicsHint.textContent = t("owner.singleOnly");
+    return;
+  }
   if (!topicPlanMeta) {
     topicsHint.textContent = t("topics.loadFailed");
     return;
@@ -7053,7 +7715,9 @@ function adoptTopicPlan(data) {
       label_ru: row.label_ru || "",
       label_en: row.label_en || "",
       keywords: Array.isArray(row.keywords) ? row.keywords.slice() : [],
-      is_new: false,
+      // What the service holds: typing this name back restores this identifier.
+      saved_slug: row.slug,
+      saved_label_ru: row.label_ru || "",
     })),
     schedule: {},
   };
@@ -7074,7 +7738,8 @@ function addTopicRow() {
     label_ru: "",
     label_en: "",
     keywords: [],
-    is_new: true,
+    saved_slug: "",
+    saved_label_ru: "",
   };
   const wasEmpty = topicPlanDraft.topics.length === 0;
   topicPlanDraft.topics.push(row);
@@ -7112,7 +7777,7 @@ function removeTopicRow(row) {
 }
 
 async function loadTopicPlan() {
-  if (!isModeratorAuthorized) {
+  if (!isModeratorAuthorized || ownerScopeIsAll()) {
     adoptTopicPlan(null);
     return;
   }
@@ -7207,11 +7872,14 @@ function reportReviewOutcome(data) {
 }
 
 async function runExtraReviewCycles() {
-  const rounds = Number.parseInt(reviewRoundsInput.value, 10);
-  if (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_REVIEW_ROUNDS) {
+  // A whole number: `parseInt` sent "2.5" as 2.
+  const parsed = parseIntegerField(reviewRoundsInput.value, { min: 1, max: MAX_REVIEW_ROUNDS });
+  markFieldInvalid(reviewRoundsInput, !parsed.ok);
+  if (!parsed.ok) {
     setReviewStatus(t("reviewAgain.range", { max: MAX_REVIEW_ROUNDS }), true);
     return;
   }
+  const rounds = parsed.value;
   // Each round is two provider calls, so the wait is long enough to need saying.
   setReviewStatus(t("reviewAgain.running", { rounds }));
   try {
@@ -7303,7 +7971,8 @@ function createCorrectionEditor(config) {
     const actions = new Set(
       target && Array.isArray(target.allowed_actions) ? target.allowed_actions : [],
     );
-    const canEdit = !config.isBusy() && !editInFlight && actions.has("edit");
+    // Nothing is saved from «Все владельцы (обзор)».
+    const canEdit = !config.isBusy() && !editInFlight && actions.has("edit") && !ownerScopeIsAll();
     const dirty = editFormIsDirty();
     const saveDisabled = !canEdit || !dirty;
     fields.saveBtn.disabled = saveDisabled;
@@ -7335,7 +8004,10 @@ function createCorrectionEditor(config) {
     // Redraw what is already known before the request goes out, so a refresh
     // after a cover switch does not blank the gallery for a round trip.
     renderCoverHistory(sameDraft ? coverHistoryItems : null, draft);
-    void loadCoverHistory(draftId, draft);
+    // The gallery is asked by the material's address. For a post that is its
+    // identity; a digest is addressed by its week while its identity is its
+    // `digest_id`, since two owners can share a week (`addressOf`).
+    void loadCoverHistory(draft ? (config.addressOf || config.ownerIdOf)(draft) : null, draft);
     syncEditSaveState(draft);
   }
 
@@ -7362,7 +8034,9 @@ function createCorrectionEditor(config) {
     const actions = new Set(
       draft && Array.isArray(draft.allowed_actions) ? draft.allowed_actions : [],
     );
-    const canSelect = actions.has("select_image") && !config.isBusy() && !editInFlight;
+    // The overview reads the gallery but chooses no cover.
+    const canSelect = actions.has("select_image") && !config.isBusy() && !editInFlight
+      && !ownerScopeIsAll();
     const pendingDirty = coverSelectionIsDirty();
     items.forEach((item) => {
       const card = document.createElement("div");
@@ -7474,7 +8148,7 @@ function createCorrectionEditor(config) {
   }
 
   function previewCover(imageId) {
-    if (config.isBusy() || editInFlight) return;
+    if (config.isBusy() || editInFlight || ownerScopeIsAll()) return;
     const draft = config.getMaterial();
     const actions = new Set(
       draft && Array.isArray(draft.allowed_actions) ? draft.allowed_actions : [],
@@ -7529,6 +8203,14 @@ function createCorrectionEditor(config) {
       renderCoverHistory(null, null);
       return;
     }
+    // A post's gallery answers under «Все владельцы (обзор)»; a digest's
+    // refuses it with 422 owner_required, so it is not asked, and the line
+    // says why instead of reading as a failure.
+    if (config.historyNeedsOneOwner && ownerScopeIsAll()) {
+      renderCoverHistory(null, draft);
+      fields.galleryStatus.textContent = t("owner.singleOnly");
+      return;
+    }
     try {
       const data = await apiFetch(
         `${config.apiRoot}/${encodeURIComponent(draftId)}/images`,
@@ -7576,9 +8258,9 @@ function createCorrectionEditor(config) {
     }
     const snapshot = editFormSnapshot || editSnapshotOf(null);
     const form = currentEditForm();
-    const rounds = Number.parseInt(config.roundsValue(), 10);
+    const parsedRounds = parseIntegerField(config.roundsValue(), { min: 1, max: MAX_REVIEW_ROUNDS });
     const runReview = fields.runReview.checked;
-    if (runReview && (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_REVIEW_ROUNDS)) {
+    if (runReview && !parsedRounds.ok) {
       setStatus(t("reviewAgain.range", { max: MAX_REVIEW_ROUNDS }), true);
       return;
     }
@@ -7591,7 +8273,7 @@ function createCorrectionEditor(config) {
       image_guidance: noteFieldForSave(form.imageGuidance, snapshot.imageGuidance),
       image_prompt: noteFieldForSave(form.imagePrompt, snapshot.imagePrompt),
       run_review: runReview,
-      rounds: Number.isInteger(rounds) ? rounds : 1,
+      rounds: parsedRounds.ok ? parsedRounds.value : 1,
       regenerate_image: fields.regenerateImage.checked,
     };
     const touched = [
@@ -7771,8 +8453,18 @@ function coverSelectionIsDirty() {
   return Boolean(draftEditor && draftEditor.coverSelectionIsDirty());
 }
 
+// Behind the disabled buttons: «Все владельцы (обзор)» decides nothing
+// (decision 6 of 2026-09-27). The server still accepts post decisions under
+// «all», so every sender of a decision asks here first.
+function refusedByOverview() {
+  if (!ownerScopeIsAll()) return false;
+  showToast(t("owner.singleOnly"), "info");
+  return true;
+}
+
 async function submitModeration(action, extras = null) {
   if (actionInFlight) return;
+  if (refusedByOverview()) return;
   if (!selectedDraftId) {
     showToast(t("desk.selectFirst"), "error");
     return;
@@ -7830,6 +8522,11 @@ async function submitModeration(action, extras = null) {
 
 async function generateDraftNow(allowSkippedDay = false) {
   if (actionInFlight) return;
+  // The button is off under the overview; this holds if anything else calls.
+  if (ownerScopeIsAll()) {
+    showToast(t("owner.singleOnly"), "info");
+    return;
+  }
   generationInFlight = true;
   setActionBusy(true);
   showToast(t("desk.generateStarted"), "info");
@@ -7887,6 +8584,7 @@ async function generateDraftNow(allowSkippedDay = false) {
 
 async function submitPublishNow() {
   if (actionInFlight) return;
+  if (refusedByOverview()) return;
   if (!selectedDraftId) {
     showToast(t("desk.selectFirst"), "error");
     return;
@@ -7912,6 +8610,7 @@ async function submitPublishNow() {
 
 async function submitSchedule() {
   if (actionInFlight) return;
+  if (refusedByOverview()) return;
   if (!selectedDraftId) {
     showToast(t("desk.selectFirst"), "error");
     return;
@@ -7955,6 +8654,7 @@ async function submitSchedule() {
 
 async function submitUnschedule() {
   if (actionInFlight) return;
+  if (refusedByOverview()) return;
   if (!selectedDraftId) {
     showToast(t("desk.selectFirst"), "error");
     return;
@@ -7986,6 +8686,9 @@ function updateDigestButtons(digest) {
   const actions = new Set(
     digest && Array.isArray(digest.allowed_actions) ? digest.allowed_actions : [],
   );
+  // The overview decides nothing (`updateActionButtons`); the digest actions
+  // refuse «all» with 422 owner_required anyway.
+  const overview = ownerScopeIsAll();
   [
     [digestApproveBtn, "approve"],
     [digestPublishBtn, "publish"],
@@ -7999,12 +8702,12 @@ function updateDigestButtons(digest) {
     [digestRegenerateTranslationBtn, "regenerate_translation"],
     [digestReviewAgainBtn, "review"],
   ].forEach(([button, action]) => {
-    const disabled = digestActionInFlight || !actions.has(action);
+    const disabled = digestActionInFlight || overview || !actions.has(action);
     button.disabled = disabled;
     button.setAttribute("aria-disabled", String(disabled));
     button.setAttribute("aria-busy", String(digestActionInFlight));
   });
-  const editDisabled = digestActionInFlight || !actions.has("edit");
+  const editDisabled = digestActionInFlight || overview || !actions.has("edit");
   if (digestEditor) {
     digestEditor.disableForm(editDisabled);
     digestEditor.syncSaveState(digest);
@@ -8013,7 +8716,7 @@ function updateDigestButtons(digest) {
 
 function setDigestBusy(busy) {
   digestActionInFlight = busy;
-  updateDigestButtons(digestWeeks.find((item) => item.week_key === selectedDigestKey) || null);
+  updateDigestButtons(selectedDigest());
 }
 
 function renderDigestDetails(digest) {
@@ -8056,7 +8759,7 @@ function renderDigestDetails(digest) {
   meta.textContent = `${digest.window_start} — ${digest.window_end} · ${state} · `
     + `${digest.post_count} public posts · `
     + `${digest.generated_by || digest.image_provider || "n/a"}`;
-  if (digestEditor) digestEditor.ownerChanged(digest.week_key);
+  if (digestEditor) digestEditor.ownerChanged(digestEntityKey(digest));
   const coverUrl = digestEditor ? digestEditor.heroCoverUrl(digest) : digest.image_url;
   applyDigestCover(coverUrl, localizedTitle(digest, "digest.coverAlt"));
   if (digestEditor && digestEditor.coverSelectionIsDirty()) {
@@ -8111,20 +8814,24 @@ function renderDigestList() {
     notice.textContent = t("digest.weeksEmpty");
     digestList.appendChild(notice);
     selectedDigestKey = null;
+    selectedDigestId = null;
     renderDigestDetails(null);
     return;
   }
-  if (!selectedDigestKey || !digestWeeks.find((item) => item.week_key === selectedDigestKey)) {
-    selectedDigestKey = digestWeeks[0].week_key;
-  }
+  // Chosen by identity: under «Все владельцы (обзор)» two rows can share a
+  // week, and choosing by the week could never reach the second one.
+  if (!selectedDigest()) selectedDigestId = digestEntityKey(digestWeeks[0]);
+  selectedDigestKey = (selectedDigest() || digestWeeks[0]).week_key;
   digestList.replaceChildren();
   digestWeeks.forEach((digest) => {
+    const active = digestEntityKey(digest) === selectedDigestId;
     const item = document.createElement("div");
-    item.className = `queue-item ${digest.week_key === selectedDigestKey ? "active" : ""}`;
+    item.className = `queue-item ${active ? "active" : ""}`;
     item.dataset.weekKey = digest.week_key;
+    item.dataset.digestId = digestEntityKey(digest);
     item.setAttribute("role", "option");
-    item.setAttribute("aria-selected", String(digest.week_key === selectedDigestKey));
-    item.tabIndex = digest.week_key === selectedDigestKey ? 0 : -1;
+    item.setAttribute("aria-selected", String(active));
+    item.tabIndex = active ? 0 : -1;
     const title = document.createElement("h4");
     title.textContent = t("digest.week", { start: digest.window_start, end: digest.window_end });
     const meta = document.createElement("div");
@@ -8136,8 +8843,17 @@ function renderDigestList() {
       + ` · posts: ${digest.post_count}`
       + ` · cover: ${digest.image_url ? "yes" : "no"}`;
     item.append(title, meta);
+    // Whose digest it is, when the list holds more than one owner's (the
+    // chip of the desk queue).
+    const owner = ownerChipText(digest.owner);
+    if (owner) {
+      const chip = document.createElement("span");
+      chip.className = "chip owner-chip";
+      chip.textContent = owner;
+      item.appendChild(chip);
+    }
     const select = () => {
-      selectedDigestKey = item.dataset.weekKey;
+      selectedDigestId = item.dataset.digestId;
       renderDigestList();
     };
     item.addEventListener("click", select);
@@ -8149,10 +8865,8 @@ function renderDigestList() {
     });
     digestList.appendChild(item);
   });
-  renderDigestDetails(
-    digestWeeks.find((item) => item.week_key === selectedDigestKey) || null,
-  );
-  loadDigestEvents(selectedDigestKey);
+  renderDigestDetails(selectedDigest());
+  loadDigestEvents(selectedDigestId);
 }
 
 async function loadDigests() {
@@ -8172,12 +8886,14 @@ async function loadDigests() {
 }
 
 async function runExtraDigestReviewCycles() {
-  const rounds = Number.parseInt(digestReviewRoundsInput.value, 10);
-  if (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_REVIEW_ROUNDS) {
+  const parsed = parseIntegerField(digestReviewRoundsInput.value, { min: 1, max: MAX_REVIEW_ROUNDS });
+  markFieldInvalid(digestReviewRoundsInput, !parsed.ok);
+  if (!parsed.ok) {
     digestReviewAgainStatus.textContent = t("reviewAgain.range", { max: MAX_REVIEW_ROUNDS });
     digestReviewAgainStatus.classList.add("is-error");
     return;
   }
+  const rounds = parsed.value;
   digestReviewAgainStatus.classList.remove("is-error");
   digestReviewAgainStatus.textContent = t("reviewAgain.running", { rounds });
   await submitDigestAction("review", { rounds });
@@ -8188,6 +8904,7 @@ async function runExtraDigestReviewCycles() {
 
 async function submitDigestAction(action, extras = null) {
   if (digestActionInFlight) return;
+  if (refusedByOverview()) return;
   if (!selectedDigestKey) {
     showToast(t("digest.selectWeek"), "error");
     return;
@@ -9007,23 +9724,49 @@ function renderBudget() {
     parts.push(t("usage.budget.unpriced", { count: budgetState.unpriced_calls }));
   }
   const fx = budgetState.fx || {};
-  if (fx.usd_rub) parts.push(t("usage.budget.fx", { rate: fx.usd_rub, updated: formatDate(fx.updated_at) }));
+  if (fx.usd_rub) parts.push(t("usage.budget.fx", { rate: rateText(fx.usd_rub), updated: formatDate(fx.updated_at) }));
   if (note) {
     note.textContent = parts.join(" · ");
     note.classList.toggle("hidden", !parts.length);
   }
+  // The field gets the limit back to the kopeck in the reader's notation
+  // ("300.505000" -> "300,51"), which reads back through `parseDecimalField`;
+  // a refill replaces what a refusal was about, so the refusal goes with it.
   const limitInput = document.getElementById("usageBudgetLimitInput");
-  if (limitInput && document.activeElement !== limitInput) limitInput.value = limit || "";
+  if (limitInput && document.activeElement !== limitInput) {
+    limitInput.value = moneyInputValue(limit);
+    acceptBudgetEdit(limitInput);
+  }
   const fxInput = document.getElementById("usageBudgetFxInput");
-  if (fxInput && document.activeElement !== fxInput) fxInput.value = fx.usd_rub || "";
+  if (fxInput && document.activeElement !== fxInput) {
+    fxInput.value = fx.usd_rub ? rateText(fx.usd_rub) : "";
+    acceptBudgetEdit(fxInput);
+  }
+}
+
+// The stored rate is canonical text with a dot ("92.5"); the reader sees and
+// edits it with their own decimal separator.
+function rateText(value) {
+  return String(value).replace(".", decimalSeparator(dateLocale()));
 }
 
 // Money arrives as a fixed-point string with six decimals -- exact, and unread-
-// able. Two decimals is what a person compares with a limit they typed.
-function formatMoney(value) {
+// able. The card shows it to the kopeck, rounded half up on the digit string
+// (a double would read 1240.505 as 1240.50), grouped as the reader's language
+// groups a sum, like the spend tiles.
+function formatMoney(value, locale) {
   if (value === null || value === undefined || value === "") return "—";
-  const amount = Number(value);
-  return Number.isFinite(amount) ? amount.toFixed(2) : String(value);
+  const kopecks = kopecksOf(value);
+  if (!kopecks) return String(value);
+  const amount = Number(`${kopecks.sign}${kopecks.whole}.${kopecks.cents}`);
+  try {
+    return new Intl.NumberFormat(locale || dateLocale(), {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(amount);
+  } catch (_) {
+    return amount.toFixed(2);
+  }
 }
 
 async function loadBudget() {
@@ -9047,8 +9790,38 @@ function budgetOwnerId() {
   return ownerScope === OWNER_SCOPE_OWN || ownerScope === OWNER_SCOPE_ALL ? "" : ownerScope;
 }
 
+// Each budget field has its own form and its own save: the limit's is the one
+// filled action of the card, the rate's is outlined. While a field shows a
+// refusal its save is off -- pressing it again would only repeat the refusal --
+// and the first edit of the field takes both away.
+const BUDGET_SAVE_BUTTONS = Object.freeze({
+  usageBudgetLimitInput: "usageBudgetSaveBtn",
+  usageBudgetFxInput: "usageBudgetFxSaveBtn",
+});
+
+function budgetSaveButton(input) {
+  return input ? document.getElementById(BUDGET_SAVE_BUTTONS[input.id] || "") : null;
+}
+
+function refuseBudgetField(input, message) {
+  if (!input) return;
+  setFieldError(input, message);
+  const button = budgetSaveButton(input);
+  if (button) button.disabled = true;
+}
+
+function acceptBudgetEdit(input) {
+  if (!input) return;
+  clearFieldError(input);
+  const button = budgetSaveButton(input);
+  if (button) button.disabled = false;
+}
+
+// «Мой стол» names nobody: a limit on the administrator's own desk would stop
+// the site's release and the production channel, and that is an owner decision
+// still open (`form-input-contracts-v1` design). The form asks for an owner.
 async function saveBudgetLimit(value) {
-  const owner = budgetOwnerId() || (budgetState && budgetState.account_id) || "";
+  const owner = budgetOwnerId();
   if (!owner) {
     showToast(t("usage.budget.pickOwner"), "error");
     return;
@@ -9061,35 +9834,91 @@ async function saveBudgetLimit(value) {
     showToast(t("usage.budget.saved"), "success");
     await loadBudget();
   } catch (error) {
-    showToast(error.message, "error");
+    const code = error && error.code;
+    if (code === "budget_invalid") {
+      refuseBudgetField(document.getElementById("usageBudgetLimitInput"), t("error.budget_invalid"));
+    } else if (code === "budget_fx_required") {
+      // The limit is fine; what is missing is the rate, so that is the field
+      // that says so and takes the focus.
+      refuseBudgetField(document.getElementById("usageBudgetFxInput"), t("error.budget_fx_required"));
+    } else {
+      showToast(error.message, "error");
+    }
+  }
+}
+
+async function saveBudgetFx(value) {
+  try {
+    await apiFetch("/api/admin/budget/fx", {
+      method: "PUT",
+      body: JSON.stringify({ usd_rub: value }),
+    });
+    showToast(t("usage.budget.fxSaved"), "success");
+    await loadBudget();
+  } catch (error) {
+    // The service refuses a rate with the budget's code; the console knows
+    // which form it sent, so the line under the field names the rate's rule.
+    if (error && error.code === "budget_invalid") {
+      refuseBudgetField(document.getElementById("usageBudgetFxInput"), t("usage.budget.fxInvalid"));
+    } else {
+      showToast(error.message, "error");
+    }
   }
 }
 
 function bindBudgetControls() {
-  const save = document.getElementById("usageBudgetSaveBtn");
+  const limitForm = document.getElementById("usageBudgetLimitForm");
+  const limitInput = document.getElementById("usageBudgetLimitInput");
   const clear = document.getElementById("usageBudgetClearBtn");
-  const fxSave = document.getElementById("usageBudgetFxSaveBtn");
-  if (save) {
-    save.addEventListener("click", () => {
-      const input = document.getElementById("usageBudgetLimitInput");
-      void saveBudgetLimit((input && input.value.trim()) || "");
+  const fxForm = document.getElementById("usageBudgetFxForm");
+  const fxInput = document.getElementById("usageBudgetFxInput");
+  if (limitForm && limitInput) {
+    limitForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const parsed = parseDecimalField(limitInput.value, {
+        fraction: FIELD_LIMITS.budgetFraction,
+        min: 0,
+        max: FIELD_LIMITS.budgetMaxRub,
+      });
+      if (!parsed.ok) {
+        refuseBudgetField(limitInput, fieldProblem(parsed.error, {
+          digits: FIELD_LIMITS.budgetFraction,
+          min: fieldBound(0),
+          max: fieldBound(FIELD_LIMITS.budgetMaxRub),
+          example: decimalExample("1500.50"),
+        }));
+        return;
+      }
+      await saveBudgetLimit(parsed.value);
+    });
+    limitInput.addEventListener("input", () => acceptBudgetEdit(limitInput));
+  }
+  if (clear) {
+    clear.addEventListener("click", () => {
+      acceptBudgetEdit(limitInput);
+      void saveBudgetLimit(null);
     });
   }
-  if (clear) clear.addEventListener("click", () => void saveBudgetLimit(null));
-  if (fxSave) {
-    fxSave.addEventListener("click", async () => {
-      const input = document.getElementById("usageBudgetFxInput");
-      try {
-        await apiFetch("/api/admin/budget/fx", {
-          method: "PUT",
-          body: JSON.stringify({ usd_rub: (input && input.value.trim()) || "" }),
-        });
-        showToast(t("usage.budget.fxSaved"), "success");
-        await loadBudget();
-      } catch (error) {
-        showToast(error.message, "error");
+  if (fxForm && fxInput) {
+    fxForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const parsed = parseDecimalField(fxInput.value, {
+        fraction: FIELD_LIMITS.fxFraction,
+        min: FIELD_LIMITS.fxMin,
+        max: FIELD_LIMITS.fxMax,
+      });
+      if (!parsed.ok) {
+        refuseBudgetField(fxInput, fieldProblem(parsed.error, {
+          digits: FIELD_LIMITS.fxFraction,
+          min: fieldBound(FIELD_LIMITS.fxMin),
+          max: fieldBound(FIELD_LIMITS.fxMax),
+          example: decimalExample("92.5"),
+        }));
+        return;
       }
+      await saveBudgetFx(parsed.value);
     });
+    fxInput.addEventListener("input", () => acceptBudgetEdit(fxInput));
   }
 }
 
@@ -9166,6 +9995,7 @@ async function loadUsage() {
   } catch (error) {
     usageOverviewError = error.message || String(error);
   }
+  applyUsageDateWindow();
   await loadUsageSummary();
 }
 
@@ -9214,12 +10044,7 @@ document.getElementById("tab-usage").addEventListener("click", () => {
 
 // The desk's wall clock as `YYYY-MM-DDTHH:MM`, the value a datetime-local field takes.
 function usageLocalNow() {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: deskTimezone || "Europe/Moscow",
-    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
-  }).formatToParts(new Date());
-  const get = (type) => parts.find((part) => part.type === type)?.value || "00";
-  return `${get("year")}-${get("month")}-${get("day")}T${get("hour") === "24" ? "00" : get("hour")}:${get("minute")}`;
+  return wallClockIn(deskTimezone || "Europe/Moscow", new Date());
 }
 
 function usageShiftLocal(value, { days = 0, months = 0 } = {}) {
@@ -9228,6 +10053,17 @@ function usageShiftLocal(value, { days = 0, months = 0 } = {}) {
   date.setUTCMonth(date.getUTCMonth() + months);
   date.setUTCDate(date.getUTCDate() + days);
   return date.toISOString().slice(0, 16);
+}
+
+// The spend range and a price's start run from `USAGE_EARLIEST_DAY` (a static
+// `min` in the markup) to tomorrow on the desk's clock (`app/api/usage.py`,
+// `app/usage_rate_sync.py`). Set on every load of the tab, so a console left
+// open overnight moves its window with the day.
+function applyUsageDateWindow() {
+  const tomorrow = usageShiftLocal(usageLocalNow(), { days: 1 });
+  usageChartFrom.max = tomorrow;
+  usageChartTo.max = tomorrow;
+  usageRateFromField.max = tomorrow.slice(0, 10);
 }
 
 function applyUsageChartPreset(preset) {
@@ -9608,6 +10444,24 @@ async function saveUsageRate() {
     usageRateHint.textContent = t("usage.rates.fillFields");
     return;
   }
+  // Read the way the service reads a price (six decimals, a finite number up
+  // to a million units), so "Infinity" or a sub-micro price is refused under
+  // the field instead of after a round trip.
+  const price = parseDecimalField(payload.price, {
+    fraction: FIELD_LIMITS.priceFraction,
+    min: 0,
+    max: FIELD_LIMITS.priceMax,
+  });
+  if (!price.ok) {
+    setFieldError(usageRatePrice, fieldProblem(price.error, {
+      digits: FIELD_LIMITS.priceFraction,
+      min: fieldBound(0),
+      max: fieldBound(FIELD_LIMITS.priceMax),
+      example: decimalExample("1380.50"),
+    }));
+    return;
+  }
+  payload.price = price.value;
   usageRatesBusy = true;
   usageRateSaveBtn.disabled = true;
   usageRateHint.textContent = "";
@@ -9630,7 +10484,9 @@ async function saveUsageRate() {
 
 usageRatesSyncBtn.addEventListener("click", () => void syncUsageRates());
 usageRateSaveBtn.addEventListener("click", () => void saveUsageRate());
+usageRatePrice.addEventListener("input", () => clearFieldError(usageRatePrice));
 usageRateFromField.value = usageLocalNow().slice(0, 10);
+applyUsageDateWindow();
 renderUsageRateModels("");
 
 function activateTab(tab) {
@@ -9679,6 +10535,476 @@ tabs.forEach((tab) => {
   });
 });
 
+// --- new passwords: the rule, the strength meter, the generator ---
+//
+// Every field where a person chooses a password -- registration, an
+// invitation, a change in «Доступ», a reset by link -- states the service's
+// rule, rates what is typed and offers a generated password of the chosen
+// complexity (`moderator-password-policy-v1`, OR-9). The service decides
+// (`validate_new_password`, `app/auth_accounts.py`). The console repeats the
+// parts it can check without the account -- the length, the edges, the login
+// and the mailbox -- so that refusal is a sentence under the field before any
+// request; the meter is advice and refuses nothing. Nothing here is stored or
+// sent anywhere.
+
+const PASSWORD_POLICY = Object.freeze({
+  min: FIELD_LIMITS.passwordMin,
+  max: FIELD_LIMITS.password,
+  // The generator's own ceiling: past every preset, far under the rule's.
+  generatedMax: 64,
+});
+
+// What a browser's or a manager's own generator reads (`passwordrules`).
+const PASSWORD_RULES_HINT = `minlength: ${PASSWORD_POLICY.min}; maxlength: ${PASSWORD_POLICY.max};`;
+
+// No look-alikes: 0 O 1 l I never appear, so a password read off a screen
+// or a sheet of paper is typed back right.
+const PASSWORD_SETS = Object.freeze({
+  lower: "abcdefghijkmnopqrstuvwxyz",
+  upper: "ABCDEFGHJKLMNPQRSTUVWXYZ",
+  digits: "23456789",
+  symbols: "!#$%&*+-=?@^_~",
+});
+const PASSWORD_SET_NAMES = Object.freeze(["lower", "upper", "digits", "symbols"]);
+
+const PASSWORD_PRESETS = Object.freeze({
+  basic: Object.freeze({ length: 12, sets: Object.freeze(["lower", "upper", "digits"]) }),
+  strong: Object.freeze({ length: 16, sets: PASSWORD_SET_NAMES }),
+  max: Object.freeze({ length: 24, sets: PASSWORD_SET_NAMES }),
+});
+
+// Code points, as Python's `len` counts them: an emoji is one character.
+function passwordLength(value) {
+  return [...String(value === null || value === undefined ? "" : value)].length;
+}
+
+// `_identity_tokens` of the service: the login and the mailbox name, whole
+// and split at `.`, `_`, `-`, `+`; parts shorter than three are ignored.
+function passwordIdentityTokens(identity) {
+  const tokens = new Set();
+  (identity || []).forEach((raw) => {
+    let value = String(raw === null || raw === undefined ? "" : raw).trim().toLowerCase();
+    if (value.includes("@")) value = value.slice(0, value.indexOf("@"));
+    if (!value) return;
+    tokens.add(value);
+    value.split(/[._+-]+/).forEach((part) => {
+      if (part) tokens.add(part);
+    });
+  });
+  return [...tokens].filter((token) => passwordLength(token) >= 3);
+}
+
+// `_contains_identity`: a part of five characters or more refuses the
+// password; a shorter one only when little else is left around it, so a login
+// such as `news` does not forbid "the good news of today".
+function passwordContainsIdentity(folded, identity) {
+  return passwordIdentityTokens(identity).some((token) => {
+    if (!folded.includes(token)) return false;
+    if (passwordLength(token) > 4) return true;
+    return passwordLength(folded.split(token).join("")) < PASSWORD_POLICY.min;
+  });
+}
+
+// The code the service would refuse with, for what the console can check on
+// its own, or "". A common or predictable password is the service's call.
+function checkNewPassword(value, identity) {
+  const text = String(value === null || value === undefined ? "" : value);
+  const length = passwordLength(text);
+  if (length < PASSWORD_POLICY.min) return "password_too_short";
+  if (length > PASSWORD_POLICY.max) return "password_too_long";
+  if (text.trim() !== text) return "password_whitespace";
+  if (passwordContainsIdentity(text.toLowerCase(), identity)) return "password_contains_identity";
+  return "";
+}
+
+// Runs a person types without thinking: `_RUN_SOURCES` of the service, each
+// read doubled (a run may wrap past the end) and in both directions.
+const PASSWORD_RUNS = [
+  "abcdefghijklmnopqrstuvwxyz",
+  "0123456789",
+  "1234567890",
+  "qwertyuiopasdfghjklzxcvbnm",
+  "йцукенгшщзхъфывапролджэячсмитьбю",
+  "абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+  "абвгдежзийклмнопрстуфхцчшщъыьэюя",
+].flatMap((source) => [source.repeat(2), [...source].reverse().join("").repeat(2)]);
+
+function isPasswordRun(segment) {
+  return new Set(segment).size === 1 || PASSWORD_RUNS.some((run) => run.includes(segment));
+}
+
+// `_is_predictable` of the service, on a lower-cased password: fewer than
+// four different characters, one short unit said again, or runs of three and
+// more end to end.
+function isPredictablePassword(folded) {
+  const chars = [...folded];
+  if (new Set(chars).size < 4) return true;
+  for (let size = 1; size <= 6; size += 1) {
+    if (chars.length % size === 0 && chars.slice(0, size).join("").repeat(chars.length / size) === folded) {
+      return true;
+    }
+  }
+  let position = 0;
+  while (position < chars.length) {
+    let end = position + 3;
+    if (end > chars.length || !isPasswordRun(chars.slice(position, end).join(""))) return false;
+    while (end < chars.length && isPasswordRun(chars.slice(position, end + 1).join(""))) end += 1;
+    position = end;
+  }
+  return true;
+}
+
+// Roots of the commonest long passwords (the whole ones are the service's
+// list, `app/password_blocklist.txt`); the meter weighs what is left around
+// them.
+const PASSWORD_COMMON_ROOTS = Object.freeze([
+  "password", "passw0rd", "qwerty", "iloveyou", "letmein", "welcome", "admin", "monkey",
+  "dragon", "sunshine", "princess", "football", "master", "ainewsdesk", "пароль", "gfhjkm",
+]);
+const PASSWORD_PLACEHOLDER = "\u0001";
+
+// Characters that count: a common root or a year is one, a run is one, the
+// rest one each.
+function passwordEffectiveLength(folded) {
+  let text = folded;
+  PASSWORD_COMMON_ROOTS.forEach((root) => {
+    text = text.split(root).join(PASSWORD_PLACEHOLDER);
+  });
+  text = text.replace(/(19|20)[0-9]{2}/g, PASSWORD_PLACEHOLDER);
+  const chars = [...text];
+  let count = 0;
+  let position = 0;
+  while (position < chars.length) {
+    let end = position + 1;
+    if (position + 3 <= chars.length && isPasswordRun(chars.slice(position, position + 3).join(""))) {
+      end = position + 3;
+      while (end < chars.length && isPasswordRun(chars.slice(position, end + 1).join(""))) end += 1;
+    }
+    count += 1;
+    position = end;
+  }
+  return count;
+}
+
+function passwordPool(text) {
+  let pool = 0;
+  if (/[a-z]/.test(text)) pool += 26;
+  if (/[A-Z]/.test(text)) pool += 26;
+  if (/[0-9]/.test(text)) pool += 10;
+  if (/[ -/:-@[-`{-~]/.test(text)) pool += 33;
+  // Letters of another alphabet (Cyrillic, both cases), or anything else.
+  if (/[^ -~]/.test(text)) pool += 66;
+  return Math.max(pool, 2);
+}
+
+// A hand-written estimate, not zxcvbn: below the minimum the meter counts the
+// characters still missing; above it, bits of the characters that count over
+// the alphabets used. Advice only -- the service decides.
+function estimatePasswordStrength(value, identity) {
+  const text = String(value === null || value === undefined ? "" : value);
+  const length = passwordLength(text);
+  if (!length) return { level: "empty", missing: PASSWORD_POLICY.min };
+  if (length < PASSWORD_POLICY.min) return { level: "short", missing: PASSWORD_POLICY.min - length };
+  const folded = text.toLowerCase();
+  if (checkNewPassword(text, identity) || isPredictablePassword(folded)) return { level: "weak", missing: 0 };
+  const effective = passwordEffectiveLength(folded);
+  const bits = effective * Math.log2(passwordPool(text));
+  let level = "strong";
+  if (effective < 8 || bits < 50) level = "weak";
+  else if (bits < 64) level = "fair";
+  else if (bits < 80) level = "good";
+  return { level, missing: 0 };
+}
+
+// An index below `size` from `crypto.getRandomValues`. A draw at or above the
+// last whole multiple of `size` is thrown away: `value % size` over the whole
+// 32-bit range would favour the first characters of the alphabet.
+function randomIndex(size) {
+  const limit = Math.floor(0x100000000 / size) * size;
+  const draw = new Uint32Array(1);
+  for (;;) {
+    crypto.getRandomValues(draw);
+    if (draw[0] < limit) return draw[0] % size;
+  }
+}
+
+// A password of the chosen length (held to 12..64) from the chosen sets, with
+// a character of every chosen set in it; drawn again whole until it holds one
+// and passes the console's own check.
+function generatePassword({ length, sets } = {}) {
+  const chosen = (sets || []).filter((name) => Object.prototype.hasOwnProperty.call(PASSWORD_SETS, name));
+  if (!chosen.length) throw new Error("choose at least one character set");
+  const wanted = Math.round(Number(length));
+  const size = Math.min(PASSWORD_POLICY.generatedMax, Math.max(PASSWORD_POLICY.min, Number.isFinite(wanted) ? wanted : 0));
+  const alphabet = chosen.map((name) => PASSWORD_SETS[name]).join("");
+  for (let attempt = 0; attempt < 1000; attempt += 1) {
+    let value = "";
+    for (let index = 0; index < size; index += 1) value += alphabet[randomIndex(alphabet.length)];
+    const complete = chosen.every((name) => [...value].some((char) => PASSWORD_SETS[name].includes(char)));
+    if (complete && !checkNewPassword(value) && !isPredictablePassword(value.toLowerCase())) return value;
+  }
+  throw new Error("could not draw a password");
+}
+
+// The assists on screen; `rerenderForLanguage` redraws them in the new language.
+const passwordAssists = [];
+
+function renderPasswordAssists() {
+  passwordAssists.forEach((assist) => assist.render());
+}
+
+// Programmatic changes (a cleared form, a closed dialog) fire no `input`.
+function resetPasswordAssists(scope) {
+  passwordAssists
+    .filter((assist) => !scope || scope.contains(assist.input))
+    .forEach((assist) => assist.reset());
+}
+
+function passwordStrengthText(strength) {
+  if (strength.level !== "short") return t(`password.strength.${strength.level}`);
+  let category = "many";
+  try {
+    category = new Intl.PluralRules(dateLocale()).select(strength.missing);
+  } catch (error) { /* no Intl.PluralRules: keep the generic plural */ }
+  const form = category === "one" ? "one" : category === "few" ? "few" : "many";
+  return t(`password.strength.short.${form}`, { count: strength.missing });
+}
+
+function passwordAssistNode(tag, className, attributes = {}) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  Object.entries(attributes).forEach(([name, value]) => node.setAttribute(name, value));
+  return node;
+}
+
+// The meter under a new-password field and the generator behind a text button,
+// built into the field's `#<id>Assist` container. Under the field, in the
+// order of material-guide §7.2: the rule line (`#<id>Rule`), the refusal line
+// (`setFieldError` finds it by id), the meter, the generator -- a refusal is
+// read right after the rule it breaks. Options: `identity()` (the login and
+// the address the password must not hold), `alsoFill` (the repeat field) and
+// `reveal` (the toggles a generated password is shown with).
+function createPasswordAssist(input, options = {}) {
+  const container = input ? document.getElementById(`${input.id}Assist`) : null;
+  if (!input || !container) return null;
+  const identity = typeof options.identity === "function" ? options.identity : () => [];
+  const alsoFill = options.alsoFill || [];
+  const reveal = options.reveal || [];
+  const anchor = document.getElementById(`${input.id}Rule`) || input.closest(".auth-password-wrap") || input;
+
+  if (!document.getElementById(`${input.id}Error`)) {
+    anchor.after(passwordAssistNode("p", "md-field__support field-error hidden", { id: `${input.id}Error` }));
+  }
+  const meter = passwordAssistNode("div", "password-meter hidden", { id: `${input.id}Meter` });
+  const bar = passwordAssistNode("div", "password-meter__bar", { "aria-hidden": "true" });
+  for (let index = 0; index < 4; index += 1) bar.appendChild(passwordAssistNode("span", "password-meter__segment"));
+  const meterText = passwordAssistNode("span", "password-meter__text", { "aria-hidden": "true" });
+  meter.append(bar, meterText);
+  // Spoken only when the level changes, not on every character. The live
+  // region stays rendered (visually hidden, never `display: none`) beside the
+  // meter, not inside it: the meter is hidden while the field is empty, and a
+  // region that joins the page already filled is usually not announced -- the
+  // first level, «shorter than 12», was never spoken.
+  const meterStatus = passwordAssistNode("span", "password-meter__status", { role: "status", "aria-live": "polite" });
+  (document.getElementById(`${input.id}Error`) || anchor).after(meter);
+  meter.after(meterStatus);
+
+  const toggle = passwordAssistNode("button", "auth-link", {
+    type: "button",
+    "aria-expanded": "false",
+    "aria-controls": `${input.id}Generator`,
+  });
+  const panel = passwordAssistNode("div", "password-generator hidden", { id: `${input.id}Generator` });
+
+  const presets = passwordAssistNode("fieldset", "password-generator__presets");
+  const presetsLegend = passwordAssistNode("legend", "password-generator__legend");
+  presets.appendChild(presetsLegend);
+  const presetInputs = {};
+  const presetCaptions = {};
+  ["basic", "strong", "max", "custom"].forEach((name) => {
+    const label = passwordAssistNode("label", "password-option");
+    const radio = passwordAssistNode("input", "", { type: "radio", name: `${input.id}Preset`, value: name });
+    radio.checked = name === "strong";
+    const caption = passwordAssistNode("span");
+    label.append(radio, caption);
+    presets.appendChild(label);
+    presetInputs[name] = radio;
+    presetCaptions[name] = caption;
+  });
+
+  const custom = passwordAssistNode("div", "password-generator__custom hidden");
+  const lengthRow = passwordAssistNode("div", "password-generator__length");
+  const lengthLabel = passwordAssistNode("label", "", { for: `${input.id}Length` });
+  const lengthOutput = passwordAssistNode("output", "password-generator__length-value", { for: `${input.id}Length` });
+  lengthRow.append(lengthLabel, lengthOutput);
+  const range = passwordAssistNode("input", "password-generator__range", {
+    type: "range",
+    id: `${input.id}Length`,
+    min: String(PASSWORD_POLICY.min),
+    max: String(PASSWORD_POLICY.generatedMax),
+    step: "1",
+  });
+  range.value = String(PASSWORD_PRESETS.strong.length);
+  const sets = passwordAssistNode("fieldset", "password-generator__sets");
+  const setsLegend = passwordAssistNode("legend", "password-generator__legend");
+  sets.appendChild(setsLegend);
+  const setInputs = {};
+  const setCaptions = {};
+  PASSWORD_SET_NAMES.forEach((name) => {
+    const label = passwordAssistNode("label", "password-option");
+    const box = passwordAssistNode("input", "", { type: "checkbox", value: name });
+    box.checked = true;
+    const caption = passwordAssistNode("span");
+    label.append(box, caption);
+    sets.appendChild(label);
+    setInputs[name] = box;
+    setCaptions[name] = caption;
+  });
+  custom.append(lengthRow, range, sets);
+
+  const actions = passwordAssistNode("div", "password-generator__actions");
+  const apply = passwordAssistNode("button", "btn", { type: "button" });
+  const copy = passwordAssistNode("button", "auth-link", { type: "button" });
+  actions.append(apply, copy);
+  // The outcome inside a dialog goes to a status line in it, not to a
+  // snackbar behind the scrim (guide §7.8).
+  const note = passwordAssistNode("p", "md-field__support password-generator__status", { role: "status" });
+  const tip = passwordAssistNode("p", "md-field__support");
+  panel.append(presets, custom, actions, note, tip);
+  container.append(toggle, panel);
+
+  let active = true;
+  let lastLevel = null;
+  let noteKey = "";
+
+  function setNote(key) {
+    noteKey = key || "";
+    note.textContent = noteKey ? t(noteKey) : "";
+  }
+
+  function choice() {
+    if (!presetInputs.custom.checked) {
+      const name = Object.keys(PASSWORD_PRESETS).find((key) => presetInputs[key].checked) || "strong";
+      return PASSWORD_PRESETS[name];
+    }
+    return { length: Number(range.value), sets: PASSWORD_SET_NAMES.filter((name) => setInputs[name].checked) };
+  }
+
+  function syncControls() {
+    custom.classList.toggle("hidden", !presetInputs.custom.checked);
+    lengthOutput.textContent = range.value;
+    const noSet = presetInputs.custom.checked && !PASSWORD_SET_NAMES.some((name) => setInputs[name].checked);
+    apply.disabled = noSet;
+    if (noSet) setNote("password.needSet");
+    else if (noteKey === "password.needSet") setNote("");
+    copy.disabled = !input.value;
+  }
+
+  function renderMeter() {
+    const strength = active ? estimatePasswordStrength(input.value, identity()) : { level: "empty" };
+    meter.classList.toggle("hidden", strength.level === "empty");
+    ["short", "weak", "fair", "good", "strong"].forEach((level) => {
+      meter.classList.toggle(`is-${level}`, strength.level === level);
+    });
+    meterText.textContent = strength.level === "empty" ? "" : passwordStrengthText(strength);
+    if (strength.level !== lastLevel) {
+      lastLevel = strength.level;
+      if (strength.level === "empty") meterStatus.textContent = "";
+      else if (strength.level === "short") meterStatus.textContent = t("password.strength.shortStatus", { min: PASSWORD_POLICY.min });
+      else meterStatus.textContent = t("password.strength.status", { level: t(`password.strength.${strength.level}`) });
+    }
+    copy.disabled = !input.value;
+  }
+
+  function render() {
+    toggle.textContent = t("password.generate");
+    presetsLegend.textContent = t("password.presets");
+    Object.keys(PASSWORD_PRESETS).forEach((name) => {
+      presetCaptions[name].textContent = t(`password.preset.${name}`, { length: PASSWORD_PRESETS[name].length });
+    });
+    presetCaptions.custom.textContent = t("password.preset.custom");
+    lengthLabel.textContent = t("password.length");
+    setsLegend.textContent = t("password.sets");
+    PASSWORD_SET_NAMES.forEach((name) => {
+      setCaptions[name].textContent = t(`password.set.${name}`);
+    });
+    apply.textContent = t("password.apply");
+    copy.textContent = t("password.copy");
+    tip.textContent = t("password.saveReminder");
+    setNote(noteKey);
+    syncControls();
+    lastLevel = null;
+    renderMeter();
+  }
+
+  function close() {
+    panel.classList.add("hidden");
+    toggle.setAttribute("aria-expanded", "false");
+  }
+
+  function reset() {
+    close();
+    setNote("");
+    lastLevel = null;
+    renderMeter();
+  }
+
+  // Off: the meter says nothing and the generator is closed (the sign-in
+  // field outside registration, where the password is not a new one).
+  function setActive(on) {
+    active = Boolean(on);
+    if (!active) close();
+    lastLevel = null;
+    renderMeter();
+  }
+
+  toggle.addEventListener("click", () => {
+    const opening = panel.classList.contains("hidden");
+    panel.classList.toggle("hidden", !opening);
+    toggle.setAttribute("aria-expanded", String(opening));
+    if (opening) syncControls();
+  });
+  Object.values(presetInputs).forEach((radio) => radio.addEventListener("change", syncControls));
+  Object.values(setInputs).forEach((box) => box.addEventListener("change", syncControls));
+  range.addEventListener("input", syncControls);
+  apply.addEventListener("click", () => {
+    let value;
+    try {
+      value = generatePassword(choice());
+    } catch (error) {
+      setNote("password.needSet");
+      return;
+    }
+    [input, ...alsoFill].forEach((field) => {
+      field.value = value;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    // Shown in clear: a generated password is read, copied or saved, not typed.
+    reveal.forEach((button) => {
+      if (button && button.getAttribute("aria-pressed") !== "true") button.click();
+    });
+    setNote("password.generated");
+  });
+  copy.addEventListener("click", async () => {
+    if (!input.value) return;
+    try {
+      await copyText(input.value);
+      setNote("password.copied");
+    } catch (error) {
+      setNote("password.copyFailed");
+    }
+  });
+  input.addEventListener("input", () => {
+    if (noteKey === "password.generated" || noteKey === "password.copied") setNote("");
+    renderMeter();
+  });
+
+  const assist = { input, render, renderMeter, reset, setActive };
+  passwordAssists.push(assist);
+  render();
+  return assist;
+}
+
 // Revealing a password is a glance, not a preference. The field returns
 // to `type=password` when the dialog closes or a submit clears the value,
 // so a shared screen does not keep showing the secret.
@@ -9704,10 +11030,101 @@ function bindPasswordVisibilityToggle(input, button) {
 
 const hidePasswordInput = bindPasswordVisibilityToggle(passwordInput, passwordToggleBtn);
 const hideInvitePassword = bindPasswordVisibilityToggle(authInvitePassword, invitePasswordToggleBtn);
+const hideResetPassword = bindPasswordVisibilityToggle(authResetPassword, resetPasswordToggleBtn);
 
 function resetAuthPasswordVisibility() {
   hidePasswordInput();
   hideInvitePassword();
+  hideResetPassword();
+}
+
+// The four password fields of «Доступ» carry the same control
+// (`moderator-password-policy-v1`). They forget the reveal when the change is
+// sent or confirmed, the Yandex ID is unlinked, or the tab reloads.
+const hideSecurityYandexPassword = bindPasswordVisibilityToggle(securityYandexPassword, securityYandexPasswordToggleBtn);
+const hideSecurityCurrentPassword = bindPasswordVisibilityToggle(securityCurrentPassword, securityCurrentPasswordToggleBtn);
+const hideSecurityNewPassword = bindPasswordVisibilityToggle(securityNewPassword, securityNewPasswordToggleBtn);
+const hideSecurityNewPasswordRepeat = bindPasswordVisibilityToggle(securityNewPasswordRepeat, securityNewPasswordRepeatToggleBtn);
+
+function resetSecurityPasswordVisibility() {
+  hideSecurityYandexPassword();
+  hideSecurityCurrentPassword();
+  hideSecurityNewPassword();
+  hideSecurityNewPasswordRepeat();
+}
+
+// The rule, the meter and the generator of each field that takes a new
+// password. The sign-in field is one only while registering (`setRegisterMode`).
+const registerPasswordAssist = createPasswordAssist(passwordInput, {
+  identity: () => [loginInput.value, authRegisterEmail.value],
+  reveal: [passwordToggleBtn],
+});
+if (registerPasswordAssist) registerPasswordAssist.setActive(false);
+const invitePasswordAssist = createPasswordAssist(authInvitePassword, { reveal: [invitePasswordToggleBtn] });
+// The link names no login, so the login part of the rule is the service's.
+const resetPasswordAssist = createPasswordAssist(authResetPassword, { reveal: [resetPasswordToggleBtn] });
+const securityPasswordAssist = createPasswordAssist(securityNewPassword, {
+  identity: () => [securityAccountData ? securityAccountData.login : "", securityNewLogin.value],
+  alsoFill: [securityNewPasswordRepeat],
+  reveal: [securityNewPasswordToggleBtn, securityNewPasswordRepeatToggleBtn],
+});
+
+// `#authForm` is `novalidate`: the browser's own bubble would speak the
+// browser's language and stop the submit before anything here ran. The form
+// checks what it can itself, and each refusal is a sentence under its field.
+function checkAuthForm() {
+  clearFieldErrors(authForm);
+  const missing = [loginInput, passwordInput, authRegisterEmail, authInvitePassword, authResetPassword, authCodeInput]
+    .find((field) => field.required && !field.closest(".hidden") && !String(field.value).trim());
+  if (missing) {
+    setFieldError(missing, t("form.error.empty"));
+    return false;
+  }
+  if (pendingReset) {
+    const refusal = checkNewPassword(authResetPassword.value, []);
+    if (refusal) {
+      setFieldError(authResetPassword, t("error." + refusal));
+      return false;
+    }
+    return true;
+  }
+  // The request step: a login or an address, whatever the service finds.
+  if (forgotMode) return true;
+  if (registerMode && !pendingRegistration) {
+    if (!isConsoleLogin(loginInput.value)) {
+      setFieldError(loginInput, t("form.error.login"));
+      return false;
+    }
+    if (!CONSOLE_EMAIL_PATTERN.test(authRegisterEmail.value.trim())) {
+      setFieldError(authRegisterEmail, t("form.error.email"));
+      return false;
+    }
+    const refusal = checkNewPassword(passwordInput.value, [loginInput.value, authRegisterEmail.value]);
+    if (refusal) {
+      setFieldError(passwordInput, t("error." + refusal));
+      return false;
+    }
+  }
+  if (!registerMode && pendingInvite) {
+    // The login of an invitation is known only to the service; it checks that part.
+    const refusal = checkNewPassword(authInvitePassword.value, []);
+    if (refusal) {
+      setFieldError(authInvitePassword, t("error." + refusal));
+      return false;
+    }
+  }
+  return true;
+}
+
+// The field a `password_*` refusal of the service belongs to, or null. By the
+// code, never by the English detail.
+function passwordRefusalField(error) {
+  if (!error || typeof error.code !== "string" || !error.code.startsWith("password_")) return null;
+  // The link stays live after a refused password: the service keeps it.
+  if (pendingReset) return authResetPassword;
+  if (registerMode && !pendingRegistration) return passwordInput;
+  if (pendingInvite) return authInvitePassword;
+  return null;
 }
 
 // The dialog is one form in two steps. The password field carries `required`,
@@ -9739,7 +11156,7 @@ function setInviteStep(active) {
   authInvitePassword.required = active;
   authCodeInput.required = active;
   if (active) {
-    authDialogTitle.textContent = t("auth.inviteTitle");
+    setI18nText(authDialogTitle, "auth.inviteTitle");
     authCodeHint.textContent = t("auth.inviteHint");
   }
   // Регистрироваться посреди принятия приглашения незачем.
@@ -9762,19 +11179,29 @@ async function submitInvite() {
 }
 
 // `?invite=<challenge_id>` is half the invitation; the code from the same
-// message is the other half, so a forwarded link on its own is inert.
+// message is the other half, so a forwarded link on its own is inert. The
+// script in `<head>` has already taken it off the address, before the Metrika
+// counter reported the page, and left it in `window.__inviteChallengeId`; the
+// query string is read only where that script could not rewrite the address.
 function consumeInviteParam() {
   let challengeId = "";
-  try {
-    challengeId = new URLSearchParams(window.location.search).get("invite") || "";
-  } catch (_) {
-    return;
+  if (typeof window.__inviteChallengeId === "string") {
+    challengeId = window.__inviteChallengeId;
+    window.__inviteChallengeId = undefined;
+  } else {
+    try {
+      challengeId = new URLSearchParams(window.location.search).get("invite") || "";
+    } catch (_) {
+      return;
+    }
+    if (challengeId) {
+      try {
+        window.history.replaceState(null, "", window.location.pathname);
+      } catch (_) { /* a blocked history API must not stop the flow */ }
+    }
   }
   if (!challengeId) return;
   pendingInvite = challengeId;
-  try {
-    window.history.replaceState(null, "", window.location.pathname);
-  } catch (_) { /* a blocked history API must not stop the flow */ }
   setInviteStep(true);
   if (typeof authDialog.showModal === "function" && !authDialog.open) authDialog.showModal();
   authCodeInput.focus();
@@ -9797,11 +11224,32 @@ function setRegisterMode(active) {
   authCodeHint.classList.toggle("hidden", !active);
   authCodeInput.required = false;
   authCodeInput.value = "";
-  authDialogTitle.textContent = t(active ? "auth.registerTitle" : "auth.title");
-  signInBtn.textContent = t(active ? "auth.registerSubmit" : "auth.submit");
-  toggleRegisterBtn.textContent = t(active ? "auth.toSignIn" : "auth.toRegister");
+  setI18nText(authDialogTitle, active ? "auth.registerTitle" : "auth.title");
+  setI18nText(signInBtn, active ? "auth.registerSubmit" : "auth.submit");
+  setI18nText(toggleRegisterBtn, active ? "auth.toSignIn" : "auth.toRegister");
   if (active) authCodeHint.textContent = t("auth.registerHint");
   passwordInput.autocomplete = active ? "new-password" : "current-password";
+  // A new password: `minlength` and `passwordrules` for the browser and the
+  // password manager, the rule line in `aria-describedby`, and no `maxlength`,
+  // which would cut a pasted password. Signing in reads any length the service
+  // reads, and says nothing about a rule.
+  const describedBy = fieldDescribedBy(passwordInput).filter((id) => id !== passwordInputRule.id);
+  if (active) {
+    passwordInput.setAttribute("minlength", String(PASSWORD_POLICY.min));
+    passwordInput.setAttribute("passwordrules", PASSWORD_RULES_HINT);
+    passwordInput.removeAttribute("maxlength");
+    describedBy.unshift(passwordInputRule.id);
+  } else {
+    passwordInput.removeAttribute("minlength");
+    passwordInput.removeAttribute("passwordrules");
+    passwordInput.setAttribute("maxlength", String(FIELD_LIMITS.signInPassword));
+  }
+  if (describedBy.length) passwordInput.setAttribute("aria-describedby", describedBy.join(" "));
+  else passwordInput.removeAttribute("aria-describedby");
+  passwordInputRule.classList.toggle("hidden", !active);
+  passwordInputAssist.classList.toggle("hidden", !active);
+  if (registerPasswordAssist) registerPasswordAssist.setActive(active);
+  clearFieldErrors(authForm);
   refreshYandexSignInButton();
 }
 
@@ -9879,11 +11327,244 @@ async function submitLoginCode() {
   return true;
 }
 
+// --- password recovery (`moderator-password-recovery-v1`, OR-8) ---
+//
+// «Забыли пароль?» asks the service to mail a link; the link opens the
+// «Новый пароль» step. Both live in the sign-in dialog, like registration and
+// the invitation. The service answers a request the same way whatever it
+// found, and so does the console: one sentence for every 202. A reset issues
+// no session -- the account's second factor still stands at the next sign-in
+// -- so success returns to sign-in with the login filled in. Everything the
+// console decides here is decided by the status and the code of an answer,
+// never by the English detail.
+
+// The service's pause between two links for one account
+// (`AUTH_CHALLENGE_RESEND_SECONDS`): the button waits as long.
+const FORGOT_COOLDOWN_SECONDS = 60;
+// `#reset=<challenge id>.<secret>`: 32 hex characters, a dot, and a
+// `token_urlsafe(32)` secret, case-sensitive.
+const RESET_FRAGMENT_PATTERN = /^([0-9a-f]{32})\.([A-Za-z0-9_-]{20,128})$/;
+const RESET_FRAGMENT_PREFIX = /^#reset=/i;
+
+// A label that follows the language switch: `applyStaticTranslations`
+// rewrites every `data-i18n` node, so a step that changes a label changes
+// its key as well as its text.
+function setI18nText(node, key) {
+  node.setAttribute("data-i18n", key);
+  node.textContent = t(key);
+}
+
+function refreshForgotPasswordButton() {
+  forgotPasswordBtn.classList.toggle("hidden", !passwordResetAvailable);
+  // «Доступ»: the way back for someone who has forgotten the current
+  // password. Not the administrator's: their way is the operator's command.
+  securityForgotHint.classList.toggle("hidden", !passwordResetAvailable || !hasAccount || isAdmin);
+}
+
+// The request step keeps its button shut until the minute is up.
+function refreshForgotCooldown() {
+  const left = Math.ceil((forgotCooldownUntil - Date.now()) / 1000);
+  if (!forgotMode || left <= 0) {
+    if (forgotCooldownTimer !== null) {
+      clearInterval(forgotCooldownTimer);
+      forgotCooldownTimer = null;
+    }
+    if (forgotMode) {
+      signInBtn.disabled = false;
+      setI18nText(signInBtn, "auth.forgotSubmit");
+    }
+    return;
+  }
+  signInBtn.disabled = true;
+  signInBtn.textContent = t("auth.forgotResendIn", { seconds: left });
+  if (forgotCooldownTimer === null) forgotCooldownTimer = setInterval(refreshForgotCooldown, 1000);
+}
+
+// «Восстановление доступа»: the login field takes a login or an address, and
+// nothing else of the dialog shows. The field holds 320 characters here (an
+// address) and 64 again at sign-in (a login), so neither is cut.
+function setForgotMode(active) {
+  forgotMode = active;
+  const passwordField = passwordInput.closest(".auth-field");
+  if (passwordField) passwordField.classList.toggle("hidden", active);
+  passwordInput.required = !active;
+  authRegisterEmailField.classList.add("hidden");
+  authInviteField.classList.add("hidden");
+  authCodeField.classList.add("hidden");
+  authResetField.classList.add("hidden");
+  loginInput.readOnly = false;
+  loginInput.maxLength = active ? FIELD_LIMITS.email : FIELD_LIMITS.login;
+  setI18nText(loginLabel, active ? "auth.forgotIdentifier" : "auth.login");
+  setI18nText(authDialogTitle, active ? "auth.forgotTitle" : "auth.title");
+  setI18nText(signInBtn, active ? "auth.forgotSubmit" : "auth.submit");
+  authCodeHint.classList.toggle("hidden", !active);
+  if (active) authCodeHint.textContent = t("auth.forgotHint");
+  toggleRegisterBtn.classList.toggle("hidden", active);
+  authBackBtn.classList.toggle("hidden", !active);
+  if (!active) signInBtn.disabled = false;
+  clearFieldErrors(authForm);
+  refreshYandexSignInButton();
+  refreshForgotCooldown();
+}
+
+// «Новый пароль»: one field, its rule and its generator.
+function setResetStep(active) {
+  const loginField = loginInput.closest(".auth-field");
+  const passwordField = passwordInput.closest(".auth-field");
+  if (loginField) loginField.classList.toggle("hidden", active);
+  if (passwordField) passwordField.classList.toggle("hidden", active);
+  authRegisterEmailField.classList.add("hidden");
+  authInviteField.classList.add("hidden");
+  authCodeField.classList.add("hidden");
+  authResetField.classList.toggle("hidden", !active);
+  loginInput.required = !active;
+  passwordInput.required = !active;
+  authResetPassword.required = active;
+  authCodeHint.classList.toggle("hidden", !active);
+  if (active) authCodeHint.textContent = t("auth.resetHint");
+  setI18nText(authDialogTitle, active ? "auth.resetTitle" : "auth.title");
+  setI18nText(signInBtn, active ? "auth.resetSubmit" : "auth.submit");
+  toggleRegisterBtn.classList.toggle("hidden", active);
+  authBackBtn.classList.toggle("hidden", !active);
+  if (resetPasswordAssist) resetPasswordAssist.reset();
+  clearFieldErrors(authForm);
+  refreshYandexSignInButton();
+}
+
+function returnToSignIn() {
+  pendingReset = null;
+  authResetPassword.value = "";
+  setResetStep(false);
+  setForgotMode(false);
+}
+
+function scrubResetHash() {
+  try {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  } catch (error) { /* a blocked history API must not stop the step */ }
+}
+
+// The link from the mail. The script in `<head>` has already taken the
+// fragment off the address (before the Metrika counter read it) and left it in
+// `window.__passwordResetFragment`; a link followed while the page is open
+// arrives through `hashchange` as `rawHash`, and the address itself is read
+// only where the `<head>` script could not rewrite it. Runs before the
+// deep-link logic, which would otherwise look for a publication called
+// `reset=...`. A malformed link leads to the request step, like a dead one.
+function consumeResetFragment(rawHash) {
+  let fragment = null;
+  if (typeof rawHash === "string") {
+    if (!RESET_FRAGMENT_PREFIX.test(rawHash)) return false;
+    fragment = rawHash.replace(RESET_FRAGMENT_PREFIX, "");
+    scrubResetHash();
+  } else if (typeof window.__passwordResetFragment === "string") {
+    fragment = window.__passwordResetFragment;
+    window.__passwordResetFragment = undefined;
+  } else {
+    const hash = String(window.location.hash || "");
+    if (!RESET_FRAGMENT_PREFIX.test(hash)) return false;
+    fragment = hash.replace(RESET_FRAGMENT_PREFIX, "");
+    scrubResetHash();
+  }
+  if (registerMode) setRegisterMode(false);
+  resetLoginCodeStep();
+  if (pendingInvite !== null) {
+    pendingInvite = null;
+    setInviteStep(false);
+  }
+  const match = RESET_FRAGMENT_PATTERN.exec(fragment);
+  if (match) {
+    if (forgotMode) setForgotMode(false);
+    pendingReset = { challengeId: match[1], token: match[2] };
+    setResetStep(true);
+  } else {
+    pendingReset = null;
+    setResetStep(false);
+    setForgotMode(true);
+    authCodeHint.textContent = t("auth.resetLinkInvalid");
+  }
+  if (typeof authDialog.showModal === "function" && !authDialog.open) authDialog.showModal();
+  (match ? authResetPassword : loginInput).focus();
+  return Boolean(match);
+}
+
+async function submitForgot() {
+  const result = await apiFetch("/api/auth/password/forgot", {
+    method: "POST",
+    body: JSON.stringify({ identifier: loginInput.value.trim() }),
+  });
+  // The link's lifetime is the service's (`PASSWORD_RESET_TTL_MINUTES`, 30 by
+  // default); the answer carries it and is the same for every identifier.
+  const minutes = Number(result && result.expires_in_minutes) > 0 ? Number(result.expires_in_minutes) : 30;
+  authCodeHint.textContent = t("auth.forgotSent", { minutes });
+  forgotCooldownUntil = Date.now() + FORGOT_COOLDOWN_SECONDS * 1000;
+}
+
+function failForgot(error) {
+  if (error.status === 429) authCodeHint.textContent = t("auth.forgotThrottled");
+  else if (error.status === 404) authCodeHint.textContent = t("auth.forgotUnavailable");
+  else authCodeHint.textContent = t("auth.forgotFailed", { detail: error.message });
+}
+
+async function submitReset() {
+  const reset = pendingReset;
+  const result = await apiFetch("/api/auth/password/reset", {
+    method: "POST",
+    body: JSON.stringify({
+      challenge_id: reset.challengeId,
+      token: reset.token,
+      new_password: authResetPassword.value,
+    }),
+  });
+  returnToSignIn();
+  loginInput.value = result && typeof result.login === "string" ? result.login : "";
+  passwordInput.value = "";
+  // The outcome stays in the dialog's status line, not in a snackbar behind
+  // the scrim (guide §7.8).
+  authCodeHint.classList.remove("hidden");
+  authCodeHint.textContent = t("auth.resetDone");
+  passwordInput.focus();
+  // Every session of the account has ended, this browser's too.
+  await checkAuth();
+}
+
+function failReset(error) {
+  if (error.status === 401 || error.status === 410 || error.status === 429) {
+    // Spent, expired, worn out by attempts, or mailed to an address the
+    // account has since left: the link is dead, and the way on is a new one.
+    returnToSignIn();
+    setForgotMode(true);
+    authCodeHint.textContent = t("auth.resetLinkInvalid");
+    loginInput.focus();
+    return;
+  }
+  if (error.status === 404) {
+    // The switch is off (`PASSWORD_RESET_ENABLED`).
+    returnToSignIn();
+    authCodeHint.classList.remove("hidden");
+    authCodeHint.textContent = t("auth.forgotUnavailable");
+    return;
+  }
+  authCodeHint.textContent = t("auth.resetFailed", { detail: error.message });
+}
+
 authForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (!checkAuthForm()) return;
+  // A password manager saves what it sees: the fields go back to
+  // `type=password` before the request, not only after it.
+  resetAuthPasswordVisibility();
   signInBtn.disabled = true;
   signInBtn.setAttribute("aria-busy", "true");
   try {
+    if (pendingReset) {
+      await submitReset();
+      return;
+    }
+    if (forgotMode) {
+      await submitForgot();
+      return;
+    }
     const acceptedInvite = pendingInvite !== null;
     const registered = registerMode;
     let signedIn;
@@ -9908,7 +11589,7 @@ authForm.addEventListener("submit", async (event) => {
     if (pendingInvite) {
       pendingInvite = null;
       setInviteStep(false);
-      authDialogTitle.textContent = t("auth.title");
+      setI18nText(authDialogTitle, "auth.title");
       authInvitePassword.value = "";
       authCodeInput.value = "";
     }
@@ -9917,23 +11598,38 @@ authForm.addEventListener("submit", async (event) => {
     // зарегистрировавшийся входит гостем, и редакционные разделы ему
     // показывать нельзя.
     await checkAuth();
-    await loadDeskDates();
-    await loadPendingDrafts();
-    await loadDigests();
-    await loadProviderSettings();
-    await loadGenerationProfile();
-    await loadTopicPlan();
-    await loadPublishTime();
-    await loadLanguageQuota();
-    await loadPipeline();
+    // The owner list, before the views that ride on the chosen owner -- as
+    // `bootstrap` does; without it the selector offered no moderator after a
+    // sign-in, and a remembered one was lost. Then every owned view, the
+    // channel list and the budget among them, for the owner the selector has
+    // settled on: a remembered moderator who has left the list falls back to
+    // «Моя редакция», and their channels used to stay on screen.
+    await loadOwnerAccounts();
+    await applyOwnerScope({ reload: false });
+    await reloadOwnedViews();
     await loadSecurity();
-    await loadUsage();
     passwordInput.value = "";
     showToast(
       t(registered ? "auth.registered" : acceptedInvite ? "auth.inviteAccepted" : "auth.signedIn"),
       "success",
     );
   } catch (error) {
+    // The service refused the new password: said under the field, in the
+    // reader's language, and the rest of the step (a code, an invitation)
+    // stays as it was -- the service kept it alive.
+    const refusedField = passwordRefusalField(error);
+    if (refusedField) {
+      setFieldError(refusedField, error.message);
+      return;
+    }
+    if (pendingReset) {
+      failReset(error);
+      return;
+    }
+    if (forgotMode) {
+      failForgot(error);
+      return;
+    }
     passwordInput.value = "";
     if (registerMode) {
       authCodeInput.value = "";
@@ -9958,11 +11654,30 @@ authForm.addEventListener("submit", async (event) => {
     signInBtn.disabled = false;
     signInBtn.setAttribute("aria-busy", "false");
     resetAuthPasswordVisibility();
+    // Values cleared by script fire no `input`: the meters follow here.
+    resetPasswordAssists(authForm);
+    refreshForgotCooldown();
   }
 });
 
 accessRequestBtn.addEventListener("click", requestAccess);
 adminInviteBtn.addEventListener("click", inviteAccount);
+adminInviteLogin.addEventListener("input", () => clearFieldError(adminInviteLogin));
+[loginInput, passwordInput, authRegisterEmail, authInvitePassword, authResetPassword, authCodeInput].forEach((field) => {
+  field.addEventListener("input", () => clearFieldError(field));
+});
+// From sign-in or from the first step of registration: the login typed so far
+// becomes the identifier.
+forgotPasswordBtn.addEventListener("click", () => {
+  if (registerMode) setRegisterMode(false);
+  resetLoginCodeStep();
+  setForgotMode(true);
+  loginInput.focus();
+});
+authBackBtn.addEventListener("click", () => {
+  returnToSignIn();
+  loginInput.focus();
+});
 toggleRegisterBtn.addEventListener("click", () => {
   resetLoginCodeStep();
   loginInput.readOnly = false;
@@ -9984,6 +11699,8 @@ securityEmailSendBtn.addEventListener("click", sendEmailCode);
 securityEmailConfirmBtn.addEventListener("click", confirmEmailCode);
 securityTwoFactorToggle.addEventListener("change", toggleTwoFactor);
 securityCredentialsSendBtn.addEventListener("click", sendCredentialsCode);
+securityNewLogin.addEventListener("input", () => clearFieldError(securityNewLogin));
+securityNewPassword.addEventListener("input", () => clearFieldError(securityNewPassword));
 securityCredentialsConfirmBtn.addEventListener("click", confirmCredentialsCode);
 
 securityEventTypeSelect.addEventListener("change", () => loadSecurityEvents());
@@ -10033,11 +11750,20 @@ revokeOtherSessionsBtn.addEventListener("click", async () => {
   }
 });
 
-signOutBtn.addEventListener("click", async () => {
+// Every account flag goes, not only the editorial one. `hasAccount` left
+// behind made the first loader of «Доступ» meet a 401 and open «сессия
+// истекла» right after a deliberate sign-out; `isAdmin` left behind kept the
+// owner selector and the «all» scope alive. The stored owner choice stays,
+// so the administrator who signs back in finds the desk they were viewing.
+async function signOut() {
   try {
     await apiFetch("/api/auth/logout", { method: "POST", body: "{}" });
   } catch (_) {}
+  hasAccount = false;
   isModeratorAuthorized = false;
+  isAdmin = false;
+  // Not an administrator's console any more: the owner list empties.
+  await loadOwnerAccounts();
   refreshAuthUi();
   deskDateIndex = [];
   deskSelectedDate = null;
@@ -10056,7 +11782,9 @@ signOutBtn.addEventListener("click", async () => {
   await loadSecurity();
   await loadUsage();
   showToast(t("auth.signedOut"), "success");
-});
+}
+
+signOutBtn.addEventListener("click", signOut);
 
 deskDateInput.addEventListener("change", () => {
   // A hand-typed day that carries nothing is a valid choice: the queue answers
@@ -10132,11 +11860,20 @@ cookieNoticeBtn.addEventListener("click", dismissCookieNotice);
 closeAuthBtn.addEventListener("click", closeAuthDialog);
 authDialog.addEventListener("close", () => {
   resetAuthPasswordVisibility();
+  // Esc closes the dialog without `closeAuthDialog`; the next opening starts
+  // at sign-in all the same.
+  if (forgotMode || pendingReset !== null) returnToSignIn();
 });
 authDialog.addEventListener("click", (event) => {
   if (event.target === authDialog) closeAuthDialog();
 });
 window.addEventListener("hashchange", () => {
+  // The prefix is matched without case; the secret is case-sensitive and is
+  // passed on exactly as it arrived, then taken off the address.
+  if (RESET_FRAGMENT_PREFIX.test(location.hash || "")) {
+    consumeResetFragment(location.hash);
+    return;
+  }
   const hash = (location.hash || "").toLowerCase();
   if (hash === "#desk" || hash === "#login") {
     openAuthDialog();
@@ -10161,7 +11898,10 @@ document.getElementById("requestBtn").addEventListener("click", () => submitMode
 document.getElementById("regenerateImageBtn").addEventListener("click", () => submitModeration("regenerate_image"));
 regenerateTranslationBtn.addEventListener("click", () => submitModeration("regenerate_translation"));
 reviewAgainBtn.addEventListener("click", () => runExtraReviewCycles());
-reviewRoundsInput.addEventListener("input", () => setReviewStatus(t("reviewAgain.idle")));
+reviewRoundsInput.addEventListener("input", () => {
+  setReviewStatus(t("reviewAgain.idle"));
+  markFieldInvalid(reviewRoundsInput, false);
+});
 generateDraftBtn.addEventListener("click", () => generateDraftNow());
 saveProvidersBtn.addEventListener("click", () => saveProviderSettings());
 openTuningBtn.addEventListener("click", () => openTuningDialog());
@@ -10180,6 +11920,7 @@ tuningCancelBtn.addEventListener("click", () => tuningDialog.close());
 savePublishTimeBtn.addEventListener("click", () => savePublishTime());
 resetPublishTimeBtn.addEventListener("click", () => resetPublishTime());
 saveQuotaBtn.addEventListener("click", () => saveLanguageQuota());
+quotaInput.addEventListener("input", () => markFieldInvalid(quotaInput, false));
 resetQuotaBtn.addEventListener("click", () => resetLanguageQuota());
 addTopicBtn.addEventListener("click", () => addTopicRow());
 saveTopicsBtn.addEventListener("click", () => saveTopicPlan());
@@ -10196,6 +11937,7 @@ digestRegenerateImageBtn.addEventListener("click", () => submitDigestAction("reg
 digestRegenerateTranslationBtn.addEventListener("click", () => submitDigestAction("regenerate_translation"));
 digestReviewAgainBtn.addEventListener("click", () => runExtraDigestReviewCycles());
 digestReviewRoundsInput.addEventListener("input", () => {
+  markFieldInvalid(digestReviewRoundsInput, false);
   digestReviewAgainStatus.textContent = t("reviewAgain.idle");
   digestReviewAgainStatus.classList.remove("is-error");
 });
@@ -10267,9 +12009,13 @@ digestEditor = createCorrectionEditor({
   hintKey: "digest.editHint",
   coverHistoryKey: "digest.coverHistory",
   coverHistoryEmptyKey: "digest.coverHistoryEmpty",
-  getMaterial: () => digestWeeks.find((item) => item.week_key === selectedDigestKey) || null,
+  getMaterial: () => selectedDigest(),
   getSelectedId: () => selectedDigestKey,
-  ownerIdOf: (digest) => (digest ? digest.week_key : null),
+  // Two owners' digests of one week are two materials to the form and the
+  // cover state; the gallery is still asked by the week.
+  ownerIdOf: (digest) => (digest ? digestEntityKey(digest) : null),
+  addressOf: (digest) => (digest ? digest.week_key : null),
+  historyNeedsOneOwner: true,
   isBusy: () => digestActionInFlight,
   setBusy: (busy) => setDigestBusy(busy),
   applyHero: applyDigestCover,
@@ -10284,7 +12030,7 @@ digestEditor = createCorrectionEditor({
   async onSaved() {
     await loadDigests();
     await loadPublicWeek(currentWeekKey);
-    if (selectedDigestKey) await loadDigestEvents(selectedDigestKey);
+    if (selectedDigestId) await loadDigestEvents(selectedDigestId);
   },
 });
 digestEditor.bind();
@@ -10338,6 +12084,9 @@ async function bootstrap() {
   await checkAuth();
   consumeAuthFragment();
   consumeInviteParam();
+  // After the session check (it says whether recovery is on) and before the
+  // deep-link test below, which would look for a publication `reset=...`.
+  consumeResetFragment();
   const hash = (location.hash || "").toLowerCase();
   if (hash === "#desk" || hash === "#login") openAuthDialog();
   await loadPublicWeek(requestedWeekKey(), { applyDeepLink: true });
@@ -10352,6 +12101,21 @@ async function bootstrap() {
 // feed and «Доступ» are not here -- one belongs to the reader, the other to the
 // person signed in.
 async function reloadOwnedViews() {
+  // An owner list that failed to load is asked for again, before the views:
+  // the selector would otherwise hold a placeholder for the rest of the
+  // session. Once it is in, the remembered owner is judged against it (and
+  // falls back to the administrator's own desk if it has left).
+  if (isAdmin && !ownerAccountsLoaded) {
+    await loadOwnerAccounts();
+    if (ownerAccountsLoaded) {
+      renderOwnerSelect();
+      applyOwnerScopeToForms();
+    }
+  }
+  // The channel list is the owner's too; it used to keep the previous desk's.
+  // First, before the material: it carries SURFACES_ENABLED, and the channel
+  // panels the desk and the digests open are then drawn knowing the switch.
+  await loadSurfaceAccounts();
   await loadDeskDates();
   await loadPendingDrafts();
   await loadDigests();

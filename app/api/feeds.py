@@ -215,7 +215,8 @@ def _page_response(service: AINewsService, entity_kind: str, entity_key: str, pa
     exception -- for Dzen, which will not take an article a crawler may not read.
     So the page asks to be indexed when Dzen is carrying it and asks not to
     otherwise: for a reader arriving from a messenger the canonical copy is the
-    site's, and a second indexed copy of one text helps nobody.
+    site's, and a second indexed copy of one text helps nobody. Caddy sets no
+    X-Robots-Tag on `/news/*` and `/digest/*`, so this header is the only one.
     """
 
     indexable = service.surfaces.has_live_publication(entity_kind, entity_key, kind="dzen")

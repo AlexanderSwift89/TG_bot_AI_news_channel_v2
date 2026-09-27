@@ -354,7 +354,13 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # the site reads it on load -- a visitor has no session to show.
     # 48: `/en/privacy` with and without the slash -- the policy has an English
     # edition like the offer (2026-09-25).
-    assert counts[frozenset()] == 48
+    # 50: `POST /api/auth/password/forgot` and `/reset`, the self-service
+    # password reset (`moderator-password-recovery-v1`). Anonymous by nature --
+    # the person has forgotten how to sign in -- and guarded by the origin
+    # check, the throttle and the emailed secret instead; their
+    # `password_reset_available` dependency is a switch
+    # (`PASSWORD_RESET_ENABLED`), not a gate, and carries no `_auth` suffix.
+    assert counts[frozenset()] == 50
     assert counts[frozenset({"account_auth"})] == 12
     # 16 = 9 plus the four surface-credential routes, plus the three that change
     # what the console reports as money: repricing the spend ledger, entering a

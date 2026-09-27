@@ -219,13 +219,18 @@ def test_publishing_reports_each_surface_separately(
 def test_scheduling_in_the_past_is_refused(
     admin: TestClient, surface_service: AINewsService, telegram_surface: str, approved_draft
 ) -> None:
+    """The desk's refusal, coded (`form-input-contracts-v1`): it used to be a
+    bare 400 here while the same moment on the desk was 422
+    `publish_time_invalid`. The rest of the window is in `test_request_bounds.py`."""
+
     response = admin.post(
         f"/api/moderation/{approved_draft.draft_id}/surfaces/publish",
         json={"entity_kind": "post", "publish_at": "2020-01-01T09:00"},
         headers=_token(surface_service.settings),
     )
 
-    assert response.status_code == 400
+    assert response.status_code == 422
+    assert response.json()["code"] == "publish_time_invalid"
     assert "future" in response.text
 
 

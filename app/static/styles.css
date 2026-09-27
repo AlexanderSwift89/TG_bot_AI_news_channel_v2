@@ -301,8 +301,16 @@ body {
 .session-bar > .auth-btn { flex: none; }
 .session-bar > select.auth-input { width: auto; flex: 0 1 auto; min-width: 0; max-width: 100%; }
 
+/* Every dialog stays inside what the screen shows and scrolls within itself,
+   never the page under it (guide §7.8). `100vh` first for a browser without
+   `dvh`; `100dvh` is the visible height while a mobile browser's bar is out,
+   where `100vh` hid the last row of actions under the bar. */
 .auth-dialog {
   width: min(420px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  overscroll-behavior: contain;
   padding: 0;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
@@ -379,7 +387,11 @@ body {
   min-width: 0;
 }
 
+/* The wrap is the item that stretches in its grid; the field inside it has
+   to fill it, or it keeps its intrinsic width, narrower than the fields
+   above and below it. */
 .auth-password-wrap .auth-input {
+  width: 100%;
   padding-right: 48px;
 }
 
@@ -967,6 +979,7 @@ textarea:focus, .auth-input:focus {
   font-size: 12px;
   line-height: 1.65;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .prompt-logs {
@@ -1154,6 +1167,15 @@ select.auth-input:disabled {
   font-weight: 600;
 }
 
+/* The title is a login, an address, an IP (an IPv6 one is a single
+   word of 39 characters): a flex item keeps `min-width: auto` and will not
+   shrink below its longest word, which widened the Access tab past a 320 px
+   screen. It breaks anywhere instead (`responsive-forms-v1`). */
+.security-row-title > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .security-meta {
   color: var(--ink-soft);
   font-size: 12px;
@@ -1282,12 +1304,32 @@ select.auth-input:disabled {
   margin-top: 6px;
 }
 
+/* The limit and the rate are two forms side by side while both fit, one
+   under the other on a narrow card; each keeps its field, hint, refusal and
+   buttons together. `.hidden` still wins: it is `!important`. */
 .usage-budget__admin {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 16px 24px;
+  margin-top: 12px;
+}
+
+.usage-budget__form {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  min-width: 0;
+}
+
+.usage-budget__form .auth-input {
+  width: 100%;
+}
+
+.usage-budget__actions {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 10px;
-  margin-top: 12px;
+  gap: 8px;
+  justify-content: flex-end;
 }
 
 /* Чей материал: строка «выберите одного владельца» в выключённой форме и чип
@@ -1327,43 +1369,34 @@ select.auth-input:disabled {
 
 .topic-row-head {
   display: flex;
-  /* The identifier now carries a label and a hint under the input, so the row
-     head aligns on the first line instead of centring on a tall block. */
-  align-items: flex-start;
+  /* The identifier is a line of text beside «Удалить», not a field with a
+     label above it, so the button centres on it. */
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
 
-.topic-slug-field {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.topic-slug-field .auth-input {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 13px;
-}
-
 .topic-row-head .btn {
   flex: 0 0 auto;
-  /* Keeps the button on the baseline of the input, not of the label above it. */
-  margin-top: 22px;
 }
 
-.topic-slug-hint {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--ink-soft);
+/* The identifier a topic is filed under: derived from the Russian name and
+   never typed (OR-4). A new name makes a new topic, and the line says so in
+   the body colour rather than in red -- nothing is wrong. Red is left for an
+   identifier the service would refuse. */
+.topic-slug-note {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.topic-slug-hint.is-error {
-  color: var(--danger, #b3261e);
+.topic-slug-note.is-changed {
+  color: var(--md-sys-color-on-surface);
+  font-weight: 500;
 }
 
-.topic-slug-field .auth-input[aria-invalid="true"] {
-  border-color: var(--danger, #b3261e);
+.topic-slug-note.is-error {
+  color: var(--md-sys-color-error);
 }
 
 .topic-fields {
@@ -1754,6 +1787,9 @@ input.auth-input:disabled {
 
 .surface-name {
   font-weight: 600;
+  /* A channel named without a space still wraps inside its row. */
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .surface-badge {
@@ -1790,6 +1826,7 @@ input.auth-input:disabled {
   color: var(--ink-soft);
   font-size: 12px;
   line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
 .surface-error {
@@ -1797,6 +1834,7 @@ input.auth-input:disabled {
   color: var(--danger, #b3261e);
   font-size: 12px;
   line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
 .surface-counter.is-over,
@@ -1894,8 +1932,6 @@ input.auth-input:disabled {
    the console's dialogs use. */
 .auth-dialog-wide {
   width: min(680px, calc(100vw - 32px));
-  max-height: calc(100vh - 32px);
-  overflow: auto;
 }
 
 #surfaceEditBody {
@@ -3625,6 +3661,18 @@ a:focus-visible, summary:focus-visible, dialog:focus-visible, [tabindex]:focus-v
   box-shadow: inset 0 0 0 1px var(--md-sys-color-primary);
   outline: none;
 }
+/* A refused field (`setFieldError`, guide §7.2). After the focus rule and with
+   a focused variant: the helper moves the focus into the refused field, and
+   the primary focus colour would otherwise repaint the error the moment it is
+   read. Red is a failure here, as guide §2.4 allows. */
+.auth-input[aria-invalid="true"], textarea[aria-invalid="true"] {
+  border-color: var(--md-sys-color-error);
+}
+.auth-input[aria-invalid="true"]:focus-visible, textarea[aria-invalid="true"]:focus-visible {
+  border-color: var(--md-sys-color-error);
+  box-shadow: inset 0 0 0 1px var(--md-sys-color-error);
+}
+.field-error { color: var(--md-sys-color-error); }
 select.auth-input {
   appearance: none;
   padding-right: 40px;
@@ -3877,6 +3925,141 @@ aside.card .buttons, aside.card .notice, aside.card .queue-datebar { background:
 
 /* Progress bars of the surface panels: on the token already; nothing here. */
 
+/* A new password (`moderator-password-policy-v1`, guide §7.2): the rule line
+   under the field, the strength meter and the generator behind a text button.
+   The meter is advice. It is red only below the minimum, the one case the
+   service refuses for certain (guide §2.4); above it the levels wear a
+   neutral tone (weak, fair) and the primary one (good, strong). Written after Stage 4: `.auth-field label` there
+   would make every option of the generator an upper-case field label. */
+.password-rule { overflow-wrap: anywhere; }
+.password-assist { display: grid; gap: 8px; min-width: 0; }
+.password-meter { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.password-meter__bar {
+  flex: 0 0 96px;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+.password-meter__segment {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--md-sys-color-surface-container-highest);
+}
+.password-meter.is-weak .password-meter__segment:nth-child(1),
+.password-meter.is-fair .password-meter__segment:nth-child(-n + 2) { background: var(--md-sys-color-on-surface-variant); }
+.password-meter.is-good .password-meter__segment:nth-child(-n + 3),
+.password-meter.is-strong .password-meter__segment { background: var(--md-sys-color-primary); }
+.password-meter.is-short .password-meter__segment:nth-child(1) { background: var(--md-sys-color-error); }
+.password-meter__text {
+  min-width: 0;
+  font: var(--md-sys-typescale-body-small);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.password-meter.is-short .password-meter__text { color: var(--md-sys-color-error); }
+/* Heard, not seen: the level is spoken when it changes. */
+.password-meter__status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* A text button inside a field: «Сгенерировать пароль», «Скопировать»,
+   «Забыли пароль?». Start-aligned, 44 px tall for a finger. */
+.auth-link {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin: 0;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--md-sys-shape-extra-small);
+  background: transparent;
+  color: var(--md-sys-color-primary);
+  font: var(--md-sys-typescale-label-large);
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.auth-link:hover:not(:disabled) { color: var(--md-sys-color-on-primary-container); }
+.auth-link:focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: 2px; }
+.auth-link:disabled { color: var(--md-sys-color-on-surface-variant); text-decoration: none; cursor: default; }
+.password-generator {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 12px 16px 16px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-medium);
+  background: var(--md-sys-color-surface-container-low);
+}
+.password-generator__presets,
+.password-generator__sets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.password-generator__legend {
+  padding: 0;
+  margin-bottom: 4px;
+  font: var(--md-sys-typescale-label-medium);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.password-generator .password-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-body-medium);
+  letter-spacing: normal;
+  text-transform: none;
+  cursor: pointer;
+}
+.password-generator__custom { display: grid; gap: 4px; min-width: 0; }
+.password-generator__length {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.password-generator .password-generator__length label {
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-body-medium);
+  letter-spacing: normal;
+  text-transform: none;
+}
+.password-generator__length-value { font: var(--md-sys-typescale-label-large); }
+.password-generator__range {
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  accent-color: var(--md-sys-color-primary);
+}
+.password-generator__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.password-generator__status:empty { display: none; }
+/* One option per row on the narrowest phones. */
+@media (max-width: 420px) {
+  .password-generator__presets,
+  .password-generator__sets { flex-direction: column; flex-wrap: nowrap; gap: 0; }
+}
+
 /* Below one column the bar wraps to two or three rows -- brand, language,
    session -- and would keep a third of the screen; it scrolls away with
    the page there and is sticky only where it is one row. */
@@ -3907,19 +4090,76 @@ aside.card .buttons, aside.card .notice, aside.card .queue-datebar { background:
   .queue-datebar-row .queue-date-step { width: 40px; flex: 0 0 40px; }
   .queue-datebar-row input.auth-input { flex: 1 1 136px; min-width: 136px; }
   .queue-datebar-row .queue-date-today { flex: 1 0 auto; width: auto; }
-  /* A topic's identifier and its delete button stack: a full-width button
-     beside the field squeezed the field to a hundred pixels and ran over it. */
+  /* A topic's identifier line and its delete button stack: a full-width
+     button beside the line squeezed it to a hundred pixels. */
   .topic-row-head { flex-direction: column; align-items: stretch; }
-  .topic-row-head .btn { margin-top: 0; }
-  /* iOS Safari zooms into a focused field whose text is under 16 px and
-     leaves the page zoomed; the dense fields of the desktop layout take the
-     body size on a phone. */
+  /* A dialog is a full-screen sheet on a phone (guide §7.8), like the
+     application form of /business/ (`landing.css`): the whole visible height,
+     scrolled inside, the bottom padding clear of the home indicator, the
+     actions stacked at full width with the main one last, at the bottom. No
+     `display` here: a closed dialog stays undrawn. */
+  .auth-dialog {
+    width: 100%;
+    max-width: none;
+    height: 100vh;
+    height: 100dvh;
+    max-height: none;
+    margin: 0;
+    border-radius: 0;
+  }
+  .auth-dialog .auth-box {
+    min-height: 100%;
+    align-content: start;
+    padding: 16px;
+    padding-bottom: calc(24px + env(safe-area-inset-bottom));
+  }
+  .auth-actions { flex-direction: column; align-items: stretch; }
+  .auth-actions .btn, .auth-actions .auth-btn { width: 100%; }
+  /* A date field takes the whole row: at 16 px a whole «дд.мм.гггг, чч:мм»
+     does not fit half of a 375-430 px row. Same weight as the 720 and
+     component rules they override, and later. */
+  .usage-chart-range .usage-chart-field { flex-basis: 100%; }
+  .security-filters .publish-time-unit { flex-basis: 100%; }
+}
+
+/* Fields at 16 px on a touch device and in a narrow window (guide §8).
+   iOS Safari zooms into a focused field whose text is under 16 px and leaves
+   the page zoomed. It decides on the device, not the width: an iPhone held
+   sideways is wider than 680 px and an iPad always is, so the block asks for
+   any coarse pointer as well as a phone width (an iPad with a trackpad has a
+   fine primary pointer but still zooms). Each selector repeats a smaller rule
+   with the same specificity -- the page selector of the journal (12 px), the
+   chart range and the rate form (13 px), the date bar (14 px), the edit text
+   (13 px) -- and the block stands last, after Stage 4, so it wins. The page
+   never forbids zoom: the viewport has no `user-scalable`/`maximum-scale`
+   (`tests/test_responsive_forms_ui.py`). */
+@media (any-pointer: coarse), (max-width: 680px) {
   .auth-input,
   select.auth-input,
+  textarea,
   .queue-datebar-row input.auth-input,
   .usage-chart-field .auth-input,
-  .topic-slug-field .auth-input,
+  .usage-pager-size .auth-input,
   .edit-field textarea.edit-body { font-size: 16px; }
+  /* iOS centres the value of a date field; it reads as a label there. */
+  input[type="date"].auth-input::-webkit-date-and-time-value,
+  input[type="datetime-local"].auth-input::-webkit-date-and-time-value { text-align: start; }
+}
+
+/* Targets of 44 px for a finger (guide §7.1, §9). The mouse keeps Material's
+   40 px: this asks for a coarse primary pointer, not a narrow window. The
+   date bar's field grows with its arrows and «Сегодня», so the row stays one
+   height. An older rule that shrinks a button at a higher specificity than
+   `.btn` beats this block wherever it stands, so it is repeated here selector
+   for selector: «Текущий» of the spend tab (`min-height: 0` at ≤680 px) was
+   22 px tall on a phone. */
+@media (pointer: coarse) {
+  .btn, .auth-btn { min-height: 44px; }
+  .week-nav .usage-current-btn { min-height: 44px; }
+  .usage-chip, .usage-chip.btn { min-height: 44px; }
+  .queue-datebar-row input.auth-input { min-height: 44px; }
+  .queue-datebar-row .queue-date-today { min-height: 44px; }
+  .queue-datebar-row .queue-date-step { min-height: 44px; min-width: 44px; width: 44px; flex-basis: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

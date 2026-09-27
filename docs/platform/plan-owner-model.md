@@ -239,7 +239,7 @@ _tick_for_owner(owner, now_local, allow_generation):
 | A | 200; site-actions → 403 | 200; `publish` → 403 | 200 | 200 | своё, остаток | свои | 200 |
 | admin (own) | листинги без A | — | без A | — | своё + `by_actor` | свои | — |
 | admin `?owner=A` | 200; `publish` → 409 `site_not_allowed` | 200; 409 | 200 | 200 | A + бюджет | A | 200 |
-| admin `?owner=all` | листинги с чипом владельца | — | все | — | всё | 422 `owner_required` на POST | все |
+| admin `?owner=all` | листинги с чипом владельца | листинги; действия и изображения дайджеста — 422 `owner_required` | список каналов (`GET`/`POST /api/surfaces`) — 422 `owner_required`; состояние каналов материала — все | — | расходы — всё; бюджет — 422 `owner_required` | 422 `owner_required` на `GET` и `POST` | все |
 | токен | как admin own | | | | 403 (как сегодня) | own | |
 
 ### 8.2 Планировщик (`tests/test_owner_scheduler.py`, `now=` как в `test_scheduler_tick.py`)

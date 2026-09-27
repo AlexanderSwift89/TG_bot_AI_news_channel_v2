@@ -23,6 +23,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from app.auth_challenges import SEND_CEILING_WINDOW
 from app.config import Settings
 from app.db import Database
 from app.time_utils import utc_now_naive
@@ -102,6 +103,13 @@ EVENT_LEAD_DELETED = "lead_deleted"
 # Whether the «Для бизнеса» page is shown to visitors: a publication decision
 # of the administrator, journaled like the other switches of the site.
 EVENT_LANDING_TOGGLED = "landing_toggled"
+# Password recovery (`moderator-password-recovery-v1`): one row per request for
+# a link -- whatever the identifier matched, so the journal is the throttle's
+# counter -- one per completed reset by link, and one per reset the operator
+# made on the server (`python -m app.manage_moderator reset-password`).
+EVENT_PASSWORD_RESET_REQUESTED = "password_reset_requested"
+EVENT_PASSWORD_RESET_COMPLETED = "password_reset_completed"
+EVENT_PASSWORD_RESET_BY_OPERATOR = "password_reset_by_operator"
 
 EVENT_TYPES: tuple[str, ...] = (
     EVENT_LOGIN_SUCCEEDED,
@@ -147,6 +155,9 @@ EVENT_TYPES: tuple[str, ...] = (
     EVENT_LEAD_UPDATED,
     EVENT_LEAD_DELETED,
     EVENT_LANDING_TOGGLED,
+    EVENT_PASSWORD_RESET_REQUESTED,
+    EVENT_PASSWORD_RESET_COMPLETED,
+    EVENT_PASSWORD_RESET_BY_OPERATOR,
 )
 
 # `runtime_settings` key holding the last purge moment, so retention runs at most
@@ -388,6 +399,36 @@ def public_post_throttle(db: Database, settings: Settings, event_type: str, ip: 
     return _retry_after_seconds(oldest, now, settings)
 
 
+def registration_throttled(
+    db: Database, settings: Settings, ip: str | None, login: str | None
+) -> bool:
+    """Whether this address or this login has spent its window on registrations.
+
+    Every outcome of `account_registered` counts -- a new account, a restart of
+    an unfinished one and a refusal on a taken login alike. A refused restart
+    that wrote nothing let anyone who knew a pending registration's login and
+    address guess its password without end (`409` wrong, `202` right). The
+    login bucket stops the same guessing from rotating addresses, as the
+    sign-in throttle does.
+    """
+
+    window_start = (
+        utc_now_naive() - timedelta(minutes=settings.login_attempt_window_minutes)
+    ).isoformat()
+    for bucket_ip, bucket_login in ((ip, None), (None, login)):
+        if not bucket_ip and not bucket_login:
+            continue
+        attempts = db.count_security_events(
+            EVENT_ACCOUNT_REGISTERED,
+            window_start,
+            ip=bucket_ip,
+            login_attempted=bucket_login,
+        )
+        if attempts >= settings.login_attempt_limit:
+            return True
+    return False
+
+
 def purge_if_due(db: Database, settings: Settings) -> dict[str, int] | None:
     """Drop journal rows and dead sessions past their retention, at most hourly.
 
@@ -414,9 +455,12 @@ def purge_if_due(db: Database, settings: Settings) -> dict[str, int] | None:
         now - timedelta(days=settings.session_history_retention_days)
     ).isoformat()
     removed_sessions = db.delete_expired_sessions(session_cutoff)
-    # Spent and expired codes are dead weight the moment they lapse; they do not
-    # need the journal's retention window.
-    removed_challenges = db.delete_expired_challenges(now.isoformat())
+    # Spent and expired codes do not need the journal's retention window, but
+    # the send ceilings count them: a day of them stays, or this hourly purge
+    # would reset the daily ceiling on address codes.
+    removed_challenges = db.delete_expired_challenges(
+        now.isoformat(), created_before=(now - SEND_CEILING_WINDOW).isoformat()
+    )
     removed_states = db.delete_expired_oauth_states(now.isoformat())
     # Applications from the landing page (`presale-landing-leads-v1`): the
     # contact by its own window, counted from the last time the person wrote;

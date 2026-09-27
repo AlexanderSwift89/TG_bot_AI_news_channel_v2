@@ -17,6 +17,13 @@ must carry over untouched. Counts that are expected to change -- how many rows
 still have no owner, how many settings the new table holds -- are printed as
 "changed" and do not fail the check, because that is what the migration is for.
 
+One move of a preserved count is not a loss: `None -> 0`, a table the release
+creates, absent on the older side and still empty after the first start. It is
+printed as "introduced". That lets a new table enter PRESERVED in the release
+that brings it, instead of waiting a release in CHANGING with nobody guarding
+its rows; any other move -- rows appearing in a table the older side did not
+have, a table that disappeared -- is still reported.
+
 Standard library only, and nothing from `app`: it is uploaded to the VM with
 the other operations scripts and run by the host's `python3`, against a file
 the container owns and the current code may not be able to open yet.
@@ -56,6 +63,11 @@ PRESERVED: tuple[tuple[str, str], ...] = (
     ("runtime_settings", "SELECT COUNT(*) FROM runtime_settings"),
     ("security_events", "SELECT COUNT(*) FROM security_events"),
     ("usage_rates", "SELECT COUNT(*) FROM usage_rates"),
+    # Applications from the landing page (presale-landing-leads-v1): the only
+    # place their personal data lives, so a moved count is a lost application.
+    # The release that created the table counted it in CHANGING; it is preserved
+    # from the next one on, as that release promised.
+    ("leads", "SELECT COUNT(*) FROM leads"),
     ("latest_post_date", "SELECT MAX(post_date) FROM published_posts"),
     ("latest_publication_at", "SELECT MAX(created_at) FROM published_posts"),
 )
@@ -76,10 +88,6 @@ CHANGING: tuple[tuple[str, str], ...] = (
     ),
     ("surface_accounts_ownerless", "SELECT COUNT(*) FROM surface_accounts WHERE owner_account_id IS NULL"),
     ("generation_usage_ownerless", "SELECT COUNT(*) FROM generation_usage WHERE account_id IS NULL"),
-    # Introduced by presale-landing-leads-v1 as an additive table: `None` on the
-    # pre-deploy backup, `0` after the first start of the new image. It moves to
-    # PRESERVED in the release that follows, once rows exist to lose.
-    ("leads", "SELECT COUNT(*) FROM leads"),
 )
 
 
@@ -110,17 +118,41 @@ def counters(path: Path) -> dict[str, object]:
         conn.close()
 
 
-def compare(before: dict[str, object], after: dict[str, object]) -> list[str]:
-    """Lines describing every preserved counter that moved. Empty means nothing lost."""
+def _introduced(was: object, now: object) -> bool:
+    """A table the release creates: absent on the older side, empty after."""
 
+    return was is None and now == 0
+
+
+def _preserved_moves(before: dict[str, object], after: dict[str, object]) -> list[tuple[str, object, object]]:
     before_preserved = dict(before.get("preserved", {}))  # type: ignore[arg-type]
     after_preserved = dict(after.get("preserved", {}))  # type: ignore[arg-type]
-    problems = []
+    moves = []
     for name in sorted(set(before_preserved) | set(after_preserved)):
         was, now = before_preserved.get(name), after_preserved.get(name)
         if was != now:
-            problems.append(f"{name}: {was} -> {now}")
-    return problems
+            moves.append((name, was, now))
+    return moves
+
+
+def compare(before: dict[str, object], after: dict[str, object]) -> list[str]:
+    """Lines describing every preserved counter that moved. Empty means nothing lost."""
+
+    return [
+        f"{name}: {was} -> {now}"
+        for name, was, now in _preserved_moves(before, after)
+        if not _introduced(was, now)
+    ]
+
+
+def introduced(before: dict[str, object], after: dict[str, object]) -> list[str]:
+    """Lines naming every preserved counter whose table this release introduced."""
+
+    return [
+        f"{name}: {was} -> {now}"
+        for name, was, now in _preserved_moves(before, after)
+        if _introduced(was, now)
+    ]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -155,6 +187,11 @@ def main(argv: list[str] | None = None) -> int:
         print("\nchanged as expected:", file=sys.stderr)
         for name, (was, value) in sorted(changed.items()):
             print(f"  {name}: {was} -> {value}", file=sys.stderr)
+    new_tables = introduced(before, now)
+    if new_tables:
+        print("\nintroduced:", file=sys.stderr)
+        for line in new_tables:
+            print(f"  {line}", file=sys.stderr)
     if problems:
         print("\nLOST OR REWRITTEN:", file=sys.stderr)
         for line in problems:

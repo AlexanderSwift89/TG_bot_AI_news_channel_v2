@@ -976,10 +976,13 @@ class Database:
     def find_account_by_login(self, login: str) -> sqlite3.Row | None:
         # `login` is declared COLLATE NOCASE, so this comparison is already
         # case-insensitive; callers normalize to lower case on write anyway.
-        return self.conn.execute(
-            "SELECT * FROM moderator_accounts WHERE login = ?",
-            (login,),
-        ).fetchone()
+        # Locked like the writers: the password reset calls it off the request,
+        # and so does every sign-in (`tests/test_account_writers_lock.py`).
+        with self.lock:
+            return self.conn.execute(
+                "SELECT * FROM moderator_accounts WHERE login = ?",
+                (login,),
+            ).fetchone()
 
     def find_account_by_email(self, email: str) -> sqlite3.Row | None:
         """Учётная запись с этим адресом, если она есть.
@@ -994,11 +997,33 @@ class Database:
             (email,),
         ).fetchone()
 
+    def list_accounts_by_email(self, email: str, limit: int | None = None) -> list[sqlite3.Row]:
+        """The accounts that use this address, oldest first, at most `limit`.
+
+        The address is not unique -- the column has no index, and making it
+        unique is a schema change -- so a password reset requested by address
+        has to consider every holder rather than an arbitrary one. It reads
+        them all and caps the ones it mails (`app.password_reset`): a cap here
+        would count holders no link may serve.
+        """
+
+        with self.lock:
+            return self.conn.execute(
+                """
+                SELECT * FROM moderator_accounts
+                WHERE lower(email) = lower(?)
+                ORDER BY created_at ASC, login ASC
+                LIMIT ?
+                """,
+                (email, -1 if limit is None else limit),
+            ).fetchall()
+
     def find_account(self, account_id: str) -> sqlite3.Row | None:
-        return self.conn.execute(
-            "SELECT * FROM moderator_accounts WHERE account_id = ?",
-            (account_id,),
-        ).fetchone()
+        with self.lock:
+            return self.conn.execute(
+                "SELECT * FROM moderator_accounts WHERE account_id = ?",
+                (account_id,),
+            ).fetchone()
 
     def list_accounts(self) -> list[sqlite3.Row]:
         return self.conn.execute(
@@ -1283,10 +1308,13 @@ class Database:
         ).fetchone()
 
     def list_identities(self, account_id: str) -> list:
-        return self.conn.execute(
-            "SELECT * FROM moderator_identities WHERE account_id = ? ORDER BY linked_at ASC",
-            (account_id,),
-        ).fetchall()
+        # Locked: a password reset reads it from an HTTP thread and the operator
+        # CLI next to the running service (`tests/test_account_writers_lock.py`).
+        with self.lock:
+            return self.conn.execute(
+                "SELECT * FROM moderator_identities WHERE account_id = ? ORDER BY linked_at ASC",
+                (account_id,),
+            ).fetchall()
 
     def touch_identity_login(self, identity_id: int) -> None:
         with self.lock:
@@ -1359,6 +1387,23 @@ class Database:
             self.conn.commit()
             return row if cursor.rowcount == 1 else None
 
+    def delete_account_oauth_states(self, account_id: str) -> int:
+        """Drop every handshake an account has in flight.
+
+        A link handshake carries the account it was started for; its callback
+        needs no session and no password. A password reset calls this so a
+        handshake parked by whoever held the old password cannot link a way
+        back in after it.
+        """
+
+        with self.lock:
+            cursor = self.conn.execute(
+                "DELETE FROM oauth_states WHERE account_id = ?",
+                (account_id,),
+            )
+            self.conn.commit()
+            return int(cursor.rowcount)
+
     def delete_expired_oauth_states(self, before: str) -> int:
         cursor = self.conn.execute(
             "DELETE FROM oauth_states WHERE expires_at <= ?",
@@ -1411,22 +1456,28 @@ class Database:
             )
             self.conn.commit()
 
+    # The readers below are locked as well: the password reset mints its link
+    # in a background task after the response, on a pool thread holding no lock
+    # of its own, and `issue_challenge` reads the send limits before it writes.
+
     def find_challenge(self, challenge_id: str):
-        return self.conn.execute(
-            "SELECT * FROM auth_challenges WHERE challenge_id = ?",
-            (challenge_id,),
-        ).fetchone()
+        with self.lock:
+            return self.conn.execute(
+                "SELECT * FROM auth_challenges WHERE challenge_id = ?",
+                (challenge_id,),
+            ).fetchone()
 
     def latest_live_challenge(self, account_id: str, purpose: str, now: str):
-        return self.conn.execute(
-            """
-            SELECT * FROM auth_challenges
-            WHERE account_id = ? AND purpose = ? AND consumed_at IS NULL AND expires_at > ?
-            ORDER BY created_at DESC
-            LIMIT 1
-            """,
-            (account_id, purpose, now),
-        ).fetchone()
+        with self.lock:
+            return self.conn.execute(
+                """
+                SELECT * FROM auth_challenges
+                WHERE account_id = ? AND purpose = ? AND consumed_at IS NULL AND expires_at > ?
+                ORDER BY created_at DESC
+                LIMIT 1
+                """,
+                (account_id, purpose, now),
+            ).fetchone()
 
     def consume_challenge(self, challenge_id: str, reason: str) -> bool:
         """Spend a challenge exactly once.
@@ -1506,19 +1557,26 @@ class Database:
             return int(row["attempts"]) if row is not None else 0
 
     def count_challenges_since(self, account_id: str, purpose: str, since: str) -> int:
-        row = self.conn.execute(
-            """
-            SELECT COUNT(*) AS total FROM auth_challenges
-            WHERE account_id = ? AND purpose = ? AND created_at >= ?
-            """,
-            (account_id, purpose, since),
-        ).fetchone()
+        with self.lock:
+            row = self.conn.execute(
+                """
+                SELECT COUNT(*) AS total FROM auth_challenges
+                WHERE account_id = ? AND purpose = ? AND created_at >= ?
+                """,
+                (account_id, purpose, since),
+            ).fetchone()
         return int(row["total"])
 
-    def delete_expired_challenges(self, before: str) -> int:
+    def delete_expired_challenges(self, before: str, created_before: str | None = None) -> int:
+        """Drop expired codes; with `created_before`, only those created earlier.
+
+        The send ceilings count rows of this table, so the purge keeps a
+        ceiling's window of them even after they expire.
+        """
+
         cursor = self.conn.execute(
-            "DELETE FROM auth_challenges WHERE expires_at <= ?",
-            (before,),
+            "DELETE FROM auth_challenges WHERE expires_at <= ? AND created_at < ?",
+            (before, created_before if created_before is not None else before),
         )
         self.conn.commit()
         return int(cursor.rowcount)

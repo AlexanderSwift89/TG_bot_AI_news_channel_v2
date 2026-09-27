@@ -132,10 +132,13 @@ def test_login_session_allows_moderation_without_token(settings, service, sample
 def test_session_endpoint_reports_guest_then_moderator(settings, service, sign_in) -> None:
     client = TestClient(build_app(settings=settings, service=service))
 
-    # The guest shape is unchanged: the public page reads it on every load.
+    # The guest shape: the public page reads it on every load. `password_reset`
+    # tells the sign-in dialog whether «Забыли пароль?» exists
+    # (`moderator-password-recovery-v1`); off unless PASSWORD_RESET_ENABLED.
     assert client.get("/api/auth/session").json() == {
         "authenticated": False,
         "role": "guest",
+        "password_reset": False,
     }
     login = sign_in(client, settings.moderator_login, settings.moderator_password)
     assert login.status_code == 200
@@ -155,6 +158,7 @@ def test_session_endpoint_reports_guest_then_moderator(settings, service, sign_i
     assert client.get("/api/auth/session").json() == {
         "authenticated": False,
         "role": "guest",
+        "password_reset": False,
     }
 
 

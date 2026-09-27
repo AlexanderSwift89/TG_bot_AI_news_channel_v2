@@ -203,6 +203,7 @@ def test_a_weak_new_password_is_refused(client, email_outbox, settings) -> None:
     )
 
     assert refused.status_code == 422
+    assert refused.json()["code"] == "password_too_short"
 
 
 def test_a_confirmed_change_applies_and_ends_other_sessions(settings, service, email_outbox, sign_in) -> None:

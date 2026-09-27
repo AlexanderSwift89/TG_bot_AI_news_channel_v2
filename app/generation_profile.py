@@ -25,6 +25,7 @@ owns storage.
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -737,7 +738,18 @@ def _clean_number(value: Any, spec: ParameterSpec, *, name: str, provider: str) 
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"пресет «{name}»: параметр «{spec.label_ru}» должен быть числом")
-    if spec.kind == "int" and not float(value).is_integer():
+    # Raw JSON carries NaN, Infinity and integers of any length. NaN passes every
+    # bound below (each comparison is false) and cannot be sent back as JSON;
+    # an integer too long for a float raises OverflowError, which is a 500.
+    try:
+        as_float = float(value)
+    except OverflowError:
+        as_float = math.inf
+    if not math.isfinite(as_float):
+        raise ValueError(
+            f"пресет «{name}»: параметр «{spec.label_ru}» должен быть конечным числом"
+        )
+    if spec.kind == "int" and not as_float.is_integer():
         raise ValueError(f"пресет «{name}»: параметр «{spec.label_ru}» должен быть целым числом")
     number: float | int = int(value) if spec.kind == "int" else float(value)
     low = spec.minimum_for(provider)

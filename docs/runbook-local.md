@@ -490,10 +490,12 @@ fallback ran, the credit is `Local`.
 1. Sign in and open the **Тематики** tab: the topic catalogue on the left, the
    Monday-Friday schedule on the right.
 2. Rename a topic, edit its keywords, or press `Добавить тему`. The identifier is
-   proposed by transliterating the Russian name but is the moderator's to set: the
-   field stays editable until the topic is saved, with its constraints spelled out
-   underneath. Editing it by hand stops it from following the name. Once saved it is
-   immutable -- material is filed under it.
+   not a field but a line of text next to «Удалить»: the console derives it from the
+   Russian name. A new Russian name for a saved topic is a new topic with a new
+   identifier («Новое название — новая тема…»), the weekdays follow it, and the old
+   topic's material stays filed under the old identifier (decision 13, change
+   `topic-rename-new-entity-v1`). Typing the saved name back before saving restores
+   the saved identifier; editing only the English name or the keywords keeps it.
 3. Keywords decide which sources a post may cite: material that never mentions the
    topic is not used. When a day holds fewer such items than
    `TOPIC_SELECTION_MIN_ITEMS`, the pool is topped up to that floor only, and only
@@ -514,8 +516,10 @@ curl -sS -X POST "$BASE_URL/api/moderation/topics"   -H "X-Moderator-Token: $MOD
 The plan is stored in `runtime_settings` under the `topic_plan` key and survives a
 restart. A saved revision governs every following week until the moderator edits
 it — topics never need weekly re-approval. A change applies to the next generation
-run: material already created keeps the topic and labels frozen into its
-`metadata_json`, so renaming a topic never rewrites the archive.
+run: material already created keeps the topic, labels and keywords frozen into its
+`metadata_json`, so renaming a topic never rewrites the archive. Regenerating,
+reviewing or re-covering an existing draft runs under that draft's rubric (rule:
+`topic-rename-new-entity-v1/design.md`).
 
 Until anything is saved the plan is derived from `DAILY_TOPICS` and
 `TOPIC_KEYWORDS`, and the service behaves exactly as before. `Вернуть из
@@ -1206,10 +1210,12 @@ and editing `.env` no longer changes the password.
 Generate a password hash with:
 
 ```bash
-python -m scripts.manage_moderator hash-password
+python -m app.manage_moderator hash-password
 ```
 
-In the container: `docker compose exec api python -m scripts.manage_moderator hash-password`.
+In the container of the local `docker-compose.yml`: `docker compose exec api python -m
+app.manage_moderator hash-password`. On the production VM the command names the production
+compose file: `docs/deployment/deployment-guide.ru.md`, «Доступ, аудит и восстановление».
 The password is read from the terminal or stdin, never from command-line arguments -- those are
 visible in `ps` and land in shell history.
 
@@ -1225,9 +1231,21 @@ gate: an administrator sees every call and the by-initiator block, a moderator o
 they started by hand; `X-Moderator-Token` gets `403`. Repricing
 (`POST /api/moderation/usage/reprice`) is admin-only and journalled as `usage_repriced`.
 
-**If nobody can sign in:** `X-Moderator-Token` still reaches the operations endpoints;
-`MODERATOR_BOOTSTRAP_RESET=true` re-seeds the account from `.env` at startup (refused in
-production); `python -m scripts.manage_moderator` works directly against the database file.
+**A forgotten password, locally.** Set `PASSWORD_RESET_ENABLED=true` in `.env` and restart:
+the sign-in dialog shows «Забыли пароль?» (`GET /api/auth/session` reports
+`"password_reset": true`). Ask for a link by login or address of a non-administrator account with
+a confirmed address; with the local mail sender the message, and the
+`{FRONTEND_BASE_URL}/#reset=<id>.<secret>` link in it, is printed in the service's terminal
+(never in production). Open the link in the browser: the dialog opens on «Новый пароль»; after
+saving, every session of the account is ended and you sign in with the new password.
+
+**If nobody can sign in** (the full ladder: `docs/deployment/06-access-manual-setup.ru.md` §8):
+`python -m app.manage_moderator reset-password --login <login>` sets a new password on an existing
+account -- the administrator's only way back -- and ends its sessions (in the local container:
+`docker compose exec api python -m app.manage_moderator reset-password --login <login>`);
+`X-Moderator-Token` still reaches the operations endpoints; `MODERATOR_BOOTSTRAP_RESET=true`
+re-seeds the account from `.env` at startup (refused in production) with the hash that
+`python -m app.manage_moderator hash-password` prints.
 
 Cookies issued by the previous format are not accepted, so everyone signs in once more after
 deploying this. Behind a reverse proxy `TRUSTED_PROXY_IPS` is required.

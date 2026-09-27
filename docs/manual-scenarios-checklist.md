@@ -9,6 +9,9 @@
   Как их исполнить по шагам и чем закрыть переход — `docs/platform/01-acceptance.md`.
 - **Приёмка предпродажи** — набор M-L01…M-L08 (в конце файла). Статус: **не начата**. Исполняется
   на релизах R2 и R3 change `presale-landing-leads-v1`; порядок — `deployment-guide.ru.md` §7.1.
+- **Приёмка восстановления и правила пароля** — набор M-A01…M-A05 (в конце файла). Статус: **не
+  начата**. Changes `moderator-password-recovery-v1` и `moderator-password-policy-v1` (OR-8, OR-9):
+  стенд, затем прод после R1 и включения флага (`deployment-guide.ru.md` §13).
 - **Приёмка Stage 1** — 33 сценария ниже (по-английски, как написаны). Статус: pending manual
   execution; исполняется в Stage 1.2 (решение владельца, `openspec/specs/product-decisions.md`).
 
@@ -60,8 +63,8 @@
 
 | # | Сценарий | Среда | Время | Закрывает |
 |---|---|---|---|---|
-| M-P01 | Модератор от заявки до первого поста: регистрация → заявка → выдача роли → свой канал MAX → «Автовыпуск по расписанию» → одобренный день уходит в его канал | стенд, затем прод с каналом пилота | 60 мин | решения 6–8, `owner-surfaces-v1` |
-| M-P02 | Изоляция в двух браузерах: администратор и модератор одновременно; стол, дайджест, «Тематики», «Расходы» и «Контроль выпуска» у каждого свои; чужой `draft_id` в адресе → 404 | стенд | 40 мин | I-1, матрица `tests/test_owner_isolation.py` |
+| M-P01 | Модератор от заявки до первого поста: регистрация → заявка → «Выдать права модератора» (одна кнопка в строке гостя; в строке модератора после этого — «Снять права модератора») → свой канал MAX → «Автовыпуск по расписанию» → одобренный день уходит в его канал | стенд, затем прод с каналом пилота | 60 мин | решения 6–8, `owner-surfaces-v1`, `admin-rights-owner-overview-v1` |
+| M-P02 | Изоляция в двух браузерах: администратор и модератор одновременно; стол, дайджест, «Тематики», «Расходы» и «Контроль выпуска» у каждого свои; чужой `draft_id` в адресе → 404; при «Все владельцы (обзор)» нет тоста и нет запросов карточек одного владельца, действия выключены с подсказкой | стенд | 40 мин | I-1, матрица `tests/test_owner_isolation.py`, `admin-rights-owner-overview-v1` |
 | M-P03 | Витрина: у модератора нет кнопок публикации на сайт; администратор с `?owner=` получает `site_not_allowed`; `ainewsdesk.ru` не изменился | стенд + чтение прода | 25 мин | I-2, решение 7 |
 | M-P04 | Бюджет: лимит 300 ₽ модератору, расход до исчерпания → генерация отклонена с сообщением, остаток и «не переведено в рубли» видны в карточке | стенд | 35 мин | `owner-budget-v1` |
 | M-P05 | Воскресный дайджест модератора: из его одобренных постов недели, ключ `digest_id` с суффиксом, публикация на сайт недоступна | стенд | 30 мин | `owner-digest-v1` |
@@ -393,12 +396,12 @@ The pytest command is a focused automated baseline (including offline demo / RSS
      curl -sS "$BASE_URL/api/moderation/topics" -H "X-Moderator-Token: $MODERATOR_TOKEN"
      ```
      Verify `is_custom` is `false` on an untouched service and that the schedule matches `DAILY_TOPICS` — the default must reproduce the previous behaviour exactly.
-  2. Rename a topic, edit its keywords, add a new one, assign it to a weekday, and save. Verify the identifier is proposed from the Russian name, stops following it once typed by hand, and is shown read-only after saving.
-  2a. Type an invalid identifier (Cyrillic, one character, `weekly_digest`, one already in the catalogue). Verify the hint under the field names the specific problem, the field is marked invalid, and **Сохранить план** refuses with a toast instead of a `422`.
-  2b. Put the caret in the middle of an identifier and type. Verify the caret stays where it was and the value is normalised to lowercase when the field loses focus.
+  2. Rename a topic, edit its keywords, add a new one, assign it to a weekday, and save. Verify the identifier is not a field but a line of text next to «Удалить», derived from the Russian name as you type it. Verify that a new Russian name for a saved topic shows a new identifier with «Новое название — новая тема…», that the weekdays pointing at the old identifier follow to the new one, and that editing only the English name or the keywords leaves the identifier alone (`topic-rename-new-entity-v1`).
+  2a. Type the saved Russian name back before saving and verify the saved identifier returns (no new topic). Name a topic `Weekly digest`, give two topics names that transliterate alike, and give one a name of 80 characters: verify every derived identifier is unique, never `weekly_digest`, at most 40 characters, and that the tab does not hang.
+  2b. After saving a rename, verify `GET /api/moderation/topics` lists the new identifier and not the old one, while drafts generated earlier still carry the old `topic`, names and keywords in `metadata_json`.
   3. Generate a draft for that weekday. Verify the material card names the new topic and that the prompt log (`topic_selection`) carries the topic *name* and its keywords — not the slug.
   3a. Add a topic whose name also reads like a headline (`ИИ в городской среде`), assign it to a weekday and generate a draft with a live text LLM. Verify the card title names the rubric exactly once: `ИИ в городской среде: <факт или вопрос>`, never `ИИ в городской среде: Технологии: ИИ в городской среде`. If the provider answered with the echo, the prompt log for `post_summary` shows it and the stored `body_ru` shows the repaired first line — that is the pass, not a failure.
-  4. Rename that topic again and re-open the already generated draft. Verify its card still shows the old name: a plan change applies to the next generation, never to the archive.
+  4. Rename that topic again and re-open the already generated draft. Verify its card still shows the old name: a plan change applies to the next generation, never to the archive. Press **Перегенерировать** and **Обложка** on that old draft and verify the new version keeps its topic, names and keywords (`topic_keywords_json`), and that the cover prompt in the prompt log names the topic rather than its identifier. Then change only the keywords of a topic still in the plan under the same Russian name, regenerate one of its drafts, and verify the fresh keywords are used.
   5. Restart the service and verify the plan survived (`GET /api/moderation/topics`, `is_custom` is `true` with `updated_by`/`updated_at` set).
   6. Wait for (or simulate) the following week and verify the same plan is still in effect with no confirmation asked of the moderator.
   7. Try to delete a topic that a weekday still points at. Verify the console refuses and names the weekday, and that a direct `POST` with such a plan returns `422`.
@@ -536,3 +539,26 @@ Change `presale-landing-leads-v1`. Признак успеха — наблюд�
 | M-L07 | | | | |
 | M-L08 | | | | |
 | M-L09 | | | | |
+
+## Приёмка восстановления и правила пароля — набор M-A01…M-A05
+
+Changes `moderator-password-recovery-v1` и `moderator-password-policy-v1`; лестница восстановления —
+`docs/deployment/06-access-manual-setup.ru.md` §8, включение флага — `deployment-guide.ru.md` §13.
+На проде сбрасывается только тестовая учётная запись не-администратора; пароль администратора и
+учётную запись пилота на проде не трогать.
+
+| # | Сценарий | Среда | Признак успеха |
+|---|---|---|---|
+| M-A01 | Флаг выключен: открыть окно входа, `GET /api/auth/session`, `POST /api/auth/password/forgot` с пустым телом; на ВМ — `reset-password --help` в полной продовой форме команды | прод, сразу после R1 | «Забыли пароль?» нет; `"password_reset": false`; `404`; справка команды печатается внутри образа |
+| M-A02 | Сброс по ссылке: «Забыли пароль?» по логину, затем по почте; открыть ссылку из письма; ввести пароль с логином, затем пароль по правилу; во втором браузере до этого открыт сеанс той же записи с привязанным Yandex ID; открыть ту же ссылку ещё раз | стенд (`PASSWORD_RESET_ENABLED=true`, локальная почта), затем прод после включения флага — тестовая запись | одно нейтральное сообщение и таймер 60 с; в письме логин, ссылка `/#reset=…` и срок; шаг «Новый пароль», отказ «с логином» — строкой под полем, ссылка жива; после сохранения — режим входа с логином и «Пароль изменён, все сеансы завершены», сеанс во втором браузере закрыт, привязка Yandex ID снята; повтор ссылки — «Ссылка устарела или уже использована»; в DevTools в запросах `mc.yandex.ru` нет `reset=`; в журнале — `password_reset_requested` и `password_reset_completed` без секрета |
+| M-A03 | Администратор: «Забыли пароль?» по логину администратора и по `ADMIN_EMAIL`; на стенде — `reset-password --login <администратор>` со слабым паролем, затем с паролем по правилу; с неизвестным логином | стенд; на проде — только запрос по логину администратора | ответ тот же, письма нет, в журнале причина `admin_excluded`; слабый пароль и неизвестный логин — ненулевой код выхода, ничего не изменено; сброс — сеансы администратора завершены, в журнале `password_reset_by_operator`, уведомление на адрес; вход — с кодом на `ADMIN_EMAIL` |
+| M-A04 | Правило и генератор: регистрация, принятие приглашения, смена пароля в «Доступе», новый пароль по ссылке — на RU и EN, на 390 и 320 px; «Сгенерировать пароль» на каждом уровне и на «Своей» без наборов; «Скопировать»; пароли `passwordpassword`, с логином, с пробелом в конце | стенд | у каждого поля — строка правила, индикатор (красный только ниже 12 символов), генератор даёт пароль выбранной длины без похожих символов и показывает его открытым; «Скопировать» пишет итог в строку генератора; каждый отказ — строкой под полем на языке интерфейса, не английским текстом сервера; у полей «Доступа» — кнопки показа, после очистки формы пароль снова скрыт |
+| M-A05 | Незавершённая регистрация и приглашение: зарегистрироваться, не вводить код, повторить регистрацию с теми же логином, почтой и паролем, затем с другим паролем; администратор повторяет приглашение учётной записи, у которой уже есть пароль | стенд | повтор — новый код, прежний отвергается; другой пароль — тот же `409`, что у занятого логина, письма нет, код жив; повтор приглашения — отказ `409` без письма |
+
+| Сценарий | Дата | Кто | Результат | Доказательство |
+|---|---|---|---|---|
+| M-A01 | | | | |
+| M-A02 | | | | |
+| M-A03 | | | | |
+| M-A04 | | | | |
+| M-A05 | | | | |
