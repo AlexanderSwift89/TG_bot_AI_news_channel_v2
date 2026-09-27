@@ -1919,6 +1919,27 @@ input.auth-input:disabled {
   font-size: 13px;
 }
 
+/* The link of a channel showcase in its dialog (channel-showcase-v1): a line
+   of text, not a field, so a long address wraps at 320 px instead of
+   scrolling inside an input; one tap selects all of it for a manual copy.
+   «Скопировать» and «Открыть витрину» are the text buttons of a field
+   (`.auth-link`, guide §7.1) under it. */
+.channel-showcase-url {
+  margin: 0;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.channel-showcase-url:empty { display: none; }
+.channel-showcase-link-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 16px;
+}
+
 /* The generated credential inputs are grid items of `.auth-box` only
    indirectly -- they sit inside this container -- so it has to carry the
    same gap, or every field would touch the one above it. */

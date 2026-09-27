@@ -1318,6 +1318,8 @@ def _reload_order_harness(start: str, enabled: bool) -> str:
         "async function loadOwnerAccounts() {}\n"
         "function renderOwnerSelect() {}\n"
         "function applyOwnerScopeToForms() {}\n"
+        # The channel showcase dialog closes on an owner switch (channel-showcase-v1).
+        "function closeChannelShowcaseDialog() {}\n"
         # What a click could use right now: an enabled button in a drawn panel.
         "function live() {\n"
         "  const found = [];\n"
@@ -1765,6 +1767,8 @@ def test_the_owner_list_is_asked_again_with_the_next_reload() -> None:
         "async function loadOwnerAccounts() { seen.owners += 1; if (!failing) ownerAccountsLoaded = true; }\n"
         "function renderOwnerSelect() { seen.rendered += 1; }\n"
         "function applyOwnerScopeToForms() { seen.forms += 1; }\n"
+        # The channel showcase dialog closes on an owner switch (channel-showcase-v1).
+        "function closeChannelShowcaseDialog() {}\n"
         + "".join(f"async function {name}() {{ seen.views.push('{name}'); }}\n" for name in loaders)
         + fe.function_body(script, "async function reloadOwnedViews(", "bootstrap();")
         + """

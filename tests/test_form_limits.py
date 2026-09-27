@@ -14,7 +14,7 @@ import re
 
 from annotated_types import Ge, Le, MaxLen, MinLen
 
-from app import budget, topic_plan, usage_rate_sync
+from app import budget, channel_showcase, topic_plan, usage_rate_sync
 from app.api import surfaces as surfaces_api
 from app.api.accounts import (
     AccessRequest,
@@ -75,6 +75,9 @@ def test_field_limits_repeat_the_server_bounds() -> None:
     assert limits["priceMax"] * usage_rate_sync.MICRO == usage_rate_sync._PRICE_LIMIT_MICROS
     # The schedule window of the desk and the channels.
     assert limits["scheduleDays"] == MAX_MANUAL_SCHEDULE_DAYS
+    # The name in a channel showcase's address (`app/channel_showcase.py`): the
+    # desk's own bound, not the looser one of the request model.
+    assert limits["channelShowcaseSlug"] == channel_showcase.SLUG_MAX_CHARS
 
 
 def test_the_budget_fields_carry_their_bounds_in_the_markup() -> None:

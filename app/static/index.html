@@ -1520,6 +1520,45 @@
     </form>
   </dialog>
 
+  <!-- The showcase of a moderator's channel (channel-showcase-v1): its link,
+       the name in the address, the switch and a new link. Built like
+       `surfaceAccountDialog`. The link is a line of text, not a field: a long
+       address wraps on a phone instead of scrolling inside an input. -->
+  <dialog class="auth-dialog" id="channelShowcaseDialog" aria-labelledby="channelShowcaseTitle">
+    <form class="auth-box" method="dialog" id="channelShowcaseForm">
+      <div class="auth-dialog-head">
+        <h2 class="auth-dialog-title" id="channelShowcaseTitle" data-i18n="channelShowcase.title">Витрина канала</h2>
+        <button class="auth-close" id="channelShowcaseCloseBtn" type="button" data-i18n-aria="channelShowcase.close" aria-label="Закрыть">&times;</button>
+      </div>
+      <p class="provider-hint" id="channelShowcaseChannel"></p>
+      <p class="provider-hint" data-i18n="channelShowcase.lede">Публичная страница того, что вышло в этом канале. Читатель открывает её по ссылке; поисковики её не видят.</p>
+      <div class="auth-field">
+        <span class="label" id="channelShowcaseUrlLabel" data-i18n="channelShowcase.link">Ссылка на витрину</span>
+        <p class="channel-showcase-url" id="channelShowcaseUrl"></p>
+        <div class="channel-showcase-link-actions">
+          <button class="auth-link" id="channelShowcaseCopyBtn" type="button" data-i18n="channelShowcase.copy">Скопировать</button>
+          <a class="auth-link hidden" id="channelShowcaseOpenLink" href="/c/" target="_blank" rel="noopener noreferrer" data-i18n="channelShowcase.view">Открыть витрину</a>
+        </div>
+      </div>
+      <div class="auth-field">
+        <label for="channelShowcaseSlug" data-i18n="channelShowcase.slug">Имя в адресе</label>
+        <input class="auth-input" id="channelShowcaseSlug" type="text" maxlength="40" autocomplete="off"
+               spellcheck="false" autocapitalize="off" autocorrect="off" aria-describedby="channelShowcaseSlugSupport" />
+        <p class="md-field__support" id="channelShowcaseSlugSupport" data-i18n="channelShowcase.slugSupport">От 3 до 40 латинских букв, цифр и дефисов. Ссылки с прежним именем продолжат открываться.</p>
+      </div>
+      <label class="surface-toggle">
+        <input type="checkbox" id="channelShowcaseEnabled" checked />
+        <span data-i18n="channelShowcase.enabled">Витрина открыта</span>
+      </label>
+      <p class="provider-hint" id="channelShowcaseHint" role="status"></p>
+      <div class="auth-actions">
+        <button class="btn" id="channelShowcaseCancelBtn" type="button" value="cancel" data-i18n="channelShowcase.close">Закрыть</button>
+        <button class="btn reject" id="channelShowcaseRotateBtn" type="button" data-i18n="channelShowcase.rotate">Новая ссылка</button>
+        <button class="btn approve" id="channelShowcaseSaveBtn" type="button" data-i18n="channelShowcase.save">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- Built exactly like `surfaceAccountDialog`: `.auth-box` for the grid and
        padding, `.auth-dialog-head` for the heading, one `.auth-field` per
        control. Every parameter input below is generated from the specs the API
