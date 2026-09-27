@@ -50,6 +50,25 @@ def _owner_of(service: AINewsService, draft_id: str) -> str | None:
     return service.draft_store.owner_of(draft_id)
 
 
+def _save_one_topic_plan(service: AINewsService, account_id: str) -> None:
+    """A plan of the moderator's own: one rubric for the whole week."""
+
+    service.editorial_for(account_id).update_topic_plan(
+        {
+            "topics": [
+                {
+                    "slug": "pharma_rules",
+                    "label_ru": "Регуляторика фармрынка",
+                    "label_en": "Pharma regulation",
+                    "keywords": ["ai", "ии", "фарма"],
+                }
+            ],
+            "schedule": {str(weekday): "pharma_rules" for weekday in range(5)},
+        },
+        actor="moderator:editor.two",
+    )
+
+
 # --- (а) one owner: the answer is the answer it always was -------------------------
 
 
@@ -215,3 +234,42 @@ def test_an_exhausted_budget_is_that_owners_outcome(service: AINewsService, mode
     assert service.db.conn.execute(
         "SELECT COUNT(*) FROM post_drafts WHERE owner_account_id = ?", (moderator_id,)
     ).fetchone()[0] == 0
+
+
+# --- (з) the day's failure is its owner's ---------------------------------------------
+
+
+def test_a_moderators_failed_day_is_their_error_and_not_the_administrators(
+    service: AINewsService, moderator_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The release card of each desk reads its own slot: a moderator's failed
+    day used to be written into the administrator's."""
+
+    _save_one_topic_plan(service, moderator_id)
+
+    def fail(**_kwargs: object) -> None:
+        raise ValueError("boom")
+
+    monkeypatch.setattr(service, "ingest_from_sources", fail)
+
+    with pytest.raises(ValueError, match="boom"):
+        service.generate_daily_draft_now(now=_at(service, MONDAY), owner_account_id=moderator_id)
+
+    assert "boom" in (service.pipeline_error_for(moderator_id) or "")
+    assert service.pipeline_error_for(service.admin_account_id) is None
+
+
+def test_a_moderators_good_day_clears_their_error_and_leaves_the_administrators(
+    service: AINewsService, moderator_id: str
+) -> None:
+    _save_one_topic_plan(service, moderator_id)
+    service.last_pipeline_error = "2026-08-03: the administrator's own failure"
+    service._pipeline_errors[moderator_id] = "2026-08-03: an earlier failure of theirs"
+
+    result = service.generate_daily_draft_now(now=_at(service, MONDAY), owner_account_id=moderator_id)
+
+    assert _owner_of(service, result["draft_id"]) == moderator_id
+    assert service.pipeline_error_for(moderator_id) is None
+    assert service.pipeline_error_for(service.admin_account_id) == (
+        "2026-08-03: the administrator's own failure"
+    )

@@ -1807,6 +1807,11 @@ class AINewsService:
         extra_metadata: dict[str, str] | None = None,
     ) -> str:
         """Generate the daily draft from live sources, optionally replacing a previous version."""
+        # The failure and its clearing belong to the desk whose day this is:
+        # `last_pipeline_error` is the administrator's slot, and writing through
+        # it put a moderator's failure on the administrator's release card and
+        # let a moderator's good day wipe the administrator's own failure.
+        owner = owner_account_id or self.admin_account_id
         attempts = 0
         metadata = dict(extra_metadata or {})
         fallback_image_url: str | None = None
@@ -1831,9 +1836,9 @@ class AINewsService:
                 fallback_image_url=fallback_image_url,
             )
         except Exception as exc:
-            self.last_pipeline_error = f"{post_date}: {exc}"
+            self._pipeline_errors[owner] = f"{post_date}: {exc}"
             raise
-        self.last_pipeline_error = None
+        self._pipeline_errors[owner] = None
         # Supersede only after the replacement exists: a failed run must keep the old draft current.
         if parent_draft_id:
             with self.db.lock:
