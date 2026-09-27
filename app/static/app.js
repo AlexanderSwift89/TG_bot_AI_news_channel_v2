@@ -473,7 +473,12 @@ let currentWeekKey = null;
 let previousWeekKey = null;
 let nextWeekKey = null;
 let digestWeeks = [];
+// The week of the digest on screen: what the digest routes, the job tracker
+// and the progress speak. Which digest it is -- two owners can both have one
+// for a week under «Все владельцы (обзор)» -- is `selectedDigestId`, its
+// `digest_id` (`digestEntityKey`).
 let selectedDigestKey = null;
+let selectedDigestId = null;
 let digestActionInFlight = false;
 let draftEditor = null;
 let digestEditor = null;
@@ -3130,6 +3135,12 @@ function digestEntityKey(item) {
   return (item && (item.digest_id || item.week_key)) || "";
 }
 
+// The digest on screen, found by its identity rather than by its week.
+function selectedDigest() {
+  if (!selectedDigestId) return null;
+  return digestWeeks.find((item) => digestEntityKey(item) === selectedDigestId) || null;
+}
+
 // --- Surface credentials (administrator only) ---------------------------
 
 function renderSurfaceAccounts() {
@@ -3998,7 +4009,7 @@ function rerenderForLanguage() {
   }
   if (typeof renderDigestList === "function" && digestWeeks.length) {
     renderDigestList();
-    const selected = digestWeeks.find((item) => item.week_key === selectedDigestKey);
+    const selected = selectedDigest();
     if (selected && typeof renderDigestDetails === "function") {
       renderDigestDetails(selected);
     }
@@ -4179,8 +4190,12 @@ async function loadDraftEvents(draftId) {
   return loadDecisionEvents(draftId, historyBox);
 }
 
-async function loadDigestEvents(weekKey) {
-  const subjectId = weekKey ? `digest:${weekKey}` : null;
+// Digest decisions are filed under `digest:<digest_id>` -- the bare week for
+// the administrator's digest, the week and an owner for anybody else's.
+// Asking by the week showed the administrator's history under another
+// owner's digest of the same week.
+async function loadDigestEvents(digestId) {
+  const subjectId = digestId ? `digest:${digestId}` : null;
   return loadDecisionEvents(subjectId, digestHistoryBox);
 }
 
@@ -7713,7 +7728,10 @@ function createCorrectionEditor(config) {
     // Redraw what is already known before the request goes out, so a refresh
     // after a cover switch does not blank the gallery for a round trip.
     renderCoverHistory(sameDraft ? coverHistoryItems : null, draft);
-    void loadCoverHistory(draftId, draft);
+    // The gallery is asked by the material's address. For a post that is its
+    // identity; a digest is addressed by its week while its identity is its
+    // `digest_id`, since two owners can share a week (`addressOf`).
+    void loadCoverHistory(draft ? (config.addressOf || config.ownerIdOf)(draft) : null, draft);
     syncEditSaveState(draft);
   }
 
@@ -8396,7 +8414,7 @@ function updateDigestButtons(digest) {
 
 function setDigestBusy(busy) {
   digestActionInFlight = busy;
-  updateDigestButtons(digestWeeks.find((item) => item.week_key === selectedDigestKey) || null);
+  updateDigestButtons(selectedDigest());
 }
 
 function renderDigestDetails(digest) {
@@ -8439,7 +8457,7 @@ function renderDigestDetails(digest) {
   meta.textContent = `${digest.window_start} — ${digest.window_end} · ${state} · `
     + `${digest.post_count} public posts · `
     + `${digest.generated_by || digest.image_provider || "n/a"}`;
-  if (digestEditor) digestEditor.ownerChanged(digest.week_key);
+  if (digestEditor) digestEditor.ownerChanged(digestEntityKey(digest));
   const coverUrl = digestEditor ? digestEditor.heroCoverUrl(digest) : digest.image_url;
   applyDigestCover(coverUrl, localizedTitle(digest, "digest.coverAlt"));
   if (digestEditor && digestEditor.coverSelectionIsDirty()) {
@@ -8494,20 +8512,24 @@ function renderDigestList() {
     notice.textContent = t("digest.weeksEmpty");
     digestList.appendChild(notice);
     selectedDigestKey = null;
+    selectedDigestId = null;
     renderDigestDetails(null);
     return;
   }
-  if (!selectedDigestKey || !digestWeeks.find((item) => item.week_key === selectedDigestKey)) {
-    selectedDigestKey = digestWeeks[0].week_key;
-  }
+  // Chosen by identity: under «Все владельцы (обзор)» two rows can share a
+  // week, and choosing by the week could never reach the second one.
+  if (!selectedDigest()) selectedDigestId = digestEntityKey(digestWeeks[0]);
+  selectedDigestKey = (selectedDigest() || digestWeeks[0]).week_key;
   digestList.replaceChildren();
   digestWeeks.forEach((digest) => {
+    const active = digestEntityKey(digest) === selectedDigestId;
     const item = document.createElement("div");
-    item.className = `queue-item ${digest.week_key === selectedDigestKey ? "active" : ""}`;
+    item.className = `queue-item ${active ? "active" : ""}`;
     item.dataset.weekKey = digest.week_key;
+    item.dataset.digestId = digestEntityKey(digest);
     item.setAttribute("role", "option");
-    item.setAttribute("aria-selected", String(digest.week_key === selectedDigestKey));
-    item.tabIndex = digest.week_key === selectedDigestKey ? 0 : -1;
+    item.setAttribute("aria-selected", String(active));
+    item.tabIndex = active ? 0 : -1;
     const title = document.createElement("h4");
     title.textContent = t("digest.week", { start: digest.window_start, end: digest.window_end });
     const meta = document.createElement("div");
@@ -8519,8 +8541,17 @@ function renderDigestList() {
       + ` · posts: ${digest.post_count}`
       + ` · cover: ${digest.image_url ? "yes" : "no"}`;
     item.append(title, meta);
+    // Whose digest it is, when the list holds more than one owner's (the
+    // chip of the desk queue).
+    const owner = ownerChipText(digest.owner);
+    if (owner) {
+      const chip = document.createElement("span");
+      chip.className = "chip owner-chip";
+      chip.textContent = owner;
+      item.appendChild(chip);
+    }
     const select = () => {
-      selectedDigestKey = item.dataset.weekKey;
+      selectedDigestId = item.dataset.digestId;
       renderDigestList();
     };
     item.addEventListener("click", select);
@@ -8532,10 +8563,8 @@ function renderDigestList() {
     });
     digestList.appendChild(item);
   });
-  renderDigestDetails(
-    digestWeeks.find((item) => item.week_key === selectedDigestKey) || null,
-  );
-  loadDigestEvents(selectedDigestKey);
+  renderDigestDetails(selectedDigest());
+  loadDigestEvents(selectedDigestId);
 }
 
 async function loadDigests() {
@@ -10650,9 +10679,12 @@ digestEditor = createCorrectionEditor({
   hintKey: "digest.editHint",
   coverHistoryKey: "digest.coverHistory",
   coverHistoryEmptyKey: "digest.coverHistoryEmpty",
-  getMaterial: () => digestWeeks.find((item) => item.week_key === selectedDigestKey) || null,
+  getMaterial: () => selectedDigest(),
   getSelectedId: () => selectedDigestKey,
-  ownerIdOf: (digest) => (digest ? digest.week_key : null),
+  // Two owners' digests of one week are two materials to the form and the
+  // cover state; the gallery is still asked by the week.
+  ownerIdOf: (digest) => (digest ? digestEntityKey(digest) : null),
+  addressOf: (digest) => (digest ? digest.week_key : null),
   isBusy: () => digestActionInFlight,
   setBusy: (busy) => setDigestBusy(busy),
   applyHero: applyDigestCover,
@@ -10667,7 +10699,7 @@ digestEditor = createCorrectionEditor({
   async onSaved() {
     await loadDigests();
     await loadPublicWeek(currentWeekKey);
-    if (selectedDigestKey) await loadDigestEvents(selectedDigestKey);
+    if (selectedDigestId) await loadDigestEvents(selectedDigestId);
   },
 });
 digestEditor.bind();

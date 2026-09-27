@@ -48,7 +48,9 @@ def test_weekly_digest_actions_use_allowed_actions_and_canonical_endpoints() -> 
     assert "actionPaths[action] || action" in submit_body
     assert "/api/moderation/digests/${encodeURIComponent(selectedDigestKey)}/${path}" in submit_body
     assert "comment_text: digestComment.value || null" in submit_body
-    assert "loadDigestEvents(selectedDigestKey)" in html
+    # By the digest's identity: the week alone named the administrator's
+    # digest, whose history then showed under another owner's digest.
+    assert "loadDigestEvents(selectedDigestId)" in html
     assert 'id="digestEditBodyRu"' in html
     assert 'id="digestCoverHistory"' in html
     assert "digestEditor.flushPendingCoverForDecision" in submit_body

@@ -34,7 +34,7 @@
 - [x] T7. Кабинет: «Контроль выпуска» под обзором — `owner.pickForStatus`, сводка дня скрыта, список
       каналов без запроса; `loadSurfaceAccounts` в `reloadOwnedViews`. Роль 9.
       Проверка: `tests/test_owner_console_ui.py`, `tests/test_surface_ui.py`.
-- [ ] T8. Кабинет: дайджесты под обзором с чипом владельца, выбор, история решений и редактор — по
+- [x] T8. Кабинет: дайджесты под обзором с чипом владельца, выбор, история решений и редактор — по
       `digest_id`. Роль 9. Проверка: `tests/test_owner_console_ui.py`, `tests/test_weekly_digest_ui.py`,
       `tests/test_digest_editing_ui.py`, `tests/test_job_progress_ui.py`.
 - [ ] T9. Кабинет: обзор ничего не решает — стол, форма правки, выбор обложки, панель каналов,

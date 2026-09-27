@@ -776,3 +776,99 @@ def test_an_owner_switch_reloads_the_channels_and_hides_the_day_summary() -> Non
 
 def test_the_pick_owner_line_exists_in_both_languages() -> None:
     assert fe.i18n().count('"owner.pickForStatus"') == 2
+
+
+# --- Digests of one week from two owners (`admin-rights-owner-overview-v1`, OR-6) ---
+
+ADMIN_DIGEST = {
+    "week_key": "2026-W39", "digest_id": "2026-W39", "window_start": "2026-09-21",
+    "window_end": "2026-09-27", "post_count": 3, "owner": {"account_id": "acc-admin", "login": "chief"},
+}
+EDITOR_DIGEST = {
+    "week_key": "2026-W39", "digest_id": "2026-W39-acc-42xx", "window_start": "2026-09-21",
+    "window_end": "2026-09-27", "post_count": 2, "owner": {"account_id": "acc-42xx", "login": "editor.two"},
+}
+
+
+def _digest_list_harness(clicks: str) -> str:
+    script = fe.script()
+    return (
+        "function el(tag) {\n"
+        "  return {\n"
+        "    tag, children: [], dataset: {}, attrs: {}, listeners: {}, className: '', textContent: '', tabIndex: 0,\n"
+        "    appendChild(child) { this.children.push(child); return child; },\n"
+        "    append(...nodes) { this.children.push(...nodes); },\n"
+        "    replaceChildren(...nodes) { this.children = nodes; },\n"
+        "    setAttribute(key, value) { this.attrs[key] = String(value); },\n"
+        "    addEventListener(type, handler) { this.listeners[type] = handler; },\n"
+        "  };\n"
+        "}\n"
+        "globalThis.document = { createElement: el };\n"
+        "const digestList = el('digestList');\n"
+        "const seen = { details: [], events: [] };\n"
+        "function t(key) { return key; }\n"
+        "function ownerChipText(owner) { return owner ? owner.login : ''; }\n"
+        "function renderDigestDetails(digest) { seen.details.push(digest ? digest.digest_id : null); }\n"
+        "function loadDigestEvents(id) { seen.events.push(id); }\n"
+        "let selectedDigestKey = null;\n"
+        "let selectedDigestId = null;\n"
+        f"let digestWeeks = {json.dumps([ADMIN_DIGEST, EDITOR_DIGEST])};\n"
+        + fe.function_body(script, "function digestEntityKey(", "// --- Surface credentials")
+        + fe.function_body(script, "function renderDigestList(", "async function loadDigests(")
+        + "renderDigestList();\n"
+        + clicks
+        + """
+const rows = digestList.children.map((row) => ({
+  id: row.dataset.digestId, active: row.attrs["aria-selected"],
+  chips: row.children.filter((node) => String(node.className).includes("owner-chip")).map((node) => node.textContent),
+}));
+console.log(JSON.stringify({ ...seen, rows, week: selectedDigestKey, id: selectedDigestId }));
+"""
+    )
+
+
+def test_two_owners_digests_of_one_week_are_chosen_one_by_one() -> None:
+    """Selection was keyed by the week, so the second owner's row of the same
+    week could never be picked: its click selected the first one again."""
+
+    first = json.loads(fe.run_node(_digest_list_harness("")))
+    assert [row["chips"] for row in first["rows"]] == [["chief"], ["editor.two"]]
+    assert [row["active"] for row in first["rows"]] == ["true", "false"]
+
+    picked = json.loads(fe.run_node(_digest_list_harness("digestList.children[1].listeners.click();\n")))
+    assert [row["active"] for row in picked["rows"]] == ["false", "true"]
+    assert picked["id"] == "2026-W39-acc-42xx"
+    # The week stays what addresses, events and jobs speak.
+    assert picked["week"] == "2026-W39"
+    # The card and the decision history are the chosen owner's, not the
+    # administrator's digest of the same week.
+    assert picked["details"][-1] == "2026-W39-acc-42xx"
+    assert picked["events"][-1] == "2026-W39-acc-42xx"
+
+
+def test_the_decision_history_asks_for_the_digests_own_subject() -> None:
+    """Events are filed under `digest:<digest_id>`; asking by the week showed the
+    administrator's history under a moderator's digest."""
+
+    script = (
+        "const seen = [];\n"
+        "async function apiFetch(url) { seen.push(url); return { items: [] }; }\n"
+        "function t(key) { return key; }\n"
+        "function formatDate(value) { return value; }\n"
+        "const historyBox = {}; const digestHistoryBox = { textContent: '' };\n"
+        + fe.function_body(fe.script(), "async function loadDecisionEvents(", "// The step buttons walk the index")
+        + "(async () => { await loadDigestEvents('2026-W39-acc-42xx'); console.log(JSON.stringify(seen)); })();\n"
+    )
+
+    assert json.loads(fe.run_node(script)) == ["/api/moderation/digest%3A2026-W39-acc-42xx/events"]
+
+
+def test_the_digest_editor_knows_one_digest_from_another_of_the_same_week() -> None:
+    script = fe.script()
+    config = fe.function_body(script, "digestEditor = createCorrectionEditor({", "digestEditor.bind();")
+    assert "ownerIdOf: (digest) => (digest ? digestEntityKey(digest) : null)" in config
+    assert "getMaterial: () => selectedDigest()" in config
+    # The gallery and the saves still address the digest by its week.
+    assert "getSelectedId: () => selectedDigestKey" in config
+    assert "addressOf: (digest) => (digest ? digest.week_key : null)" in config
+    assert "digestEditor.ownerChanged(digestEntityKey(digest))" in script
