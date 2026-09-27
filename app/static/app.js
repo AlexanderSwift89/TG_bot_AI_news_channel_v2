@@ -2355,7 +2355,8 @@ let surfaceAccounts = [];
 // The switch is the service's, not an owner's, but it rides on one owner's
 // channel list, which «Все владельцы (обзор)» does not ask for: after a
 // reload there every panel used to say the channels were switched off and
-// hid its rows. A flag never reported claims nothing.
+// hid its rows. A flag never reported claims nothing -- and sends nothing: a
+// panel draws its rows with their buttons shut until the flag is `true`.
 let surfacesEnabled = null;
 // Starts non-empty: the credential form must be closed until a load has
 // actually reported that storage works. Starting empty means "everything is
@@ -2706,16 +2707,39 @@ function createSurfacePanel(entityKind, ids) {
     busy = value;
     // «Все владельцы (обзор)» reads the rows and sends nothing: under «all»
     // the server would still carry «опубликовать везде» to the owner's
-    // channels, where a message cannot be taken back.
-    const overview = ownerScopeIsAll();
+    // channels, where a message cannot be taken back. Nor does a panel whose
+    // service switch is not known to be on: `reloadOwnedViews` used to open
+    // the material before the channel list that reports SURFACES_ENABLED, and
+    // the rows drawn in between kept live buttons after the switch came back
+    // off -- the server's manual send does not check it.
+    const locked = value || ownerScopeIsAll() || surfacesEnabled !== true;
     if (panel.list) {
       panel.list.setAttribute("aria-busy", value ? "true" : "false");
-      panel.list.querySelectorAll("button").forEach((button) => { button.disabled = value || overview; });
+      panel.list.querySelectorAll("button").forEach((button) => { button.disabled = locked; });
     }
     [ids.publishAll, ids.scheduleAll].forEach((id) => {
       const button = document.getElementById(id);
-      if (button) button.disabled = value || overview || !materialPublishable();
+      if (button) button.disabled = locked || !materialPublishable();
     });
+  }
+
+  // Defence in depth, as for the overview: a click that reaches an action
+  // while the switch is off or not reported yet sends nothing.
+  function refusedBySwitch() {
+    if (surfacesEnabled === true) return false;
+    setStatus(t(surfacesEnabled === false ? "surfaces.off" : "surfaces.switchUnknown"));
+    return true;
+  }
+
+  // The line under the rows says why their buttons are off -- the overview,
+  // or a switch the service has not reported -- and goes back to the hint
+  // once neither holds. Only a line written here is replaced: the outcome of
+  // an action stays.
+  function explainLock() {
+    const locks = [t("owner.singleOnly"), t("surfaces.switchUnknown")];
+    if (ownerScopeIsAll()) setStatus(locks[0]);
+    else if (surfacesEnabled === null && panel.entries.length) setStatus(locks[1]);
+    else if (panel.status && locks.includes(panel.status.textContent)) setStatus(t("surfaces.hint"));
   }
 
   // The editorial gate, mirrored on the client: nothing goes to a channel
@@ -2809,6 +2833,8 @@ function createSurfacePanel(entityKind, ids) {
       note.className = "provider-hint";
       note.textContent = t("surfaces.off");
       panel.list.append(note);
+      // «Опубликовать везде» sits outside the list and used to stay live here.
+      setBusy(busy);
       return;
     }
     if (!panel.entries.length) {
@@ -2816,7 +2842,7 @@ function createSurfacePanel(entityKind, ids) {
       note.className = "provider-hint";
       note.textContent = t("surfaces.none");
       panel.list.append(note);
-      setBusy(false);
+      setBusy(busy);
       return;
     }
 
@@ -2940,7 +2966,16 @@ function createSurfacePanel(entityKind, ids) {
       row.append(actions);
       panel.list.append(row);
     });
-    setBusy(false);
+    // `busy` as it is, not false: a redraw that lands while a send is in
+    // flight (`redraw`, the adaptation poll) must not open the buttons for
+    // a second one. `run` and `publishAll` clear it when they end.
+    setBusy(busy);
+  }
+
+  // `loadSurfaceAccounts` calls this once it learns the switch.
+  function redraw() {
+    render();
+    explainLock();
   }
 
   async function load(entityKey, materialState) {
@@ -2969,9 +3004,7 @@ function createSurfacePanel(entityKind, ids) {
       panel.adaptation = payload.adaptation || null;
       render();
       renderAdaptation();
-      // Say why the buttons are off; drop the line again for one owner.
-      if (ownerScopeIsAll()) setStatus(t("owner.singleOnly"));
-      else if (panel.status && panel.status.textContent === t("owner.singleOnly")) setStatus(t("surfaces.hint"));
+      explainLock();
     } catch (error) {
       if (panel.entityKey !== entityKey) return;
       panel.entries = [];
@@ -2993,6 +3026,7 @@ function createSurfacePanel(entityKind, ids) {
       setStatus(t("owner.singleOnly"));
       return;
     }
+    if (refusedBySwitch()) return;
     const base = "/api/moderation/" + encodeURIComponent(panel.entityKey) + "/surfaces";
     const surface = surfaceLabel(entry);
 
@@ -3077,6 +3111,7 @@ function createSurfacePanel(entityKind, ids) {
       setStatus(t("owner.singleOnly"));
       return;
     }
+    if (refusedBySwitch()) return;
     if (!materialPublishable()) {
       setStatus(t("surfaces.needsApproval"));
       return;
@@ -3126,6 +3161,7 @@ function createSurfacePanel(entityKind, ids) {
   panel.load = load;
   panel.run = run;
   panel.render = render;
+  panel.redraw = redraw;
   panel.setStatus = setStatus;
   return panel;
 }
@@ -3520,6 +3556,10 @@ async function loadSurfaceAccounts() {
     surfaceStorageProblem = payload.storage_problem || "";
     renderSurfaceAccounts();
     renderSurfaceStorageState();
+    // A panel drawn before the switch was known holds its buttons shut
+    // (`setBusy`); now it is known, every open panel is drawn again -- from
+    // the rows it has, without asking for them twice.
+    surfacePanels.forEach((panel) => { if (panel.entityKey) panel.redraw(); });
     const select = document.getElementById("surfaceKindSelect");
     if (select && !select.options.length) {
       surfaceKinds.forEach((spec) => {
@@ -12062,6 +12102,10 @@ async function reloadOwnedViews() {
       applyOwnerScopeToForms();
     }
   }
+  // The channel list is the owner's too; it used to keep the previous desk's.
+  // First, before the material: it carries SURFACES_ENABLED, and the channel
+  // panels the desk and the digests open are then drawn knowing the switch.
+  await loadSurfaceAccounts();
   await loadDeskDates();
   await loadPendingDrafts();
   await loadDigests();
@@ -12071,8 +12115,6 @@ async function reloadOwnedViews() {
   await loadPublishTime();
   await loadLanguageQuota();
   await loadPipeline();
-  // The channel list is the owner's too; it used to keep the previous desk's.
-  await loadSurfaceAccounts();
   await loadUsage();
   await loadBudget();
 }

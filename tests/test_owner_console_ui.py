@@ -993,6 +993,7 @@ def _pipeline_harness(scope: str) -> str:
         "function renderPromptLogs(container, logs, empty) { seen.prompts.push(empty); }\n"
         "function applyDaySummary(summary) { seen.summaries.push(summary); }\n"
         "let surfaceAccounts = ['stale'], surfaceKinds = [], surfacesEnabled = false, surfaceStorageProblem = '';\n"
+        "const surfacePanels = [];\n"
         "let currentLanguage = 'ru';\n"
         "function renderSurfaceAccounts() { seen.surfaces += 1; }\n"
         "function renderSurfaceStorageState() { seen.storage += 1; }\n"
@@ -1070,7 +1071,7 @@ SURFACE_PANEL_DOM = r"""
 function el(tag) {
   const node = {
     tagName: String(tag).toUpperCase(), children: [], className: '', textContent: '', disabled: false,
-    attrs: {}, classes: new Set(),
+    attrs: {}, classes: new Set(), options: [],
     appendChild(child) { this.children.push(child); return child; },
     append(...nodes) { this.children.push(...nodes); },
     replaceChildren(...nodes) { this.children = nodes; },
@@ -1116,6 +1117,9 @@ def _surface_panel_harness(scope: str, body: str, *, enabled: bool = True) -> st
         "let surfaceAccounts = [], surfaceKinds = [], surfaceStorageProblem = 'unloaded';\n"
         + declaration
         + "\nconst requests = [];\n"
+        # The page's list of open panels, which `loadSurfaceAccounts` redraws.
+        "const surfacePanels = [];\n"
+        "globalThis.window = { confirm: () => true };\n"
         "function t(key) { return key; }\n"
         "function createSurfaceProgress() { return { show() {}, hide() {} }; }\n"
         "function refreshSurfacePanelState(stateLine, panelId, entries, text) {"
@@ -1186,6 +1190,225 @@ def test_a_reported_off_switch_is_still_said() -> None:
     assert seen["state"] == "surfaces.off"
     assert seen["notes"] == ["surfaces.off"]
     assert seen["rows"] == 0
+
+
+PANEL_VIEW_FN = r"""
+function view(ids = { list: 'L', state: 'SL', status: 'S', publishAll: 'PA', scheduleAll: 'SA' }) {
+  const list = document.getElementById(ids.list);
+  return {
+    requests: [...requests],
+    state: document.getElementById(ids.state).textContent,
+    status: document.getElementById(ids.status).textContent,
+    notes: list.children.filter((c) => c.className === 'provider-hint').map((c) => c.textContent),
+    rows: list.children.filter((c) => c.className === 'surface-row').length,
+    buttons: list.querySelectorAll('button').map((b) => [b.textContent, b.disabled]),
+    bulk: [document.getElementById(ids.publishAll).disabled, document.getElementById(ids.scheduleAll).disabled],
+  };
+}
+"""
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_a_panel_drawn_before_the_switch_is_reported_offers_nothing_to_send(enabled: bool) -> None:
+    """The real order: `reloadOwnedViews` used to load the material, and with it
+    the channel panel, before the channel list that carries SURFACES_ENABLED.
+    With the flag still null the panel drew live «Опубликовать» and
+    «Опубликовать везде», and when the service then reported the switch off
+    nothing redrew it -- a click sent a message the switch was meant to stop.
+    A switch not reported yet keeps the rows read-only and says why; once it is
+    reported every open panel is redrawn, without asking for its rows again."""
+
+    seen = json.loads(fe.run_node(_surface_panel_harness(
+        "acc-42",
+        PANEL_VIEW_FN
+        + f"const panel = createSurfacePanel('post', {PANEL_IDS});\n"
+        "surfacePanels.push(panel);\n"
+        "await panel.load('draft-1', 'approved');\n"
+        "const before = view();\n"
+        "await loadSurfaceAccounts();\n"
+        "console.log(JSON.stringify({ before, after: view() }));\n",
+        enabled=enabled,
+    )))
+
+    before, after = seen["before"], seen["after"]
+    assert before["rows"] == 1
+    assert before["buttons"] and all(disabled for _label, disabled in before["buttons"]), before
+    assert before["bulk"] == [True, True], "«Опубликовать везде» waits for the switch too"
+    assert before["state"] != "surfaces.off"
+    assert before["status"] == "surfaces.switchUnknown"
+    # The redraw draws; it does not ask for the rows a second time.
+    assert after["requests"] == ["/api/moderation/draft-1/surfaces?entity_kind=post", "/api/surfaces"]
+    if enabled:
+        assert after["rows"] == 1
+        assert after["buttons"] == [["surfaces.edit", False], ["surfaces.republish", False]]
+        assert after["bulk"] == [False, False]
+        assert after["status"] == "surfaces.hint"
+    else:
+        assert after["state"] == "surfaces.off"
+        assert after["notes"] == ["surfaces.off"]
+        assert after["rows"] == 0
+        assert after["bulk"] == [True, True], "a switch reported off closes «Опубликовать везде»"
+
+
+@pytest.mark.parametrize("enabled", [None, False])
+def test_a_click_sends_nothing_while_the_switch_is_not_known_to_be_on(enabled: bool | None) -> None:
+    """Defence in depth, as for the overview: the buttons are off, and the
+    actions themselves refuse too."""
+
+    set_flag = "" if enabled is None else f"surfacesEnabled = {json.dumps(enabled)};\n"
+    seen = json.loads(fe.run_node(_surface_panel_harness(
+        "acc-42",
+        PANEL_VIEW_FN
+        + f"const panel = createSurfacePanel('post', {PANEL_IDS});\n"
+        "await panel.load('draft-1', 'approved');\n"
+        + set_flag
+        + "panel.entries = panel.entries.length ? panel.entries : [{ surface_id: 's1', title: 'pilot' }];\n"
+        "await panel.run(panel.entries[0], 'publish');\n"
+        "console.log(JSON.stringify(view()));\n",
+    )))
+
+    assert seen["requests"] == ["/api/moderation/draft-1/surfaces?entity_kind=post"]
+    assert seen["status"] == ("surfaces.switchUnknown" if enabled is None else "surfaces.off")
+    panel = fe.function_body(fe.script(), "function createSurfacePanel(", "const postSurfaces = createSurfacePanel(")
+    publish_all = panel[panel.index("async function publishAll(") : panel.index("const publishAllBtn")]
+    assert "if (refusedBySwitch()) return;" in publish_all
+
+
+DIGEST_PANEL_IDS = (
+    "{ list: 'DL', status: 'DS', bulkAt: 'DB', progress: 'DP', progressLabel: 'DPL', progressBar: 'DPB',"
+    " stateLine: 'DSL', panel: 'DPN', publishAll: 'DPA', scheduleAll: 'DSA' }"
+)
+
+RELOAD_LOADERS = (
+    "loadDeskDates loadProviderSettings loadGenerationProfile loadTopicPlan "
+    "loadPublishTime loadLanguageQuota loadPipeline loadUsage loadBudget"
+).split()
+
+
+def _reload_order_harness(start: str, enabled: bool) -> str:
+    """The real `reloadOwnedViews`, `createSurfacePanel` and `loadSurfaceAccounts`
+    in the order bootstrap, the sign-in and a switch to one owner run them. The
+    channel list answers slower than the material, and after every request and
+    every answer the harness notes which buttons a click could use."""
+
+    script = fe.script()
+    declaration = re.search(r"^let surfacesEnabled = [^;]+;$", fe.app_js(), re.M).group(0)
+    row = {
+        "surface_id": "s1", "kind": "max", "kind_title_ru": "MAX", "title": "pilot",
+        "state": "idle", "actions": ["adapt", "edit", "publish"],
+    }
+    return (
+        SURFACE_PANEL_DOM
+        + "let isAdmin = true;\nlet isModeratorAuthorized = true;\n"
+        f"let ownerScope = {json.dumps('all' if start == 'switch' else 'acc-42')};\n"
+        "const OWNER_SCOPE_ALL = 'all';\n"
+        "let currentLanguage = 'ru';\n"
+        "let ownerAccountsLoaded = true;\n"
+        "let surfaceAccounts = [], surfaceKinds = [], surfaceStorageProblem = 'unloaded';\n"
+        + declaration
+        + "\nconst requests = [], samples = [];\n"
+        "globalThis.window = { confirm: () => true };\n"
+        "function t(key) { return key; }\n"
+        "function createSurfaceProgress() { return { show() {}, hide() {} }; }\n"
+        "function refreshSurfacePanelState(stateLine, panelId, entries, text) {"
+        " document.getElementById(stateLine).textContent = text; }\n"
+        "function openExpansion() {}\n"
+        "function renderSurfaceAccounts() {}\n"
+        "function renderSurfaceStorageState() {}\n"
+        "async function loadOwnerAccounts() {}\n"
+        "function renderOwnerSelect() {}\n"
+        "function applyOwnerScopeToForms() {}\n"
+        # What a click could use right now: an enabled button in a drawn panel.
+        "function live() {\n"
+        "  const found = [];\n"
+        "  [['L', 'PA', 'SA'], ['DL', 'DPA', 'DSA']].forEach(([list, all, schedule]) => {\n"
+        "    const node = document.getElementById(list);\n"
+        "    if (!node.children.length) return;\n"
+        "    node.querySelectorAll('button').forEach((b) => { if (!b.disabled) found.push(list + ':' + b.textContent); });\n"
+        "    [all, schedule].forEach((id) => { if (!document.getElementById(id).disabled) found.push(id); });\n"
+        "  });\n"
+        "  return found;\n"
+        "}\n"
+        "function sample(at) { samples.push({ at, flag: surfacesEnabled, live: live() }); }\n"
+        "async function apiFetch(url) {\n"
+        "  requests.push(url);\n"
+        "  sample('ask ' + url);\n"
+        "  await new Promise((resolve) => setTimeout(resolve, url === '/api/surfaces' ? 30 : 5));\n"
+        "  sample('answer ' + url);\n"
+        f"  if (url === '/api/surfaces') return {{ surfaces: [], kinds: [], enabled: {json.dumps(enabled)} }};\n"
+        f"  if (url.includes('/surfaces?entity_kind=')) return {{ surfaces: [{json.dumps(row)}], adaptation: null }};\n"
+        "  return {};\n"
+        "}\n"
+        + fe.function_body(script, "function ownerScopeIsAll(", "function withOwnerScope(")
+        + fe.function_body(script, "function surfaceKindTitle(", "// One panel per material kind")
+        + "const SURFACE_ADAPT_POLL_MS = 1000;\n"
+        + fe.function_body(script, "function createSurfacePanel(", "const postSurfaces = createSurfacePanel(")
+        + f"const postSurfaces = createSurfacePanel('post', {PANEL_IDS});\n"
+        + f"const digestSurfaces = createSurfacePanel('digest', {DIGEST_PANEL_IDS});\n"
+        + "const surfacePanels = [postSurfaces, digestSurfaces];\n"
+        + fe.function_body(script, "async function loadSurfaceAccounts(", "function bindSurfaceControls(")
+        # The desk and the digest list open their material's panel without
+        # waiting for it, as `renderDraftDetails` and `renderDigestDetails` do.
+        + "async function loadPendingDrafts() { await apiFetch('/api/moderation/pending');"
+        " void postSurfaces.load('draft-1', 'approved'); }\n"
+        + "async function loadDigests() { await apiFetch('/api/moderation/digests');"
+        " void digestSurfaces.load('2026-W39', 'approved'); }\n"
+        + "".join(f"async function {name}() {{ await apiFetch('/{name}'); }}\n" for name in RELOAD_LOADERS)
+        + fe.function_body(script, "async function reloadOwnedViews(", "bootstrap();")
+        + "\n(async () => {\n"
+        + (
+            # «Все владельцы (обзор)» first: its panels read the rows, and
+            # the flag is never asked for there.
+            "await reloadOwnedViews();\nawait new Promise((resolve) => setTimeout(resolve, 60));\n"
+            "ownerScope = 'acc-42';\n"
+            if start == "switch" else ""
+        )
+        + "await reloadOwnedViews();\n"
+        "await new Promise((resolve) => setTimeout(resolve, 60));\n"
+        "sample('settled');\n"
+        "const state = (id) => document.getElementById(id).textContent;\n"
+        "console.log(JSON.stringify({ samples, requests, states: [state('SL'), state('DSL')] }));\n"
+        "})();\n"
+    )
+
+
+@pytest.mark.parametrize("start", ["bootstrap", "switch"])
+def test_after_a_load_or_an_owner_switch_an_off_switch_never_shows_a_live_button(start: str) -> None:
+    """Bootstrap and the sign-in run `reloadOwnedViews` once the owner is
+    settled, and so does a switch from «Все владельцы (обзор)» to one owner.
+    With SURFACES_ENABLED off, no moment of that sequence offers a button
+    that sends, and both panels end up saying the switch is off."""
+
+    seen = json.loads(fe.run_node(_reload_order_harness(start, enabled=False)))
+
+    assert [s for s in seen["samples"] if s["live"]] == [], seen["samples"]
+    assert seen["states"] == ["surfaces.off", "surfaces.off"]
+    assert seen["samples"][-1]["flag"] is False
+
+
+@pytest.mark.parametrize("start", ["bootstrap", "switch"])
+def test_the_buttons_come_on_only_once_the_switch_is_reported_on(start: str) -> None:
+    seen = json.loads(fe.run_node(_reload_order_harness(start, enabled=True)))
+
+    assert [s for s in seen["samples"] if s["live"] and s["flag"] is not True] == [], seen["samples"]
+    final = seen["samples"][-1]["live"]
+    assert "L:surfaces.publish" in final and "DL:surfaces.publish" in final
+    assert "PA" in final and "DPA" in final
+    assert seen["states"] == ["", ""]
+
+
+def test_the_channel_list_is_loaded_before_the_material() -> None:
+    """The flag rides on the channel list; asked first, the panels that the
+    material opens are drawn knowing it."""
+
+    reload = fe.function_body(fe.script(), "async function reloadOwnedViews(", "bootstrap();")
+    flag = reload.index("await loadSurfaceAccounts();")
+    assert flag < reload.index("await loadPendingDrafts();")
+    assert flag < reload.index("await loadDigests();")
+
+
+def test_the_unknown_switch_line_exists_in_both_languages() -> None:
+    assert fe.i18n().count('"surfaces.switchUnknown"') == 2
 
 
 def test_an_owner_switch_reloads_the_channels_and_hides_the_day_summary() -> None:
