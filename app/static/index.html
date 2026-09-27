@@ -816,18 +816,30 @@
           <p class="usage-budget__figures" id="usageBudgetFigures" role="status"></p>
           <p class="provider-hint usage-budget__note hidden" id="usageBudgetNote" role="status"></p>
           <div class="usage-budget__admin admin-only hidden" id="usageBudgetAdmin">
-            <label class="publish-time-unit">
-              <span class="label" data-i18n="usage.budget.limitField">Лимит на месяц, ₽</span>
-              <input class="auth-input" id="usageBudgetLimitInput" type="text" inputmode="decimal"
-                     data-i18n-placeholder="usage.budget.limitPlaceholder" placeholder="без лимита" />
-            </label>
-            <button class="btn approve" id="usageBudgetSaveBtn" type="button" data-i18n="usage.budget.save">Сохранить лимит</button>
-            <button class="btn" id="usageBudgetClearBtn" type="button" data-i18n="usage.budget.clear">Снять лимит</button>
-            <label class="publish-time-unit">
-              <span class="label" data-i18n="usage.budget.fxField">Курс USD → RUB</span>
-              <input class="auth-input" id="usageBudgetFxInput" type="text" inputmode="decimal" />
-            </label>
-            <button class="btn" id="usageBudgetFxSaveBtn" type="button" data-i18n="usage.budget.fxSave">Сохранить курс</button>
+            <form class="usage-budget__form" id="usageBudgetLimitForm" novalidate>
+              <label class="publish-time-unit">
+                <span class="label" data-i18n="usage.budget.limitField">Лимит на месяц, ₽</span>
+                <input class="auth-input" id="usageBudgetLimitInput" type="text" inputmode="decimal" autocomplete="off" maxlength="16"
+                       aria-describedby="usageBudgetLimitHint"
+                       data-i18n-placeholder="usage.budget.limitPlaceholder" placeholder="без лимита" />
+              </label>
+              <p class="md-field__support" id="usageBudgetLimitHint" data-i18n="usage.budget.limitHint">От 0 до 10 000 000 ₽, не больше двух знаков после запятой: 1500,50. 0 — генерация запрещена; «Снять лимит» — без ограничения.</p>
+              <div class="usage-budget__actions">
+                <button class="btn" id="usageBudgetClearBtn" type="button" data-i18n="usage.budget.clear">Снять лимит</button>
+                <button class="btn approve" id="usageBudgetSaveBtn" type="submit" data-i18n="usage.budget.save">Сохранить лимит</button>
+              </div>
+            </form>
+            <form class="usage-budget__form" id="usageBudgetFxForm" novalidate>
+              <label class="publish-time-unit">
+                <span class="label" data-i18n="usage.budget.fxField">Курс USD → RUB</span>
+                <input class="auth-input" id="usageBudgetFxInput" type="text" inputmode="decimal" autocomplete="off" maxlength="12"
+                       aria-describedby="usageBudgetFxHint" />
+              </label>
+              <p class="md-field__support" id="usageBudgetFxHint" data-i18n="usage.budget.fxHint">Рублей за доллар, от 1 до 1000, не больше четырёх знаков после запятой: 92,5.</p>
+              <div class="usage-budget__actions">
+                <button class="btn" id="usageBudgetFxSaveBtn" type="submit" data-i18n="usage.budget.fxSave">Сохранить курс</button>
+              </div>
+            </form>
           </div>
         </section>
         <div class="usage-tiles" id="usageTiles" role="group" data-i18n-aria="usage.tilesAria" aria-label="Период"></div>

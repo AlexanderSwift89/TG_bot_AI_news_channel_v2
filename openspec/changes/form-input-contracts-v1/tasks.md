@@ -33,7 +33,7 @@
       90 дней, `publish_time_invalid`), параметров истории сеансов. Роль 5.
       Проверка: новый `tests/test_request_bounds.py` (ни один тест не публикует), `tests/test_surface_api.py`,
       `tests/test_auth_matrix.py` без изменения счётчиков.
-- [ ] T5. FORMS 7 — `feat(console)`: форма лимита и курса — две формы в `#usageBudgetAdmin`,
+- [x] T5. FORMS 7 — `feat(console)`: форма лимита и курса — две формы в `#usageBudgetAdmin`,
       `inputmode=decimal`, подсказка с примером, ошибка под полем, копейки в поле и в карточке. Роль 9.
       Проверка: `tests/test_owner_console_ui.py`, `tests/test_form_limits.py`, снимки id и ключей словаря.
 - [ ] T6. FORMS 8 — `feat(console)`: `maxlength` каждого текстового поля равен серверному пределу;

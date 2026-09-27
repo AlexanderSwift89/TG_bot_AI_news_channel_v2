@@ -218,6 +218,48 @@ def test_the_budget_card_is_in_the_spend_tab() -> None:
         assert f'id="{control}"' in markup, control
 
 
+def _tag(markup: str, element_id: str) -> str:
+    start = markup.rindex("<", 0, markup.index(f'id="{element_id}"'))
+    return markup[start : markup.index(">", start) + 1]
+
+
+def test_the_limit_and_the_rate_are_two_forms_with_a_hint_each() -> None:
+    """OR-2: the limit is typed to the kopeck with a comma, and the reader is
+    told so before a refusal, not after. Each field is its own form, so Enter
+    saves the field it was pressed in and nothing else."""
+
+    markup = fe.index()
+    admin = markup[markup.index('id="usageBudgetAdmin"') : markup.index('<div class="usage-tiles"')]
+
+    for form_id, input_id, hint_id, length in (
+        ("usageBudgetLimitForm", "usageBudgetLimitInput", "usageBudgetLimitHint", "16"),
+        ("usageBudgetFxForm", "usageBudgetFxInput", "usageBudgetFxHint", "12"),
+    ):
+        form = _tag(admin, form_id)
+        assert form.startswith("<form") and "novalidate" in form, form_id
+        field = _tag(admin, input_id)
+        # Text, not `type=number`: some locales refuse a comma there and hand
+        # the script an empty string for a value it could not read.
+        for attribute in ('type="text"', 'inputmode="decimal"', 'autocomplete="off"', f'maxlength="{length}"'):
+            assert attribute in field, (input_id, attribute)
+        assert f'aria-describedby="{hint_id}"' in field, input_id
+        hint = _tag(admin, hint_id)
+        assert 'class="md-field__support"' in hint and "data-i18n=" in hint, hint_id
+
+    limit_form = admin[admin.index('id="usageBudgetLimitForm"') : admin.index('id="usageBudgetFxForm"')]
+    fx_form = admin[admin.index('id="usageBudgetFxForm"') :]
+    # The main action is last in its row (guide §7.1), and the one filled
+    # button of the card is the limit's.
+    for form, save_id in ((limit_form, "usageBudgetSaveBtn"), (fx_form, "usageBudgetFxSaveBtn")):
+        actions = form[form.index('class="usage-budget__actions"') :]
+        buttons = [match for match in actions.split("<button")[1:]]
+        assert f'id="{save_id}"' in buttons[-1], save_id
+        assert 'type="submit"' in buttons[-1], save_id
+    assert 'class="btn approve" id="usageBudgetSaveBtn"' in limit_form
+    assert 'class="btn" id="usageBudgetFxSaveBtn"' in fx_form
+    assert 'id="usageBudgetClearBtn" type="button"' in limit_form
+
+
 def test_the_budget_keys_exist_in_both_languages() -> None:
     dictionary = fe.i18n()
 
@@ -225,27 +267,225 @@ def test_the_budget_keys_exist_in_both_languages() -> None:
         "usage.budget.title", "usage.budget.figures", "usage.budget.noLimit",
         "usage.budget.exhausted", "usage.budget.unconverted", "usage.budget.unpriced",
         "usage.budget.fx", "usage.budget.saved", "usage.budget.pickOwner",
+        "usage.budget.limitHint", "usage.budget.fxHint", "usage.budget.fxInvalid",
     ):
         assert dictionary.count(f'"{key}"') == 2, key
+    # The refusal names the rule, not the service's English detail.
+    for line in dictionary.splitlines():
+        if '"error.budget_invalid"' in line:
+            assert "{detail}" not in line, line
+
+
+def _money_harness(body: str, *, language: str = "ru") -> str:
+    """The console's number helpers (the form-fields section up to the field
+    refusal, which the form harness stubs) and the card's `formatMoney`."""
+
+    script = fe.script()
+    return (
+        f"let currentLanguage = {json.dumps(language)};\n"
+        "const DATE_LOCALES = { ru: 'ru-RU', en: 'en-GB' };\n"
+        "function t(key, params) { return params ? `${key}:${JSON.stringify(params)}` : key; }\n"
+        + fe.function_body(script, "function dateLocale(", "function applyStaticTranslations(")
+        + fe.function_body(
+            script, "// --- form fields: limits, parsing, errors ---", "// The refusal of one field, under that field"
+        )
+        + fe.function_body(script, "function formatMoney(", "async function loadBudget(")
+        + body
+    )
 
 
 def test_money_is_shown_to_the_kopeck_and_nothing_is_invented() -> None:
-    """The service sends exact fixed-point strings; a card reads to two decimals,
-    and an absent figure stays absent instead of becoming zero."""
+    """The service sends exact fixed-point strings; a card reads to the kopeck
+    in the reader's notation, rounded half up on the digits (a double would
+    turn 1240.505 into 1240.50), and an absent figure stays absent instead of
+    becoming zero."""
 
-    script = fe.function_body(fe.script(), "function formatMoney(", "async function loadBudget(") + """
+    script = _money_harness("""
 console.log(JSON.stringify({
-  exact: formatMoney("300.500000"),
-  zero: formatMoney("0.000000"),
+  exact: formatMoney("300.500000", "ru-RU"),
+  grouped: formatMoney("1240.505", "ru-RU"),
+  english: formatMoney("1240.505", "en-US"),
+  below: formatMoney("0.004999", "ru-RU"),
+  half: formatMoney("0.005", "ru-RU"),
+  zero: formatMoney("0.000000", "ru-RU"),
+  reader: formatMoney("1500.500000"),
   missing: formatMoney(null),
   empty: formatMoney(""),
   nonsense: formatMoney("n/a"),
 }));
-"""
+""")
 
     seen = json.loads(fe.run_node(script))
 
-    assert seen == {"exact": "300.50", "zero": "0.00", "missing": "—", "empty": "—", "nonsense": "n/a"}
+    assert seen == {
+        "exact": "300,50",
+        "grouped": "1 240,51",
+        "english": "1,240.51",
+        "below": "0,00",
+        "half": "0,01",
+        "zero": "0,00",
+        # Without a locale, the reader's language decides.
+        "reader": "1 500,50",
+        "missing": "—",
+        "empty": "—",
+        "nonsense": "n/a",
+    }
+
+
+# The limit form under node: the real handlers, a document of the four
+# controls, and the service stubbed.
+BUDGET_DOM = r"""
+function control(id, extra = {}) {
+  return Object.assign({
+    id, value: "", disabled: false, listeners: {}, attrs: {},
+    addEventListener(type, handler) { this.listeners[type] = handler; },
+    setAttribute(key, value) { this.attrs[key] = String(value); },
+    removeAttribute(key) { delete this.attrs[key]; },
+    focus() {},
+  }, extra);
+}
+const controls = {
+  usageBudgetLimitForm: control("usageBudgetLimitForm"),
+  usageBudgetFxForm: control("usageBudgetFxForm"),
+  usageBudgetLimitInput: control("usageBudgetLimitInput"),
+  usageBudgetFxInput: control("usageBudgetFxInput"),
+  usageBudgetSaveBtn: control("usageBudgetSaveBtn"),
+  usageBudgetClearBtn: control("usageBudgetClearBtn"),
+  usageBudgetFxSaveBtn: control("usageBudgetFxSaveBtn"),
+};
+globalThis.document = { getElementById: (id) => controls[id] || null, activeElement: null };
+const seen = { requests: [], errors: [], cleared: [], toasts: [], loads: 0 };
+function setFieldError(input, message) { seen.errors.push([input.id, message]); input.attrs["aria-invalid"] = "true"; }
+function clearFieldError(input) { seen.cleared.push(input.id); delete input.attrs["aria-invalid"]; }
+function showToast(message, kind) { seen.toasts.push([message, kind]); }
+async function loadBudget() { seen.loads += 1; }
+let refusal = null;
+async function apiFetch(url, options) {
+  seen.requests.push([url, options.method, JSON.parse(options.body)]);
+  if (refusal) throw refusal;
+  return {};
+}
+let ownerScope = "acc-42";
+const OWNER_SCOPE_OWN = "own";
+const OWNER_SCOPE_ALL = "all";
+function submit(formId) {
+  return controls[formId].listeners.submit({ preventDefault() {} });
+}
+"""
+
+
+def _budget_form_harness(body: str) -> str:
+    script = fe.script()
+    return (
+        _money_harness("")
+        + BUDGET_DOM
+        + fe.function_body(script, "function budgetOwnerId(", "async function loadUsageSummary(")
+        + "\nbindBudgetControls();\n(async () => {\n"
+        + body
+        + "\nconsole.log(JSON.stringify({ seen, disabled: {"
+        " save: controls.usageBudgetSaveBtn.disabled, fx: controls.usageBudgetFxSaveBtn.disabled } }));\n})();\n"
+    )
+
+
+def test_a_limit_with_three_decimals_is_refused_under_the_field_and_not_sent() -> None:
+    out = json.loads(fe.run_node(_budget_form_harness("""
+controls.usageBudgetLimitInput.value = "300,505";
+await submit("usageBudgetLimitForm");
+""")))
+
+    assert out["seen"]["requests"] == []
+    [(field, message)] = out["seen"]["errors"]
+    assert field == "usageBudgetLimitInput"
+    key, params = message.split(":", 1)
+    assert key == "form.error.decimals" and json.loads(params)["digits"] == 2
+    # Save stays off while the field says why; editing the field brings it back.
+    assert out["disabled"]["save"] is True
+
+
+def test_editing_a_refused_limit_clears_the_error_and_the_save_comes_back() -> None:
+    out = json.loads(fe.run_node(_budget_form_harness("""
+controls.usageBudgetLimitInput.value = "300,505";
+await submit("usageBudgetLimitForm");
+controls.usageBudgetLimitInput.value = "300,50";
+controls.usageBudgetLimitInput.listeners.input({});
+""")))
+
+    assert "usageBudgetLimitInput" in out["seen"]["cleared"]
+    assert out["disabled"]["save"] is False
+
+
+def test_a_limit_with_a_comma_and_spaces_is_sent_as_the_service_reads_it() -> None:
+    out = json.loads(fe.run_node(_budget_form_harness("""
+controls.usageBudgetLimitInput.value = "1 500,50";
+await submit("usageBudgetLimitForm");
+controls.usageBudgetLimitInput.value = "0";
+await submit("usageBudgetLimitForm");
+""")))
+
+    assert out["seen"]["requests"] == [
+        ["/api/admin/accounts/acc-42/budget", "PUT", {"monthly_budget_rub": "1500.50"}],
+        # 0 is a limit («генерация запрещена»), not an empty field.
+        ["/api/admin/accounts/acc-42/budget", "PUT", {"monthly_budget_rub": "0"}],
+    ]
+    assert out["seen"]["errors"] == []
+    assert out["seen"]["loads"] == 2
+
+
+def test_the_services_refusals_land_under_their_fields() -> None:
+    out = json.loads(fe.run_node(_budget_form_harness("""
+refusal = Object.assign(new Error("x"), { code: "budget_fx_required" });
+controls.usageBudgetLimitInput.value = "1500";
+await submit("usageBudgetLimitForm");
+refusal = Object.assign(new Error("x"), { code: "budget_invalid" });
+await submit("usageBudgetLimitForm");
+controls.usageBudgetFxInput.value = "92,5";
+await submit("usageBudgetFxForm");
+""")))
+
+    assert out["seen"]["errors"] == [
+        ["usageBudgetFxInput", "error.budget_fx_required"],
+        ["usageBudgetLimitInput", "error.budget_invalid"],
+        ["usageBudgetFxInput", "usage.budget.fxInvalid"],
+    ]
+    assert out["seen"]["requests"][-1] == ["/api/admin/budget/fx", "PUT", {"usd_rub": "92.5"}]
+    assert out["seen"]["toasts"] == []
+
+
+def test_a_rate_out_of_range_is_refused_before_sending() -> None:
+    out = json.loads(fe.run_node(_budget_form_harness("""
+controls.usageBudgetFxInput.value = "0,5";
+await submit("usageBudgetFxForm");
+controls.usageBudgetFxInput.value = "92,12345";
+await submit("usageBudgetFxForm");
+""")))
+
+    assert out["seen"]["requests"] == []
+    assert [field for field, _ in out["seen"]["errors"]] == ["usageBudgetFxInput", "usageBudgetFxInput"]
+    assert out["seen"]["errors"][0][1].startswith("form.error.range:")
+    key, params = out["seen"]["errors"][1][1].split(":", 1)
+    assert key == "form.error.decimals" and json.loads(params)["digits"] == 4
+    assert out["disabled"]["fx"] is True
+
+
+def test_the_own_desk_still_asks_for_an_owner() -> None:
+    """A limit on the administrator's own desk is an owner decision still
+    open (it would stop the site's release); the form names nobody there."""
+
+    out = json.loads(fe.run_node(_budget_form_harness("""
+ownerScope = "own";
+controls.usageBudgetLimitInput.value = "1500";
+await submit("usageBudgetLimitForm");
+""")))
+
+    assert out["seen"]["requests"] == []
+    assert out["seen"]["toasts"] == [["usage.budget.pickOwner", "error"]]
+
+
+def test_the_field_is_refilled_to_the_kopeck_in_the_readers_notation() -> None:
+    body = fe.function_body(fe.script(), "function renderBudget(", "function formatMoney(")
+
+    assert "moneyInputValue(limit)" in body
+    assert "limitInput.value = limit || \"\"" not in body
 
 
 # --- The automation switch ---------------------------------------------------------

@@ -649,6 +649,12 @@ const FIELD_LIMITS = Object.freeze({
   topicLabel: 80,
   topicKeyword: 60,
   topicSlug: 40,
+  // The monthly limit and the USD -> RUB rate (`app/budget.py`).
+  budgetMaxRub: 10000000,
+  budgetFraction: 2,
+  fxMin: 1,
+  fxMax: 1000,
+  fxFraction: 4,
 });
 
 // `auth_accounts.LOGIN_PATTERN`. The service trims and lowercases a login
@@ -9476,23 +9482,49 @@ function renderBudget() {
     parts.push(t("usage.budget.unpriced", { count: budgetState.unpriced_calls }));
   }
   const fx = budgetState.fx || {};
-  if (fx.usd_rub) parts.push(t("usage.budget.fx", { rate: fx.usd_rub, updated: formatDate(fx.updated_at) }));
+  if (fx.usd_rub) parts.push(t("usage.budget.fx", { rate: rateText(fx.usd_rub), updated: formatDate(fx.updated_at) }));
   if (note) {
     note.textContent = parts.join(" · ");
     note.classList.toggle("hidden", !parts.length);
   }
+  // The field gets the limit back to the kopeck in the reader's notation
+  // ("300.505000" -> "300,51"), which reads back through `parseDecimalField`;
+  // a refill replaces what a refusal was about, so the refusal goes with it.
   const limitInput = document.getElementById("usageBudgetLimitInput");
-  if (limitInput && document.activeElement !== limitInput) limitInput.value = limit || "";
+  if (limitInput && document.activeElement !== limitInput) {
+    limitInput.value = moneyInputValue(limit);
+    acceptBudgetEdit(limitInput);
+  }
   const fxInput = document.getElementById("usageBudgetFxInput");
-  if (fxInput && document.activeElement !== fxInput) fxInput.value = fx.usd_rub || "";
+  if (fxInput && document.activeElement !== fxInput) {
+    fxInput.value = fx.usd_rub ? rateText(fx.usd_rub) : "";
+    acceptBudgetEdit(fxInput);
+  }
+}
+
+// The stored rate is canonical text with a dot ("92.5"); the reader sees and
+// edits it with their own decimal separator.
+function rateText(value) {
+  return String(value).replace(".", decimalSeparator(dateLocale()));
 }
 
 // Money arrives as a fixed-point string with six decimals -- exact, and unread-
-// able. Two decimals is what a person compares with a limit they typed.
-function formatMoney(value) {
+// able. The card shows it to the kopeck, rounded half up on the digit string
+// (a double would read 1240.505 as 1240.50), grouped as the reader's language
+// groups a sum, like the spend tiles.
+function formatMoney(value, locale) {
   if (value === null || value === undefined || value === "") return "—";
-  const amount = Number(value);
-  return Number.isFinite(amount) ? amount.toFixed(2) : String(value);
+  const kopecks = kopecksOf(value);
+  if (!kopecks) return String(value);
+  const amount = Number(`${kopecks.sign}${kopecks.whole}.${kopecks.cents}`);
+  try {
+    return new Intl.NumberFormat(locale || dateLocale(), {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(amount);
+  } catch (_) {
+    return amount.toFixed(2);
+  }
 }
 
 async function loadBudget() {
@@ -9516,8 +9548,47 @@ function budgetOwnerId() {
   return ownerScope === OWNER_SCOPE_OWN || ownerScope === OWNER_SCOPE_ALL ? "" : ownerScope;
 }
 
+// Each budget field has its own form and its own save: the limit's is the one
+// filled action of the card, the rate's is outlined. While a field shows a
+// refusal its save is off -- pressing it again would only repeat the refusal --
+// and the first edit of the field takes both away.
+const BUDGET_SAVE_BUTTONS = Object.freeze({
+  usageBudgetLimitInput: "usageBudgetSaveBtn",
+  usageBudgetFxInput: "usageBudgetFxSaveBtn",
+});
+
+function budgetSaveButton(input) {
+  return input ? document.getElementById(BUDGET_SAVE_BUTTONS[input.id] || "") : null;
+}
+
+function refuseBudgetField(input, message) {
+  if (!input) return;
+  setFieldError(input, message);
+  const button = budgetSaveButton(input);
+  if (button) button.disabled = true;
+}
+
+function acceptBudgetEdit(input) {
+  if (!input) return;
+  clearFieldError(input);
+  const button = budgetSaveButton(input);
+  if (button) button.disabled = false;
+}
+
+// The bounds a refusal names, grouped as the reader writes a sum.
+function budgetBound(value) {
+  try {
+    return new Intl.NumberFormat(dateLocale()).format(value);
+  } catch (_) {
+    return String(value);
+  }
+}
+
+// «Мой стол» names nobody: a limit on the administrator's own desk would stop
+// the site's release and the production channel, and that is an owner decision
+// still open (`form-input-contracts-v1` design). The form asks for an owner.
 async function saveBudgetLimit(value) {
-  const owner = budgetOwnerId() || (budgetState && budgetState.account_id) || "";
+  const owner = budgetOwnerId();
   if (!owner) {
     showToast(t("usage.budget.pickOwner"), "error");
     return;
@@ -9530,35 +9601,89 @@ async function saveBudgetLimit(value) {
     showToast(t("usage.budget.saved"), "success");
     await loadBudget();
   } catch (error) {
-    showToast(error.message, "error");
+    const code = error && error.code;
+    if (code === "budget_invalid") {
+      refuseBudgetField(document.getElementById("usageBudgetLimitInput"), t("error.budget_invalid"));
+    } else if (code === "budget_fx_required") {
+      // The limit is fine; what is missing is the rate, so that is the field
+      // that says so and takes the focus.
+      refuseBudgetField(document.getElementById("usageBudgetFxInput"), t("error.budget_fx_required"));
+    } else {
+      showToast(error.message, "error");
+    }
+  }
+}
+
+async function saveBudgetFx(value) {
+  try {
+    await apiFetch("/api/admin/budget/fx", {
+      method: "PUT",
+      body: JSON.stringify({ usd_rub: value }),
+    });
+    showToast(t("usage.budget.fxSaved"), "success");
+    await loadBudget();
+  } catch (error) {
+    // The service refuses a rate with the budget's code; the console knows
+    // which form it sent, so the line under the field names the rate's rule.
+    if (error && error.code === "budget_invalid") {
+      refuseBudgetField(document.getElementById("usageBudgetFxInput"), t("usage.budget.fxInvalid"));
+    } else {
+      showToast(error.message, "error");
+    }
   }
 }
 
 function bindBudgetControls() {
-  const save = document.getElementById("usageBudgetSaveBtn");
+  const limitForm = document.getElementById("usageBudgetLimitForm");
+  const limitInput = document.getElementById("usageBudgetLimitInput");
   const clear = document.getElementById("usageBudgetClearBtn");
-  const fxSave = document.getElementById("usageBudgetFxSaveBtn");
-  if (save) {
-    save.addEventListener("click", () => {
-      const input = document.getElementById("usageBudgetLimitInput");
-      void saveBudgetLimit((input && input.value.trim()) || "");
+  const fxForm = document.getElementById("usageBudgetFxForm");
+  const fxInput = document.getElementById("usageBudgetFxInput");
+  if (limitForm && limitInput) {
+    limitForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const parsed = parseDecimalField(limitInput.value, {
+        fraction: FIELD_LIMITS.budgetFraction,
+        min: 0,
+        max: FIELD_LIMITS.budgetMaxRub,
+      });
+      if (!parsed.ok) {
+        refuseBudgetField(limitInput, fieldProblem(parsed.error, {
+          digits: FIELD_LIMITS.budgetFraction,
+          min: budgetBound(0),
+          max: budgetBound(FIELD_LIMITS.budgetMaxRub),
+        }));
+        return;
+      }
+      await saveBudgetLimit(parsed.value);
+    });
+    limitInput.addEventListener("input", () => acceptBudgetEdit(limitInput));
+  }
+  if (clear) {
+    clear.addEventListener("click", () => {
+      acceptBudgetEdit(limitInput);
+      void saveBudgetLimit(null);
     });
   }
-  if (clear) clear.addEventListener("click", () => void saveBudgetLimit(null));
-  if (fxSave) {
-    fxSave.addEventListener("click", async () => {
-      const input = document.getElementById("usageBudgetFxInput");
-      try {
-        await apiFetch("/api/admin/budget/fx", {
-          method: "PUT",
-          body: JSON.stringify({ usd_rub: (input && input.value.trim()) || "" }),
-        });
-        showToast(t("usage.budget.fxSaved"), "success");
-        await loadBudget();
-      } catch (error) {
-        showToast(error.message, "error");
+  if (fxForm && fxInput) {
+    fxForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const parsed = parseDecimalField(fxInput.value, {
+        fraction: FIELD_LIMITS.fxFraction,
+        min: FIELD_LIMITS.fxMin,
+        max: FIELD_LIMITS.fxMax,
+      });
+      if (!parsed.ok) {
+        refuseBudgetField(fxInput, fieldProblem(parsed.error, {
+          digits: FIELD_LIMITS.fxFraction,
+          min: budgetBound(FIELD_LIMITS.fxMin),
+          max: budgetBound(FIELD_LIMITS.fxMax),
+        }));
+        return;
       }
+      await saveBudgetFx(parsed.value);
     });
+    fxInput.addEventListener("input", () => acceptBudgetEdit(fxInput));
   }
 }
 

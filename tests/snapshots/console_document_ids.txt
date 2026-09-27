@@ -291,6 +291,10 @@ unpublishBtn
 unscheduleBtn
 usage
 usageBody
+usageBudgetFxForm
+usageBudgetFxHint
+usageBudgetLimitForm
+usageBudgetLimitHint
 usageChart
 usageChartApplyBtn
 usageChartBarsBtn

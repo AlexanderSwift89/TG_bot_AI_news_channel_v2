@@ -245,6 +245,8 @@ tuning.reset
 tuning.save
 tuning.saveAs
 tuning.title
+usage.budget.fxHint
+usage.budget.limitHint
 usage.calculating
 usage.chart.apply
 usage.chart.bars

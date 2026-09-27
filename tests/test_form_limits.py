@@ -14,7 +14,7 @@ import re
 
 from annotated_types import MaxLen, MinLen
 
-from app import topic_plan
+from app import budget, topic_plan
 from app.api.accounts import CreateAccountRequest, EmailChallengeRequest, LoginRequest
 from app.api.settings import TopicDefinitionRequest
 from app.auth_accounts import MAX_PASSWORD_LENGTH
@@ -48,6 +48,26 @@ def test_field_limits_repeat_the_server_bounds() -> None:
     assert limits["topicLabel"] == topic_plan.MAX_LABEL_CHARS
     assert limits["topicKeyword"] == topic_plan.MAX_KEYWORD_CHARS
     assert limits["topicSlug"] == _bound(TopicDefinitionRequest, "slug", MaxLen)
+    # The monthly limit and the exchange rate (`app/budget.py`, OR-2).
+    assert limits["budgetMaxRub"] == budget.MAX_MONTHLY_BUDGET_RUB
+    assert limits["budgetFraction"] == budget.BUDGET_FRACTION_DIGITS
+    assert limits["fxMin"] == budget.FX_MIN_USD_RUB
+    assert limits["fxMax"] == budget.FX_MAX_USD_RUB
+    assert limits["fxFraction"] == budget.FX_FRACTION_DIGITS
+
+
+def test_the_budget_fields_carry_their_bounds_in_the_markup() -> None:
+    """The limit is at most eight digits, a separator and two decimals, with
+    room for the grouping spaces a person types; the rate four digits, a
+    separator and four decimals, with room for the same."""
+
+    markup = fe.index()
+    for element_id, length in (("usageBudgetLimitInput", 16), ("usageBudgetFxInput", 12)):
+        start = markup.rindex("<", 0, markup.index(f'id="{element_id}"'))
+        tag = markup[start : markup.index(">", start)]
+        assert f'maxlength="{length}"' in tag, element_id
+    assert len("10 000 000,00") <= 16
+    assert len("1 000,0000") <= 12
 
 
 def test_field_limits_is_the_only_constants_object() -> None:

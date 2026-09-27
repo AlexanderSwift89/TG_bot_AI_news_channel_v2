@@ -1282,12 +1282,32 @@ select.auth-input:disabled {
   margin-top: 6px;
 }
 
+/* The limit and the rate are two forms side by side while both fit, one
+   under the other on a narrow card; each keeps its field, hint, refusal and
+   buttons together. `.hidden` still wins: it is `!important`. */
 .usage-budget__admin {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 16px 24px;
+  margin-top: 12px;
+}
+
+.usage-budget__form {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  min-width: 0;
+}
+
+.usage-budget__form .auth-input {
+  width: 100%;
+}
+
+.usage-budget__actions {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 10px;
-  margin-top: 12px;
+  gap: 8px;
+  justify-content: flex-end;
 }
 
 /* Чей материал: строка «выберите одного владельца» в выключённой форме и чип
