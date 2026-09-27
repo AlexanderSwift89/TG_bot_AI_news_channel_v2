@@ -354,15 +354,17 @@ def test_disabling_first_does_not_open_a_way_around(app, admin, service, email_o
 
     Статус меняет сам администратор: «отключить → выдать права → включить»
     иначе дало бы активного модератора, чей адрес не подтверждал никто.
+    Выдача по-прежнему отказывает, а «Включить» такую запись не делает
+    `active`: она возвращается в `pending` и ждёт кода.
     """
 
     _start_registration(app)
     account_id = service.db.find_account_by_login("new.person")["account_id"]
 
-    # Прямое включение `pending` тоже не подтверждает адрес.
+    # Прямое включение `pending` тоже не подтверждает адрес: запись ждёт кода.
     enabled_directly = admin.post(f"/api/admin/accounts/{account_id}/status", json={"active": True})
-    assert enabled_directly.status_code == 409
-    assert enabled_directly.json()["code"] == "email_unverified"
+    assert enabled_directly.status_code == 200
+    assert enabled_directly.json()["account"]["status"] == "pending"
     assert service.db.find_account(account_id)["status"] == "pending"
 
     disabled = admin.post(f"/api/admin/accounts/{account_id}/status", json={"active": False})
@@ -371,13 +373,125 @@ def test_disabling_first_does_not_open_a_way_around(app, admin, service, email_o
     granted = admin.post(f"/api/admin/accounts/{account_id}/role", json={"role": ROLE_MODERATOR})
     enabled = admin.post(f"/api/admin/accounts/{account_id}/status", json={"active": True})
 
-    assert (granted.status_code, enabled.status_code) == (409, 409)
-    assert granted.json()["code"] == enabled.json()["code"] == "email_unverified"
+    assert granted.status_code == 409
+    assert granted.json()["code"] == "email_unverified"
+    assert enabled.status_code == 200
     account = service.db.find_account(account_id)
-    assert (account["role"], account["status"]) == (ROLE_GUEST, "disabled")
+    assert (account["role"], account["status"]) == (ROLE_GUEST, "pending")
+    assert account["email_verified_at"] is None
     assert _role_events(service) == 0
-    _rows, enabled_events = service.db.list_security_events(limit=5, event_type=EVENT_ACCOUNT_ENABLED)
-    assert enabled_events == 0
+    # `pending` не входит: адрес по-прежнему подтверждает только код.
+    assert TestClient(app).post(
+        "/api/auth/login", json={"login": NEW_USER["login"], "password": NEW_USER["password"]}
+    ).status_code == 401
+
+
+def test_enabling_a_disabled_unconfirmed_registration_lets_the_person_finish_it(
+    app, admin, service, email_outbox
+) -> None:
+    """Отключённая до подтверждения регистрация застревала навсегда: код,
+    повторная регистрация и вход требуют `pending` или `active`, а «Включить»
+    отвечало `409`. Теперь «Включить» возвращает её в `pending`, и человек
+    подтверждает адрес: регистрируется заново с тем же логином, адресом и
+    паролем и вводит новый код."""
+
+    _start_registration(app)
+    account_id = service.db.find_account_by_login("new.person")["account_id"]
+    assert admin.post(f"/api/admin/accounts/{account_id}/status", json={"active": False}).status_code == 200
+    _age_codes(service)
+    # Пока запись отключена, регистрацию не продолжить.
+    assert TestClient(app).post("/api/auth/register", json=NEW_USER).status_code == 409
+
+    enabled = admin.post(f"/api/admin/accounts/{account_id}/status", json={"active": True})
+
+    assert enabled.status_code == 200
+    assert enabled.json()["account"]["status"] == "pending"
+    assert enabled.json()["account"]["self_registered_unverified"] is True
+    client = TestClient(app)
+    again = client.post("/api/auth/register", json=NEW_USER)
+    assert again.status_code == 202, again.text
+    confirmed = client.post(
+        "/api/auth/register/verify",
+        json={"challenge_id": again.json()["challenge_id"], "code": _code(email_outbox)},
+    )
+    assert confirmed.status_code == 200
+    account = service.db.find_account(account_id)
+    assert account["status"] == "active" and account["email_verified_at"] is not None
+    # После подтверждения выдача проходит.
+    granted = admin.post(f"/api/admin/accounts/{account_id}/role", json={"role": ROLE_MODERATOR})
+    assert granted.status_code == 200
+
+
+def test_the_code_sent_before_the_disabling_confirms_after_enabling(
+    app, admin, service, email_outbox
+) -> None:
+    client, challenge_id = _start_registration(app)
+    code = _code(email_outbox)
+    account_id = service.db.find_account_by_login("new.person")["account_id"]
+    admin.post(f"/api/admin/accounts/{account_id}/status", json={"active": False})
+    admin.post(f"/api/admin/accounts/{account_id}/status", json={"active": True})
+
+    confirmed = client.post("/api/auth/register/verify", json={"challenge_id": challenge_id, "code": code})
+
+    assert confirmed.status_code == 200
+    assert service.db.find_account(account_id)["status"] == "active"
+
+
+def test_enabling_an_unconfirmed_registration_is_journalled_as_a_return_to_pending(
+    app, admin, service, email_outbox
+) -> None:
+    import json
+
+    _start_registration(app)
+    account_id = service.db.find_account_by_login("new.person")["account_id"]
+    admin.post(f"/api/admin/accounts/{account_id}/status", json={"active": False})
+
+    admin.post(f"/api/admin/accounts/{account_id}/status", json={"active": True})
+
+    rows, total = service.db.list_security_events(limit=5, event_type=EVENT_ACCOUNT_ENABLED)
+    assert total == 1
+    assert rows[0]["target_account_id"] == account_id
+    assert rows[0]["reason"] == "email_unverified"
+    assert json.loads(rows[0]["payload_json"]) == {"revoked_sessions": 0, "status": "pending"}
+
+
+def test_an_active_unconfirmed_registration_goes_back_to_pending_and_its_sessions_end(
+    app, admin, service, email_outbox
+) -> None:
+    """Before R1 «Включить» made a `pending` registration `active` without a
+    code, so such rows may exist. «Включить» on one returns it to `pending` as
+    well, and its sessions end: left alone, they would come back to life the
+    moment the code makes the account `active` again."""
+
+    _start_registration(app)
+    account_id = service.db.find_account_by_login("new.person")["account_id"]
+    service.db.update_account(account_id, status="active")
+    user = TestClient(app)
+    signed_in = user.post("/api/auth/login", json={"login": NEW_USER["login"], "password": NEW_USER["password"]})
+    assert signed_in.status_code == 200, signed_in.text
+
+    enabled = admin.post(f"/api/admin/accounts/{account_id}/status", json={"active": True})
+
+    assert enabled.status_code == 200
+    assert enabled.json()["account"]["status"] == "pending"
+    assert enabled.json()["revoked_sessions"] == 1
+    assert user.get("/api/auth/session").json()["authenticated"] is False
+
+
+def test_enabling_a_confirmed_account_still_makes_it_active(app, admin, service, email_outbox) -> None:
+    import json
+
+    _register(app, email_outbox)
+    account_id = service.db.find_account_by_login("new.person")["account_id"]
+    admin.post(f"/api/admin/accounts/{account_id}/status", json={"active": False})
+
+    enabled = admin.post(f"/api/admin/accounts/{account_id}/status", json={"active": True})
+
+    assert enabled.status_code == 200
+    assert enabled.json()["account"]["status"] == "active"
+    rows, _total = service.db.list_security_events(limit=5, event_type=EVENT_ACCOUNT_ENABLED)
+    assert rows[0]["reason"] is None
+    assert json.loads(rows[0]["payload_json"]) == {"revoked_sessions": 0}
 
 
 def test_an_invited_account_is_not_affected(admin, service) -> None:

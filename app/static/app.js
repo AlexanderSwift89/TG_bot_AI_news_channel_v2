@@ -5442,12 +5442,23 @@ function accountRoleActions(item) {
   return actions;
 }
 
-// «Включить» is refused for the same unconfirmed registration (409
-// `email_unverified`); disabling it stays possible, it grants nothing.
+// «Включить» on an unconfirmed registration returns it to `pending`, not
+// `active` (`admin_set_status`): the person then confirms the address with the
+// code, a live one or a new one from registering again with the same login,
+// address and password. It used to be refused and hidden, and a registration
+// disabled before its code had no way back at all. Disabling stays possible,
+// it grants nothing.
 function accountStatusAction(item) {
   if (item.status !== "disabled") return { key: "admin.disable", active: false };
-  if (item.self_registered_unverified) return null;
   return { key: "admin.enable", active: true };
+}
+
+// Why an unconfirmed registration offers no rights, and what comes next. A
+// disabled one is told apart: «after the address is confirmed» can only
+// happen once «Включить» has returned it to `pending`.
+function unverifiedAccountNote(item) {
+  if (!item.self_registered_unverified) return "";
+  return t(item.status === "disabled" ? "admin.unverifiedDisabledNote" : "admin.unverifiedNote");
 }
 
 function renderAdminAccounts() {
@@ -5526,10 +5537,9 @@ function renderAdminAccounts() {
         badges,
         [
           item.email_masked ? `${t("security.email")}: ${item.email_masked}` : "",
-          // Why the row offers neither rights nor «Включить»: the service
-          // refuses both until the address is confirmed. A neutral line, not
-          // a red badge -- nothing failed.
-          item.self_registered_unverified ? t("admin.unverifiedNote") : "",
+          // Why the row offers no rights, and what comes next. A neutral
+          // line, not a red badge -- nothing failed.
+          unverifiedAccountNote(item),
           item.access_request_note ? `${t("security.accessNote")}: ${item.access_request_note}` : "",
           `${t("security.lastLogin")}: ${formatUtcStamp(item.last_login_at)}`,
         ],

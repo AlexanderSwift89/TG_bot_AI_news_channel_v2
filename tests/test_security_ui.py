@@ -59,6 +59,7 @@ SECURITY_KEYS = (
     "sessionStatus.revoked",
     "sessionStatus.expired",
     "revokeReason.admin_revoked",
+    "revokeReason.email_unverified",
     "admin.grant",
     "admin.decline",
     "admin.granted",
@@ -68,6 +69,7 @@ SECURITY_KEYS = (
     "admin.actionFor",
     "admin.accountsCount",
     "admin.unverifiedNote",
+    "admin.unverifiedDisabledNote",
     # Password recovery (`moderator-password-recovery-v1`).
     "security.forgotCurrent",
     "auth.forgot",
@@ -444,9 +446,11 @@ def test_one_grant_and_one_revoke_per_row() -> None:
     assert rows[0][0]["aria"] == 'admin.actionFor:{"action":"admin.grant","login":"guest.active"}'
 
 
-def test_an_unconfirmed_registration_is_offered_neither_rights_nor_enabling() -> None:
-    """The service refuses both with 409 `email_unverified`; a button that can
-    only fail is not offered. Disabling stays: it grants nothing."""
+def test_an_unconfirmed_registration_is_offered_no_rights_and_a_disabled_one_is_offered_enabling() -> None:
+    """The service refuses the grant with 409 `email_unverified`; a button that
+    can only fail is not offered. «Включить» on a disabled one is: it returns
+    the registration to `pending`, where the person can confirm the address
+    again. Disabling stays: it grants nothing."""
 
     rows = _row_buttons([
         {"account_id": "p1", "login": "new.person", "role": "guest", "status": "pending",
@@ -461,16 +465,18 @@ def test_an_unconfirmed_registration_is_offered_neither_rights_nor_enabling() ->
 
     assert _labels(rows) == [
         ["admin.disable", "admin.revokeSessions"],
-        ["admin.revokeSessions"],
+        ["admin.enable", "admin.revokeSessions"],
         ["admin.grant", "admin.enable", "admin.revokeSessions"],
     ]
 
 
-def test_an_unconfirmed_registration_says_why_nothing_is_offered() -> None:
+def test_an_unconfirmed_registration_says_what_comes_next() -> None:
     """A disabled, unconfirmed self-registration showed «гость · отключена»
-    and «Завершить сессии» only: an administrator could not tell why there
-    was no «Включить». The row says so in a neutral meta line, not in red --
-    nothing failed."""
+    and «Завершить сессии» only; then a note promised enabling «после
+    подтверждения адреса», which a disabled row can never reach. A pending
+    row keeps that note; a disabled one says that after «Включить» the person
+    can confirm the address again. Neutral meta lines, not red -- nothing
+    failed."""
 
     rows = _row_texts([
         {"account_id": "p1", "login": "new.person", "role": "guest", "status": "pending",
@@ -479,12 +485,18 @@ def test_an_unconfirmed_registration_says_why_nothing_is_offered() -> None:
          "self_registered_unverified": True},
         {"account_id": "p3", "login": "invitee.off", "role": "guest", "status": "disabled",
          "self_registered_unverified": False},
+        {"account_id": "p4", "login": "old.active", "role": "guest", "status": "active",
+         "self_registered_unverified": True},
     ])
 
-    for row in rows[:2]:
+    for row in (rows[0], rows[3]):
         assert "admin.unverifiedNote" in row["meta"], row
+        assert "admin.unverifiedDisabledNote" not in row["meta"], row
+    assert "admin.unverifiedDisabledNote" in rows[1]["meta"]
+    assert "admin.unverifiedNote" not in rows[1]["meta"]
+    for row in rows[:2]:
         assert not [badge for badge in row["badges"] if badge.get("tone") == "failure" and "unverified" in badge["text"]]
-    assert "admin.unverifiedNote" not in rows[2]["meta"]
+    assert not {"admin.unverifiedNote", "admin.unverifiedDisabledNote"} & set(rows[2]["meta"])
 
 
 def _rights_harness(confirmed: bool) -> str:

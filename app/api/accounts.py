@@ -1461,22 +1461,35 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             # оставило бы сервис без единственного человека, способного выдать
             # доступ.
             raise HTTPException(status_code=409, detail="the administrator cannot be disabled")
-        # Enabling is not a way to confirm an address either: a `pending`
-        # registration, or one disabled before its code, stays out until the
-        # person enters the code. Disabling it remains possible.
-        if payload.active and is_unverified_self_registration(account):
-            raise moderation_error("the email address is not confirmed yet")
+        # Enabling is not a way to confirm an address either: a self-
+        # registration nobody confirmed goes back to `pending`, not `active`,
+        # and only the code takes it further -- a live one, or a new one from
+        # registering again with the same login, address and password. A
+        # refusal here (R1) left a registration disabled before its code stuck
+        # for good: the code, the restart and the sign-in all refuse
+        # `disabled`, and accounts are never deleted.
+        awaiting_code = payload.active and is_unverified_self_registration(account)
 
         # An account is never deleted, only disabled -- the same rule the
         # moderator specification applies to publications.
-        next_status = STATUS_ACTIVE if payload.active else STATUS_DISABLED
+        if not payload.active:
+            next_status = STATUS_DISABLED
+        elif awaiting_code:
+            next_status = STATUS_PENDING
+        else:
+            next_status = STATUS_ACTIVE
         service.db.update_account(account_id, status=next_status)
         revoked = 0
-        if not payload.active:
+        if next_status != STATUS_ACTIVE:
             # A live session must not outlive the access it was granted under.
             revoked = service.db.revoke_account_sessions(
-                account_id, auth.audit_actor, "account_disabled"
+                account_id,
+                auth.audit_actor,
+                "email_unverified" if awaiting_code else "account_disabled",
             )
+        event_payload: dict[str, object] = {"revoked_sessions": revoked}
+        if awaiting_code:
+            event_payload["status"] = STATUS_PENDING
         record_event(
             service.db,
             EVENT_ACCOUNT_ENABLED if payload.active else EVENT_ACCOUNT_DISABLED,
@@ -1486,7 +1499,8 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             session_id=auth.session_id,
             ip=_client_ip(request),
             user_agent=_user_agent(request),
-            payload={"revoked_sessions": revoked},
+            reason="email_unverified" if awaiting_code else None,
+            payload=event_payload,
         )
         return {
             "account": serialize_account(service.db.find_account(account_id), True),

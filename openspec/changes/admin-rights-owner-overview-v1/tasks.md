@@ -17,6 +17,10 @@
       → `409`; отключить → включить → `409`; приглашённый — `200`; выдача без заявки —
       `account_role_changed`), `tests/test_api_error_codes.py`, `tests/test_auth_matrix.py`,
       `tests/test_moderator_roles.py`, `tests/test_admin_accounts.py`.
+      Поправка по ревью R1-fixes: включение такой записи не `409`, а перевод в `pending`
+      (отключённая до кода регистрация иначе застревала навсегда); кабинет предлагает отключённой
+      «Включить» со строкой `admin.unverifiedDisabledNote` — `design.md`, «Включить» — назад к
+      подтверждению.
 - [x] T3. Кабинет: `accountRoleActions(item)` и `setModeratorRights(item, grant)` вместо
       `setAccountRole`/`grantAccess`; подтверждение снятия; `aria-label` с логином; нет выдачи и
       «Включить» у `self_registered_unverified`; ключи `admin.makeModerator`, `admin.makeGuest`,

@@ -364,7 +364,10 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
   учётной записи с `self_registered_unverified` -> `409` с `code = email_unverified`, ничего не
   меняется (`admin-rights-owner-overview-v1`).
 - `POST /accounts/{id}/status` `{active}` -> `200`; отключение отзывает сессии; включение учётной
-  записи с `self_registered_unverified` -> `409` с `code = email_unverified`.
+  записи с `self_registered_unverified` переводит её в `pending`, а не в `active`, и отзывает её
+  сессии: дальше её ведёт только код подтверждения адреса (действующий или из повторной
+  регистрации с тем же логином, адресом и паролем); в журнале — `account_enabled` с причиной
+  `email_unverified` (`admin-rights-owner-overview-v1`).
 - `POST /accounts/{id}/revoke-sessions` -> `200 {"ok":true,"revoked":N}`.
 - `POST /accounts/{id}/access-request/decline` -> `200`. Роль не меняется, заявку можно подать
   заново. `409` — нерассмотренной заявки нет.
