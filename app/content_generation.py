@@ -2611,8 +2611,10 @@ class ContentGenerator:
                 "требования к обложке, они важнее твоих предпочтений. Ответ должен "
                 "быть короче 450 символов с пробелами."
             ),
+            # The rubric's name, not its identifier: `ai_ethics` or a transliterated
+            # slug tells an art director nothing about the picture to draw.
             user_prompt=(
-                f"Тема статьи: {topic}\n\n"
+                f"Тема статьи: {self.topic_label(topic)}\n\n"
                 "Полный текст статьи:\n"
                 f"{post_text}"
                 f"{guidance_block}"
@@ -3077,7 +3079,7 @@ class ContentGenerator:
         note = " ".join((guidance or "").split())
         requirements = f"Требования модератора: {note}. " if note else ""
         return (
-            f"Обложка для AI-новостей. Тема: {topic}. "
+            f"Обложка для AI-новостей. Тема: {self.topic_label(topic)}. "
             "Стиль: современная editorial-иллюстрация, "
             "без текста и логотипов. "
             f"{requirements}"
