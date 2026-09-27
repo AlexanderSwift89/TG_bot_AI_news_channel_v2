@@ -104,6 +104,7 @@ def test_a_weak_password_is_refused_at_acceptance(admin, app, email_outbox) -> N
     )
 
     assert response.status_code == 422
+    assert response.json()["code"] == "password_too_short"
 
 
 def test_the_link_alone_is_not_enough(admin, app) -> None:

@@ -63,8 +63,10 @@ from app.auth_challenges import (
     PURPOSE_INVITE,
     PURPOSE_LOGIN_2FA,
     ChallengeError,
+    authenticate_challenge,
     issue_challenge,
     send_credentials_changed_notice,
+    spend_challenge,
     verify_challenge,
 )
 from app.auth_passwords import (
@@ -137,6 +139,12 @@ from app.yandex_oauth import (
     new_verifier,
 )
 
+# The form bound of every field that carries a new password. Above the rule's
+# 256 on purpose: 257-1024 characters reach `validate_new_password` and get the
+# coded `password_too_long` instead of a nameless form refusal. The bound stays,
+# because PBKDF2 is CPU to burn on whatever arrives.
+NEW_PASSWORD_FIELD_LIMIT = 1024
+
 
 class LoginRequest(BaseModel):
     # `max_length` matters here more than on the other models: this endpoint is
@@ -168,7 +176,7 @@ class CredentialsChangeRequest(BaseModel):
 
     current_password: str = Field(min_length=1, max_length=256)
     new_login: str | None = Field(default=None, max_length=64)
-    new_password: str | None = Field(default=None, max_length=256)
+    new_password: str | None = Field(default=None, max_length=NEW_PASSWORD_FIELD_LIMIT)
 
 
 class TwoFactorRequest(BaseModel):
@@ -198,7 +206,7 @@ class RegisterRequest(BaseModel):
 
     login: str = Field(min_length=3, max_length=64)
     email: str = Field(min_length=3, max_length=320)
-    password: str = Field(min_length=1, max_length=256)
+    password: str = Field(min_length=1, max_length=NEW_PASSWORD_FIELD_LIMIT)
 
 
 class AccessRequest(BaseModel):
@@ -216,7 +224,7 @@ class AccountStatusRequest(BaseModel):
 class InviteAcceptRequest(BaseModel):
     challenge_id: str = Field(min_length=1, max_length=64)
     code: str = Field(min_length=1, max_length=16)
-    password: str = Field(min_length=1, max_length=256)
+    password: str = Field(min_length=1, max_length=NEW_PASSWORD_FIELD_LIMIT)
 
 
 class UnlinkIdentityRequest(BaseModel):
@@ -467,6 +475,20 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
     def _consume_code(challenge_id: str, code: str, purpose: str, request: Request, account_id=None):
         try:
             return verify_challenge(service.db, settings, challenge_id, code, purpose)
+        except ChallengeError as exc:
+            raise _refuse_challenge(exc, purpose, request, account_id) from exc
+
+    def _check_code(challenge_id: str, code: str, purpose: str, request: Request, account_id=None):
+        """Prove a code and leave it live, for a route that validates before spending."""
+
+        try:
+            return authenticate_challenge(service.db, settings, challenge_id, code, purpose)
+        except ChallengeError as exc:
+            raise _refuse_challenge(exc, purpose, request, account_id) from exc
+
+    def _spend_code(challenge_id: str, purpose: str, request: Request, account_id=None) -> None:
+        try:
+            spend_challenge(service.db, challenge_id)
         except ChallengeError as exc:
             raise _refuse_challenge(exc, purpose, request, account_id) from exc
 
@@ -806,6 +828,9 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
 
         pending: dict[str, object] = {}
         changed_fields: list[str] = []
+        # The password must not hold the login it will be used with -- the
+        # current one or the one the same request moves to -- nor the mailbox.
+        identity: list[str | None] = [str(account["login"]), account["email"]]
         if payload.new_login:
             try:
                 new_login = normalize_login(payload.new_login)
@@ -814,14 +839,15 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             existing = service.db.find_account_by_login(new_login)
             if existing is not None and str(existing["account_id"]) != auth.account_id:
                 raise HTTPException(status_code=409, detail="login is already taken")
+            identity.append(new_login)
             if new_login != str(account["login"]):
                 pending["new_login"] = new_login
                 changed_fields.append("login")
         if payload.new_password:
             try:
-                validate_new_password(payload.new_password)
+                validate_new_password(payload.new_password, identity=identity)
             except AccountError as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
+                raise moderation_error(str(exc)) from exc
             # Hashed before it is stored, so the pending row never holds a usable
             # secret even though it is written before the code is confirmed.
             pending["new_password_hash"] = hash_password(payload.new_password)
@@ -1454,12 +1480,15 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
         try:
             login = normalize_login(payload.login)
             email = normalize_email(payload.email)
-            validate_new_password(payload.password)
             # Адрес администратора зарезервирован: занять его регистрацией
             # значило бы получить право на роль, которая за ним закреплена.
             assert_email_not_reserved(email, settings, ROLE_GUEST)
         except AccountError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        try:
+            validate_new_password(payload.password, identity=(login, email))
+        except AccountError as exc:
+            raise moderation_error(str(exc)) from exc
 
         if service.db.find_account_by_login(login) is not None:
             raise HTTPException(status_code=409, detail="login is already taken")
@@ -1614,19 +1643,33 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
         """
 
         _verify_browser_origin(request)
+        # The rule in two halves around the code. What needs no account is
+        # checked first and spends no attempt; the login and the mailbox are
+        # checked only once the code is proven -- earlier, a bare challenge id
+        # would answer "whose invitation is this" -- and a refusal there leaves
+        # the invitation live for a better password.
         try:
             validate_new_password(payload.password)
         except AccountError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise moderation_error(str(exc)) from exc
 
-        verified = _consume_code(payload.challenge_id, payload.code, PURPOSE_INVITE, request)
+        verified = _check_code(payload.challenge_id, payload.code, PURPOSE_INVITE, request)
         account = service.db.find_account(verified.account_id)
         # An account that already has a password is not invited any more: the
         # code must not overwrite that password and open a session beside the
         # live ones. Keyed on the password rather than the status, so an account
         # an administrator enabled before it was ever accepted still accepts.
         if account is None or account["status"] == STATUS_DISABLED or account["password_hash"]:
+            try:
+                spend_challenge(service.db, payload.challenge_id)
+            except ChallengeError:
+                pass
             raise HTTPException(status_code=401, detail="invalid credentials")
+        try:
+            validate_new_password(payload.password, identity=(str(account["login"]), account["email"]))
+        except AccountError as exc:
+            raise moderation_error(str(exc)) from exc
+        _spend_code(payload.challenge_id, PURPOSE_INVITE, request)
 
         service.db.update_account(
             verified.account_id,

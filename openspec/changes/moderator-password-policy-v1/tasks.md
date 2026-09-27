@@ -14,7 +14,7 @@
       Проверка: `tests/test_auth_challenges.py` (новый тест: после `authenticate_challenge` код жив,
       попытка учтена; `spend_challenge` гасит; второй расход — отказ), существующие
       `tests/test_moderator_credentials_2fa.py`, `tests/test_admin_accounts.py` без правок.
-- [ ] T3. `feat(auth)`: правило пароля — словарь `app/password_blocklist.txt` (package-data в
+- [x] T3. `feat(auth)`: правило пароля — словарь `app/password_blocklist.txt` (package-data в
       `pyproject.toml`), правила предсказуемости, логин и имя ящика; пять строк `_RULES`
       (`password_*`, `422`); коды отказа на регистрации, приглашении и смене учётных данных;
       потолки pydantic 1024; у приглашения — общее правило до секрета, правило с логином после,

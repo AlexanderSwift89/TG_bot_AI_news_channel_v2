@@ -481,6 +481,7 @@ def test_a_weak_password_is_refused_at_registration(app) -> None:
     response = client.post("/api/auth/register", json={**NEW_USER, "password": "short"})
 
     assert response.status_code == 422
+    assert response.json()["code"] == "password_too_short"
 
 
 # --- Смена закреплённого адреса: только через .env на сервере ----------------
