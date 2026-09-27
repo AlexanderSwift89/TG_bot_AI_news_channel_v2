@@ -17,7 +17,7 @@
       → `409`; отключить → включить → `409`; приглашённый — `200`; выдача без заявки —
       `account_role_changed`), `tests/test_api_error_codes.py`, `tests/test_auth_matrix.py`,
       `tests/test_moderator_roles.py`, `tests/test_admin_accounts.py`.
-- [ ] T3. Кабинет: `accountRoleActions(item)` и `setModeratorRights(item, grant)` вместо
+- [x] T3. Кабинет: `accountRoleActions(item)` и `setModeratorRights(item, grant)` вместо
       `setAccountRole`/`grantAccess`; подтверждение снятия; `aria-label` с логином; нет выдачи и
       «Включить» у `self_registered_unverified`; ключи `admin.makeModerator`, `admin.makeGuest`,
       `admin.roleChanged` удалены. Роль 9. Проверка: `tests/test_security_ui.py`,

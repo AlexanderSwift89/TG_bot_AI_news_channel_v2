@@ -5091,6 +5091,38 @@ async function confirmCredentialsCode() {
   }
 }
 
+// What a row of «Пользователи» offers about the role. There used to be two
+// buttons for one request: the guest/moderator toggle (re-pointed from the
+// administrator role by `admin-session-history-v1`) and «Выдать права
+// модератора» of a pending request both sent `POST .../role {"role":
+// "moderator"}`; the service picks the journal event from the account's state
+// itself (`access_granted` when a request was open). Now there is one grant
+// and one revoke (`admin-rights-owner-overview-v1`, OR-1).
+//
+// A registration whose address was never confirmed gets no grant: the service
+// refuses it with 409 `email_unverified` whatever the status, since «disable,
+// grant, enable» would otherwise walk around the check.
+function accountRoleActions(item) {
+  if (item.role === "admin") return [];
+  if (item.role === "moderator") {
+    return [{ key: "admin.revokeModerator", tone: "reject", kind: "revoke" }];
+  }
+  if (item.self_registered_unverified || item.status === "pending") return [];
+  const actions = [{ key: "admin.grant", tone: "approve", kind: "grant" }];
+  if (item.access_requested_at) {
+    actions.push({ key: "admin.decline", tone: "reject", kind: "decline" });
+  }
+  return actions;
+}
+
+// «Включить» is refused for the same unconfirmed registration (409
+// `email_unverified`); disabling it stays possible, it grants nothing.
+function accountStatusAction(item) {
+  if (item.status !== "disabled") return { key: "admin.disable", active: false };
+  if (item.self_registered_unverified) return null;
+  return { key: "admin.enable", active: true };
+}
+
 function renderAdminAccounts() {
   if (!isAdmin) {
     adminAccounts.replaceChildren();
@@ -5127,36 +5159,38 @@ function renderAdminAccounts() {
 
     const actions = document.createElement("div");
     actions.className = "security-actions";
-    const addAction = (labelKey, handler) => {
+    // Every row carries the same labels, so the accessible name says whose
+    // row a button acts on (the `surfaces.actionFor` pattern).
+    const addAction = (labelKey, handler, tone) => {
       const button = document.createElement("button");
       button.type = "button";
-      button.className = "btn";
+      button.className = tone ? `btn ${tone}` : "btn";
       button.textContent = t(labelKey);
+      button.setAttribute("aria-label", t("admin.actionFor", { action: t(labelKey), login: item.login }));
       button.addEventListener("click", handler);
       actions.appendChild(button);
     };
     // The administrator's role follows ADMIN_EMAIL rather than any decision
     // made here: the service answers 422 to granting it and 409 to taking it
-    // away, so the old toggle could only ever fail -- in both directions.
-    if (item.role !== "admin") {
-      addAction(
-        item.role === "moderator" ? "admin.makeGuest" : "admin.makeModerator",
-        () =>
-          setAccountRole(item.account_id, item.role === "moderator" ? "guest" : "moderator"),
-      );
+    // away, so `accountRoleActions` offers that row nothing.
+    const roleHandlers = {
+      grant: () => setModeratorRights(item, true),
+      revoke: () => setModeratorRights(item, false),
+      decline: () => declineAccess(item.account_id),
+    };
+    if (item.access_requested_at) {
+      badges.push({ text: t("admin.pending"), tone: "denied" });
     }
-    addAction(
-      item.status === "disabled" ? "admin.enable" : "admin.disable",
-      () => setAccountStatus(item.account_id, item.status === "disabled"),
-    );
+    accountRoleActions(item).forEach((action) => {
+      addAction(action.key, roleHandlers[action.kind], action.tone);
+    });
+    const statusAction = accountStatusAction(item);
+    if (statusAction) {
+      addAction(statusAction.key, () => setAccountStatus(item.account_id, statusAction.active));
+    }
     addAction("admin.revokeSessions", () => revokeAccountSessions(item.account_id));
     if (item.status === "invited") {
       addAction("admin.resend", () => resendInvite(item.account_id));
-    }
-    if (item.access_requested_at) {
-      badges.push({ text: t("admin.pending"), tone: "denied" });
-      addAction("admin.grant", () => grantAccess(item.account_id));
-      addAction("admin.decline", () => declineAccess(item.account_id));
     }
 
     adminAccounts.appendChild(
@@ -5470,13 +5504,21 @@ async function adminAction(request, successKey, extra) {
   }
 }
 
-function setAccountRole(accountId, role) {
-  return adminAction(
-    () => apiFetch(`/api/admin/accounts/${encodeURIComponent(accountId)}/role`, {
+// The one handler of both role buttons. Granting is undone by the button that
+// replaces it, so it does not ask; revoking closes somebody's desk at once, so
+// it names the person and what follows -- only what the code does: the role
+// is re-read on every request (`load_active_session`), the scheduler passes
+// only active moderators (`_scheduled_owners`), and nothing but the role is
+// written. Open sessions are not ended; they simply lose the rights.
+async function setModeratorRights(item, grant) {
+  if (!grant && !window.confirm(t("admin.confirmRevokeModerator", { login: item.login }))) return;
+  await adminAction(
+    () => apiFetch(`/api/admin/accounts/${encodeURIComponent(item.account_id)}/role`, {
       method: "POST",
-      body: JSON.stringify({ role }),
+      body: JSON.stringify({ role: grant ? "moderator" : "guest" }),
     }),
-    "admin.roleChanged",
+    grant ? "admin.granted" : "admin.revoked",
+    () => ({ login: item.login }),
   );
 }
 
@@ -5498,16 +5540,6 @@ function revokeAccountSessions(accountId) {
     }),
     "admin.sessionsRevoked",
     (result) => ({ count: result.revoked }),
-  );
-}
-
-function grantAccess(accountId) {
-  return adminAction(
-    () => apiFetch(`/api/admin/accounts/${encodeURIComponent(accountId)}/role`, {
-      method: "POST",
-      body: JSON.stringify({ role: "moderator" }),
-    }),
-    "admin.granted",
   );
 }
 
