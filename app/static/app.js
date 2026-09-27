@@ -573,10 +573,15 @@ let loadFailureAnnouncedAt = 0;
 
 function reportLoadFailure(error) {
   if (error && error.status === 401) return;
+  // «Все владельцы (обзор)» names nobody, and a card of one owner refuses it
+  // by design; «Обновите страницу» would not cure that. Checked before the
+  // burst window, so the refusal cannot swallow a real failure behind it.
+  if (error && error.code === "owner_required") return;
   const now = Date.now();
   if (now - loadFailureAnnouncedAt < 1000) return;
   loadFailureAnnouncedAt = now;
-  const detail = error && error.message ? error.message : String(error);
+  // The dictionary line puts its own period after the detail.
+  const detail = (error && error.message ? error.message : String(error)).replace(/[.\s]+$/, "");
   showToast(t("common.loadFailed", { detail }), "error");
 }
 

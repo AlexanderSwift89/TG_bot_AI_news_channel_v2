@@ -270,3 +270,46 @@ def test_every_loader_reports_its_failure() -> None:
         start = js.index(f"async function {loader}(")
         body = js[start:start + 900]
         assert "reportLoadFailure(error)" in body, loader
+
+
+def _report_harness(calls: str) -> str:
+    helper = fe.function_body(fe.script(), "let loadFailureAnnouncedAt = 0;", "async function apiFetch(")
+    return (
+        "const calls = { toasts: [] };\n"
+        "function t(key, params) { return params ? `${key}:${JSON.stringify(params)}` : key; }\n"
+        "function showToast(message, tone) { calls.toasts.push([message, tone]); }\n"
+        "let now = 1_000_000; Date.now = () => now;\n"
+        + helper
+        + calls
+        + "console.log(JSON.stringify(calls.toasts));\n"
+    )
+
+
+def test_an_owner_refusal_is_not_a_load_failure() -> None:
+    """«Все владельцы (обзор)» names nobody, and a card of one owner refuses it
+    by design (422 owner_required); «Обновите страницу» would not cure that.
+    Nor may the refusal use up the burst window: a real failure right after it
+    is still news (`admin-rights-owner-overview-v1`)."""
+
+    toasts = json.loads(fe.run_node(_report_harness("""
+reportLoadFailure({ status: 422, code: "owner_required", message: "Выберите одного владельца." });
+reportLoadFailure({ status: 500, message: "internal server error" });
+""")))
+
+    assert toasts == [["common.loadFailed:{\"detail\":\"internal server error\"}", "error"]]
+
+
+def test_the_load_failure_toast_has_one_period() -> None:
+    """The dictionary line is «{detail}. Обновите…»; a detail that ends with its
+    own period read «…по одному.. Обновите»."""
+
+    toasts = json.loads(fe.run_node(_report_harness("""
+reportLoadFailure({ status: 409, message: "Материал не найден.  " });
+""")))
+
+    assert toasts == [["common.loadFailed:{\"detail\":\"Материал не найден\"}", "error"]]
+    dictionary = fe.i18n()
+    assert dictionary.count('"common.loadFailed": "') == 2
+    for line in dictionary.splitlines():
+        if '"common.loadFailed"' in line:
+            assert "{detail}. " in line
