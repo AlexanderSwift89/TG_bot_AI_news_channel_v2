@@ -11,6 +11,8 @@ import json
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from app.db import Database
 from app.migrations import latest_version
 from tests.test_migration_v3 import _database_of_form_v2, _fill
@@ -33,6 +35,43 @@ def _seeded(tmp_path: Path) -> Path:
     _fill(conn)
     conn.close()
     return path
+
+
+def _migrated(tmp_path: Path) -> Path:
+    """The seeded file at the current schema, as the live database is after a release."""
+
+    path = _seeded(tmp_path)
+    database = Database(str(path))
+    database.init_schema()
+    database.conn.close()
+    return path
+
+
+def _write(path: Path, sql: str, params: tuple = ()) -> None:
+    conn = sqlite3.connect(path)
+    conn.execute(sql, params)
+    conn.commit()
+    conn.close()
+
+
+def _security_event(path: Path, event_id: str) -> None:
+    _write(
+        path,
+        "INSERT INTO security_events(event_id, created_at, event_type, outcome) "
+        "VALUES(?, '2026-09-27T21:00:00', 'login_failed', 'failure')",
+        (event_id,),
+    )
+
+
+def _backup(live: Path, directory: Path, stamp: str, label: str = "pre-deploy") -> Path:
+    """A copy named exactly as `deploy/backup-backend.sh` names one."""
+
+    directory.mkdir(exist_ok=True)
+    target = directory / f"service-{stamp}-{label}.sqlite3"
+    conn = sqlite3.connect(live)
+    conn.execute("VACUUM INTO ?", (str(target),))
+    conn.close()
+    return target
 
 
 def test_a_migration_moves_nothing_that_is_counted(tmp_path: Path) -> None:
@@ -67,17 +106,14 @@ def test_a_lost_row_is_reported(tmp_path: Path) -> None:
     path = _seeded(tmp_path)
     before = counters(path)
 
-    conn = sqlite3.connect(path)
-    conn.execute("DELETE FROM published_posts")
-    conn.commit()
-    conn.close()
+    _write(path, "DELETE FROM published_posts")
 
     problems = compare(before, counters(path))
     assert problems == [
-        "latest_post_date: 2026-09-14 -> None",
-        "latest_publication_at: 2026-09-14T09:00:00 -> None",
-        "published_posts: 1 -> 0",
-        "published_posts_public: 1 -> 0",
+        "latest_post_date: 2026-09-14 -> None (changed)",
+        "latest_publication_at: 2026-09-14T09:00:00 -> None (changed)",
+        "published_posts: 1 -> 0 (shrank)",
+        "published_posts_public: 1 -> 0 (shrank)",
     ]
 
 
@@ -98,7 +134,7 @@ def test_a_lost_lead_is_reported(tmp_path: Path) -> None:
     conn.commit()
     conn.close()
 
-    assert compare(before, counters(path)) == ["leads: 1 -> 0"]
+    assert compare(before, counters(path)) == ["leads: 1 -> 0 (shrank)"]
 
 
 def test_only_an_empty_new_table_is_introduced() -> None:
@@ -109,7 +145,27 @@ def test_only_an_empty_new_table_is_introduced() -> None:
     before = {"preserved": {"leads": None, "post_drafts": 2, "usage_rates": 0, "surface_content": None}}
     after = {"preserved": {"leads": 0, "post_drafts": 2, "usage_rates": None, "surface_content": 3}}
 
-    assert compare(before, after) == ["surface_content: None -> 3", "usage_rates: 0 -> None"]
+    assert compare(before, after) == ["surface_content: None -> 3 (changed)", "usage_rates: 0 -> None (changed)"]
+    assert db_counters.introduced(before, after) == ["leads: None -> 0 (introduced)"]
+
+
+def test_every_move_of_a_preserved_counter_is_labelled() -> None:
+    """Growth is what a serving database does between a backup and the act; a
+    shrink or any other move is what a lost or rewritten row looks like."""
+
+    assert db_counters.classify("security_events", 473, 485) == "grew"
+    assert db_counters.classify("latest_post_date", "2026-09-25", "2026-09-26") == "grew"
+    assert db_counters.classify("latest_publication_at", "2026-09-25T09:00:00", "2026-09-26T09:00:00.5") == "grew"
+    assert db_counters.classify("post_drafts", 2, 1) == "shrank"
+    assert db_counters.classify("latest_post_date", "2026-09-26", "2026-09-25") == "shrank"
+    assert db_counters.classify("leads", None, 0) == "introduced"
+    assert db_counters.classify("leads", None, 2) == "changed"
+    assert db_counters.classify("published_posts", 1, None) == "changed"
+    assert db_counters.classify("published_posts", 1, "1") == "changed"
+    assert db_counters.classify("latest_post_date", "yesterday", "today") == "changed"
+    # Sign-ins and sign-outs move the live sessions either way; neither is a loss.
+    assert db_counters.classify("moderator_sessions_live", 16, 14) == "activity"
+    assert db_counters.classify("moderator_sessions_live", 14, 16) == "activity"
 
 
 def test_the_command_writes_json_and_refuses_a_mismatch(tmp_path: Path, capsys) -> None:
@@ -125,17 +181,245 @@ def test_the_command_writes_json_and_refuses_a_mismatch(tmp_path: Path, capsys) 
     # A table the release introduces is named, so the act can quote it, and it
     # is not among the losses.
     report = capsys.readouterr().err
-    assert "introduced:\n  leads: None -> 0" in report
+    assert "introduced:\n  leads: None -> 0 (introduced)" in report
     assert "LOST OR REWRITTEN" not in report
+    assert "every preserved counter matches" in report
 
-    conn = sqlite3.connect(path)
-    conn.execute("DELETE FROM post_drafts WHERE draft_id = 'draft-two'")
-    conn.commit()
-    conn.close()
+    _write(path, "DELETE FROM post_drafts WHERE draft_id = 'draft-two'")
     assert main([str(path), "--compare", str(baseline)]) == 1
-    assert "post_drafts: 2 -> 1" in capsys.readouterr().err
+    assert "post_drafts: 2 -> 1 (shrank)" in capsys.readouterr().err
+
+
+def test_growth_alone_is_activity_not_a_loss(tmp_path: Path, capsys) -> None:
+    """The act of 2026-09-25 printed a grown journal under LOST OR REWRITTEN with
+    exit 1, and exit 1 tells the operator to restore -- which would have erased
+    everything written since the backup."""
+
+    path = _migrated(tmp_path)
+    baseline = tmp_path / "before.json"
+    assert main([str(path)]) == 0
+    baseline.write_text(capsys.readouterr().out, encoding="utf-8")
+
+    _security_event(path, "evt-1")
+    _write(
+        path,
+        "INSERT INTO published_posts(draft_id, post_date, body_ru, image_url, source_links_json, created_at) "
+        "VALUES('draft-two', '2026-09-15', 'тело', '/api/images/1', '[]', '2026-09-15T09:00:00')",
+    )
+
+    assert main([str(path), "--compare", str(baseline)]) == 3
+    report = capsys.readouterr().err
+    assert "security_events: 0 -> 1 (grew)" in report
+    assert "published_posts: 1 -> 2 (grew)" in report
+    assert "latest_post_date: 2026-09-14 -> 2026-09-15 (grew)" in report
+    assert "not a loss" in report
+    assert "LOST OR REWRITTEN" not in report
+    assert "every preserved counter matches" not in report
+
+
+def test_a_shrink_next_to_growth_is_still_a_loss(tmp_path: Path, capsys) -> None:
+    path = _migrated(tmp_path)
+    baseline = tmp_path / "before.json"
+    assert main([str(path)]) == 0
+    baseline.write_text(capsys.readouterr().out, encoding="utf-8")
+
+    _security_event(path, "evt-1")
+    _write(path, "DELETE FROM post_drafts WHERE draft_id = 'draft-two'")
+
+    assert main([str(path), "--compare", str(baseline)]) == 1
+    report = capsys.readouterr().err
+    lost = report[report.index("LOST OR REWRITTEN:"):]
+    assert "post_drafts: 2 -> 1 (shrank)" in lost
+    # The growth is still shown, but not as a loss.
+    assert "security_events: 0 -> 1 (grew)" in report
+    assert "security_events" not in lost
+
+
+def test_live_sessions_moving_down_alone_are_activity(tmp_path: Path, capsys) -> None:
+    path = _migrated(tmp_path)
+    for session_id in ("s-1", "s-2"):
+        _write(
+            path,
+            "INSERT INTO moderator_sessions(session_id, account_id, created_at, expires_at, last_seen_at, "
+            "auth_method) VALUES(?, 'acct-admin', '2026-09-27T10:00:00', '2026-10-27T10:00:00', "
+            "'2026-09-27T10:00:00', 'password')",
+            (session_id,),
+        )
+    baseline = tmp_path / "before.json"
+    assert main([str(path)]) == 0
+    baseline.write_text(capsys.readouterr().out, encoding="utf-8")
+
+    _write(path, "UPDATE moderator_sessions SET revoked_at = '2026-09-27T11:00:00' WHERE session_id = 's-1'")
+
+    assert main([str(path), "--compare", str(baseline)]) == 3
+    report = capsys.readouterr().err
+    assert "moderator_sessions_live: 2 -> 1 (activity)" in report
+    assert "LOST OR REWRITTEN" not in report
 
 
 def test_a_missing_file_is_refused_without_a_traceback(tmp_path: Path, capsys) -> None:
     assert main([str(tmp_path / "nothing.sqlite3")]) == 2
     assert "no such database" in capsys.readouterr().err
+
+
+def test_an_empty_path_or_file_is_refused_before_sqlite_opens_it(tmp_path: Path, capsys) -> None:
+    """`$BEFORE` that pointed nowhere reached the script as an empty argument,
+    sqlite "opened" it, and the empty stdout became a baseline file that the
+    next command could not parse."""
+
+    assert main([""]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "no such database" in captured.err
+
+    empty = tmp_path / "service.sqlite3"
+    empty.write_bytes(b"")
+    assert main([str(empty)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "empty" in captured.err
+
+    text = tmp_path / "notes.sqlite3"
+    text.write_text("not a database, just text; " * 40, encoding="utf-8")
+    assert main([str(text)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "not a readable SQLite database" in captured.err
+
+
+def test_an_unreadable_baseline_is_refused(tmp_path: Path, capsys) -> None:
+    path = _migrated(tmp_path)
+
+    empty = tmp_path / "before.json"
+    empty.write_text("", encoding="utf-8")
+    assert main([str(path), "--compare", str(empty)]) == 2
+    captured = capsys.readouterr()
+    assert "not a snapshot" in captured.err
+    assert captured.out == ""
+
+    garbage = tmp_path / "garbage.json"
+    garbage.write_text("{not json", encoding="utf-8")
+    assert main([str(path), "--compare", str(garbage)]) == 2
+    assert "not a snapshot" in capsys.readouterr().err
+
+    foreign = tmp_path / "foreign.json"
+    foreign.write_text('{"status": "ok"}', encoding="utf-8")
+    assert main([str(path), "--compare", str(foreign)]) == 2
+    assert "not a snapshot" in capsys.readouterr().err
+
+    assert main([str(path), "--compare", str(tmp_path / "absent.json")]) == 2
+    assert "no such baseline" in capsys.readouterr().err
+
+
+def _release_with_a_redeploy(tmp_path: Path) -> Path:
+    """Backups as the VM had them on 2026-09-27: the release, then a hotfix
+    deployed right after it, then the nightly copy.
+
+    The live database gained a draft between the two deploys, so the release's
+    own backup shows growth and the hotfix's backup shows nothing -- which is
+    exactly how the newest backup silently becomes the wrong baseline.
+    """
+
+    live = _migrated(tmp_path)
+    backups = tmp_path / "backups"
+    _backup(live, backups, "20260925T110706Z")
+    _backup(live, backups, "20260927T204912Z")
+    _write(
+        live,
+        "INSERT INTO post_drafts(draft_id, state, body_ru, source_links_json, created_at, "
+        "moderation_deadline_at) VALUES('draft-three', 'awaiting_moderation', 'тело', '[]', "
+        "'2026-09-27T21:00:00', '2026-09-27T23:00:00')",
+    )
+    _backup(live, backups, "20260927T213005Z")
+    _backup(live, backups, "20260928T023000Z", label="nightly")
+    return live
+
+
+def test_against_backup_with_a_prefix_takes_the_release_backup(tmp_path: Path, capsys) -> None:
+    live = _release_with_a_redeploy(tmp_path)
+
+    for prefix in ("20260927T20", "20260927T2049", "20260927T204912Z"):
+        assert main([str(live), "--against-backup", prefix]) == 3
+        captured = capsys.readouterr()
+        assert json.loads(captured.out)["preserved"]["post_drafts"] == 3
+        assert "service-20260927T204912Z-pre-deploy.sqlite3" in captured.err
+        assert "post_drafts: 2 -> 3 (grew)" in captured.err
+        assert "not a loss" in captured.err
+
+
+def test_against_backup_without_a_prefix_takes_the_newest_and_warns(tmp_path: Path, capsys) -> None:
+    live = _release_with_a_redeploy(tmp_path)
+
+    assert main([str(live), "--against-backup"]) == 0
+    report = capsys.readouterr().err
+    # The nightly copy is newer, but it is not a pre-deploy backup.
+    assert "baseline: " in report
+    assert "service-20260927T213005Z-pre-deploy.sqlite3" in report.split("baseline: ", 1)[1].splitlines()[0]
+    assert "re-deploy" in report
+    for stamp in ("2026-09-27 21:30:05 UTC", "2026-09-27 20:49:12 UTC", "2026-09-25 11:07:06 UTC"):
+        assert stamp in report
+    assert "every preserved counter matches" in report
+
+
+def test_against_backup_reads_an_explicit_directory(tmp_path: Path, capsys) -> None:
+    live = _release_with_a_redeploy(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    (tmp_path / "backups").rename(elsewhere)
+
+    assert main([str(live), "--against-backup", "20260927T20", "--backups", str(elsewhere)]) == 3
+    assert "service-20260927T204912Z-pre-deploy.sqlite3" in capsys.readouterr().err
+
+    assert main([str(live), "--against-backup", "20260927T20"]) == 2
+    assert "no pre-deploy backup" in capsys.readouterr().err
+
+
+def test_against_backup_with_an_unmatched_prefix_lists_what_there_is(tmp_path: Path, capsys) -> None:
+    live = _release_with_a_redeploy(tmp_path)
+
+    assert main([str(live), "--against-backup", "20260926"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "no pre-deploy backup" in captured.err
+    assert "20260926" in captured.err
+    assert "service-20260927T213005Z-pre-deploy.sqlite3" in captured.err
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["<имя-бэкапа-деплоя-111>", "<тот-самый-pre-deploy>", "2026 09 27", "20260927T20 ", "service-20260927", "2026-09-27"],
+)
+def test_against_backup_refuses_a_placeholder_before_touching_a_file(
+    tmp_path: Path, capsys, monkeypatch, prefix: str
+) -> None:
+    live = _release_with_a_redeploy(tmp_path)
+
+    def untouchable(*args, **kwargs):
+        raise AssertionError("the database was opened")
+
+    monkeypatch.setattr(db_counters.sqlite3, "connect", untouchable)
+    assert main([str(live), "--against-backup", prefix]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "UTC prefix" in captured.err
+    # Refused before the directory was read: nothing from it is listed.
+    for stamp in ("20260925T110706Z", "20260927T204912Z", "20260927T213005Z"):
+        assert stamp not in captured.err
+
+
+def test_against_backup_refuses_an_empty_backup(tmp_path: Path, capsys) -> None:
+    live = _migrated(tmp_path)
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    (backups / "service-20260927T204912Z-pre-deploy.sqlite3").write_bytes(b"")
+
+    assert main([str(live), "--against-backup", "20260927T20"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "empty" in captured.err
+
+
+def test_against_backup_and_compare_do_not_mix(tmp_path: Path, capsys) -> None:
+    live = _migrated(tmp_path)
+    with pytest.raises(SystemExit) as refused:
+        main([str(live), "--compare", "before.json", "--against-backup", "20260927T20"])
+    assert refused.value.code == 2
