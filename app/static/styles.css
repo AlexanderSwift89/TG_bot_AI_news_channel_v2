@@ -3925,6 +3925,141 @@ aside.card .buttons, aside.card .notice, aside.card .queue-datebar { background:
 
 /* Progress bars of the surface panels: on the token already; nothing here. */
 
+/* A new password (`moderator-password-policy-v1`, guide §7.2): the rule line
+   under the field, the strength meter and the generator behind a text button.
+   The meter is advice. It is red only below the minimum, the one case the
+   service refuses for certain (guide §2.4); above it the levels wear a
+   neutral tone (weak, fair) and the primary one (good, strong). Written after Stage 4: `.auth-field label` there
+   would make every option of the generator an upper-case field label. */
+.password-rule { overflow-wrap: anywhere; }
+.password-assist { display: grid; gap: 8px; min-width: 0; }
+.password-meter { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.password-meter__bar {
+  flex: 0 0 96px;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+.password-meter__segment {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--md-sys-color-surface-container-highest);
+}
+.password-meter.is-weak .password-meter__segment:nth-child(1),
+.password-meter.is-fair .password-meter__segment:nth-child(-n + 2) { background: var(--md-sys-color-on-surface-variant); }
+.password-meter.is-good .password-meter__segment:nth-child(-n + 3),
+.password-meter.is-strong .password-meter__segment { background: var(--md-sys-color-primary); }
+.password-meter.is-short .password-meter__segment:nth-child(1) { background: var(--md-sys-color-error); }
+.password-meter__text {
+  min-width: 0;
+  font: var(--md-sys-typescale-body-small);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.password-meter.is-short .password-meter__text { color: var(--md-sys-color-error); }
+/* Heard, not seen: the level is spoken when it changes. */
+.password-meter__status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* A text button inside a field: «Сгенерировать пароль», «Скопировать»,
+   «Забыли пароль?». Start-aligned, 44 px tall for a finger. */
+.auth-link {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin: 0;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--md-sys-shape-extra-small);
+  background: transparent;
+  color: var(--md-sys-color-primary);
+  font: var(--md-sys-typescale-label-large);
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.auth-link:hover:not(:disabled) { color: var(--md-sys-color-on-primary-container); }
+.auth-link:focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: 2px; }
+.auth-link:disabled { color: var(--md-sys-color-on-surface-variant); text-decoration: none; cursor: default; }
+.password-generator {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 12px 16px 16px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-medium);
+  background: var(--md-sys-color-surface-container-low);
+}
+.password-generator__presets,
+.password-generator__sets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.password-generator__legend {
+  padding: 0;
+  margin-bottom: 4px;
+  font: var(--md-sys-typescale-label-medium);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.password-generator .password-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-body-medium);
+  letter-spacing: normal;
+  text-transform: none;
+  cursor: pointer;
+}
+.password-generator__custom { display: grid; gap: 4px; min-width: 0; }
+.password-generator__length {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.password-generator .password-generator__length label {
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-body-medium);
+  letter-spacing: normal;
+  text-transform: none;
+}
+.password-generator__length-value { font: var(--md-sys-typescale-label-large); }
+.password-generator__range {
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  accent-color: var(--md-sys-color-primary);
+}
+.password-generator__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.password-generator__status:empty { display: none; }
+/* One option per row on the narrowest phones. */
+@media (max-width: 420px) {
+  .password-generator__presets,
+  .password-generator__sets { flex-direction: column; flex-wrap: nowrap; gap: 0; }
+}
+
 /* Below one column the bar wraps to two or three rows -- brand, language,
    session -- and would keep a third of the screen; it scrolls away with
    the page there and is sticky only where it is one row. */

@@ -150,6 +150,8 @@ const topbar = document.querySelector(".topbar");
 const loginInput = document.getElementById("loginInput");
 const passwordInput = document.getElementById("passwordInput");
 const passwordToggleBtn = document.getElementById("passwordToggleBtn");
+const passwordInputRule = document.getElementById("passwordInputRule");
+const passwordInputAssist = document.getElementById("passwordInputAssist");
 const dailySummary = document.getElementById("dailySummary");
 const queueList = document.getElementById("queueList");
 const deskDateInput = document.getElementById("deskDateInput");
@@ -649,6 +651,9 @@ const FIELD_LIMITS = Object.freeze({
   loginMin: 3,
   email: 320,
   password: 256,
+  // The shortest password a person may choose (`MIN_PASSWORD_LENGTH`); the
+  // password rule and the generator read it (`PASSWORD_POLICY`).
+  passwordMin: 12,
   signInPassword: 1024,
   topicLabel: 80,
   topicKeyword: 60,
@@ -680,6 +685,9 @@ function isConsoleLogin(value) {
   const text = value === null || value === undefined ? "" : String(value);
   return CONSOLE_LOGIN_PATTERN.test(text.trim().toLowerCase());
 }
+
+// `auth_accounts.EMAIL_PATTERN`: something, one @, and a domain with a dot.
+const CONSOLE_EMAIL_PATTERN = /^[^@\s]+@[^@\s.]+(\.[^@\s.]+)+$/;
 
 // A validation refusal is a list of `{loc, msg, type}`. `loc` starts with
 // where the value came from and names the field next -- the reading of
@@ -2079,6 +2087,7 @@ function closeAuthDialog() {
   if (typeof resetLoginCodeStep === "function") resetLoginCodeStep();
   if (typeof setRegisterMode === "function" && registerMode) setRegisterMode(false);
   if (typeof resetAuthPasswordVisibility === "function") resetAuthPasswordVisibility();
+  if (typeof resetPasswordAssists === "function") resetPasswordAssists(authDialog);
 }
 
 function refreshYandexSignInButton() {
@@ -4117,6 +4126,8 @@ function rerenderForLanguage() {
   if (typeof renderAccessRequest === "function") renderAccessRequest();
   if (typeof renderAdminAccounts === "function") renderAdminAccounts();
   if (typeof refreshYandexSignInButton === "function") refreshYandexSignInButton();
+  // The password meters and generators are composed in JS.
+  if (typeof renderPasswordAssists === "function") renderPasswordAssists();
   if (typeof applyDaySummary === "function") {
     applyDaySummary(lastDaySummary);
   }
@@ -4711,6 +4722,8 @@ function clearCredentialsForm() {
   securityCredentialsCodeInput.value = "";
   credentialsChallenge = null;
   resetSecurityPasswordVisibility();
+  clearFieldError(securityNewPassword);
+  if (typeof resetPasswordAssists === "function") resetPasswordAssists(securityNewPassword.closest(".publish-time-settings"));
 }
 
 function renderSecuritySessions() {
@@ -5241,6 +5254,13 @@ async function sendCredentialsCode() {
     setFieldError(securityNewLogin, t("form.error.login"));
     return;
   }
+  if (newPassword) {
+    const refusal = checkNewPassword(newPassword, [securityAccountData ? securityAccountData.login : "", newLogin]);
+    if (refusal) {
+      setFieldError(securityNewPassword, t("error." + refusal));
+      return;
+    }
+  }
   // Checked here as well as by length on the server: a typo repeated into
   // both fields is the one mistake the server cannot catch.
   if (newPassword && newPassword !== securityNewPasswordRepeat.value) {
@@ -5264,7 +5284,11 @@ async function sendCredentialsCode() {
   } catch (error) {
     credentialsChallenge = null;
     renderSecurityCredentials();
-    securityCredentialsHint.textContent = t("security.sendFailed", { detail: error.message });
+    if (typeof error.code === "string" && error.code.startsWith("password_")) {
+      setFieldError(securityNewPassword, error.message);
+    } else {
+      securityCredentialsHint.textContent = t("security.sendFailed", { detail: error.message });
+    }
   } finally {
     securityCredentialsSendBtn.disabled = false;
   }
@@ -10391,6 +10415,470 @@ tabs.forEach((tab) => {
   });
 });
 
+// --- new passwords: the rule, the strength meter, the generator ---
+//
+// Every field where a person chooses a password -- registration, an
+// invitation, a change in «Доступ», a reset by link -- states the service's
+// rule, rates what is typed and offers a generated password of the chosen
+// complexity (`moderator-password-policy-v1`, OR-9). The service decides
+// (`validate_new_password`, `app/auth_accounts.py`). The console repeats the
+// parts it can check without the account -- the length, the edges, the login
+// and the mailbox -- so that refusal is a sentence under the field before any
+// request; the meter is advice and refuses nothing. Nothing here is stored or
+// sent anywhere.
+
+const PASSWORD_POLICY = Object.freeze({
+  min: FIELD_LIMITS.passwordMin,
+  max: FIELD_LIMITS.password,
+  // The generator's own ceiling: past every preset, far under the rule's.
+  generatedMax: 64,
+});
+
+// What a browser's or a manager's own generator reads (`passwordrules`).
+const PASSWORD_RULES_HINT = `minlength: ${PASSWORD_POLICY.min}; maxlength: ${PASSWORD_POLICY.max};`;
+
+// No look-alikes: 0 O 1 l I never appear, so a password read off a screen
+// or a sheet of paper is typed back right.
+const PASSWORD_SETS = Object.freeze({
+  lower: "abcdefghijkmnopqrstuvwxyz",
+  upper: "ABCDEFGHJKLMNPQRSTUVWXYZ",
+  digits: "23456789",
+  symbols: "!#$%&*+-=?@^_~",
+});
+const PASSWORD_SET_NAMES = Object.freeze(["lower", "upper", "digits", "symbols"]);
+
+const PASSWORD_PRESETS = Object.freeze({
+  basic: Object.freeze({ length: 12, sets: Object.freeze(["lower", "upper", "digits"]) }),
+  strong: Object.freeze({ length: 16, sets: PASSWORD_SET_NAMES }),
+  max: Object.freeze({ length: 24, sets: PASSWORD_SET_NAMES }),
+});
+
+// Code points, as Python's `len` counts them: an emoji is one character.
+function passwordLength(value) {
+  return [...String(value === null || value === undefined ? "" : value)].length;
+}
+
+// `_identity_tokens` of the service: the login and the mailbox name, whole
+// and split at `.`, `_`, `-`, `+`; parts shorter than three are ignored.
+function passwordIdentityTokens(identity) {
+  const tokens = new Set();
+  (identity || []).forEach((raw) => {
+    let value = String(raw === null || raw === undefined ? "" : raw).trim().toLowerCase();
+    if (value.includes("@")) value = value.slice(0, value.indexOf("@"));
+    if (!value) return;
+    tokens.add(value);
+    value.split(/[._+-]+/).forEach((part) => {
+      if (part) tokens.add(part);
+    });
+  });
+  return [...tokens].filter((token) => passwordLength(token) >= 3);
+}
+
+// `_contains_identity`: a part of five characters or more refuses the
+// password; a shorter one only when little else is left around it, so a login
+// such as `news` does not forbid "the good news of today".
+function passwordContainsIdentity(folded, identity) {
+  return passwordIdentityTokens(identity).some((token) => {
+    if (!folded.includes(token)) return false;
+    if (passwordLength(token) > 4) return true;
+    return passwordLength(folded.split(token).join("")) < PASSWORD_POLICY.min;
+  });
+}
+
+// The code the service would refuse with, for what the console can check on
+// its own, or "". A common or predictable password is the service's call.
+function checkNewPassword(value, identity) {
+  const text = String(value === null || value === undefined ? "" : value);
+  const length = passwordLength(text);
+  if (length < PASSWORD_POLICY.min) return "password_too_short";
+  if (length > PASSWORD_POLICY.max) return "password_too_long";
+  if (text.trim() !== text) return "password_whitespace";
+  if (passwordContainsIdentity(text.toLowerCase(), identity)) return "password_contains_identity";
+  return "";
+}
+
+// Runs a person types without thinking: `_RUN_SOURCES` of the service, each
+// read doubled (a run may wrap past the end) and in both directions.
+const PASSWORD_RUNS = [
+  "abcdefghijklmnopqrstuvwxyz",
+  "0123456789",
+  "1234567890",
+  "qwertyuiopasdfghjklzxcvbnm",
+  "йцукенгшщзхъфывапролджэячсмитьбю",
+  "абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+  "абвгдежзийклмнопрстуфхцчшщъыьэюя",
+].flatMap((source) => [source.repeat(2), [...source].reverse().join("").repeat(2)]);
+
+function isPasswordRun(segment) {
+  return new Set(segment).size === 1 || PASSWORD_RUNS.some((run) => run.includes(segment));
+}
+
+// `_is_predictable` of the service, on a lower-cased password: fewer than
+// four different characters, one short unit said again, or runs of three and
+// more end to end.
+function isPredictablePassword(folded) {
+  const chars = [...folded];
+  if (new Set(chars).size < 4) return true;
+  for (let size = 1; size <= 6; size += 1) {
+    if (chars.length % size === 0 && chars.slice(0, size).join("").repeat(chars.length / size) === folded) {
+      return true;
+    }
+  }
+  let position = 0;
+  while (position < chars.length) {
+    let end = position + 3;
+    if (end > chars.length || !isPasswordRun(chars.slice(position, end).join(""))) return false;
+    while (end < chars.length && isPasswordRun(chars.slice(position, end + 1).join(""))) end += 1;
+    position = end;
+  }
+  return true;
+}
+
+// Roots of the commonest long passwords (the whole ones are the service's
+// list, `app/password_blocklist.txt`); the meter weighs what is left around
+// them.
+const PASSWORD_COMMON_ROOTS = Object.freeze([
+  "password", "passw0rd", "qwerty", "iloveyou", "letmein", "welcome", "admin", "monkey",
+  "dragon", "sunshine", "princess", "football", "master", "ainewsdesk", "пароль", "gfhjkm",
+]);
+const PASSWORD_PLACEHOLDER = "\u0001";
+
+// Characters that count: a common root or a year is one, a run is one, the
+// rest one each.
+function passwordEffectiveLength(folded) {
+  let text = folded;
+  PASSWORD_COMMON_ROOTS.forEach((root) => {
+    text = text.split(root).join(PASSWORD_PLACEHOLDER);
+  });
+  text = text.replace(/(19|20)[0-9]{2}/g, PASSWORD_PLACEHOLDER);
+  const chars = [...text];
+  let count = 0;
+  let position = 0;
+  while (position < chars.length) {
+    let end = position + 1;
+    if (position + 3 <= chars.length && isPasswordRun(chars.slice(position, position + 3).join(""))) {
+      end = position + 3;
+      while (end < chars.length && isPasswordRun(chars.slice(position, end + 1).join(""))) end += 1;
+    }
+    count += 1;
+    position = end;
+  }
+  return count;
+}
+
+function passwordPool(text) {
+  let pool = 0;
+  if (/[a-z]/.test(text)) pool += 26;
+  if (/[A-Z]/.test(text)) pool += 26;
+  if (/[0-9]/.test(text)) pool += 10;
+  if (/[ -/:-@[-`{-~]/.test(text)) pool += 33;
+  // Letters of another alphabet (Cyrillic, both cases), or anything else.
+  if (/[^ -~]/.test(text)) pool += 66;
+  return Math.max(pool, 2);
+}
+
+// A hand-written estimate, not zxcvbn: below the minimum the meter counts the
+// characters still missing; above it, bits of the characters that count over
+// the alphabets used. Advice only -- the service decides.
+function estimatePasswordStrength(value, identity) {
+  const text = String(value === null || value === undefined ? "" : value);
+  const length = passwordLength(text);
+  if (!length) return { level: "empty", missing: PASSWORD_POLICY.min };
+  if (length < PASSWORD_POLICY.min) return { level: "short", missing: PASSWORD_POLICY.min - length };
+  const folded = text.toLowerCase();
+  if (checkNewPassword(text, identity) || isPredictablePassword(folded)) return { level: "weak", missing: 0 };
+  const effective = passwordEffectiveLength(folded);
+  const bits = effective * Math.log2(passwordPool(text));
+  let level = "strong";
+  if (effective < 8 || bits < 50) level = "weak";
+  else if (bits < 64) level = "fair";
+  else if (bits < 80) level = "good";
+  return { level, missing: 0 };
+}
+
+// An index below `size` from `crypto.getRandomValues`. A draw at or above the
+// last whole multiple of `size` is thrown away: `value % size` over the whole
+// 32-bit range would favour the first characters of the alphabet.
+function randomIndex(size) {
+  const limit = Math.floor(0x100000000 / size) * size;
+  const draw = new Uint32Array(1);
+  for (;;) {
+    crypto.getRandomValues(draw);
+    if (draw[0] < limit) return draw[0] % size;
+  }
+}
+
+// A password of the chosen length (held to 12..64) from the chosen sets, with
+// a character of every chosen set in it; drawn again whole until it holds one
+// and passes the console's own check.
+function generatePassword({ length, sets } = {}) {
+  const chosen = (sets || []).filter((name) => Object.prototype.hasOwnProperty.call(PASSWORD_SETS, name));
+  if (!chosen.length) throw new Error("choose at least one character set");
+  const wanted = Math.round(Number(length));
+  const size = Math.min(PASSWORD_POLICY.generatedMax, Math.max(PASSWORD_POLICY.min, Number.isFinite(wanted) ? wanted : 0));
+  const alphabet = chosen.map((name) => PASSWORD_SETS[name]).join("");
+  for (let attempt = 0; attempt < 1000; attempt += 1) {
+    let value = "";
+    for (let index = 0; index < size; index += 1) value += alphabet[randomIndex(alphabet.length)];
+    const complete = chosen.every((name) => [...value].some((char) => PASSWORD_SETS[name].includes(char)));
+    if (complete && !checkNewPassword(value) && !isPredictablePassword(value.toLowerCase())) return value;
+  }
+  throw new Error("could not draw a password");
+}
+
+// The assists on screen; `rerenderForLanguage` redraws them in the new language.
+const passwordAssists = [];
+
+function renderPasswordAssists() {
+  passwordAssists.forEach((assist) => assist.render());
+}
+
+// Programmatic changes (a cleared form, a closed dialog) fire no `input`.
+function resetPasswordAssists(scope) {
+  passwordAssists
+    .filter((assist) => !scope || scope.contains(assist.input))
+    .forEach((assist) => assist.reset());
+}
+
+function passwordStrengthText(strength) {
+  if (strength.level !== "short") return t(`password.strength.${strength.level}`);
+  let category = "many";
+  try {
+    category = new Intl.PluralRules(dateLocale()).select(strength.missing);
+  } catch (error) { /* no Intl.PluralRules: keep the generic plural */ }
+  const form = category === "one" ? "one" : category === "few" ? "few" : "many";
+  return t(`password.strength.short.${form}`, { count: strength.missing });
+}
+
+function passwordAssistNode(tag, className, attributes = {}) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  Object.entries(attributes).forEach(([name, value]) => node.setAttribute(name, value));
+  return node;
+}
+
+// The meter under a new-password field and the generator behind a text button,
+// built into the field's `#<id>Assist` container. The field's refusal line
+// (`setFieldError` finds it by id) is placed right under the field, above the
+// meter, so a refusal is read next to what it refuses. Options: `identity()`
+// (the login and the address the password must not hold), `alsoFill` (the
+// repeat field) and `reveal` (the toggles a generated password is shown with).
+function createPasswordAssist(input, options = {}) {
+  const container = input ? document.getElementById(`${input.id}Assist`) : null;
+  if (!input || !container) return null;
+  const identity = typeof options.identity === "function" ? options.identity : () => [];
+  const alsoFill = options.alsoFill || [];
+  const reveal = options.reveal || [];
+  const anchor = input.closest(".auth-password-wrap") || input;
+
+  if (!document.getElementById(`${input.id}Error`)) {
+    anchor.after(passwordAssistNode("p", "md-field__support field-error hidden", { id: `${input.id}Error` }));
+  }
+  const meter = passwordAssistNode("div", "password-meter hidden", { id: `${input.id}Meter` });
+  const bar = passwordAssistNode("div", "password-meter__bar", { "aria-hidden": "true" });
+  for (let index = 0; index < 4; index += 1) bar.appendChild(passwordAssistNode("span", "password-meter__segment"));
+  const meterText = passwordAssistNode("span", "password-meter__text", { "aria-hidden": "true" });
+  // Spoken only when the level changes, not on every character.
+  const meterStatus = passwordAssistNode("span", "password-meter__status", { role: "status", "aria-live": "polite" });
+  meter.append(bar, meterText, meterStatus);
+  (document.getElementById(`${input.id}Error`) || anchor).after(meter);
+
+  const toggle = passwordAssistNode("button", "auth-link", {
+    type: "button",
+    "aria-expanded": "false",
+    "aria-controls": `${input.id}Generator`,
+  });
+  const panel = passwordAssistNode("div", "password-generator hidden", { id: `${input.id}Generator` });
+
+  const presets = passwordAssistNode("fieldset", "password-generator__presets");
+  const presetsLegend = passwordAssistNode("legend", "password-generator__legend");
+  presets.appendChild(presetsLegend);
+  const presetInputs = {};
+  const presetCaptions = {};
+  ["basic", "strong", "max", "custom"].forEach((name) => {
+    const label = passwordAssistNode("label", "password-option");
+    const radio = passwordAssistNode("input", "", { type: "radio", name: `${input.id}Preset`, value: name });
+    radio.checked = name === "strong";
+    const caption = passwordAssistNode("span");
+    label.append(radio, caption);
+    presets.appendChild(label);
+    presetInputs[name] = radio;
+    presetCaptions[name] = caption;
+  });
+
+  const custom = passwordAssistNode("div", "password-generator__custom hidden");
+  const lengthRow = passwordAssistNode("div", "password-generator__length");
+  const lengthLabel = passwordAssistNode("label", "", { for: `${input.id}Length` });
+  const lengthOutput = passwordAssistNode("output", "password-generator__length-value", { for: `${input.id}Length` });
+  lengthRow.append(lengthLabel, lengthOutput);
+  const range = passwordAssistNode("input", "password-generator__range", {
+    type: "range",
+    id: `${input.id}Length`,
+    min: String(PASSWORD_POLICY.min),
+    max: String(PASSWORD_POLICY.generatedMax),
+    step: "1",
+  });
+  range.value = String(PASSWORD_PRESETS.strong.length);
+  const sets = passwordAssistNode("fieldset", "password-generator__sets");
+  const setsLegend = passwordAssistNode("legend", "password-generator__legend");
+  sets.appendChild(setsLegend);
+  const setInputs = {};
+  const setCaptions = {};
+  PASSWORD_SET_NAMES.forEach((name) => {
+    const label = passwordAssistNode("label", "password-option");
+    const box = passwordAssistNode("input", "", { type: "checkbox", value: name });
+    box.checked = true;
+    const caption = passwordAssistNode("span");
+    label.append(box, caption);
+    sets.appendChild(label);
+    setInputs[name] = box;
+    setCaptions[name] = caption;
+  });
+  custom.append(lengthRow, range, sets);
+
+  const actions = passwordAssistNode("div", "password-generator__actions");
+  const apply = passwordAssistNode("button", "btn", { type: "button" });
+  const copy = passwordAssistNode("button", "auth-link", { type: "button" });
+  actions.append(apply, copy);
+  // The outcome inside a dialog goes to a status line in it, not to a
+  // snackbar behind the scrim (guide §7.8).
+  const note = passwordAssistNode("p", "md-field__support password-generator__status", { role: "status" });
+  const tip = passwordAssistNode("p", "md-field__support");
+  panel.append(presets, custom, actions, note, tip);
+  container.append(toggle, panel);
+
+  let active = true;
+  let lastLevel = null;
+  let noteKey = "";
+
+  function setNote(key) {
+    noteKey = key || "";
+    note.textContent = noteKey ? t(noteKey) : "";
+  }
+
+  function choice() {
+    if (!presetInputs.custom.checked) {
+      const name = Object.keys(PASSWORD_PRESETS).find((key) => presetInputs[key].checked) || "strong";
+      return PASSWORD_PRESETS[name];
+    }
+    return { length: Number(range.value), sets: PASSWORD_SET_NAMES.filter((name) => setInputs[name].checked) };
+  }
+
+  function syncControls() {
+    custom.classList.toggle("hidden", !presetInputs.custom.checked);
+    lengthOutput.textContent = range.value;
+    const noSet = presetInputs.custom.checked && !PASSWORD_SET_NAMES.some((name) => setInputs[name].checked);
+    apply.disabled = noSet;
+    if (noSet) setNote("password.needSet");
+    else if (noteKey === "password.needSet") setNote("");
+    copy.disabled = !input.value;
+  }
+
+  function renderMeter() {
+    const strength = active ? estimatePasswordStrength(input.value, identity()) : { level: "empty" };
+    meter.classList.toggle("hidden", strength.level === "empty");
+    ["short", "weak", "fair", "good", "strong"].forEach((level) => {
+      meter.classList.toggle(`is-${level}`, strength.level === level);
+    });
+    meterText.textContent = strength.level === "empty" ? "" : passwordStrengthText(strength);
+    if (strength.level !== lastLevel) {
+      lastLevel = strength.level;
+      if (strength.level === "empty") meterStatus.textContent = "";
+      else if (strength.level === "short") meterStatus.textContent = t("password.strength.shortStatus", { min: PASSWORD_POLICY.min });
+      else meterStatus.textContent = t("password.strength.status", { level: t(`password.strength.${strength.level}`) });
+    }
+    copy.disabled = !input.value;
+  }
+
+  function render() {
+    toggle.textContent = t("password.generate");
+    presetsLegend.textContent = t("password.presets");
+    Object.keys(PASSWORD_PRESETS).forEach((name) => {
+      presetCaptions[name].textContent = t(`password.preset.${name}`, { length: PASSWORD_PRESETS[name].length });
+    });
+    presetCaptions.custom.textContent = t("password.preset.custom");
+    lengthLabel.textContent = t("password.length");
+    setsLegend.textContent = t("password.sets");
+    PASSWORD_SET_NAMES.forEach((name) => {
+      setCaptions[name].textContent = t(`password.set.${name}`);
+    });
+    apply.textContent = t("password.apply");
+    copy.textContent = t("password.copy");
+    tip.textContent = t("password.saveReminder");
+    setNote(noteKey);
+    syncControls();
+    lastLevel = null;
+    renderMeter();
+  }
+
+  function close() {
+    panel.classList.add("hidden");
+    toggle.setAttribute("aria-expanded", "false");
+  }
+
+  function reset() {
+    close();
+    setNote("");
+    lastLevel = null;
+    renderMeter();
+  }
+
+  // Off: the meter says nothing and the generator is closed (the sign-in
+  // field outside registration, where the password is not a new one).
+  function setActive(on) {
+    active = Boolean(on);
+    if (!active) close();
+    lastLevel = null;
+    renderMeter();
+  }
+
+  toggle.addEventListener("click", () => {
+    const opening = panel.classList.contains("hidden");
+    panel.classList.toggle("hidden", !opening);
+    toggle.setAttribute("aria-expanded", String(opening));
+    if (opening) syncControls();
+  });
+  Object.values(presetInputs).forEach((radio) => radio.addEventListener("change", syncControls));
+  Object.values(setInputs).forEach((box) => box.addEventListener("change", syncControls));
+  range.addEventListener("input", syncControls);
+  apply.addEventListener("click", () => {
+    let value;
+    try {
+      value = generatePassword(choice());
+    } catch (error) {
+      setNote("password.needSet");
+      return;
+    }
+    [input, ...alsoFill].forEach((field) => {
+      field.value = value;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    // Shown in clear: a generated password is read, copied or saved, not typed.
+    reveal.forEach((button) => {
+      if (button && button.getAttribute("aria-pressed") !== "true") button.click();
+    });
+    setNote("password.generated");
+  });
+  copy.addEventListener("click", async () => {
+    if (!input.value) return;
+    try {
+      await copyText(input.value);
+      setNote("password.copied");
+    } catch (error) {
+      setNote("password.copyFailed");
+    }
+  });
+  input.addEventListener("input", () => {
+    if (noteKey === "password.generated" || noteKey === "password.copied") setNote("");
+    renderMeter();
+  });
+
+  const assist = { input, render, renderMeter, reset, setActive };
+  passwordAssists.push(assist);
+  render();
+  return assist;
+}
+
 // Revealing a password is a glance, not a preference. The field returns
 // to `type=password` when the dialog closes or a submit clears the value,
 // so a shared screen does not keep showing the secret.
@@ -10435,6 +10923,66 @@ function resetSecurityPasswordVisibility() {
   hideSecurityCurrentPassword();
   hideSecurityNewPassword();
   hideSecurityNewPasswordRepeat();
+}
+
+// The rule, the meter and the generator of each field that takes a new
+// password. The sign-in field is one only while registering (`setRegisterMode`).
+const registerPasswordAssist = createPasswordAssist(passwordInput, {
+  identity: () => [loginInput.value, authRegisterEmail.value],
+  reveal: [passwordToggleBtn],
+});
+if (registerPasswordAssist) registerPasswordAssist.setActive(false);
+const invitePasswordAssist = createPasswordAssist(authInvitePassword, { reveal: [invitePasswordToggleBtn] });
+const securityPasswordAssist = createPasswordAssist(securityNewPassword, {
+  identity: () => [securityAccountData ? securityAccountData.login : "", securityNewLogin.value],
+  alsoFill: [securityNewPasswordRepeat],
+  reveal: [securityNewPasswordToggleBtn, securityNewPasswordRepeatToggleBtn],
+});
+
+// `#authForm` is `novalidate`: the browser's own bubble would speak the
+// browser's language and stop the submit before anything here ran. The form
+// checks what it can itself, and each refusal is a sentence under its field.
+function checkAuthForm() {
+  clearFieldErrors(authForm);
+  const missing = [loginInput, passwordInput, authRegisterEmail, authInvitePassword, authCodeInput]
+    .find((field) => field.required && !field.closest(".hidden") && !String(field.value).trim());
+  if (missing) {
+    setFieldError(missing, t("form.error.empty"));
+    return false;
+  }
+  if (registerMode && !pendingRegistration) {
+    if (!isConsoleLogin(loginInput.value)) {
+      setFieldError(loginInput, t("form.error.login"));
+      return false;
+    }
+    if (!CONSOLE_EMAIL_PATTERN.test(authRegisterEmail.value.trim())) {
+      setFieldError(authRegisterEmail, t("form.error.email"));
+      return false;
+    }
+    const refusal = checkNewPassword(passwordInput.value, [loginInput.value, authRegisterEmail.value]);
+    if (refusal) {
+      setFieldError(passwordInput, t("error." + refusal));
+      return false;
+    }
+  }
+  if (!registerMode && pendingInvite) {
+    // The login of an invitation is known only to the service; it checks that part.
+    const refusal = checkNewPassword(authInvitePassword.value, []);
+    if (refusal) {
+      setFieldError(authInvitePassword, t("error." + refusal));
+      return false;
+    }
+  }
+  return true;
+}
+
+// The field a `password_*` refusal of the service belongs to, or null. By the
+// code, never by the English detail.
+function passwordRefusalField(error) {
+  if (!error || typeof error.code !== "string" || !error.code.startsWith("password_")) return null;
+  if (registerMode && !pendingRegistration) return passwordInput;
+  if (pendingInvite) return authInvitePassword;
+  return null;
 }
 
 // The dialog is one form in two steps. The password field carries `required`,
@@ -10539,6 +11087,27 @@ function setRegisterMode(active) {
   toggleRegisterBtn.textContent = t(active ? "auth.toSignIn" : "auth.toRegister");
   if (active) authCodeHint.textContent = t("auth.registerHint");
   passwordInput.autocomplete = active ? "new-password" : "current-password";
+  // A new password: `minlength` and `passwordrules` for the browser and the
+  // password manager, the rule line in `aria-describedby`, and no `maxlength`,
+  // which would cut a pasted password. Signing in reads any length the service
+  // reads, and says nothing about a rule.
+  const describedBy = fieldDescribedBy(passwordInput).filter((id) => id !== passwordInputRule.id);
+  if (active) {
+    passwordInput.setAttribute("minlength", String(PASSWORD_POLICY.min));
+    passwordInput.setAttribute("passwordrules", PASSWORD_RULES_HINT);
+    passwordInput.removeAttribute("maxlength");
+    describedBy.unshift(passwordInputRule.id);
+  } else {
+    passwordInput.removeAttribute("minlength");
+    passwordInput.removeAttribute("passwordrules");
+    passwordInput.setAttribute("maxlength", String(FIELD_LIMITS.signInPassword));
+  }
+  if (describedBy.length) passwordInput.setAttribute("aria-describedby", describedBy.join(" "));
+  else passwordInput.removeAttribute("aria-describedby");
+  passwordInputRule.classList.toggle("hidden", !active);
+  passwordInputAssist.classList.toggle("hidden", !active);
+  if (registerPasswordAssist) registerPasswordAssist.setActive(active);
+  clearFieldErrors(authForm);
   refreshYandexSignInButton();
 }
 
@@ -10618,6 +11187,10 @@ async function submitLoginCode() {
 
 authForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (!checkAuthForm()) return;
+  // A password manager saves what it sees: the fields go back to
+  // `type=password` before the request, not only after it.
+  resetAuthPasswordVisibility();
   signInBtn.disabled = true;
   signInBtn.setAttribute("aria-busy", "true");
   try {
@@ -10676,6 +11249,14 @@ authForm.addEventListener("submit", async (event) => {
       "success",
     );
   } catch (error) {
+    // The service refused the new password: said under the field, in the
+    // reader's language, and the rest of the step (a code, an invitation)
+    // stays as it was -- the service kept it alive.
+    const refusedField = passwordRefusalField(error);
+    if (refusedField) {
+      setFieldError(refusedField, error.message);
+      return;
+    }
     passwordInput.value = "";
     if (registerMode) {
       authCodeInput.value = "";
@@ -10700,12 +11281,17 @@ authForm.addEventListener("submit", async (event) => {
     signInBtn.disabled = false;
     signInBtn.setAttribute("aria-busy", "false");
     resetAuthPasswordVisibility();
+    // Values cleared by script fire no `input`: the meters follow here.
+    resetPasswordAssists(authForm);
   }
 });
 
 accessRequestBtn.addEventListener("click", requestAccess);
 adminInviteBtn.addEventListener("click", inviteAccount);
 adminInviteLogin.addEventListener("input", () => clearFieldError(adminInviteLogin));
+[loginInput, passwordInput, authRegisterEmail, authInvitePassword, authCodeInput].forEach((field) => {
+  field.addEventListener("input", () => clearFieldError(field));
+});
 toggleRegisterBtn.addEventListener("click", () => {
   resetLoginCodeStep();
   loginInput.readOnly = false;
@@ -10728,6 +11314,7 @@ securityEmailConfirmBtn.addEventListener("click", confirmEmailCode);
 securityTwoFactorToggle.addEventListener("change", toggleTwoFactor);
 securityCredentialsSendBtn.addEventListener("click", sendCredentialsCode);
 securityNewLogin.addEventListener("input", () => clearFieldError(securityNewLogin));
+securityNewPassword.addEventListener("input", () => clearFieldError(securityNewPassword));
 securityCredentialsConfirmBtn.addEventListener("click", confirmCredentialsCode);
 
 securityEventTypeSelect.addEventListener("change", () => loadSecurityEvents());

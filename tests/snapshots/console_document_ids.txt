@@ -30,6 +30,8 @@ authDialogTitle
 authForm
 authInviteField
 authInvitePassword
+authInvitePasswordAssist
+authInvitePasswordRule
 authRegisterEmail
 authRegisterEmailField
 authState
@@ -125,6 +127,8 @@ openSignInBtn
 openTuningBtn
 ops
 passwordInput
+passwordInputAssist
+passwordInputRule
 passwordToggleBtn
 pipelineList
 pipelinePromptLogs
@@ -174,6 +178,7 @@ securityCredentialsConfirmBtn
 securityCredentialsHint
 securityCredentialsSendBtn
 securityCurrentPassword
+securityCurrentPasswordToggleBtn
 securityEmailCodeField
 securityEmailCodeInput
 securityEmailConfirmActions
@@ -187,7 +192,11 @@ securityEventsHint
 securityEventsMoreBtn
 securityNewLogin
 securityNewPassword
+securityNewPasswordAssist
 securityNewPasswordRepeat
+securityNewPasswordRepeatToggleBtn
+securityNewPasswordRule
+securityNewPasswordToggleBtn
 securityOutcomeSelect
 securityScopeField
 securityScopeSelect
@@ -204,6 +213,7 @@ securityYandexConfirmBtn
 securityYandexHint
 securityYandexLinkBtn
 securityYandexPassword
+securityYandexPasswordToggleBtn
 securityYandexUnlinkBtn
 securityYandexUnlinkField
 sessionBar

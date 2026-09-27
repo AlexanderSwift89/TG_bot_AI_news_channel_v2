@@ -262,7 +262,9 @@ def test_enter_still_signs_in() -> None:
     only submit button, so Enter in a field still presses it."""
 
     html = fe.index()
-    form = html[html.index('<form class="auth-box" id="authForm">') : html.index("</form>", html.index('id="authForm"'))]
+    # `novalidate` since AUTH 11: the console checks the form in the reader's
+    # language; the submit button is the same.
+    form = html[html.index('<form class="auth-box" id="authForm" novalidate>') : html.index("</form>", html.index('id="authForm"'))]
     submits = re.findall(r'<button\b[^>]*type="submit"[^>]*>', form)
     assert len(submits) == 1 and 'id="signInBtn"' in submits[0]
 

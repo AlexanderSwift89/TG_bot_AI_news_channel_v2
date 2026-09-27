@@ -1330,6 +1330,7 @@
             <label class="label" for="securityNewPassword" data-i18n="security.newPassword">Новый пароль (можно оставить пустым)</label>
             <div class="auth-password-wrap">
               <input class="auth-input" id="securityNewPassword" type="password" autocomplete="new-password"
+                     minlength="12" passwordrules="minlength: 12; maxlength: 256;" aria-describedby="securityNewPasswordRule"
                      spellcheck="false" autocapitalize="off" autocorrect="off" />
               <button class="auth-password-toggle" id="securityNewPasswordToggleBtn" type="button"
                       data-i18n-aria="auth.showPassword" aria-label="Показать пароль"
@@ -1348,11 +1349,14 @@
                 </svg>
               </button>
             </div>
+            <p class="md-field__support password-rule" id="securityNewPasswordRule" data-i18n="password.rule">От 12 до 256 символов. Лучше всего — фраза из 3–4 несвязанных слов. Не используйте логин, почту и пароли с других сайтов.</p>
+            <div class="password-assist" id="securityNewPasswordAssist"></div>
           </div>
           <div class="publish-time-field">
             <label class="label" for="securityNewPasswordRepeat" data-i18n="security.newPasswordRepeat">Повторите новый пароль</label>
             <div class="auth-password-wrap">
               <input class="auth-input" id="securityNewPasswordRepeat" type="password" autocomplete="new-password"
+                     minlength="12" passwordrules="minlength: 12; maxlength: 256;" aria-describedby="securityNewPasswordRule"
                      spellcheck="false" autocapitalize="off" autocorrect="off" />
               <button class="auth-password-toggle" id="securityNewPasswordRepeatToggleBtn" type="button"
                       data-i18n-aria="auth.showPassword" aria-label="Показать пароль"
@@ -1552,7 +1556,7 @@
   </dialog>
 
   <dialog class="auth-dialog" id="authDialog" aria-labelledby="authDialogTitle">
-    <form class="auth-box" id="authForm">
+    <form class="auth-box" id="authForm" novalidate>
       <div class="auth-dialog-head">
         <h2 class="auth-dialog-title" id="authDialogTitle" data-i18n="auth.title">Вход для редакции</h2>
         <button class="auth-close" id="closeAuthBtn" type="button" data-i18n-aria="auth.close" aria-label="Закрыть">×</button>
@@ -1583,6 +1587,8 @@
             </svg>
           </button>
         </div>
+        <p class="md-field__support password-rule hidden" id="passwordInputRule" data-i18n="password.rule">От 12 до 256 символов. Лучше всего — фраза из 3–4 несвязанных слов. Не используйте логин, почту и пароли с других сайтов.</p>
+        <div class="password-assist hidden" id="passwordInputAssist"></div>
       </div>
       <div class="auth-field hidden" id="authRegisterEmailField">
         <label for="authRegisterEmail" data-i18n="auth.registerEmail">Электронная почта</label>
@@ -1592,6 +1598,7 @@
         <label for="authInvitePassword" data-i18n="auth.invitePassword">Придумайте пароль</label>
         <div class="auth-password-wrap">
           <input class="auth-input" id="authInvitePassword" type="password" autocomplete="new-password"
+                 minlength="12" passwordrules="minlength: 12; maxlength: 256;" aria-describedby="authInvitePasswordRule"
                  spellcheck="false" autocapitalize="off" autocorrect="off" />
           <button class="auth-password-toggle" id="invitePasswordToggleBtn" type="button"
                   data-i18n-aria="auth.showPassword" aria-label="Показать пароль"
@@ -1610,6 +1617,8 @@
             </svg>
           </button>
         </div>
+        <p class="md-field__support password-rule" id="authInvitePasswordRule" data-i18n="password.rule">От 12 до 256 символов. Лучше всего — фраза из 3–4 несвязанных слов. Не используйте логин, почту и пароли с других сайтов.</p>
+        <div class="password-assist" id="authInvitePasswordAssist"></div>
       </div>
       <div class="auth-field hidden" id="authCodeField">
         <label for="authCodeInput" data-i18n="auth.code">Код из письма</label>

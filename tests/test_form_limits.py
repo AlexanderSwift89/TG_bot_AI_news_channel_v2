@@ -30,7 +30,7 @@ from app.api.requests import DraftEditRequest, ModerationActionRequest, Moderati
 from app.api.settings import GenerationPresetRequest, LanguageQuotaRequest, TopicDefinitionRequest
 from app.api.surfaces import SurfaceAccountRequest, SurfaceContentRequest, SurfaceReviewRequest
 from app.api.usage import UsageRateRequest
-from app.auth_accounts import MAX_PASSWORD_LENGTH
+from app.auth_accounts import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
 from app.site_publisher import MAX_MANUAL_SCHEDULE_DAYS
 from tests import _frontend as fe
 
@@ -58,6 +58,7 @@ def test_field_limits_repeat_the_server_bounds() -> None:
     assert limits["email"] == _bound(EmailChallengeRequest, "email", MaxLen)
     assert limits["email"] == _bound(CreateAccountRequest, "email", MaxLen)
     assert limits["password"] == MAX_PASSWORD_LENGTH
+    assert limits["passwordMin"] == MIN_PASSWORD_LENGTH
     assert limits["signInPassword"] == _bound(LoginRequest, "password", MaxLen)
     assert limits["topicLabel"] == topic_plan.MAX_LABEL_CHARS
     assert limits["topicKeyword"] == topic_plan.MAX_KEYWORD_CHARS

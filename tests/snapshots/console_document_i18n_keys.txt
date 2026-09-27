@@ -126,6 +126,7 @@ ops.idempotencyText
 ops.latestPrompts
 ops.promptsLoading
 ops.title
+password.rule
 providers.content
 providers.image
 providers.loading

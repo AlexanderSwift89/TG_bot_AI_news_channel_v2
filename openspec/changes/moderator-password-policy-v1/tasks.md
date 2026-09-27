@@ -24,7 +24,7 @@
       полный `pytest -q` — ни один тестовый пароль не попал под новые правила.
 - [x] T4. `feat(console)`: кнопки показа у полей пароля во вкладке «Доступ»; сброс показа при
       очистке формы. Проверка: `tests/test_auth_password_toggle.py`; сборка фронтенда.
-- [ ] T5. `feat(console)`: строка правила, `minlength`/`passwordrules` без `maxlength`, `novalidate`
+- [x] T5. `feat(console)`: строка правила, `minlength`/`passwordrules` без `maxlength`, `novalidate`
       на `#authForm`, проверка до запроса, отказ `password_*` под полем, индикатор надёжности,
       генератор; `PASSWORD_POLICY` из `FIELD_LIMITS`; `password.*` в `i18n.js` (ru/en).
       Проверка: новый `tests/test_password_policy_ui.py` (статика и Node: `checkNewPassword`,
