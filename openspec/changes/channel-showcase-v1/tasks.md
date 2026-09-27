@@ -16,9 +16,9 @@
       сами; `schema_v6.sql`; счётчик в `CHANGING`; таблица в `openspec/config.yaml`; §11.2
       руководства. Проверка: `tests/test_showcase_store.py`, `tests/test_schema_snapshot.py`,
       `tests/test_db_counters.py`.
-- [ ] T4. Стол `app/channel_showcase.py`: годность, `transliterate_slug`, токен, ленивое создание,
+- [x] T4. Стол `app/channel_showcase.py`: годность, `transliterate_slug`, токен, ленивое создание,
       выборка канала с курсором и `focus`, `CHANNEL_SHOWCASE_ADDRESSING`; проводка в
-      `AINewsService`; §7.2 руководства. Проверка: `tests/test_channel_showcase.py`,
+      `AINewsService`; §13 руководства. Проверка: `tests/test_channel_showcase.py`,
       `tests/test_env_examples_parity.py`.
 - [ ] T5. `GET /api/public/showcases/{token}`: единый `404`, `private, no-cache` + `ETag`, без
       журнала на промахи; счётчики маршрутов (без гейта 51, PUBLIC 51).

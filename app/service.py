@@ -26,6 +26,7 @@ from app.calendar_logic import (
     parse_publish_time,
     publish_moment_for_date,
 )
+from app.channel_showcase import ChannelShowcaseDesk
 from app.config import Settings
 from app.content_generation import (
     ContentGenerator,
@@ -190,6 +191,15 @@ class AINewsService:
             generation_lock=self.generation_lock, jobs=self.jobs,
             default_owner=lambda: self.admin_account_id,
             owner_generation=self.owner_generation,
+        )
+        # The public page of each moderator channel in MAX and Telegram
+        # (channel-showcase-v1): who has one, its address, what it shows.
+        # Database only, no network; the reader's site is asked of the surface
+        # service per call, and nothing is read at construction.
+        self.channel_showcases = ChannelShowcaseDesk(
+            settings, db,
+            default_owner=lambda: self.admin_account_id,
+            origin=lambda: self.surfaces.reader_origin(),
         )
         # One process, one TLS policy: every outbound call reads it from
         # `http_client`, and this constructor is the one place both `app.main`
