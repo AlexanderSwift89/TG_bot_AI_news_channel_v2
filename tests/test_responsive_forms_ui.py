@@ -149,6 +149,71 @@ def test_touch_targets_are_44px() -> None:
         assert declaration in step, declaration
 
 
+def _button_classes() -> set[str]:
+    """Every class that sits on a `.btn` or `.auth-btn`, in the markup or in a
+    class name the script writes."""
+
+    script = fe.app_js()
+    literals = re.findall(r'class="([^"]*)"', fe.index())
+    literals += re.findall(r'"([^"\n]*)"', script) + re.findall(r"`([^`]*)`", script)
+    classes: set[str] = set()
+    for literal in literals:
+        tokens = re.sub(r"\$\{[^}]*\}", " ", literal).split()
+        if "btn" in tokens or "auth-btn" in tokens:
+            classes.update(token for token in tokens if re.fullmatch(r"[a-z][\w-]*", token))
+    return classes
+
+
+def _specificity(selector: str) -> tuple[int, int, int]:
+    ids = len(re.findall(r"#[\w-]+", selector))
+    classes = len(re.findall(r"\.[\w-]+|\[[^\]]+\]|(?<!:):(?!not\b)[\w-]+", selector))
+    types = len(re.findall(r"(?:^|[\s>+~(])([a-z][\w-]*)", selector))
+    return ids, classes, types
+
+
+def _min_height_px(body: str) -> float | None:
+    match = re.search(r"(?<![-\w])min-height:\s*([0-9.]+)(px)?\s*(?:;|$)", body.strip())
+    if not match or (not match.group(2) and float(match.group(1)) != 0):
+        return None
+    return float(match.group(1))
+
+
+def test_no_older_rule_keeps_a_button_under_44px_on_touch() -> None:
+    """The targets block states `.btn { min-height: 44px }` at 0,1,0.
+
+    An older rule at a higher specificity beats it wherever it stands:
+    `.week-nav .usage-current-btn { min-height: 0 }` (0,2,0, ≤680 px) left
+    «Текущий» of the spend tab 22 px tall on a phone. Every rule that sets a
+    button's minimum height under 44 px at more than 0,1,0 is repeated,
+    selector for selector, in the targets block.
+    """
+
+    rules = _parse(fe.styles())
+    button_classes = _button_classes()
+    assert {"btn", "auth-btn", "usage-current-btn", "usage-chip"} <= button_classes
+    raised = {
+        part
+        for selector, body in _block(rules, COARSE_TARGETS)
+        if (_min_height_px(body) or 0) >= 44
+        for part in _selectors(selector)
+    }
+    losers = set()
+    for at, selector_list, body in rules:
+        height = _min_height_px(body)
+        if at == COARSE_TARGETS or height is None or height >= 44:
+            continue
+        for selector in _selectors(selector_list):
+            if "::" in selector:
+                continue
+            target = re.split(r"[\s>+~]+", selector)[-1]
+            if not set(re.findall(r"\.([\w-]+)", target)) & button_classes:
+                continue
+            if _specificity(selector) > (0, 1, 0):
+                losers.add(selector)
+    assert ".usage-chip.btn" in losers, "the scan no longer finds the known higher-specificity rules"
+    assert losers <= raised, sorted(losers - raised)
+
+
 def test_a_mouse_keeps_the_dense_layout() -> None:
     """44 px is for a finger. The mouse keeps Material's 40 px: the targets
     block asks for a coarse primary pointer, not a narrow window."""

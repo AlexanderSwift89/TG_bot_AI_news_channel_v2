@@ -4149,9 +4149,13 @@ aside.card .buttons, aside.card .notice, aside.card .queue-datebar { background:
 /* Targets of 44 px for a finger (guide §7.1, §9). The mouse keeps Material's
    40 px: this asks for a coarse primary pointer, not a narrow window. The
    date bar's field grows with its arrows and «Сегодня», so the row stays one
-   height. */
+   height. An older rule that shrinks a button at a higher specificity than
+   `.btn` beats this block wherever it stands, so it is repeated here selector
+   for selector: «Текущий» of the spend tab (`min-height: 0` at ≤680 px) was
+   22 px tall on a phone. */
 @media (pointer: coarse) {
   .btn, .auth-btn { min-height: 44px; }
+  .week-nav .usage-current-btn { min-height: 44px; }
   .usage-chip, .usage-chip.btn { min-height: 44px; }
   .queue-datebar-row input.auth-input { min-height: 44px; }
   .queue-datebar-row .queue-date-today { min-height: 44px; }
