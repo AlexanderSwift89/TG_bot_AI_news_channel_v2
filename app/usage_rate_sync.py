@@ -29,7 +29,7 @@ import re
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from html.parser import HTMLParser
 from typing import TYPE_CHECKING, Any
 
@@ -101,9 +101,17 @@ def _micros(text: str) -> int:
     cleaned = str(text).strip().replace(" ", "").replace(" ", "").replace(",", ".")
     cleaned = cleaned.lstrip("$₽").rstrip("$₽")
     value = Decimal(cleaned)
+    # Infinity would reach `int()` below and raise OverflowError -- a 500 on
+    # the manual form -- and NaN raises on the comparison (form-input-contracts-v1).
+    if not value.is_finite():
+        raise ValueError("price must be a finite number")
     if value < 0:
         raise ValueError("price must not be negative")
     micros = int((value * MICRO).to_integral_value())
+    # Six decimals stay, because a price per million tokens can be below a
+    # kopeck; a non-zero price that rounds to no micro-unit would be stored as free.
+    if value > 0 and micros == 0:
+        raise ValueError("price is below one millionth of a unit")
     if micros > _PRICE_LIMIT_MICROS:
         raise ValueError("price is implausibly large")
     return micros
@@ -258,7 +266,9 @@ def validate_rate_fields(
         raise ValueError(f"currency must be one of {', '.join(CURRENCIES)}")
     try:
         micros = _micros(str(price))
-    except (InvalidOperation, ValueError, TypeError) as exc:
+    # ArithmeticError covers InvalidOperation and the Overflow of an absurd
+    # exponent such as 1e999999.
+    except (ArithmeticError, ValueError, TypeError) as exc:
         raise ValueError("price must be a non-negative number per 1M tokens or per image") from exc
     stamp = str(effective_from or "").strip()
     try:

@@ -17,7 +17,7 @@
       Проверка: `tests/test_owner_budget.py` — `1 500,50` и родственные принимаются, отказ без 500 для
       `300.505`, `1e5`, `NaN`, `Infinity`, `１２３` и прочих (API — 422 `budget_invalid`, лимит прежний),
       курс `92,5` → `92.5`, недопустимые курсы, сохранённый `Infinity`/`1e999999` не ломает бюджет.
-- [ ] T2. FORMS 4 — `fix(usage,tuning)`: `_micros` — конечная цена, ненулевая не меньше микроединицы,
+- [x] T2. FORMS 4 — `fix(usage,tuning)`: `_micros` — конечная цена, ненулевая не меньше микроединицы,
       `validate_rate_fields` ловит `ArithmeticError`; `_clean_number` — `OverflowError` и
       `math.isfinite`. Роль 6.
       Проверка: `tests/test_usage_rates_sync.py` (функция и `POST /api/moderation/usage/rates` с
