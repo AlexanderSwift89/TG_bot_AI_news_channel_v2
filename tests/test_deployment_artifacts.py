@@ -662,6 +662,27 @@ def test_every_operations_script_ships_to_the_vm() -> None:
         assert f"mv /opt/signal-desk/{name} /opt/signal-desk/deploy/{name}" in workflow, name
 
 
+def test_the_operator_commands_after_a_release_can_be_pasted() -> None:
+    """Twice the counters act broke on a placeholder pasted into bash, where
+    `<name>` is a redirection. The command blocks of the act (§11.2) and of the
+    daily check (§10.2) carry no `<`, and they run the scripts the release ships."""
+
+    guide = (ROOT / "docs" / "deployment" / "deployment-guide.ru.md").read_text(encoding="utf-8")
+    act = guide[guide.index("### 11.2 "):guide.index("**Миграция v3")]
+    daily = guide[guide.index("### 10.2 "):guide.index("## 11. ")]
+    commands = {
+        name: "\n".join(re.findall(r"```bash\n(.*?)```", section, re.S)) for name, section in (("act", act), ("daily", daily))
+    }
+    for name, block in commands.items():
+        assert block, name
+        assert "<" not in block, name
+    assert "sudo python3 deploy/db_counters.py data/service.sqlite3 --against-backup 20260927T20" in commands["act"]
+    assert "head -1" not in commands["act"]
+    assert "sudo python3 deploy/ops_check.py --logs" in commands["daily"]
+    assert "--against-backup" in (ROOT / "deploy" / "db_counters.py").read_text(encoding="utf-8")
+    assert '"--logs"' in (ROOT / "deploy" / "ops_check.py").read_text(encoding="utf-8")
+
+
 def test_backups_are_compact_verified_and_kept_by_age() -> None:
     script = (ROOT / "deploy" / "backup-backend.sh").read_text(encoding="utf-8")
     deploy = (ROOT / "deploy" / "deploy-backend.sh").read_text(encoding="utf-8")
