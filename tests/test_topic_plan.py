@@ -408,7 +408,6 @@ TOPIC_I18N_KEYS = (
     "topics.nameRu",
     "topics.nameEn",
     "topics.keywords",
-    "topics.slug",
     "topics.add",
     "topics.remove",
     "topics.save",
@@ -422,8 +421,8 @@ TOPIC_I18N_KEYS = (
     "topics.saveFailed",
     "topics.removeBlocked",
     "topics.empty",
-    "topics.slugHint",
-    "topics.slugLocked",
+    "topics.slugNote",
+    "topics.slugRenamed",
     "topics.slugInvalid",
     "topics.slugReserved",
     "topics.slugDuplicate",
@@ -450,6 +449,21 @@ def test_every_topic_label_is_translated(language: str) -> None:
     assert not missing, f"{language} is missing: {missing}"
 
 
+def test_the_typed_identifier_left_no_words_behind() -> None:
+    """The label, the typing rules and the lock of the identifier field went
+    with the field (OR-4)."""
+
+    dictionary = fe.i18n()
+
+    for key in ("topics.slug", "topics.slugHint", "topics.slugLocked"):
+        assert f'"{key}":' not in dictionary, key
+    # The save guard stays as a safety net, and it now points at what the
+    # moderator can change: the name, not an identifier nobody can type.
+    guard = [line for line in dictionary.splitlines() if '"topics.slugFixFirst":' in line]
+    assert len(guard) == 2
+    assert "назван" in guard[0] and "name" in guard[1]
+
+
 def test_the_topics_tab_is_restricted_to_the_moderator() -> None:
     html = _index_html()
 
@@ -470,16 +484,17 @@ def test_the_console_talks_to_the_topics_endpoints() -> None:
     assert html.count("await loadTopicPlan();") == 3
 
 
-def test_the_identifier_is_an_editable_field_with_its_own_hint() -> None:
-    """The moderator types the identifier; the rules are stated under the field."""
+def test_the_identifier_is_read_only_text_tied_to_the_name() -> None:
+    """The console derives the identifier and shows it; nobody types it (OR-4)."""
     html = _index_html()
 
-    assert "function buildTopicSlugField(row)" in html
-    # An input, not the read-only caption it replaced.
-    assert 'field.className = "topic-field topic-slug-field"' in html
-    assert 'hint.className = "topic-slug-hint"' in html
-    # The hint is wired to the field for a screen reader, not merely placed near it.
-    assert 'input.setAttribute("aria-describedby", hint.id)' in html
+    assert "function buildTopicSlugNote(row)" in html
+    assert 'note.className = "md-field__support topic-slug-note";' in html
+    # The typed field, its hint and its lock are gone, not merely hidden.
+    assert "buildTopicSlugField" not in html
+    assert "topicSlug-" not in html
+    assert "slug_touched" not in html
+    assert "retargetScheduleForRow" not in html
 
 
 def test_the_console_validates_an_identifier_the_way_the_server_does() -> None:
@@ -556,38 +571,191 @@ console.log(JSON.stringify({ shared, slugs: topicPlanDraft.topics.map((row) => r
     assert slugs[1].endswith("_2") and slugs[2].endswith("_3")
 
 
-def test_a_typed_identifier_is_not_overwritten_by_the_name() -> None:
-    html = _index_html()
+def _saved_row(slug: str, label_ru: str) -> dict:
+    """A row as `adoptTopicPlan` keeps a topic the service returned."""
 
-    # Deriving the slug from the name stops once the moderator has typed one.
-    assert "if (row.is_new && !row.slug_touched) {" in html
-    assert "row.slug_touched = true;" in html
-
-
-def _slug_field_source(html: str) -> str:
-    start = html.index("function buildTopicSlugField(row)")
-    return html[start : html.index("function retargetScheduleForRow", start)]
-
-
-def test_typing_an_identifier_does_not_rewrite_the_field_under_the_caret() -> None:
-    """Repainting the value on every keystroke would send the caret to the end."""
-    field = _slug_field_source(_index_html())
-    handler_start = field.index('input.addEventListener("input"')
-    # Up to the next listener: the handler body holds a nested forEach, so slicing
-    # at the first "});" would cut it short and pass on a fragment.
-    typing_handler = field[
-        handler_start : field.index('input.addEventListener("change"', handler_start)
-    ]
-
-    assert "refreshHint();" in typing_handler
-    assert "input.value =" not in typing_handler
-    # Normalisation happens when the field is left, so what is shown is what is sent.
-    assert 'input.addEventListener("change", sync);' in field
+    return {
+        "slug": slug,
+        "label_ru": label_ru,
+        "label_en": "",
+        "keywords": [],
+        "saved_slug": slug,
+        "saved_label_ru": label_ru,
+    }
 
 
-def test_a_saved_topic_keeps_its_identifier() -> None:
-    """Material is filed under the slug, so only an unsaved row may change it."""
-    field = _slug_field_source(_index_html())
+def test_case_and_spacing_keep_the_identifier_and_any_other_edit_changes_it() -> None:
+    """The server compares names the same way (`same_topic_name`). A punctuation
+    edit transliterates to the saved identifier, but it is still a new name, so
+    it gets an identifier of its own rather than a silent new meaning."""
 
-    assert "const locked = !row.is_new;" in field
-    assert "input.disabled = locked || !topicsEditable();" in field
+    script = _slug_harness([_saved_row("etika_ii", "Этика ИИ")]) + """
+const [row] = topicPlanDraft.topics;
+console.log(JSON.stringify({
+  sameName: derivedTopicSlug(row, "  этика   ИИ "),
+  punctuation: derivedTopicSlug(row, "Этика ИИ."),
+  other: derivedTopicSlug(row, "Этика данных"),
+}));
+"""
+
+    seen = json.loads(fe.run_node(script, timeout=NODE_TIMEOUT))
+
+    assert seen == {"sameName": "etika_ii", "punctuation": "etika_ii_2", "other": "etika_dannyh"}
+
+
+def test_a_saved_identifier_another_row_took_is_not_handed_back() -> None:
+    """Renamed away, the saved identifier is free, and a new row may derive it.
+    Typing the old name back then must not produce a duplicate that the
+    moderator could no longer fix by hand."""
+
+    script = _slug_harness([_saved_row("ai_ethics", "Этика ИИ")]) + """
+const [first] = topicPlanDraft.topics;
+first.label_ru = "Этика данных";
+setTopicRowSlug(first, derivedTopicSlug(first, first.label_ru));
+const second = { slug: uniqueTopicSlug("topic", null), label_ru: "AI ethics", label_en: "", keywords: [], saved_slug: "", saved_label_ru: "" };
+topicPlanDraft.topics.push(second);
+setTopicRowSlug(second, derivedTopicSlug(second, second.label_ru));
+first.label_ru = "Этика ИИ";
+setTopicRowSlug(first, derivedTopicSlug(first, first.label_ru));
+console.log(JSON.stringify({
+  slugs: topicPlanDraft.topics.map((row) => row.slug),
+  problems: topicPlanDraft.topics.map((row) => topicSlugProblem(row.slug, row)),
+}));
+"""
+
+    seen = json.loads(fe.run_node(script, timeout=NODE_TIMEOUT))
+
+    assert seen["slugs"] == ["etika_ii", "ai_ethics"]
+    assert seen["problems"] == ["", ""]
+
+
+def _fake_dom() -> str:
+    """Just enough of the DOM for the topic rows: elements, attributes, events."""
+
+    return """
+function el(tag) {
+  const node = {
+    tag, children: [], attrs: {}, listeners: {}, className: "", textContent: "",
+    value: "", disabled: false, id: "", placeholder: "", classes: new Set(),
+    append(...nodes) { this.children.push(...nodes); },
+    appendChild(child) { this.children.push(child); return child; },
+    replaceChildren(...nodes) { this.children = nodes; },
+    setAttribute(name, value) { this.attrs[name] = String(value); },
+    getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; },
+    addEventListener(type, handler) { (this.listeners[type] = this.listeners[type] || []).push(handler); },
+    enter(text) { this.value = text; (this.listeners.input || []).forEach((handler) => handler({ target: this })); },
+  };
+  Object.defineProperty(node, "classList", { get() {
+    return {
+      add: (name) => node.classes.add(name),
+      remove: (name) => node.classes.delete(name),
+      contains: (name) => node.classes.has(name),
+      toggle: (name, on) => {
+        const next = on === undefined ? !node.classes.has(name) : Boolean(on);
+        if (next) node.classes.add(name); else node.classes.delete(name);
+        return next;
+      },
+    };
+  } });
+  return node;
+}
+function walk(node, out = []) { out.push(node); (node.children || []).forEach((child) => walk(child, out)); return out; }
+globalThis.document = { createElement: el };
+"""
+
+
+def _topic_rows_harness() -> str:
+    """The shipped topic-plan functions from `topicRowLabel` to `loadTopicPlan`,
+    over the fake DOM, signed in as the owner of one plan."""
+
+    script = fe.script()
+    weekdays = [{"weekday": day, "label": f"day{day}"} for day in range(6)]
+    plan = {
+        "is_custom": False,
+        "topics": [
+            {"slug": "ai_in_business", "label_ru": "ИИ в бизнесе", "label_en": "AI in business", "keywords": ["бизнес"]},
+            {"slug": "ai_ethics", "label_ru": "Этика ИИ", "label_en": "AI ethics", "keywords": []},
+        ],
+        "weekdays": weekdays,
+        "weekdays_en": weekdays,
+        "schedule": {"0": "ai_in_business", "1": "ai_ethics", "2": "ai_in_business", "3": "ai_ethics", "4": "ai_ethics", "5": "ai_ethics"},
+    }
+    return (
+        _fake_dom()
+        + "const t = (key, params) => (params ? `${key} ${JSON.stringify(params)}` : key);\n"
+        + "let currentLanguage = 'ru';\n"
+        + "let isModeratorAuthorized = true;\n"
+        + "let topicsSaveInFlight = false;\n"
+        + "let topicPlanMeta = null;\n"
+        + "function ownerScopeIsAll() { return false; }\n"
+        + "function showToast() {}\n"
+        + "function dateLocale() { return 'ru-RU'; }\n"
+        + "const topicsRows = el('div'), topicsSchedule = el('div'), topicsHint = el('p');\n"
+        + "const addTopicBtn = el('button'), saveTopicsBtn = el('button'), resetTopicsBtn = el('button');\n"
+        + fe.function_body(script, "const FIELD_LIMITS", "const CONSOLE_LOGIN_PATTERN")
+        + "let topicPlanDraft = null;\n"
+        + fe.function_body(script, "const SLUG_TRANSLIT", "async function loadTopicPlan(")
+        + f"adoptTopicPlan({json.dumps(plan, ensure_ascii=False)});\n"
+    )
+
+
+def test_a_renamed_topic_gets_a_new_identifier_and_keeps_its_days() -> None:
+    """«ИИ в бизнесе» on Monday and Wednesday becomes «ИИ в ритейле»: a new
+    topic with its own identifier takes exactly those days, and the note says
+    that the old one leaves the plan. Typing the saved name back undoes it."""
+
+    script = _topic_rows_harness() + """
+const card = topicsRows.children[0];
+const note = card.children[0].children[0];
+const [ruInput, enInput, keywordsInput] = card.children[1].children.map((field) => field.children[1]);
+const row = topicPlanDraft.topics[0];
+const snap = () => ({
+  slug: row.slug,
+  schedule: { ...topicPlanDraft.schedule },
+  note: note.textContent,
+  changed: note.classList.contains("is-changed"),
+  options: topicsSchedule.children[0].children[1].children.map((option) => option.value),
+});
+const seen = {
+  describedBy: ruInput.getAttribute("aria-describedby"),
+  noteId: note.id,
+  noteClass: note.className,
+  inputIds: walk(topicsRows).filter((node) => node.tag === "input").map((node) => node.id),
+  initial: snap(),
+};
+enInput.enter("AI in retail");
+keywordsInput.enter("ритейл, магазин");
+seen.afterOtherFields = snap();
+ruInput.enter("ии  в  БИЗНЕСЕ");
+seen.afterCase = snap();
+ruInput.enter("ИИ в ритейле");
+seen.renamed = snap();
+ruInput.enter("ИИ в бизнесе");
+seen.restored = snap();
+console.log(JSON.stringify(seen));
+"""
+
+    seen = json.loads(fe.run_node(script, timeout=NODE_TIMEOUT))
+
+    # The Russian name is described by the identifier line; no field is typed.
+    assert seen["describedBy"] == seen["noteId"] and seen["noteId"]
+    assert "topic-slug-note" in seen["noteClass"]
+    assert len(seen["inputIds"]) == 6
+    assert not any(node_id.startswith("topicSlug") for node_id in seen["inputIds"])
+    assert seen["initial"]["note"] == 'topics.slugNote {"slug":"ai_in_business"}'
+    # English name, keywords, case and spacing: the same topic.
+    for state in ("afterOtherFields", "afterCase"):
+        assert seen[state]["slug"] == "ai_in_business", state
+        assert seen[state]["changed"] is False, state
+    # A new Russian name: a new identifier, exactly the old one's days, a note.
+    renamed = seen["renamed"]
+    assert renamed["slug"] == "ii_v_riteile"
+    assert renamed["schedule"] == {"0": "ii_v_riteile", "1": "ai_ethics", "2": "ii_v_riteile", "3": "ai_ethics", "4": "ai_ethics", "5": "ai_ethics"}
+    assert renamed["options"] == ["ii_v_riteile", "ai_ethics"]
+    assert renamed["changed"] is True
+    assert renamed["note"] == 'topics.slugRenamed {"slug":"ii_v_riteile","previous":"ИИ в бизнесе"}'
+    # The saved name typed back: the saved identifier, its days, no note.
+    restored = seen["restored"]
+    assert restored["slug"] == "ai_in_business"
+    assert restored["schedule"] == seen["initial"]["schedule"]
+    assert restored["changed"] is False

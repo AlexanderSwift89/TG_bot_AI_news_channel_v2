@@ -1327,43 +1327,34 @@ select.auth-input:disabled {
 
 .topic-row-head {
   display: flex;
-  /* The identifier now carries a label and a hint under the input, so the row
-     head aligns on the first line instead of centring on a tall block. */
-  align-items: flex-start;
+  /* The identifier is a line of text beside «Удалить», not a field with a
+     label above it, so the button centres on it. */
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
 
-.topic-slug-field {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.topic-slug-field .auth-input {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 13px;
-}
-
 .topic-row-head .btn {
   flex: 0 0 auto;
-  /* Keeps the button on the baseline of the input, not of the label above it. */
-  margin-top: 22px;
 }
 
-.topic-slug-hint {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--ink-soft);
+/* The identifier a topic is filed under: derived from the Russian name and
+   never typed (OR-4). A new name makes a new topic, and the line says so in
+   the body colour rather than in red -- nothing is wrong. Red is left for an
+   identifier the service would refuse. */
+.topic-slug-note {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.topic-slug-hint.is-error {
-  color: var(--danger, #b3261e);
+.topic-slug-note.is-changed {
+  color: var(--md-sys-color-on-surface);
+  font-weight: 500;
 }
 
-.topic-slug-field .auth-input[aria-invalid="true"] {
-  border-color: var(--danger, #b3261e);
+.topic-slug-note.is-error {
+  color: var(--md-sys-color-error);
 }
 
 .topic-fields {
@@ -3919,10 +3910,9 @@ aside.card .buttons, aside.card .notice, aside.card .queue-datebar { background:
   .queue-datebar-row .queue-date-step { width: 40px; flex: 0 0 40px; }
   .queue-datebar-row input.auth-input { flex: 1 1 136px; min-width: 136px; }
   .queue-datebar-row .queue-date-today { flex: 1 0 auto; width: auto; }
-  /* A topic's identifier and its delete button stack: a full-width button
-     beside the field squeezed the field to a hundred pixels and ran over it. */
+  /* A topic's identifier line and its delete button stack: a full-width
+     button beside the line squeezed it to a hundred pixels. */
   .topic-row-head { flex-direction: column; align-items: stretch; }
-  .topic-row-head .btn { margin-top: 0; }
   /* iOS Safari zooms into a focused field whose text is under 16 px and
      leaves the page zoomed; the dense fields of the desktop layout take the
      body size on a phone. */
@@ -3930,7 +3920,6 @@ aside.card .buttons, aside.card .notice, aside.card .queue-datebar { background:
   select.auth-input,
   .queue-datebar-row input.auth-input,
   .usage-chart-field .auth-input,
-  .topic-slug-field .auth-input,
   .edit-field textarea.edit-body { font-size: 16px; }
 }
 

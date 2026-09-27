@@ -7156,8 +7156,10 @@ function openTuningDialog() {
   if (!tuningDialog.open) tuningDialog.showModal();
 }
 
-// Cyrillic names have to become `^[a-z0-9_]+$` slugs, because the slug is what
-// freezes into a published draft's metadata and addresses the topic forever after.
+// Cyrillic names have to become `^[a-z0-9_]+$` slugs. A topic's identifier is
+// derived from its Russian name and is never typed (OR-4): it is the key a draft
+// keeps in its metadata, so a new name makes a new topic and the archive keeps
+// the old key (decision 13, `topic-rename-new-entity-v1`).
 const SLUG_TRANSLIT = {
   "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
   "ж": "zh", "з": "z", "и": "i", "й": "i", "к": "k", "л": "l", "м": "m",
@@ -7203,10 +7205,10 @@ function topicPlanHasSlugProblem() {
     .some((row) => topicSlugProblem(row.slug, row));
 }
 
-function uniqueTopicSlug(base, ignoreRow) {
+function uniqueTopicSlug(base, ignoreRow, alsoTaken = []) {
   // A reserved identifier is taken whatever the plan holds: «Weekly digest»
   // would otherwise derive the one slug the service refuses.
-  const taken = new Set(RESERVED_TOPIC_SLUGS);
+  const taken = new Set([...RESERVED_TOPIC_SLUGS, ...alsoTaken]);
   (topicPlanDraft ? topicPlanDraft.topics : [])
     .filter((row) => row !== ignoreRow)
     .forEach((row) => taken.add(row.slug));
@@ -7225,6 +7227,42 @@ function uniqueTopicSlug(base, ignoreRow) {
     suffix += 1;
   }
   return candidate;
+}
+
+// One name in two spellings: case and runs of whitespace do not make a new
+// topic. Mirrors `same_topic_name` in app/topic_plan.py, which decides whether
+// an existing draft still belongs to the topic of the same identifier.
+function sameTopicName(left, right) {
+  const key = (name) => String(name || "").trim().split(/\s+/).join(" ").toLowerCase();
+  return key(left) === key(right);
+}
+
+// The identifier of a row whose Russian name is now `name`. The saved name
+// (up to case and spacing) keeps the saved identifier, so a moderator who
+// changes their mind before saving gets no extra topic -- unless another row
+// has derived that identifier since, which would make a duplicate nobody can
+// fix by hand. Any other name is a new topic and never keeps the saved
+// identifier, even when it transliterates to it («Этика ИИ.»): the service
+// would read the pair as a new topic while the console showed nothing new.
+function derivedTopicSlug(row, name) {
+  const saved = row.saved_slug || "";
+  if (saved && sameTopicName(name, row.saved_label_ru)) {
+    const held = (topicPlanDraft ? topicPlanDraft.topics : [])
+      .some((other) => other !== row && other.slug === saved);
+    if (!held) return saved;
+  }
+  return uniqueTopicSlug(slugifyTopic(name), row, saved ? [saved] : []);
+}
+
+// A row takes a new identifier and exactly the weekdays that named the old
+// one follow it; another topic's days stay where they are.
+function setTopicRowSlug(row, next) {
+  const previous = row.slug;
+  if (next === previous) return;
+  row.slug = next;
+  Object.keys(topicPlanDraft.schedule).forEach((day) => {
+    if (topicPlanDraft.schedule[day] === previous) topicPlanDraft.schedule[day] = next;
+  });
 }
 
 function topicRowLabel(row) {
@@ -7251,7 +7289,7 @@ function topicsEditable() {
   return isModeratorAuthorized && !ownerScopeIsAll() && !topicsSaveInFlight;
 }
 
-function buildTopicField(labelKey, value, placeholderKey, onInput) {
+function buildTopicField(labelKey, value, placeholderKey, onInput, describedBy = "") {
   const field = document.createElement("div");
   field.className = "topic-field";
   const label = document.createElement("label");
@@ -7266,6 +7304,7 @@ function buildTopicField(labelKey, value, placeholderKey, onInput) {
   const id = `topicField-${Math.random().toString(36).slice(2, 10)}`;
   input.id = id;
   label.setAttribute("for", id);
+  if (describedBy) input.setAttribute("aria-describedby", describedBy);
   input.addEventListener("input", () => onInput(input.value));
   field.append(label, input);
   return field;
@@ -7287,30 +7326,25 @@ function renderTopicRows() {
 
     const head = document.createElement("div");
     head.className = "topic-row-head";
-    const slugField = buildTopicSlugField(row);
+    const note = buildTopicSlugNote(row);
     const remove = document.createElement("button");
     remove.className = "btn reject";
     remove.type = "button";
     remove.textContent = t("topics.remove");
     remove.disabled = !topicsEditable();
     remove.addEventListener("click", () => removeTopicRow(row));
-    head.append(slugField.field, remove);
+    head.append(note.node, remove);
 
     const fields = document.createElement("div");
     fields.className = "topic-fields";
     fields.appendChild(buildTopicField("topics.nameRu", row.label_ru, null, (value) => {
       row.label_ru = value;
-      // A row that has never been saved still owns its slug, so the identifier
-      // keeps tracking the name -- until the moderator types one themselves, which
-      // sets `slug_touched` and makes their value authoritative. A saved row's slug
-      // is immutable: material already published under it must keep resolving.
-      if (row.is_new && !row.slug_touched) {
-        row.slug = uniqueTopicSlug(slugifyTopic(value), row);
-        slugField.sync();
-        retargetScheduleForRow(row);
-      }
+      // The identifier follows the Russian name on every change (OR-4); the
+      // English name and the keywords below leave it alone.
+      setTopicRowSlug(row, derivedTopicSlug(row, value));
+      note.sync();
       renderTopicSchedule();
-    }));
+    }, note.node.id));
     fields.appendChild(buildTopicField("topics.nameEn", row.label_en, "topics.nameEnPlaceholder", (value) => {
       row.label_en = value;
       renderTopicSchedule();
@@ -7326,78 +7360,30 @@ function renderTopicRows() {
   });
 }
 
-function buildTopicSlugField(row) {
-  const locked = !row.is_new;
-  const field = document.createElement("div");
-  field.className = "topic-field topic-slug-field";
-  const label = document.createElement("label");
-  label.className = "label";
-  label.textContent = t("topics.slug");
-  const input = document.createElement("input");
-  input.className = "auth-input";
-  input.type = "text";
-  input.value = row.slug || "";
-  input.spellcheck = false;
-  input.autocapitalize = "none";
-  input.disabled = locked || !topicsEditable();
-  const id = `topicSlug-${Math.random().toString(36).slice(2, 10)}`;
-  input.id = id;
-  label.setAttribute("for", id);
-
-  const hint = document.createElement("p");
-  hint.className = "topic-slug-hint";
-  hint.id = `${id}-hint`;
-  input.setAttribute("aria-describedby", hint.id);
-
-  function refreshHint() {
-    const problem = locked ? "" : topicSlugProblem(row.slug, row);
-    // A locked row explains why it cannot change; an editable one shows the
-    // constraint until it is broken, then the specific breach.
-    hint.textContent = locked ? t("topics.slugLocked") : (problem || t("topics.slugHint"));
-    hint.classList.toggle("is-error", Boolean(problem));
-    input.setAttribute("aria-invalid", String(Boolean(problem)));
-  }
+// The identifier as a line of text in the row's head, described to a screen
+// reader with the Russian name it follows. It says what the topic is filed
+// under or, once a new Russian name made a new topic, that the saved one leaves
+// the plan and keeps its archive. Neither is an error, so neither is red. Only
+// an identifier the service would refuse is (a configuration topic whose slug
+// breaks the pattern), and the name is what fixes it.
+function buildTopicSlugNote(row) {
+  const note = document.createElement("p");
+  note.className = "md-field__support topic-slug-note";
+  note.id = `topicSlugNote-${Math.random().toString(36).slice(2, 10)}`;
 
   function sync() {
-    input.value = row.slug || "";
-    refreshHint();
+    const renamed = Boolean(row.saved_slug) && row.slug !== row.saved_slug;
+    const problem = topicSlugProblem(row.slug, row);
+    const text = renamed
+      ? t("topics.slugRenamed", { slug: row.slug, previous: row.saved_label_ru })
+      : t("topics.slugNote", { slug: row.slug });
+    note.textContent = problem ? `${text} ${problem}` : text;
+    note.classList.toggle("is-changed", renamed && !problem);
+    note.classList.toggle("is-error", Boolean(problem));
   }
 
-  input.addEventListener("input", () => {
-    row.slug_touched = true;
-    const previous = row.slug;
-    row.slug = input.value.trim().toLowerCase();
-    // Keep the week schedule pointing at this row while its identifier changes,
-    // so a rename cannot silently drop the topic off a weekday.
-    scheduledWeekdays().forEach((day) => {
-      if (topicPlanDraft.schedule[day] === previous) {
-        topicPlanDraft.schedule[day] = row.slug;
-      }
-    });
-    // Only the hint is repainted while typing. Writing the normalised value back
-    // into the box on every keystroke would drag the caret to the end, so an
-    // edit in the middle of an identifier became impossible.
-    refreshHint();
-    renderTopicSchedule();
-  });
-
-  // Leaving the field is where the value is normalised on screen, so what the
-  // moderator sees is exactly what will be sent.
-  input.addEventListener("change", sync);
-
   sync();
-  field.append(label, input, hint);
-  return { field, sync };
-}
-
-function retargetScheduleForRow(row) {
-  // The row's slug just changed under an assignment that still names the old one.
-  const known = new Set(topicPlanDraft.topics.map((item) => item.slug));
-  scheduledWeekdays().forEach((day) => {
-    if (!known.has(topicPlanDraft.schedule[day])) {
-      topicPlanDraft.schedule[day] = row.slug;
-    }
-  });
+  return { node: note, sync };
 }
 
 function renderTopicSchedule() {
@@ -7486,7 +7472,9 @@ function adoptTopicPlan(data) {
       label_ru: row.label_ru || "",
       label_en: row.label_en || "",
       keywords: Array.isArray(row.keywords) ? row.keywords.slice() : [],
-      is_new: false,
+      // What the service holds: typing this name back restores this identifier.
+      saved_slug: row.slug,
+      saved_label_ru: row.label_ru || "",
     })),
     schedule: {},
   };
@@ -7507,7 +7495,8 @@ function addTopicRow() {
     label_ru: "",
     label_en: "",
     keywords: [],
-    is_new: true,
+    saved_slug: "",
+    saved_label_ru: "",
   };
   const wasEmpty = topicPlanDraft.topics.length === 0;
   topicPlanDraft.topics.push(row);
