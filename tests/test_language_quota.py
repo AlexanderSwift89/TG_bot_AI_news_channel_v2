@@ -417,9 +417,12 @@ def test_the_console_talks_to_the_quota_endpoints() -> None:
     assert '"/api/moderation/quota"' in html
     assert '"/api/moderation/quota/reset"' in html
     newline = "\n"
-    for indent in ("      ", "        "):
-        block = (
-            f"{indent}await loadPublishTime();{newline}"
-            f"{indent}await loadLanguageQuota();{newline}"
-        )
-        assert block in html
+    block = (
+        f"      await loadPublishTime();{newline}"
+        f"      await loadLanguageQuota();{newline}"
+    )
+    # Reloaded on every authentication transition: first paint and signing in
+    # share `reloadOwnedViews`, signing out has its own list.
+    assert html.count(block) == 2
+    handler = html[html.index('authForm.addEventListener("submit"') :]
+    assert "await reloadOwnedViews();" in handler[: handler.index("accessRequestBtn.addEventListener(")]

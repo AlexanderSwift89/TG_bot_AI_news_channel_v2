@@ -15,6 +15,7 @@ a copy.
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -94,7 +95,7 @@ def test_the_forms_that_need_one_owner_are_marked_in_the_markup() -> None:
 def test_the_dictionary_carries_the_owner_keys_in_both_languages() -> None:
     dictionary = fe.i18n()
 
-    for key in ("owner.own", "owner.all", "owner.singleOnly", "owner.selectAria", "owner.viewing"):
+    for key in ("owner.own", "owner.all", "owner.singleOnly", "owner.selectAria", "owner.viewing", "owner.remembered"):
         assert dictionary.count(f'"{key}"') == 2, key
     # The option is an overview, and its name says so (OR-6).
     assert '"owner.all": "Все владельцы (обзор)"' in dictionary
@@ -1065,6 +1066,128 @@ console.log(JSON.stringify({ overview, single }));
     assert seen["single"] == {"add": True, "hint": "storage.problem", "red": True}
 
 
+SURFACE_PANEL_DOM = r"""
+function el(tag) {
+  const node = {
+    tagName: String(tag).toUpperCase(), children: [], className: '', textContent: '', disabled: false,
+    attrs: {}, classes: new Set(),
+    appendChild(child) { this.children.push(child); return child; },
+    append(...nodes) { this.children.push(...nodes); },
+    replaceChildren(...nodes) { this.children = nodes; },
+    setAttribute(name, value) { this.attrs[name] = String(value); },
+    addEventListener() {},
+    querySelectorAll(selector) {
+      const found = [];
+      const walk = (parent) => parent.children.forEach((child) => {
+        if (child.tagName === String(selector).toUpperCase()) found.push(child);
+        if (child.children) walk(child);
+      });
+      walk(this);
+      return found;
+    },
+  };
+  node.classList = {
+    toggle(name, on) { if (on === undefined ? !node.classes.has(name) : on) node.classes.add(name); else node.classes.delete(name); },
+    add(name) { node.classes.add(name); }, remove(name) { node.classes.delete(name); },
+    contains(name) { return node.classes.has(name); },
+  };
+  return node;
+}
+const byId = {};
+globalThis.document = { createElement: el, getElementById: (id) => (byId[id] = byId[id] || el(id)) };
+"""
+
+PANEL_IDS = (
+    "{ list: 'L', status: 'S', bulkAt: 'B', progress: 'P', progressLabel: 'PL', progressBar: 'PB',"
+    " stateLine: 'SL', panel: 'PN', publishAll: 'PA', scheduleAll: 'SA' }"
+)
+
+
+def _surface_panel_harness(scope: str, body: str, *, enabled: bool = True) -> str:
+    script = fe.script()
+    # The flag's real starting value: what a page loaded under the overview has.
+    declaration = re.search(r"^let surfacesEnabled = [^;]+;$", fe.app_js(), re.M).group(0)
+    return (
+        SURFACE_PANEL_DOM
+        + "let isAdmin = true;\nlet isModeratorAuthorized = true;\n"
+        f"let ownerScope = {json.dumps(scope)};\n"
+        "const OWNER_SCOPE_ALL = 'all';\n"
+        "let currentLanguage = 'ru';\n"
+        "let surfaceAccounts = [], surfaceKinds = [], surfaceStorageProblem = 'unloaded';\n"
+        + declaration
+        + "\nconst requests = [];\n"
+        "function t(key) { return key; }\n"
+        "function createSurfaceProgress() { return { show() {}, hide() {} }; }\n"
+        "function refreshSurfacePanelState(stateLine, panelId, entries, text) {"
+        " document.getElementById(stateLine).textContent = text; }\n"
+        "function openExpansion() {}\n"
+        "function renderSurfaceAccounts() {}\n"
+        "function renderSurfaceStorageState() {}\n"
+        "async function apiFetch(url) {\n"
+        "  requests.push(url);\n"
+        f"  if (url === '/api/surfaces') return {{ surfaces: [], kinds: [], enabled: {json.dumps(enabled)} }};\n"
+        "  return { surfaces: [{ surface_id: 's1', kind: 'max', kind_title_ru: 'MAX', title: 'pilot',"
+        " state: 'published', actions: ['edit', 'publish'] }], adaptation: null };\n"
+        "}\n"
+        + fe.function_body(script, "function ownerScopeIsAll(", "function withOwnerScope(")
+        + fe.function_body(script, "function surfaceKindTitle(", "// One panel per material kind")
+        + "const SURFACE_ADAPT_POLL_MS = 1000;\n"
+        + fe.function_body(script, "function createSurfacePanel(", "const postSurfaces = createSurfacePanel(")
+        + fe.function_body(script, "async function loadSurfaceAccounts(", "function bindSurfaceControls(")
+        + "\n(async () => {\n"
+        + body
+        + "\n})();\n"
+    )
+
+
+def _panel_view() -> str:
+    return (
+        "const list = document.getElementById('L');\n"
+        "console.log(JSON.stringify({ requests, state: document.getElementById('SL').textContent,\n"
+        "  notes: list.children.filter((c) => c.className === 'provider-hint').map((c) => c.textContent),\n"
+        "  rows: list.children.filter((c) => c.className === 'surface-row').length,\n"
+        "  buttons: list.querySelectorAll('button').map((b) => b.disabled) }));\n"
+    )
+
+
+def test_the_overview_never_claims_the_channels_are_switched_off() -> None:
+    """After a reload in «Все владельцы (обзор)», every material's channel
+    panel said SURFACES_ENABLED was off and hid its rows: the flag is set only
+    by `GET /api/surfaces`, one owner's list the overview does not ask for.
+    A flag never reported claims nothing; the rows are drawn, read-only."""
+
+    seen = json.loads(fe.run_node(_surface_panel_harness(
+        "all",
+        "await loadSurfaceAccounts();\n"
+        f"const panel = createSurfacePanel('post', {PANEL_IDS});\n"
+        "await panel.load('draft-1', 'published');\n"
+        + _panel_view(),
+    )))
+
+    assert seen["requests"] == ["/api/moderation/draft-1/surfaces?entity_kind=post"]
+    assert seen["state"] != "surfaces.off"
+    assert "surfaces.off" not in seen["notes"]
+    assert seen["rows"] == 1
+    assert seen["buttons"] and all(seen["buttons"]), "the overview reads the rows and sends nothing"
+
+
+def test_a_reported_off_switch_is_still_said() -> None:
+    seen = json.loads(fe.run_node(_surface_panel_harness(
+        "acc-42",
+        "await loadSurfaceAccounts();\n"
+        f"const panel = createSurfacePanel('post', {PANEL_IDS});\n"
+        "await panel.load('draft-1', 'published');\n"
+        # The switch is the service's, not the owner's: it holds under the overview.
+        "ownerScope = 'all';\nawait loadSurfaceAccounts();\nawait panel.load('draft-1', 'published');\n"
+        + _panel_view(),
+        enabled=False,
+    )))
+
+    assert seen["state"] == "surfaces.off"
+    assert seen["notes"] == ["surfaces.off"]
+    assert seen["rows"] == 0
+
+
 def test_an_owner_switch_reloads_the_channels_and_hides_the_day_summary() -> None:
     script = fe.script()
     reload = fe.function_body(script, "async function reloadOwnedViews(", "bootstrap();")
@@ -1363,6 +1486,85 @@ def test_the_loaded_list_decides() -> None:
     assert gone["stored"] == "own"
 
 
+def _owner_list_harness(body: str) -> str:
+    return (
+        "let isAdmin = true;\nlet isModeratorAuthorized = true;\n"
+        "const storage = { ownerScope: 'acc-42' };\n"
+        "globalThis.localStorage = {\n"
+        "  getItem: (key) => (key in storage ? storage[key] : null),\n"
+        "  setItem: (key, value) => { storage[key] = value; },\n"
+        "};\n"
+        "function t(key) { return key; }\n"
+        "const ownerSelect = {\n"
+        "  options: [], value: '',\n"
+        "  replaceChildren() { this.options = []; },\n"
+        "  appendChild(node) { this.options.push([node.value, node.textContent]); return node; },\n"
+        "};\n"
+        "globalThis.document = { createElement: () => ({ value: '', textContent: '' }) };\n"
+        "let failing = true;\n"
+        "async function apiFetch() { if (failing) throw new Error('502'); return { items: [EDITOR] }; }\n"
+        f"const EDITOR = {json.dumps(EDITOR)};\n"
+        + fe.function_body(fe.script(), "const OWNER_SCOPE_KEY", "if (ownerSelect) {")
+        + "\n(async () => {\n"
+        + body
+        + "\n})();\n"
+    )
+
+
+def test_a_remembered_moderator_is_named_once_the_list_has_failed() -> None:
+    """A failed owner list left the remembered moderator labelled «Загрузка…»
+    for the rest of the session, while the views loaded that desk."""
+
+    seen = json.loads(fe.run_node(_owner_list_harness("""
+ownerScope = readStoredOwnerScope();
+renderOwnerSelect();
+const before = ownerSelect.options;
+await loadOwnerAccounts();
+renderOwnerSelect();
+console.log(JSON.stringify({ before, after: ownerSelect.options, scope: ownerScope, stored: storage.ownerScope }));
+""")))
+
+    assert ["acc-42", "common.loading"] in seen["before"]
+    assert ["acc-42", "owner.remembered"] in seen["after"]
+    assert seen["scope"] == "acc-42" and seen["stored"] == "acc-42"
+
+
+def test_the_owner_list_is_asked_again_with_the_next_reload() -> None:
+    script = fe.script()
+    loaders = (
+        "loadDeskDates loadPendingDrafts loadDigests loadProviderSettings loadGenerationProfile loadTopicPlan "
+        "loadPublishTime loadLanguageQuota loadPipeline loadSurfaceAccounts loadUsage loadBudget"
+    ).split()
+    seen = json.loads(fe.run_node(
+        "let isAdmin = true;\nlet ownerAccountsLoaded = false;\n"
+        "const seen = { owners: 0, rendered: 0, forms: 0, views: [] };\n"
+        "let failing = true;\n"
+        "async function loadOwnerAccounts() { seen.owners += 1; if (!failing) ownerAccountsLoaded = true; }\n"
+        "function renderOwnerSelect() { seen.rendered += 1; }\n"
+        "function applyOwnerScopeToForms() { seen.forms += 1; }\n"
+        + "".join(f"async function {name}() {{ seen.views.push('{name}'); }}\n" for name in loaders)
+        + fe.function_body(script, "async function reloadOwnedViews(", "bootstrap();")
+        + """
+(async () => {
+  await reloadOwnedViews();
+  const failed = { ...seen, views: seen.views.length };
+  failing = false;
+  await reloadOwnedViews();
+  const recovered = { ...seen, views: seen.views.length };
+  await reloadOwnedViews();
+  console.log(JSON.stringify({ failed, recovered, settled: { ...seen, views: seen.views.length } }));
+})();
+"""
+    ))
+
+    # Asked again on every reload while it is missing, and the views still load.
+    assert seen["failed"]["owners"] == 1 and seen["failed"]["views"] == len(loaders)
+    assert seen["recovered"]["owners"] == 2 and seen["recovered"]["rendered"] == 1
+    assert seen["recovered"]["forms"] == 1
+    # Once it is in, a reload does not ask for it.
+    assert seen["settled"]["owners"] == 2
+
+
 def test_the_sign_in_loads_the_owner_list_before_the_views() -> None:
     script = fe.script()
     handler = script[script.index('authForm.addEventListener("submit"') :]
@@ -1370,8 +1572,27 @@ def test_the_sign_in_loads_the_owner_list_before_the_views() -> None:
     check = handler.index("await checkAuth();")
     owners = handler.index("await loadOwnerAccounts();")
     scope = handler.index("await applyOwnerScope({ reload: false });")
-    first_view = handler.index("await loadDeskDates();")
+    first_view = handler.index("await reloadOwnedViews();")
     assert check < owners < scope < first_view
+
+
+def test_the_sign_in_reloads_the_channels_of_the_owner_it_settles_on() -> None:
+    """The session check inside the sign-in used to fire the channel list for
+    the remembered moderator before the owner list was in. A moderator who
+    had since left the list fell back to «Моя редакция» -- and their
+    channels stayed on screen, since nothing reloaded them. The sign-in now
+    reloads every owned view, the channels among them, once the owner is
+    settled; the session check loads none."""
+
+    script = fe.script()
+    handler = script[script.index('authForm.addEventListener("submit"') :]
+    handler = handler[: handler.index("accessRequestBtn.addEventListener(")]
+    assert "await reloadOwnedViews();" in handler
+    assert "await loadSecurity();" in handler
+    reload = fe.function_body(script, "async function reloadOwnedViews(", "bootstrap();")
+    assert "await loadSurfaceAccounts();" in reload and "await loadBudget();" in reload
+    refresh = fe.function_body(script, "function refreshAuthUi(", "// --- owner scope ---")
+    assert "loadSurfaceAccounts" not in refresh
 
 
 # --- Signing out ends the administrator's mode (`admin-rights-owner-overview-v1`) ---

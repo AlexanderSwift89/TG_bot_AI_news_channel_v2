@@ -2149,7 +2149,10 @@ function refreshAuthUi() {
   ownerScope = isAdmin ? readStoredOwnerScope() : OWNER_SCOPE_OWN;
   renderOwnerSelect();
   applyOwnerScopeToForms();
-  if (isModeratorAuthorized) void loadSurfaceAccounts();
+  // No channel list here: the session check runs before the owner list is
+  // in, so it asked for the remembered moderator's channels even when that
+  // moderator had left the list. `bootstrap` and the sign-in load them with
+  // the other owned views once the owner is settled (`reloadOwnedViews`).
   guestOnlyNodes.forEach((node) => node.classList.toggle("hidden", isModeratorAuthorized));
   refreshYandexSignInButton();
   refreshForgotPasswordButton();
@@ -2182,6 +2185,10 @@ let ownerAccounts = [];
 // selector happens in the session check, before the list has loaded; judged
 // against that empty list, a remembered moderator used to be wiped.
 let ownerAccountsLoaded = false;
+// Whether the last attempt to load the list failed. The placeholder of a
+// remembered moderator then stops saying «Загрузка…», which it used to say
+// for the rest of the session; `reloadOwnedViews` asks for the list again.
+let ownerAccountsFailed = false;
 
 function readStoredOwnerScope() {
   try {
@@ -2244,7 +2251,7 @@ function renderOwnerSelect() {
     } else {
       // The list is not in yet: keep the remembered choice behind a
       // placeholder until it is, and store nothing.
-      options.push({ value: ownerScope, label: t("common.loading") });
+      options.push({ value: ownerScope, label: t(ownerAccountsFailed ? "owner.remembered" : "common.loading") });
     }
   }
   options.forEach((option) => {
@@ -2287,16 +2294,19 @@ async function loadOwnerAccounts() {
   if (!isAdmin) {
     ownerAccounts = [];
     ownerAccountsLoaded = false;
+    ownerAccountsFailed = false;
     return;
   }
   try {
     const payload = await apiFetch("/api/admin/accounts");
     ownerAccounts = ownerAccountsFrom(payload.items);
     ownerAccountsLoaded = true;
+    ownerAccountsFailed = false;
   } catch (_) {
     // The selector is a convenience; a failed list must not stop the console.
     // Nor may it switch the desk on screen: the previous list stays, so the
     // moderator being viewed is not dropped for a request that failed.
+    ownerAccountsFailed = true;
   }
 }
 
@@ -2309,6 +2319,7 @@ async function refreshOwnerAccounts(items) {
   const before = ownerScope;
   ownerAccounts = ownerAccountsFrom(items);
   ownerAccountsLoaded = true;
+  ownerAccountsFailed = false;
   renderOwnerSelect();
   if (ownerScope !== before) {
     applyOwnerScopeToForms();
@@ -2340,7 +2351,12 @@ if (ownerSelect) {
 
 let surfaceKinds = [];
 let surfaceAccounts = [];
-let surfacesEnabled = false;
+// `SURFACES_ENABLED`, as `GET /api/surfaces` reported it; `null` until it has.
+// The switch is the service's, not an owner's, but it rides on one owner's
+// channel list, which «Все владельцы (обзор)» does not ask for: after a
+// reload there every panel used to say the channels were switched off and
+// hid its rows. A flag never reported claims nothing.
+let surfacesEnabled = null;
 // Starts non-empty: the credential form must be closed until a load has
 // actually reported that storage works. Starting empty means "everything is
 // fine" is the state shown before anything is known, and the state left
@@ -2781,11 +2797,14 @@ function createSurfacePanel(entityKind, ids) {
   function render() {
     if (!panel.list) return;
     panel.list.replaceChildren();
+    // Only a switch the service reported off is said to be off (`null`:
+    // not reported yet, see `surfacesEnabled`).
+    const switchedOff = surfacesEnabled === false;
     refreshSurfacePanelState(
       ids.stateLine, ids.panel, panel.entries,
-      !surfacesEnabled ? t("surfaces.off") : (panel.entries.length ? "" : t("surfaces.none")),
+      switchedOff ? t("surfaces.off") : (panel.entries.length ? "" : t("surfaces.none")),
     );
-    if (!surfacesEnabled) {
+    if (switchedOff) {
       const note = document.createElement("p");
       note.className = "provider-hint";
       note.textContent = t("surfaces.off");
@@ -3485,7 +3504,8 @@ function collectSurfaceAccountForm() {
 async function loadSurfaceAccounts() {
   if (!isModeratorAuthorized) return;
   // The channels are one owner's: `GET /api/surfaces` refuses «all». The
-  // previous owner's list must not stay on screen either.
+  // previous owner's list must not stay on screen either. `surfacesEnabled`
+  // stays as it was: the service's switch, not the owner's.
   if (ownerScopeIsAll()) {
     surfaceAccounts = [];
     renderSurfaceAccounts();
@@ -11530,20 +11550,14 @@ authForm.addEventListener("submit", async (event) => {
     await checkAuth();
     // The owner list, before the views that ride on the chosen owner -- as
     // `bootstrap` does; without it the selector offered no moderator after a
-    // sign-in, and a remembered one was lost.
+    // sign-in, and a remembered one was lost. Then every owned view, the
+    // channel list and the budget among them, for the owner the selector has
+    // settled on: a remembered moderator who has left the list falls back to
+    // «Моя редакция», and their channels used to stay on screen.
     await loadOwnerAccounts();
     await applyOwnerScope({ reload: false });
-    await loadDeskDates();
-    await loadPendingDrafts();
-    await loadDigests();
-    await loadProviderSettings();
-    await loadGenerationProfile();
-    await loadTopicPlan();
-    await loadPublishTime();
-    await loadLanguageQuota();
-    await loadPipeline();
+    await reloadOwnedViews();
     await loadSecurity();
-    await loadUsage();
     passwordInput.value = "";
     showToast(
       t(registered ? "auth.registered" : acceptedInvite ? "auth.inviteAccepted" : "auth.signedIn"),
@@ -12037,6 +12051,17 @@ async function bootstrap() {
 // feed and «Доступ» are not here -- one belongs to the reader, the other to the
 // person signed in.
 async function reloadOwnedViews() {
+  // An owner list that failed to load is asked for again, before the views:
+  // the selector would otherwise hold a placeholder for the rest of the
+  // session. Once it is in, the remembered owner is judged against it (and
+  // falls back to the administrator's own desk if it has left).
+  if (isAdmin && !ownerAccountsLoaded) {
+    await loadOwnerAccounts();
+    if (ownerAccountsLoaded) {
+      renderOwnerSelect();
+      applyOwnerScopeToForms();
+    }
+  }
   await loadDeskDates();
   await loadPendingDrafts();
   await loadDigests();

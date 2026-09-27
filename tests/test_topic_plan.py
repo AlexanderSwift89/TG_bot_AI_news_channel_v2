@@ -480,8 +480,12 @@ def test_the_console_talks_to_the_topics_endpoints() -> None:
 
     assert '"/api/moderation/topics"' in html
     assert '"/api/moderation/topics/reset"' in html
-    # The plan is reloaded on every authentication transition, as the providers are.
-    assert html.count("await loadTopicPlan();") == 3
+    # The plan is reloaded on every authentication transition, as the providers
+    # are: first paint and signing in share `reloadOwnedViews`, signing out has
+    # its own list.
+    assert html.count("await loadTopicPlan();") == 2
+    handler = html[html.index('authForm.addEventListener("submit"') :]
+    assert "await reloadOwnedViews();" in handler[: handler.index("accessRequestBtn.addEventListener(")]
 
 
 def test_the_identifier_is_read_only_text_tied_to_the_name() -> None:
