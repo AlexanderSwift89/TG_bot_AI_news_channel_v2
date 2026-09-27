@@ -490,10 +490,12 @@ fallback ran, the credit is `Local`.
 1. Sign in and open the **Тематики** tab: the topic catalogue on the left, the
    Monday-Friday schedule on the right.
 2. Rename a topic, edit its keywords, or press `Добавить тему`. The identifier is
-   proposed by transliterating the Russian name but is the moderator's to set: the
-   field stays editable until the topic is saved, with its constraints spelled out
-   underneath. Editing it by hand stops it from following the name. Once saved it is
-   immutable -- material is filed under it.
+   not a field but a line of text next to «Удалить»: the console derives it from the
+   Russian name. A new Russian name for a saved topic is a new topic with a new
+   identifier («Новое название — новая тема…»), the weekdays follow it, and the old
+   topic's material stays filed under the old identifier (decision 13, change
+   `topic-rename-new-entity-v1`). Typing the saved name back before saving restores
+   the saved identifier; editing only the English name or the keywords keeps it.
 3. Keywords decide which sources a post may cite: material that never mentions the
    topic is not used. When a day holds fewer such items than
    `TOPIC_SELECTION_MIN_ITEMS`, the pool is topped up to that floor only, and only
@@ -514,8 +516,10 @@ curl -sS -X POST "$BASE_URL/api/moderation/topics"   -H "X-Moderator-Token: $MOD
 The plan is stored in `runtime_settings` under the `topic_plan` key and survives a
 restart. A saved revision governs every following week until the moderator edits
 it — topics never need weekly re-approval. A change applies to the next generation
-run: material already created keeps the topic and labels frozen into its
-`metadata_json`, so renaming a topic never rewrites the archive.
+run: material already created keeps the topic, labels and keywords frozen into its
+`metadata_json`, so renaming a topic never rewrites the archive. Regenerating,
+reviewing or re-covering an existing draft runs under that draft's rubric (rule:
+`topic-rename-new-entity-v1/design.md`).
 
 Until anything is saved the plan is derived from `DAILY_TOPICS` and
 `TOPIC_KEYWORDS`, and the service behaves exactly as before. `Вернуть из

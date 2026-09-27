@@ -1179,8 +1179,10 @@ seed used until they save a plan of their own.
 - The plan is one persistent revision, not a per-week document. A saved plan governs every
   following week until it is edited again — there is no weekly re-approval.
 - A change applies to the **next generation run**. Material already generated keeps the
-  topic and the labels frozen into its `metadata_json`, so renaming a topic never rewrites
-  what has already been published.
+  topic, the labels and the keywords (`topic_keywords_json`) frozen into its `metadata_json`,
+  so renaming a topic never rewrites what has already been published. Regenerating, reviewing
+  or re-covering an existing draft runs under that draft's rubric; the rule that picks the live
+  definition or the snapshot is in `openspec/changes/topic-rename-new-entity-v1/design.md`.
 - Until a moderator saves anything, the plan is derived from `DAILY_TOPICS` (JSON list, at
   least 5 items) and `TOPIC_KEYWORDS` (JSON object `{topic: [keywords...]}`), with the
   display names from `TOPIC_LABELS_RU` / `TOPIC_LABELS_EN`. A service that has never been
@@ -1188,12 +1190,15 @@ seed used until they save a plan of their own.
 - Stored under the `topic_plan` key of `runtime_settings`, which also records who saved the
   revision and when. **Restore from configuration** deletes the row and returns to `.env`.
 - A rubric carries a slug, a Russian and an English name, and its keywords. The slug is
-  the moderator's to set: it is proposed by transliterating the Russian name and stays
-  editable until the rubric is saved, after which it is immutable — it is what published
-  material is filed under. Lowercase Latin letters, digits and underscore, 2 to 40
-  characters, unique in the catalogue; `weekly_digest` is reserved for the Sunday digest.
-  The console states these rules under the field and refuses to save a plan that breaks
-  them, so a rejected identifier never has to be discovered from a `422`.
+  what published material is filed under, and the console derives it from the Russian name
+  (transliterated, made unique within 40 characters, never `weekly_digest`) and shows it as
+  read-only text; nobody types it. A rubric is the pair of slug and Russian name: **a new
+  Russian name is a new rubric** with a new slug, the old one leaves the plan, and its
+  material stays filed under the old slug — no aliases, no archive rewrite (owner decision
+  13, `openspec/specs/product-decisions.md`). Typing the saved name back before saving
+  restores the saved slug; editing only the English name or the keywords keeps it. The
+  server still validates the plan: lowercase Latin letters, digits and underscore, 2 to 40
+  characters, unique, `weekly_digest` reserved.
 - The GNews query for the day is built from that topic's keywords; RSS+GNews candidates are
   then filtered by thematic relevance, and the topic's *name* — not its slug — is what the
   selection model is asked to judge against.

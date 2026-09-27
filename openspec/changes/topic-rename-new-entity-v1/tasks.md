@@ -32,6 +32,6 @@
 
 ## Документы
 
-- [ ] T6. Глоссарий (`topic` / `topic_label` / `topic_label_en`, `topic_keywords_json`), чек-лист
+- [x] T6. Глоссарий (`topic` / `topic_label` / `topic_label_en`, `topic_keywords_json`), чек-лист
       ручных сценариев, `docs/design/material-guide.ru.md` (строка рубрики), README «Topic
       configuration», `docs/runbook-local*.md` §7.8, `CHANGELOG.md`; `openspec validate --all`.
