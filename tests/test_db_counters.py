@@ -109,33 +109,42 @@ def test_a_lost_row_is_reported(tmp_path: Path) -> None:
 
     _write(path, "DELETE FROM published_posts")
 
-    problems = compare(before, counters(path))
-    assert problems == [
+    after = counters(path)
+    assert compare(before, after) == [
         "latest_post_date: 2026-09-14 -> None (changed)",
         "latest_publication_at: 2026-09-14T09:00:00 -> None (changed)",
         "published_posts: 1 -> 0 (shrank)",
-        "published_posts_public: 1 -> 0 (shrank)",
     ]
+    # Hiding a post lowers the public count too, so that line alone is not a loss;
+    # the rows themselves are gone, and that is.
+    assert db_counters.lowered(before, after) == ["published_posts_public: 1 -> 0 (lowered)"]
 
 
-def test_a_lost_lead_is_reported(tmp_path: Path) -> None:
-    path = _seeded(tmp_path)
-    Database(str(path)).init_schema()
-    conn = sqlite3.connect(path)
-    conn.execute(
+def _lead(path: Path, lead_id: str) -> None:
+    _write(
+        path,
         "INSERT INTO leads(lead_id, created_at, updated_at, name, email, consent_version, consent_at) "
-        "VALUES ('lead-1', '2026-09-27T10:00:00', '2026-09-27T10:00:00', 'Анна', 'anna@example.test', "
-        "'2026-09-25', '2026-09-27T10:00:00')"
+        "VALUES (?, '2026-09-27T10:00:00', '2026-09-27T10:00:00', 'Анна', 'anna@example.test', "
+        "'2026-09-25', '2026-09-27T10:00:00')",
+        (lead_id,),
     )
-    conn.commit()
+
+
+def test_a_lead_gone_is_reported_for_the_journal_to_explain(tmp_path: Path) -> None:
+    """The administrator deletes spam applications and the retention purge drops
+    old ones, so a lower count is not a loss by itself -- but the application
+    held personal data, so the act names it for the journal to explain."""
+
+    path = _migrated(tmp_path)
+    _lead(path, "lead-1")
     before = counters(path)
     assert before["preserved"]["leads"] == 1
 
-    conn.execute("DELETE FROM leads")
-    conn.commit()
-    conn.close()
+    _write(path, "DELETE FROM leads")
 
-    assert compare(before, counters(path)) == ["leads: 1 -> 0 (shrank)"]
+    after = counters(path)
+    assert compare(before, after) == []
+    assert db_counters.lowered(before, after) == ["leads: 1 -> 0 (lowered)"]
 
 
 def test_only_an_empty_new_table_is_introduced() -> None:
@@ -167,6 +176,36 @@ def test_every_move_of_a_preserved_counter_is_labelled() -> None:
     # Sign-ins and sign-outs move the live sessions either way; neither is a loss.
     assert db_counters.classify("moderator_sessions_live", 16, 14) == "activity"
     assert db_counters.classify("moderator_sessions_live", 14, 16) == "activity"
+    # What the service lowers itself -- a hidden post, a deleted lead, a retracted
+    # publication, the journal purge -- is "lowered", not "shrank"; a table that
+    # disappears is still "changed", whoever can lower its count.
+    for name in ("leads", "published_posts_public", "surface_publications_published", "security_events"):
+        assert db_counters.classify(name, 5, 4) == "lowered"
+        assert db_counters.classify(name, 4, 5) == "grew"
+    assert db_counters.classify("leads", 5, None) == "changed"
+
+
+def test_the_counters_only_a_loss_lowers_are_named() -> None:
+    """Every preserved counter is either lowered by something the application
+    does, or by nothing in it: the second kind is where a shrink means a loss."""
+
+    names = {name for name, _ in db_counters.PRESERVED}
+    assert db_counters.LOWERED_BY_USE <= names
+    assert db_counters.ACTIVITY <= names
+    assert names - db_counters.LOWERED_BY_USE - db_counters.ACTIVITY == {
+        "post_drafts",
+        "published_posts",
+        "weekly_summaries",
+        "weekly_summaries_max_id",
+        "post_images",
+        "post_image_links",
+        "moderation_events",
+        "moderator_accounts",
+        "generation_usage",
+        "usage_rates",
+        "latest_post_date",
+        "latest_publication_at",
+    }
 
 
 def test_the_command_writes_json_and_refuses_a_mismatch(tmp_path: Path, capsys) -> None:
@@ -234,6 +273,57 @@ def test_a_shrink_next_to_growth_is_still_a_loss(tmp_path: Path, capsys) -> None
     # The growth is still shown, but not as a loss.
     assert "security_events: 0 -> 1 (grew)" in report
     assert "security_events" not in lost
+
+
+def test_a_hidden_post_and_a_deleted_lead_are_explained_not_restored(tmp_path: Path, capsys) -> None:
+    """Between the backup and the act a moderator hid a post and the
+    administrator deleted a spam application. Exit 1 sent that to a restore from
+    the pre-deploy backup, which would have erased everything written since the
+    deploy; the act now asks for the journal instead, with its own code."""
+
+    path = _migrated(tmp_path)
+    for lead_id in ("lead-1", "lead-2"):
+        _lead(path, lead_id)
+    baseline = tmp_path / "before.json"
+    assert main([str(path)]) == 0
+    baseline.write_text(capsys.readouterr().out, encoding="utf-8")
+
+    # The application's own statements: SitePublisher._hide_locked and Database.delete_lead.
+    _write(path, "UPDATE published_posts SET visibility = 'hidden' WHERE draft_id = ?", ("draft-one",))
+    database = Database(str(path))
+    assert database.delete_lead("lead-2")
+    database.conn.close()
+    _security_event(path, "evt-1")
+
+    assert main([str(path), "--compare", str(baseline)]) == 4
+    report = capsys.readouterr().err
+    assert "LOST OR REWRITTEN" not in report
+    lowered = report[report.index("LOWERED"):]
+    assert "leads: 2 -> 1 (lowered)" in lowered
+    assert "published_posts_public: 1 -> 0 (lowered)" in lowered
+    assert "security_events: 0 -> 1 (grew)" in report
+    assert "journal" in lowered
+    assert "(exit 4)" in lowered
+    assert "(exit 3)" not in report
+    assert "every preserved counter matches" not in report
+
+
+def test_a_shrink_next_to_a_lowered_counter_is_still_a_loss(tmp_path: Path, capsys) -> None:
+    path = _migrated(tmp_path)
+    _lead(path, "lead-1")
+    baseline = tmp_path / "before.json"
+    assert main([str(path)]) == 0
+    baseline.write_text(capsys.readouterr().out, encoding="utf-8")
+
+    _write(path, "DELETE FROM leads")
+    _write(path, "DELETE FROM post_drafts WHERE draft_id = 'draft-two'")
+
+    assert main([str(path), "--compare", str(baseline)]) == 1
+    report = capsys.readouterr().err
+    lost = report[report.index("LOST OR REWRITTEN:"):]
+    assert "post_drafts: 2 -> 1 (shrank)" in lost
+    assert "leads" not in lost
+    assert "leads: 1 -> 0 (lowered)" in report
 
 
 def test_live_sessions_moving_down_alone_are_activity(tmp_path: Path, capsys) -> None:

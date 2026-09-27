@@ -32,12 +32,16 @@ untouched -- is labelled:
   growth alone is not a loss;
 * "activity": `moderator_sessions_live`, which sign-ins and sign-outs move
   either way;
+* "lowered": a decrease of a counter the service lowers itself (LOWERED_BY_USE:
+  a hidden post, a deleted application, a retracted publication, the journal
+  purge). Not a loss by itself, not proof of none: the journal explains it;
 * "introduced": `None -> 0`, a table the release creates, absent on the older
   side and still empty after the first start. That lets a new table enter
   PRESERVED in the release that brings it, instead of waiting a release in
   CHANGING with nobody guarding its rows;
-* "shrank", "changed": anything else -- fewer rows, rows appearing in a table
-  the older side did not have, a table that disappeared. This is a loss.
+* "shrank", "changed": anything else -- fewer rows where nothing in the
+  application removes any, rows appearing in a table the older side did not
+  have, a table that disappeared. This is a loss.
 
 Counts that are expected to change -- how many rows still have no owner, how
 many settings the new table holds -- are printed as "changed as expected" and
@@ -45,11 +49,13 @@ never decide the verdict, because that is what the migration is for.
 
 Exit codes of a comparison: 0 -- every preserved counter matches (introduced
 tables aside); 3 -- the only moves are growth and activity, i.e. the service
-worked since the baseline, NOT a loss; 1 -- a counter shrank or changed, or
-the live file fails `integrity_check`: the loss path; 2 -- the command itself
-was wrong (a missing or empty file, a baseline that is not a snapshot, a prefix
-that is not one, that is missing or that names more than one backup), with the
-reason on stderr and nothing on stdout.
+worked since the baseline, NOT a loss; 4 -- besides those, counters the service
+lowers itself went down: explain each from the journal, and one it does not
+explain is a loss; 1 -- a counter shrank or changed, or the live file fails
+`integrity_check`: the loss path; 2 -- the command itself was wrong (a missing
+or empty file, a baseline that is not a snapshot, a prefix that is not one,
+that is missing or that names more than one backup), with the reason on stderr
+and nothing on stdout.
 
 Standard library only, and nothing from `app`: it is uploaded to the VM with
 the other operations scripts and run by the host's `python3`, against a file
@@ -108,6 +114,36 @@ PRESERVED: tuple[tuple[str, str], ...] = (
 # printed as activity and never decides a loss.
 ACTIVITY: frozenset[str] = frozenset({"moderator_sessions_live"})
 
+# Preserved counters that the service's own actions lower: an ordinary click or
+# the scheduled purge, each leaving a trace in the journal that explains it. A
+# decrease here is "lowered" and asks for that explanation (exit 4); treated as
+# a loss, it sent the operator to restore the pre-deploy backup, which erases
+# everything written since the deploy -- for a hidden post or a deleted spam
+# application. The counters outside this set and ACTIVITY are lowered by
+# nothing in the application, and a decrease there stays a loss.
+LOWERED_BY_USE: frozenset[str] = frozenset(
+    {
+        # unpublish and hide (`site_publisher.py`), moderation_events "unpublish"/"hide"
+        "published_posts_public",
+        # hide and return to moderation (`digest_desk.py`), moderation_events
+        "weekly_summaries_public",
+        # a channel deleted with its rows (`surface_service.delete_account`), "surface_deleted"
+        "surface_accounts",
+        "surface_publications",
+        "surface_content",
+        # retracted, or re-scheduled for another send (`surface_service.py`), "surface_retracted"
+        "surface_publications_published",
+        # a setting reset to its default (`owner_settings.py`)
+        "runtime_settings",
+        # the retention purge (`security_audit.purge_if_due`, SECURITY_AUDIT_RETENTION_DAYS)
+        "security_events",
+        # deleted by the administrator ("lead_deleted") or by the purge (LEADS_RETENTION_DAYS)
+        "leads",
+        # repricing by the administrator ("usage_repriced")
+        "generation_usage_cost_micros",
+    }
+)
+
 # What the migration is expected to move. Reported, never asserted.
 CHANGING: tuple[tuple[str, str], ...] = (
     ("user_version", "PRAGMA user_version"),
@@ -128,6 +164,7 @@ CHANGING: tuple[tuple[str, str], ...] = (
 
 LOSS_LABELS: frozenset[str] = frozenset({"shrank", "changed"})
 ACTIVITY_LABELS: frozenset[str] = frozenset({"grew", "activity"})
+LOWERED_LABELS: frozenset[str] = frozenset({"lowered"})
 
 # The name `deploy/backup-backend.sh` gives a pre-deploy backup; the stamp is UTC.
 _PRE_DEPLOY_BACKUP = re.compile(r"service-(\d{8}T\d{6}Z)-pre-deploy\.sqlite3")
@@ -201,7 +238,7 @@ def _is_moment(value: object) -> bool:
 
 
 def classify(name: str, was: object, now: object) -> str:
-    """How a preserved counter moved: grew, shrank, introduced, activity or changed."""
+    """How a preserved counter moved: grew, shrank, lowered, introduced, activity or changed."""
 
     if was == now:
         return "unchanged"
@@ -210,7 +247,9 @@ def classify(name: str, was: object, now: object) -> str:
     if name in ACTIVITY:
         return "activity"
     if (_is_number(was) and _is_number(now)) or (_is_moment(was) and _is_moment(now)):
-        return "grew" if now > was else "shrank"  # type: ignore[operator]
+        if now > was:  # type: ignore[operator]
+            return "grew"
+        return "lowered" if name in LOWERED_BY_USE else "shrank"
     return "changed"
 
 
@@ -243,6 +282,12 @@ def activity(before: dict[str, object], after: dict[str, object]) -> list[str]:
     """Lines naming every preserved counter the service moved since the baseline."""
 
     return _lines(before, after, ACTIVITY_LABELS)
+
+
+def lowered(before: dict[str, object], after: dict[str, object]) -> list[str]:
+    """Lines naming every preserved counter that went down where the service itself lowers it."""
+
+    return _lines(before, after, LOWERED_LABELS)
 
 
 def introduced(before: dict[str, object], after: dict[str, object]) -> list[str]:
@@ -347,23 +392,34 @@ def report(before: dict[str, object], now: dict[str, object]) -> int:
         print("\nchanged as expected:", file=sys.stderr)
         for name, (was, value) in sorted(changed.items()):
             print(f"  {name}: {was} -> {value}", file=sys.stderr)
+    grown, down, lost = activity(before, now), lowered(before, now), compare(before, now)
     blocks = (
         ("introduced:", introduced(before, now)),
-        ("activity since the baseline (not a loss):", activity(before, now)),
-        ("LOST OR REWRITTEN:", compare(before, now)),
+        ("activity since the baseline (not a loss):", grown),
+        ("LOWERED where the service lowers them itself (explain each from the journal):", down),
+        ("LOST OR REWRITTEN:", lost),
     )
     for title, lines in blocks:
         if lines:
             print(f"\n{title}", file=sys.stderr)
             for line in lines:
                 print(f"  {line}", file=sys.stderr)
-    lost, grown = blocks[2][1], blocks[1][1]
     if lost:
         print("\na preserved counter shrank or changed: this is the loss path (exit 1)", file=sys.stderr)
         return 1
     if now["integrity_check"] != "ok":
         print(f"\nintegrity_check: {now['integrity_check']} (exit 1)", file=sys.stderr)
         return 1
+    if down:
+        print(
+            "\nnothing that only a loss lowers shrank or changed, but the counters under LOWERED went down,\n"
+            "and the service lowers them itself: a post or digest hidden or unpublished, an application or\n"
+            "a channel deleted, a publication retracted, a setting reset, usage repriced, the retention\n"
+            "purge. Explain each decrease from the journal since the baseline (moderation_events,\n"
+            "security_events); a decrease the journal does not explain is a loss (exit 4).",
+            file=sys.stderr,
+        )
+        return 4
     if grown:
         print(
             "\nno preserved counter shrank or changed: the moves above are service activity since the\n"
@@ -384,7 +440,8 @@ def main(argv: list[str] | None = None) -> int:
         "--compare",
         default=None,
         metavar="BEFORE.json",
-        help="an earlier run of this script; exit 0 matches, 3 activity only, 1 loss, 2 bad command",
+        help="an earlier run of this script; exit 0 matches, 3 activity only, 4 lowered by the service "
+        "(explain from the journal), 1 loss, 2 bad command",
     )
     baseline.add_argument(
         "--against-backup",
