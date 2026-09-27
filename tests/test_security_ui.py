@@ -67,6 +67,7 @@ SECURITY_KEYS = (
     "admin.confirmRevokeModerator",
     "admin.actionFor",
     "admin.accountsCount",
+    "admin.unverifiedNote",
     # Password recovery (`moderator-password-recovery-v1`).
     "security.forgotCurrent",
     "auth.forgot",
@@ -349,6 +350,27 @@ def test_the_console_no_longer_offers_the_administrator_role(settings, service) 
 def _row_buttons(items: list[dict]) -> list[list[dict]]:
     """Render the user list under node and read back each row's buttons."""
 
+    return _render_admin_list(
+        items,
+        """
+console.log(JSON.stringify(adminAccounts.children.map((row) => row.actions.children.map((button) => ({
+  text: button.textContent, cls: button.className, aria: button.attrs["aria-label"],
+})))));
+""",
+    )
+
+
+def _row_texts(items: list[dict]) -> list[dict]:
+    """Render the user list under node and read back each row's badges and meta lines."""
+
+    return _render_admin_list(
+        items,
+        "console.log(JSON.stringify(adminAccounts.children.map((row) => "
+        "({ badges: row.badges, meta: row.meta.filter(Boolean) }))));\n",
+    )
+
+
+def _render_admin_list(items: list[dict], output: str) -> object:
     script = (
         "function makeNode(tag) {\n"
         "  return {\n"
@@ -371,14 +393,10 @@ def _row_buttons(items: list[dict]) -> list[list[dict]]:
         "function t(key, params) { return params ? `${key}:${JSON.stringify(params)}` : key; }\n"
         "function formatUtcStamp(value) { return value || '-'; }\n"
         "function securityNotice() {}\n"
-        "function securityRow(title, badges, meta, actions) { return { title, badges, actions }; }\n"
+        "function securityRow(title, badges, meta, actions) { return { title, badges, meta, actions }; }\n"
         + fe.function_body(fe.script(), "function accountRoleActions(", "function renderAccessRequest(")
-        + """
-renderAdminAccounts();
-console.log(JSON.stringify(adminAccounts.children.map((row) => row.actions.children.map((button) => ({
-  text: button.textContent, cls: button.className, aria: button.attrs["aria-label"],
-})))));
-"""
+        + "\nrenderAdminAccounts();\n"
+        + output
     )
     return json.loads(fe.run_node(script))
 
@@ -446,6 +464,27 @@ def test_an_unconfirmed_registration_is_offered_neither_rights_nor_enabling() ->
         ["admin.revokeSessions"],
         ["admin.grant", "admin.enable", "admin.revokeSessions"],
     ]
+
+
+def test_an_unconfirmed_registration_says_why_nothing_is_offered() -> None:
+    """A disabled, unconfirmed self-registration showed «гость · отключена»
+    and «Завершить сессии» only: an administrator could not tell why there
+    was no «Включить». The row says so in a neutral meta line, not in red --
+    nothing failed."""
+
+    rows = _row_texts([
+        {"account_id": "p1", "login": "new.person", "role": "guest", "status": "pending",
+         "self_registered_unverified": True},
+        {"account_id": "p2", "login": "new.off", "role": "guest", "status": "disabled",
+         "self_registered_unverified": True},
+        {"account_id": "p3", "login": "invitee.off", "role": "guest", "status": "disabled",
+         "self_registered_unverified": False},
+    ])
+
+    for row in rows[:2]:
+        assert "admin.unverifiedNote" in row["meta"], row
+        assert not [badge for badge in row["badges"] if badge.get("tone") == "failure" and "unverified" in badge["text"]]
+    assert "admin.unverifiedNote" not in rows[2]["meta"]
 
 
 def _rights_harness(confirmed: bool) -> str:

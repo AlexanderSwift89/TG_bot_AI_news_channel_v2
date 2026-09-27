@@ -5458,6 +5458,10 @@ function renderAdminAccounts() {
         badges,
         [
           item.email_masked ? `${t("security.email")}: ${item.email_masked}` : "",
+          // Why the row offers neither rights nor «Включить»: the service
+          // refuses both until the address is confirmed. A neutral line, not
+          // a red badge -- nothing failed.
+          item.self_registered_unverified ? t("admin.unverifiedNote") : "",
           item.access_request_note ? `${t("security.accessNote")}: ${item.access_request_note}` : "",
           `${t("security.lastLogin")}: ${formatUtcStamp(item.last_login_at)}`,
         ],
