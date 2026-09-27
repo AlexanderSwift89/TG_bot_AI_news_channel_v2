@@ -40,7 +40,7 @@
 - [x] T9. Кабинет: обзор ничего не решает — стол, форма правки, выбор обложки, панель каналов,
       дайджест; галерея поста читается, галерея дайджеста не запрашивается. Роль 9.
       Проверка: `tests/test_owner_console_ui.py`, `tests/test_draft_editing_ui.py`, `tests/test_surface_ui.py`.
-- [ ] T10. Кабинет: выбранный модератор переживает перезагрузку и вход (`ownerAccountsLoaded`,
+- [x] T10. Кабинет: выбранный модератор переживает перезагрузку и вход (`ownerAccountsLoaded`,
       `loadOwnerAccounts` и `applyOwnerScope` в обработчике входа). Роль 9.
       Проверка: `tests/test_owner_console_ui.py`.
 - [ ] T11. Кабинет: выход сбрасывает `isAdmin` и `hasAccount`. Роль 9.

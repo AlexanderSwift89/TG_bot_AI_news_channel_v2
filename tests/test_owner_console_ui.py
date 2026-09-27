@@ -1006,3 +1006,67 @@ def test_the_overview_notes_stand_where_no_status_line_does() -> None:
     ):
         region = markup[markup.index(start) : markup.index(end)]
         assert region.count(note) == 1, start
+
+
+# --- The chosen moderator survives a reload and a sign-in (`admin-rights-owner-overview-v1`) ---
+
+
+def _remembered_harness(*, loaded: bool, owners: list[dict]) -> str:
+    return (
+        "let isAdmin = true;\nlet isModeratorAuthorized = true;\n"
+        "const storage = { ownerScope: 'acc-42' };\n"
+        "globalThis.localStorage = {\n"
+        "  getItem: (key) => (key in storage ? storage[key] : null),\n"
+        "  setItem: (key, value) => { storage[key] = value; },\n"
+        "};\n"
+        "function t(key) { return key; }\n"
+        "const ownerSelect = {\n"
+        "  options: [], value: '',\n"
+        "  replaceChildren() { this.options = []; },\n"
+        "  appendChild(node) { this.options.push([node.value, node.textContent]); return node; },\n"
+        "};\n"
+        "globalThis.document = { createElement: () => ({ value: '', textContent: '' }) };\n"
+        + fe.function_body(fe.script(), "const OWNER_SCOPE_KEY", "function applyOwnerScopeToForms(")
+        + f"\nownerAccountsLoaded = {'true' if loaded else 'false'};\n"
+        + f"ownerAccounts = {json.dumps(owners)};\n"
+        + """
+ownerScope = readStoredOwnerScope();
+renderOwnerSelect();
+console.log(JSON.stringify({ scope: ownerScope, stored: storage.ownerScope, value: ownerSelect.value,
+  options: ownerSelect.options }));
+"""
+    )
+
+
+def test_a_remembered_moderator_waits_for_the_list() -> None:
+    """The first render comes from the session check, before the list of
+    moderators has loaded; the remembered choice used to be wiped right there."""
+
+    seen = json.loads(fe.run_node(_remembered_harness(loaded=False, owners=[])))
+
+    assert seen["scope"] == "acc-42"
+    assert seen["stored"] == "acc-42"
+    assert seen["value"] == "acc-42"
+    # A placeholder stands for it until the list arrives.
+    assert ["acc-42", "common.loading"] in seen["options"]
+
+
+def test_the_loaded_list_decides() -> None:
+    kept = json.loads(fe.run_node(_remembered_harness(loaded=True, owners=[EDITOR])))
+    assert kept["scope"] == "acc-42"
+    assert ["acc-42", "editor.two"] in kept["options"]
+
+    gone = json.loads(fe.run_node(_remembered_harness(loaded=True, owners=[])))
+    assert gone["scope"] == "own"
+    assert gone["stored"] == "own"
+
+
+def test_the_sign_in_loads_the_owner_list_before_the_views() -> None:
+    script = fe.script()
+    handler = script[script.index('authForm.addEventListener("submit"') :]
+    handler = handler[: handler.index("accessRequestBtn.addEventListener(")]
+    check = handler.index("await checkAuth();")
+    owners = handler.index("await loadOwnerAccounts();")
+    scope = handler.index("await applyOwnerScope({ reload: false });")
+    first_view = handler.index("await loadDeskDates();")
+    assert check < owners < scope < first_view

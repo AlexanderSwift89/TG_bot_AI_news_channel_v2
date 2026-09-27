@@ -2059,6 +2059,10 @@ const OWNER_SCOPED_PREFIXES = ["/api/moderation/", "/api/surfaces", "/api/pipeli
 
 let ownerScope = OWNER_SCOPE_OWN;
 let ownerAccounts = [];
+// Whether `ownerAccounts` came from the service. The first render of the
+// selector happens in the session check, before the list has loaded; judged
+// against that empty list, a remembered moderator used to be wiped.
+let ownerAccountsLoaded = false;
 
 function readStoredOwnerScope() {
   try {
@@ -2111,18 +2115,25 @@ function renderOwnerSelect() {
     { value: OWNER_SCOPE_ALL, label: t("owner.all") },
     ...ownerAccounts.map((account) => ({ value: account.account_id, label: ownerLabel(account) })),
   ];
+  if (!options.some((option) => option.value === ownerScope)) {
+    if (ownerAccountsLoaded) {
+      // An owner who has since been disabled leaves the list; the console
+      // falls back to the administrator's own desk rather than asking for a
+      // stranger.
+      ownerScope = OWNER_SCOPE_OWN;
+      storeOwnerScope(ownerScope);
+    } else {
+      // The list is not in yet: keep the remembered choice behind a
+      // placeholder until it is, and store nothing.
+      options.push({ value: ownerScope, label: t("common.loading") });
+    }
+  }
   options.forEach((option) => {
     const node = document.createElement("option");
     node.value = option.value;
     node.textContent = option.label;
     ownerSelect.appendChild(node);
   });
-  // An owner who has since been disabled leaves the list; the console falls
-  // back to the administrator's own desk rather than asking for a stranger.
-  if (!options.some((option) => option.value === ownerScope)) {
-    ownerScope = OWNER_SCOPE_OWN;
-    storeOwnerScope(ownerScope);
-  }
   ownerSelect.value = ownerScope;
 }
 
@@ -2156,11 +2167,13 @@ function ownerAccountsFrom(items) {
 async function loadOwnerAccounts() {
   if (!isAdmin) {
     ownerAccounts = [];
+    ownerAccountsLoaded = false;
     return;
   }
   try {
     const payload = await apiFetch("/api/admin/accounts");
     ownerAccounts = ownerAccountsFrom(payload.items);
+    ownerAccountsLoaded = true;
   } catch (_) {
     // The selector is a convenience; a failed list must not stop the console.
     // Nor may it switch the desk on screen: the previous list stays, so the
@@ -2176,6 +2189,7 @@ async function refreshOwnerAccounts(items) {
   if (!isAdmin) return;
   const before = ownerScope;
   ownerAccounts = ownerAccountsFrom(items);
+  ownerAccountsLoaded = true;
   renderOwnerSelect();
   if (ownerScope !== before) {
     applyOwnerScopeToForms();
@@ -10376,6 +10390,11 @@ authForm.addEventListener("submit", async (event) => {
     // зарегистрировавшийся входит гостем, и редакционные разделы ему
     // показывать нельзя.
     await checkAuth();
+    // The owner list, before the views that ride on the chosen owner -- as
+    // `bootstrap` does; without it the selector offered no moderator after a
+    // sign-in, and a remembered one was lost.
+    await loadOwnerAccounts();
+    await applyOwnerScope({ reload: false });
     await loadDeskDates();
     await loadPendingDrafts();
     await loadDigests();
