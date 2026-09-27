@@ -399,6 +399,36 @@ def public_post_throttle(db: Database, settings: Settings, event_type: str, ip: 
     return _retry_after_seconds(oldest, now, settings)
 
 
+def registration_throttled(
+    db: Database, settings: Settings, ip: str | None, login: str | None
+) -> bool:
+    """Whether this address or this login has spent its window on registrations.
+
+    Every outcome of `account_registered` counts -- a new account, a restart of
+    an unfinished one and a refusal on a taken login alike. A refused restart
+    that wrote nothing let anyone who knew a pending registration's login and
+    address guess its password without end (`409` wrong, `202` right). The
+    login bucket stops the same guessing from rotating addresses, as the
+    sign-in throttle does.
+    """
+
+    window_start = (
+        utc_now_naive() - timedelta(minutes=settings.login_attempt_window_minutes)
+    ).isoformat()
+    for bucket_ip, bucket_login in ((ip, None), (None, login)):
+        if not bucket_ip and not bucket_login:
+            continue
+        attempts = db.count_security_events(
+            EVENT_ACCOUNT_REGISTERED,
+            window_start,
+            ip=bucket_ip,
+            login_attempted=bucket_login,
+        )
+        if attempts >= settings.login_attempt_limit:
+            return True
+    return False
+
+
 def purge_if_due(db: Database, settings: Settings) -> dict[str, int] | None:
     """Drop journal rows and dead sessions past their retention, at most hourly.
 

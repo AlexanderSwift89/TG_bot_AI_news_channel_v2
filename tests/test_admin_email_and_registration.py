@@ -591,6 +591,119 @@ def test_a_restart_counts_toward_the_registration_ceiling(app, service) -> None:
     assert sorted(str(row["reason"]) for row in rows) == ["None", "restarted"]
 
 
+def _count_password_comparisons(monkeypatch) -> list[str]:
+    """Record every PBKDF2 the registration spends, real or burned."""
+
+    import app.api.accounts as accounts_module
+
+    calls: list[str] = []
+    real_verify = accounts_module.verify_password
+    real_burn = accounts_module.burn_password_comparison
+
+    def verify(password, stored):
+        calls.append("verify")
+        return real_verify(password, stored)
+
+    def burn():
+        calls.append("burn")
+        real_burn()
+
+    monkeypatch.setattr(accounts_module, "verify_password", verify)
+    monkeypatch.setattr(accounts_module, "burn_password_comparison", burn)
+    return calls
+
+
+def test_wrong_password_restarts_run_into_the_registration_ceiling(
+    app, service, settings, email_outbox, monkeypatch
+) -> None:
+    """A refused restart used to write nothing, so the ceiling never saw it.
+
+    Thirty wrong guesses from one address got thirty `409`s and the right
+    password then got `202`: a password oracle for anyone who knows a pending
+    registration's login and address, at one PBKDF2 per request.
+    """
+
+    client = TestClient(app, client=("203.0.113.77", 1))
+    assert client.post("/api/auth/register", json=NEW_USER).status_code == 202
+    _age_codes(service)
+    comparisons = _count_password_comparisons(monkeypatch)
+
+    statuses = [
+        client.post(
+            "/api/auth/register", json={**NEW_USER, "password": f"wrong-guess-number-{index:04d}"}
+        ).status_code
+        for index in range(30)
+    ]
+    right = client.post("/api/auth/register", json=NEW_USER)
+
+    limit = settings.login_attempt_limit
+    # The first registration spent one attempt of the window.
+    assert statuses[: limit - 1] == [409] * (limit - 1)
+    assert set(statuses[limit - 1 :]) == {429}
+    assert right.status_code == 429, "the right password is never tried"
+    assert len(email_outbox.sent) == 1, "no new code goes out"
+    assert len(comparisons) == limit - 1, "a refused request past the ceiling costs no PBKDF2"
+
+
+def test_restarts_from_many_addresses_run_into_the_per_login_ceiling(
+    app, service, settings, email_outbox
+) -> None:
+    TestClient(app, client=("203.0.113.80", 1)).post("/api/auth/register", json=NEW_USER)
+    _age_codes(service)
+
+    statuses = []
+    for index in range(settings.login_attempt_limit + 2):
+        guesser = TestClient(app, client=(f"198.51.100.{index + 1}", 1))
+        statuses.append(
+            guesser.post(
+                "/api/auth/register", json={**NEW_USER, "password": f"wrong-guess-number-{index:04d}"}
+            ).status_code
+        )
+    right = TestClient(app, client=("192.0.2.200", 1)).post("/api/auth/register", json=NEW_USER)
+
+    limit = settings.login_attempt_limit
+    assert statuses[: limit - 1] == [409] * (limit - 1)
+    assert set(statuses[limit - 1 :]) == {429}
+    assert right.status_code == 429, "a fresh address does not buy fresh guesses at one login"
+    other = TestClient(app, client=("198.51.100.1", 1)).post(
+        "/api/auth/register",
+        json={**NEW_USER, "login": "another.person", "email": "another.person@example.com"},
+    )
+    assert other.status_code == 202, "the ceiling is per login, not a lock on the address"
+
+
+def test_a_wrong_password_restart_and_a_taken_login_look_the_same(
+    app, service, email_outbox, monkeypatch
+) -> None:
+    from app.security_audit import EVENT_ACCOUNT_REGISTERED
+
+    _register(app, email_outbox, login="active.person", email="active.person@example.com")
+    client = TestClient(app, client=("203.0.113.91", 1))
+    client.post("/api/auth/register", json=NEW_USER)
+    _age_codes(service)
+    comparisons = _count_password_comparisons(monkeypatch)
+
+    wrong = client.post("/api/auth/register", json={**NEW_USER, "password": "a-stranger-guessing-here"})
+    wrong_cost = list(comparisons)
+    comparisons.clear()
+    taken = client.post(
+        "/api/auth/register",
+        json={**NEW_USER, "login": "active.person", "password": "a-stranger-guessing-here"},
+    )
+
+    assert wrong.status_code == taken.status_code == 409
+    assert wrong.content == taken.content
+    assert len(wrong_cost) == len(comparisons) == 1, "one password comparison either way"
+    rows, _ = service.db.list_security_events(limit=20, event_type=EVENT_ACCOUNT_REGISTERED)
+    refused = [dict(row) for row in rows if row["outcome"] == "denied"]
+    assert sorted(row["login_attempted"] for row in refused) == ["active.person", "new.person"]
+    varying = {"id", "event_id", "created_at", "login_attempted"}
+    shapes = [{key: value for key, value in row.items() if key not in varying} for row in refused]
+    assert shapes[0] == shapes[1], "the journal does not tell a pending pair from a taken login"
+    assert shapes[0]["reason"] == "login_taken"
+    assert shapes[0]["account_id"] is None
+
+
 def test_a_restart_within_the_resend_pause_is_refused(app, email_outbox) -> None:
     client = TestClient(app)
     client.post("/api/auth/register", json=NEW_USER)

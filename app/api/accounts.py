@@ -135,6 +135,7 @@ from app.security_audit import (
     login_throttle_state,
     public_post_throttle,
     record_event,
+    registration_throttled,
 )
 from app.service import AINewsService
 from app.time_utils import (
@@ -1530,18 +1531,12 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
 
         # Публичный эндпойнт, создающий строки, нуждается в ограничителе. Окно
         # и счётчик те же, что у входа, и считаются по тому же журналу.
-        window_start = (
-            utc_now_naive() - timedelta(minutes=settings.login_attempt_window_minutes)
-        ).isoformat()
-        if (
-            ip
-            and service.db.count_security_events(EVENT_ACCOUNT_REGISTERED, window_start, ip=ip)
-            >= settings.login_attempt_limit
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="too many registrations; try again later",
-            )
+        too_many = HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="too many registrations; try again later",
+        )
+        if registration_throttled(service.db, settings, ip, None):
+            raise too_many
 
         try:
             login = normalize_login(payload.login)
@@ -1555,6 +1550,10 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             validate_new_password(payload.password, identity=(login, email))
         except AccountError as exc:
             raise moderation_error(str(exc)) from exc
+        # The login's own bucket, checked before any password comparison: a
+        # request past the ceiling learns nothing and costs no PBKDF2.
+        if registration_throttled(service.db, settings, None, login):
+            raise too_many
 
         existing = service.db.find_account_by_login(login)
         if existing is not None:
@@ -1578,6 +1577,21 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
                 burn_password_comparison()
                 restartable = False
             if not restartable:
+                # One row for every refusal, whatever the reason: it spends the
+                # address's and the login's registration budget, so guessing
+                # the password of a pending account runs into the ceiling. The
+                # row names the attempted login only -- nothing in it tells a
+                # wrong password on a pending pair from any other taken login,
+                # and it stays out of the account holder's own history.
+                record_event(
+                    service.db,
+                    EVENT_ACCOUNT_REGISTERED,
+                    OUTCOME_DENIED,
+                    login_attempted=login,
+                    ip=ip,
+                    user_agent=user_agent,
+                    reason="login_taken",
+                )
                 raise HTTPException(status_code=409, detail="login is already taken")
 
             # A new code goes out: the previous one is retired, and the send
@@ -1602,7 +1616,7 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             code_payload = {"email": email, "register": True}
             registered_reason = None
         # A restart is journaled as a registration too, so it counts toward the
-        # per-address ceiling above.
+        # per-address and per-login ceilings above.
         record_event(
             service.db,
             EVENT_ACCOUNT_REGISTERED,
