@@ -37,9 +37,15 @@ else
   echo "        Expected while a publication holds the connection; investigate if it repeats." >&2
 fi
 
+# An anonymous caller is a guest and learns nothing about any account. The
+# answer also carries `password_reset`, the switch the console reads to offer
+# «Забыли пароль?» (moderator-password-recovery-v1); its value is the server's
+# PASSWORD_RESET_ENABLED, which this job does not know, so only its type is
+# checked. The key set stays exact: a field that leaks into the anonymous
+# answer fails the deploy, and the refused answer is printed.
 curl --fail --silent --show-error --max-time 20 --retry 3 \
   "$API_BASE_URL/api/auth/session" | python -c \
-  "import json,sys; payload=json.load(sys.stdin); assert payload == {'authenticated': False, 'role': 'guest'}"
+  "import json,sys; payload=json.load(sys.stdin); assert set(payload) == {'authenticated', 'role', 'password_reset'} and payload['authenticated'] is False and payload['role'] == 'guest' and isinstance(payload['password_reset'], bool), payload"
 
 # A release on a service that publishes daily must have a latest post; a
 # `null` item here is a regression (empty archive, broken serializer) that a
