@@ -537,9 +537,24 @@ class AINewsService:
 
         One entry per owner: a moderator whose budget ran out must not see the
         administrator's last failure, and the administrator must not see theirs.
+
+        The scheduler's empty-plan refusal is a state of the owner's settings,
+        and only the scheduler writes it, so it is read against them: gone as
+        soon as the plan has topics, and gone for a moderator who switched
+        automation off -- the scheduler no longer visits them and would never
+        clear it (`moderator-empty-topic-plan-v1`). The administrator is on
+        every pass whatever their switch says.
         """
 
-        return self._pipeline_errors.get(owner_account_id or self.admin_account_id)
+        owner = owner_account_id or self.admin_account_id
+        error = self._pipeline_errors.get(owner)
+        if error == EMPTY_PLAN_DETAIL:
+            editorial = self.editorial_for(owner)
+            if editorial.plan.topics or (
+                owner != self.admin_account_id and not editorial.daily_schedule_enabled
+            ):
+                return None
+        return error
 
     @property
     def last_pipeline_error(self) -> str | None:

@@ -255,6 +255,51 @@ def test_a_saved_plan_clears_the_refusal_on_the_next_pass(
     assert service.pipeline_error_for(moderator_id) is None
 
 
+def test_a_saved_plan_clears_the_refusal_before_any_pass(
+    service: AINewsService, moderator_id: str
+) -> None:
+    """The refusal describes the plan; once the plan has topics it is history
+    at once, not from the next pass on."""
+
+    _force_automation_on(service, moderator_id)
+    service.run_scheduler_tick(now=_at(service, MONDAY))
+    assert service.pipeline_error_for(moderator_id) == EMPTY_PLAN_DETAIL
+
+    _save_plan(service, moderator_id)
+
+    assert service.pipeline_error_for(moderator_id) is None
+
+
+def test_switching_automation_off_clears_the_refusal_and_it_stays_cleared(
+    settings, service: AINewsService, moderator_id: str, sign_in
+) -> None:
+    """Only the scheduler writes the refusal, and a moderator with automation
+    off is no longer among its owners: nothing would ever clear it but a manual
+    day. The release card must not keep saying the plan is empty -- neither
+    right after the switch nor once the plan has topics."""
+
+    _force_automation_on(service, moderator_id)
+    service.run_scheduler_tick(now=_at(service, MONDAY))
+    assert service.pipeline_error_for(moderator_id) == EMPTY_PLAN_DETAIL
+    client = TestClient(build_app(settings=settings, service=service))
+    sign_in(client, "new.editor", PASSWORD)
+
+    service.editorial_for(moderator_id).update_daily_schedule(False, actor="moderator:new.editor")
+
+    assert service.pipeline_error_for(moderator_id) is None
+    status = client.get("/api/pipeline/status/latest").json()
+    assert status["last_error"] is None
+    scheduler = next(stage for stage in status["stages"] if stage["name"] == "scheduler")
+    assert EMPTY_PLAN_DETAIL not in str(scheduler)
+
+    _save_plan(service, moderator_id)
+    after = service.run_scheduler_tick(now=_at(service, MONDAY))
+
+    assert moderator_id not in after.get("owners", {})
+    assert service.pipeline_error_for(moderator_id) is None
+    assert client.get("/api/pipeline/status/latest").json()["last_error"] is None
+
+
 def test_the_release_card_shows_the_refusal_as_waiting_not_as_a_failure(
     settings, service: AINewsService, moderator_id: str, sign_in
 ) -> None:
