@@ -10,7 +10,7 @@
 
 - [x] T1. `docs(openspec)`: proposal, design, tasks, дельта `specs/service-v1/spec.md`.
       `Registry: OR-8`. Проверка: `openspec validate --all` — change валиден.
-- [ ] T2. `fix(auth)`: приглашение задаёт только первый пароль — `admin_resend_invite` `409` для
+- [x] T2. `fix(auth)`: приглашение задаёт только первый пароль — `admin_resend_invite` `409` для
       записи с паролем, `auth_invite_accept` `401` для неё. Проверка: `tests/test_admin_accounts.py`
       (повтор записи с паролем — `409` и нет письма; код приглашения для записи с паролем и живой
       сессией — `401`, пароль прежний, сессия жива); `test_an_invitation_can_be_sent_again` зелёный.

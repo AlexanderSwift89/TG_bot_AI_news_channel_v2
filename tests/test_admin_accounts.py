@@ -251,6 +251,81 @@ def test_an_invitation_can_be_sent_again(admin, service, email_outbox) -> None:
     assert response.json()["challenge_id"] != created["challenge_id"]
 
 
+def test_an_invitation_is_not_resent_to_an_account_with_a_password(
+    admin, app, service, email_outbox
+) -> None:
+    """An invitation sets a first password; it is not a second recovery path.
+
+    Resending one to an account that already chose its password would let the
+    administrator -- or whoever holds the admin session -- replace that password
+    through the invite, skipping the reset's rules (`moderator-password-recovery-v1`).
+    """
+
+    created = _invite(admin)
+    TestClient(app).post(
+        "/api/auth/invite/accept",
+        json={
+            "challenge_id": created["challenge_id"],
+            "code": _code(email_outbox),
+            "password": CHOSEN_PASSWORD,
+        },
+    )
+    account_id = created["account"]["account_id"]
+    service.db.conn.execute(
+        "UPDATE auth_challenges SET last_sent_at = '2020-01-01T00:00:00', created_at = '2020-01-01T00:00:00'"
+    )
+    service.db.conn.commit()
+    mails_before = len(email_outbox.sent)
+
+    response = admin.post(f"/api/admin/accounts/{account_id}/invite")
+
+    assert response.status_code == 409
+    assert len(email_outbox.sent) == mails_before, "nothing is mailed"
+
+
+def test_an_invitation_code_cannot_replace_an_existing_password(
+    app, service, settings, email_outbox, sign_in
+) -> None:
+    from app.auth_accounts import new_account_id
+    from app.auth_challenges import PURPOSE_INVITE, issue_challenge
+    from app.auth_passwords import hash_password, verify_password
+
+    account_id = new_account_id()
+    service.db.insert_account(
+        account_id=account_id,
+        login="editor.three",
+        role=ROLE_MODERATOR,
+        password_hash=hash_password(CHOSEN_PASSWORD),
+        email="editor.three@ainewsdesk.ru",
+    )
+    owner = TestClient(app)
+    sign_in(owner, "editor.three", CHOSEN_PASSWORD)
+    # A code of the invite purpose for an account that already has a password:
+    # the route must not treat it as a way to set a new one.
+    issued = issue_challenge(
+        service.db,
+        settings,
+        email_outbox,
+        account_id=account_id,
+        purpose=PURPOSE_INVITE,
+        destination="editor.three@ainewsdesk.ru",
+        payload={"login": "editor.three"},
+    )
+
+    response = TestClient(app).post(
+        "/api/auth/invite/accept",
+        json={
+            "challenge_id": issued.challenge_id,
+            "code": _code(email_outbox),
+            "password": "a-replacement-nobody-agreed-to",
+        },
+    )
+
+    assert response.status_code == 401
+    assert verify_password(CHOSEN_PASSWORD, service.db.find_account(account_id)["password_hash"])
+    assert owner.get("/api/auth/session").json()["authenticated"] is True
+
+
 def test_administration_is_closed_to_moderators(admin, app, service, email_outbox) -> None:
     created = _invite(admin)
     invitee = TestClient(app)

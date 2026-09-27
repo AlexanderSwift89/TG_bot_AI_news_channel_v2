@@ -1281,6 +1281,12 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             raise HTTPException(status_code=404, detail="account is not available")
         if not account["email"]:
             raise HTTPException(status_code=409, detail="the account has no email address")
+        # An invitation sets a first password. Resent to an account that has
+        # one, it would be a second way to replace it -- one that skips the
+        # self-service reset's rules (the administrator is excluded there, and
+        # every session ends) -- so it is refused (`moderator-password-recovery-v1`).
+        if account["password_hash"]:
+            raise HTTPException(status_code=409, detail="the account already has a password")
         return _send_invite(account, request, auth)
 
     @router.post("/api/admin/accounts/{account_id}/role")
@@ -1606,7 +1612,11 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
 
         verified = _consume_code(payload.challenge_id, payload.code, PURPOSE_INVITE, request)
         account = service.db.find_account(verified.account_id)
-        if account is None or account["status"] == STATUS_DISABLED:
+        # An account that already has a password is not invited any more: the
+        # code must not overwrite that password and open a session beside the
+        # live ones. Keyed on the password rather than the status, so an account
+        # an administrator enabled before it was ever accepted still accepts.
+        if account is None or account["status"] == STATUS_DISABLED or account["password_hash"]:
             raise HTTPException(status_code=401, detail="invalid credentials")
 
         service.db.update_account(
