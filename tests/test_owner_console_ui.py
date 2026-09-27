@@ -1070,3 +1070,49 @@ def test_the_sign_in_loads_the_owner_list_before_the_views() -> None:
     scope = handler.index("await applyOwnerScope({ reload: false });")
     first_view = handler.index("await loadDeskDates();")
     assert check < owners < scope < first_view
+
+
+# --- Signing out ends the administrator's mode (`admin-rights-owner-overview-v1`) ---
+
+
+def test_signing_out_resets_every_account_flag() -> None:
+    """Only `isModeratorAuthorized` used to be reset. `hasAccount` stayed true, so
+    the first loader of «Доступ» met a 401 and opened «сессия истекла» right
+    after a deliberate sign-out; `isAdmin` stayed true, so the selector and the
+    «all» scope outlived the session."""
+
+    loaders = (
+        "loadDeskDates loadPendingDrafts loadDigests loadProviderSettings loadGenerationProfile loadTopicPlan "
+        "loadPublishTime loadLanguageQuota loadPipeline loadUsage"
+    ).split()
+    script = (
+        "let hasAccount = true, isModeratorAuthorized = true, isAdmin = true;\n"
+        "let deskDateIndex = [1], deskSelectedDate = 'x', deskToday = 'x', deskDayError = 'x';\n"
+        "const seen = { ui: [], toasts: [], owners: 0 };\n"
+        "async function apiFetch() { return {}; }\n"
+        "function t(key) { return key; }\n"
+        "function showToast(message) { seen.toasts.push(message); }\n"
+        "function refreshAuthUi() { seen.ui.push({ hasAccount, isModeratorAuthorized, isAdmin }); }\n"
+        "function activateTab() {}\n"
+        "globalThis.document = { querySelector: () => null };\n"
+        "async function loadOwnerAccounts() { seen.owners += 1; }\n"
+        # The first loader of «Доступ» with a live `hasAccount` is where the
+        # service's 401 used to open the expired-session dialog.
+        "async function loadSecurity() { if (hasAccount) seen.toasts.push('auth.sessionExpired'); }\n"
+        + "".join(f"async function {name}() {{}}\n" for name in loaders)
+        + fe.function_body(fe.script(), "async function signOut(", 'signOutBtn.addEventListener("click", signOut);')
+        + """
+(async () => {
+  await signOut();
+  console.log(JSON.stringify({ ...seen, flags: { hasAccount, isModeratorAuthorized, isAdmin } }));
+})();
+"""
+    )
+
+    seen = json.loads(fe.run_node(script))
+
+    assert seen["flags"] == {"hasAccount": False, "isModeratorAuthorized": False, "isAdmin": False}
+    # The console is redrawn as nobody's, once, before the loaders run.
+    assert seen["ui"] == [{"hasAccount": False, "isModeratorAuthorized": False, "isAdmin": False}]
+    assert seen["owners"] == 1
+    assert seen["toasts"] == ["auth.signedOut"]

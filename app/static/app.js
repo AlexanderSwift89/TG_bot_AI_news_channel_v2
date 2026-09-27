@@ -10511,11 +10511,20 @@ revokeOtherSessionsBtn.addEventListener("click", async () => {
   }
 });
 
-signOutBtn.addEventListener("click", async () => {
+// Every account flag goes, not only the editorial one. `hasAccount` left
+// behind made the first loader of «Доступ» meet a 401 and open «сессия
+// истекла» right after a deliberate sign-out; `isAdmin` left behind kept the
+// owner selector and the «all» scope alive. The stored owner choice stays,
+// so the administrator who signs back in finds the desk they were viewing.
+async function signOut() {
   try {
     await apiFetch("/api/auth/logout", { method: "POST", body: "{}" });
   } catch (_) {}
+  hasAccount = false;
   isModeratorAuthorized = false;
+  isAdmin = false;
+  // Not an administrator's console any more: the owner list empties.
+  await loadOwnerAccounts();
   refreshAuthUi();
   deskDateIndex = [];
   deskSelectedDate = null;
@@ -10534,7 +10543,9 @@ signOutBtn.addEventListener("click", async () => {
   await loadSecurity();
   await loadUsage();
   showToast(t("auth.signedOut"), "success");
-});
+}
+
+signOutBtn.addEventListener("click", signOut);
 
 deskDateInput.addEventListener("change", () => {
   // A hand-typed day that carries nothing is a valid choice: the queue answers
