@@ -31,7 +31,7 @@
       включают формы; подсказка `owner.singleOnly` в строке состояния; `owner.all` → «Все владельцы
       (обзор)»; `.owner-scope-note` — три. Роль 9. Проверка: `tests/test_owner_console_ui.py`,
       `tests/test_topic_plan.py`, `tests/test_frontend_gates.py`, `tests/test_material_console_gates.py`.
-- [ ] T7. Кабинет: «Контроль выпуска» под обзором — `owner.pickForStatus`, сводка дня скрыта, список
+- [x] T7. Кабинет: «Контроль выпуска» под обзором — `owner.pickForStatus`, сводка дня скрыта, список
       каналов без запроса; `loadSurfaceAccounts` в `reloadOwnedViews`. Роль 9.
       Проверка: `tests/test_owner_console_ui.py`, `tests/test_surface_ui.py`.
 - [ ] T8. Кабинет: дайджесты под обзором с чипом владельца, выбор, история решений и редактор — по

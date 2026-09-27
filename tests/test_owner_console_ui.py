@@ -319,6 +319,7 @@ def _selector_harness(*, is_admin: bool, scope: str, owners: list[dict], fetch: 
         "  createElement: () => ({ value: '', textContent: '' }),\n"
         "  querySelectorAll: () => [],\n"
         "};\n"
+        "const dailySummary = null;\n"
         f"async function apiFetch() {{ calls.fetches += 1; {fetch} }}\n"
         "async function reloadOwnedViews() { calls.reloads += 1; }\n"
         + fe.function_body(fe.script(), "const OWNER_SCOPE_KEY", "if (ownerSelect) {")
@@ -646,3 +647,132 @@ def test_a_language_switch_redraws_the_overview_lines() -> None:
     rerender = fe.function_body(fe.script(), "function rerenderForLanguage(", "function bindCoverFallback(")
     for call in ("renderOwnerSelect();", "renderPresetChoice();", "writeProviderHint();", "renderTopicsHint();"):
         assert call in rerender, call
+
+
+# --- «Контроль выпуска» under the overview (`admin-rights-owner-overview-v1`, OR-6) ---
+
+
+def _fake_dom() -> str:
+    return (
+        "function el(tag) {\n"
+        "  return {\n"
+        "    tag, children: [], className: '', textContent: '', innerHTML: '', disabled: false,\n"
+        "    classes: new Set(),\n"
+        "    appendChild(child) { this.children.push(child); return child; },\n"
+        "    append(...nodes) { this.children.push(...nodes); },\n"
+        "    replaceChildren(...nodes) { this.children = nodes; },\n"
+        "    get classList() { const self = this; return {\n"
+        "      toggle(name, on) { if (on === undefined ? !self.classes.has(name) : on) self.classes.add(name); else self.classes.delete(name); },\n"
+        "      add(name) { self.classes.add(name); }, remove(name) { self.classes.delete(name); },\n"
+        "      contains(name) { return self.classes.has(name); } }; },\n"
+        "  };\n"
+        "}\n"
+        "const byId = {};\n"
+        "globalThis.document = { createElement: el, getElementById: (id) => (byId[id] = byId[id] || el(id)) };\n"
+    )
+
+
+def _pipeline_harness(scope: str) -> str:
+    script = fe.script()
+    return (
+        _fake_dom()
+        + "let isAdmin = true;\nlet isModeratorAuthorized = true;\n"
+        f"let ownerScope = {json.dumps(scope)};\n"
+        "const OWNER_SCOPE_ALL = 'all';\n"
+        "const seen = { urls: [], prompts: [], summaries: [], storage: 0, surfaces: 0 };\n"
+        "async function apiFetch(url) { seen.urls.push(url); return { stages: [], surfaces: [], kinds: [] }; }\n"
+        "function t(key) { return key; }\n"
+        "function formatDate(value) { return value; }\n"
+        "const pipelineList = el('pipelineList');\n"
+        "const pipelinePromptLogs = el('pipelinePromptLogs');\n"
+        "function renderPromptLogs(container, logs, empty) { seen.prompts.push(empty); }\n"
+        "function applyDaySummary(summary) { seen.summaries.push(summary); }\n"
+        "let surfaceAccounts = ['stale'], surfaceKinds = [], surfacesEnabled = false, surfaceStorageProblem = '';\n"
+        "let currentLanguage = 'ru';\n"
+        "function renderSurfaceAccounts() { seen.surfaces += 1; }\n"
+        "function renderSurfaceStorageState() { seen.storage += 1; }\n"
+        + fe.function_body(script, "function ownerScopeIsAll(", "function withOwnerScope(")
+        + fe.function_body(script, "async function loadPipeline(", "function providerOptionLabel(")
+        + fe.function_body(script, "async function loadSurfaceAccounts(", "function bindSurfaceControls(")
+        + """
+(async () => {
+  await loadPipeline();
+  await loadSurfaceAccounts();
+  const rows = pipelineList.children.map((row) => ({
+    label: row.children[0].textContent, value: row.children[1].textContent, cls: row.children[1].className,
+  }));
+  console.log(JSON.stringify({ ...seen, rows, accounts: surfaceAccounts }));
+})();
+"""
+    )
+
+
+def test_the_release_status_asks_to_pick_an_owner_under_the_overview() -> None:
+    """The status route under «all» silently answers with the administrator's
+    run; a status nobody asked for is worse than none. One calm line instead:
+    no request, no red, no day summary."""
+
+    seen = json.loads(fe.run_node(_pipeline_harness("all")))
+
+    assert seen["urls"] == []
+    assert seen["rows"] == [{"label": "owner.all", "value": "owner.pickForStatus", "cls": "value"}]
+    assert seen["prompts"] == ["owner.pickForStatus"]
+    assert seen["summaries"] == [None]
+    # The channel list of one owner is not asked either; the stale list goes.
+    assert seen["accounts"] == []
+    assert seen["surfaces"] == 1
+    assert seen["storage"] == 1
+
+
+def test_one_owner_gets_the_release_status_and_the_channels() -> None:
+    seen = json.loads(fe.run_node(_pipeline_harness("acc-42")))
+
+    assert seen["urls"] == ["/api/pipeline/status/latest", "/api/surfaces"]
+
+
+def test_the_channel_card_says_why_it_is_closed_without_red() -> None:
+    script = fe.script()
+    harness = (
+        _fake_dom()
+        + "let isAdmin = true;\nlet isModeratorAuthorized = true;\nlet ownerScope = 'all';\n"
+        "const OWNER_SCOPE_ALL = 'all';\n"
+        "let surfaceStorageProblem = 'unloaded';\n"
+        "function surfaceStorageMessage() { return 'storage.problem'; }\n"
+        "function t(key) { return key; }\n"
+        "const surfaceAdminHint = el('surfaceAdminHint');\n"
+        + fe.function_body(script, "function ownerScopeIsAll(", "function withOwnerScope(")
+        + fe.function_body(script, "function renderSurfaceStorageState(", "function openSurfaceAccountDialog(")
+        + """
+renderSurfaceStorageState();
+const overview = { add: byId.surfaceAddBtn.disabled, hint: surfaceAdminHint.textContent,
+  red: surfaceAdminHint.classList.contains("surface-error") };
+ownerScope = "acc-42";
+renderSurfaceStorageState();
+const single = { add: byId.surfaceAddBtn.disabled, hint: surfaceAdminHint.textContent,
+  red: surfaceAdminHint.classList.contains("surface-error") };
+console.log(JSON.stringify({ overview, single }));
+"""
+    )
+
+    seen = json.loads(fe.run_node(harness))
+
+    assert seen["overview"] == {"add": True, "hint": "owner.singleOnly", "red": False}
+    # One owner with an unusable key is a real problem, and still reads red.
+    assert seen["single"] == {"add": True, "hint": "storage.problem", "red": True}
+
+
+def test_an_owner_switch_reloads_the_channels_and_hides_the_day_summary() -> None:
+    script = fe.script()
+    reload = fe.function_body(script, "async function reloadOwnedViews(", "bootstrap();")
+    assert "await loadSurfaceAccounts();" in reload
+    forms = fe.function_body(script, "function applyOwnerScopeToForms(", "async function loadOwnerAccounts(")
+    assert "dailySummary" in forms and "ownerScopeIsAll()" in forms
+    opener = fe.function_body(script, "function openSurfaceAccountDialog(", "function collectSurfaceAccountForm(")
+    assert "ownerScopeIsAll()" in opener
+    rerender = fe.function_body(script, "function rerenderForLanguage(", "function bindCoverFallback(")
+    assert "renderSurfaceStorageState();" in rerender
+    assert "renderPipelineOverview();" in rerender
+
+
+def test_the_pick_owner_line_exists_in_both_languages() -> None:
+    assert fe.i18n().count('"owner.pickForStatus"') == 2

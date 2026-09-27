@@ -2133,6 +2133,8 @@ function applyOwnerScopeToForms() {
   document.querySelectorAll(".owner-scope-note").forEach((note) => {
     note.classList.toggle("hidden", single);
   });
+  // The day summary is one owner's day; the overview has none to show.
+  if (dailySummary) dailySummary.classList.toggle("hidden", !isModeratorAuthorized || ownerScopeIsAll());
 }
 
 // Whose desk the selector offers: an active account with the moderator role.
@@ -3203,8 +3205,18 @@ function renderSurfaceStorageState() {
   // form cannot save anything, and the failure used to arrive as a network
   // error after the token had already been typed. Say so first, and take the
   // Add button away rather than letting it lead nowhere.
-  const blocked = Boolean(surfaceStorageProblem);
   const addBtn = document.getElementById("surfaceAddBtn");
+  // Under the overview there is no owner to add a channel for. Not red: it
+  // is not a failure, and the storage state of nobody is not known anyway.
+  if (ownerScopeIsAll()) {
+    if (addBtn) addBtn.disabled = true;
+    if (surfaceAdminHint) {
+      surfaceAdminHint.textContent = t("owner.singleOnly");
+      surfaceAdminHint.classList.toggle("surface-error", false);
+    }
+    return;
+  }
+  const blocked = Boolean(surfaceStorageProblem);
   if (addBtn) addBtn.disabled = blocked;
   if (surfaceAdminHint) {
     surfaceAdminHint.textContent = blocked ? surfaceStorageMessage() : "";
@@ -3218,6 +3230,10 @@ function openSurfaceAccountDialog(kind, account) {
   // Guarded here as well as on the button. A disabled button is a hint, not
   // a rule: it renders enabled until the first load returns, and this is the
   // only check that holds if that load never happens.
+  if (ownerScopeIsAll()) {
+    renderSurfaceStorageState();
+    return;
+  }
   if (surfaceStorageProblem) {
     surfaceAdminHint.textContent = surfaceStorageMessage();
     surfaceAdminHint.classList.add("surface-error");
@@ -3304,6 +3320,14 @@ function collectSurfaceAccountForm() {
 
 async function loadSurfaceAccounts() {
   if (!isModeratorAuthorized) return;
+  // The channels are one owner's: `GET /api/surfaces` refuses «all». The
+  // previous owner's list must not stay on screen either.
+  if (ownerScopeIsAll()) {
+    surfaceAccounts = [];
+    renderSurfaceAccounts();
+    renderSurfaceStorageState();
+    return;
+  }
   try {
     const payload = await apiFetch("/api/surfaces");
     surfaceAccounts = payload.surfaces || [];
@@ -3989,6 +4013,8 @@ function rerenderForLanguage() {
     renderPresetChoice();
     writeProviderHint();
   }
+  if (typeof renderSurfaceStorageState === "function") renderSurfaceStorageState();
+  if (ownerScopeIsAll() && typeof renderPipelineOverview === "function") renderPipelineOverview();
 }
 
 function bindCoverFallback(cover) {
@@ -5696,6 +5722,10 @@ async function loadPipeline() {
     renderPromptLogs(pipelinePromptLogs, [], "Moderator sign-in required");
     return;
   }
+  if (ownerScopeIsAll()) {
+    renderPipelineOverview();
+    return;
+  }
   try {
     const data = await apiFetch("/api/pipeline/status/latest");
     const stages = Array.isArray(data.stages) ? data.stages : [];
@@ -5736,6 +5766,25 @@ async function loadPipeline() {
     pipelineList.appendChild(item);
     renderPromptLogs(pipelinePromptLogs, [], `Could not load prompt logs: ${error.message}`);
   }
+}
+
+// The release status is one owner's run. Under «Все владельцы (обзор)» the
+// status route does not refuse -- it quietly answers with the administrator's
+// run -- so the tab asks nobody and says, calmly, to pick an owner.
+function renderPipelineOverview() {
+  pipelineList.replaceChildren();
+  const item = document.createElement("div");
+  item.className = "status";
+  const label = document.createElement("span");
+  label.className = "label";
+  label.textContent = t("owner.all");
+  const value = document.createElement("div");
+  value.className = "value";
+  value.textContent = t("owner.pickForStatus");
+  item.append(label, value);
+  pipelineList.appendChild(item);
+  renderPromptLogs(pipelinePromptLogs, [], t("owner.pickForStatus"));
+  applyDaySummary(null);
 }
 
 // "DeepSeek · deepseek-v4-flash": the network and the model id the
@@ -10695,6 +10744,8 @@ async function reloadOwnedViews() {
   await loadPublishTime();
   await loadLanguageQuota();
   await loadPipeline();
+  // The channel list is the owner's too; it used to keep the previous desk's.
+  await loadSurfaceAccounts();
   await loadUsage();
   await loadBudget();
 }
