@@ -406,7 +406,11 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # person for the same reason the rest of the spend tab is.
     # 26: plus the four surface routes that moved here from the administrator
     # gate, now that a channel has an owner.
-    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 26
+    # 29: reading, changing and re-issuing a channel's showcase
+    # (`channel-showcase-v1`). The answer carries the capability URL, so a named
+    # person -- the channel's owner, or the administrator through `?owner=` --
+    # never the shared operations token.
+    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 29
 
 
 def test_the_admin_gate_always_carries_its_base_gate(app) -> None:

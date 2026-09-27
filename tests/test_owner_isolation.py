@@ -123,7 +123,7 @@ def classify(method: str, path: str) -> str:
 
 def test_every_route_is_classified() -> None:
     """A route with no kind is a route nobody decided about. The service has
-    164; a new one names its kind in the commit that adds it."""
+    167; a new one names its kind in the commit that adds it."""
 
     settings_free_app = _app()
     unclassified = sorted(
@@ -167,9 +167,10 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         GLOBAL: 12,
         # The desk, digests, settings, surfaces, spend, jobs, pipeline status.
         # 72 with the automation flag of a desk's day, 73 with its budget.
-        OWNED: 73,
+        # 76 with a channel's showcase: read, change, new link (`channel-showcase-v1`).
+        OWNED: 76,
     }
-    assert sum(counted.values()) == 164
+    assert sum(counted.values()) == 167
 
 
 def test_every_owned_route_carries_a_role_gate() -> None:

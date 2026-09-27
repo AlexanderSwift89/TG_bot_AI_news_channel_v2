@@ -45,6 +45,12 @@ from app.auth_accounts import STATUS_ACTIVE
 from app.config import Settings
 from app.db import Database, synchronized
 from app.material import ENTITY_DIGEST, ENTITY_POST
+from app.security_audit import (
+    EVENT_SHOWCASE_ROTATED,
+    EVENT_SHOWCASE_UPDATED,
+    OUTCOME_SUCCESS,
+    record_event,
+)
 from app.surface_service import PUBLISHABLE_STATES, STATE_CLAIMED, STATE_PUBLISHED, publication_slug
 from app.surfaces.base import MAX_SPEC, TELEGRAM_SPEC
 from app.time_utils import utc_now_naive
@@ -311,6 +317,73 @@ class ChannelShowcaseDesk:
         """The showcase of an eligible channel, as its owner sees it; created on first read."""
 
         return self._describe(self._ensure(self._eligible_channel(surface_id), actor))
+
+    def _refuse_while_sending(self, surface_id: str) -> None:
+        """No new token and no switching off while a message to this channel is in flight.
+
+        A message is assembled before the network call (`_prepare_dispatch`);
+        a new token or a switched-off showcase in that window would send a
+        link that no longer opens, into a message nobody can edit. Checked
+        under `db.lock`, where the dispatcher claims its row.
+        """
+
+        claimed = self.db.conn.execute(
+            "SELECT 1 FROM surface_publications WHERE surface_id = ? AND state = ? LIMIT 1",
+            (surface_id, STATE_CLAIMED),
+        ).fetchone()
+        if claimed is not None:
+            raise ValueError(
+                "surface publication is claimed: a message is being sent to this channel"
+            )
+
+    @synchronized
+    def update(
+        self, surface_id: str, *, slug: str | None = None, enabled: bool | None = None, actor: str
+    ) -> dict[str, Any]:
+        """Change the slug or the switch of a channel's showcase; `None` keeps the value.
+
+        A new slug keeps the token, so links already sent -- with the old slug
+        -- still open. Switching off makes the public page a 404; the posts of
+        release R3 then fall back to the material's own page.
+        """
+
+        row = self._ensure(self._eligible_channel(surface_id), actor)
+        new_slug = str(row["slug"]) if slug is None else validate_slug(slug)
+        new_enabled = bool(row["enabled"]) if enabled is None else bool(enabled)
+        if (new_slug, new_enabled) == (str(row["slug"]), bool(row["enabled"])):
+            return self._describe(row)
+        if bool(row["enabled"]) and not new_enabled:
+            self._refuse_while_sending(surface_id)
+        self.db.update_showcase(
+            surface_id, slug=new_slug, enabled=new_enabled,
+            at=utc_now_naive().isoformat(), by=actor,
+        )
+        record_event(
+            self.db, EVENT_SHOWCASE_UPDATED, OUTCOME_SUCCESS, account_id=actor,
+            payload={"surface_id": surface_id, "enabled": new_enabled},
+        )
+        return self._describe(self.db.showcase_for_surface(surface_id))
+
+    @synchronized
+    def rotate(self, surface_id: str, actor: str) -> dict[str, Any]:
+        """A new token at once, with no grace period: every link sent so far stops opening."""
+
+        self._ensure(self._eligible_channel(surface_id), actor)
+        self._refuse_while_sending(surface_id)
+        now = utc_now_naive().isoformat()
+        for _attempt in range(3):
+            try:
+                self.db.rotate_showcase_token(surface_id, new_token(), now, actor)
+                break
+            except sqlite3.IntegrityError:
+                continue
+        else:
+            raise RuntimeError("could not mint a unique showcase token")
+        record_event(
+            self.db, EVENT_SHOWCASE_ROTATED, OUTCOME_SUCCESS, account_id=actor,
+            payload={"surface_id": surface_id},
+        )
+        return self._describe(self.db.showcase_for_surface(surface_id))
 
     @synchronized
     def link_for(self, surface: Any, anchor: str = "") -> str:

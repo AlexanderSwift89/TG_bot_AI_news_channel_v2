@@ -24,7 +24,7 @@
       журнала на промахи; счётчики маршрутов (без гейта 51, PUBLIC 51).
       Проверка: `tests/test_showcase_public_api.py`, `tests/test_auth_matrix.py`,
       `tests/test_owner_isolation.py`.
-- [ ] T6. `GET|PATCH /api/surfaces/{id}/showcase`, `POST …/rotate`; `showcase_eligible`; события
+- [x] T6. `GET|PATCH /api/surfaces/{id}/showcase`, `POST …/rotate`; `showcase_eligible`; события
       вне `EVENT_TYPES`; `409` при отправке в полёте; счётчики (`{account_auth,
       moderator_account_auth}` 29, OWNED 76). Проверка: `tests/test_showcase_owner_api.py`,
       `tests/test_api_shapes.py`, `tests/test_api_error_codes.py`.
