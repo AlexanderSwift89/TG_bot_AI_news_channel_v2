@@ -1908,8 +1908,10 @@ function updateActionButtons(draft) {
   const scheduleDisabled = actionInFlight || !actions.has("schedule");
   scheduleAtInput.disabled = scheduleDisabled;
   scheduleAtInput.setAttribute("aria-disabled", String(scheduleDisabled));
-  generateDraftBtn.disabled = actionInFlight;
-  generateDraftBtn.setAttribute("aria-disabled", String(actionInFlight));
+  // A day's draft belongs to one owner; under the overview «Сгенерировать»
+  // would have spent money on the administrator's own desk.
+  generateDraftBtn.disabled = actionInFlight || ownerScopeIsAll();
+  generateDraftBtn.setAttribute("aria-disabled", String(actionInFlight || ownerScopeIsAll()));
   generateDraftBtn.setAttribute("aria-busy", String(generationInFlight));
   generateDraftBtn.textContent = generationInFlight
     ? t("desk.generating")
@@ -2067,8 +2069,11 @@ function storeOwnerScope(value) {
   }
 }
 
+// «Все владельцы (обзор)»: a read-only overview of every desk. Only a
+// signed-in administrator has it -- after a sign-out the scope left behind
+// means nothing, and the cards must ask for a sign-in, not for an owner.
 function ownerScopeIsAll() {
-  return isAdmin && ownerScope === OWNER_SCOPE_ALL;
+  return isAdmin && isModeratorAuthorized && ownerScope === OWNER_SCOPE_ALL;
 }
 
 function withOwnerScope(url) {
@@ -3930,6 +3935,9 @@ function rerenderForLanguage() {
   }
   if (typeof renderTopicPlan === "function" && topicPlanDraft) {
     renderTopicPlan();
+  } else if (typeof renderTopicsHint === "function") {
+    // No plan on screen (signed out, the overview): the hint alone.
+    renderTopicsHint();
   }
   if (typeof renderUsage === "function") {
     // Tiles, rows and the rate list are all composed in JS.
@@ -3973,6 +3981,13 @@ function rerenderForLanguage() {
   }
   if (selectedDraftId && typeof renderDraftDetails === "function") {
     renderDraftDetails(pendingDrafts.find((item) => item.draft_id === selectedDraftId) || null);
+  }
+  // «Моя редакция», «Все владельцы (обзор)» and the lines that say why a card
+  // of one owner is shut under the overview are written by script too.
+  if (typeof renderOwnerSelect === "function") renderOwnerSelect();
+  if (typeof renderPresetChoice === "function") {
+    renderPresetChoice();
+    writeProviderHint();
   }
 }
 
@@ -5747,9 +5762,19 @@ function fillProviderSelect(select, options, selected) {
   });
 }
 
+// The line under the provider selects when there is nothing to show. Under
+// the overview it stays empty: the preset line above already says why.
+function providerUnavailableHint() {
+  if (!isModeratorAuthorized) return t("providers.authRequired");
+  return ownerScopeIsAll() ? "" : t("providers.loadFailed");
+}
+
 function renderProviderSettings(data) {
-  providerSettings = data || null;
-  const editable = isModeratorAuthorized && !providerSaveInFlight;
+  // The providers are one owner's; the overview has none, whatever it is
+  // handed, so no later redraw can switch the form back on.
+  const overview = ownerScopeIsAll();
+  providerSettings = overview ? null : data || null;
+  const editable = isModeratorAuthorized && !overview && !providerSaveInFlight;
   [contentProviderSelect, imageProviderSelect, saveProvidersBtn].forEach((node) => {
     node.disabled = !editable;
     node.setAttribute("aria-disabled", String(!editable));
@@ -5757,9 +5782,7 @@ function renderProviderSettings(data) {
   if (!providerSettings) {
     contentProviderSelect.replaceChildren();
     imageProviderSelect.replaceChildren();
-    providerHint.textContent = isModeratorAuthorized
-      ? t("providers.loadFailed")
-      : t("providers.authRequired");
+    providerHint.textContent = providerUnavailableHint();
     return;
   }
   fillProviderSelect(
@@ -5777,17 +5800,21 @@ function renderProviderSettings(data) {
 }
 
 function renderPublishTime(data) {
-  publishTimeSettings = data || null;
-  const editable = isModeratorAuthorized && !publishTimeSaveInFlight;
+  // The schedule is one owner's (see `renderProviderSettings`).
+  const overview = ownerScopeIsAll();
+  publishTimeSettings = overview ? null : data || null;
+  const editable = isModeratorAuthorized && !overview && !publishTimeSaveInFlight;
   [publishTimeHourSelect, publishTimeMinuteSelect, savePublishTimeBtn, resetPublishTimeBtn].forEach((node) => {
     node.disabled = !editable;
     node.setAttribute("aria-disabled", String(!editable));
   });
   if (!publishTimeSettings) {
     writePublishTime("");
-    publishTimeHint.textContent = isModeratorAuthorized
-      ? t("publishTime.loadFailed")
-      : t("publishTime.authRequired");
+    publishTimeHint.textContent = !isModeratorAuthorized
+      ? t("publishTime.authRequired")
+      : overview ? t("owner.singleOnly") : t("publishTime.loadFailed");
+    // The switch must not keep the previous owner's state on screen.
+    renderPublishAutomation(null, false);
     return;
   }
   // Only overwrite the picker when it is not being edited, so a save that
@@ -5824,7 +5851,11 @@ function renderPublishAutomation(data, editable) {
     toggle.disabled = !editable || ownerScopeIsAll();
   }
   if (state) {
-    const owner = ownerScopeIsAll() ? "" : ownerViewingLabel();
+    if (ownerScopeIsAll()) {
+      state.textContent = t("owner.singleOnly");
+      return;
+    }
+    const owner = ownerViewingLabel();
     const status = data && data.daily_schedule_enabled
       ? t("publishTime.automationOn", { time: (data && data.publish_time) || "n/a" })
       : t("publishTime.automationOff");
@@ -5856,7 +5887,7 @@ async function savePublishAutomation(enabled) {
 }
 
 async function loadPublishTime() {
-  if (!isModeratorAuthorized) {
+  if (!isModeratorAuthorized || ownerScopeIsAll()) {
     renderPublishTime(null);
     return;
   }
@@ -5914,17 +5945,19 @@ async function resetPublishTime() {
 }
 
 function renderLanguageQuota(data) {
-  languageQuota = data || null;
-  const editable = isModeratorAuthorized && !quotaSaveInFlight;
+  // The quota is one owner's (see `renderProviderSettings`).
+  const overview = ownerScopeIsAll();
+  languageQuota = overview ? null : data || null;
+  const editable = isModeratorAuthorized && !overview && !quotaSaveInFlight;
   [quotaInput, saveQuotaBtn, resetQuotaBtn].forEach((node) => {
     node.disabled = !editable;
     node.setAttribute("aria-disabled", String(!editable));
   });
   if (!languageQuota) {
     quotaInput.value = "";
-    quotaHint.textContent = isModeratorAuthorized
-      ? t("quota.loadFailed")
-      : t("quota.authRequired");
+    quotaHint.textContent = !isModeratorAuthorized
+      ? t("quota.authRequired")
+      : overview ? t("owner.singleOnly") : t("quota.loadFailed");
     return;
   }
   if (document.activeElement !== quotaInput) {
@@ -5948,7 +5981,7 @@ function renderLanguageQuota(data) {
 }
 
 async function loadLanguageQuota() {
-  if (!isModeratorAuthorized) {
+  if (!isModeratorAuthorized || ownerScopeIsAll()) {
     renderLanguageQuota(null);
     return;
   }
@@ -6018,7 +6051,7 @@ async function resetLanguageQuota() {
 }
 
 async function loadProviderSettings() {
-  if (!isModeratorAuthorized) {
+  if (!isModeratorAuthorized || ownerScopeIsAll()) {
     renderProviderSettings(null);
     return;
   }
@@ -6709,9 +6742,7 @@ function activePresetSideHint() {
 
 function writeProviderHint() {
   if (!providerSettings) {
-    providerHint.textContent = isModeratorAuthorized
-      ? t("providers.loadFailed")
-      : t("providers.authRequired");
+    providerHint.textContent = providerUnavailableHint();
     return;
   }
   const credit = t("providers.hint", { credit: providerSettings.generated_by || "n/a" });
@@ -6796,14 +6827,16 @@ function presetEngineLabel(preset, side) {
 function renderPresetChoice() {
   if (!tuningProfile) {
     applyPresetBtn.disabled = true;
-    presetActive.textContent = isModeratorAuthorized
-      ? t("tuning.activeUnknown")
-      : t("tuning.authRequired");
+    // The status line of the providers panel: under the overview it is the
+    // line that says why the panel is shut.
+    presetActive.textContent = !isModeratorAuthorized
+      ? t("tuning.authRequired")
+      : ownerScopeIsAll() ? t("owner.singleOnly") : t("tuning.activeUnknown");
     return;
   }
   const active = tuningProfile.active_preset || tuningProfile.default_preset || {};
   const pending = presetSelect.value && presetSelect.value !== tuningProfile.active_preset_id;
-  const editable = isModeratorAuthorized && !tuningSaveInFlight;
+  const editable = isModeratorAuthorized && !ownerScopeIsAll() && !tuningSaveInFlight;
   applyPresetBtn.disabled = !editable || !pending;
   const line = t("tuning.activeLine", {
     name: presetDisplayName(active),
@@ -6822,7 +6855,7 @@ function renderPresetChoice() {
 }
 
 function renderPresetSelect() {
-  const editable = isModeratorAuthorized && !tuningSaveInFlight;
+  const editable = isModeratorAuthorized && !ownerScopeIsAll() && !tuningSaveInFlight;
   presetSelect.disabled = !editable;
   openTuningBtn.disabled = !editable;
   presetSelect.replaceChildren();
@@ -6856,7 +6889,7 @@ async function applyChosenPreset() {
 }
 
 async function loadGenerationProfile() {
-  if (!isModeratorAuthorized) {
+  if (!isModeratorAuthorized || ownerScopeIsAll()) {
     tuningProfile = null;
     renderPresetSelect();
     return;
@@ -7110,7 +7143,8 @@ function scheduledWeekdays() {
 }
 
 function topicsEditable() {
-  return isModeratorAuthorized && !topicsSaveInFlight;
+  // The topic plan is one owner's; the overview reads nothing and saves nothing.
+  return isModeratorAuthorized && !ownerScopeIsAll() && !topicsSaveInFlight;
 }
 
 function buildTopicField(labelKey, value, placeholderKey, onInput) {
@@ -7304,6 +7338,10 @@ function renderTopicsHint() {
     topicsHint.textContent = t("topics.authRequired");
     return;
   }
+  if (ownerScopeIsAll()) {
+    topicsHint.textContent = t("owner.singleOnly");
+    return;
+  }
   if (!topicPlanMeta) {
     topicsHint.textContent = t("topics.loadFailed");
     return;
@@ -7403,7 +7441,7 @@ function removeTopicRow(row) {
 }
 
 async function loadTopicPlan() {
-  if (!isModeratorAuthorized) {
+  if (!isModeratorAuthorized || ownerScopeIsAll()) {
     adoptTopicPlan(null);
     return;
   }
@@ -8121,6 +8159,11 @@ async function submitModeration(action, extras = null) {
 
 async function generateDraftNow(allowSkippedDay = false) {
   if (actionInFlight) return;
+  // The button is off under the overview; this holds if anything else calls.
+  if (ownerScopeIsAll()) {
+    showToast(t("owner.singleOnly"), "info");
+    return;
+  }
   generationInFlight = true;
   setActionBusy(true);
   showToast(t("desk.generateStarted"), "info");

@@ -27,7 +27,7 @@
       сбой списка не сбрасывает выбор. Роль 9. Проверка: `tests/test_owner_console_ui.py`.
 - [x] T5. Кабинет: `reportLoadFailure` молчит на `owner_required` до окна дедупликации; одна точка в
       `common.loadFailed`. Роль 9. Проверка: `tests/test_api_error_ui.py`.
-- [ ] T6. Кабинет: загрузчики карточек одного владельца под обзором не запрашивают; рендеры не
+- [x] T6. Кабинет: загрузчики карточек одного владельца под обзором не запрашивают; рендеры не
       включают формы; подсказка `owner.singleOnly` в строке состояния; `owner.all` → «Все владельцы
       (обзор)»; `.owner-scope-note` — три. Роль 9. Проверка: `tests/test_owner_console_ui.py`,
       `tests/test_topic_plan.py`, `tests/test_frontend_gates.py`, `tests/test_material_console_gates.py`.

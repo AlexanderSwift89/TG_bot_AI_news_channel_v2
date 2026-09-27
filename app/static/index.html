@@ -422,7 +422,6 @@
           <button class="btn approve" id="applyPresetBtn" type="button" data-i18n="tuning.apply" disabled>Применить пресет</button>
           <p class="provider-hint" id="presetActive" role="status" data-i18n="tuning.activeUnknown">Активный пресет: неизвестен</p>
           <button class="btn" id="openTuningBtn" type="button" data-i18n="tuning.open">Тонкие настройки</button>
-          <p class="provider-hint owner-scope-note hidden" data-i18n="owner.singleOnly">Выберите одного владельца: настройки и генерация сохраняются по одному.</p>
           <p class="provider-hint" id="providerHint" data-i18n="providers.loading">Загружаем настройки провайдеров…</p>
         </div>
 
@@ -439,6 +438,7 @@
             <progress class="md-progress-linear" id="generateProgressBar" max="100" value="0" aria-labelledby="generateProgressLabel"></progress>
             <p class="md-progress__meta" id="generateProgressMeta"></p>
           </div>
+          <p class="provider-hint owner-scope-note hidden" data-i18n="owner.singleOnly">Обзор только для чтения: чтобы что-то изменить или запустить, выберите одного владельца.</p>
         </div>
         <div class="queue-datebar">
           <div class="queue-datebar-row">
@@ -718,7 +718,6 @@
             <input type="checkbox" id="publishTimeAutomation" />
             <span data-i18n="publishTime.automation">Автовыпуск по расписанию</span>
           </label>
-          <p class="provider-hint owner-scope-note hidden" data-i18n="owner.singleOnly">Выберите одного владельца: настройки и генерация сохраняются по одному.</p>
           <p class="provider-hint" id="publishTimeHint" role="status" data-i18n="publishTime.loading">Загружаем время публикации…</p>
         </div>
 
@@ -742,7 +741,6 @@
             <button class="btn approve" id="saveQuotaBtn" type="button" data-i18n="quota.save">Сохранить квоту</button>
             <button class="btn" id="resetQuotaBtn" type="button" data-i18n="quota.reset">Вернуть из конфигурации</button>
           </div>
-          <p class="provider-hint owner-scope-note hidden" data-i18n="owner.singleOnly">Выберите одного владельца: настройки и генерация сохраняются по одному.</p>
           <p class="provider-hint" id="quotaHint" role="status" data-i18n="quota.loading">Загружаем языковую квоту…</p>
         </div>
 

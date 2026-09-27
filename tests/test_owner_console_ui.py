@@ -28,6 +28,7 @@ def _harness(*, is_admin: bool, scope: str) -> str:
 
     return (
         f"let isAdmin = {'true' if is_admin else 'false'};\n"
+        "let isModeratorAuthorized = true;\n"
         "const storage = {};\n"
         "globalThis.localStorage = {\n"
         "  getItem: (key) => (key in storage ? storage[key] : null),\n"
@@ -67,7 +68,19 @@ def test_the_forms_that_need_one_owner_are_marked_in_the_markup() -> None:
         'id="saveTopicsBtn" type="button" data-owner-single',
     ):
         assert anchor in markup, anchor
-    assert markup.count('class="provider-hint owner-scope-note hidden"') == 3
+    # The publication-time, quota and provider panels say it in their own
+    # status line (`owner.singleOnly`), so a static note there would say it
+    # twice. The note stays where no status line exists: under «Сгенерировать».
+    note = 'class="provider-hint owner-scope-note hidden"'
+    assert markup.count(note) == 1
+    queue = markup[markup.index('<div class="queue-actions">') : markup.index('<div class="queue-datebar">')]
+    assert note in queue
+    for panel, end in (
+        ('id="opsPublishTimePanel"', 'id="opsQuotaPanel"'),
+        ('id="opsQuotaPanel"', 'id="surfaceAdminHint"'),
+        ('id="deskProvidersPanel"', '<div class="queue-actions">'),
+    ):
+        assert note not in markup[markup.index(panel) : markup.index(end)], panel
 
 
 def test_the_dictionary_carries_the_owner_keys_in_both_languages() -> None:
@@ -75,6 +88,13 @@ def test_the_dictionary_carries_the_owner_keys_in_both_languages() -> None:
 
     for key in ("owner.own", "owner.all", "owner.singleOnly", "owner.selectAria", "owner.viewing"):
         assert dictionary.count(f'"{key}"') == 2, key
+    # The option is an overview, and its name says so (OR-6).
+    assert '"owner.all": "Все владельцы (обзор)"' in dictionary
+    assert '"owner.all": "All owners (overview)"' in dictionary
+    # The static note carries the Russian line the script would write.
+    ru_line = next(line for line in dictionary.splitlines() if '"owner.singleOnly": "' in line)
+    ru_text = ru_line.split('": "', 1)[1].rsplit('"', 1)[0]
+    assert f'data-i18n="owner.singleOnly">{ru_text}</p>' in fe.index()
 
 
 # --- The behaviour ----------------------------------------------------------------
@@ -387,3 +407,242 @@ def test_every_successful_admin_action_refreshes_the_selector() -> None:
     # Only a list that loaded: an empty one after a failure would read as
     # "every moderator is gone" and drop the desk on screen.
     assert "if (await loadAdminAccounts()) await refreshOwnerAccounts(adminAccountList);" in body
+
+
+# --- «Все владельцы (обзор)» asks nobody's card (`admin-rights-owner-overview-v1`, OR-6) ---
+
+# Each loader of a card that belongs to one owner, sliced up to the function
+# that follows it in `app.js`.
+SINGLE_OWNER_LOADERS = (
+    ("async function loadPublishTime(", "async function savePublishTime("),
+    ("async function loadLanguageQuota(", "async function saveLanguageQuota("),
+    ("async function loadProviderSettings(", "async function saveProviderSettings("),
+    ("async function loadGenerationProfile(", "function tuningDocument("),
+    ("async function loadTopicPlan(", "function topicPlanPayload("),
+    ("async function loadBudget(", "function budgetOwnerId("),
+)
+
+
+def _scope_is_all() -> str:
+    return fe.function_body(fe.script(), "function ownerScopeIsAll(", "function withOwnerScope(")
+
+
+def _loaders_harness(scope: str, *, signed_in: bool = True) -> str:
+    script = fe.script()
+    loaders = "".join(fe.function_body(script, start, end) for start, end in SINGLE_OWNER_LOADERS)
+    return (
+        "let isAdmin = true;\n"
+        f"let isModeratorAuthorized = {'true' if signed_in else 'false'};\n"
+        f"let ownerScope = {json.dumps(scope)};\n"
+        "const OWNER_SCOPE_ALL = 'all';\n"
+        "const seen = { urls: [], renders: [] };\n"
+        "async function apiFetch(url) { seen.urls.push(url); return {}; }\n"
+        "function reportLoadFailure() {}\n"
+        "let tuningProfile = 'stale';\n"
+        "let budgetState = 'stale';\n"
+        "function renderPublishTime(data) { seen.renders.push(['publishTime', data]); }\n"
+        "function renderLanguageQuota(data) { seen.renders.push(['quota', data]); }\n"
+        "function renderProviderSettings(data) { seen.renders.push(['providers', data]); }\n"
+        "function renderPresetSelect() { seen.renders.push(['preset', tuningProfile]); }\n"
+        "function writeProviderHint() {}\n"
+        "function adoptTopicPlan(data) { seen.renders.push(['topics', data]); }\n"
+        "function renderBudget() { seen.renders.push(['budget', budgetState]); }\n"
+        + _scope_is_all()
+        + loaders
+        + """
+(async () => {
+  await loadPublishTime();
+  await loadLanguageQuota();
+  await loadProviderSettings();
+  await loadGenerationProfile();
+  await loadTopicPlan();
+  await loadBudget();
+  console.log(JSON.stringify(seen));
+})();
+"""
+    )
+
+
+def test_under_all_owners_no_single_owner_card_is_requested() -> None:
+    """The toast «Не удалось загрузить данные кабинета…» was these requests:
+    each card belongs to one owner, the service answers «all» with 422
+    owner_required by design, and the console asked anyway."""
+
+    overview = json.loads(fe.run_node(_loaders_harness("all")))
+    assert overview["urls"] == []
+    assert [kind for kind, _ in overview["renders"]] == [
+        "publishTime", "quota", "providers", "preset", "topics", "budget",
+    ]
+    assert all(data is None for _, data in overview["renders"])
+
+    one_owner = json.loads(fe.run_node(_loaders_harness("acc-42")))
+    assert one_owner["urls"] == [
+        "/api/moderation/schedule",
+        "/api/moderation/quota",
+        "/api/moderation/providers",
+        "/api/moderation/generation/profile",
+        "/api/moderation/topics",
+        "/api/moderation/budget",
+    ]
+
+
+def test_the_overview_is_an_administrators_signed_in_state() -> None:
+    """Signed out, the scope a former administrator left behind means nothing:
+    the cards say «sign in», not «pick an owner»."""
+
+    script = (
+        "let isAdmin = true;\nlet isModeratorAuthorized = false;\nlet ownerScope = 'all';\n"
+        "const OWNER_SCOPE_ALL = 'all';\n"
+        + _scope_is_all()
+        + "console.log(JSON.stringify({ signedOut: ownerScopeIsAll(),"
+        " signedIn: (() => { isModeratorAuthorized = true; return ownerScopeIsAll(); })() }));\n"
+    )
+
+    assert json.loads(fe.run_node(script)) == {"signedOut": False, "signedIn": True}
+
+
+def _node_stub() -> str:
+    return (
+        "function stub(name) {\n"
+        "  return {\n"
+        "    name, disabled: false, checked: false, value: '', textContent: '', attrs: {},\n"
+        "    setAttribute(key, value) { this.attrs[key] = String(value); },\n"
+        "    replaceChildren() {}, appendChild() {},\n"
+        "    classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },\n"
+        "  };\n"
+        "}\n"
+    )
+
+
+def _render_harness(scope: str, calls: str, *, signed_in: bool = True) -> str:
+    script = fe.script()
+    return (
+        _node_stub()
+        + "let isAdmin = true;\n"
+        f"let isModeratorAuthorized = {'true' if signed_in else 'false'};\n"
+        f"let ownerScope = {json.dumps(scope)};\n"
+        "const OWNER_SCOPE_ALL = 'all';\nconst OWNER_SCOPE_OWN = 'own';\n"
+        "let ownerAccounts = [];\n"
+        "function ownerLabel(account) { return account.login; }\n"
+        "function t(key) { return key; }\n"
+        "function formatPlanStamp(value) { return value || ''; }\n"
+        "function fillProviderSelect() {}\n"
+        "function activePresetSideHint() { return ''; }\n"
+        "function presetDisplayName(preset) { return preset ? preset.name : ''; }\n"
+        "function presetEngineLabel() { return ''; }\n"
+        "function writePublishTime() {}\n"
+        "function readPublishTime() { return ''; }\n"
+        "function publishTimePickerBusy() { return false; }\n"
+        "const nodes = {};\n"
+        "globalThis.document = { activeElement: null, getElementById: (id) => (nodes[id] = nodes[id] || stub(id)) };\n"
+        "const contentProviderSelect = stub('content'), imageProviderSelect = stub('image'),"
+        " saveProvidersBtn = stub('saveProviders'), providerHint = stub('providerHint');\n"
+        "const publishTimeHourSelect = stub('hour'), publishTimeMinuteSelect = stub('minute'),"
+        " savePublishTimeBtn = stub('savePublishTime'), resetPublishTimeBtn = stub('resetPublishTime'),"
+        " publishTimeHint = stub('publishTimeHint');\n"
+        "const quotaInput = stub('quota'), saveQuotaBtn = stub('saveQuota'), resetQuotaBtn = stub('resetQuota'),"
+        " quotaHint = stub('quotaHint');\n"
+        "const presetSelect = stub('presetSelect'), openTuningBtn = stub('openTuning'),"
+        " applyPresetBtn = stub('applyPreset'), presetActive = stub('presetActive');\n"
+        "let providerSettings = null, publishTimeSettings = null, languageQuota = null, tuningProfile = null;\n"
+        "let providerSaveInFlight = false, publishTimeSaveInFlight = false, quotaSaveInFlight = false,"
+        " tuningSaveInFlight = false;\n"
+        + _scope_is_all()
+        + fe.function_body(script, "function providerUnavailableHint(", "function renderPublishTime(")
+        + fe.function_body(script, "function renderPublishTime(", "async function savePublishAutomation(")
+        + fe.function_body(script, "function renderLanguageQuota(", "async function loadLanguageQuota(")
+        + fe.function_body(script, "function writeProviderHint(", "function renderTuningDialog(")
+        + fe.function_body(script, "function renderPresetChoice(", "// Switching the preset changes")
+        + calls
+        + """
+const controls = [contentProviderSelect, imageProviderSelect, saveProvidersBtn, publishTimeHourSelect,
+  publishTimeMinuteSelect, savePublishTimeBtn, resetPublishTimeBtn, quotaInput, saveQuotaBtn, resetQuotaBtn,
+  presetSelect, openTuningBtn, applyPresetBtn, nodes.publishTimeAutomation];
+console.log(JSON.stringify({
+  enabled: controls.filter((node) => !node.disabled).map((node) => node.name),
+  hints: { publishTime: publishTimeHint.textContent, quota: quotaHint.textContent,
+           preset: presetActive.textContent, providers: providerHint.textContent,
+           automation: nodes.opsPublishTimeState.textContent },
+  automationChecked: nodes.publishTimeAutomation.checked,
+}));
+"""
+    )
+
+
+RENDER_WITH_DATA = """
+renderProviderSettings({ content_options: [], image_options: [], generated_by: 'x' });
+renderPublishTime({ publish_time: '10:00', timezone: 'Europe/Moscow', daily_schedule_enabled: true, is_custom: true });
+renderLanguageQuota({ ru_percent: 60, en_percent: 40, is_custom: true });
+renderPresetSelect();
+"""
+
+RENDER_NULL = """
+renderProviderSettings(null);
+renderPublishTime(null);
+renderLanguageQuota(null);
+renderPresetSelect();
+"""
+
+
+def test_under_all_owners_the_forms_stay_disabled() -> None:
+    """The renders used to switch the forms back on after `applyOwnerScopeToForms`
+    had switched them off. The overview is folded into each `editable`, and the
+    card's own status line says why -- not red, it is not a failure."""
+
+    for calls in (RENDER_WITH_DATA, RENDER_NULL):
+        seen = json.loads(fe.run_node(_render_harness("all", calls)))
+        assert seen["enabled"] == [], calls
+        assert seen["hints"]["publishTime"] == "owner.singleOnly"
+        assert seen["hints"]["quota"] == "owner.singleOnly"
+        assert seen["hints"]["preset"] == "owner.singleOnly"
+        assert seen["hints"]["automation"] == "owner.singleOnly"
+        # One line says it; the provider line under it stays empty rather
+        # than repeating it or claiming a failed load.
+        assert seen["hints"]["providers"] == ""
+        # The previous owner's switch does not linger under the overview.
+        assert seen["automationChecked"] is False
+
+
+def test_signed_out_cards_still_ask_for_a_sign_in() -> None:
+    seen = json.loads(fe.run_node(_render_harness("all", RENDER_NULL, signed_in=False)))
+
+    assert seen["hints"]["publishTime"] == "publishTime.authRequired"
+    assert seen["hints"]["quota"] == "quota.authRequired"
+    assert seen["hints"]["preset"] == "tuning.authRequired"
+
+
+def test_one_owner_gets_the_forms_back() -> None:
+    seen = json.loads(fe.run_node(_render_harness("acc-42", RENDER_WITH_DATA)))
+
+    assert "savePublishTime" in seen["enabled"]
+    assert "saveQuota" in seen["enabled"]
+    assert "saveProviders" in seen["enabled"]
+    assert seen["hints"]["quota"] != "owner.singleOnly"
+
+
+def test_generation_is_switched_off_under_the_overview() -> None:
+    script = fe.script()
+    buttons = fe.function_body(script, "function updateActionButtons(", "function scheduledMomentAsDate(")
+    assert "generateDraftBtn.disabled = actionInFlight || ownerScopeIsAll();" in buttons
+    # Assistive technology hears the same state the pointer sees.
+    assert 'generateDraftBtn.setAttribute("aria-disabled", String(actionInFlight || ownerScopeIsAll()));' in buttons
+    generate = fe.function_body(script, "async function generateDraftNow(", "async function submitPublishNow(")
+    assert "ownerScopeIsAll()" in generate
+
+
+def test_the_topics_card_is_gated_by_the_same_rule() -> None:
+    script = fe.script()
+    editable = fe.function_body(script, "function topicsEditable(", "function buildTopicField(")
+    assert "!ownerScopeIsAll()" in editable
+    hint = fe.function_body(script, "function renderTopicsHint(", "function renderTopicPlan(")
+    assert 't("owner.singleOnly")' in hint
+    assert hint.index("topics.authRequired") < hint.index("owner.singleOnly") < hint.index("topics.loadFailed")
+
+
+def test_a_language_switch_redraws_the_overview_lines() -> None:
+    """The selector's labels and the status lines written by script keep the
+    old language until something redraws them."""
+
+    rerender = fe.function_body(fe.script(), "function rerenderForLanguage(", "function bindCoverFallback(")
+    for call in ("renderOwnerSelect();", "renderPresetChoice();", "writeProviderHint();", "renderTopicsHint();"):
+        assert call in rerender, call
