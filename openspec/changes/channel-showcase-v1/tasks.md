@@ -1,0 +1,53 @@
+# Tasks: channel-showcase-v1
+
+Замечание OR-7 (`docs/platform/00-registry.md`), решение 15, Р-П11. Релизы R2 (витрина) и R3
+(ссылки в постах) серии OR, ветка `owner-remarks`. Номера — шаги потока SHOWCASE плана серии.
+Правило: правки `app/surface_service.py` и `app/surfaces/*` — только в R3 и только после
+тестов-ожиданий.
+
+## R2: витрина
+
+- [x] T1. Спека: proposal, design (модель угроз, адресация, годность, единый `404`), дельта,
+      глоссарий (два значения «витрины»). Проверка: `openspec validate --all`.
+- [ ] T2. `news/.htaccess` и `digest/.htaccess` статики: `302` на API-домен, собираются из
+      `--api-base-url`, выкладываются `deploy.yml`, проба smoke-теста не валит деплой.
+      Проверка: `tests/test_deployment_artifacts.py`, `tests/test_frontend_gates.py`.
+- [ ] T3. Схема отдельным коммитом: `surface_showcases` в `init_schema`, методы базы берут замок
+      сами; `schema_v6.sql`; счётчик в `CHANGING`; таблица в `openspec/config.yaml`; §11.2
+      руководства. Проверка: `tests/test_showcase_store.py`, `tests/test_schema_snapshot.py`,
+      `tests/test_db_counters.py`.
+- [ ] T4. Стол `app/channel_showcase.py`: годность, `transliterate_slug`, токен, ленивое создание,
+      выборка канала с курсором и `focus`, `CHANNEL_SHOWCASE_ADDRESSING`; проводка в
+      `AINewsService`; §7.2 руководства. Проверка: `tests/test_channel_showcase.py`,
+      `tests/test_env_examples_parity.py`.
+- [ ] T5. `GET /api/public/showcases/{token}`: единый `404`, `private, no-cache` + `ETag`, без
+      журнала на промахи; счётчики маршрутов (без гейта 51, PUBLIC 51).
+      Проверка: `tests/test_showcase_public_api.py`, `tests/test_auth_matrix.py`,
+      `tests/test_owner_isolation.py`.
+- [ ] T6. `GET|PATCH /api/surfaces/{id}/showcase`, `POST …/rotate`; `showcase_eligible`; события
+      вне `EVENT_TYPES`; `409` при отправке в полёте; счётчики (`{account_auth,
+      moderator_account_auth}` 29, OWNED 76). Проверка: `tests/test_showcase_owner_api.py`,
+      `tests/test_api_shapes.py`, `tests/test_api_error_codes.py`.
+- [ ] T7. Кабинет: диалог «Витрина канала» у строки канала; подтверждения называют канал и
+      последствия (смена ссылки, выключение витрины, пауза и удаление канала); диалог закрывается
+      при смене владельца.
+- [ ] T8. Страница `/c/`: `c/index.html`, `channel-showcase.js`, `c/.htaccess` (заголовки; правило
+      пути — по итогу P-2), локальная отдача в `app/api/web.py`, пробы smoke-теста; счётчики
+      маршрутов.
+- [ ] T9. Документы: `03-reg-ru.ru.md` §6–7, руководство, `material-guide.ru.md` §11, CHANGELOG,
+      `CLAUDE.md` («Что необратимо»), журнал реестра.
+
+## R3: ссылки в постах
+
+- [ ] T10. Тесты-ожидания (`xfail(strict=True)`) в `tests/test_owner_surfaces.py` до правки.
+- [ ] T11. `build_payload`: ссылка витрины через внедрённый `showcase_link`; Дзен и администратор
+      без изменений; `surface_showcases` — в сохраняемые счётчики.
+- [ ] T12. Документы: `07-surfaces.ru.md`, `01-acceptance.md` шаг 8, чек-лист, CHANGELOG, реестр.
+
+## Выкладка (владелец или SRE)
+
+- [ ] T13. До R2: P-2 (пробный `c/.htaccess` на REG.RU — только с разрешения владельца, с записью в
+      журнал реестра) — решает `CHANNEL_SHOWCASE_ADDRESSING`. После R2: акт счётчиков
+      (`surface_showcases: None -> 0`), витрина канала пилота через `?owner=`, P-8 (токена нет в
+      запросах `mc.yandex.ru`), `/news/<slug>` сайта — `302` на API. После R3: следующий пост
+      пилота ведёт на `/c/…`, открыть из приложения MAX.
