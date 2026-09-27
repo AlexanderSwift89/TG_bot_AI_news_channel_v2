@@ -43,7 +43,7 @@
       цены до отправки, `min`/`max` у полей дат. Роль 9.
       Проверка: `tests/test_form_fields_ui.py`, `tests/test_manual_review_cycles.py`,
       `tests/test_language_quota.py`, `tests/test_generation_profile_ui.py`.
-- [ ] T8. FORMS 13 — `docs`: `deployment-guide.ru.md` (следствие для оператора со ссылкой на этот
+- [x] T8. FORMS 13 — `docs`: `deployment-guide.ru.md` (следствие для оператора со ссылкой на этот
       change, без чисел), уточнение в ADR-003, `CHANGELOG.md`, строка журнала реестра. Роль 4.
       Проверка: `openspec validate --all` без новых провалов, полный `pytest -q`.
 - [ ] T9. Владелец или SRE: до выкладки — запросы только для чтения из `design.md` («Прежние

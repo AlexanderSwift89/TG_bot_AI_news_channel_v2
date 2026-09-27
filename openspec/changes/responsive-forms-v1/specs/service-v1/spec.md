@@ -6,7 +6,7 @@
 `tests/test_floating_ui.py` (через `tests/_frontend.styles()`), разметкой в
 `tests/test_leads_console_ui.py` и `tests/test_landing_build.py`, а на живых страницах — ручной
 приёмкой по матрице устройств `docs/deployment/05-acceptance-ui.ru.md`. Визуальные правила —
-`docs/design/material-guide.ru.md` §7.1, §7.8, §8, §9; ревизия вёрстки и матрица — `design.md`.
+`docs/design/material-guide.ru.md` §7.1, §7.8, §8, §9; ревизия вёрстки — `design.md`.
 
 ## ADDED Requirements
 
