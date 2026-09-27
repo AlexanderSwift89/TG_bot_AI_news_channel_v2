@@ -41,7 +41,10 @@ from app.time_utils import utc_now_naive
 logger = logging.getLogger(__name__)
 
 # An address is not unique across accounts; one request mails at most this
-# many of them, each its own link naming its own login.
+# many of them, each its own link naming its own login. The cap counts only
+# accounts a link may serve (`eligible_accounts`): applied to every holder, a
+# few older ones no link serves -- stuck registrations, disabled accounts --
+# would crowd out the one that may.
 MAX_ACCOUNTS_PER_EMAIL = 3
 
 # Why a request did or did not queue a mail -- the journal's vocabulary. The
@@ -78,7 +81,7 @@ def resolve_targets(db: Database, identifier: str) -> ResetTargets:
             email = normalize_email(value)
         except AccountError:
             return ResetTargets([], None)
-        return ResetTargets(list(db.list_accounts_by_email(email, MAX_ACCOUNTS_PER_EMAIL)), None)
+        return ResetTargets(list(db.list_accounts_by_email(email)), None)
     login_key = value.lower()[:64]
     try:
         login = normalize_login(value)
@@ -106,6 +109,16 @@ def is_eligible(account, settings: Settings) -> bool:
         and account["email_verified_at"] is not None
         and not is_administrator(account, settings)
     )
+
+
+def eligible_accounts(accounts: list, settings: Settings) -> list:
+    """The accounts of a request a link may be mailed to, oldest first, uncapped.
+
+    The caller mails at most `MAX_ACCOUNTS_PER_EMAIL` of them; the journal
+    keeps the full count next to the number of accounts matched.
+    """
+
+    return [account for account in accounts if is_eligible(account, settings)]
 
 
 def request_outcome(accounts: list, eligible: list, settings: Settings) -> tuple[str, str]:

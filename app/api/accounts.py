@@ -86,7 +86,9 @@ from app.auth_sessions import (
 from app.config import Settings
 from app.email_sender import EmailDeliveryError
 from app.password_reset import (
+    MAX_ACCOUNTS_PER_EMAIL,
     apply_new_password,
+    eligible_accounts,
     is_eligible,
     request_outcome,
     resolve_targets,
@@ -1838,7 +1840,7 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             )
 
         targets = resolve_targets(service.db, payload.identifier)
-        eligible = [account for account in targets.accounts if is_eligible(account, settings)]
+        eligible = eligible_accounts(targets.accounts, settings)
         outcome, reason = request_outcome(targets.accounts, eligible, settings)
         # One row per request whatever it matched: the journal is the throttle's
         # counter, and a row per account would make the count of rows say how
@@ -1854,7 +1856,7 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             reason=reason,
             payload={"matched": len(targets.accounts), "eligible": len(eligible)},
         )
-        for account in eligible:
+        for account in eligible[:MAX_ACCOUNTS_PER_EMAIL]:
             # After the response: minting, PBKDF2 and SMTP would otherwise make
             # an existing account measurably slower to answer than a missing one.
             background.add_task(

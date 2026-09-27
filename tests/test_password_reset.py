@@ -226,6 +226,25 @@ def test_an_address_shared_by_four_accounts_gets_at_most_three_mails(client, ser
     assert len(email_outbox.sent) == 3
     logins = {re.search(r"Логин: (\S+)", message.body).group(1) for message in email_outbox.sent}
     assert len(logins) == 3, "each mail names its own account"
+    rows = _events(service, EVENT_PASSWORD_RESET_REQUESTED)
+    assert json.loads(rows[0]["payload_json"]) == {"matched": 4, "eligible": 4}, "the journal counts before the cap"
+
+
+def test_the_cap_of_three_counts_only_accounts_that_may_get_a_link(client, service, email_outbox) -> None:
+    # Three older holders of the address that no link may serve -- the stuck
+    # self-registrations this series is for among them -- must not crowd out
+    # the one account that may.
+    _account(service, "stuck.one", "shared@example.com", role=ROLE_GUEST, status=STATUS_PENDING, verified=False)
+    _account(service, "stuck.two", "shared@example.com", role=ROLE_GUEST, status=STATUS_PENDING, verified=False)
+    _account(service, "gone.one", "shared@example.com", status=STATUS_DISABLED)
+    _account(service, "active.one", "shared@example.com")
+
+    assert _forgot(client, "shared@example.com").status_code == 202
+
+    assert [re.search(r"Логин: (\S+)", message.body).group(1) for message in email_outbox.sent] == ["active.one"]
+    rows = _events(service, EVENT_PASSWORD_RESET_REQUESTED)
+    assert [(row["outcome"], row["reason"]) for row in rows] == [("success", "queued")]
+    assert json.loads(rows[0]["payload_json"]) == {"matched": 4, "eligible": 1}
 
 
 def test_a_repeat_within_the_pause_mails_nothing_and_answers_the_same(client, service, email_outbox) -> None:

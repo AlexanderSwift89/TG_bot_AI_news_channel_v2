@@ -997,13 +997,14 @@ class Database:
             (email,),
         ).fetchone()
 
-    def list_accounts_by_email(self, email: str, limit: int) -> list[sqlite3.Row]:
+    def list_accounts_by_email(self, email: str, limit: int | None = None) -> list[sqlite3.Row]:
         """The accounts that use this address, oldest first, at most `limit`.
 
         The address is not unique -- the column has no index, and making it
         unique is a schema change -- so a password reset requested by address
-        has to consider every holder rather than an arbitrary one, and the
-        bound caps the mail one request can cause.
+        has to consider every holder rather than an arbitrary one. It reads
+        them all and caps the ones it mails (`app.password_reset`): a cap here
+        would count holders no link may serve.
         """
 
         with self.lock:
@@ -1014,7 +1015,7 @@ class Database:
                 ORDER BY created_at ASC, login ASC
                 LIMIT ?
                 """,
-                (email, limit),
+                (email, -1 if limit is None else limit),
             ).fetchall()
 
     def find_account(self, account_id: str) -> sqlite3.Row | None:
