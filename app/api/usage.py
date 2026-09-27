@@ -22,7 +22,7 @@ from app.api.deps import get_service, get_settings
 from app.api.errors import moderation_error
 from app.api.owner_scope import ADMIN_SCOPE, SIGNED_SCOPE, OwnerScope
 from app.auth_accounts import serialize_account
-from app.budget import BUDGET_FX_SETTING_KEY, parse_fx, rub_micros_from_text
+from app.budget import BUDGET_FX_SETTING_KEY, fx_from_text, parse_fx, rub_micros_from_text
 from app.config import Settings
 from app.content_generation import content_provider_configured
 from app.security_audit import (
@@ -217,14 +217,18 @@ def admin_set_budget_fx(
     scope: OwnerScope = Depends(ADMIN_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
-    """The rate every rouble budget converts dollars with. One rate, service-wide."""
+    """The rate every rouble budget converts dollars with. One rate, service-wide.
 
-    if parse_fx(payload.usd_rub) is None:
-        raise moderation_error("monthly budget must be measured with a positive exchange rate")
+    Stored as canonical text (`"92,5"` -> `"92.5"`), so the card, the journal
+    and the next reader see one spelling of the number that was accepted.
+    """
+
+    try:
+        rate_text = fx_from_text(payload.usd_rub)
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
     with service.db.lock:
-        service.runtime_settings.write(
-            BUDGET_FX_SETTING_KEY, payload.usd_rub.strip(), scope.auth.audit_actor
-        )
+        service.runtime_settings.write(BUDGET_FX_SETTING_KEY, rate_text, scope.auth.audit_actor)
         record_event(
             service.db,
             EVENT_BUDGET_FX_SET,
@@ -233,7 +237,7 @@ def admin_set_budget_fx(
             session_id=scope.auth.session_id,
             ip=client_ip(request),
             user_agent=user_agent(request),
-            payload={"usd_rub": payload.usd_rub.strip()},
+            payload={"usd_rub": rate_text},
         )
         return {"message": "exchange rate updated", "budget": service.budget_state().as_dict()}
 

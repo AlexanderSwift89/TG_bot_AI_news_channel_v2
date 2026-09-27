@@ -9,7 +9,7 @@
 `type(scope): фраза (Model)` и строка `Registry: OR-2`. Тесты пишутся вперёд: красные до кода каждого
 коммита.
 
-- [ ] T1. FORMS 3 — `fix(budget)`: строгий `rub_micros_from_text` (правила `design.md`), константы
+- [x] T1. FORMS 3 — `fix(budget)`: строгий `rub_micros_from_text` (правила `design.md`), константы
       `MAX_MONTHLY_BUDGET_RUB`, `BUDGET_FRACTION_DIGITS`, `FX_*`; `fx_from_text` для ввода курса,
       терпимый `parse_fx` для чтения (конечный, больше 0, не больше 1 000 000); `budget_state` не
       показывает нечитаемый курс; `admin_set_budget_fx` хранит каноничный текст; «Decision 9» →

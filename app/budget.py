@@ -1,6 +1,6 @@
 """The monthly ceiling on what one owner's material may cost.
 
-Decision 9 of `openspec/specs/product-decisions.md`: the administrator sets a
+Decision 8 of `openspec/specs/product-decisions.md`: the administrator sets a
 monthly limit in roubles per account, and a moderator whose material has spent
 it is refused *before* the next paid call rather than after it. The ledger
 already knows what each account's material cost (`generation_usage.account_id`);
@@ -28,6 +28,7 @@ whole one. That limit is recorded in the deployment guide.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -42,6 +43,26 @@ BUDGET_FX_SETTING_KEY = "budget_fx_usd_rub"
 
 RUB = "RUB"
 USD = "USD"
+
+# How a limit and a rate are typed (`form-input-contracts-v1`). A limit is
+# roubles to the kopeck; the ceiling is far above any real month of this
+# service and far below where micro-roubles stop fitting SQLite's 64-bit
+# INTEGER. The console repeats these numbers in `FIELD_LIMITS`.
+MAX_MONTHLY_BUDGET_RUB = 10_000_000
+BUDGET_FRACTION_DIGITS = 2
+FX_MIN_USD_RUB = 1
+FX_MAX_USD_RUB = 1000
+FX_FRACTION_DIGITS = 4
+
+# A *stored* rate is read more leniently than a typed one, so a value saved
+# before the input rule keeps working -- but not past this: beyond it the
+# multiplication in `to_rub` overflows `decimal`'s context, and a rate that
+# large is not a rate anyway.
+_FX_READ_MAX = Decimal(1_000_000)
+
+# ASCII digits only: `\d` would take full-width and other Unicode digits.
+_AMOUNT = re.compile(r"([0-9]+)(?:\.([0-9]+))?")
+_GROUPING_SPACES = (" ", "\u00a0", "\u2009", "\u202f")
 
 
 class BudgetExhausted(ValueError):
@@ -135,16 +156,25 @@ def month_spend(
 
 
 def parse_fx(value: str | None) -> Decimal | None:
-    """The stored USD -> RUB rate, or `None` when there is none to trust."""
+    """The stored USD -> RUB rate, or `None` when there is none to trust.
+
+    Lenient on purpose: this reads what is already in the database, and the
+    route once accepted anything `Decimal` could parse. A value like `1e2` keeps
+    working; `Infinity`, `NaN` or `1e999999` is "no rate" rather than an
+    exception on every budget read -- including the check on the way into a paid
+    generation. `is_finite()` comes first because comparing NaN raises.
+    """
 
     text = (value or "").strip()
     if not text:
         return None
     try:
         rate = Decimal(text)
-    except InvalidOperation:
+    except (InvalidOperation, ValueError):
         return None
-    return rate if rate > 0 else None
+    if not rate.is_finite() or rate <= 0 or rate > _FX_READ_MAX:
+        return None
+    return rate
 
 
 def to_rub(spend: dict[str, int], fx: Decimal | None) -> tuple[int, dict[str, int]]:
@@ -194,7 +224,10 @@ def budget_state(
 
     month = month_key(today)
     spend, unpriced = month_spend(db, account_id, month)
-    spent, unconverted = to_rub(spend, parse_fx(fx_value))
+    fx = parse_fx(fx_value)
+    spent, unconverted = to_rub(spend, fx)
+    # A stored rate that does not read as one is shown as no rate at all: the
+    # card must not quote a number the total was not measured with.
     return BudgetState(
         account_id=account_id,
         month=month,
@@ -202,8 +235,8 @@ def budget_state(
         spent_micros=spent,
         unconverted=unconverted,
         unpriced_calls=unpriced,
-        fx_usd_rub=(fx_value or None),
-        fx_updated_at=fx_updated_at,
+        fx_usd_rub=(fx_value or None) if fx is not None else None,
+        fx_updated_at=fx_updated_at if fx is not None else None,
     )
 
 
@@ -223,20 +256,69 @@ def ensure_budget(state: BudgetState) -> None:
     )
 
 
-def rub_micros_from_text(value: str) -> int:
-    """A limit as a person types it (`"300"`, `"300.50"`) in micro-roubles.
+def _typed_amount(value: str) -> str:
+    """A sum as a person writes it, reduced to digits and at most one dot.
 
-    Raises `ValueError` with a message the transport shows as it is, like every
-    other rejection of a submitted field.
+    Grouping spaces are dropped -- the plain one, and the no-break, thin and
+    narrow no-break ones that a figure copied from a document or a Russian
+    locale's formatter brings along -- as is one trailing rouble sign. One
+    comma is the decimal separator a Russian keypad types. Nothing else is
+    forgiven: what is left must match `_AMOUNT` exactly.
     """
 
     text = value.strip()
+    for space in _GROUPING_SPACES:
+        text = text.replace(space, "")
+    return text.removesuffix("₽").replace(",", ".", 1)
+
+
+def rub_micros_from_text(value: str) -> int:
+    """A limit as a person types it (`"1 500,50"`, `"300.50"`) in micro-roubles.
+
+    Refused, never rounded: more than two decimals is a mistake the person
+    should see, not a sum quietly changed. `Decimal` alone would read an
+    exponent, a sign, full-width digits and underscores as numbers, and raise
+    `InvalidOperation` or `OverflowError` -- a 500 -- on NaN and Infinity, so it
+    is only reached once the text is plain ASCII digits within the ceiling.
+
+    Every refusal is a `ValueError` starting with "monthly budget must", which
+    the transport answers as `budget_invalid` (`app/api/errors.py`).
+    """
+
+    text = _typed_amount(value)
     if not text:
         raise ValueError("monthly budget must be a number of roubles")
-    try:
-        roubles = Decimal(text)
-    except InvalidOperation as exc:
-        raise ValueError("monthly budget must be a number of roubles") from exc
-    if roubles < 0:
+    if text.startswith("-") and _AMOUNT.fullmatch(text[1:]):
         raise ValueError("monthly budget must not be negative")
-    return int((roubles * MICRO).to_integral_value())
+    match = _AMOUNT.fullmatch(text)
+    if match is None:
+        raise ValueError("monthly budget must be a number of roubles, like 1500.50")
+    if len(match.group(2) or "") > BUDGET_FRACTION_DIGITS:
+        raise ValueError("monthly budget must have at most two decimal places")
+    roubles = Decimal(text)
+    if roubles > MAX_MONTHLY_BUDGET_RUB:
+        raise ValueError(f"monthly budget must not exceed {MAX_MONTHLY_BUDGET_RUB} roubles")
+    # Exact: at most 10 000 000 with two decimals, far inside Decimal's precision.
+    return int(roubles * MICRO)
+
+
+def fx_from_text(value: str) -> str:
+    """The USD -> RUB rate as the administrator types it, as canonical text.
+
+    Typed like money (`"92,5"` -> `"92.5"`), with the four decimals a central
+    bank quotes and a range no real rouble has left. The refusal keeps the
+    "monthly budget must" prefix: the rate exists only to measure a budget, and
+    `budget_invalid` is the code the console already maps for this form.
+    """
+
+    text = _typed_amount(value)
+    match = _AMOUNT.fullmatch(text)
+    if match is not None and len(match.group(2) or "") <= FX_FRACTION_DIGITS:
+        if FX_MIN_USD_RUB <= Decimal(text) <= FX_MAX_USD_RUB:
+            whole = match.group(1).lstrip("0") or "0"
+            fraction = match.group(2)
+            return f"{whole}.{fraction}" if fraction else whole
+    raise ValueError(
+        f"monthly budget must be measured with a rate from {FX_MIN_USD_RUB} to {FX_MAX_USD_RUB} "
+        "roubles per dollar, at most four decimals"
+    )
