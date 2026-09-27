@@ -49,6 +49,9 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   сборке нет); страницы `app/static/business/`, `privacy/` с английскими изданиями — строки таблицы
   `PAGES` в `scripts/build_frontend.py`, словарь `landing.i18n.js` (листовые `data-i18n`, в артефакт
   не выкладывается; ссылка на страницу сайта — с `data-localized-href`), `landing.js` без `app.js`.
+  Витрина канала модератора (`channel-showcase-v1`; «витрина» без уточнения — сайт администратора):
+  `app/channel_showcase.py` — годность, токен, адрес, выборка канала (таблица `surface_showcases`);
+  страница `app/static/c/` и `channel-showcase.js` без `app.js`, читает обе формы адреса.
   Прогресс длительных задач — `job_progress.py` (реестр в памяти, отчёт стадий из `_log_prompt`,
   `GET /api/moderation/jobs/*`); визуальные правила кабинета — `docs/design/material-guide.ru.md`.
 - Замки: `db.lock` — только база; `generation_lock` — каждый разговор с моделями (`@generating`,
@@ -94,6 +97,10 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   `tests/test_lock_contention.py` и `tests/test_surface_lock_contention.py`. Сетевой вызов под
   `@synchronized` — регрессия.
 - Учётные данные поверхностей — AES-GCM под `SURFACE_SECRET_KEY` из `.env` на ВМ; потеря ключа = ввод заново.
+- Токен витрины канала (`surface_showcases`) с R3 печатается в отправленных сообщениях MAX: смена
+  токена, выключение витрины, удаление канала, восстановление бэкапа или откат образа раньше R2 делают
+  такие ссылки «Витрина недоступна»; страница `/c/` читает обе формы адреса всегда, а после первой
+  отправленной ссылки пути `c/.htaccess` обязателен навсегда (`deployment-guide.ru.md` §13).
 - Схема v4 перестроила `weekly_summaries`: старый код на новой базе больше не пишет дайджест
   (`ON CONFLICT(week_key)` без уникальности недели). Откат — только восстановлением из pre-deploy
   бэкапа, порядок — `docs/deployment/deployment-guide.ru.md` §11.2.
