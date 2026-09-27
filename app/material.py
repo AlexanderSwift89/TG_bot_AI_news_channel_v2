@@ -230,6 +230,13 @@ MAX_MANUAL_BODY_CHARS = 20_000
 # cover, until the moderator clears it. The two image ones live in `app.covers`.
 TEXT_GUIDANCE_METADATA_KEY = "moderator_text_guidance"
 
+# `metadata_json` key of the rubric's vocabulary as it stood when the draft was
+# generated: a JSON list of strings, frozen next to `topic`, `topic_label` and
+# `topic_label_en`. A renamed topic is a new topic, so a draft can outlive its
+# rubric in the plan, and rewriting it still has to select sources by the words
+# it was written under (`app.topic_plan.topic_snapshot`).
+TOPIC_KEYWORDS_METADATA_KEY = "topic_keywords_json"
+
 # Ceiling for one free-text recommendation and for a hand-written image prompt.
 # The recommendation is repeated into every editor and author prompt of a review,
 # so an unbounded one multiplies across the whole loop; the image prompt is cut to

@@ -73,6 +73,7 @@ from app.material import (  # noqa: F401 -- MAX_MODERATOR_NOTE_CHARS and normali
     MAX_MANUAL_REVIEW_ROUNDS,
     MAX_MODERATOR_NOTE_CHARS,
     TEXT_GUIDANCE_METADATA_KEY,
+    TOPIC_KEYWORDS_METADATA_KEY,
     apply_note_metadata,
     clean_moderator_note,
     editorial_review_metadata,
@@ -108,6 +109,7 @@ from app.time_utils import (
     local_date_from_utc,
     utc_now_naive,
 )
+from app.topic_plan import TopicSnapshot
 from app.usage_tracking import (
     ACTOR_SCHEDULER,
     UsageRecord,
@@ -833,7 +835,15 @@ class AINewsService:
         persist_raw_items: bool = True,
         fallback_image_url: str | None = None,
         fallback_body_en: str | None = None,
+        topic_snapshot: TopicSnapshot | None = None,
     ) -> Draft:
+        """Write one draft from `raw_items` for `owner_account_id`'s desk.
+
+        `topic_snapshot` is the rubric of the draft a regeneration replaces: the
+        new version is written under the rubric the old one was written under
+        when the owner's plan no longer holds it (`ContentGenerator.pinned_topic`).
+        Without it the rubric is the plan's, as for every new day.
+        """
         from app.ingestion import normalize_items
 
         # Whose material this is. The administrator owns everything that has no
@@ -845,6 +855,9 @@ class AINewsService:
         # metadata keeps the quota it was actually built to.
         editorial = self.editorial_for(owner)
         resolved_topic = topic or self.resolve_topic_for_date(scheduled_post_date, owner)
+        if topic_snapshot is not None and topic_snapshot.slug != resolved_topic:
+            # A snapshot speaks for the rubric it names and for no other.
+            topic_snapshot = None
         normalized = unique_news_items(normalize_items(raw_items), by_title=True)
         if persist_raw_items:
             # The only database work before the models: the feed as fetched and
@@ -864,7 +877,22 @@ class AINewsService:
         # ledger names every request after the draft it is for, and a draft
         # that fails validation after the model answered is still a bill.
         draft_id = str(uuid.uuid4())
-        with self.owner_generation(owner), usage_owner(IMAGE_OWNER_DRAFT, draft_id):
+        with (
+            self.owner_generation(owner),
+            usage_owner(IMAGE_OWNER_DRAFT, draft_id),
+            self.generator.pinned_topic(topic_snapshot) as pinned,
+        ):
+            # The rubric this draft is written under, frozen into it below: the
+            # replaced draft's own when it was pinned, otherwise the owner's --
+            # read from their settings, not from the shared generator.
+            if pinned is not None:
+                topic_label_ru = pinned.label("ru")
+                topic_label_en = pinned.label("en")
+                topic_keywords = list(pinned.keywords)
+            else:
+                topic_label_ru = editorial.topic_label(resolved_topic)
+                topic_label_en = editorial.topic_label(resolved_topic, "en")
+                topic_keywords = editorial.topic_keywords(resolved_topic)
             self.generator.drain_prompt_logs()
             # Semantic selection ranks; it does not close the pool. A short LLM cut
             # (typical of GigaChat) used to become the only input to the language
@@ -903,8 +931,8 @@ class AINewsService:
             source_links = self.generator.translate_source_titles(source_links)
             body_en = self.generator.translate_to_en(
                 body,
-                topic_label=editorial.topic_label(resolved_topic),
-                topic_label_en=editorial.topic_label(resolved_topic, "en"),
+                topic_label=topic_label_ru,
+                topic_label_en=topic_label_en,
             )
             translation_error = self.generator.last_translation_error
             translation_inherited = False
@@ -940,8 +968,12 @@ class AINewsService:
 
         metadata = {
             "topic": resolved_topic,
-            "topic_label": editorial.topic_label(resolved_topic),
-            "topic_label_en": editorial.topic_label(resolved_topic, "en"),
+            "topic_label": topic_label_ru,
+            "topic_label_en": topic_label_en,
+            # The vocabulary joins the names in the snapshot: a renamed topic is
+            # a new topic, and a draft that outlives its rubric in the plan is
+            # still rewritten by the words it was selected by.
+            TOPIC_KEYWORDS_METADATA_KEY: json.dumps(topic_keywords, ensure_ascii=False),
             "topic_selection_reason": thematic_reason or "",
             "quota_fallback_reason": fallback_reason or "",
             # Snapshot, like `topic_label`: the moderator can change the quota later,

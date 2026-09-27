@@ -6,7 +6,8 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
@@ -83,7 +84,7 @@ from app.usage_tracking import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only; `topic_plan` imports this module
-    from app.topic_plan import TopicPlan
+    from app.topic_plan import TopicDefinition, TopicPlan, TopicSnapshot
 
 
 TOPIC_LABELS_RU = {
@@ -1083,6 +1084,36 @@ class ContentGenerator:
     def set_topic_catalogue(self, plan: "TopicPlan | None") -> None:
         """Apply the moderator's topic catalogue to labels and keyword selection."""
         self.topic_catalogue = plan
+
+    @contextmanager
+    def pinned_topic(self, snapshot: "TopicSnapshot | None") -> Iterator["TopicDefinition | None"]:
+        """Rewrite an existing draft under the rubric it was written under.
+
+        A renamed topic is a new topic, so the catalogue in force -- the owner's
+        plan, applied by `owner_generation` -- may no longer hold the draft's
+        rubric, or may hold another rubric under its slug. While the plan still
+        holds the same pair (slug, Russian name) nothing is pinned and the live
+        definition answers; otherwise the draft's snapshot answers for its slug
+        for the duration of the block (`app.topic_plan.draft_topic_definition`).
+
+        Yields the pinned definition, `None` when nothing was pinned. The
+        owner's catalogue is put back on the way out, also after an error, so a
+        pinned rubric never outlives the action it was pinned for.
+        """
+        # Imported here for the reason the types are: `app.topic_plan` reaches
+        # back into this module for the built-in label tables.
+        from app.topic_plan import draft_topic_definition, pin_topic
+
+        definition = draft_topic_definition(snapshot, self.topic_catalogue, self.settings)
+        if definition is None:
+            yield None
+            return
+        previous = self.topic_catalogue
+        self.topic_catalogue = pin_topic(previous, definition)
+        try:
+            yield definition
+        finally:
+            self.topic_catalogue = previous
 
     def set_generation_profile(self, profile: GenerationProfile | None) -> None:
         """Apply the moderator's model and parameter preset.
