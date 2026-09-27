@@ -648,6 +648,20 @@ def test_the_restore_script_ships_with_the_release_and_refuses_a_bad_backup() ->
     assert "SURFACE_SECRET_KEY" in script
 
 
+def test_every_operations_script_ships_to_the_vm() -> None:
+    """The guide runs `sudo python3 deploy/<script>` from /opt/signal-desk. A
+    script missing from the upload, or uploaded and never moved into `deploy/`,
+    is absent on the VM exactly when the operator is sent to it."""
+
+    workflow = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+    upload = workflow[workflow.index("scp -i"):workflow.index('"$YC_USER@$YC_HOST:/opt/signal-desk/"')]
+    scripts = sorted(path.name for path in (ROOT / "deploy").iterdir() if path.suffix in {".sh", ".py"})
+    assert {"db_counters.py", "ops_check.py", "restore-backend.sh"} <= set(scripts)
+    for name in scripts:
+        assert f"deploy/{name}" in upload, name
+        assert f"mv /opt/signal-desk/{name} /opt/signal-desk/deploy/{name}" in workflow, name
+
+
 def test_backups_are_compact_verified_and_kept_by_age() -> None:
     script = (ROOT / "deploy" / "backup-backend.sh").read_text(encoding="utf-8")
     deploy = (ROOT / "deploy" / "deploy-backend.sh").read_text(encoding="utf-8")

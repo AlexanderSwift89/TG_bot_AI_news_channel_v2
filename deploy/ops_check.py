@@ -1,0 +1,457 @@
+"""A read-only daily check of the production service, one line per finding.
+
+The owner asked for operational checks during the first weeks after a release,
+and the checks that matter were scattered over the guide as separate commands
+(`docs/deployment/deployment-guide.ru.md`, «Проверки в эксплуатации»). This
+runs them together on the VM, from /opt/signal-desk:
+
+    sudo python3 deploy/ops_check.py --logs
+
+Every line starts with OK, ATTENTION or INFO. Exit code 0 -- nothing needs
+attention; 1 -- at least one ATTENTION; 2 -- the command itself was wrong
+(no database, an empty file, a timezone that does not exist).
+
+It never writes: the database is opened with `mode=ro`, `.deploy.env` is read
+as text and never sourced (a line in it is data, not a command), and the only
+process it starts is `docker compose logs`, when `--logs` asks for it.
+
+Standard library only, and nothing from `app`: like `db_counters.py`, it is
+uploaded to the VM with the other operations scripts and run by the host's
+`python3`. The rules it repeats from the application (the weekday calendar of
+`app/calendar_logic.py`, the states of `app/surface_service.py`, the event
+names of `app/security_audit.py`) are repeated on purpose and pinned by
+`tests/test_ops_check.py`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sqlite3
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import NamedTuple
+
+try:  # the host's python3 has zoneinfo from 3.9 on; the IANA data is the OS's
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+except ImportError:  # pragma: no cover - python older than 3.9
+    ZoneInfo = None  # type: ignore[assignment,misc]
+    ZoneInfoNotFoundError = KeyError  # type: ignore[assignment,misc]
+
+OK, ATTENTION, INFO = "OK", "ATTENTION", "INFO"
+
+HTTP_TIMEOUT_SECONDS = 10
+LOGS_TIMEOUT_SECONDS = 120
+# A dispatch holds a claim for seconds; `SURFACE_CLAIM_LEASE_SECONDS` hands an
+# abandoned one back as failed. A claim this old means the dispatcher itself
+# stopped before it could do that.
+STALE_CLAIM_MINUTES = 30
+# The nightly timer runs at 02:30 UTC; two hours of slack over a day.
+NIGHTLY_MAX_AGE_HOURS = 26
+# Failed sign-ins and refused registrations in the window above which someone
+# is probably guessing, not mistyping. The throttle stops each source; this is
+# about the whole picture.
+NOISY_EVENTS_THRESHOLD = 50
+SECURITY_TOP = 20
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+_BACKUP = re.compile(r"service-(\d{8}T\d{6}Z)-(.+)\.sqlite3")
+_HOST = re.compile(r"[A-Za-z0-9.-]+(:\d{1,5})?")
+_LOG_PATTERNS = (("Traceback", "Traceback"), ("ERROR", "ERROR"), ("HTTP 500", " 500 "))
+
+
+class Finding(NamedTuple):
+    level: str
+    section: str
+    text: str
+
+    def line(self) -> str:
+        return f"{self.level:<9} {self.section}: {self.text}"
+
+
+class UsageError(Exception):
+    """A mistake in the command rather than in the service: a message, exit 2."""
+
+
+# -- helpers -------------------------------------------------------------------
+
+
+def env_value(text: str, key: str) -> str | None:
+    """The value of `key` in dotenv text, the last one winning, as docker compose reads it.
+
+    Lines are split on the first `=` and nothing else is done to them: no
+    `$(...)`, no `${VAR}`, no quotes other than one matching pair around the
+    whole value. The file is data; sourcing it would run whatever is in it.
+    """
+
+    found = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        name, separator, value = line.partition("=")
+        if not separator or name.strip() != key:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        found = value
+    return found
+
+
+def _fetch_json(url: str, timeout: float) -> tuple[int, object]:
+    """Status and parsed body of a GET. Proxies from the environment are ignored:
+    the check is of the service, not of whatever proxy the shell happens to have."""
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    request = urllib.request.Request(url, headers={"User-Agent": "ai-news-desk-ops-check"})
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            return response.status, json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        return exc.code, None
+
+
+def _naive_utc(moment: datetime) -> str:
+    """The schema's timestamps: naive UTC ISO strings (`app/time_utils.py`)."""
+
+    return moment.astimezone(timezone.utc).replace(tzinfo=None).isoformat()
+
+
+def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
+    row = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone()
+    return row is not None
+
+
+def _hours(delta: timedelta) -> str:
+    return f"{delta.total_seconds() / 3600:.1f} h"
+
+
+def previous_weekday(today: date) -> date:
+    """The last Monday-to-Friday day before `today`: the calendar skips Saturday
+    and Sunday (`app/calendar_logic.day_decision`), so on Monday it is Friday."""
+
+    day = today - timedelta(days=1)
+    while day.weekday() >= 5:
+        day -= timedelta(days=1)
+    return day
+
+
+# -- sections ------------------------------------------------------------------
+
+
+def check_readyz(api_url: str | None, api_problem: str | None) -> list[Finding]:
+    if api_url is None:
+        return [Finding(ATTENTION, "readyz", f"{api_problem}; readyz was not checked (pass --api-url)")]
+    url = api_url.rstrip("/") + "/readyz"
+    try:
+        status, body = _fetch_json(url, HTTP_TIMEOUT_SECONDS)
+    except (urllib.error.URLError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        return [Finding(ATTENTION, "readyz", f"{url} is unreachable: {reason}")]
+    except ValueError as exc:
+        return [Finding(ATTENTION, "readyz", f"{url} answered something that is not JSON: {exc}")]
+    if status != 200 or not isinstance(body, dict):
+        return [Finding(ATTENTION, "readyz", f"{url} answered HTTP {status}, not the readiness JSON")]
+    findings = []
+    if body.get("status") != "ok":
+        findings.append(Finding(ATTENTION, "readyz", f"status is {body.get('status')!r}, not 'ok'"))
+    jobs = body.get("jobs") if isinstance(body.get("jobs"), dict) else {}
+    if not jobs:
+        findings.append(Finding(ATTENTION, "readyz", "no background jobs reported: the scheduler is not running"))
+    for name, marks in sorted(jobs.items()):
+        error = marks.get("last_error") if isinstance(marks, dict) else "no marks"
+        if error:
+            finished = marks.get("last_finished_at") if isinstance(marks, dict) else None
+            findings.append(Finding(ATTENTION, "readyz", f"job {name} failed its last turn (finished {finished}): {error}"))
+    if not findings:
+        findings.append(Finding(OK, "readyz", f"status ok, no job errors ({', '.join(sorted(jobs))})"))
+    return findings
+
+
+def check_publication(conn: sqlite3.Connection, today: date) -> list[Finding]:
+    if not _table_exists(conn, "published_posts"):
+        return [Finding(ATTENTION, "publication", "no published_posts table")]
+    row = conn.execute(
+        "SELECT post_date, created_at FROM published_posts ORDER BY post_date DESC, created_at DESC LIMIT 1"
+    ).fetchone()
+    expected = previous_weekday(today)
+    if row is None:
+        return [Finding(ATTENTION, "publication", "nothing has been published yet")]
+    post_date, created_at = row
+    text = f"latest post_date {post_date}, published {created_at} UTC"
+    if str(post_date) < expected.isoformat():
+        return [Finding(
+            ATTENTION, "publication",
+            f"{text}: older than the previous weekday {expected} ({WEEKDAYS[expected.weekday()]}); "
+            "posts go out Monday to Friday",
+        )]
+    return [Finding(INFO, "publication", f"{text}; the previous weekday {expected} is covered")]
+
+
+def check_channels(conn: sqlite3.Connection, now: datetime) -> list[Finding]:
+    if not _table_exists(conn, "surface_publications"):
+        return [Finding(INFO, "channels", "no surface_publications table")]
+    counts = conn.execute(
+        "SELECT state, COUNT(*) FROM surface_publications GROUP BY state ORDER BY state"
+    ).fetchall()
+    findings = [Finding(
+        INFO, "channels",
+        "publications by state: " + (", ".join(f"{state} {count}" for state, count in counts) or "none yet"),
+    )]
+    failed = conn.execute(
+        "SELECT COUNT(*) FROM surface_publications WHERE state = 'failed'"
+    ).fetchone()[0]
+    if failed:
+        newest = conn.execute(
+            "SELECT surface_id, entity_kind, entity_key, updated_at, last_error FROM surface_publications "
+            "WHERE state = 'failed' ORDER BY updated_at DESC LIMIT 1"
+        ).fetchone()
+        surface_id, kind, key, updated_at, error = newest
+        findings.append(Finding(
+            ATTENTION, "channels",
+            f"{failed} failed publication(s); newest {surface_id} {kind} {key} at {updated_at}: {error}",
+        ))
+    cutoff = _naive_utc(now - timedelta(minutes=STALE_CLAIM_MINUTES))
+    stale = conn.execute(
+        "SELECT COUNT(*), MIN(claimed_at) FROM surface_publications "
+        "WHERE state = 'claimed' AND claimed_at IS NOT NULL AND claimed_at <= ?",
+        (cutoff,),
+    ).fetchone()
+    if stale[0]:
+        findings.append(Finding(
+            ATTENTION, "channels",
+            f"{stale[0]} claimed publication(s) older than {STALE_CLAIM_MINUTES} min (oldest claimed_at {stale[1]}): "
+            "the dispatch never came home",
+        ))
+    return findings
+
+
+def check_security(conn: sqlite3.Connection, now: datetime, since_hours: int) -> list[Finding]:
+    if not _table_exists(conn, "security_events"):
+        return [Finding(INFO, "security", "no security_events table")]
+    since = _naive_utc(now - timedelta(hours=since_hours))
+    rows = conn.execute(
+        "SELECT event_type, outcome, COUNT(*) FROM security_events WHERE created_at >= ? "
+        "GROUP BY event_type, outcome ORDER BY COUNT(*) DESC, event_type, outcome",
+        (since,),
+    ).fetchall()
+    total = sum(count for _, _, count in rows)
+    by_type: dict[str, int] = {}
+    for event_type, _, count in rows:
+        by_type[event_type] = by_type.get(event_type, 0) + count
+    denied_registrations = sum(
+        count for event_type, outcome, count in rows if event_type == "account_registered" and outcome == "denied"
+    )
+
+    findings = [Finding(INFO, "security", f"{total} events in the last {since_hours} h")]
+    findings += [
+        Finding(INFO, "security", f"{event_type}/{outcome} {count}") for event_type, outcome, count in rows[:SECURITY_TOP]
+    ]
+    findings.append(Finding(
+        INFO, "security",
+        f"password_reset_requested {by_type.get('password_reset_requested', 0)}, "
+        f"password_reset_completed {by_type.get('password_reset_completed', 0)} "
+        "(both stay 0 while PASSWORD_RESET_ENABLED is off)",
+    ))
+    if by_type.get("email_send_failed", 0):
+        findings.append(Finding(
+            ATTENTION, "security", f"email_send_failed {by_type['email_send_failed']}: mail did not leave the service"
+        ))
+    if by_type.get("login_failed", 0) > NOISY_EVENTS_THRESHOLD:
+        findings.append(Finding(
+            ATTENTION, "security",
+            f"login_failed {by_type['login_failed']} in {since_hours} h (more than {NOISY_EVENTS_THRESHOLD})",
+        ))
+    if denied_registrations > NOISY_EVENTS_THRESHOLD:
+        findings.append(Finding(
+            ATTENTION, "security",
+            f"account_registered/denied {denied_registrations} in {since_hours} h (more than {NOISY_EVENTS_THRESHOLD})",
+        ))
+    return findings
+
+
+def check_leads(conn: sqlite3.Connection, now: datetime, since_hours: int) -> list[Finding]:
+    if not _table_exists(conn, "leads"):
+        return [Finding(INFO, "leads", "no leads table")]
+    total = conn.execute("SELECT COUNT(*) FROM leads").fetchone()[0]
+    recent = conn.execute(
+        "SELECT COUNT(*) FROM leads WHERE created_at >= ?", (_naive_utc(now - timedelta(hours=since_hours)),)
+    ).fetchone()[0]
+    return [Finding(INFO, "leads", f"{total} in total, {recent} in the last {since_hours} h")]
+
+
+def check_backups(directory: Path, now: datetime) -> list[Finding]:
+    if not directory.is_dir():
+        return [Finding(ATTENTION, "backups", f"no backup directory {directory}")]
+    newest: dict[str, tuple[str, str]] = {}
+    for item in directory.iterdir():
+        match = _BACKUP.fullmatch(item.name)
+        if match is None:
+            continue
+        stamp, label = match.groups()
+        if label not in newest or stamp > newest[label][0]:
+            newest[label] = (stamp, item.name)
+
+    def age(stamp: str) -> timedelta:
+        return now - datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+
+    findings = []
+    if "nightly" not in newest:
+        findings.append(Finding(ATTENTION, "backups", f"no nightly backup in {directory}"))
+    else:
+        stamp, name = newest["nightly"]
+        if age(stamp) > timedelta(hours=NIGHTLY_MAX_AGE_HOURS):
+            findings.append(Finding(
+                ATTENTION, "backups",
+                f"newest nightly {name} is {_hours(age(stamp))} old (more than {NIGHTLY_MAX_AGE_HOURS} h)",
+            ))
+        else:
+            findings.append(Finding(OK, "backups", f"newest nightly {name}, {_hours(age(stamp))} old"))
+    if "pre-deploy" in newest:
+        stamp, name = newest["pre-deploy"]
+        findings.append(Finding(INFO, "backups", f"newest pre-deploy {name}, {_hours(age(stamp))} old"))
+    else:
+        findings.append(Finding(INFO, "backups", "no pre-deploy backup"))
+    return findings
+
+
+def check_integrity(conn: sqlite3.Connection) -> list[Finding]:
+    verdict = conn.execute("PRAGMA quick_check").fetchone()[0]
+    if verdict == "ok":
+        return [Finding(OK, "integrity", "quick_check ok")]
+    return [Finding(ATTENTION, "integrity", f"quick_check: {verdict}")]
+
+
+def check_logs(since_hours: int) -> list[Finding]:
+    command = [
+        "docker", "compose", "--env-file", ".release.env", "-f", "compose.production.yml",
+        "logs", "--no-color", "--since", f"{since_hours}h", "api",
+    ]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=LOGS_TIMEOUT_SECONDS, check=False)
+    except FileNotFoundError:
+        return [Finding(INFO, "logs", "skipped: docker is not installed here")]
+    except subprocess.TimeoutExpired:
+        return [Finding(ATTENTION, "logs", f"docker compose logs did not finish in {LOGS_TIMEOUT_SECONDS} s")]
+    if result.returncode != 0:
+        reason = (result.stderr or "").strip().splitlines()
+        return [Finding(
+            ATTENTION, "logs",
+            f"docker compose logs failed (exit {result.returncode}): {reason[0] if reason else 'no message'}",
+        )]
+    lines = (result.stdout or "").splitlines()
+    counts = [(title, sum(1 for line in lines if needle in line)) for title, needle in _LOG_PATTERNS]
+    if not any(count for _, count in counts):
+        return [Finding(OK, "logs", f"no Traceback, ERROR or HTTP 500 lines in the last {since_hours} h")]
+    summary = ", ".join(f"{count} {title}" for title, count in counts)
+    return [Finding(
+        ATTENTION, "logs",
+        f"{summary} lines in the last {since_hours} h; read them with: docker compose --env-file .release.env "
+        f"-f compose.production.yml logs --since {since_hours}h api | grep -E 'Traceback|ERROR| 500 '",
+    )]
+
+
+# -- command -------------------------------------------------------------------
+
+
+def _api_url(args: argparse.Namespace) -> tuple[str | None, str | None]:
+    """The API origin and, when there is none, why."""
+
+    if args.api_url:
+        return args.api_url, None
+    env_file = Path(args.env_file)
+    try:
+        text = env_file.read_text(encoding="utf-8")
+    except OSError as exc:
+        return None, f"cannot read {env_file}: {exc.strerror or exc}"
+    domain = env_value(text, "API_DOMAIN")
+    if not domain:
+        return None, f"no API_DOMAIN in {env_file}"
+    if _HOST.fullmatch(domain) is None:
+        return None, f"API_DOMAIN in {env_file} is not a host name: {domain!r}"
+    return f"https://{domain}", None
+
+
+def _open_read_only(path: Path) -> sqlite3.Connection:
+    if not path.is_file():
+        raise UsageError(f"no such database: {str(path)!r}")
+    if path.stat().st_size == 0:
+        raise UsageError(f"{path} is an empty file, not a SQLite database")
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        conn.execute("PRAGMA schema_version").fetchone()
+    except sqlite3.Error as exc:
+        raise UsageError(f"{path} is not a readable SQLite database: {exc}") from exc
+    return conn
+
+
+def _timezone(name: str):
+    if ZoneInfo is None:  # pragma: no cover - python older than 3.9
+        raise UsageError("this python has no zoneinfo; run with python3.9 or newer")
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise UsageError(f"unknown timezone {name!r}: {exc}") from exc
+
+
+def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--database", default="data/service.sqlite3", help="the live SQLite file; opened read-only")
+    parser.add_argument("--backups", default="data/backups", help="the backup directory")
+    parser.add_argument("--api-url", default=None, help="the API origin, e.g. https://api.ainewsdesk.ru")
+    parser.add_argument(
+        "--env-file",
+        default=".deploy.env",
+        help="where API_DOMAIN is read when --api-url is not given; read as text, never sourced",
+    )
+    parser.add_argument("--since-hours", type=int, default=24, help="the window of the journal and the logs")
+    parser.add_argument("--timezone", default="Europe/Moscow", help="the service's TIMEZONE, for the publication calendar")
+    parser.add_argument("--logs", action="store_true", help="also count Traceback/ERROR/500 lines of the api container")
+    args = parser.parse_args(argv)
+    if args.since_hours <= 0:
+        parser.error("--since-hours must be positive")
+
+    moment = now if now is not None else datetime.now(timezone.utc)
+    try:
+        today = moment.astimezone(_timezone(args.timezone)).date()
+        conn = _open_read_only(Path(args.database))
+    except UsageError as refusal:
+        print(refusal, file=sys.stderr)
+        return 2
+
+    findings: list[Finding] = []
+    try:
+        findings += check_readyz(*_api_url(args))
+        findings += check_publication(conn, today)
+        findings += check_channels(conn, moment)
+        findings += check_security(conn, moment, args.since_hours)
+        findings += check_leads(conn, moment, args.since_hours)
+        findings += check_backups(Path(args.backups), moment)
+        findings += check_integrity(conn)
+    finally:
+        conn.close()
+    if args.logs:
+        findings += check_logs(args.since_hours)
+    else:
+        findings.append(Finding(INFO, "logs", "not read (pass --logs)"))
+
+    for finding in findings:
+        print(finding.line())
+    attention = sum(1 for finding in findings if finding.level == ATTENTION)
+    if attention:
+        print(Finding(ATTENTION, "summary", f"{attention} finding(s) need attention").line())
+        return 1
+    print(Finding(OK, "summary", "nothing needs attention").line())
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover - entry point
+    raise SystemExit(main())
