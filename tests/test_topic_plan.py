@@ -427,6 +427,12 @@ TOPIC_I18N_KEYS = (
     "topics.slugReserved",
     "topics.slugDuplicate",
     "topics.slugFixFirst",
+    # A desk that starts empty (OR-5, `moderator-empty-topic-plan-v1`).
+    "topics.template",
+    "topics.templateConfirm",
+    "topics.templateFilled",
+    "topics.hintEmpty",
+    "topics.storedError",
 )
 
 
@@ -668,13 +674,16 @@ globalThis.document = { createElement: el };
 """
 
 
-def _topic_rows_harness() -> str:
+def _topic_rows_harness(plan: dict | None = None) -> str:
     """The shipped topic-plan functions from `topicRowLabel` to `loadTopicPlan`,
-    over the fake DOM, signed in as the owner of one plan."""
+    over the fake DOM, signed in as the owner of one plan (`plan`, or the
+    administrator's two topics). `window.confirm` answers `confirmAnswer`
+    and counts its calls in `confirmCalls`; `apiFetch` does not exist, so a
+    function that sends anything fails the test."""
 
     script = fe.script()
     weekdays = [{"weekday": day, "label": f"day{day}"} for day in range(6)]
-    plan = {
+    plan = plan or {
         "is_custom": False,
         "topics": [
             {"slug": "ai_in_business", "label_ru": "ИИ в бизнесе", "label_en": "AI in business", "keywords": ["бизнес"]},
@@ -692,10 +701,14 @@ def _topic_rows_harness() -> str:
         + "let topicsSaveInFlight = false;\n"
         + "let topicPlanMeta = null;\n"
         + "function ownerScopeIsAll() { return false; }\n"
-        + "function showToast() {}\n"
+        + "const toasts = [];\n"
+        + "function showToast(text, kind) { toasts.push([text, kind]); }\n"
+        + "let confirmAnswer = true, confirmCalls = 0;\n"
+        + "globalThis.window = { confirm() { confirmCalls += 1; return confirmAnswer; } };\n"
         + "function dateLocale() { return 'ru-RU'; }\n"
         + "const topicsRows = el('div'), topicsSchedule = el('div'), topicsHint = el('p');\n"
         + "const addTopicBtn = el('button'), saveTopicsBtn = el('button'), resetTopicsBtn = el('button');\n"
+        + "const templateTopicsBtn = el('button');\n"
         + fe.function_body(script, "const FIELD_LIMITS", "const CONSOLE_LOGIN_PATTERN")
         + "let topicPlanDraft = null;\n"
         + fe.function_body(script, "const SLUG_TRANSLIT", "async function loadTopicPlan(")
@@ -763,3 +776,179 @@ console.log(JSON.stringify(seen));
     assert restored["slug"] == "ai_in_business"
     assert restored["schedule"] == seen["initial"]["schedule"]
     assert restored["changed"] is False
+
+
+# --- A desk that starts empty (OR-5, `moderator-empty-topic-plan-v1`) ----------------
+
+_WEEKDAYS = [{"weekday": day, "label": f"day{day}"} for day in range(5)]
+_TEMPLATE = {
+    "version": 1,
+    "topics": [
+        {"slug": "llm_and_agents", "label_ru": "LLM и агенты", "label_en": "LLM and agents", "keywords": ["llm"]},
+        {"slug": "ai_in_business", "label_ru": "ИИ в бизнесе", "label_en": "AI in business", "keywords": ["бизнес"]},
+    ],
+    "schedule": {"0": "llm_and_agents", "1": "ai_in_business", "2": "llm_and_agents", "3": "ai_in_business", "4": "ai_in_business"},
+}
+
+
+def _empty_desk(**overrides) -> dict:
+    """What `GET /api/moderation/topics` answers a moderator who saved nothing."""
+
+    return {
+        "version": 1,
+        "topics": [],
+        "schedule": {},
+        "is_custom": False,
+        "updated_at": None,
+        "updated_by": None,
+        "weekdays": _WEEKDAYS,
+        "weekdays_en": _WEEKDAYS,
+        "default_source": "empty",
+        "template": _TEMPLATE,
+        "plan_error": None,
+        **overrides,
+    }
+
+
+def test_the_template_fills_an_empty_form_and_sends_nothing() -> None:
+    script = _topic_rows_harness(_empty_desk()) + """
+fillTopicsFromTemplate();
+console.log(JSON.stringify({
+  rows: topicPlanDraft.topics.map((row) => [row.slug, row.label_ru, row.keywords, row.saved_slug]),
+  schedule: topicPlanDraft.schedule,
+  confirmCalls,
+  toasts,
+  cards: topicsRows.children.length,
+}));
+"""
+
+    seen = json.loads(fe.run_node(script, timeout=NODE_TIMEOUT))
+
+    # Every template topic is a new row of the form; none counts as saved.
+    assert seen["rows"] == [
+        ["llm_and_agents", "LLM и агенты", ["llm"], ""],
+        ["ai_in_business", "ИИ в бизнесе", ["бизнес"], ""],
+    ]
+    assert seen["schedule"] == {"0": "llm_and_agents", "1": "ai_in_business", "2": "llm_and_agents", "3": "ai_in_business", "4": "ai_in_business"}
+    # An empty form has nothing to lose, so nobody is asked.
+    assert seen["confirmCalls"] == 0
+    assert seen["toasts"] == [["topics.templateFilled", "success"]]
+    assert seen["cards"] == 2
+
+
+@pytest.mark.parametrize("answer", [False, True])
+def test_the_template_asks_before_replacing_rows_in_the_form(answer: bool) -> None:
+    script = _topic_rows_harness(_empty_desk()) + f"""
+addTopicRow();
+topicPlanDraft.topics[0].label_ru = "Своя тема";
+confirmAnswer = {json.dumps(answer)};
+fillTopicsFromTemplate();
+console.log(JSON.stringify({{
+  labels: topicPlanDraft.topics.map((row) => row.label_ru),
+  confirmCalls,
+}}));
+"""
+
+    seen = json.loads(fe.run_node(script, timeout=NODE_TIMEOUT))
+
+    assert seen["confirmCalls"] == 1
+    if answer:
+        assert seen["labels"] == ["LLM и агенты", "ИИ в бизнесе"]
+    else:
+        assert seen["labels"] == ["Своя тема"]
+
+
+@pytest.mark.parametrize(
+    ("source", "template_hidden", "reset_hidden"),
+    [("empty", False, True), ("configuration", True, False)],
+)
+def test_one_of_template_and_reset_is_offered(source: str, template_hidden: bool, reset_hidden: bool) -> None:
+    """A desk that starts empty takes the template; a desk whose default is the
+    configuration can go back to it. Never both."""
+
+    script = _topic_rows_harness(_empty_desk(default_source=source)) + """
+console.log(JSON.stringify({
+  template: templateTopicsBtn.classList.contains("hidden"),
+  reset: resetTopicsBtn.classList.contains("hidden"),
+  templateDisabled: templateTopicsBtn.disabled,
+}));
+"""
+
+    seen = json.loads(fe.run_node(script, timeout=NODE_TIMEOUT))
+
+    assert seen == {"template": template_hidden, "reset": reset_hidden, "templateDisabled": False}
+
+
+def test_an_unloaded_plan_offers_neither_template_nor_reset() -> None:
+    script = _topic_rows_harness(_empty_desk()) + """
+adoptTopicPlan(null);
+console.log(JSON.stringify({
+  template: templateTopicsBtn.classList.contains("hidden"),
+  reset: resetTopicsBtn.classList.contains("hidden"),
+}));
+"""
+
+    assert json.loads(fe.run_node(script, timeout=NODE_TIMEOUT)) == {"template": True, "reset": True}
+
+
+def test_the_hint_of_an_empty_desk_and_of_an_unreadable_plan() -> None:
+    script = _topic_rows_harness(_empty_desk()) + """
+const empty = topicsHint.textContent;
+adoptTopicPlan({ ...topicPlanMeta, default_source: "configuration", topics: [] });
+const configured = topicsHint.textContent;
+adoptTopicPlan({ ...topicPlanMeta, is_custom: true, updated_by: "moderator:new.editor", updated_at: "2026-09-27T10:00:00", plan_error: "сохранённый план пуст" });
+const broken = topicsHint.textContent;
+console.log(JSON.stringify({ empty, configured, broken, emptyRows: topicsRows.children[0].textContent }));
+"""
+
+    seen = json.loads(fe.run_node(script, timeout=NODE_TIMEOUT))
+
+    assert seen["empty"] == "topics.hintEmpty"
+    assert seen["configured"] == "topics.hintDefault"
+    assert seen["broken"].startswith('topics.storedError {"detail":"сохранённый план пуст"} topics.hintCustom')
+    assert seen["emptyRows"] == "topics.empty"
+
+
+def test_the_last_unsaved_topic_of_an_empty_desk_can_be_removed() -> None:
+    """A moderator who pressed «Добавить тему» on an empty desk by mistake gets
+    the empty form back. A saved plan still keeps one topic."""
+
+    script = _topic_rows_harness(_empty_desk()) + """
+addTopicRow();
+removeTopicRow(topicPlanDraft.topics[0]);
+const onEmptyDesk = { rows: topicPlanDraft.topics.length, schedule: topicPlanDraft.schedule, toasts: toasts.slice() };
+adoptTopicPlan({
+  ..._saved,
+});
+removeTopicRow(topicPlanDraft.topics[0]);
+console.log(JSON.stringify({ onEmptyDesk, savedRows: topicPlanDraft.topics.length, toasts }));
+""".replace(
+        "..._saved,",
+        "..." + json.dumps(
+            _empty_desk(
+                is_custom=True,
+                topics=[_TEMPLATE["topics"][0]],
+                schedule={str(day): "llm_and_agents" for day in range(5)},
+            ),
+            ensure_ascii=False,
+        ) + ",",
+    )
+
+    seen = json.loads(fe.run_node(script, timeout=NODE_TIMEOUT))
+
+    assert seen["onEmptyDesk"] == {"rows": 0, "schedule": {}, "toasts": []}
+    assert seen["savedRows"] == 1
+    assert seen["toasts"][-1] == ["topics.removeLast", "error"]
+
+
+def test_the_template_button_is_wired_and_translated() -> None:
+    html = _index_html()
+
+    assert 'id="templateTopicsBtn"' in html
+    assert 'templateTopicsBtn.addEventListener("click", () => fillTopicsFromTemplate());' in html
+    for language in ("ru", "en"):
+        block = _i18n_block(html, language)
+        empty = re.search(r'"topics\.empty": "([^"]*)"', block)
+        assert empty is not None
+        # The empty catalogue says where topics come from on a desk that has none.
+        assert ("шаблон" in empty.group(1)) if language == "ru" else ("template" in empty.group(1))

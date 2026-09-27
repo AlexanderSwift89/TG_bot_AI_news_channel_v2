@@ -73,6 +73,8 @@ def test_the_forms_that_need_one_owner_are_marked_in_the_markup() -> None:
         # plan as much as saving it does (OR-4, OR-6).
         'id="addTopicBtn" type="button" data-owner-single',
         'id="resetTopicsBtn" type="button" data-owner-single',
+        # Filling the form from the template edits one owner's plan too (OR-5).
+        'id="templateTopicsBtn" type="button" data-owner-single',
     ):
         assert anchor in markup, anchor
     # The publication-time, quota and provider panels say it in their own
