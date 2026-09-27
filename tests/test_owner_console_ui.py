@@ -66,6 +66,10 @@ def test_the_forms_that_need_one_owner_are_marked_in_the_markup() -> None:
         'id="deskProvidersPanel" data-owner-single',
         'id="generateDraftBtn" type="button" data-owner-single',
         'id="saveTopicsBtn" type="button" data-owner-single',
+        # Adding a topic and restoring the configuration change one owner's
+        # plan as much as saving it does (OR-4, OR-6).
+        'id="addTopicBtn" type="button" data-owner-single',
+        'id="resetTopicsBtn" type="button" data-owner-single',
     ):
         assert anchor in markup, anchor
     # The publication-time, quota and provider panels say it in their own
@@ -640,6 +644,26 @@ def test_the_topics_card_is_gated_by_the_same_rule() -> None:
     hint = fe.function_body(script, "function renderTopicsHint(", "function renderTopicPlan(")
     assert 't("owner.singleOnly")' in hint
     assert hint.index("topics.authRequired") < hint.index("owner.singleOnly") < hint.index("topics.loadFailed")
+
+
+def test_the_topic_plan_is_edited_for_one_owner_only() -> None:
+    """The markup switches the plan's buttons off under the overview at once;
+    the same rule, run under node, keeps `renderTopicPlan` from switching them
+    back on."""
+
+    editable = fe.function_body(fe.script(), "function topicsEditable(", "function buildTopicField(")
+    script = _harness(is_admin=True, scope="all") + "let topicsSaveInFlight = false;\n" + editable + """
+const overview = topicsEditable();
+ownerScope = "acc-42";
+const oneOwner = topicsEditable();
+console.log(JSON.stringify({ overview, oneOwner }));
+"""
+
+    assert json.loads(fe.run_node(script)) == {"overview": False, "oneOwner": True}
+    markup = fe.index()
+    for button in ("addTopicBtn", "saveTopicsBtn", "resetTopicsBtn"):
+        tag = markup[markup.index(f'id="{button}"') : markup.index(">", markup.index(f'id="{button}"'))]
+        assert "data-owner-single" in tag, button
 
 
 def test_a_language_switch_redraws_the_overview_lines() -> None:

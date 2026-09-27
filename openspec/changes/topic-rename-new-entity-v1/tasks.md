@@ -27,7 +27,7 @@
       идентификатор; регистр и пробелы названия идентификатор не меняют.
       Проверка: `tests/test_topic_plan.py`, `tests/test_bilingual_ui.py`,
       `tests/test_material_console_gates.py`.
-- [ ] T5. `data-owner-single` на кнопках плана тем (гейтинг — change
+- [x] T5. `data-owner-single` на кнопках плана тем (гейтинг — change
       `admin-rights-owner-overview-v1`). Проверка: `tests/test_owner_console_ui.py`.
 
 ## Документы
