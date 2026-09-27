@@ -2125,6 +2125,13 @@ function applyOwnerScopeToForms() {
   });
 }
 
+// Whose desk the selector offers: an active account with the moderator role.
+function ownerAccountsFrom(items) {
+  return (Array.isArray(items) ? items : []).filter(
+    (item) => item.role === "moderator" && item.status === "active",
+  );
+}
+
 async function loadOwnerAccounts() {
   if (!isAdmin) {
     ownerAccounts = [];
@@ -2132,12 +2139,26 @@ async function loadOwnerAccounts() {
   }
   try {
     const payload = await apiFetch("/api/admin/accounts");
-    ownerAccounts = (payload.items || []).filter(
-      (item) => item.role === "moderator" && item.status === "active",
-    );
+    ownerAccounts = ownerAccountsFrom(payload.items);
   } catch (_) {
     // The selector is a convenience; a failed list must not stop the console.
-    ownerAccounts = [];
+    // Nor may it switch the desk on screen: the previous list stays, so the
+    // moderator being viewed is not dropped for a request that failed.
+  }
+}
+
+// «Пользователи» changes who belongs in the selector: a grant adds a
+// moderator, a revoke or a disable removes one. The list the action has just
+// loaded is reused, and the views reload only when the desk on screen has
+// left it -- then `renderOwnerSelect` falls back to the administrator's own.
+async function refreshOwnerAccounts(items) {
+  if (!isAdmin) return;
+  const before = ownerScope;
+  ownerAccounts = ownerAccountsFrom(items);
+  renderOwnerSelect();
+  if (ownerScope !== before) {
+    applyOwnerScopeToForms();
+    await reloadOwnedViews();
   }
 }
 
@@ -5248,12 +5269,14 @@ async function loadAdminAccounts() {
     adminAccountList = Array.isArray(data.items) ? data.items : [];
     adminAccountRoles = Array.isArray(data.roles) ? data.roles : [];
     renderAdminAccounts();
+    return true;
   } catch (error) {
     adminAccountList = [];
     renderAdminAccounts();
     // The failure used to be swallowed, so an unreachable service and an empty
     // service looked exactly alike in the one panel that grants access.
     adminAccountsHint.textContent = t("security.loadFailed", { detail: error.message });
+    return false;
   }
 }
 
@@ -5497,7 +5520,10 @@ async function adminAction(request, successKey, extra) {
   try {
     const result = await request();
     showToast(t(successKey, extra ? extra(result) : undefined), "success");
-    await loadAdminAccounts();
+    // A role or a status change moves somebody in or out of the owner
+    // selector. Only a list that did load is passed on: an empty one after a
+    // failure would read as "every moderator is gone".
+    if (await loadAdminAccounts()) await refreshOwnerAccounts(adminAccountList);
     await loadSecuritySessions();
   } catch (error) {
     showToast(t("admin.actionFailed", { detail: error.message }), "error");

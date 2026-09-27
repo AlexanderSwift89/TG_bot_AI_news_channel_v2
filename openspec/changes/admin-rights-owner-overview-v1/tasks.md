@@ -22,7 +22,7 @@
       «Включить» у `self_registered_unverified`; ключи `admin.makeModerator`, `admin.makeGuest`,
       `admin.roleChanged` удалены. Роль 9. Проверка: `tests/test_security_ui.py`,
       `tests/test_bilingual_ui.py`, `tests/test_console_palette.py`.
-- [ ] T4. Кабинет: `refreshOwnerAccounts()` после каждого успешного действия в «Пользователях» —
+- [x] T4. Кабинет: `refreshOwnerAccounts()` после каждого успешного действия в «Пользователях» —
       список из `adminAccountList`, перезагрузка видов только при выпадении выбранного владельца;
       сбой списка не сбрасывает выбор. Роль 9. Проверка: `tests/test_owner_console_ui.py`.
 - [ ] T5. Кабинет: `reportLoadFailure` молчит на `owner_required` до окна дедупликации; одна точка в

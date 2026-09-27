@@ -425,14 +425,15 @@ def test_an_unconfirmed_registration_is_offered_neither_rights_nor_enabling() ->
 
 def _rights_harness(confirmed: bool) -> str:
     return (
-        "const calls = { fetches: [], toasts: [], confirms: [], reloads: 0 };\n"
+        "const calls = { fetches: [], toasts: [], confirms: [], reloads: 0, owners: 0 };\n"
         f"globalThis.window = {{ confirm: (text) => {{ calls.confirms.push(text); return {'true' if confirmed else 'false'}; }} }};\n"
         "function t(key, params) { return params ? `${key}:${JSON.stringify(params)}` : key; }\n"
         "function showToast(message, tone) { calls.toasts.push([message, tone]); }\n"
         "async function apiFetch(url, options) { calls.fetches.push([url, options.method, options.body]); return {}; }\n"
-        "async function loadAdminAccounts() { calls.reloads += 1; }\n"
+        "async function loadAdminAccounts() { calls.reloads += 1; return true; }\n"
         "async function loadSecuritySessions() {}\n"
-        "async function refreshOwnerAccounts() {}\n"
+        "let adminAccountList = [];\n"
+        "async function refreshOwnerAccounts() { calls.owners += 1; }\n"
         + fe.function_body(fe.script(), "async function adminAction(", "function setAccountStatus(")
     )
 
@@ -455,6 +456,8 @@ def test_revoking_asks_first_and_granting_does_not() -> None:
     assert revoked["fetches"] == [["/api/admin/accounts/acc%2042/role", "POST", '{"role":"guest"}']]
     assert revoked["toasts"] == [['admin.revoked:{"login":"editor.two"}', "success"]]
     assert revoked["reloads"] == 1
+    # The owner selector follows the role change.
+    assert revoked["owners"] == 1
 
     granted = json.loads(fe.run_node(
         _rights_harness(False)

@@ -271,3 +271,119 @@ console.log(JSON.stringify(seen));
     seen = json.loads(fe.run_node(script))
 
     assert seen == {"other": "Вторая редакция", "own": "", "unknown": "", "moderator": ""}
+
+
+# --- The selector follows «Пользователи» (`admin-rights-owner-overview-v1`, OR-1) ---
+
+
+def _selector_harness(*, is_admin: bool, scope: str, owners: list[dict], fetch: str) -> str:
+    """The whole owner-scope block, with a fake selector and a counting reload."""
+
+    return (
+        f"let isAdmin = {'true' if is_admin else 'false'};\n"
+        "let isModeratorAuthorized = true;\n"
+        "const storage = {};\n"
+        "globalThis.localStorage = {\n"
+        "  getItem: (key) => (key in storage ? storage[key] : null),\n"
+        "  setItem: (key, value) => { storage[key] = value; },\n"
+        "};\n"
+        "const calls = { reloads: 0, fetches: 0 };\n"
+        "function t(key) { return key; }\n"
+        "const ownerSelect = {\n"
+        "  options: [], value: '',\n"
+        "  replaceChildren() { this.options = []; },\n"
+        "  appendChild(node) { this.options.push(node.value); return node; },\n"
+        "  addEventListener() {},\n"
+        "};\n"
+        "globalThis.document = {\n"
+        "  createElement: () => ({ value: '', textContent: '' }),\n"
+        "  querySelectorAll: () => [],\n"
+        "};\n"
+        f"async function apiFetch() {{ calls.fetches += 1; {fetch} }}\n"
+        "async function reloadOwnedViews() { calls.reloads += 1; }\n"
+        + fe.function_body(fe.script(), "const OWNER_SCOPE_KEY", "if (ownerSelect) {")
+        + f"\nownerScope = {json.dumps(scope)};\nstorage.ownerScope = {json.dumps(scope)};\n"
+        + f"ownerAccounts = {json.dumps(owners)};\n"
+    )
+
+
+def _report() -> str:
+    return (
+        "console.log(JSON.stringify({ scope: ownerScope, stored: storage.ownerScope ?? null,"
+        " options: ownerSelect.options, reloads: calls.reloads, fetches: calls.fetches }));\n"
+    )
+
+
+EDITOR = {"account_id": "acc-42", "login": "editor.two", "role": "moderator", "status": "active"}
+NEWCOMER = {"account_id": "acc-7", "login": "editor.new", "role": "moderator", "status": "active"}
+
+
+def test_a_granted_moderator_joins_the_selector_without_a_reload() -> None:
+    script = _selector_harness(is_admin=True, scope="acc-42", owners=[EDITOR], fetch="return {};") + (
+        f"(async () => {{ await refreshOwnerAccounts({json.dumps([EDITOR, NEWCOMER])});\n"
+        + _report()
+        + "})();\n"
+    )
+
+    seen = json.loads(fe.run_node(script))
+
+    assert "acc-7" in seen["options"]
+    assert seen["scope"] == "acc-42"
+    assert seen["reloads"] == 0
+    # The list the action has just loaded is reused: no second request.
+    assert seen["fetches"] == 0
+
+
+def test_the_viewed_moderator_leaving_the_list_brings_the_own_desk_back() -> None:
+    demoted = dict(EDITOR, role="guest")
+    script = _selector_harness(is_admin=True, scope="acc-42", owners=[EDITOR], fetch="return {};") + (
+        f"(async () => {{ await refreshOwnerAccounts({json.dumps([demoted])});\n"
+        + _report()
+        + "})();\n"
+    )
+
+    seen = json.loads(fe.run_node(script))
+
+    assert seen["scope"] == "own"
+    assert seen["stored"] == "own"
+    assert seen["reloads"] == 1
+
+
+def test_a_moderator_console_refreshes_nothing() -> None:
+    script = _selector_harness(is_admin=False, scope="own", owners=[], fetch="return {};") + (
+        f"(async () => {{ await refreshOwnerAccounts({json.dumps([EDITOR])});\n"
+        + _report()
+        + "})();\n"
+    )
+
+    seen = json.loads(fe.run_node(script))
+
+    assert seen["reloads"] == 0
+    assert "acc-42" not in seen["options"]
+
+
+def test_a_failed_owner_list_keeps_the_viewed_moderator() -> None:
+    """A refresh that fails must not quietly switch the desk on screen."""
+
+    script = _selector_harness(
+        is_admin=True, scope="acc-42", owners=[EDITOR], fetch="throw new Error('offline');",
+    ) + (
+        "(async () => { await loadOwnerAccounts(); renderOwnerSelect();\n"
+        + _report()
+        + "})();\n"
+    )
+
+    seen = json.loads(fe.run_node(script))
+
+    assert seen["scope"] == "acc-42"
+    assert seen["stored"] == "acc-42"
+    assert "acc-42" in seen["options"]
+    assert seen["reloads"] == 0
+
+
+def test_every_successful_admin_action_refreshes_the_selector() -> None:
+    body = fe.function_body(fe.script(), "async function adminAction(", "async function setModeratorRights(")
+
+    # Only a list that loaded: an empty one after a failure would read as
+    # "every moderator is gone" and drop the desk on screen.
+    assert "if (await loadAdminAccounts()) await refreshOwnerAccounts(adminAccountList);" in body
