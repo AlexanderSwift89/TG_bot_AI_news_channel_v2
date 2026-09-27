@@ -730,7 +730,8 @@ function validationMessage(detail) {
     .filter((name) => typeof I18N !== "undefined" && I18N.ru["field." + name] !== undefined)
     .map((name) => t("field." + name));
   if (!labels.length) return t("error.validationGeneric");
-  return t("error.validation", { fields: labels.join(", ") });
+  // "check the field: A" for one, "check the fields: A, B" for several.
+  return t(labels.length > 1 ? "error.validationMany" : "error.validation", { fields: labels.join(", ") });
 }
 
 // A number as a person types it: grouping spaces (plain, no-break, thin --
@@ -817,6 +818,13 @@ function moneyInputValue(fixed, locale) {
   if (!kopecks) return "";
   const separator = decimalSeparator(locale || dateLocale());
   return `${kopecks.sign}${kopecks.whole}${separator}${kopecks.cents}`;
+}
+
+// The example a "not a number" refusal gives, in the reader's notation
+// ("1500.50" -> "1500,50" in Russian). Each field names its own, inside its
+// own bounds: the limit's 1500,50 under the USD->RUB rate was refused again.
+function decimalExample(fixed) {
+  return String(fixed).replace(".", decimalSeparator(dateLocale()));
 }
 
 // A bound a refusal names, grouped as the reader writes a number
@@ -9807,6 +9815,7 @@ function bindBudgetControls() {
           digits: FIELD_LIMITS.budgetFraction,
           min: fieldBound(0),
           max: fieldBound(FIELD_LIMITS.budgetMaxRub),
+          example: decimalExample("1500.50"),
         }));
         return;
       }
@@ -9833,6 +9842,7 @@ function bindBudgetControls() {
           digits: FIELD_LIMITS.fxFraction,
           min: fieldBound(FIELD_LIMITS.fxMin),
           max: fieldBound(FIELD_LIMITS.fxMax),
+          example: decimalExample("92.5"),
         }));
         return;
       }
@@ -10377,6 +10387,7 @@ async function saveUsageRate() {
       digits: FIELD_LIMITS.priceFraction,
       min: fieldBound(0),
       max: fieldBound(FIELD_LIMITS.priceMax),
+      example: decimalExample("1380.50"),
     }));
     return;
   }

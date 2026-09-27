@@ -13,6 +13,7 @@ These run the real `apiFetch` under node with `fetch` replaced.
 from __future__ import annotations
 
 import json
+import re
 
 from tests import _frontend as fe
 
@@ -183,12 +184,37 @@ def test_a_validation_refusal_reads_as_a_sentence_not_an_object() -> None:
 
     assert out["isApiError"] and out["status"] == 422
     assert "[object Object]" not in out["message"]
-    assert out["message"] == 'error.validation:{"fields":"field.login, field.email"}'
+    # Two fields take the plural line: «проверьте поля: …», not «поле: A, B».
+    assert out["message"] == 'error.validationMany:{"fields":"field.login, field.email"}'
     assert out["fields"] == ["login", "email"]
     # `detail` stays the service's list: the landing page reads it the same way.
     assert out["detail"] == detail
     assert out["code"] == ""
     assert out["toasts"] == []
+
+
+def test_one_refused_field_takes_the_singular_line() -> None:
+    out = _validation_refusal(
+        [{"loc": ["body", "login"], "msg": "too short", "type": "string_too_short"}],
+        i18n="const I18N = { ru: { 'field.login': 'Login' } };\n",
+    )
+    assert out["message"] == 'error.validation:{"fields":"field.login"}'
+
+
+def test_the_validation_lines_read_for_one_field_and_for_several() -> None:
+    i18n = fe.i18n()
+    russian = i18n[i18n.index("ru: {") : i18n.index("en: {")]
+    english = i18n[i18n.index("en: {") :]
+
+    def entry(dictionary: str, key: str) -> str:
+        match = re.search(rf'"{re.escape(key)}":\s*"([^"]*)"', dictionary)
+        assert match, key
+        return match.group(1)
+
+    assert "проверьте поле: {fields}" in entry(russian, "error.validation")
+    assert "проверьте поля: {fields}" in entry(russian, "error.validationMany")
+    assert "check the field: {fields}" in entry(english, "error.validation")
+    assert "check the fields: {fields}" in entry(english, "error.validationMany")
 
 
 def test_a_refusal_naming_no_known_field_reads_as_the_generic_line() -> None:

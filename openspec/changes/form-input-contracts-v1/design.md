@@ -196,7 +196,8 @@ AUTH n, SHOWCASE n); строки 46–51 — поля, которые доба�
 
 - `ApiError.fields` — имена полей из списка pydantic: `loc[1]` после `body`/`query`/`path`, как
   `fieldsFromDetail` в `landing.js`, без повторов. Сообщение — `error.validation` («Значение не
-  принято — проверьте поле: {fields}»); имя поля берётся из словаря `field.<name>`, поле без такого
+  принято — проверьте поле: {fields}») для одного поля и `error.validationMany` («Значения не
+  приняты — проверьте поля: {fields}») для нескольких; имя поля берётся из словаря `field.<name>`, поле без такого
   ключа не называется (идентификатор API — не слово читателя); без названных полей —
   `error.validationGeneric`. `detail` остаётся списком: глобального обработчика
   `RequestValidationError` нет, потому что лендинг и `tests/test_leads_api.py` опираются на список.
@@ -226,7 +227,10 @@ AUTH n, SHOWCASE n); строки 46–51 — поля, которые доба�
 - `moneyInputValue(fixed, locale)` — `"300.505000"` → `"300,51"` (половина вверх, перенос в целую
   часть) для поля, без группировки разрядов, чтобы значение читалось обратно на обоих языках;
   отображение суммы — `Intl.NumberFormat` с двумя знаками, как плитки расходов.
-- `fieldProblem(error, params)` → `t("form.error." + error, params)`.
+- `fieldProblem(error, params)` → `t("form.error." + error, params)`. Отказ `number` называет
+  пример своего поля — параметр `example` в записи читателя (`decimalExample`): лимит `1500,50`,
+  курс `92,5`, цена `1380,50` (EN — с точкой). Общий пример «1500,50» под курсом был вне его
+  пределов 1…1000, и последовавший ему получал второй отказ (поправка по ревью фронтенда R1).
 - `FIELD_LIMITS` — единственный объект констант кабинета (`Object.freeze`); потоки дописывают свои
   ключи: AUTH — `passwordMin`, SHOWCASE — `channelShowcaseSlug`. `CONSOLE_LOGIN_PATTERN =
   /^[a-z0-9._-]{3,64}$/` проверяется по `value.trim().toLowerCase()` (`isConsoleLogin`), потому

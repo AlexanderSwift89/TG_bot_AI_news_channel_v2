@@ -569,6 +569,7 @@ def test_a_field_problem_is_a_dictionary_line() -> None:
 
 HELPER_KEYS = (
     "error.validation",
+    "error.validationMany",
     "error.validationGeneric",
     "form.error.empty",
     "form.error.number",
@@ -846,14 +847,35 @@ def test_a_price_is_checked_before_it_is_sent() -> None:
         [("async function saveUsageRate(", "usageRatesSyncBtn.addEventListener(")],
         "usageRatePrice.value = '0,0000001'; await saveUsageRate();\n"
         "usageRatePrice.value = 'Infinity'; await saveUsageRate();\n"
-        "usageRatePrice.value = '1 380,50'; await saveUsageRate();\n",
+        "usageRatePrice.value = '1 380,50'; await saveUsageRate();\n"
+        "usageRatePrice.value = JSON.parse(seen.errors[1][1].slice(seen.errors[1][1].indexOf(':') + 1)).example;\n"
+        "await saveUsageRate();\n",
     )
 
     assert [field for field, _ in seen["errors"]] == ["usageRatePrice", "usageRatePrice"]
     assert seen["errors"][0][1].startswith("form.error.decimals:")
-    assert seen["errors"][1][1].startswith("form.error.number:")
+    key, params = seen["errors"][1][1].split(":", 1)
+    # The example is the price field's own, in the reader's notation, and
+    # followed as written it goes through.
+    assert key == "form.error.number" and json.loads(params)["example"] == "1380,50"
     # What goes out is the service's reading of the typed price.
-    assert seen["requests"] == [["/api/moderation/usage/rates", "1380.50"]]
+    assert seen["requests"] == [
+        ["/api/moderation/usage/rates", "1380.50"],
+        ["/api/moderation/usage/rates", "1380.50"],
+    ]
+
+
+def test_the_number_refusal_takes_its_example_from_the_field() -> None:
+    i18n = fe.i18n()
+    for dictionary in (i18n[i18n.index("ru: {") : i18n.index("en: {")], i18n[i18n.index("en: {") :]):
+        line = re.search(r'"form\.error\.number":\s*"([^"]*)"', dictionary).group(1)
+        assert "{example}" in line and not re.search(r"\d", line), line
+    # Every caller of the refusal names an example: a parameter left out
+    # would be read as "{example}".
+    calls = re.findall(r"fieldProblem\([^)]*\{(.*?)\}\)", fe.script(), re.S)
+    assert len(calls) == 3
+    for params in calls:
+        assert "example: decimalExample(" in params, params
 
 
 # --- the date pickers carry the service's windows -----------------------------

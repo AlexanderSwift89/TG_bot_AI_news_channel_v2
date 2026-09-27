@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from tests import _frontend as fe
 
 
@@ -374,10 +376,10 @@ function submit(formId) {
 """
 
 
-def _budget_form_harness(body: str) -> str:
+def _budget_form_harness(body: str, *, language: str = "ru") -> str:
     script = fe.script()
     return (
-        _money_harness("")
+        _money_harness("", language=language)
         + BUDGET_DOM
         + fe.function_body(script, "function budgetOwnerId(", "async function loadUsageSummary(")
         + "\nbindBudgetControls();\n(async () => {\n"
@@ -449,6 +451,42 @@ await submit("usageBudgetFxForm");
     ]
     assert out["seen"]["requests"][-1] == ["/api/admin/budget/fx", "PUT", {"usd_rub": "92.5"}]
     assert out["seen"]["toasts"] == []
+
+
+@pytest.mark.parametrize(("language", "limit", "rate"), [("ru", "1500,50", "92,5"), ("en", "1500.50", "92.5")])
+def test_a_number_refusal_gives_an_example_its_field_accepts(language: str, limit: str, rate: str) -> None:
+    """«Введите число, например 1500,50» was said under the USD->RUB rate too,
+    and a reader who followed it was refused again: the rate takes 1 to
+    1000. Each field names its own example, in the reader's notation."""
+
+    out = json.loads(fe.run_node(_budget_form_harness(f"""
+controls.usageBudgetLimitInput.value = "abc";
+await submit("usageBudgetLimitForm");
+controls.usageBudgetFxInput.value = "abc";
+await submit("usageBudgetFxForm");
+const refused = seen.errors.map(([field, message]) => [field, message]);
+seen.errors.length = 0;
+controls.usageBudgetLimitInput.value = {json.dumps(limit)};
+controls.usageBudgetLimitInput.listeners.input({{}});
+await submit("usageBudgetLimitForm");
+controls.usageBudgetFxInput.value = {json.dumps(rate)};
+controls.usageBudgetFxInput.listeners.input({{}});
+await submit("usageBudgetFxForm");
+seen.refused = refused;
+""", language=language)))
+
+    examples = {}
+    for field, message in out["seen"]["refused"]:
+        key, params = message.split(":", 1)
+        assert key == "form.error.number", message
+        examples[field] = json.loads(params)["example"]
+    assert examples == {"usageBudgetLimitInput": limit, "usageBudgetFxInput": rate}
+    # Followed as written, each example goes through.
+    assert out["seen"]["errors"] == []
+    assert [request[2] for request in out["seen"]["requests"]] == [
+        {"monthly_budget_rub": "1500.50"},
+        {"usd_rub": "92.5"},
+    ]
 
 
 def test_a_rate_out_of_range_is_refused_before_sending() -> None:
