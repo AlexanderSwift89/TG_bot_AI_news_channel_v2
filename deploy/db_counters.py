@@ -161,6 +161,14 @@ CHANGING: tuple[tuple[str, str], ...] = (
     ),
     ("surface_accounts_ownerless", "SELECT COUNT(*) FROM surface_accounts WHERE owner_account_id IS NULL"),
     ("generation_usage_ownerless", "SELECT COUNT(*) FROM generation_usage WHERE account_id IS NULL"),
+    # The channel showcases (channel-showcase-v1). The release that brings the
+    # table also puts showcase links into posts, and a row appears before the
+    # act can be taken -- an owner opens the dialog, the first send to a
+    # messenger channel creates one -- so `None -> N` would read as a change,
+    # not as a table introduced. Counted here for that release; the next one
+    # moves it to PRESERVED, because from then on a lost row is a dead link in
+    # a message nobody can edit.
+    ("surface_showcases", "SELECT COUNT(*) FROM surface_showcases"),
 )
 
 LOSS_LABELS: frozenset[str] = frozenset({"shrank", "changed"})

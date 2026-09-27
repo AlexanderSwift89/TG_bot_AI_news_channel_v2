@@ -101,6 +101,14 @@ def test_a_migration_moves_nothing_that_is_counted(tmp_path: Path) -> None:
     assert "leads" not in after["changing"]
     assert before["preserved"]["leads"] is None
     assert after["preserved"]["leads"] == 0
+    # The channel showcases (channel-showcase-v1) arrive as an expected change:
+    # absent before, empty after the first start -- a row appears when an owner
+    # opens the showcase or the first post goes to a moderator's messenger
+    # channel, often before the act. Preserved from the next release, when
+    # their tokens are in messages nobody can edit.
+    assert "surface_showcases" not in after["preserved"]
+    assert before["changing"]["surface_showcases"] is None
+    assert after["changing"]["surface_showcases"] == 0
 
 
 def test_a_lost_row_is_reported(tmp_path: Path) -> None:

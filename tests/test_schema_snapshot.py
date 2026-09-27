@@ -17,6 +17,8 @@ the shape before a week became unique per owner, and `tests/test_migration_v4.py
 builds a database from that one. `schema_v4.sql` is also the shape before the
 `leads` table (`presale-landing-leads-v1`): that one is additive, so `user_version`
 stayed at 4 and no migration test starts from it -- the snapshot alone records it.
+`schema_v5.sql` is the shape before `surface_showcases`, the channel showcases
+of `channel-showcase-v1` -- additive in the same way, `user_version` still 4.
 
 `CURRENT` names the shape a fresh database has today. Raising it is part of the
 schema change, in the same commit.
@@ -38,7 +40,7 @@ from app.db import Database
 from app.service import AINewsService
 
 SNAPSHOTS = Path(__file__).parent / "snapshots"
-CURRENT = "schema_v5.sql"
+CURRENT = "schema_v6.sql"
 
 
 def _normalize(sql: str) -> str:

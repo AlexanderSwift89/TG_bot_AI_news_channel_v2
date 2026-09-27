@@ -546,6 +546,29 @@ class Database:
               notified_at TEXT
             );
 
+            -- The public page of one moderator channel in MAX or Telegram
+            -- (channel-showcase-v1). `token` is the capability: the only key
+            -- the public read resolves, 128 bits from `secrets.token_urlsafe(16)`,
+            -- stored in the clear because it grants reading what the channel
+            -- already made public and the address is rebuilt at every dispatch.
+            -- `slug` is decoration and not unique. A table of its own rather than
+            -- columns on `surface_accounts`: that row is read with `SELECT *` on
+            -- the credential paths and serialised for the console, and a
+            -- capability belongs in neither; a deleted channel leaves a row the
+            -- public read never joins. Additive: no MIGRATIONS step, and an
+            -- older image simply never looks at it.
+            CREATE TABLE IF NOT EXISTS surface_showcases (
+              surface_id TEXT PRIMARY KEY,
+              slug TEXT NOT NULL,
+              token TEXT NOT NULL UNIQUE,
+              enabled INTEGER NOT NULL DEFAULT 1,
+              created_at TEXT NOT NULL,
+              created_by TEXT,
+              updated_at TEXT NOT NULL,
+              updated_by TEXT,
+              token_rotated_at TEXT
+            );
+
             -- Spend ledger: one row per paid HTTP request to a model provider.
             --
             -- Tokens are stored as the provider reported them and are the source
@@ -1931,6 +1954,93 @@ class Database:
                 (since,),
             ).fetchone()
         return int(row["total"]), (str(row["oldest"]) if row["oldest"] is not None else None)
+
+    # --- channel showcases (channel-showcase-v1) ----------------------------
+    #
+    # Read by the public page from HTTP threads and by the channel-showcase desk,
+    # written from the console. Every method takes the lock itself, the
+    # accounts-module rule; the desk calls them under its own `@synchronized`,
+    # and `lock` is re-entrant.
+
+    def insert_showcase_if_absent(self, surface_id: str, slug: str, token: str, at: str, by: str | None):
+        """Create the channel's showcase, enabled, unless it has one; return the stored row.
+
+        The conflict is on the channel only: a token another showcase already
+        holds is an `IntegrityError`, never a silent no-op, so the caller can
+        mint another.
+        """
+
+        with self.lock:
+            self.conn.execute(
+                """
+                INSERT INTO surface_showcases(
+                  surface_id, slug, token, enabled, created_at, created_by, updated_at, updated_by
+                )
+                VALUES(?, ?, ?, 1, ?, ?, ?, ?)
+                ON CONFLICT(surface_id) DO NOTHING
+                """,
+                (surface_id, slug, token, at, by, at, by),
+            )
+            self.conn.commit()
+            return self.showcase_for_surface(surface_id)
+
+    def showcase_for_surface(self, surface_id: str):
+        with self.lock:
+            return self.conn.execute(
+                "SELECT * FROM surface_showcases WHERE surface_id = ?",
+                (surface_id,),
+            ).fetchone()
+
+    def showcase_by_token(self, token: str):
+        """The showcase a token opens, with what decides whether it is shown.
+
+        Joined with its channel -- a showcase whose channel was deleted is not
+        found -- and with the channel owner's account status, `NULL` when the
+        owner has no account row.
+        """
+
+        with self.lock:
+            return self.conn.execute(
+                """
+                SELECT s.*, sa.kind AS kind, sa.title AS title, sa.enabled AS surface_enabled,
+                       sa.owner_account_id AS owner_account_id, a.status AS owner_status
+                FROM surface_showcases s
+                JOIN surface_accounts sa ON sa.surface_id = s.surface_id
+                LEFT JOIN moderator_accounts a ON a.account_id = sa.owner_account_id
+                WHERE s.token = ?
+                """,
+                (token,),
+            ).fetchone()
+
+    def update_showcase(self, surface_id: str, *, slug: str, enabled: bool, at: str, by: str | None) -> bool:
+        """Set the slug and the switch; False when the channel has no showcase."""
+
+        with self.lock:
+            cursor = self.conn.execute(
+                """
+                UPDATE surface_showcases
+                SET slug = ?, enabled = ?, updated_at = ?, updated_by = ?
+                WHERE surface_id = ?
+                """,
+                (slug, 1 if enabled else 0, at, by, surface_id),
+            )
+            self.conn.commit()
+        return cursor.rowcount == 1
+
+    def rotate_showcase_token(self, surface_id: str, token: str, at: str, by: str | None) -> bool:
+        """Replace the token; the previous one opens nothing from this moment."""
+
+        with self.lock:
+            cursor = self.conn.execute(
+                """
+                UPDATE surface_showcases
+                SET token = ?, token_rotated_at = ?, updated_at = ?, updated_by = ?
+                WHERE surface_id = ?
+                """,
+                (token, at, at, by, surface_id),
+            )
+            self.conn.commit()
+        return cursor.rowcount == 1
 
     def store_image(self, raw: bytes, media_type: str) -> int:
         """Keep cover bytes once, addressed by their own hash.

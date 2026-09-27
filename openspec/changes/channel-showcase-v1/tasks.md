@@ -12,7 +12,7 @@
 - [x] T2. `news/.htaccess` и `digest/.htaccess` статики: `302` на API-домен, собираются из
       `--api-base-url`, выкладываются `deploy.yml`, проба smoke-теста не валит деплой.
       Проверка: `tests/test_deployment_artifacts.py`, `tests/test_frontend_gates.py`.
-- [ ] T3. Схема отдельным коммитом: `surface_showcases` в `init_schema`, методы базы берут замок
+- [x] T3. Схема отдельным коммитом: `surface_showcases` в `init_schema`, методы базы берут замок
       сами; `schema_v6.sql`; счётчик в `CHANGING`; таблица в `openspec/config.yaml`; §11.2
       руководства. Проверка: `tests/test_showcase_store.py`, `tests/test_schema_snapshot.py`,
       `tests/test_db_counters.py`.
