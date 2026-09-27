@@ -164,14 +164,20 @@ curl --fail --silent --show-error --max-time 20 --retry 3 --head "$API_BASE_URL/
 curl --silent --show-error --max-time 20 --retry 3 --head "$API_BASE_URL/feeds/dzen.xml" |
   grep --ignore-case --fixed-strings "x-robots-tag: all" >/dev/null
 # A publication page decides its own X-Robots-Tag (`all` only while Dzen
-# carries the material) and Caddy adds none there. The probe slug is a 404
-# the page leaves bare, so zero headers is fine; two means the proxy is
-# answering again next to the page (news-robots-single-source-v1).
+# carries the material) and Caddy adds none there
+# (news-robots-single-source-v1). The probe slug is a 404, and on it the
+# application sends no X-Robots-Tag at all, so any header seen there came from
+# the proxy: the old `@crawlable` still live (`all`), or `/news/*` dropped from
+# the `@private` exclusion (`noindex, nofollow`, and Dzen silently drops the
+# items). One header is the defect. A request that fails fails the check.
 for page in news digest; do
-  robots_headers=$(curl --silent --show-error --max-time 20 --retry 3 --head "$API_BASE_URL/$page/probe" |
-    grep --ignore-case --count "^x-robots-tag:" || true)
-  if [ "${robots_headers:-0}" -gt 1 ]; then
-    echo "FAIL: /$page/probe carries $robots_headers X-Robots-Tag headers; the page alone decides" >&2
+  page_headers=$(curl --silent --show-error --max-time 20 --retry 3 --head "$API_BASE_URL/$page/probe") || {
+    echo "FAIL: HEAD /$page/probe did not complete" >&2
+    exit 1
+  }
+  robots_headers=$(printf '%s\n' "$page_headers" | grep --ignore-case --count "^x-robots-tag:" || true)
+  if [ "$robots_headers" -gt 0 ]; then
+    echo "FAIL: /$page/probe carries $robots_headers X-Robots-Tag header(s); the application sends none on a 404, so the proxy added it -- the page alone decides" >&2
     exit 1
   fi
 done

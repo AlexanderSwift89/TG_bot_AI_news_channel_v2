@@ -214,12 +214,35 @@ def test_the_dzen_feed_and_publication_pages_are_crawlable() -> None:
     # Caddyfile is not exercised by any test that runs before it is deployed.
     assert '"$API_BASE_URL/feeds/dzen.xml"' in smoke_test
     assert "x-robots-tag: all" in smoke_test
-    # A publication page may carry one header or none (the probe slug is a
-    # 404, which the page leaves bare); two is the defect.
+    # The probe slug is a 404, and the application sends no X-Robots-Tag on
+    # it (`test_the_probe_slugs_carry_no_robots_header_from_the_app`), so any
+    # header there came from the proxy: one is already the defect -- the old
+    # Caddyfile's `all`, or a `noindex` that makes Dzen drop the items.
     assert '"$API_BASE_URL/$page/probe"' in smoke_test
     assert "for page in news digest; do" in smoke_test
     assert 'grep --ignore-case --count "^x-robots-tag:"' in smoke_test
+    assert '[ "$robots_headers" -gt 0 ]' in smoke_test
+    assert "-gt 1" not in smoke_test, "a single proxy header must fail the check"
+    # A request that fails is a failed check, not "no header".
+    assert 'page_headers=$(curl --silent --show-error --max-time 20 --retry 3 --head "$API_BASE_URL/$page/probe")' in smoke_test
+    assert '"$API_BASE_URL/$page/probe" |' not in smoke_test
     assert '"$API_BASE_URL/news/probe" |\n  grep --ignore-case --fixed-strings "x-robots-tag: all"' not in smoke_test
+
+
+def test_the_probe_slugs_carry_no_robots_header_from_the_app(settings, service) -> None:
+    """What the smoke test's `/news/probe` and `/digest/probe` rely on.
+
+    The page sets X-Robots-Tag only on a page it renders; on the probe slug
+    (no such publication) it sends none, for HEAD and GET alike. That is what
+    lets the smoke test read any header there as the proxy's.
+    """
+
+    client = TestClient(build_app(settings=settings, service=service))
+    for page in ("news", "digest"):
+        for method in ("HEAD", "GET"):
+            response = client.request(method, f"/{page}/probe")
+            assert response.status_code >= 400, (page, method)
+            assert "x-robots-tag" not in response.headers, (page, method)
 
 
 def test_the_lead_intake_has_a_body_limit_at_the_proxy() -> None:
