@@ -39,6 +39,13 @@ STATIC_ASSETS = (
     "llms.txt",
     "business/index.html",
     "privacy/index.html",
+    # The showcase of a moderator's channel (channel-showcase-v1): the page,
+    # its script and the rule of its directory -- headers in either form of
+    # the address, the path form answered with the page. A static source, not
+    # generated: nothing in it depends on the build's arguments.
+    "channel-showcase.js",
+    "c/index.html",
+    "c/.htaccess",
 )
 
 # A moderator's publication pages live on the API origin (`/news/{slug}`,
@@ -58,6 +65,7 @@ GENERATED_FILES: tuple[str, ...] = (
 
 LANDING_PAGE = "business/index.html"
 POLICY_PAGE = "privacy/index.html"
+CHANNEL_SHOWCASE_PAGE = "c/index.html"
 LANDING_DICTIONARY = "landing.i18n.js"
 LANDING_ASSETS: tuple[str, ...] = ("styles.css", "landing.css", "landing.js")
 # The build fills this element with the structured data of the page.
@@ -184,6 +192,16 @@ PAGES: tuple[Page, ...] = (
         english=f"{EN_DIR}/{POLICY_PAGE}",
         head_replacements=lambda: edition_head_replacements("privacy", "privacy/"),
         dictionary=LANDING_DICTIONARY,
+    ),
+    # A moderator channel's showcase (channel-showcase-v1): Russian only in v1,
+    # so there is no English edition and no dictionary -- the page's few words
+    # live in `channel-showcase.js`. Not in sitemap.xml: it is `noindex`.
+    Page(
+        source=CHANNEL_SHOWCASE_PAGE,
+        assets=("styles.css", "channel-showcase.js"),
+        english=None,
+        head_replacements=(),
+        dictionary="",
     ),
 )
 

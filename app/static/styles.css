@@ -4081,6 +4081,50 @@ aside.card .buttons, aside.card .notice, aside.card .queue-datebar { background:
   .password-generator__sets { flex-direction: column; flex-wrap: nowrap; gap: 0; }
 }
 
+/* The channel showcase page, `/c/` (channel-showcase-v1; guide §11). One
+   reading column, mobile first from 320 px: the base rules are the phone,
+   `min-width` widens. The page loads this file alone -- not landing.css --
+   so its rule for `[hidden]` is its own, and scoped: the stylesheet has no
+   global one, and an author `display` (`.btn`, `.notice`, `.cookie-notice`)
+   beats the attribute. Everything the page closes, it closes with `hidden`. */
+.showcase-page [hidden] { display: none !important; }
+.showcase-page .container,
+.showcase-page .site-footer,
+.showcase-page .cookie-notice { width: min(100% - 32px, 44rem); }
+.showcase-page .container { padding-top: 16px; }
+/* A reading page: the bar scrolls away, and an anchored card is not tucked
+   under it. */
+.showcase-page .topbar { position: static; margin: 0; padding: 0 0 16px; box-shadow: none; }
+.showcase-main { display: grid; gap: 20px; padding-top: 20px; min-width: 0; }
+/* The channel heads the page; a rule under it sets it apart from the first
+   card, whose headline is nearly as large. */
+.showcase-head { display: grid; gap: 6px; min-width: 0; padding-bottom: 16px; border-bottom: 1px solid var(--border-strong); }
+.showcase-title {
+  margin: 0;
+  font-family: "Source Serif 4", Georgia, serif;
+  font-size: clamp(30px, 8.5vw, 48px);
+  line-height: 1.08;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+.showcase-kind { margin: 0; }
+.showcase-status { margin: 0; }
+.showcase-page .archive-item { min-width: 0; scroll-margin-top: 16px; }
+.showcase-page .archive-item .title { font-size: clamp(22px, 6vw, 30px); overflow-wrap: anywhere; }
+.showcase-page .archive-item.is-shared-target { outline-offset: 4px; }
+.showcase-page .post-text { font-size: 17px; overflow-wrap: anywhere; }
+.showcase-page .sources a { overflow-wrap: anywhere; }
+/* «Показать ещё» and «Попробовать ещё раз»: the whole row under the thumb on
+   a phone, 44 px tall; beside the text from a tablet up. */
+.showcase-page .showcase-more,
+.showcase-page .showcase-retry { width: 100%; min-height: 44px; justify-content: center; }
+@media (min-width: 681px) {
+  .showcase-page .container { padding-top: 28px; }
+  .showcase-page .showcase-more,
+  .showcase-page .showcase-retry { width: auto; justify-self: start; }
+  .showcase-page .post-text { font-size: 19px; }
+}
+
 /* Below one column the bar wraps to two or three rows -- brand, language,
    session -- and would keep a third of the screen; it scrolls away with
    the page there and is sticky only where it is one row. */

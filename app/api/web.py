@@ -51,15 +51,19 @@ DOCUMENT_ASSETS: dict[str, str] = {
     # The landing and policy pages have their own script and stylesheet.
     "landing.css": "text/css",
     "landing.js": "application/javascript",
+    # And so does a channel's showcase (channel-showcase-v1).
+    "channel-showcase.js": "application/javascript",
 }
 
 # The pages of the pre-sale, served as their Russian source the way `/` and
 # `/en/` are: the production artifact is the one with the English edition.
+# A channel's showcase has one edition; `/c/` is its fragment form.
 PAGES: dict[str, str] = {
     "business": "business/index.html",
     "en/business": "business/index.html",
     "privacy": "privacy/index.html",
     "en/privacy": "privacy/index.html",
+    "c": "c/index.html",
 }
 
 
@@ -106,6 +110,19 @@ def _register_page(prefix: str, source: str) -> None:
 
 for _prefix, _source in PAGES.items():
     _register_page(_prefix, _source)
+
+
+@router.get("/c/{slug}/{token}", include_in_schema=False)
+def channel_showcase_page(slug: str, token: str, static_dir: Path = Depends(get_static_dir)) -> FileResponse:
+    """A channel's showcase in the path form of its address (channel-showcase-v1, D2).
+
+    On the static host `c/.htaccess` answers `/c/<slug>/<token>` with the
+    page; this is the same for local development. The page reads the token
+    from its own address and asks the API; the two segments are never used
+    here, and never reach the filesystem.
+    """
+
+    return _document(static_dir / PAGES["c"])
 
 
 def _register_static_asset(filename: str, media_type: str, cache_control: str) -> None:

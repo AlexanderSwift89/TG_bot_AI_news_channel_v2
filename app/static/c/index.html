@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#f4f1ea" />
+  <meta name="color-scheme" content="light" />
+  <!-- A channel showcase (channel-showcase-v1): what went out in one moderator
+       channel, read by a link whose token is the capability to read it. The
+       page hands that address to nobody (design D8): no indexing (this meta,
+       and the header of c/.htaccess), no Referer to anything it loads or links
+       to, no canonical, hreflang, og:url or structured data, no line in
+       sitemap.xml. robots.txt stays open: a crawler kept out would never read
+       the noindex. Russian only in v1. -->
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="referrer" content="no-referrer" />
+  <title>Витрина канала — AI News Desk</title>
+  <meta property="og:site_name" content="AI News Desk" />
+  <meta property="og:title" content="Витрина канала — AI News Desk" />
+  <meta property="og:image" content="https://ainewsdesk.ru/icon-512.png" />
+  <link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192" />
+  <link rel="icon" href="/favicon.ico" type="image/x-icon" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&amp;family=Source+Serif+4:opsz,wght@8..60,500;8..60,600;8..60,700&amp;display=swap" rel="stylesheet" />
+  <script src="/runtime-config.js"></script>
+  <!-- Yandex.Metrika counter. The whole site counts visits (decision 12), but
+       this page reports itself as `<origin>/c/` and never by its own address,
+       which carries the token; no click map, no session replay, no link or
+       fragment tracking, and the referrer cut to its origin. Check P-8 of the
+       deployment guide reads every request to mc.yandex.ru; if the token ever
+       shows there, the counter leaves this page. -->
+  <script type="text/javascript">
+    (function(m,e,t,r,i,k,a){
+        m[i]=m[i]||function(){(m[i].a=m[i].a||[]).push(arguments)};
+        m[i].l=1*new Date();
+        for (var j = 0; j < document.scripts.length; j++) {if (document.scripts[j].src === r) { return; }}
+        k=e.createElement(t),a=e.getElementsByTagName(t)[0],k.async=1,k.src=r,a.parentNode.insertBefore(k,a)
+    })(window, document,'script','https://mc.yandex.ru/metrika/tag.js?id=112013823', 'ym');
+
+    ym(112013823, 'init', {ssr:true, webvisor:false, clickmap:false, trackLinks:false, trackHash:false, accurateTrackBounce:true, url: location.origin + "/c/", referrer: (function () { try { return document.referrer ? new URL(document.referrer).origin + "/" : ""; } catch (error) { return ""; } })()});
+  </script>
+  <!-- /Yandex.Metrika counter -->
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body class="showcase-page">
+  <a class="skip-link" id="showcaseSkip" href="#showcaseFeed">К публикациям</a>
+  <div class="container">
+    <header class="topbar">
+      <a class="brand" href="/">AI News Desk</a>
+      <p class="chip"><span class="dot" aria-hidden="true"></span><span>Витрина канала</span></p>
+    </header>
+    <main class="showcase-main">
+      <div class="showcase-head">
+        <h1 class="showcase-title" id="showcaseTitle">Витрина канала</h1>
+        <p class="meta showcase-kind" id="showcaseKind" hidden></p>
+      </div>
+      <!-- Closed is `hidden` (guide §11); `.showcase-page [hidden]` in
+           styles.css makes the attribute win over the author `display`. -->
+      <p class="notice showcase-status" id="showcaseStatus" role="status" aria-live="polite">Загружаем публикации канала…</p>
+      <noscript><p class="notice">Витрине канала нужен JavaScript: публикации загружаются после открытия страницы.</p></noscript>
+      <button class="btn showcase-retry" id="showcaseRetry" type="button" hidden>Попробовать ещё раз</button>
+      <section class="archive-list showcase-focus" id="showcaseFocus" aria-labelledby="showcaseFocusLabel" hidden>
+        <p class="label" id="showcaseFocusLabel">Публикация по ссылке</p>
+      </section>
+      <section class="archive-list showcase-feed" id="showcaseFeed" aria-labelledby="showcaseTitle" aria-busy="true" tabindex="-1"></section>
+      <button class="btn showcase-more" id="showcaseMore" type="button" hidden>Показать ещё</button>
+    </main>
+  </div>
+  <!-- A notice, not a consent gate, above the footer like on every public page
+       (guide §11); the key it is remembered under is the site's. -->
+  <aside class="cookie-notice" id="cookieNotice" role="region" aria-label="Уведомление об использовании cookie">
+    <p>Сайт использует cookie и Яндекс.Метрику, чтобы считать посещения. Продолжая пользоваться сайтом, вы соглашаетесь с этим.</p>
+    <a class="cookie-notice-link" href="/privacy/">Подробнее в политике</a>
+    <button class="btn tonal cookie-notice-btn" id="cookieNoticeBtn" type="button">Понятно</button>
+  </aside>
+  <footer class="site-footer">
+    <p>Работает на AI News Desk</p>
+    <nav class="footer-links" aria-label="Ссылки сайта">
+      <a href="/">Лента новостей</a>
+      <a href="/privacy/">Политика конфиденциальности</a>
+    </nav>
+  </footer>
+  <script src="/channel-showcase.js"></script>
+</body>
+</html>

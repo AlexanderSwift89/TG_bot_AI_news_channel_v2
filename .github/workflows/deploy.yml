@@ -154,6 +154,7 @@ jobs:
           put dist/frontend/app.js app.js
           put dist/frontend/landing.css landing.css
           put dist/frontend/landing.js landing.js
+          put dist/frontend/channel-showcase.js channel-showcase.js
           put dist/frontend/og-business.png og-business.png
           put dist/frontend/llms.txt llms.txt
           -mkdir en
@@ -163,6 +164,7 @@ jobs:
           -mkdir privacy
           -mkdir news
           -mkdir digest
+          -mkdir c
           put dist/frontend/en/site.webmanifest en/site.webmanifest
           put dist/frontend/en/index.html en/index.html
           put dist/frontend/en/business/index.html en/business/index.html
@@ -171,6 +173,8 @@ jobs:
           put dist/frontend/business/index.html business/index.html
           put dist/frontend/news/.htaccess news/.htaccess
           put dist/frontend/digest/.htaccess digest/.htaccess
+          put dist/frontend/c/.htaccess c/.htaccess
+          put dist/frontend/c/index.html c/index.html
           put dist/frontend/index.html index.html
           put dist/frontend/runtime-config.js runtime-config.js
           bye

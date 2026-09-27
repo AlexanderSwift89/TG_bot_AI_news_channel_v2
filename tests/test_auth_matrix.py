@@ -365,7 +365,13 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # `/news/{slug}` is -- a reader arriving from a messenger has no session --
     # and guarded by the token instead: a 128-bit capability, one 404 for
     # everything that is not a showcase.
-    assert counts[frozenset()] == 51
+    # 55: the showcase page on the API origin for local development
+    # (`channel-showcase-v1`) -- `/c` and `/c/` (the fragment form of its
+    # address), `/c/{slug}/{token}` (the path form) and its script
+    # `/channel-showcase.js`. The static host serves the same page; a reader
+    # from a messenger has no session, and the token in the address is read
+    # by the page, never by these routes.
+    assert counts[frozenset()] == 55
     assert counts[frozenset({"account_auth"})] == 12
     # 16 = 9 plus the four surface-credential routes, plus the three that change
     # what the console reports as money: repricing the spend ledger, entering a
