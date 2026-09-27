@@ -440,26 +440,35 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             return True
         return bool(account["login_2fa_enabled"]) or settings.login_2fa_required
 
+    def _refuse_challenge(exc: ChallengeError, purpose: str, request: Request, account_id=None):
+        """Journal a refused code and turn it into its HTTP answer.
+
+        One mapping for every route that takes a code, whether it proves and
+        spends in one step or validates something in between.
+        """
+
+        record_event(
+            service.db,
+            EVENT_CHALLENGE_FAILED,
+            OUTCOME_FAILURE,
+            account_id=account_id,
+            ip=_client_ip(request),
+            user_agent=_user_agent(request),
+            reason=str(exc),
+            payload={"purpose": purpose},
+        )
+        detail = str(exc)
+        if "expired" in detail:
+            return HTTPException(status_code=410, detail=detail)
+        if "too many" in detail:
+            return HTTPException(status_code=429, detail=detail)
+        return HTTPException(status_code=401, detail=detail)
+
     def _consume_code(challenge_id: str, code: str, purpose: str, request: Request, account_id=None):
         try:
             return verify_challenge(service.db, settings, challenge_id, code, purpose)
         except ChallengeError as exc:
-            record_event(
-                service.db,
-                EVENT_CHALLENGE_FAILED,
-                OUTCOME_FAILURE,
-                account_id=account_id,
-                ip=_client_ip(request),
-                user_agent=_user_agent(request),
-                reason=str(exc),
-                payload={"purpose": purpose},
-            )
-            detail = str(exc)
-            if "expired" in detail:
-                raise HTTPException(status_code=410, detail=detail) from exc
-            if "too many" in detail:
-                raise HTTPException(status_code=429, detail=detail) from exc
-            raise HTTPException(status_code=401, detail=detail) from exc
+            raise _refuse_challenge(exc, purpose, request, account_id) from exc
 
     def _issue_code(
         account_id: str,

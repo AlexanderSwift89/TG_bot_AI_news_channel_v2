@@ -207,6 +207,29 @@ def verify_challenge(
     which is a strictly more dangerous operation.
     """
 
+    verified = authenticate_challenge(db, settings, challenge_id, code, expected_purpose)
+    spend_challenge(db, challenge_id)
+    return verified
+
+
+def authenticate_challenge(
+    db: Database,
+    settings: Settings,
+    challenge_id: str,
+    code: str,
+    expected_purpose: str,
+) -> VerifiedChallenge:
+    """Prove a code without spending it; `spend_challenge` spends it.
+
+    Two steps rather than one because some callers must validate input tied to
+    the account the code belongs to -- a new password that must not contain the
+    login -- and can only do so once the secret is proven: checked earlier, a
+    bare challenge id would answer "which login is this for". A refusal at that
+    point must leave the code live, or a weak password would burn an
+    invitation. The attempt is still counted here, before the comparison, so
+    the split hands nobody a second budget of guesses.
+    """
+
     row = db.find_challenge(challenge_id)
     if row is None or row["purpose"] != expected_purpose:
         raise ChallengeError("verification code is not valid")
@@ -228,10 +251,6 @@ def verify_challenge(
             db.consume_challenge(challenge_id, "too_many_attempts")
         raise ChallengeError("verification code is not valid")
 
-    if not db.consume_challenge(challenge_id, "verified"):
-        # Lost a race with a concurrent verification of the same code.
-        raise ChallengeError("verification code is not valid")
-
     try:
         payload = json.loads(row["payload_json"])
     except (TypeError, ValueError):
@@ -242,6 +261,18 @@ def verify_challenge(
         destination=str(row["destination"]),
         payload=payload if isinstance(payload, dict) else {},
     )
+
+
+def spend_challenge(db: Database, challenge_id: str) -> None:
+    """Consume a proven code exactly once.
+
+    The guard is inside the UPDATE, so of two requests that proved the same
+    code concurrently only one spends it; the other is told it is not valid.
+    """
+
+    if not db.consume_challenge(challenge_id, "verified"):
+        # Lost a race with a concurrent verification of the same code.
+        raise ChallengeError("verification code is not valid")
 
 
 def send_credentials_changed_notice(sender: EmailSender, destination: str) -> None:

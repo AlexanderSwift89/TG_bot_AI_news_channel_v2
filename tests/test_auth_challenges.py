@@ -157,6 +157,34 @@ def test_an_attempt_is_counted_before_it_is_judged(service, settings, sender) ->
     assert service.db.find_challenge(issued.challenge_id)["attempts"] == 1
 
 
+def test_authenticating_leaves_the_code_live_until_spent(service, settings, sender) -> None:
+    """Proving the secret and spending it are two steps.
+
+    A caller that has to validate input tied to the account (a new password
+    that must not contain the login) does it between them, so a refusal there
+    does not burn the invitation or the reset link.
+    """
+
+    from app.auth_challenges import authenticate_challenge, spend_challenge
+
+    issued = _issue(service, settings, sender, payload={"email": ADDRESS})
+
+    verified = authenticate_challenge(
+        service.db, settings, issued.challenge_id, _code(sender), PURPOSE_EMAIL_VERIFY
+    )
+
+    assert verified.account_id == ACCOUNT
+    assert verified.payload == {"email": ADDRESS}
+    row = service.db.find_challenge(issued.challenge_id)
+    assert row["consumed_at"] is None, "authenticating does not spend"
+    assert row["attempts"] == 1, "but the attempt is counted"
+
+    spend_challenge(service.db, issued.challenge_id)
+    assert service.db.find_challenge(issued.challenge_id)["consumed_reason"] == "verified"
+    with pytest.raises(ChallengeError):
+        spend_challenge(service.db, issued.challenge_id)
+
+
 def test_an_undeliverable_code_is_retired_immediately(service, settings, sender) -> None:
     def explode(_message):
         raise EmailDeliveryError("SMTPDataError")

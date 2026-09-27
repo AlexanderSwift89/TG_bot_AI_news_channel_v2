@@ -8,7 +8,7 @@
 
 - [x] T1. `docs(openspec)`: proposal, design, tasks, дельта `specs/service-v1/spec.md`.
       `Registry: OR-9`. Проверка: `openspec validate --all` — change валиден.
-- [ ] T2. `refactor(auth)`: `verify_challenge` → `authenticate_challenge` + `spend_challenge`
+- [x] T2. `refactor(auth)`: `verify_challenge` → `authenticate_challenge` + `spend_challenge`
       (`app/auth_challenges.py`); отображение отказа кода — `_refuse_challenge` в
       `app/api/accounts.py`; запись в `docs/review/refactoring-log-stage1.1.md`. Поведение прежнее.
       Проверка: `tests/test_auth_challenges.py` (новый тест: после `authenticate_challenge` код жив,

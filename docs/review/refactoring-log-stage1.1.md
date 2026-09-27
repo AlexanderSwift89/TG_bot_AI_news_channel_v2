@@ -393,3 +393,21 @@ head_replacements, dictionary)`, таблица `PAGES` пока из одной
 чтобы вторая страница (лендинг `/business/`) не потребовала их править. Зачем: лендинг предпродажи
 и страница политики добавляются строками таблицы, а не копией цикла сборки.
 Защищают: `tests/test_frontend_gates.py`, `tests/test_deployment_artifacts.py`, `tests/test_bilingual_ui.py`.
+
+### Проверка и расход кода — два шага — `moderator-password-policy-v1` T2 (без изменения поведения)
+
+`app/auth_challenges.py`: тело `verify_challenge` разделено на `authenticate_challenge` (назначение,
+погашенный код, истечение с погашением, счётчик попыток до сравнения и погашение при исчерпании,
+сравнение секрета — код остаётся живым) и `spend_challenge` (расход `consume_challenge(…, "verified")`,
+проигранная гонка — `ChallengeError("verification code is not valid")`). `verify_challenge` —
+`authenticate_challenge` + `spend_challenge`: подпись, тексты отказов и порядок записей в базу
+прежние. `app/api/accounts.py`: отображение отказа кода в журнал и HTTP-статус (`410` истёк, `429`
+исчерпаны попытки, `401` иначе) вынесено из `_consume_code` в `_refuse_challenge`; `_consume_code`
+зовёт её. Зачем: правило пароля с логином и адресом записи (`moderator-password-policy-v1` T3) и
+сброс по ссылке (`moderator-password-recovery-v1`) проверяют ввод между доказательством секрета и
+его расходом — отказ там должен оставить приглашение или ссылку живыми, а голый идентификатор кода
+не должен отвечать, какому логину он выписан. ID находки — нет (замечания владельца OR-8, OR-9).
+Защищают: `tests/test_auth_challenges.py` (новый тест: после `authenticate_challenge` код жив и
+попытка учтена, `spend_challenge` гасит, второй расход — отказ), без правок —
+`tests/test_moderator_credentials_2fa.py`, `tests/test_admin_accounts.py`,
+`tests/test_admin_email_and_registration.py`, `tests/test_moderation_api_auth.py`.
