@@ -39,7 +39,7 @@
       Проверка: `tests/test_admin_email_and_registration.py` (повтор — `202`, первый код отвергнут,
       новый подтверждает, действует новый пароль; другой адрес — `409`; повтор в предел регистраций;
       повтор раньше минуты — `429`).
-- [ ] T7. `feat(ops)`: `python -m app.manage_moderator reset-password --login X [--database PATH]
+- [x] T7. `feat(ops)`: `python -m app.manage_moderator reset-password --login X [--database PATH]
       [--no-notify]`. Проверка: `tests/test_manage_moderator.py` (stdin, правило, отзыв сеансов,
       погашение кодов, удаление привязок, журнал без секрета, неизвестный логин, отсутствующая база не
       создаётся, нет параметра пароля, `--no-notify`).

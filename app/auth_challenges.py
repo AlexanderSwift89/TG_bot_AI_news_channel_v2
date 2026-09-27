@@ -111,7 +111,15 @@ NOTICE_BODY = (
 # rather than the credential change's "other sessions" and "ask the admin".
 NOTICE_CREDENTIALS_CHANGED = "credentials_changed"
 NOTICE_PASSWORD_RESET = "password_reset"
+NOTICE_PASSWORD_RESET_BY_OPERATOR = "password_reset_by_operator"
 _NOTICES = {
+    NOTICE_PASSWORD_RESET_BY_OPERATOR: (
+        "AI News Desk — пароль изменён оператором",
+        "Пароль вашей учётной записи AI News Desk изменён оператором сервиса на сервере. "
+        "Все сеансы завершены; привязка Yandex ID, если она была, снята — войдите с новым "
+        "паролем и при желании привяжите Yandex ID заново во вкладке «Доступ».\n\n"
+        "Если вы не просили восстановить доступ, свяжитесь с оператором сервиса.",
+    ),
     NOTICE_CREDENTIALS_CHANGED: (NOTICE_SUBJECT, NOTICE_BODY),
     NOTICE_PASSWORD_RESET: (
         "AI News Desk — пароль изменён по ссылке восстановления",
