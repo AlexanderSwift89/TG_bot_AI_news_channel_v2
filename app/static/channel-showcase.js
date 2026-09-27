@@ -114,6 +114,18 @@
     return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : "";
   }
 
+  // The one relative address that is ours: on a single-origin run (an empty
+  // `apiBaseUrl`) the API has no base to prefix, so a cover comes as
+  // `/api/images/<id>` and lives on this page's origin.
+  var SAME_ORIGIN_COVER = /^\/api\/images\/[^/]/;
+
+  function coverUrl(value) {
+    if (!apiBaseUrl() && typeof value === "string" && SAME_ORIGIN_COVER.test(value)) {
+      return safeHttpUrl(window.location.origin + value);
+    }
+    return safeHttpUrl(value);
+  }
+
   // The console's reading of a stored body (`cleanDisplayText`,
   // `normalizeDisplayStructure` and `renderEditorialText` in `app.js`), so a
   // post reads the same on the showcase as on the site.
@@ -333,7 +345,7 @@
     meta.textContent = parts.join(" · ");
     article.appendChild(title);
     article.appendChild(meta);
-    var cover = safeHttpUrl(item.image_url);
+    var cover = coverUrl(item.image_url);
     if (cover) {
       var image = document.createElement("img");
       image.className = "cover";
@@ -378,6 +390,9 @@
   };
   var state = { address: null, cursor: null, shown: {}, loading: false };
 
+  // The API's origin, or "" for this page's own: the integrated local run
+  // leaves `PUBLIC_API_BASE_URL` empty and serves `/c/` from the API itself,
+  // and `app.js` reads the empty value the same way.
   function apiBaseUrl() {
     var raw = (window.SIGNAL_DESK_CONFIG || {}).apiBaseUrl;
     return typeof raw === "string" ? raw.replace(/\/+$/, "") : "";
@@ -561,7 +576,7 @@
     }
     window.addEventListener("hashchange", followAddress);
     state.address = parseShowcaseAddress(window.location.pathname, window.location.hash);
-    if (!state.address || !apiBaseUrl()) {
+    if (!state.address) {
       busy(false);
       unavailable();
       return;

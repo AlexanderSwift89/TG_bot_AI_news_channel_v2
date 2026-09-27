@@ -447,6 +447,39 @@ def test_a_showcase_that_is_not_there_says_nothing_more() -> None:
     assert no_token["status"] == ["Витрина недоступна — возможно, ссылка устарела.", False]
 
 
+def test_a_single_origin_run_asks_the_pages_own_origin() -> None:
+    """An empty `apiBaseUrl` is the integrated local run (`PUBLIC_API_BASE_URL`
+    empty, the API serving `/c/` itself): the API is this page's origin, as
+    for `app.js`, not a reason to call a live link stale. Its covers come as
+    `/api/images/<id>` then, with no base to prefix, and belong to this origin
+    too; any other relative or protocol-relative address is still refused."""
+
+    items = [
+        _item("2026-09-15-99999999", image_url="/api/images/cover.png"),
+        _item("2026-09-14-1a2b3c4d", image_url="//elsewhere.example/cover.png"),
+        _item("2026-09-13-abcdef12", image_url="/cover.png"),
+    ]
+    script = (
+        "await settle();\n"
+        "console.log(JSON.stringify({ view: view(), images: cards(registry.showcaseFeed)"
+        ".map((a) => byTag(a, 'img').map((i) => i.src)) }));"
+    )
+    seen = _flow(
+        "/c/", f"#novosti-ii/{TOKEN}", [_page_answer(items)], script,
+        prelude="window.SIGNAL_DESK_CONFIG = { apiBaseUrl: '' };\n",
+    )
+    assert seen["view"]["requests"] == [[f"/api/public/showcases/{TOKEN}?limit=10", "omit", "no-referrer", "no-cache"]]
+    assert seen["view"]["h1"] == "Новости ИИ" and seen["view"]["status"][1] is True
+    assert seen["view"]["feed"] == [item["anchor"] for item in items]
+    assert seen["images"] == [["https://site.example.test/api/images/cover.png"], [], []]
+
+    # With an API origin of its own the API answers absolute covers, and a
+    # relative one is not ours.
+    absolute = _flow("/c/", f"#novosti-ii/{TOKEN}", [_page_answer(items[:1])], script)
+    assert absolute["view"]["requests"][0][0] == f"https://api.example.test/api/public/showcases/{TOKEN}?limit=10"
+    assert absolute["images"] == [[]]
+
+
 def test_a_failed_request_offers_another_try() -> None:
     seen = _flow(
         "/c/", f"#novosti-ii/{TOKEN}", ["network", _page_answer([_item("2026-09-15-99999999")])],
