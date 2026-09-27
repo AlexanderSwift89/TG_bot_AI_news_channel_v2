@@ -20,7 +20,7 @@
       выборка канала с курсором и `focus`, `CHANNEL_SHOWCASE_ADDRESSING`; проводка в
       `AINewsService`; §13 руководства. Проверка: `tests/test_channel_showcase.py`,
       `tests/test_env_examples_parity.py`.
-- [ ] T5. `GET /api/public/showcases/{token}`: единый `404`, `private, no-cache` + `ETag`, без
+- [x] T5. `GET /api/public/showcases/{token}`: единый `404`, `private, no-cache` + `ETag`, без
       журнала на промахи; счётчики маршрутов (без гейта 51, PUBLIC 51).
       Проверка: `tests/test_showcase_public_api.py`, `tests/test_auth_matrix.py`,
       `tests/test_owner_isolation.py`.

@@ -123,7 +123,7 @@ def classify(method: str, path: str) -> str:
 
 def test_every_route_is_classified() -> None:
     """A route with no kind is a route nobody decided about. The service has
-    163; a new one names its kind in the commit that adds it."""
+    164; a new one names its kind in the commit that adds it."""
 
     settings_free_app = _app()
     unclassified = sorted(
@@ -153,7 +153,9 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # 48 with the English edition of the policy, `/en/privacy` and `/en/privacy/`.
         # 50 with the self-service password reset, `POST /api/auth/password/forgot`
         # and `/reset` (`moderator-password-recovery-v1`).
-        PUBLIC: 50,
+        # 51 with a channel's showcase as its page reads it,
+        # `GET /api/public/showcases/{token}` (`channel-showcase-v1`).
+        PUBLIC: 51,
         # `/api/security/*`: the asker's own sessions, password, 2FA, journal.
         ACCOUNT: 12,
         # `/api/admin/*`: accounts, roles, the service-wide session history,
@@ -167,7 +169,7 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # 72 with the automation flag of a desk's day, 73 with its budget.
         OWNED: 73,
     }
-    assert sum(counted.values()) == 163
+    assert sum(counted.values()) == 164
 
 
 def test_every_owned_route_carries_a_role_gate() -> None:

@@ -360,7 +360,12 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # check, the throttle and the emailed secret instead; their
     # `password_reset_available` dependency is a switch
     # (`PASSWORD_RESET_ENABLED`), not a gate, and carries no `_auth` suffix.
-    assert counts[frozenset()] == 50
+    # 51: `GET /api/public/showcases/{token}`, a moderator channel's showcase as
+    # its page reads it (`channel-showcase-v1`). Anonymous for the same reason
+    # `/news/{slug}` is -- a reader arriving from a messenger has no session --
+    # and guarded by the token instead: a 128-bit capability, one 404 for
+    # everything that is not a showcase.
+    assert counts[frozenset()] == 51
     assert counts[frozenset({"account_auth"})] == 12
     # 16 = 9 plus the four surface-credential routes, plus the three that change
     # what the console reports as money: repricing the spend ledger, entering a

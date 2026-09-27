@@ -8,14 +8,17 @@ arguments instead of closing over them.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from app.api.deps import get_serializers, get_service, get_settings
 from app.api.serializers import Serializers
 from app.calendar_logic import digest_window_dates, week_key_for_date
+from app.channel_showcase import CURSOR_REGEX, FOCUS_REGEX, PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX
 from app.config import Settings
 from app.service import AINewsService
 
@@ -270,6 +273,42 @@ def public_week_by_key(
     serializers: Serializers = Depends(get_serializers),
 ) -> dict[str, object]:
     return load_public_week(week_key, settings=settings, service=service, serializers=serializers)
+
+
+def _etag(payload: str) -> str:
+    return '"' + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32] + '"'
+
+
+# The showcase of one moderator channel, as its page reads it
+# (`channel-showcase-v1`). The token is a capability, so everything that is not
+# a showcase -- unknown, malformed or rotated token, a showcase switched off, a
+# deleted or ineligible channel, an owner who is not active -- is one
+# byte-identical 404, and a miss writes nothing: 128 bits are not guessed, and
+# a scanner must not grow the database. The parameters are checked by FastAPI
+# before the lookup, so a 422 says nothing about which tokens exist. The answer
+# is the reader's to keep and revalidate, never a shared cache's; its
+# `X-Robots-Tag` comes from Caddy, which marks all of `/api/*` noindex.
+@router.get("/api/public/showcases/{token}")
+def public_channel_showcase(
+    token: str,
+    request: Request,
+    limit: int = Query(PAGE_LIMIT_DEFAULT, ge=1, le=PAGE_LIMIT_MAX),
+    cursor: str | None = Query(None, max_length=48, pattern=CURSOR_REGEX),
+    focus: str | None = Query(None, max_length=48, pattern=FOCUS_REGEX),
+    service: AINewsService = Depends(get_service),
+    serializers: Serializers = Depends(get_serializers),
+) -> Response:
+    page = service.channel_showcases.public_page(
+        token, limit=limit, cursor=cursor, focus=focus,
+        serialize=serializers.serialize_showcase_item,
+    )
+    if page is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="showcase not found")
+    payload = json.dumps(page, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    headers = {"ETag": _etag(payload), "Cache-Control": "private, no-cache"}
+    if request.headers.get("if-none-match") == headers["ETag"]:
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
+    return Response(content=payload, media_type="application/json", headers=headers)
 
 
 # Legacy: the pre-`/api` feed, hidden from OpenAPI; see the note on `/moderation/drafts` in `app.moderation_api`.
