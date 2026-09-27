@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from app.auth_challenges import (
+    EMAIL_VERIFY_MAX_SENDS_PER_DAY,
     PURPOSE_CREDENTIALS_CHANGE,
     PURPOSE_EMAIL_VERIFY,
     PURPOSE_INVITE,
@@ -115,6 +116,36 @@ def test_the_hourly_send_budget_holds(service, settings, sender) -> None:
 
     with pytest.raises(ChallengeError, match="too many codes"):
         _issue(service, settings, sender)
+
+
+def test_the_daily_ceiling_of_address_codes_holds(service, settings, sender) -> None:
+    # Six digits and five attempts a code: the hourly budget alone left a
+    # pending registration open to some six hundred guesses a day.
+    for _ in range(EMAIL_VERIFY_MAX_SENDS_PER_DAY):
+        issued = _issue(service, settings, sender)
+        _age_challenge(service, issued.challenge_id, hours=2)
+
+    with pytest.raises(ChallengeError, match="too many codes"):
+        _issue(service, settings, sender)
+    assert _issue(service, settings, sender, purpose=PURPOSE_LOGIN_2FA), "other purposes keep their budget"
+
+
+def test_the_purge_keeps_a_days_codes_for_the_ceiling(service, settings, sender) -> None:
+    from app.security_audit import purge_if_due
+
+    issued = _issue(service, settings, sender)
+    _age_challenge(service, issued.challenge_id, hours=2)
+    service.db.conn.execute(
+        "UPDATE auth_challenges SET expires_at = ? WHERE challenge_id = ?",
+        ((utc_now_naive() - timedelta(hours=1)).isoformat(), issued.challenge_id),
+    )
+    service.db.conn.commit()
+
+    result = purge_if_due(service.db, settings)
+
+    assert result is not None
+    assert result["challenges"] == 0, "an expired code still counts toward the day"
+    assert service.db.find_challenge(issued.challenge_id) is not None
 
 
 def test_an_expired_code_is_refused(service, settings, sender) -> None:
@@ -319,6 +350,8 @@ def test_spent_codes_are_cleared_by_retention(service, settings, sender) -> None
     from app.security_audit import purge_if_due
 
     issued = _issue(service, settings, sender)
+    # Older than the day the send ceilings count over.
+    _age_challenge(service, issued.challenge_id, days=2)
     service.db.conn.execute(
         "UPDATE auth_challenges SET expires_at = ? WHERE challenge_id = ?",
         ((utc_now_naive() - timedelta(days=1)).isoformat(), issued.challenge_id),

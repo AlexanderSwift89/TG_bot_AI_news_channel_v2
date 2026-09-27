@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -22,6 +23,7 @@ from app.security_audit import (
     EVENT_ACCOUNT_ROLE_CHANGED,
     EVENT_REGISTRATION_CONFIRMED,
 )
+from app.time_utils import utc_now_naive
 
 NEW_USER = {
     "login": "new.person",
@@ -479,7 +481,11 @@ def test_registration_is_rate_limited(app, settings) -> None:
 #
 # A registration whose code expired used to be stuck for good: the login was
 # taken, signing in was refused, and the password reset does not serve pending
-# accounts. The same login with the same address now starts it again.
+# accounts. The same login, the same address and the password it was
+# registered with now start it again. Anything less answers like a taken
+# login: a restart that took only the login and the address confirmed the
+# pair to a stranger, retired the owner's live code and handed the stranger
+# fresh six-digit codes to guess.
 
 
 def _age_codes(service) -> None:
@@ -490,25 +496,16 @@ def _age_codes(service) -> None:
 
 
 def test_an_unfinished_registration_can_be_started_again(app, service, email_outbox) -> None:
-    from app.auth_passwords import verify_password
-
     client = TestClient(app)
     first = client.post("/api/auth/register", json=NEW_USER)
     first_code = _code(email_outbox)
     _age_codes(service)
-    second_password = "a-second-choice-of-their-own"
 
-    again = client.post(
-        "/api/auth/register",
-        json={**NEW_USER, "email": NEW_USER["email"].upper(), "password": second_password},
-    )
+    again = client.post("/api/auth/register", json={**NEW_USER, "email": NEW_USER["email"].upper()})
 
     assert again.status_code == 202
     assert set(again.json()) == set(first.json()), "the same answer as a first registration"
-    account = service.db.find_account_by_login("new.person")
-    assert verify_password(NEW_USER["password"], account["password_hash"]), (
-        "nothing changes before the mailbox confirms"
-    )
+    assert service.db.find_account_by_login("new.person")["status"] == "pending"
     stale = client.post(
         "/api/auth/register/verify",
         json={"challenge_id": first.json()["challenge_id"], "code": first_code},
@@ -520,13 +517,54 @@ def test_an_unfinished_registration_can_be_started_again(app, service, email_out
         json={"challenge_id": again.json()["challenge_id"], "code": _code(email_outbox)},
     )
     assert confirmed.status_code == 200
-    guest = TestClient(app)
-    assert guest.post(
+    assert TestClient(app).post(
         "/api/auth/login", json={"login": "new.person", "password": NEW_USER["password"]}
-    ).status_code == 401
-    assert guest.post(
-        "/api/auth/login", json={"login": "new.person", "password": second_password}
     ).status_code == 200
+
+
+def test_a_restart_with_another_password_answers_like_a_taken_login(app, service, email_outbox) -> None:
+    from app.auth_passwords import verify_password
+
+    client = TestClient(app)
+    first = client.post("/api/auth/register", json=NEW_USER)
+    first_code = _code(email_outbox)
+    _age_codes(service)
+    taken = client.post("/api/auth/register", json={**NEW_USER, "email": "someone.else@example.com"})
+
+    stranger = client.post("/api/auth/register", json={**NEW_USER, "password": "a-stranger-guessing-here"})
+
+    assert stranger.status_code == 409
+    assert stranger.content == taken.content, "no answer tells the address of a pending account"
+    assert len(email_outbox.sent) == 1, "no code goes out"
+    account = service.db.find_account_by_login("new.person")
+    assert verify_password(NEW_USER["password"], account["password_hash"])
+    confirmed = client.post(
+        "/api/auth/register/verify",
+        json={"challenge_id": first.json()["challenge_id"], "code": first_code},
+    )
+    assert confirmed.status_code == 200, "the owner's live code is not retired"
+
+
+def test_a_restart_past_the_daily_ceiling_is_refused(app, service, email_outbox) -> None:
+    from app.auth_challenges import EMAIL_VERIFY_MAX_SENDS_PER_DAY
+
+    client = TestClient(app)
+    client.post("/api/auth/register", json=NEW_USER)
+    account_id = service.db.find_account_by_login("new.person")["account_id"]
+    for index in range(EMAIL_VERIFY_MAX_SENDS_PER_DAY - 1):
+        service.db.insert_challenge(
+            f"earlier-{index}", "email_verify", account_id, NEW_USER["email"], "code-hash", "2020-01-01T00:00:00", 5
+        )
+    # Every code of the day was sent more than an hour ago: only the daily
+    # ceiling is left to refuse the next one.
+    earlier = (utc_now_naive() - timedelta(hours=2)).isoformat()
+    service.db.conn.execute("UPDATE auth_challenges SET created_at = ?, last_sent_at = ?", (earlier, earlier))
+    service.db.conn.commit()
+
+    again = client.post("/api/auth/register", json=NEW_USER)
+
+    assert again.status_code == 429
+    assert len(email_outbox.sent) == 1
 
 
 def test_a_restart_needs_the_same_address(app, service) -> None:

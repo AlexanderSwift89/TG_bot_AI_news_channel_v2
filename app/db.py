@@ -1566,10 +1566,16 @@ class Database:
             ).fetchone()
         return int(row["total"])
 
-    def delete_expired_challenges(self, before: str) -> int:
+    def delete_expired_challenges(self, before: str, created_before: str | None = None) -> int:
+        """Drop expired codes; with `created_before`, only those created earlier.
+
+        The send ceilings count rows of this table, so the purge keeps a
+        ceiling's window of them even after they expire.
+        """
+
         cursor = self.conn.execute(
-            "DELETE FROM auth_challenges WHERE expires_at <= ?",
-            (before,),
+            "DELETE FROM auth_challenges WHERE expires_at <= ? AND created_at < ?",
+            (before, created_before if created_before is not None else before),
         )
         self.conn.commit()
         return int(cursor.rowcount)

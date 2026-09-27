@@ -1555,27 +1555,33 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             raise moderation_error(str(exc)) from exc
 
         existing = service.db.find_account_by_login(login)
-        if existing is not None and not (
-            existing["status"] == STATUS_PENDING
-            and str(existing["email"] or "").casefold() == email.casefold()
-        ):
-            raise HTTPException(status_code=409, detail="login is already taken")
-
         if existing is not None:
-            # An unfinished registration, started again with the same login and
-            # the same address (`moderator-password-recovery-v1`). Without this
-            # an expired code left it stuck for good: the login taken, signing in
-            # refused, and the password reset serves no pending account. A new
-            # code goes out -- the previous one is retired, the send limits
-            # apply -- and the new password travels only as a hash in that code,
-            # taking effect on /register/verify: a stranger who restarts it can
-            # never set a password the mailbox owner did not confirm.
+            # An unfinished registration can be started again with the same
+            # login, the same address and the password it was registered with
+            # (`moderator-password-recovery-v1`). Without this an expired code
+            # left it stuck for good: the login taken, signing in refused, and
+            # the password reset serves no pending account. Anything less gets
+            # exactly the answer of a taken login: a restart on the login and
+            # the address alone told a stranger the pair was right, retired the
+            # owner's live code and handed the stranger fresh codes to guess.
+            # Every refusal here costs one password comparison, so the time
+            # taken does not tell a pending pair from any other taken login.
+            pending_pair = existing["status"] == STATUS_PENDING and str(
+                existing["email"] or ""
+            ).casefold() == email.casefold()
+            stored_hash = existing["password_hash"] if pending_pair else None
+            if stored_hash:
+                restartable = verify_password(payload.password, str(stored_hash))
+            else:
+                burn_password_comparison()
+                restartable = False
+            if not restartable:
+                raise HTTPException(status_code=409, detail="login is already taken")
+
+            # A new code goes out: the previous one is retired, and the send
+            # limits apply -- the pause, the hourly and the daily ceiling.
             account_id = str(existing["account_id"])
-            code_payload: dict[str, object] = {
-                "email": email,
-                "register": True,
-                "password_hash": hash_password(payload.password),
-            }
+            code_payload: dict[str, object] = {"email": email, "register": True}
             registered_reason: str | None = "restarted"
         else:
             account_id = new_account_id()
@@ -1626,18 +1632,12 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             raise HTTPException(status_code=401, detail="verification code is not valid")
 
         now = utc_now_naive().isoformat()
-        updates: dict[str, object] = {
-            "status": STATUS_ACTIVE,
-            "email_verified_at": now,
-            "last_login_at": now,
-        }
-        # A restarted registration carries the password chosen at the restart;
-        # only now, with the mailbox proven, does it replace the first one.
-        restarted_hash = verified.payload.get("password_hash")
-        if isinstance(restarted_hash, str) and restarted_hash:
-            updates["password_hash"] = restarted_hash
-            updates["password_changed_at"] = now
-        service.db.update_account(verified.account_id, **updates)
+        service.db.update_account(
+            verified.account_id,
+            status=STATUS_ACTIVE,
+            email_verified_at=now,
+            last_login_at=now,
+        )
         ip = _client_ip(request)
         user_agent = _user_agent(request)
         session_id, cookie_value = issue_session(

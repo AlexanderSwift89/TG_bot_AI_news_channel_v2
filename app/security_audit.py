@@ -23,6 +23,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from app.auth_challenges import SEND_CEILING_WINDOW
 from app.config import Settings
 from app.db import Database
 from app.time_utils import utc_now_naive
@@ -424,9 +425,12 @@ def purge_if_due(db: Database, settings: Settings) -> dict[str, int] | None:
         now - timedelta(days=settings.session_history_retention_days)
     ).isoformat()
     removed_sessions = db.delete_expired_sessions(session_cutoff)
-    # Spent and expired codes are dead weight the moment they lapse; they do not
-    # need the journal's retention window.
-    removed_challenges = db.delete_expired_challenges(now.isoformat())
+    # Spent and expired codes do not need the journal's retention window, but
+    # the send ceilings count them: a day of them stays, or this hourly purge
+    # would reset the daily ceiling on address codes.
+    removed_challenges = db.delete_expired_challenges(
+        now.isoformat(), created_before=(now - SEND_CEILING_WINDOW).isoformat()
+    )
     removed_states = db.delete_expired_oauth_states(now.isoformat())
     # Applications from the landing page (`presale-landing-leads-v1`): the
     # contact by its own window, counted from the last time the person wrote;

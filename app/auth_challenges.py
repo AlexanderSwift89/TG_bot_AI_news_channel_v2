@@ -57,6 +57,20 @@ PURPOSES: tuple[str, ...] = (
 # time"; see the module docstring.
 _PURPOSES_KEEPING_EARLIER_LINKS = frozenset({PURPOSE_PASSWORD_RESET})
 
+# A day's ceiling on top of the hourly one, for the purpose a stranger can come
+# closest to: an address code confirms a pending registration. Five sends an
+# hour at five attempts a code leave some six hundred guesses a day at six
+# digits; ten sends a day leave fifty. Not a setting: it is a security bound,
+# and a person who needs more than ten codes in a day has a delivery problem.
+EMAIL_VERIFY_MAX_SENDS_PER_DAY = 10
+_DAILY_SEND_CEILINGS: dict[str, int] = {PURPOSE_EMAIL_VERIFY: EMAIL_VERIFY_MAX_SENDS_PER_DAY}
+
+# The longest window a send ceiling counts over. The ceilings count rows of
+# `auth_challenges`, so the retention purge keeps even expired rows this long
+# (`app.security_audit.purge_if_due`); otherwise the hourly purge would reset
+# the day's count.
+SEND_CEILING_WINDOW = timedelta(days=1)
+
 _SECRET_FACTORIES: dict[str, Callable[[], str]] = {
     PURPOSE_PASSWORD_RESET: lambda: secrets.token_urlsafe(32),
 }
@@ -270,6 +284,14 @@ def _enforce_send_limits(
         >= settings.auth_challenge_max_sends_per_hour
     ):
         raise ChallengeError("too many codes requested; try again later")
+
+    daily = _DAILY_SEND_CEILINGS.get(purpose)
+    if (
+        daily is not None
+        and db.count_challenges_since(account_id, purpose, (now - SEND_CEILING_WINDOW).isoformat())
+        >= daily
+    ):
+        raise ChallengeError("too many codes requested today; try again tomorrow")
 
 
 def verify_challenge(
