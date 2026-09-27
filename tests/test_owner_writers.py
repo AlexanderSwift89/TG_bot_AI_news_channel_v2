@@ -59,6 +59,15 @@ def test_the_manual_run_lands_on_the_desk_of_whoever_asked(service, moderator_id
     the administrator."""
 
     seen: list[str | None] = []
+    # A moderator's desk starts with no topics, and an empty plan refuses the
+    # day before any desk is chosen (`moderator-empty-topic-plan-v1`).
+    service.editorial_for(moderator_id).update_topic_plan(
+        {
+            "topics": [{"slug": "pharma_rules", "label_ru": "Фарма", "label_en": "Pharma", "keywords": ["ai"]}],
+            "schedule": {str(weekday): "pharma_rules" for weekday in range(5)},
+        },
+        actor="moderator:editor.two",
+    )
 
     def fake_create(post_date, *, owner_account_id=None, parent_draft_id=None, extra_metadata=None):
         seen.append(owner_account_id)

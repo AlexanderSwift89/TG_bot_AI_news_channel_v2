@@ -112,7 +112,7 @@ from app.time_utils import (
     local_date_from_utc,
     utc_now_naive,
 )
-from app.topic_plan import TopicSnapshot, default_plan, serialize_plan, validate_plan_payload
+from app.topic_plan import EMPTY_PLAN_DETAIL, TopicSnapshot, default_plan, serialize_plan, validate_plan_payload
 from app.usage_tracking import (
     ACTOR_SCHEDULER,
     UsageRecord,
@@ -445,6 +445,10 @@ class AINewsService:
             # The administrator's day has always been published automatically;
             # a moderator turns it on when their desk is ready.
             default_daily_schedule=owner_account_id in (None, self.admin_account_id),
+            # The same line for the topics: the administrator's missing plan is
+            # the configuration, a moderator builds their own
+            # (`moderator-empty-topic-plan-v1`, decision 14).
+            seed_topics_from_config=owner_account_id in (None, self.admin_account_id),
         )
         editorial.load()
         return editorial
@@ -452,6 +456,17 @@ class AINewsService:
     def editorial_for(self, owner_account_id: str | None) -> EditorialSettings:
         """The editorial settings in force for `owner_account_id`'s material."""
         return self.editorial_by_owner.for_owner(owner_account_id)
+
+    def _require_topics(self, owner_account_id: str | None) -> None:
+        """Refuse a day for an owner whose plan has no topics, before anything is spent.
+
+        Without it the day's topic falls back to the literal `ai_news`, and a
+        moderator's empty desk would pay for a rubric nobody defined. In memory:
+        no database write, no network (`moderator-empty-topic-plan-v1`).
+        """
+
+        if not self.editorial_for(owner_account_id).plan.topics:
+            raise ValueError(EMPTY_PLAN_DETAIL)
 
     @property
     def editorial(self) -> EditorialSettings:
@@ -879,6 +894,8 @@ class AINewsService:
         extra_metadata: dict[str, str] | None = None,
         fallback_image_url: str | None = None,
     ) -> Draft:
+        # First: an empty plan asks no source for anything.
+        self._require_topics(owner_account_id)
         topic = self.resolve_topic_for_date(scheduled_post_date, owner_account_id)
         gnews_query = self._build_gnews_query_for_topic(topic, owner_account_id)
         report_stage(STAGE_SOURCES)
@@ -1294,6 +1311,9 @@ class AINewsService:
         result: dict[str, str] = {"action": "none"}
 
         editorial = self.editorial_for(owner)
+        if editorial.plan.topics and self._pipeline_errors.get(owner) == EMPTY_PLAN_DETAIL:
+            # The plan has topics again: the refusal below is history.
+            self._pipeline_errors[owner] = None
         publish_time = parse_publish_time(editorial.publish_time)
         generation_time = draft_generation_time(
             editorial.publish_time,
@@ -1325,6 +1345,14 @@ class AINewsService:
                 return result
             draft_id = self._existing_daily_draft(today.isoformat(), owner)
             if not draft_id:
+                if not editorial.plan.topics:
+                    # Nothing to write about: said on this owner's desk, the
+                    # pass's generation stays free for the next owner, and the
+                    # next pass asks the same in-memory question -- no network,
+                    # no retry of a generation (`moderator-empty-topic-plan-v1`).
+                    self._pipeline_errors[owner] = EMPTY_PLAN_DETAIL
+                    result["action"] = "no_topics"
+                    return result
                 if not allow_generation:
                     # Somebody else's day is being generated on this pass.
                     result["action"] = "daily_generation_deferred"
@@ -1438,6 +1466,13 @@ class AINewsService:
         the calendar skips (Saturday). The scheduler still skips that day, so such a post
         is prepared and published manually. Sunday stays reserved for the digest.
         """
+        # The draft lands on the desk of whoever asked for it; a request with no
+        # account behind it (the operations token) is the administrator's.
+        owner = owner_account_id or self.admin_account_id
+        # Before the day check too: on a Saturday the console would otherwise
+        # ask to confirm an off-schedule post only to be refused for this. And
+        # before the budget, the job and the sources: an empty plan costs nothing.
+        self._require_topics(owner)
         today = self._resolve_local_now(now).date()
         post_date = today.isoformat()
         decision = day_decision(today)
@@ -1446,9 +1481,6 @@ class AINewsService:
             if not (allow_skipped_day and decision.allows_manual_post):
                 raise ValueError(f"daily post is not scheduled for {post_date}")
             manual_day = True
-        # The draft lands on the desk of whoever asked for it; a request with no
-        # account behind it (the operations token) is the administrator's.
-        owner = owner_account_id or self.admin_account_id
         previous_draft_id = self._existing_daily_draft(post_date, owner)
         with self.owner_generation(owner), job_progress(
             self.jobs, "generate", post_date, STAGES_GENERATE,

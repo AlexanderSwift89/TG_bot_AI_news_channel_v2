@@ -57,7 +57,14 @@ from app.generation_profile import (
     validate_profile_payload,
 )
 from app.owner_settings import RuntimeSettingsStore, SettingsStore
-from app.topic_plan import TopicPlan, parse_plan, serialize_plan, validate_plan_payload, weekday_options
+from app.topic_plan import (
+    TopicPlan,
+    default_plan,
+    read_stored_plan,
+    serialize_plan,
+    validate_plan_payload,
+    weekday_options,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from app.content_generation import ContentGenerator
@@ -76,9 +83,10 @@ IMAGE_PROVIDER_SETTING_KEY = "image_provider"
 # from, so the two can never disagree.
 GENERATION_PROFILE_SETTING_KEY = "generation_profile"
 
-# `runtime_settings` key holding the moderator's topic catalogue and weekday
-# schedule. While the row is absent the plan is derived from `DAILY_TOPICS`, so a
-# service that has never been edited behaves exactly as it did before the key existed.
+# Settings key holding an owner's topic catalogue and weekday schedule. While the
+# row is absent the administrator's plan is derived from `DAILY_TOPICS`, so a
+# service that has never been edited behaves exactly as it did before the key
+# existed; a moderator's plan is empty (`moderator-empty-topic-plan-v1`).
 TOPIC_PLAN_SETTING_KEY = "topic_plan"
 
 # `runtime_settings` key recording that the moderators who had no plan of their
@@ -120,6 +128,7 @@ class EditorialSettings:
         generator: "ContentGenerator",
         store: SettingsStore | None = None,
         default_daily_schedule: bool = True,
+        seed_topics_from_config: bool = True,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -129,7 +138,12 @@ class EditorialSettings:
         # nothing: the administrator keeps the behaviour this service has always
         # had, a moderator starts with a desk the scheduler does not touch.
         self._default_daily_schedule = default_daily_schedule
+        # The same question for the topic plan: the administrator's missing plan
+        # is the configuration, a moderator's is empty -- for them the
+        # configuration is a template (`moderator-empty-topic-plan-v1`).
+        self._seed_topics_from_config = seed_topics_from_config
         self._topic_plan: TopicPlan
+        self._topic_plan_error: str | None = None
         # The provider selection as stored: `None` is "auto", i.e. `.env` decides.
         self._content_provider: str | None = None
         self._image_provider: str | None = None
@@ -660,15 +674,29 @@ class EditorialSettings:
     # --- Weekly topics defined by the moderator ---------------------------
 
     def _apply_stored_topic_plan(self) -> None:
-        """Restore the moderator's topic plan after a restart.
+        """Restore the owner's topic plan after a restart.
 
         A saved plan governs every future week until it is edited again -- there is
         no weekly re-approval -- so this runs once at startup and after every save.
+        No row is this owner's default (`default_source`); a row that cannot be
+        read is the configuration, logged and reported rather than swallowed.
         """
-        self._topic_plan = parse_plan(
+        stored = read_stored_plan(
             self.store.read(TOPIC_PLAN_SETTING_KEY),
             self.settings,
+            empty_default=not self._seed_topics_from_config,
         )
+        self._topic_plan = stored.plan
+        self._topic_plan_error = stored.error
+        if stored.error:
+            logger.warning(
+                "stored topic plan not applied, the configuration is in force: %s", stored.error
+            )
+
+    @property
+    def default_source(self) -> str:
+        """What is in force while this owner has saved no plan: `configuration` or `empty`."""
+        return "configuration" if self._seed_topics_from_config else "empty"
 
     def topic_plan(self) -> dict[str, object]:
         """Current plan, the weekday rows to render it against, and its provenance."""
@@ -680,6 +708,12 @@ class EditorialSettings:
             "updated_by": (str(row["updated_by"]) if row is not None and row["updated_by"] else None),
             "weekdays": weekday_options(),
             "weekdays_en": weekday_options("en"),
+            # Without a saved plan: the configuration (the administrator), or no
+            # topics at all (a moderator), who takes `template` into the form.
+            "default_source": self.default_source,
+            "template": default_plan(self.settings).as_dict(),
+            # Why the stored plan is not the one in force, or `None`.
+            "plan_error": self._topic_plan_error,
         }
 
     @synchronized
@@ -702,10 +736,11 @@ class EditorialSettings:
 
     @synchronized
     def reset_topic_plan(self) -> dict[str, object]:
-        """Drop the moderator's plan and fall back to the `.env` topics.
+        """Drop the owner's plan and fall back to their default.
 
         The stored revision is removed rather than overwritten, so `is_custom`
-        goes back to reporting that the configuration is in effect.
+        goes back to reporting that the default is in effect: the `.env` topics
+        for the administrator, an empty plan for a moderator.
         """
         self.store.delete(TOPIC_PLAN_SETTING_KEY)
         self._apply_stored_topic_plan()

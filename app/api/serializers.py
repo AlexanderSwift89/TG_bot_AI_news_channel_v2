@@ -19,6 +19,7 @@ from app.dedup import source_link_language
 from app.material import ENTITY_DIGEST, ENTITY_POST, parse_editorial_review, parse_metadata, parse_prompt_logs
 from app.service import AINewsService
 from app.time_utils import format_local_datetime
+from app.topic_plan import EMPTY_PLAN_DETAIL
 
 
 def digest_window_bounds(week_key: str) -> tuple[str | None, str | None]:
@@ -35,6 +36,22 @@ def digest_window_bounds(week_key: str) -> tuple[str | None, str | None]:
     except (TypeError, ValueError):
         return None, None
     return window[0].isoformat(), sunday.isoformat()
+
+
+def _scheduler_stage(last_error: str | None, idle: dict[str, str]) -> dict[str, str]:
+    """The scheduler's line of the release card: `idle` unless the day failed.
+
+    A plan with no topics is a state of the owner's settings rather than a
+    failed run, so it waits like a desk before its window instead of turning
+    red (`moderator-empty-topic-plan-v1`; red is for failures,
+    `docs/design/material-guide.ru.md`, rule 2).
+    """
+
+    if not last_error:
+        return idle
+    if last_error.startswith(EMPTY_PLAN_DETAIL):
+        return {"name": "scheduler", "status": "pending", "result": last_error}
+    return {"name": "scheduler", "status": "failed", "result": f"last generation failed: {last_error}"}
 
 
 class Serializers:
@@ -348,9 +365,9 @@ class Serializers:
                 "prompt_logs": [],
                 "last_error": last_error,
                 "stages": [
-                    {"name": "scheduler", "status": "failed", "result": f"last generation failed: {last_error}"}
-                    if last_error
-                    else {"name": "scheduler", "status": "pending", "result": waiting_result},
+                    _scheduler_stage(
+                        last_error, {"name": "scheduler", "status": "pending", "result": waiting_result}
+                    ),
                     {"name": "ingestion", "status": "pending", "result": "no data yet"},
                     {"name": "dedup", "status": "pending", "result": "no data yet"},
                     {"name": "LLM", "status": "pending", "result": "no data yet"},
@@ -410,15 +427,14 @@ class Serializers:
             "editorial_review": parse_editorial_review(metadata),
             "last_error": last_error,
             "stages": [
-                {
-                    "name": "scheduler",
-                    "status": "failed" if last_error else "done",
-                    "result": (
-                        f"last generation failed: {last_error}"
-                        if last_error
-                        else f"run planned for {row['scheduled_post_date'] or date.today().isoformat()}"
-                    ),
-                },
+                _scheduler_stage(
+                    last_error,
+                    {
+                        "name": "scheduler",
+                        "status": "done",
+                        "result": f"run planned for {row['scheduled_post_date'] or date.today().isoformat()}",
+                    },
+                ),
                 {"name": "ingestion", "status": "done", "result": "rss/gnews collected"},
                 {"name": "dedup", "status": "done", "result": "strict URL + signature check complete"},
                 {"name": "LLM", "status": "done", "result": "draft generated"},

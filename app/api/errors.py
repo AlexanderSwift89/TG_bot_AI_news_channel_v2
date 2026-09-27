@@ -65,6 +65,11 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
     # A ceiling in roubles cannot be enforced while half the spend is in dollars
     # and no rate is stored: the administrator enters one first.
     (lambda d: d.startswith("budget in roubles needs"), status.HTTP_422_UNPROCESSABLE_CONTENT, "budget_fx_required"),
+    # The owner's topic plan has no topics (`moderator-empty-topic-plan-v1`): no
+    # day is prepared and automation is not switched on. A conflict, like the
+    # spent month: the request is fine, and the answer changes once topics are
+    # saved.
+    (lambda d: d.startswith("topic plan is empty"), status.HTTP_409_CONFLICT, "topic_plan_empty"),
     # "Everybody" is a listing notion: a card, a save or an action belongs to one
     # owner, and `?owner=all` names none of them. Every such refusal ends the
     # same way, so one rule covers the settings, a budget and a surface.

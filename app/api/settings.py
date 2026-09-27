@@ -383,8 +383,14 @@ def moderation_topics_reset(
     scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
-    return {
-        "message": "topic plan reset to configuration defaults",
-        **service.editorial_for(owner_of(scope)).reset_topic_plan(),
-    }
+    result = service.editorial_for(owner_of(scope)).reset_topic_plan()
+    # Without a saved plan the administrator follows the configuration and a
+    # moderator has no topics (`moderator-empty-topic-plan-v1`); the message
+    # says which of the two the reset left.
+    message = (
+        "topic plan reset: the plan is empty"
+        if result.get("default_source") == "empty"
+        else "topic plan reset to configuration defaults"
+    )
+    return {"message": message, **result}
 
