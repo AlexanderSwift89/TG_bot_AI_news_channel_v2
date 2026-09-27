@@ -10463,19 +10463,29 @@ async function submitInvite() {
 }
 
 // `?invite=<challenge_id>` is half the invitation; the code from the same
-// message is the other half, so a forwarded link on its own is inert.
+// message is the other half, so a forwarded link on its own is inert. The
+// script in `<head>` has already taken it off the address, before the Metrika
+// counter reported the page, and left it in `window.__inviteChallengeId`; the
+// query string is read only where that script could not rewrite the address.
 function consumeInviteParam() {
   let challengeId = "";
-  try {
-    challengeId = new URLSearchParams(window.location.search).get("invite") || "";
-  } catch (_) {
-    return;
+  if (typeof window.__inviteChallengeId === "string") {
+    challengeId = window.__inviteChallengeId;
+    window.__inviteChallengeId = undefined;
+  } else {
+    try {
+      challengeId = new URLSearchParams(window.location.search).get("invite") || "";
+    } catch (_) {
+      return;
+    }
+    if (challengeId) {
+      try {
+        window.history.replaceState(null, "", window.location.pathname);
+      } catch (_) { /* a blocked history API must not stop the flow */ }
+    }
   }
   if (!challengeId) return;
   pendingInvite = challengeId;
-  try {
-    window.history.replaceState(null, "", window.location.pathname);
-  } catch (_) { /* a blocked history API must not stop the flow */ }
   setInviteStep(true);
   if (typeof authDialog.showModal === "function" && !authDialog.open) authDialog.showModal();
   authCodeInput.focus();

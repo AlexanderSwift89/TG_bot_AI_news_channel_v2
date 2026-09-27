@@ -50,8 +50,9 @@
       `cd /opt/signal-desk && docker compose --env-file .release.env -f compose.production.yml exec api python -m app.manage_moderator reset-password --help`
       работает.
       Проверка: смоук деплоя зелёный; `/readyz` отвечает; журнал не изменился.
-- [ ] T9. `fix(site)`: скрипт в `<head>` `index.html` до счётчика Метрики снимает `#reset=…` с
-      адреса в `window.__passwordResetFragment`. Проверка: `tests/test_password_reset_ui.py`
+- [x] T9. `fix(site)`: скрипт в `<head>` `index.html` до счётчика Метрики снимает `#reset=…` с
+      адреса в `window.__passwordResetFragment`, а `?invite=` — в `window.__inviteChallengeId`
+      (остальные параметры адреса остаются). Проверка: `tests/test_password_reset_ui.py`
       (порядок в исходнике и в обоих собранных документах, `webvisor:false`); сборка фронтенда.
 - [ ] T10. `feat(console)`: «Забыли пароль?», шаг запроса, шаг нового пароля, разбор ссылки до
       глубоких ссылок и в `hashchange`; `auth.*` в `i18n.js` (ru/en). Проверка:

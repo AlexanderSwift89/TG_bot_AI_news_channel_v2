@@ -46,6 +46,36 @@
     }
   </script>
   <script src="/runtime-config.js"></script>
+  <!-- Before the counter, which reports `location.href` with its fragment:
+       a password-reset link carries its whole secret in `#reset=<id>.<secret>`,
+       and an invitation its id in `?invite=`. Both leave the address here and
+       wait in a variable of the window for the console (`consumeResetFragment`,
+       `consumeInviteParam` in app.js). No storage, no cookie, no request. A
+       strict CSP (registry N-33) has to hash this block next to the counter's. -->
+  <script type="text/javascript">
+    (function () {
+      try {
+        var hash = window.location.hash || "";
+        var search = window.location.search || "";
+        var changed = false;
+        if (/^#reset=/i.test(hash)) {
+          window.__passwordResetFragment = hash.slice(7);
+          hash = "";
+          changed = true;
+        }
+        if (search) {
+          var params = new URLSearchParams(search);
+          if (params.has("invite")) {
+            window.__inviteChallengeId = params.get("invite");
+            params.delete("invite");
+            search = params.toString() ? "?" + params.toString() : "";
+            changed = true;
+          }
+        }
+        if (changed) window.history.replaceState(null, "", window.location.pathname + search + hash);
+      } catch (error) { /* an old browser keeps the address; the console reads it there */ }
+    })();
+  </script>
   <!-- Yandex.Metrika counter -->
   <script type="text/javascript">
     (function(m,e,t,r,i,k,a){
