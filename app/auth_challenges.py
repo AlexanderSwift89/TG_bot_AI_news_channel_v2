@@ -1,14 +1,24 @@
-"""Six-digit codes sent by email, for the four moments that need one.
+"""Secrets sent by email, for the five moments that need one.
 
 `login_2fa` is a second factor at sign-in, `email_verify` proves an address
 belongs to the person claiming it, `credentials_change` guards the most
-dangerous operation in the console -- taking over the account -- and `invite`
-lets an administrator hand out access without ever choosing someone's password.
+dangerous operation in the console -- taking over the account -- `invite`
+lets an administrator hand out access without ever choosing someone's password,
+and `password_reset` lets a person who forgot theirs choose a new one.
 
 A six-digit code has a keyspace of one million, so nothing about the code itself
 makes it strong. Its strength is entirely the attempt ceiling, the ten-minute
 expiry, and the rule that issuing a new code retires the old one. Those three
 limits are the security control; treat them as load-bearing.
+
+`password_reset` is the exception, because anybody who knows a login can ask
+for one: five attempts times five sends an hour would make six digits
+guessable. Its secret is `token_urlsafe(32)` -- 256 bits -- stored as the same
+PBKDF2 hash, and it travels in the *fragment* of a link (`#reset=<id>.<secret>`):
+a fragment is never sent to a server, so it stays out of access logs and the
+Referer (`openspec/changes/moderator-password-recovery-v1`). A new reset link
+does not retire the previous one: with 256 bits there is nothing to guess, and
+retiring would let a stranger kill each link the owner receives.
 
 The pending change travels in `payload_json` as a *hash*, never as a usable
 secret: a `credentials_change` row can therefore be written before the code is
@@ -18,7 +28,9 @@ confirmed without the database ever holding the new password.
 from __future__ import annotations
 
 import json
+import secrets
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -32,18 +44,29 @@ PURPOSE_LOGIN_2FA = "login_2fa"
 PURPOSE_EMAIL_VERIFY = "email_verify"
 PURPOSE_CREDENTIALS_CHANGE = "credentials_change"
 PURPOSE_INVITE = "invite"
+PURPOSE_PASSWORD_RESET = "password_reset"
 PURPOSES: tuple[str, ...] = (
     PURPOSE_LOGIN_2FA,
     PURPOSE_EMAIL_VERIFY,
     PURPOSE_CREDENTIALS_CHANGE,
     PURPOSE_INVITE,
+    PURPOSE_PASSWORD_RESET,
 )
+
+# The purposes whose secret is long enough not to need "one live code at a
+# time"; see the module docstring.
+_PURPOSES_KEEPING_EARLIER_LINKS = frozenset({PURPOSE_PASSWORD_RESET})
+
+_SECRET_FACTORIES: dict[str, Callable[[], str]] = {
+    PURPOSE_PASSWORD_RESET: lambda: secrets.token_urlsafe(32),
+}
 
 _SUBJECTS = {
     PURPOSE_LOGIN_2FA: "AI News Desk — код для входа",
     PURPOSE_EMAIL_VERIFY: "AI News Desk — подтверждение адреса",
     PURPOSE_CREDENTIALS_CHANGE: "AI News Desk — смена учётных данных",
     PURPOSE_INVITE: "AI News Desk — доступ к кабинету редакции",
+    PURPOSE_PASSWORD_RESET: "AI News Desk — восстановление доступа",
 }
 
 _BODIES = {
@@ -66,6 +89,14 @@ _BODIES = {
         "Код приглашения: {code}\n\n"
         "Откройте {link} и задайте пароль. Код действует {minutes} мин.\n"
         "Ссылки без кода недостаточно — оба значения нужны вместе."
+    ),
+    PURPOSE_PASSWORD_RESET: (
+        "Вы запросили восстановление доступа к кабинету AI News Desk.\n\n"
+        "Логин: {login}\n\n"
+        "Чтобы задать новый пароль, откройте ссылку:\n{link}\n\n"
+        "Ссылка действует {minutes} мин и сработает один раз. После смены пароля "
+        "все сеансы будут завершены.\n"
+        "Если вы не запрашивали восстановление, ничего не делайте: пароль останется прежним."
     ),
 }
 
@@ -127,11 +158,13 @@ def issue_challenge(
 
     # Retire the account's other live codes for this purpose first: several
     # valid codes at once would multiply the guessing surface.
-    db.supersede_challenges(account_id, purpose)
+    if purpose not in _PURPOSES_KEEPING_EARLIER_LINKS:
+        db.supersede_challenges(account_id, purpose)
 
-    code = generate_code()
+    code = _SECRET_FACTORIES.get(purpose, generate_code)()
     challenge_id = uuid.uuid4().hex
-    expires_at = now + timedelta(minutes=settings.auth_challenge_ttl_minutes)
+    ttl_minutes = _ttl_minutes(settings, purpose)
+    expires_at = now + timedelta(minutes=ttl_minutes)
     db.insert_challenge(
         challenge_id=challenge_id,
         purpose=purpose,
@@ -151,10 +184,11 @@ def issue_challenge(
                 subject=_SUBJECTS[purpose],
                 body=_BODIES[purpose].format(
                     code=code,
-                    minutes=settings.auth_challenge_ttl_minutes,
-                    # Only the invite body uses these; the others ignore them.
+                    minutes=ttl_minutes,
+                    # Only the invite and reset bodies use these; the others
+                    # ignore them.
                     login=(payload or {}).get("login", ""),
-                    link=f"{link_base}?invite={challenge_id}" if link_base else "",
+                    link=_link(purpose, link_base, challenge_id, code),
                 ),
             )
         )
@@ -169,6 +203,25 @@ def issue_challenge(
         expires_at=expires_at.isoformat(),
         resend_after_seconds=settings.auth_challenge_resend_seconds,
     )
+
+
+def _ttl_minutes(settings: Settings, purpose: str) -> int:
+    # A reset mail is read later than a sign-in code is typed: it has its own,
+    # longer lifetime (`PASSWORD_RESET_TTL_MINUTES`).
+    if purpose == PURPOSE_PASSWORD_RESET:
+        return settings.password_reset_ttl_minutes
+    return settings.auth_challenge_ttl_minutes
+
+
+def _link(purpose: str, link_base: str, challenge_id: str, secret: str) -> str:
+    if purpose == PURPOSE_INVITE:
+        # The code travels separately in the same mail; the link alone is not
+        # enough, so it may sit in the query string.
+        return f"{link_base}?invite={challenge_id}" if link_base else ""
+    if purpose == PURPOSE_PASSWORD_RESET:
+        # The whole capability is in the link, so it rides in the fragment.
+        return f"{link_base}#reset={challenge_id}.{secret}"
+    return ""
 
 
 def _enforce_send_limits(

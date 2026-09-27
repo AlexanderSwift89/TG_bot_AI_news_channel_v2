@@ -223,6 +223,11 @@ class Settings(BaseSettings):
     auth_challenge_max_attempts: int = Field(default=5, ge=1, le=20)
     auth_challenge_resend_seconds: int = Field(default=60, ge=15, le=900)
     auth_challenge_max_sends_per_hour: int = Field(default=5, ge=1, le=50)
+    # A password-reset link (`moderator-password-recovery-v1`) carries a 256-bit
+    # secret rather than six digits, so its lifetime is not what protects it;
+    # it is longer than a sign-in code's because a mail is read later than a
+    # code is typed. The other limits above apply to it as they are.
+    password_reset_ttl_minutes: int = Field(default=30, ge=10, le=60)
     # Forces the second factor on for every account that has a verified address,
     # overriding the per-account switch. Off by default so a broken mail provider
     # can never lock the editorial team out of the console.

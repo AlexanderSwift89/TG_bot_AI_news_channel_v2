@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 
 from app.auth_challenges import (
     PURPOSE_CREDENTIALS_CHANGE,
     PURPOSE_EMAIL_VERIFY,
+    PURPOSE_INVITE,
     PURPOSE_LOGIN_2FA,
+    PURPOSE_PASSWORD_RESET,
     ChallengeError,
     issue_challenge,
     verify_challenge,
@@ -217,6 +219,100 @@ def test_a_challenge_without_a_destination_is_refused(service, settings, sender)
 def test_an_unknown_purpose_is_refused(service, settings, sender) -> None:
     with pytest.raises(ChallengeError):
         _issue(service, settings, sender, purpose="make-me-an-admin")
+
+
+# --- password_reset: a link, not a code (`moderator-password-recovery-v1`) ----
+
+RESET_LINK = re.compile(r"https://site\.test/#reset=([0-9a-f]{32})\.([A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])")
+
+
+def _issue_reset(service, settings, sender):
+    return issue_challenge(
+        service.db,
+        settings,
+        sender,
+        account_id=ACCOUNT,
+        purpose=PURPOSE_PASSWORD_RESET,
+        destination=ADDRESS,
+        payload={"login": "editor.one"},
+        link_base="https://site.test/",
+    )
+
+
+def test_a_reset_mail_carries_a_long_secret_in_the_fragment(service, settings, sender) -> None:
+    issued = _issue_reset(service, settings, sender)
+    body = sender.sent[-1].body
+
+    match = RESET_LINK.search(body)
+    assert match, body
+    assert match.group(1) == issued.challenge_id
+    assert "editor.one" in body
+    assert f"{settings.password_reset_ttl_minutes} мин" in body
+    # Only the link: the six-digit code of the other purposes would be
+    # guessable with nothing but a login.
+    assert not re.search(r"\b\d{6}\b", body.replace(match.group(0), ""))
+
+
+def test_a_reset_link_lives_its_own_lifetime(service, settings, sender) -> None:
+    issued = _issue_reset(service, settings, sender)
+
+    lifetime = datetime.fromisoformat(issued.expires_at) - utc_now_naive()
+    assert settings.password_reset_ttl_minutes == 30
+    assert timedelta(minutes=29) < lifetime <= timedelta(minutes=30)
+
+
+def test_a_reset_link_verifies_for_its_purpose_only(service, settings, sender) -> None:
+    issued = _issue_reset(service, settings, sender)
+    token = RESET_LINK.search(sender.sent[-1].body).group(2)
+
+    for other in (PURPOSE_LOGIN_2FA, PURPOSE_INVITE, PURPOSE_EMAIL_VERIFY):
+        with pytest.raises(ChallengeError):
+            verify_challenge(service.db, settings, issued.challenge_id, token, other)
+    verified = verify_challenge(service.db, settings, issued.challenge_id, token, PURPOSE_PASSWORD_RESET)
+
+    assert verified.account_id == ACCOUNT
+    assert verified.payload == {"login": "editor.one"}
+
+
+def test_a_code_of_another_purpose_is_not_a_reset_link(service, settings, sender) -> None:
+    issued = _issue(service, settings, sender, purpose=PURPOSE_LOGIN_2FA)
+
+    with pytest.raises(ChallengeError):
+        verify_challenge(service.db, settings, issued.challenge_id, _code(sender), PURPOSE_PASSWORD_RESET)
+
+
+def test_the_reset_link_keeps_the_resend_pause(service, settings, sender) -> None:
+    _issue_reset(service, settings, sender)
+
+    with pytest.raises(ChallengeError, match="already sent"):
+        _issue_reset(service, settings, sender)
+
+
+def test_a_new_reset_link_does_not_retire_the_previous_one(service, settings, sender) -> None:
+    """Anybody who knows a login can ask for a link once a minute.
+
+    Were each request to retire the last link, a stranger could keep killing
+    the one the owner just received. A 256-bit secret does not need the "one
+    live code" rule the six-digit codes rely on; the hourly budget bounds the
+    number of links, and a completed reset retires them all.
+    """
+
+    first = _issue_reset(service, settings, sender)
+    first_token = RESET_LINK.search(sender.sent[-1].body).group(2)
+    _age_challenge(service, first.challenge_id, seconds=settings.auth_challenge_resend_seconds + 1)
+    second = _issue_reset(service, settings, sender)
+    second_token = RESET_LINK.search(sender.sent[-1].body).group(2)
+
+    assert verify_challenge(service.db, settings, first.challenge_id, first_token, PURPOSE_PASSWORD_RESET)
+    assert verify_challenge(service.db, settings, second.challenge_id, second_token, PURPOSE_PASSWORD_RESET)
+
+
+def test_the_reset_secret_is_stored_only_as_a_hash(service, settings, sender) -> None:
+    issued = _issue_reset(service, settings, sender)
+    token = RESET_LINK.search(sender.sent[-1].body).group(2)
+
+    row = service.db.find_challenge(issued.challenge_id)
+    assert all(token not in str(row[column]) for column in row.keys())
 
 
 def test_spent_codes_are_cleared_by_retention(service, settings, sender) -> None:
