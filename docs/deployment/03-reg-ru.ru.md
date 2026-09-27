@@ -177,6 +177,7 @@ GitHub Actions кладёт в каталог сайта frontend-артефак
 | `landing.css`, `landing.js` | стиль и скрипт страниц предложения и политики (кабинет их не грузит) |
 | `og-business.png` | превью ссылки 1200×630 для мессенджеров и соцсетей |
 | `llms.txt` | краткая справка о сервисе для ИИ-краулеров |
+| `news/.htaccess`, `digest/.htaccess` | одно правило `mod_rewrite` в каждом: `https://ainewsdesk.ru/news/<slug>` и `/digest/<key>` отвечают `302` на тот же путь `https://api.ainewsdesk.ru` (`channel-showcase-v1`, D10). Ссылка «Читать полностью» в постах модераторов называет `PUBLIC_SITE_BASE_URL`, то есть этот сайт, а страницы материала живут на API; без правила хостинг отвечает `404` (проверка владельца 2026-09-27). Собираются из `--api-base-url`, действуют только в своём каталоге, директивы внутри `<IfModule>`: хостинг без `mod_rewrite` отвечает прежним `404`, а не `500`. Если хостинг `.htaccess` не исполняет, smoke-тест пишет `WARN`, деплой не падает |
 
 Ничего вручную загружать не нужно. Не редактируйте эти файлы в менеджере файлов:
 следующий деплой перезапишет правки. Все изменения вносятся в репозиторий.
@@ -208,6 +209,10 @@ GitHub Actions кладёт в каталог сайта frontend-артефак
    `Sitemap: https://ainewsdesk.ru/sitemap.xml`.
 8. `https://ainewsdesk.ru/sitemap.xml` возвращает `200 OK` и содержит
    `<loc>https://ainewsdesk.ru/</loc>`.
+9. `curl -sI https://ainewsdesk.ru/news/probe` отвечает `302` с
+   `Location: https://api.ainewsdesk.ru/news/probe`, и так же `/digest/probe` (сама страница
+   `probe` на API — `404`, это нормально). Прежний `404` сайта означает, что хостинг не исполнил
+   `news/.htaccess` — ссылки из постов модераторов по-прежнему не открываются (§6).
 
 Функциональная приёмка кабинета — в [05-acceptance-ui.ru.md](05-acceptance-ui.ru.md).
 

@@ -9,7 +9,7 @@
 
 - [x] T1. Спека: proposal, design (модель угроз, адресация, годность, единый `404`), дельта,
       глоссарий (два значения «витрины»). Проверка: `openspec validate --all`.
-- [ ] T2. `news/.htaccess` и `digest/.htaccess` статики: `302` на API-домен, собираются из
+- [x] T2. `news/.htaccess` и `digest/.htaccess` статики: `302` на API-домен, собираются из
       `--api-base-url`, выкладываются `deploy.yml`, проба smoke-теста не валит деплой.
       Проверка: `tests/test_deployment_artifacts.py`, `tests/test_frontend_gates.py`.
 - [ ] T3. Схема отдельным коммитом: `surface_showcases` в `init_schema`, методы базы берут замок

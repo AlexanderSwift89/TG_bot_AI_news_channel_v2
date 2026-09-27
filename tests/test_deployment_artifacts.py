@@ -622,6 +622,52 @@ def test_the_static_upload_ends_with_the_document_and_then_its_config() -> None:
     )
 
 
+def test_the_site_sends_a_moderators_old_links_to_the_api_origin(tmp_path: Path) -> None:
+    """A moderator's «Читать полностью» names PUBLIC_SITE_BASE_URL/news/<slug>
+    (or /digest/<key>), production sets that to the static site, and the static
+    host has neither: the owner's check P-3 of 2026-09-27 got 404 for both.
+    A message in MAX cannot be edited, so the site sends such a link on to the
+    API origin, where the pages live (channel-showcase-v1, D10). One rule per
+    directory, inside `<IfModule>` so a host without the module serves its
+    404 instead of a 500, and a 302 because the Dzen domain is still open."""
+
+    build_frontend("https://api.signal-desk.example/", tmp_path)
+
+    for directory in ("news", "digest"):
+        rules = (tmp_path / directory / ".htaccess").read_text(encoding="utf-8")
+        directives = [
+            line.strip() for line in rules.splitlines() if line.strip() and not line.lstrip().startswith("#")
+        ]
+        assert directives == [
+            "<IfModule mod_rewrite.c>",
+            "RewriteEngine On",
+            f"RewriteRule ^(.*)$ https://api.signal-desk.example/{directory}/$1 [R=302,L]",
+            "</IfModule>",
+        ], directives
+        # The API origin is the only address the file names.
+        assert re.findall(r"https?://[^\s/]+", rules) == ["https://api.signal-desk.example"]
+
+    workflow = [
+        line.strip()
+        for line in (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8").splitlines()
+    ]
+    document = workflow.index("put dist/frontend/index.html index.html")
+    for directory in ("news", "digest"):
+        upload = workflow.index(f"put dist/frontend/{directory}/.htaccess {directory}/.htaccess")
+        assert workflow.index(f"-mkdir {directory}") < upload < document
+
+    # The deploy reports a host that does not run the rule and carries on: the
+    # release is fine, and the links stay as dead as they were.
+    smoke = (ROOT / "deploy" / "smoke-test.sh").read_text(encoding="utf-8")
+    start = smoke.index("for directory in news digest; do")
+    probe = smoke[start:smoke.index("\n  done", start)]
+    assert '"$FRONTEND_URL/$directory/smoke-probe"' in probe
+    assert '"302 $API_BASE_URL/$directory/smoke-probe"' in probe
+    assert "WARN" in probe
+    assert "exit" not in probe
+    assert start > smoke.index('if [ -n "$FRONTEND_URL" ]; then\n  curl')
+
+
 def test_the_smoke_test_checks_content_feed_and_cover_caching() -> None:
     smoke_test = (ROOT / "deploy" / "smoke-test.sh").read_text(encoding="utf-8")
     assert "SMOKE_EXPECT_CONTENT" in smoke_test

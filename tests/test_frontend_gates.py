@@ -19,7 +19,15 @@ from tests import _frontend as fe
 
 ROOT = fe.ROOT
 sys.path.insert(0, str(ROOT / "scripts"))
-from build_frontend import DOCUMENT_ASSETS, EN_DIR, PAGES, STATIC_ASSETS, build_frontend, stamp_document_assets  # noqa: E402
+from build_frontend import (  # noqa: E402
+    DOCUMENT_ASSETS,
+    EN_DIR,
+    GENERATED_FILES,
+    PAGES,
+    STATIC_ASSETS,
+    build_frontend,
+    stamp_document_assets,
+)
 
 from app.api import web  # noqa: E402
 from app.api.web import BRAND_ASSETS  # noqa: E402
@@ -45,7 +53,9 @@ def test_the_four_static_asset_lists_agree() -> None:
     serves a table; smoke-test.sh probes a few. A file added to one and not the
     others is a 404 on the site or an asset the API refuses to serve."""
 
-    built = set(STATIC_ASSETS) | {"runtime-config.js", f"{EN_DIR}/site.webmanifest"}
+    # GENERATED_FILES: what the build writes from its own arguments -- the
+    # runtime config and the redirects of /news/ and /digest/ to the API.
+    built = set(STATIC_ASSETS) | set(GENERATED_FILES) | {f"{EN_DIR}/site.webmanifest"}
     built |= {page.english for page in PAGES if page.english is not None}
     uploaded = set(_put_targets())
     assert uploaded == built, {"only uploaded": uploaded - built, "only built": built - uploaded}

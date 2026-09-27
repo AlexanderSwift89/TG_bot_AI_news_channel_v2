@@ -161,12 +161,16 @@ jobs:
           -mkdir en/privacy
           -mkdir business
           -mkdir privacy
+          -mkdir news
+          -mkdir digest
           put dist/frontend/en/site.webmanifest en/site.webmanifest
           put dist/frontend/en/index.html en/index.html
           put dist/frontend/en/business/index.html en/business/index.html
           put dist/frontend/en/privacy/index.html en/privacy/index.html
           put dist/frontend/privacy/index.html privacy/index.html
           put dist/frontend/business/index.html business/index.html
+          put dist/frontend/news/.htaccess news/.htaccess
+          put dist/frontend/digest/.htaccess digest/.htaccess
           put dist/frontend/index.html index.html
           put dist/frontend/runtime-config.js runtime-config.js
           bye

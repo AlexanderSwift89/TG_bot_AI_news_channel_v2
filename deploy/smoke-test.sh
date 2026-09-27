@@ -275,6 +275,22 @@ if [ -n "$FRONTEND_URL" ]; then
     grep --fixed-strings "$FRONTEND_URL/business/" >/dev/null
   curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/sitemap.xml" |
     grep --fixed-strings "<loc>$FRONTEND_URL/business/</loc>" >/dev/null
+  # A moderator's link names the site's /news/ or /digest/, and the pages live
+  # on the API origin: news/.htaccess and digest/.htaccess send the reader on
+  # with a 302 (channel-showcase-v1, D10). A host that ignores .htaccess leaves
+  # those links as dead as they were before -- reported, not failed: the release
+  # itself is fine, and whether to chase the host is the operator's call.
+  for directory in news digest; do
+    redirect=$(curl --silent --show-error --max-time 20 --retry 3 --output /dev/null \
+      --write-out '%{http_code} %{redirect_url}' "$FRONTEND_URL/$directory/smoke-probe") || redirect="no answer"
+    if [ "$redirect" = "302 $API_BASE_URL/$directory/smoke-probe" ]; then
+      echo "site /$directory/: sends old links on to the API origin"
+    else
+      echo "WARN: $FRONTEND_URL/$directory/smoke-probe answered '$redirect', expected" >&2
+      echo "      '302 $API_BASE_URL/$directory/smoke-probe' -- the host does not run $directory/.htaccess," >&2
+      echo "      and links to the site's /$directory/ stay dead (03-reg-ru.ru.md, section 6)" >&2
+    fi
+  done
   curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/runtime-config.js" |
     API_BASE_URL="$API_BASE_URL" YANDEX_LOGIN_ENABLED="$YANDEX_LOGIN_ENABLED" python -c '
 import json, os, re, sys
