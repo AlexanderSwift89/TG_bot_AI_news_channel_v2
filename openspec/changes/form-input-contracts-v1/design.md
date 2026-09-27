@@ -92,7 +92,9 @@
 | Рекомендации к тексту и обложке, промпт обложки | 4000 | `MAX_MODERATOR_NOTE_CHARS` |
 | Версия для поверхности: заголовок / текст / адрес обложки | 200 / 20 000 / 2048 | `app.surfaces.dzen.MAX_TITLE_CHARS`, `MAX_MANUAL_BODY_CHARS`, константа `app/api/surfaces.py` |
 | Учётные данные поверхности: название / число полей / ключ / значение / секрет | 120 / 32 / 1 … 64 / 2048 / 4096 | `SurfaceAccountRequest`, константы `app/api/surfaces.py` |
-| Время публикации (стол и поверхности) | ≤ 40 символов, от «сейчас» до +90 дней | `SchedulePublicationRequest.publish_at`, `MAX_MANUAL_SCHEDULE_DAYS` |
+| Время публикации (стол и поверхности) | ≤ 40 символов, от «сейчас» до +90 дней; вне окна и нечитаемое — `publish_time_invalid` (422) на обоих маршрутах | `MAX_PUBLISH_AT_CHARS`, `MAX_MANUAL_SCHEDULE_DAYS` |
+| Идентификатор запроса `request_id` (решения, публикация и циклы поверхности) | 128 | `MAX_REQUEST_ID_CHARS` (`app/api/requests.py`) |
+| Каналы одной публикации `surface_ids` | ≤ 64 × ≤ 64 | `SURFACE_IDS_MAX`, `SURFACE_ID_MAX` (`app/api/surfaces.py`) |
 | Логин | 3 … 64, `^[a-z0-9._-]{3,64}$` после `strip().lower()` | `CreateAccountRequest.login`, `auth_accounts.LOGIN_PATTERN` |
 | Электронная почта | 320 | `EmailChallengeRequest.email`, `CreateAccountRequest.email` |
 | Пароль: новый / текущий / вход | 12 … 256 / ≤ 256 / ≤ 1024 | `MIN_`/`MAX_PASSWORD_LENGTH`, `CredentialsChangeRequest`, `LoginRequest` |

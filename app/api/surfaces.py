@@ -7,7 +7,9 @@ routes (the auth matrix inventory cannot see a gate passed to `include_router`).
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from time import time_ns
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -16,13 +18,39 @@ from app.api.auth import moderator_auth, verify_browser_origin
 from app.api.deps import get_service, get_settings
 from app.api.errors import moderation_error
 from app.api.owner_scope import MODERATOR_SCOPE, SIGNED_SCOPE, OwnerScope
+from app.api.requests import MAX_PUBLISH_AT_CHARS, MAX_REQUEST_ID_CHARS
 from app.config import Settings
-from app.service import MAX_MANUAL_REVIEW_ROUNDS, AINewsService
+from app.service import (
+    MAX_MANUAL_BODY_CHARS,
+    MAX_MANUAL_REVIEW_ROUNDS,
+    MAX_MANUAL_SCHEDULE_DAYS,
+    AINewsService,
+)
 from app.surface_secrets import SurfaceSecretError
 from app.surfaces.base import SURFACE_KINDS, SurfaceError
+from app.surfaces.dzen import MAX_TITLE_CHARS
 from app.time_utils import parse_local_datetime, utc_now_naive
 
 SURFACE_ERRORS = (ValueError, SurfaceError, SurfaceSecretError)
+
+# Bounds of what the channel forms send (form-input-contracts-v1). A channel
+# kind has at most three fields today; 32 leaves room for new kinds and none
+# for a megabyte of keys written under the database lock. Values carry only an
+# upper bound: the credentials form sends every non-secret field, and Dzen's
+# optional channel URL and author name arrive as "".
+SURFACE_FIELDS_MAX = 32
+SURFACE_FIELD_KEY_MAX = 64
+SURFACE_CONFIG_VALUE_MAX = 2048
+SURFACE_SECRET_VALUE_MAX = 4096
+SURFACE_IMAGE_URL_MAX = 2048
+# A surface id is a uuid4 hex (32); one request names at most every channel.
+SURFACE_ID_MAX = 64
+SURFACE_IDS_MAX = 64
+
+_FieldKey = Annotated[str, Field(min_length=1, max_length=SURFACE_FIELD_KEY_MAX)]
+_ConfigValue = Annotated[str, Field(max_length=SURFACE_CONFIG_VALUE_MAX)]
+_SecretValue = Annotated[str, Field(max_length=SURFACE_SECRET_VALUE_MAX)]
+_SurfaceId = Annotated[str, Field(max_length=SURFACE_ID_MAX)]
 
 router = APIRouter()
 
@@ -39,17 +67,21 @@ class SurfaceAccountRequest(BaseModel):
     kind: str = Field(min_length=2, max_length=32)
     title: str = Field(min_length=1, max_length=120)
     enabled: bool = True
-    config: dict[str, str] = Field(default_factory=dict)
-    secrets: dict[str, str] | None = None
+    config: dict[_FieldKey, _ConfigValue] = Field(default_factory=dict, max_length=SURFACE_FIELDS_MAX)
+    secrets: dict[_FieldKey, _SecretValue] | None = Field(default=None, max_length=SURFACE_FIELDS_MAX)
 
 
 class SurfaceContentRequest(BaseModel):
-    """A per-surface version of a material. Empty strings clear an override."""
+    """A per-surface version of a material. Empty strings clear an override.
+
+    The title is bounded by the longest headline a channel takes (Dzen's), the
+    body like the desk's own edit form.
+    """
 
     entity_kind: str = Field(default="post", pattern="^(post|digest)$")
-    title: str | None = None
-    body: str | None = None
-    image_url: str | None = None
+    title: str | None = Field(default=None, max_length=MAX_TITLE_CHARS)
+    body: str | None = Field(default=None, max_length=MAX_MANUAL_BODY_CHARS)
+    image_url: str | None = Field(default=None, max_length=SURFACE_IMAGE_URL_MAX)
 
 
 class SurfaceReviewRequest(BaseModel):
@@ -57,7 +89,7 @@ class SurfaceReviewRequest(BaseModel):
 
     entity_kind: str = Field(default="post", pattern="^(post|digest)$")
     rounds: int = Field(default=1, ge=1, le=MAX_MANUAL_REVIEW_ROUNDS)
-    request_id: str | None = None
+    request_id: str | None = Field(default=None, max_length=MAX_REQUEST_ID_CHARS)
 
 
 class SurfacePublishRequest(BaseModel):
@@ -65,13 +97,14 @@ class SurfacePublishRequest(BaseModel):
 
     `surface_ids` empty means every enabled surface -- the "опубликовать везде"
     case. `publish_at` absent means now; present, it is a local wall-clock value
-    in the service `TIMEZONE`, like `SchedulePublicationRequest`.
+    in the service `TIMEZONE`, like `SchedulePublicationRequest`, and it is held
+    to the same window: after now, within `MAX_MANUAL_SCHEDULE_DAYS`.
     """
 
     entity_kind: str = Field(default="post", pattern="^(post|digest)$")
-    surface_ids: list[str] = Field(default_factory=list)
-    publish_at: str | None = None
-    request_id: str | None = None
+    surface_ids: list[_SurfaceId] = Field(default_factory=list, max_length=SURFACE_IDS_MAX)
+    publish_at: str | None = Field(default=None, max_length=MAX_PUBLISH_AT_CHARS)
+    request_id: str | None = Field(default=None, max_length=MAX_REQUEST_ID_CHARS)
 
 
 
@@ -91,6 +124,32 @@ class SurfacePublishRequest(BaseModel):
 
 def _surface_error(exc: Exception) -> HTTPException:
     return moderation_error(str(exc))
+
+
+def _publication_moment(publish_at: str, timezone: str) -> datetime:
+    """The naive-UTC moment a surface publication is scheduled for.
+
+    The desk's window (`SitePublisher.schedule_publication`): after now and
+    within `MAX_MANUAL_SCHEDULE_DAYS`, refused as `publish_time_invalid` and
+    checked before anything is scheduled. A year the zone cannot shift into UTC
+    (`0001-01-01`) raises `OverflowError`, not `ValueError`, and would
+    otherwise be a 500.
+    """
+
+    try:
+        moment = parse_local_datetime(publish_at, timezone)
+    except (ValueError, OverflowError) as exc:
+        raise moderation_error(
+            "publish time must be a local moment in YYYY-MM-DDTHH:MM format"
+        ) from exc
+    now = utc_now_naive()
+    if moment <= now:
+        raise moderation_error("publish time must be in the future")
+    if moment > now + timedelta(days=MAX_MANUAL_SCHEDULE_DAYS):
+        raise moderation_error(
+            f"publish time must be within {MAX_MANUAL_SCHEDULE_DAYS} days from now"
+        )
+    return moment
 
 
 def _owner(scope: OwnerScope) -> str | None:
@@ -395,12 +454,7 @@ def publish_to_surfaces(
 
     moment = None
     if payload.publish_at:
-        try:
-            moment = parse_local_datetime(payload.publish_at, settings.timezone)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if moment <= utc_now_naive():
-            raise HTTPException(status_code=400, detail="publish time must be in the future")
+        moment = _publication_moment(payload.publish_at, settings.timezone)
 
     try:
         if moment is not None:

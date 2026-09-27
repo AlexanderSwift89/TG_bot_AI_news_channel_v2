@@ -1971,9 +1971,11 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
         session_status: str = Query(
             default="active", alias="status", pattern="^(all|active|revoked|expired)$"
         ),
-        account_id: str | None = Query(default=None),
-        date_from: str | None = Query(default=None),
-        date_to: str | None = Query(default=None),
+        # Bounded like every field the console sends (form-input-contracts-v1):
+        # the console's own values are an account uuid and a `toISOString()`.
+        account_id: str | None = Query(default=None, max_length=64),
+        date_from: str | None = Query(default=None, max_length=32),
+        date_to: str | None = Query(default=None, max_length=32),
     ) -> dict[str, object]:
         """Every account's sessions, live and ended.
 

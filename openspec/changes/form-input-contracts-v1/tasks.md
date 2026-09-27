@@ -28,7 +28,7 @@
       `moneyInputValue`, `FIELD_LIMITS`, `CONSOLE_LOGIN_PATTERN`), словарь RU/EN, стиль ошибки поля.
       Роль 9. Проверка: `tests/test_api_error_ui.py`, новые `tests/test_form_fields_ui.py`,
       `tests/test_form_limits.py`; `python scripts/build_frontend.py --api-base-url https://api.example.test`.
-- [ ] T4. FORMS 6 — `fix(api)`: серверные границы `comment_text`, версии для поверхности, учётных
+- [x] T4. FORMS 6 — `fix(api)`: серверные границы `comment_text`, версии для поверхности, учётных
       данных поверхности (у значений — только верхняя граница), `publish_at` поверхности (40 + окно
       90 дней, `publish_time_invalid`), параметров истории сеансов. Роль 5.
       Проверка: новый `tests/test_request_bounds.py` (ни один тест не публикует), `tests/test_surface_api.py`,
