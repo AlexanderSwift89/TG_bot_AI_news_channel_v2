@@ -462,6 +462,74 @@ console.log(JSON.stringify({
     assert result["focused"] == 0
 
 
+def _refusable_field_ids() -> set[str]:
+    """Every field of `index.html` the console can refuse with a line under it."""
+
+    source = fe.script()
+    by_name = dict(re.findall(r'const (\w+) = document\.getElementById\("([\w-]+)"\)', source))
+    ids: set[str] = set()
+    dynamic: set[str] = set()
+    for target in re.findall(r"\b(?:setFieldError|refuseBudgetField)\(\s*([^,()]+(?:\([^()]*\))?)\s*,", source):
+        target = target.strip()
+        by_id = re.fullmatch(r'document\.getElementById\("([\w-]+)"\)', target)
+        if by_id:
+            ids.add(by_id.group(1))
+        elif target in by_name:
+            ids.add(by_name[target])
+        else:
+            dynamic.add(target)
+    # The targets chosen at run time: the helpers' own parameter, the first
+    # empty field of the sign-in dialog and the field a refused password
+    # names. A new one fails here until it is resolved like these.
+    assert dynamic == {"input", "missing", "refusedField"}, dynamic
+    missing = re.search(r"const missing = \[([^\]]+)\]", source).group(1)
+    ids.update(by_name[name.strip()] for name in missing.split(","))
+    refusal = fe.function_body(source, "function passwordRefusalField(", "function setLoginCodeStep(")
+    ids.update(by_name[name] for name in re.findall(r"return (\w+);", refusal) if name != "null")
+    return ids
+
+
+def test_no_refusable_field_sits_inside_a_label_wrapper() -> None:
+    """A refusal after a `<label>` wrapper is the next grid item of the row.
+
+    The price of «Тарифы» sat in `<label class="usage-chart-field">`, a cell
+    of `.usage-rate-fields`: at 681-1100 px its refusal took the next cell
+    beside the field and pushed «Действует с» to the column after it. Inside
+    the label the line would join the field's name, so a refusable field gets
+    a `<div>` container with `<label for>` and the line goes inside that.
+    """
+
+    markup = fe.index()
+    ids = _refusable_field_ids()
+    assert {"usageRatePrice", "usageBudgetLimitInput", "usageBudgetFxInput", "loginInput"} <= ids
+    for field_id in sorted(ids):
+        position = markup.index(f'id="{field_id}"')
+        before = markup[:position]
+        opened = max(before.rfind("<label "), before.rfind("<label>"))
+        assert opened <= before.rfind("</label>"), f"#{field_id} is inside a <label> wrapper"
+
+
+def test_the_price_refusal_stays_in_the_price_cell() -> None:
+    result = _run(
+        """
+const label = el("label", { for: "usageRatePrice" });
+const input = el("input", { id: "usageRatePrice" });
+const cell = el("div", { class: "usage-chart-field" }, label, input);
+const next = el("div", { class: "usage-chart-field" }, el("input", { id: "usageRateFrom" }));
+const grid = el("div", { class: "usage-rate-fields" }, cell, next);
+body.appendChild(grid);
+
+const node = setFieldError(input, "Refused", { focus: false });
+console.log(JSON.stringify({
+  cells: grid.children.length,
+  inCell: cell.children[cell.children.length - 1] === node,
+  secondCell: grid.children[1] === next,
+}));
+"""
+    )
+    assert result == {"cells": 2, "inCell": True, "secondCell": True}
+
+
 def test_clearing_a_form_clears_only_the_refused_fields() -> None:
     result = _run(
         """

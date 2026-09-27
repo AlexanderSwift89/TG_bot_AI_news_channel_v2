@@ -857,11 +857,16 @@ function fieldProblem(error, params) {
 // after the input inside its wrapper, `aria-invalid`, and the line's id added
 // to `aria-describedby` next to the hint already there -- never replacing it.
 // A wrapper that is a `<label>` gets the line after it: inside, the line would
-// become part of the field's name. Visibility is the `.hidden` class, not the
-// attribute: the stylesheet has no global rule for `[hidden]`, and an author
-// `display` beats it. The field takes the focus unless told not to, so a
-// refusal that arrives after an await is read out, not only drawn.
-const FIELD_ERROR_WRAPPERS = ".auth-field, .publish-time-unit, .publish-time-field, .review-field, label";
+// become part of the field's name. After a label that is itself a grid cell
+// the line became the next cell, beside the field (the rate price), so
+// a refusable field sits in a `<div>` container with `<label for>` and the
+// line goes inside it; the label branch is only a fallback. Visibility is the
+// `.hidden` class, not the attribute: the stylesheet has no global rule for
+// `[hidden]`, and an author `display` beats it. The field takes the focus
+// unless told not to, so a refusal that arrives after an await is read out,
+// not only drawn.
+const FIELD_ERROR_WRAPPERS =
+  ".auth-field, .publish-time-unit, .publish-time-field, .review-field, .usage-chart-field, label";
 let fieldErrorSerial = 0;
 
 function fieldDescribedBy(input) {
