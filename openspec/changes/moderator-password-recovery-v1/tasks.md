@@ -58,14 +58,15 @@
       глубоких ссылок и в `hashchange`; `auth.*` в `i18n.js` (ru/en). Проверка:
       `tests/test_password_reset_ui.py` (статика и Node), `tests/test_auth_password_toggle.py`,
       `tests/test_security_ui.py`; сборка фронтенда.
-- [ ] T11. `docs`: `CHANGELOG.md`, `docs/deployment/06-access-manual-setup.ru.md` §8 (лестница:
+- [x] T11. `docs`: `CHANGELOG.md`, `docs/deployment/06-access-manual-setup.ru.md` §8 (лестница:
       «Забыли пароль?» → `reset-password` → токен операций → хеш и посев) и §9,
       `deployment-guide.ru.md`, runbooks, README, `04-external-scenarios-and-api-contracts.md` §5.3,
       `01-app-ai-news-web-service.md`, `03-mod-moderator-user.md`,
       `WEB-SITE-DETAILED-DESCRIPTION.md` §5, `docs/manual-scenarios-checklist.md`, журнал реестра.
       Проверка: `openspec validate --all`.
 - [ ] T12. Включение флага (владелец, после приёмки R1 на стенде): SMTP на проде доставляет;
-      `PASSWORD_RESET_ENABLED=true` в `/opt/signal-desk/.env`, `docker compose up -d api`.
+      `PASSWORD_RESET_ENABLED=true` в `/opt/signal-desk/.env`, пересоздание `api` в продовой форме
+      команды (`deployment-guide.ru.md` §13).
       Приёмка OR-8: сессия сообщает `password_reset: true`; сброс тестовой не-админской учётной
       записи; запрос по логину администратора письма не шлёт (в журнале `admin_excluded`);
       в запросах `mc.yandex.ru` нет `reset=`.

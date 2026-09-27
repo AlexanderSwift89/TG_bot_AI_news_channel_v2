@@ -30,10 +30,12 @@
       Проверка: новый `tests/test_password_policy_ui.py` (статика и Node: `checkNewPassword`,
       `estimatePasswordStrength`, `generatePassword`, `randomIndex`), `tests/test_bilingual_ui.py`,
       `tests/test_frontend_gates.py`; сборка фронтенда.
-- [ ] T6. `docs`: `CHANGELOG.md`, `openspec/specs/stage_1/service-architecture/04-external-scenarios-and-api-contracts.md`
+- [x] T6. `docs`: `CHANGELOG.md`, `openspec/specs/stage_1/service-architecture/04-external-scenarios-and-api-contracts.md`
       §5.3 (коды `password_*`), `web-mockup-stage1/WEB-SITE-DETAILED-DESCRIPTION.md` §5,
       `docs/manual-scenarios-checklist.md` (генератор, отказы под полем), `material-guide.ru.md`
-      (генератор как подсказка §7.12). Проверка: `openspec validate --all`.
+      (генератор как подсказка §7.12). Проверка: `openspec validate --all`. Сделано: гайд описывает
+      поле нового пароля в §7.2, как его построил T5 (одна строка правила под полем, генератор —
+      панель за текстовой кнопкой, а не подсказка §7.12), и `auth-link` в таблице классов §7.1.
 - [ ] T7. Деплой R1 (GitHub Actions `deploy-production` → Yandex Cloud) и приёмка OR-9 на стенде и
       в проде: строка правила и генератор при регистрации, приглашении и в «Доступе»;
       распространённый пароль и пароль с логином отклоняются под полем на языке интерфейса.

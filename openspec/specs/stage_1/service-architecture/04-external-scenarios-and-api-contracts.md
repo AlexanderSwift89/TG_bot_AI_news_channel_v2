@@ -283,15 +283,32 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
   с заголовком `Retry-After`.
 - `POST /api/auth/logout` -> `200 {"ok":true}`; строка сессии помечается отозванной, поэтому
   cookie перестаёт действовать даже если браузер её сохранил.
-- `GET /api/auth/session` -> гость `{"authenticated":false,"role":"guest"}` (форма не менялась)
-  либо `{"authenticated":true,"role":...,"auth_method":...,"account":{...}}`.
+- `GET /api/auth/session` -> гость `{"authenticated":false,"role":"guest","password_reset":...}`
+  либо `{"authenticated":true,"role":...,"auth_method":...,"password_reset":...,"account":{...}}`;
+  `password_reset` — включено ли восстановление пароля (`PASSWORD_RESET_ENABLED`).
 - `POST /api/auth/invite/accept`, body `{"challenge_id":...,"code":...,"password":...}` ->
-  `200` и cookie; публичный, потому что у приглашённого ещё нет сессии.
+  `200` и cookie; публичный, потому что у приглашённого ещё нет сессии. Учётная запись, у которой
+  пароль уже есть, -> `401`: приглашение задаёт только первый пароль.
 - `POST /api/auth/register`, body `{"login":...,"email":...,"password":...}` -> `202`
   `{"status":"verification_required","challenge_id":...,"destination_masked":...}`. Учётная
   запись создаётся в состоянии `pending` с ролью `guest` и войти до подтверждения не может.
-  `409` — логин занят, `422` — недопустимый логин, адрес, слабый пароль или попытка занять
-  `ADMIN_EMAIL`, `429` — превышен потолок регистраций с этого адреса.
+  Повтор с логином, адресом и паролем незавершённой регистрации — тот же `202` с новым кодом,
+  прежний гасится. `409` — логин занят (в том числе незавершённой регистрацией с другим адресом или
+  паролем; тело то же), `422` — недопустимый логин, адрес, пароль не по правилу или попытка занять
+  `ADMIN_EMAIL`, `429` — превышен потолок регистраций с этого адреса или кодов подтверждения адреса
+  у записи.
+- Правило нового пароля (регистрация, приглашение, смена учётных данных, восстановление) —
+  `422` с кодом `password_too_short`, `password_too_long`, `password_whitespace`, `password_common`
+  или `password_contains_identity` (`moderator-password-policy-v1`); кабинет читает отказ по коду.
+- `POST /api/auth/password/forgot`, body `{"identifier": <логин или адрес>}` -> всегда `202
+  {"status":"accepted","expires_in_minutes":N}`; письмо со ссылкой `{FRONTEND_BASE_URL}/#reset=<id>.<секрет>`
+  получает только годная учётная запись — кто годен, и почему ответ одинаков —
+  `moderator-password-recovery-v1`. `429` с `Retry-After` — потолок запросов с адреса.
+- `POST /api/auth/password/reset`, body `{"challenge_id":...,"token":...,"new_password":...}` ->
+  `200 {"ok":true,"login":...}` **без cookie**: все сеансы записи завершены, коды погашены, привязка
+  Yandex ID снята. Неверная или использованная ссылка -> `401`, истёкшая -> `410`, попытки
+  исчерпаны -> `429`, пароль не по правилу -> `422 password_*`.
+- Оба маршрута восстановления при `PASSWORD_RESET_ENABLED=false` отвечают `404` до разбора тела.
 - `POST /api/auth/register/verify`, body `{"challenge_id":...,"code":...}` -> `200` и cookie;
   учётная запись становится `active`, адрес — подтверждённым, роль остаётся `guest`.
 - Закрытые методы принимают cookie либо `X-Moderator-Token`. Без них ->
@@ -322,7 +339,7 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
 - `POST /2fa` `{enabled}` -> `200`; включение без подтверждённого адреса -> `409`.
 - `POST /credentials/start` `{current_password,new_login?,new_password?}` -> `202`;
   неверный текущий пароль -> `401`, неподтверждённый адрес -> `409`, занятый логин -> `409`,
-  слабый пароль -> `422`.
+  новый пароль не по правилу -> `422 password_*` (§5.3).
 - `POST /credentials/verify` `{challenge_id,code}` -> `200`; отзывает прочие сессии.
 - `POST /yandex/unlink` `{current_password}` -> `200`.
 - `POST /access-request` `{note?}` -> `200`. Заявка на права модератора; прав не даёт.
@@ -341,7 +358,8 @@ GET https://gnews.io/api/v4/search?q=ai+safety&lang=en&max=10&apikey=***
   `self_registered_unverified` — учётная запись из открытой регистрации, чей адрес не подтверждён.
 - `POST /accounts` `{login,email,role,display_name?}` -> `201` с приглашением; занятый логин ->
   `409`, неизвестная роль или неверный адрес -> `422`.
-- `POST /accounts/{id}/invite` -> повторная отправка приглашения.
+- `POST /accounts/{id}/invite` -> повторная отправка приглашения; учётной записи, у которой пароль
+  уже есть, -> `409` без письма (восстановление пароля — отдельный путь, §5.3).
 - `POST /accounts/{id}/role` `{role}` -> `200`; неизвестная роль -> `422`; выдача `moderator`
   учётной записи с `self_registered_unverified` -> `409` с `code = email_unverified`, ничего не
   меняется (`admin-rights-owner-overview-v1`).

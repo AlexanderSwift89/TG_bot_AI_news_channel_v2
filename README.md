@@ -92,12 +92,19 @@ Canonical Stage 1 API:
 - `POST /api/auth/login`, `POST /api/auth/logout` - moderator cookie session backed by a
   revocable row. Login answers `202 {"status":"2fa_required", ...}` and no cookie when the
   account has the second factor switched on; `POST /api/auth/login/verify` then completes it.
-- `GET /api/auth/session` - current guest/moderator session state. The guest shape is unchanged;
-  an authenticated answer carries `role`, `auth_method` and the account card.
-- `POST /api/auth/invite/accept` - redeem an invitation by choosing a first password.
+- `GET /api/auth/session` - current guest/moderator session state. Both shapes carry
+  `password_reset` (whether «Забыли пароль?» is switched on); an authenticated answer also carries
+  `role`, `auth_method` and the account card.
+- `POST /api/auth/invite/accept` - redeem an invitation by choosing a first password. An account
+  that already has a password is refused (`401`), and resending its invitation answers `409`.
 - `POST /api/auth/register`, `POST /api/auth/register/verify` - open registration. The account is
   created in a pending state and becomes an active `guest` once the emailed code confirms the
-  address; it carries no rights.
+  address; it carries no rights. Registering again with the same login, address and password
+  restarts an unfinished registration with a fresh code.
+- `POST /api/auth/password/forgot`, `POST /api/auth/password/reset` - password recovery by an
+  emailed link, behind `PASSWORD_RESET_ENABLED` (off by default, both routes then answer `404`).
+  `forgot` answers the same `202` for any login or address; `reset` sets the password, ends every
+  session and issues none. Contract: `openspec/changes/moderator-password-recovery-v1`.
 - `GET /api/surfaces` - configured publication surfaces plus the field descriptions the
   credential form is rendered from. `POST|PATCH|DELETE /api/surfaces[/{id}]` and
   `POST /api/surfaces/{id}/check` manage them and are `admin_auth`; the shared token is
@@ -234,6 +241,16 @@ grants them rights.
   every caller shares one bucket and a single attacker can lock out the whole team.
 - **Credentials are changed from the console** under a code emailed to a verified address. The
   change ends every other session and notifies the previous address.
+- **One password rule, stated where it applies.** Every new-password field (registration,
+  invitation, the **Доступ** tab, recovery) shows the rule, a strength meter and a generator with
+  a choice of complexity; the server refuses a password that breaks the rule with a coded `422`
+  (`password_*`), read under the field in the interface language. The rule and its reasons:
+  `openspec/changes/moderator-password-policy-v1`.
+- **A forgotten password is recovered by the person**, except the administrator: «Забыли пароль?»
+  mails a link to the account's confirmed address, once `PASSWORD_RESET_ENABLED=true`. The
+  administrator recovers only through `python -m app.manage_moderator reset-password` on the
+  server — a link to the mailbox that also receives their second factor would leave them one
+  factor.
 - **A second factor at sign-in is optional**, per account, off by default: a broken mail provider
   must not be able to close the console.
 - **Yandex ID is an additional way in**, never the only one. Only an account a moderator has
@@ -244,9 +261,10 @@ grants them rights.
 - **Registration grants nothing.** A registered account is a `guest` until an administrator acts
   on its request, and every editorial route requires the `moderator` permission rather than just
   a session.
-- Locked out? `X-Moderator-Token` still reaches the operations endpoints (`/ops/*`, the reads, `reject`/`reopen`/`regenerate`), and
-  `hash-password` in the `api` container (the production command above) prints the hash for
-  `MODERATOR_PASSWORD_HASH` that the `.env` re-seed uses.
+- Locked out? The recovery ladder — «Забыли пароль?», then `reset-password` in the `api`
+  container (the production command form above), then `X-Moderator-Token` on the operations
+  endpoints, then the `.env` re-seed with a `hash-password` hash — is in
+  [docs/deployment/06-access-manual-setup.ru.md](docs/deployment/06-access-manual-setup.ru.md) §8.
 
 Everything that has to be set by hand — the administrator's password hash, the Postbox
 credentials and DNS records, the Yandex ID application, and the one GitHub variable that decides
@@ -1263,6 +1281,7 @@ seed used until they save a plan of their own.
 - Local moderator credentials come from `MODERATOR_LOGIN`/`MODERATOR_PASSWORD` in `.env`, and
   only for the **first** start: they seed one account (role `admin`) into SQLite, after which the
   database is authoritative and editing `.env` no longer changes the password. Use the **Доступ**
-  tab to change credentials, or `python -m app.manage_moderator` if you are locked out.
+  tab to change credentials, or `python -m app.manage_moderator reset-password --login <login>`
+  if you are locked out.
 - There is no demo sign-in button. It used to ship working credentials as literals in the bundle
   published to the static host, hidden only by a client-side flag.

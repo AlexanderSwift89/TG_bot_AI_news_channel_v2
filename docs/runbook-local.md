@@ -1231,10 +1231,21 @@ gate: an administrator sees every call and the by-initiator block, a moderator o
 they started by hand; `X-Moderator-Token` gets `403`. Repricing
 (`POST /api/moderation/usage/reprice`) is admin-only and journalled as `usage_repriced`.
 
-**If nobody can sign in:** `X-Moderator-Token` still reaches the operations endpoints;
-`MODERATOR_BOOTSTRAP_RESET=true` re-seeds the account from `.env` at startup (refused in
-production); `docker compose exec api python -m app.manage_moderator hash-password` prints the
-hash for `MODERATOR_PASSWORD_HASH` that the re-seed uses.
+**A forgotten password, locally.** Set `PASSWORD_RESET_ENABLED=true` in `.env` and restart:
+the sign-in dialog shows «Забыли пароль?» (`GET /api/auth/session` reports
+`"password_reset": true`). Ask for a link by login or address of a non-administrator account with
+a confirmed address; with the local mail sender the message, and the
+`{FRONTEND_BASE_URL}/#reset=<id>.<secret>` link in it, is printed in the service's terminal
+(never in production). Open the link in the browser: the dialog opens on «Новый пароль»; after
+saving, every session of the account is ended and you sign in with the new password.
+
+**If nobody can sign in** (the full ladder: `docs/deployment/06-access-manual-setup.ru.md` §8):
+`python -m app.manage_moderator reset-password --login <login>` sets a new password on an existing
+account -- the administrator's only way back -- and ends its sessions (in the local container:
+`docker compose exec api python -m app.manage_moderator reset-password --login <login>`);
+`X-Moderator-Token` still reaches the operations endpoints; `MODERATOR_BOOTSTRAP_RESET=true`
+re-seeds the account from `.env` at startup (refused in production) with the hash that
+`python -m app.manage_moderator hash-password` prints.
 
 Cookies issued by the previous format are not accepted, so everyone signs in once more after
 deploying this. Behind a reverse proxy `TRUSTED_PROXY_IPS` is required.
