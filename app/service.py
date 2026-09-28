@@ -195,7 +195,7 @@ class AINewsService:
         # methods here: this class is already the largest in the service, and
         # surface publication shares nothing with draft generation but the
         # database handle -- and the generator lock. A moderator's messenger
-        # post links to its channel's showcase (release R3), asked of the desk
+        # post links to its channel's showcase, asked of the desk
         # above for every message.
         self.surfaces = SurfaceService(
             settings, db, generator,

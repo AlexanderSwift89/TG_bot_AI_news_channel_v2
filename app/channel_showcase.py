@@ -350,8 +350,8 @@ class ChannelShowcaseDesk:
         """Change the slug or the switch of a channel's showcase; `None` keeps the value.
 
         A new slug keeps the token, so links already sent -- with the old slug
-        -- still open. Switching off makes the public page a 404; the posts of
-        release R3 then fall back to the material's own page.
+        -- still open. Switching off makes the public page a 404; new posts
+        then fall back to the material's own page.
         """
 
         row = self._ensure(self._eligible_channel(surface_id), actor)
@@ -397,7 +397,7 @@ class ChannelShowcaseDesk:
         """The showcase address a post in this channel links to, or `""` when it has none.
 
         `SurfaceService(showcase_link=...)` asks this for every message it
-        assembles (release R3). Only a message that is being sent passes
+        assembles. Only a message that is being sent passes
         `create`: an eligible channel with no showcase yet gets one then,
         enabled, and no earlier -- adapting, reviewing and the Dzen feed build
         a payload too, and none of them should mint a token nobody will carry

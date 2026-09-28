@@ -624,9 +624,10 @@ def test_the_static_upload_ends_with_the_document_and_then_its_config() -> None:
 
 def test_the_site_sends_a_moderators_old_links_to_the_api_origin(tmp_path: Path) -> None:
     """A moderator's «Читать полностью» names PUBLIC_SITE_BASE_URL/news/<slug>
-    (or /digest/<key>), production may set that to the static site (the VM's
-    value is unverified, P-3), and the static host has neither: the series
-    coordinator's curl of 2026-09-27 got 404 for both.
+    (or /digest/<key>), production sets that to the static site, and the
+    static host has neither: the series coordinator's curl of 2026-09-27 got
+    404 for both, and the owner saw a moderator's link in MAX open a page that
+    does not exist (2026-09-28).
     A message in MAX cannot be edited, so the site sends such a link on to the
     API origin, where the pages live (channel-showcase-v1, D10). One rule per
     directory, inside `<IfModule>` so a host without the module serves its

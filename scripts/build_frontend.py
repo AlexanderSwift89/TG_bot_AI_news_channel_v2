@@ -50,9 +50,10 @@ STATIC_ASSETS = (
 
 # A moderator's publication pages live on the API origin (`/news/{slug}`,
 # `/digest/{key}`), but the link a channel carries names PUBLIC_SITE_BASE_URL,
-# which production may set to this site (the VM's value is unverified, P-3) --
-# where nothing answers under those two directories (the series coordinator's
-# curl, 2026-09-27). A message in MAX cannot be edited, so each directory gets
+# which production sets to this site -- where nothing answers under those two
+# directories (the series coordinator's curl, 2026-09-27; the owner's report of
+# 2026-09-28: a moderator's link in MAX opened a page that does not exist). A
+# message in MAX cannot be edited, so each directory gets
 # one rule sending the reader on to the API (channel-showcase-v1, D10). Built
 # from `--api-base-url` like the runtime config, never kept as a static source.
 REDIRECT_DIRECTORIES: tuple[str, ...] = ("news", "digest")

@@ -509,7 +509,7 @@ def test_reading_a_showcase_waits_for_the_database_lock(surface_service: AINewsS
     assert done.wait(2.0)
 
 
-# --- the link a post will carry (release R3) -----------------------------------
+# --- the link a post carries ----------------------------------------------------
 
 
 def test_the_link_for_a_post_needs_a_live_showcase(

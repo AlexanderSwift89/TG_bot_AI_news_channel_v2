@@ -5,7 +5,7 @@ every change to `app/surface_service.py` and `app/surfaces/*` is preceded by the
 test that says what the change must do (`CLAUDE.md`, «Что необратимо»), and this
 file is that test for the owner model: T-S1…T-S7 of
 `docs/platform/plan-owner-model.md` §8.6, and T-S8 for the link a moderator's
-messenger post carries to its channel's showcase (`channel-showcase-v1`, R3).
+messenger post carries to its channel's showcase (`channel-showcase-v1`).
 
 Every case here is `xfail(strict=True)` until the commit that earns it removes
 the marker -- strict, so a case that starts passing by accident fails the suite
@@ -273,7 +273,7 @@ def test_with_the_showcase_off_a_moderators_post_points_at_its_own_page(
     """The site is the administrator's showcase, so a moderator's post cannot
     send a reader there. With the channel's own showcase switched off
     (channel-showcase-v1), it points at its own technical page, under its own
-    label -- the address every post carried before release R3, and the one a
+    label -- the address every post carried before the showcase, and the one a
     moderator gets back by switching the showcase off."""
 
     theirs = _approved(surface_service, sample_raw_items, moderator_id, "2026-09-14")
@@ -302,12 +302,12 @@ def test_with_the_showcase_off_a_moderators_post_points_at_its_own_page(
 
 # --- T-S8: a moderator's messenger post opens its channel's showcase -------------
 #
-# channel-showcase-v1, release R3 (decision 15, OR-7). The link of a moderator's
+# channel-showcase-v1 (decision 15, OR-7). The link of a moderator's
 # post in MAX or Telegram goes to the showcase of *that* channel, at the post,
 # under the same «Читать полностью»; a showcase switched off gives the old
 # address back. Dzen and the administrator's channels keep what they had. The
-# first seven cases were committed as `xfail(strict=True)` before release R3
-# touched `build_payload`; the guards after them held before it too.
+# first seven cases were committed as `xfail(strict=True)` before the commit
+# that touched `build_payload`; the guards after them held before it too.
 
 POST_DATE = "2026-09-14"
 WEEK_KEY = "2026-09-20"
@@ -471,7 +471,7 @@ def test_after_a_new_link_the_next_post_carries_the_new_token(
     assert before["token"] not in payload.public_url
 
 
-# Guards: these hold before release R3 and after it.
+# Guards: these hold before the showcase link and after it.
 
 
 def test_a_payload_built_outside_a_dispatch_creates_no_showcase(
