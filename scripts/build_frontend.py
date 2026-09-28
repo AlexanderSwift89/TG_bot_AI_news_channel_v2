@@ -50,11 +50,11 @@ STATIC_ASSETS = (
 
 # A moderator's publication pages live on the API origin (`/news/{slug}`,
 # `/digest/{key}`), but the link a channel carries names PUBLIC_SITE_BASE_URL,
-# which production sets to this site -- where nothing answers under those two
-# directories (the owner's check P-3, 2026-09-27). A message in MAX cannot be
-# edited, so each directory gets one rule sending the reader on to the API
-# (channel-showcase-v1, D10). Built from `--api-base-url` like the runtime
-# config, never kept as a static source.
+# which production may set to this site (the VM's value is unverified, P-3) --
+# where nothing answers under those two directories (the series coordinator's
+# curl, 2026-09-27). A message in MAX cannot be edited, so each directory gets
+# one rule sending the reader on to the API (channel-showcase-v1, D10). Built
+# from `--api-base-url` like the runtime config, never kept as a static source.
 REDIRECT_DIRECTORIES: tuple[str, ...] = ("news", "digest")
 RUNTIME_CONFIG = "runtime-config.js"
 # What the build writes from its own arguments rather than copies.

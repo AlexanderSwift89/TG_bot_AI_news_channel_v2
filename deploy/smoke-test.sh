@@ -289,10 +289,11 @@ if [ -n "$FRONTEND_URL" ]; then
     grep --fixed-strings "$FRONTEND_URL/business/" >/dev/null
   curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/sitemap.xml" |
     grep --fixed-strings "<loc>$FRONTEND_URL/business/</loc>" >/dev/null
-  # A moderator's link names the site's /news/ or /digest/, and the pages live
-  # on the API origin: news/.htaccess and digest/.htaccess send the reader on
-  # with a 302 (channel-showcase-v1, D10). A host that ignores .htaccess leaves
-  # those links as dead as they were before -- reported, not failed: the release
+  # A moderator's link names the site's /news/ or /digest/ when
+  # PUBLIC_SITE_BASE_URL is the site, and the pages live on the API origin:
+  # news/.htaccess and digest/.htaccess send the reader on with a 302
+  # (channel-showcase-v1, D10). A host that ignores .htaccess leaves such links
+  # answering the host's 404 -- reported, not failed: the release
   # itself is fine, and whether to chase the host is the operator's call.
   for directory in news digest; do
     redirect=$(curl --silent --show-error --max-time 20 --retry 3 --output /dev/null \
