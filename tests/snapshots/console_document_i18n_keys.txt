@@ -42,6 +42,17 @@ auth.submit
 auth.title
 auth.toRegister
 auth.yandex
+channelShowcase.close
+channelShowcase.copy
+channelShowcase.enabled
+channelShowcase.lede
+channelShowcase.link
+channelShowcase.rotate
+channelShowcase.save
+channelShowcase.slug
+channelShowcase.slugSupport
+channelShowcase.title
+channelShowcase.view
 common.historyEmpty
 common.loading
 common.note

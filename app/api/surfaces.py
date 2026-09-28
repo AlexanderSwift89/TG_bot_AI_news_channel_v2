@@ -46,6 +46,9 @@ SURFACE_IMAGE_URL_MAX = 2048
 # A surface id is a uuid4 hex (32); one request names at most every channel.
 SURFACE_ID_MAX = 64
 SURFACE_IDS_MAX = 64
+# The slug of a showcase is at most 40 characters; the field takes a little
+# more so that a slug slightly too long gets the desk's own refusal.
+CHANNEL_SHOWCASE_SLUG_FIELD_MAX = 64
 
 _FieldKey = Annotated[str, Field(min_length=1, max_length=SURFACE_FIELD_KEY_MAX)]
 _ConfigValue = Annotated[str, Field(max_length=SURFACE_CONFIG_VALUE_MAX)]
@@ -90,6 +93,18 @@ class SurfaceReviewRequest(BaseModel):
     entity_kind: str = Field(default="post", pattern="^(post|digest)$")
     rounds: int = Field(default=1, ge=1, le=MAX_MANUAL_REVIEW_ROUNDS)
     request_id: str | None = Field(default=None, max_length=MAX_REQUEST_ID_CHARS)
+
+
+class ChannelShowcaseRequest(BaseModel):
+    """A change to a channel's showcase; an absent field keeps its value.
+
+    The slug is bounded loosely here and validated by the desk
+    (`app/channel_showcase.py`), so a malformed one is refused with
+    `showcase_slug_invalid` rather than a generic validation error.
+    """
+
+    slug: str | None = Field(default=None, max_length=CHANNEL_SHOWCASE_SLUG_FIELD_MAX)
+    enabled: bool | None = None
 
 
 class SurfacePublishRequest(BaseModel):
@@ -195,8 +210,18 @@ def list_surfaces(
     settings: Settings = Depends(get_settings),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
+    owner = _owner(scope)
+    surfaces = service.surfaces.list_accounts(owner)
+    # Whether the console offers «Витрина» on a row (channel-showcase-v1).
+    # Computed here rather than in `serialize_account`, which the surface
+    # service's credential paths share: this list is readable by the shared
+    # operations token, so it says only *whether* -- the address itself is
+    # behind the named-person gate of `/showcase`.
+    listed_owner = owner or service.admin_account_id
+    for entry in surfaces:
+        entry["showcase_eligible"] = service.channel_showcases.eligible(str(entry["kind"]), listed_owner)
     return {
-        "surfaces": service.surfaces.list_accounts(_owner(scope)),
+        "surfaces": surfaces,
         "kinds": [
             {
                 "kind": spec.kind,
@@ -302,6 +327,61 @@ def check_surface(
         return service.surfaces.check_account(surface_id, scope.auth.audit_actor)
     except SURFACE_ERRORS as exc:
         raise _surface_error(exc) from exc
+
+# --- The showcase of a channel (channel-showcase-v1) ---------------------
+#
+# The answer carries the capability URL, so all three are `SIGNED_SCOPE`: the
+# channel's owner, or the administrator through `?owner=`, never the shared
+# operations token. Somebody else's channel is a 404 through `_own_surface`,
+# before the desk is asked; a channel that cannot have a showcase (the
+# administrator's own, Dzen) is the desk's `showcase not available`, a 404 too.
+# The desk reads the channel row itself, under its own lock. Reading creates
+# the showcase, enabled, the first time (design D5).
+
+@router.get("/api/surfaces/{surface_id}/showcase")
+def read_channel_showcase(
+    surface_id: str,
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    _own_surface(service, scope, surface_id)
+    try:
+        return service.channel_showcases.describe(surface_id, scope.auth.audit_actor)
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+
+@router.patch("/api/surfaces/{surface_id}/showcase")
+def update_channel_showcase(
+    surface_id: str,
+    payload: ChannelShowcaseRequest,
+    request: Request,
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    verify_browser_origin(request)
+    _own_surface(service, scope, surface_id)
+    try:
+        return service.channel_showcases.update(
+            surface_id, slug=payload.slug, enabled=payload.enabled, actor=scope.auth.audit_actor,
+        )
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+
+@router.post("/api/surfaces/{surface_id}/showcase/rotate")
+def rotate_channel_showcase(
+    surface_id: str,
+    request: Request,
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """A new link for the showcase; every link sent so far stops opening at once."""
+
+    verify_browser_origin(request)
+    _own_surface(service, scope, surface_id)
+    try:
+        return service.channel_showcases.rotate(surface_id, scope.auth.audit_actor)
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
 
 @router.get("/api/moderation/{entity_key}/surfaces")
 def entity_surfaces(

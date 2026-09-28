@@ -228,6 +228,20 @@ case "$cover_head_status" in
     ;;
 esac
 
+# 3c. A channel showcase read by its token (channel-showcase-v1). The probe
+#     token has the shape of a real one and names nothing, so the answer is
+#     the one 404 of everything that is not a showcase -- never a 5xx -- and
+#     the API host's noindex covers it like every other /api/ answer.
+showcase_status=$(curl --silent --show-error --max-time 20 --output /dev/null \
+  --write-out '%{http_code}' "$API_BASE_URL/api/public/showcases/smokeprobe000000000000")
+if [ "$showcase_status" != "404" ]; then
+  echo "FAIL: /api/public/showcases/<probe> answered $showcase_status, expected the 404 of a showcase that is not there" >&2
+  exit 1
+fi
+curl --silent --show-error --max-time 20 --retry 3 --output /dev/null --dump-header - \
+  "$API_BASE_URL/api/public/showcases/smokeprobe000000000000" |
+  grep --ignore-case --fixed-strings "x-robots-tag: noindex" >/dev/null
+
 if [ -n "$FRONTEND_URL" ]; then
   curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/" >/dev/null
   curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/favicon.ico" >/dev/null
@@ -275,6 +289,50 @@ if [ -n "$FRONTEND_URL" ]; then
     grep --fixed-strings "$FRONTEND_URL/business/" >/dev/null
   curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/sitemap.xml" |
     grep --fixed-strings "<loc>$FRONTEND_URL/business/</loc>" >/dev/null
+  # A moderator's link names the site's /news/ or /digest/ when
+  # PUBLIC_SITE_BASE_URL is the site, and the pages live on the API origin:
+  # news/.htaccess and digest/.htaccess send the reader on with a 302
+  # (channel-showcase-v1, D10). A host that ignores .htaccess leaves such links
+  # answering the host's 404 -- reported, not failed: the release
+  # itself is fine, and whether to chase the host is the operator's call.
+  for directory in news digest; do
+    redirect=$(curl --silent --show-error --max-time 20 --retry 3 --output /dev/null \
+      --write-out '%{http_code} %{redirect_url}' "$FRONTEND_URL/$directory/smoke-probe") || redirect="no answer"
+    if [ "$redirect" = "302 $API_BASE_URL/$directory/smoke-probe" ]; then
+      echo "site /$directory/: sends old links on to the API origin"
+    else
+      echo "WARN: $FRONTEND_URL/$directory/smoke-probe answered '$redirect', expected" >&2
+      echo "      '302 $API_BASE_URL/$directory/smoke-probe' -- the host does not run $directory/.htaccess," >&2
+      echo "      and links to the site's /$directory/ stay dead (03-reg-ru.ru.md, section 6)" >&2
+    fi
+  done
+  # The channel showcase page (channel-showcase-v1). /c/ is the page in the
+  # fragment form of its address -- the form that needs nothing of the host --
+  # so it must answer, noindex in its own markup, with its script beside it.
+  curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/c/" |
+    grep --fixed-strings 'content="noindex, nofollow"' >/dev/null
+  curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/channel-showcase.js" |
+    grep --fixed-strings "parseShowcaseAddress" >/dev/null
+  # The path form of a showcase address (/c/<slug>/<token>) needs the host to
+  # run c/.htaccess. Reported, not failed: CHANNEL_SHOWCASE_ADDRESSING stays
+  # `fragment` until it does (deployment guide, section 13, check P-2).
+  path_probe=$(curl --silent --show-error --max-time 20 --retry 3 \
+    "$FRONTEND_URL/c/smoke-probe/smokeprobe000000000000") || path_probe=""
+  if printf '%s' "$path_probe" | grep --fixed-strings 'id="showcaseFeed"' >/dev/null; then
+    echo "site /c/: the path form of a showcase address opens the page"
+  else
+    echo "WARN: $FRONTEND_URL/c/smoke-probe/smokeprobe000000000000 is not the showcase page --" >&2
+    echo "      the host does not run c/.htaccess; keep CHANNEL_SHOWCASE_ADDRESSING=fragment (03-reg-ru.ru.md, section 6)" >&2
+  fi
+  # The headers of c/.htaccess, reported the same way: the page's own meta
+  # tags say noindex and no-referrer without them.
+  if curl --silent --show-error --max-time 20 --retry 3 --output /dev/null --dump-header - "$FRONTEND_URL/c/" |
+    grep --ignore-case --fixed-strings "x-robots-tag: noindex" >/dev/null; then
+    echo "site /c/: the host adds X-Robots-Tag"
+  else
+    echo "WARN: $FRONTEND_URL/c/ carries no X-Robots-Tag -- the host does not apply the headers of c/.htaccess;" >&2
+    echo "      the page's meta tags still say noindex and no-referrer (03-reg-ru.ru.md, section 7)" >&2
+  fi
   curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/runtime-config.js" |
     API_BASE_URL="$API_BASE_URL" YANDEX_LOGIN_ENABLED="$YANDEX_LOGIN_ENABLED" python -c '
 import json, os, re, sys

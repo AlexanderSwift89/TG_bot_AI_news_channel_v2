@@ -360,7 +360,18 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # check, the throttle and the emailed secret instead; their
     # `password_reset_available` dependency is a switch
     # (`PASSWORD_RESET_ENABLED`), not a gate, and carries no `_auth` suffix.
-    assert counts[frozenset()] == 50
+    # 51: `GET /api/public/showcases/{token}`, a moderator channel's showcase as
+    # its page reads it (`channel-showcase-v1`). Anonymous for the same reason
+    # `/news/{slug}` is -- a reader arriving from a messenger has no session --
+    # and guarded by the token instead: a 128-bit capability, one 404 for
+    # everything that is not a showcase.
+    # 55: the showcase page on the API origin for local development
+    # (`channel-showcase-v1`) -- `/c` and `/c/` (the fragment form of its
+    # address), `/c/{slug}/{token}` (the path form) and its script
+    # `/channel-showcase.js`. The static host serves the same page; a reader
+    # from a messenger has no session, and the token in the address is read
+    # by the page, never by these routes.
+    assert counts[frozenset()] == 55
     assert counts[frozenset({"account_auth"})] == 12
     # 16 = 9 plus the four surface-credential routes, plus the three that change
     # what the console reports as money: repricing the spend ledger, entering a
@@ -401,7 +412,11 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # person for the same reason the rest of the spend tab is.
     # 26: plus the four surface routes that moved here from the administrator
     # gate, now that a channel has an owner.
-    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 26
+    # 29: reading, changing and re-issuing a channel's showcase
+    # (`channel-showcase-v1`). The answer carries the capability URL, so a named
+    # person -- the channel's owner, or the administrator through `?owner=` --
+    # never the shared operations token.
+    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 29
 
 
 def test_the_admin_gate_always_carries_its_base_gate(app) -> None:

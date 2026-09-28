@@ -690,6 +690,9 @@ const FIELD_LIMITS = Object.freeze({
   // How far ahead a publication can be scheduled, desk and channels alike
   // (`MAX_MANUAL_SCHEDULE_DAYS`).
   scheduleDays: 90,
+  // The name in a channel showcase's address (`SLUG_MAX_CHARS`,
+  // `app/channel_showcase.py`).
+  channelShowcaseSlug: 40,
 });
 
 // `auth_accounts.LOGIN_PATTERN`. The service trims and lowercases a login
@@ -3404,6 +3407,17 @@ function renderSurfaceAccounts() {
     edit.textContent = t("surfaces.configure");
     edit.addEventListener("click", () => openSurfaceAccountDialog(account.kind, account));
     actions.append(edit);
+    // A moderator's MAX or Telegram channel has a public page of what went
+    // out in it (`channel-showcase-v1`); the list says only whether it has
+    // one, and the dialog reads its address behind the named-person gate.
+    if (account.showcase_eligible) {
+      const showcase = document.createElement("button");
+      showcase.type = "button";
+      showcase.className = "btn";
+      showcase.textContent = t("channelShowcase.open");
+      showcase.addEventListener("click", () => openChannelShowcaseDialog(account));
+      actions.append(showcase);
+    }
     row.append(actions);
     box.append(row);
   });
@@ -3537,6 +3551,259 @@ function collectSurfaceAccountForm() {
   return payload;
 }
 
+// --- The showcase of a channel (channel-showcase-v1) ---------------------
+//
+// A moderator's MAX or Telegram channel has a public page of what went out in
+// it, read by a link that carries a token (`app/channel_showcase.py`). The
+// dialog shows the link, copies it, changes the name in the address, closes
+// the showcase and issues a new link. The token is the key and the name is
+// decoration: a new name keeps every link sent so far, while a new token and
+// a closed showcase do not -- so those two ask first, naming the channel and
+// the consequence (guide §1.2). The address is shown only here, behind the
+// named-person gate of `/showcase`; the channel list says only whether a
+// channel has one (`showcase_eligible`).
+
+// `SLUG_PATTERN` of `app/channel_showcase.py`, so a bad name is refused
+// before the round trip; the service stays the authority.
+const CHANNEL_SHOWCASE_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/;
+
+const channelShowcaseDialog = document.getElementById("channelShowcaseDialog");
+const channelShowcaseForm = document.getElementById("channelShowcaseForm");
+const channelShowcaseChannel = document.getElementById("channelShowcaseChannel");
+const channelShowcaseUrl = document.getElementById("channelShowcaseUrl");
+const channelShowcaseCopyBtn = document.getElementById("channelShowcaseCopyBtn");
+const channelShowcaseOpenLink = document.getElementById("channelShowcaseOpenLink");
+const channelShowcaseSlug = document.getElementById("channelShowcaseSlug");
+const channelShowcaseEnabled = document.getElementById("channelShowcaseEnabled");
+const channelShowcaseHint = document.getElementById("channelShowcaseHint");
+const channelShowcaseSaveBtn = document.getElementById("channelShowcaseSaveBtn");
+const channelShowcaseRotateBtn = document.getElementById("channelShowcaseRotateBtn");
+
+// The channel the dialog is open for and the showcase as the service last
+// described it; `null` while the dialog is closed. An answer that arrives for
+// a context that has gone -- the dialog closed, reopened, the owner switched
+// -- is dropped rather than drawn over somebody else's channel.
+let channelShowcaseContext = null;
+
+// What is sent: the service trims but does not lowercase, and "Novosti" is a
+// name it would take as "novosti" -- not a mistake to point at.
+function channelShowcaseSlugValue(raw) {
+  return String(raw === null || raw === undefined ? "" : raw).trim().toLowerCase();
+}
+
+// «Все владельцы (обзор)» decides nothing (decision 6 of 2026-09-27). The
+// overview lists no channels, so the dialog cannot be opened there; one left
+// open is closed by `reloadOwnedViews`, and this holds if it is not.
+function channelShowcaseReadOnly() {
+  return ownerScopeIsAll();
+}
+
+function channelShowcasePath(account) {
+  return "/api/surfaces/" + encodeURIComponent(account.surface_id) + "/showcase";
+}
+
+function channelShowcaseLabel(account) {
+  const spec = surfaceKinds.find((entry) => entry.kind === account.kind);
+  const kind = spec ? (currentLanguage === "en" ? spec.title_en : spec.title_ru) : account.kind;
+  return (kind || "") + " · " + account.title;
+}
+
+function channelShowcaseStatus(text) {
+  if (channelShowcaseHint) channelShowcaseHint.textContent = text || "";
+}
+
+// An edit the service has not seen: the name or the switch.
+function channelShowcaseDirty(context) {
+  const shown = context && context.showcase;
+  if (!shown) return false;
+  return channelShowcaseSlugValue(channelShowcaseSlug.value) !== shown.slug
+    || Boolean(channelShowcaseEnabled.checked) !== Boolean(shown.enabled);
+}
+
+function syncChannelShowcaseControls() {
+  const context = channelShowcaseContext;
+  const loaded = Boolean(context && context.showcase);
+  const busy = Boolean(context && context.busy);
+  const locked = !loaded || busy || channelShowcaseReadOnly();
+  const dirty = channelShowcaseDirty(context);
+  channelShowcaseSlug.disabled = locked;
+  channelShowcaseEnabled.disabled = locked;
+  // Off while the field shows a refusal: the first edit takes both away
+  // (guide §7.2).
+  channelShowcaseSaveBtn.disabled = locked || !dirty || Boolean(context && context.slugRefused);
+  // A new link redraws the form, and an unsaved edit would silently go with
+  // it: the edit is saved (or undone) first.
+  channelShowcaseRotateBtn.disabled = locked || dirty;
+  const url = loaded ? String(context.showcase.url || "") : "";
+  channelShowcaseCopyBtn.disabled = !url || busy;
+  channelShowcaseOpenLink.classList.toggle("hidden", !url);
+  if (url) channelShowcaseOpenLink.setAttribute("href", url);
+}
+
+function renderChannelShowcase(context, showcase) {
+  context.showcase = showcase;
+  context.slugRefused = false;
+  channelShowcaseUrl.textContent = showcase.url || "";
+  channelShowcaseSlug.value = showcase.slug || "";
+  channelShowcaseEnabled.checked = Boolean(showcase.enabled);
+  clearFieldError(channelShowcaseSlug);
+  syncChannelShowcaseControls();
+}
+
+// What the dialog says about the showcase itself once it is loaded.
+function channelShowcaseStateNote(showcase) {
+  if (!showcase.url) return t("channelShowcase.noOrigin");
+  return showcase.enabled ? "" : t("channelShowcase.closedNote");
+}
+
+function channelShowcaseFailure(error) {
+  // The service refuses a new token and a switch-off while a message to the
+  // channel is being assembled: that message would carry a dead link.
+  if (error && error.code === "publication_claimed") return t("channelShowcase.sending");
+  return (error && error.message) || String(error);
+}
+
+async function openChannelShowcaseDialog(account) {
+  if (!account || !account.showcase_eligible || channelShowcaseReadOnly() || !channelShowcaseDialog) return;
+  const context = { account: account, showcase: null, busy: true, slugRefused: false };
+  channelShowcaseContext = context;
+  channelShowcaseChannel.textContent = channelShowcaseLabel(account);
+  channelShowcaseUrl.textContent = "";
+  channelShowcaseSlug.value = "";
+  channelShowcaseEnabled.checked = true;
+  clearFieldError(channelShowcaseSlug);
+  channelShowcaseStatus(t("channelShowcase.loading"));
+  syncChannelShowcaseControls();
+  if (!channelShowcaseDialog.open) channelShowcaseDialog.showModal();
+  try {
+    // The first read creates the showcase, enabled (design D5).
+    const showcase = await apiFetch(channelShowcasePath(account));
+    if (channelShowcaseContext !== context) return;
+    context.busy = false;
+    renderChannelShowcase(context, showcase);
+    channelShowcaseStatus(channelShowcaseStateNote(showcase));
+  } catch (error) {
+    if (channelShowcaseContext !== context) return;
+    context.busy = false;
+    syncChannelShowcaseControls();
+    channelShowcaseStatus(t("channelShowcase.loadFailed", { detail: channelShowcaseFailure(error) }));
+  }
+}
+
+function closeChannelShowcaseDialog() {
+  channelShowcaseContext = null;
+  if (channelShowcaseDialog && channelShowcaseDialog.open) channelShowcaseDialog.close();
+}
+
+async function saveChannelShowcase() {
+  const context = channelShowcaseContext;
+  if (!context || !context.showcase || context.busy || channelShowcaseReadOnly()) return;
+  const slug = channelShowcaseSlugValue(channelShowcaseSlug.value);
+  if (!CHANNEL_SHOWCASE_SLUG_PATTERN.test(slug)) {
+    context.slugRefused = true;
+    setFieldError(channelShowcaseSlug, t("error.showcase_slug_invalid"));
+    syncChannelShowcaseControls();
+    return;
+  }
+  const enabled = Boolean(channelShowcaseEnabled.checked);
+  // Closing takes every link off the air until the showcase is opened again;
+  // the name alone changes no link, so it is saved without a question.
+  if (context.showcase.enabled && !enabled
+    && !window.confirm(t("channelShowcase.confirmDisable", { title: context.account.title }))) {
+    return;
+  }
+  context.busy = true;
+  syncChannelShowcaseControls();
+  channelShowcaseStatus(t("channelShowcase.saving"));
+  try {
+    const showcase = await apiFetch(channelShowcasePath(context.account), {
+      method: "PATCH",
+      body: JSON.stringify({ slug: slug, enabled: enabled }),
+    });
+    if (channelShowcaseContext !== context) return;
+    context.busy = false;
+    renderChannelShowcase(context, showcase);
+    channelShowcaseStatus(t(showcase.enabled ? "channelShowcase.saved" : "channelShowcase.savedClosed"));
+  } catch (error) {
+    if (channelShowcaseContext !== context) return;
+    context.busy = false;
+    if (error && error.code === "showcase_slug_invalid") {
+      context.slugRefused = true;
+      setFieldError(channelShowcaseSlug, error.message);
+      channelShowcaseStatus("");
+    } else {
+      channelShowcaseStatus(channelShowcaseFailure(error));
+    }
+    syncChannelShowcaseControls();
+  }
+}
+
+async function rotateChannelShowcase() {
+  const context = channelShowcaseContext;
+  if (!context || !context.showcase || context.busy || channelShowcaseReadOnly()) return;
+  if (channelShowcaseDirty(context)) {
+    channelShowcaseStatus(t("channelShowcase.saveFirst"));
+    return;
+  }
+  if (!window.confirm(t("channelShowcase.confirmRotate", { title: context.account.title }))) return;
+  context.busy = true;
+  syncChannelShowcaseControls();
+  channelShowcaseStatus(t("channelShowcase.rotating"));
+  try {
+    const showcase = await apiFetch(channelShowcasePath(context.account) + "/rotate", { method: "POST" });
+    if (channelShowcaseContext !== context) return;
+    context.busy = false;
+    renderChannelShowcase(context, showcase);
+    channelShowcaseStatus(t("channelShowcase.rotated"));
+  } catch (error) {
+    if (channelShowcaseContext !== context) return;
+    context.busy = false;
+    syncChannelShowcaseControls();
+    channelShowcaseStatus(channelShowcaseFailure(error));
+  }
+}
+
+// The outcome is said in the dialog's status line, not by a snackbar behind
+// the scrim (guide §7.8).
+async function copyChannelShowcaseLink() {
+  const context = channelShowcaseContext;
+  const url = context && context.showcase ? String(context.showcase.url || "") : "";
+  if (!url) return;
+  try {
+    await copyText(url);
+    channelShowcaseStatus(t("channelShowcase.copied"));
+  } catch (_) {
+    channelShowcaseStatus(t("channelShowcase.copyFailed"));
+  }
+}
+
+function bindChannelShowcaseControls() {
+  if (!channelShowcaseDialog) return;
+  ["channelShowcaseCancelBtn", "channelShowcaseCloseBtn"].forEach((id) => {
+    const node = document.getElementById(id);
+    if (node) node.addEventListener("click", () => closeChannelShowcaseDialog());
+  });
+  // Escape closes the dialog without a button.
+  channelShowcaseDialog.addEventListener("close", () => { channelShowcaseContext = null; });
+  // One text field in a `method="dialog"` form: Enter submits, and that
+  // would close the dialog without saving. Enter saves instead.
+  if (channelShowcaseForm) {
+    channelShowcaseForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void saveChannelShowcase();
+    });
+  }
+  channelShowcaseSlug.addEventListener("input", () => {
+    if (channelShowcaseContext) channelShowcaseContext.slugRefused = false;
+    clearFieldError(channelShowcaseSlug);
+    syncChannelShowcaseControls();
+  });
+  channelShowcaseEnabled.addEventListener("change", () => syncChannelShowcaseControls());
+  channelShowcaseSaveBtn.addEventListener("click", () => { void saveChannelShowcase(); });
+  channelShowcaseRotateBtn.addEventListener("click", () => { void rotateChannelShowcase(); });
+  channelShowcaseCopyBtn.addEventListener("click", () => { void copyChannelShowcaseLink(); });
+}
+
 async function loadSurfaceAccounts() {
   if (!isModeratorAuthorized) return;
   // The channels are one owner's: `GET /api/surfaces` refuses «all». The
@@ -3581,7 +3848,9 @@ async function loadSurfaceAccounts() {
 function bindSurfaceControls() {
   // The per-panel buttons ("publish everywhere", "schedule everywhere") are
   // bound by createSurfacePanel; what is bound here is shared by both
-  // panels: the edit dialog and the credential form.
+  // panels: the edit dialog and the credential form. The channel showcase
+  // dialog binds its own.
+  bindChannelShowcaseControls();
   if (surfaceEditBody) surfaceEditBody.addEventListener("input", updateSurfaceCounter);
 
   const saveBtn = document.getElementById("surfaceEditSaveBtn");
@@ -3781,7 +4050,10 @@ function bindSurfaceControls() {
     accountDelete.addEventListener("click", async () => {
       const account = surfaceAccountContext ? surfaceAccountContext.account : null;
       if (!account) return;
-      if (!window.confirm(t("surfaces.confirmDelete", { title: account.title }))) return;
+      // A deleted channel takes its showcase with it for good: every link to
+      // it, in posts already sent included, stops opening (channel-showcase-v1).
+      const question = account.showcase_eligible ? "surfaces.confirmDeleteShowcase" : "surfaces.confirmDelete";
+      if (!window.confirm(t(question, { title: account.title }))) return;
       try {
         await apiFetch("/api/surfaces/" + encodeURIComponent(account.surface_id), {
           method: "DELETE",
@@ -12101,6 +12373,9 @@ async function bootstrap() {
 // feed and «Доступ» are not here -- one belongs to the reader, the other to the
 // person signed in.
 async function reloadOwnedViews() {
+  // A channel's showcase is one owner's: left open, its Save or «Новая ссылка»
+  // would go out with the next owner's `?owner=` (channel-showcase-v1).
+  closeChannelShowcaseDialog();
   // An owner list that failed to load is asked for again, before the views:
   // the selector would otherwise hold a placeholder for the rest of the
   // session. Once it is in, the remembered owner is judged against it (and

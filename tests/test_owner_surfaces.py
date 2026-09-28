@@ -4,7 +4,8 @@ A message in a channel does not come back. The project rule is therefore that
 every change to `app/surface_service.py` and `app/surfaces/*` is preceded by the
 test that says what the change must do (`CLAUDE.md`, «Что необратимо»), and this
 file is that test for the owner model: T-S1…T-S7 of
-`docs/platform/plan-owner-model.md` §8.6.
+`docs/platform/plan-owner-model.md` §8.6, and T-S8 for the link a moderator's
+messenger post carries to its channel's showcase (`channel-showcase-v1`).
 
 Every case here is `xfail(strict=True)` until the commit that earns it removes
 the marker -- strict, so a case that starts passing by accident fails the suite
@@ -37,17 +38,19 @@ MODERATOR_PASSWORD = "an-owner-surface-password"
 
 
 class _CountingPublisher:
-    """A surface that records what it was asked to deliver."""
+    """A surface that records what it was asked to deliver, and the payloads it rendered."""
 
     kind = "telegram"
 
     def __init__(self) -> None:
         self.deliveries: list[str] = []
+        self.payloads: list = []
 
     def check(self):  # pragma: no cover - not the subject here
         raise NotImplementedError
 
     def render(self, payload):
+        self.payloads.append(payload)
         return RenderedPost(text=payload.body, visible_length=len(payload.body), limit=100_000)
 
     def publish(self, rendered, *, idempotency_key):
@@ -82,7 +85,8 @@ def moderator_id(surface_service: AINewsService) -> str:
 
 
 def _surface(
-    service: AINewsService, *, kind: str, title: str, owner: str | None, config: dict[str, str]
+    service: AINewsService, *, kind: str, title: str, owner: str | None, config: dict[str, str],
+    secrets: dict[str, str] | None = None,
 ) -> str:
     """A surface owned by `owner`.
 
@@ -93,7 +97,7 @@ def _surface(
 
     account = service.surfaces.save_account(
         surface_id=None, kind=kind, title=title, enabled=True,
-        config=config, secrets={"bot_token": "a-token"}, actor="tester",
+        config=config, secrets=secrets or {"bot_token": "a-token"}, actor="tester",
     )
     surface_id = str(account["surface_id"])
     with service.db.lock:
@@ -139,6 +143,13 @@ def _approved(service: AINewsService, sample_raw_items, owner: str | None, post_
         action="approve", actor="moderator:editor.two",
     )
     return draft.draft_id
+
+
+def _open_showcase(service: AINewsService, surface_id: str) -> dict:
+    """The owner opens «Витрина» in the console: from then on the channel has one (design D5)."""
+
+    service.channel_showcases.describe(surface_id, "moderator:editor.two")
+    return dict(service.db.showcase_for_surface(surface_id))
 
 
 # --- T-S1: a foreign surface does not exist for this material ---------------------
@@ -256,15 +267,21 @@ def test_a_shared_version_is_held_within_one_owner(
 # --- T-S4: where a messenger post points -----------------------------------------
 
 
-def test_a_moderators_post_points_at_its_own_page(
+def test_with_the_showcase_off_a_moderators_post_points_at_its_own_page(
     surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str
 ) -> None:
     """The site is the administrator's showcase, so a moderator's post cannot
-    send a reader there: it points at its own technical page, under its own
-    label."""
+    send a reader there. With the channel's own showcase switched off
+    (channel-showcase-v1), it points at its own technical page, under its own
+    label -- the address every post carried before the showcase, and the one a
+    moderator gets back by switching the showcase off."""
 
     theirs = _approved(surface_service, sample_raw_items, moderator_id, "2026-09-14")
     mine = _approved(surface_service, sample_raw_items, None, "2026-09-15")
+    _open_showcase(surface_service, surfaces["their_max"])
+    surface_service.channel_showcases.update(
+        surfaces["their_max"], enabled=False, actor="moderator:editor.two"
+    )
 
     their_payload = surface_service.surfaces.build_payload(
         surface_service.surfaces.account(surfaces["their_max"]), "post", theirs
@@ -281,6 +298,277 @@ def test_a_moderators_post_points_at_its_own_page(
     # under the label it always had.
     assert my_payload.link_label == ""
     assert my_payload.public_url.startswith("https://site.test/?week=")
+
+
+# --- T-S8: a moderator's messenger post opens its channel's showcase -------------
+#
+# channel-showcase-v1 (decision 15, OR-7). The link of a moderator's
+# post in MAX or Telegram goes to the showcase of *that* channel, at the post,
+# under the same «Читать полностью»; a showcase switched off gives the old
+# address back. Dzen and the administrator's channels keep what they had. The
+# first seven cases were committed as `xfail(strict=True)` before the commit
+# that touched `build_payload`; the guards after them held before it too.
+
+POST_DATE = "2026-09-14"
+WEEK_KEY = "2026-09-20"
+READ_IN_FULL = "Читать полностью"
+
+
+def _showcase_link(showcase: dict, anchor: str, *, addressing: str = "fragment") -> str:
+    """The address `CHANNEL_SHOWCASE_ADDRESSING` gives a showcase, spelled out (design D2)."""
+
+    if addressing == "path":
+        return f"https://site.test/c/{showcase['slug']}/{showcase['token']}#{anchor}"
+    return f"https://site.test/c/#{showcase['slug']}/{showcase['token']}/{anchor}"
+
+
+def _payload(service: AINewsService, surface_id: str, entity_kind: str, entity_key: str):
+    return service.surfaces.build_payload(
+        service.surfaces.account(surface_id), entity_kind, entity_key
+    )
+
+
+def _their_digest(service: AINewsService, sample_raw_items, moderator_id: str) -> str:
+    """The moderator's approved digest of `WEEK_KEY`; returns its key."""
+
+    _approved(service, sample_raw_items, moderator_id, "2026-09-15")
+    service.build_weekly_digest(WEEK_KEY, ["2026-09-15"], owner_account_id=moderator_id)
+    service.moderate_weekly_digest(
+        WEEK_KEY, "approve-their-digest", "approve", "moderator:editor.two",
+        owner_account_id=moderator_id,
+    )
+    return service.digest_key(WEEK_KEY, moderator_id)
+
+
+def test_a_moderators_max_post_links_to_its_channel_showcase_at_the_post(
+    surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str
+) -> None:
+    theirs = _approved(surface_service, sample_raw_items, moderator_id, POST_DATE)
+    showcase = _open_showcase(surface_service, surfaces["their_max"])
+
+    payload = _payload(surface_service, surfaces["their_max"], "post", theirs)
+
+    # The anchor is the post's `/news` segment: the showcase finds the post by
+    # the eight characters of its id, even after it moved to another day.
+    assert payload.public_url == _showcase_link(showcase, f"{POST_DATE}-{theirs[:8]}")
+    assert payload.link_label == READ_IN_FULL
+
+
+def test_the_link_takes_the_configured_form_of_the_address(
+    surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str, monkeypatch
+) -> None:
+    """`fragment` by default; `path` once P-2 has shown the host runs `c/.htaccess`."""
+
+    theirs = _approved(surface_service, sample_raw_items, moderator_id, POST_DATE)
+    showcase = _open_showcase(surface_service, surfaces["their_max"])
+    monkeypatch.setattr(surface_service.settings, "channel_showcase_addressing", "path")
+
+    payload = _payload(surface_service, surfaces["their_max"], "post", theirs)
+
+    assert payload.public_url == _showcase_link(
+        showcase, f"{POST_DATE}-{theirs[:8]}", addressing="path"
+    )
+
+
+def test_each_channel_links_to_its_own_showcase(
+    surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str
+) -> None:
+    """One showcase per channel (owner's decision 2): the same post in MAX and in
+    Telegram carries two different tokens, each of its own channel."""
+
+    theirs = _approved(surface_service, sample_raw_items, moderator_id, POST_DATE)
+    on_max = _open_showcase(surface_service, surfaces["their_max"])
+    on_telegram = _open_showcase(surface_service, surfaces["their_telegram"])
+    anchor = f"{POST_DATE}-{theirs[:8]}"
+
+    max_payload = _payload(surface_service, surfaces["their_max"], "post", theirs)
+    telegram_payload = _payload(surface_service, surfaces["their_telegram"], "post", theirs)
+
+    assert on_max["token"] != on_telegram["token"]
+    assert max_payload.public_url == _showcase_link(on_max, anchor)
+    assert telegram_payload.public_url == _showcase_link(on_telegram, anchor)
+    assert telegram_payload.link_label == READ_IN_FULL
+
+
+def test_a_moderators_digest_links_to_its_week_on_the_showcase(
+    surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str, monkeypatch
+) -> None:
+    digest_key = _their_digest(surface_service, sample_raw_items, moderator_id)
+    showcase = _open_showcase(surface_service, surfaces["their_max"])
+
+    payload = _payload(surface_service, surfaces["their_max"], "digest", digest_key)
+
+    assert payload.public_url == _showcase_link(showcase, f"digest-{WEEK_KEY}")
+    assert payload.link_label == READ_IN_FULL
+    monkeypatch.setattr(surface_service.settings, "channel_showcase_addressing", "path")
+    assert _payload(
+        surface_service, surfaces["their_max"], "digest", digest_key
+    ).public_url.endswith(f"/{showcase['token']}#digest-{WEEK_KEY}")
+
+
+def test_the_max_message_carries_the_showcase_link(
+    surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str
+) -> None:
+    """What the reader gets in MAX: the showcase link under «Читать полностью».
+    Rendered by the real adapter, which reaches no network to render."""
+
+    from app.surfaces.max import MaxPublisher
+
+    theirs = _approved(surface_service, sample_raw_items, moderator_id, POST_DATE)
+    showcase = _open_showcase(surface_service, surfaces["their_max"])
+    adapter = MaxPublisher(secrets={"bot_token": "a-token"}, config={"chat_id": "-70987654321098"})
+
+    rendered = adapter.render(_payload(surface_service, surfaces["their_max"], "post", theirs))
+
+    link = _showcase_link(showcase, f"{POST_DATE}-{theirs[:8]}")
+    assert f'<a href="{link}">{READ_IN_FULL}</a>' in rendered.text
+    assert "/news/" not in rendered.text
+
+
+def test_the_first_message_of_a_channel_opens_its_showcase(
+    surface_settings, surface_service: AINewsService, sample_raw_items, surfaces,
+    moderator_id: str, publisher,
+) -> None:
+    """Nobody opened «Витрина» in the console: the first message the channel
+    sends creates its showcase, enabled, and links to it (design D5 -- the row
+    is created on the dispatch path, and only there). The link opens: the
+    public read finds the post by the anchor the message carries."""
+
+    theirs = _approved(surface_service, sample_raw_items, moderator_id, POST_DATE)
+    anchor = f"{POST_DATE}-{theirs[:8]}"
+    assert surface_service.db.showcase_for_surface(surfaces["their_max"]) is None
+
+    surface_service.surfaces.publish_now(
+        surface_id=surfaces["their_max"], entity_kind="post", entity_key=theirs,
+        actor="moderator:editor.two",
+    )
+
+    showcase = surface_service.db.showcase_for_surface(surfaces["their_max"])
+    assert showcase is not None
+    assert showcase["enabled"] == 1
+    assert showcase["created_by"] == "system:dispatch"
+    assert publisher.payloads[-1].public_url == _showcase_link(dict(showcase), anchor)
+    assert publisher.payloads[-1].link_label == READ_IN_FULL
+
+    client = TestClient(build_app(settings=surface_settings, service=surface_service))
+    answer = client.get(f"/api/public/showcases/{showcase['token']}", params={"focus": anchor})
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["focus"]["anchor"] == anchor
+
+
+def test_after_a_new_link_the_next_post_carries_the_new_token(
+    surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str
+) -> None:
+    theirs = _approved(surface_service, sample_raw_items, moderator_id, POST_DATE)
+    before = _open_showcase(surface_service, surfaces["their_max"])
+    surface_service.channel_showcases.rotate(surfaces["their_max"], "moderator:editor.two")
+    after = dict(surface_service.db.showcase_for_surface(surfaces["their_max"]))
+
+    payload = _payload(surface_service, surfaces["their_max"], "post", theirs)
+
+    assert after["token"] != before["token"]
+    assert payload.public_url == _showcase_link(after, f"{POST_DATE}-{theirs[:8]}")
+    assert before["token"] not in payload.public_url
+
+
+# Guards: these hold before the showcase link and after it.
+
+
+def test_a_payload_built_outside_a_dispatch_creates_no_showcase(
+    surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str
+) -> None:
+    """Adapting, a review and the Dzen feed build a payload too. Only a message
+    going out creates a showcase, so nothing mints a token for a channel that
+    sends nothing (design D5)."""
+
+    theirs = _approved(surface_service, sample_raw_items, moderator_id, POST_DATE)
+
+    payload = _payload(surface_service, surfaces["their_max"], "post", theirs)
+
+    assert payload.public_url.endswith(f"/news/{POST_DATE}-{theirs[:8]}")
+    assert payload.link_label == READ_IN_FULL
+    assert surface_service.db.showcase_for_surface(surfaces["their_max"]) is None
+
+
+def test_a_switched_off_showcase_stays_off_when_a_message_goes_out(
+    surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str, publisher
+) -> None:
+    """The switch is the owner's: a message does not turn the showcase back on,
+    and it goes out with the old address."""
+
+    theirs = _approved(surface_service, sample_raw_items, moderator_id, POST_DATE)
+    _open_showcase(surface_service, surfaces["their_max"])
+    surface_service.channel_showcases.update(
+        surfaces["their_max"], enabled=False, actor="moderator:editor.two"
+    )
+
+    surface_service.surfaces.publish_now(
+        surface_id=surfaces["their_max"], entity_kind="post", entity_key=theirs,
+        actor="moderator:editor.two",
+    )
+
+    assert publisher.payloads[-1].public_url.endswith(f"/news/{POST_DATE}-{theirs[:8]}")
+    assert publisher.payloads[-1].link_label == READ_IN_FULL
+    assert surface_service.db.showcase_for_surface(surfaces["their_max"])["enabled"] == 0
+
+
+def test_with_the_showcase_off_a_moderators_digest_points_at_its_own_page(
+    surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str
+) -> None:
+    digest_key = _their_digest(surface_service, sample_raw_items, moderator_id)
+    _open_showcase(surface_service, surfaces["their_max"])
+    surface_service.channel_showcases.update(
+        surfaces["their_max"], enabled=False, actor="moderator:editor.two"
+    )
+
+    payload = _payload(surface_service, surfaces["their_max"], "digest", digest_key)
+
+    assert payload.public_url.endswith(f"/digest/{digest_key}")
+    assert payload.link_label == READ_IN_FULL
+
+
+def test_a_moderators_dzen_item_never_carries_a_showcase_token(
+    surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str, publisher
+) -> None:
+    """Dzen keys an article by its URL and needs a page of its own: its item
+    points at `/news/{slug}`, whatever the moderator's messenger channels carry,
+    and a message to Dzen creates no showcase."""
+
+    dzen = _surface(
+        surface_service, kind="dzen", title="Дзен модератора", owner=moderator_id,
+        config={"author_name": "AI News Desk"}, secrets={"feed_token": "s3cret"},
+    )
+    theirs = _approved(surface_service, sample_raw_items, moderator_id, POST_DATE)
+    showcase = _open_showcase(surface_service, surfaces["their_max"])
+
+    feed_payload = _payload(surface_service, dzen, "post", theirs)
+    surface_service.surfaces.publish_now(
+        surface_id=dzen, entity_kind="post", entity_key=theirs, actor="moderator:editor.two",
+    )
+
+    for payload in (feed_payload, publisher.payloads[-1]):
+        assert payload.public_url.endswith(f"/news/{POST_DATE}-{theirs[:8]}")
+        assert "/c/" not in payload.public_url
+        assert showcase["token"] not in payload.public_url
+    assert surface_service.db.showcase_for_surface(dzen) is None
+
+
+def test_the_administrators_messages_are_unchanged(
+    surface_service: AINewsService, sample_raw_items, surfaces, publisher
+) -> None:
+    """The site is the administrator's showcase: their message still points at
+    the archive, under the site's label, and their channel gets no showcase."""
+
+    mine = _approved(surface_service, sample_raw_items, None, "2026-09-15")
+
+    surface_service.surfaces.publish_now(
+        surface_id=surfaces["admin_max"], entity_kind="post", entity_key=mine, actor="admin:alexa",
+    )
+
+    assert publisher.payloads[-1].link_label == ""
+    assert publisher.payloads[-1].public_url.startswith("https://site.test/?week=")
+    assert "/c/" not in publisher.payloads[-1].public_url
+    assert surface_service.db.showcase_for_surface(surfaces["admin_max"]) is None
 
 
 # --- T-S5: what the tick arms ----------------------------------------------------

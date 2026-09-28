@@ -6,9 +6,13 @@ decided once, here, and the two adapters differ only in how they measure a
 character and how long one message may be.
 
 The shape is one message: a bold headline, a handful of short theses (each
-led by an emoji, each separated by a blank line), a link to the public
-archive card (`/?week=` plus `#post-{id}` / `#digest`, never a Dzen
-`/news/{date}-{id prefix}` slug), and the credit line. Its body -- headline
+led by an emoji, each separated by a blank line), a link to where the reader
+can read it all, and the credit line. The service chooses the link
+(`SurfaceService.build_payload`): the public archive card (`/?week=` plus
+`#post-{id}` / `#digest`) for the administrator's material; for anybody
+else's, the showcase of the channel the message goes to, at this material, or
+its `/news` / `/digest` page when that channel shows no showcase. This module
+only prints it. Its body -- headline
 and theses -- must fit `MESSENGER_BODY_LIMIT`, an editorial budget well under
 either platform's cap.
 

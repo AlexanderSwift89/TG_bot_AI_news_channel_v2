@@ -16,7 +16,7 @@ from app.calendar_logic import digest_window_dates, draft_generation_time
 from app.config import Settings
 from app.content_generation import digest_headline, generated_by_label
 from app.dedup import source_link_language
-from app.material import ENTITY_POST, parse_editorial_review, parse_metadata, parse_prompt_logs
+from app.material import ENTITY_DIGEST, ENTITY_POST, parse_editorial_review, parse_metadata, parse_prompt_logs
 from app.service import AINewsService
 from app.time_utils import format_local_datetime
 
@@ -491,6 +491,37 @@ class Serializers:
             "content_provider": content_provider,
             "image_provider": image_provider,
             "generated_by": generated_by_label(content_provider, image_provider),
+        }
+
+    def serialize_showcase_item(self, row: object) -> dict[str, object]:
+        """A material on a channel showcase, as its public page reads it (channel-showcase-v1).
+
+        `row` is what `ChannelShowcaseDesk` carried: the canonical text -- the
+        link reads «Читать полностью» -- the anchor of its place on the page,
+        and the moment the channel got it. What it must never pass on is
+        everything internal: the draft id, the channel, the owner, the token.
+        Called under `db.lock`, because the source links' headlines are read
+        from the database.
+        """
+
+        metadata = parse_metadata(row["metadata_json"])
+        is_digest = row["entity_kind"] == ENTITY_DIGEST
+        window_start, window_end = digest_window_bounds(row["week_key"]) if is_digest else (None, None)
+        return {
+            "kind": ENTITY_DIGEST if is_digest else ENTITY_POST,
+            "anchor": row["anchor"],
+            "title": digest_headline(row["body_ru"]) if is_digest else self.build_title(row["body_ru"]),
+            "body_ru": row["body_ru"],
+            "image_url": self.public_cover_url(row["image_url"]),
+            "source_links": self.parse_source_links(row["source_links_json"]),
+            "post_date": None if is_digest else row["post_date"],
+            "week_key": row["week_key"] if is_digest else None,
+            "window_start": window_start,
+            "window_end": window_end,
+            "published_at": row["shown_at"],
+            "generated_by": generated_by_label(
+                metadata.get("content_provider"), metadata.get("image_provider")
+            ),
         }
 
     def serialize_moderation_digest(

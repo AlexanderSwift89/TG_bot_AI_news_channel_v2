@@ -77,6 +77,12 @@ EVENT_SURFACE_CHECKED = "surface_checked"
 EVENT_SURFACE_PUBLISHED = "surface_published"
 EVENT_SURFACE_FAILED = "surface_failed"
 EVENT_SURFACE_RETRACTED = "surface_retracted"
+# The showcase of a moderator channel (channel-showcase-v1): its slug or switch
+# changed, or a new link issued -- which retires every link already sent. Kept
+# out of `EVENT_TYPES` like the `surface_*` events; the payload is the
+# `surface_id` (and the switch), never the token.
+EVENT_SHOWCASE_UPDATED = "showcase_updated"
+EVENT_SHOWCASE_ROTATED = "showcase_rotated"
 EVENT_REGISTRATION_CONFIRMED = "registration_confirmed"
 EVENT_ACCESS_REQUESTED = "access_requested"
 EVENT_ACCESS_GRANTED = "access_granted"

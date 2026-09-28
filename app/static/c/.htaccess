@@ -1,0 +1,25 @@
+# The channel showcase page (channel-showcase-v1). Shipped by the deploy from
+# app/static/c/.htaccess; never edit it on the host. It acts only in /c/, by
+# where it lies, and every directive sits inside <IfModule>: a host without
+# the module skips it instead of answering 500.
+#
+# Headers, in either addressing form: the page is never indexed and never
+# names itself in a Referer (design D8); the document is revalidated, so a
+# new release is read at once.
+<IfModule mod_headers.c>
+Header always set X-Robots-Tag "noindex, nofollow"
+Header always set Referrer-Policy "no-referrer"
+<FilesMatch "\.html$">
+Header set Cache-Control "no-cache"
+</FilesMatch>
+</IfModule>
+# The path form of the address, /c/<slug>/<token>, is answered with this
+# directory's page (CHANNEL_SHOWCASE_ADDRESSING=path, after check P-2 of the
+# deployment guide, section 13). Under the fragment form the browser asks
+# only for /c/, which the rule never touches. mod_rewrite, like news/ and
+# digest/: one mechanism on this host, proved by the same smoke probe.
+<IfModule mod_rewrite.c>
+RewriteEngine On
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteRule ^[^/]+/[^/]+/?$ /c/index.html [L]
+</IfModule>

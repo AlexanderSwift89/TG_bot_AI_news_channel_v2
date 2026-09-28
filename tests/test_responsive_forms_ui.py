@@ -313,7 +313,8 @@ def test_the_main_action_is_last_in_every_console_dialog() -> None:
     dialogs = re.findall(r'<dialog class="auth-dialog[^"]*"[^>]*>.*?</dialog>', html, re.S)
     assert len(dialogs) >= 4
     rows = re.findall(r'<div class="auth-actions">(.*?)</div>', html, re.S)
-    assert len(rows) == 4
+    # 5 with the channel showcase dialog (`channel-showcase-v1`).
+    assert len(rows) == 5
     for row in rows:
         buttons = re.findall(r"<button\b[^>]*>", row)
         assert buttons, row

@@ -135,6 +135,9 @@ SURFACE_ACCOUNT = {
     "has_secret": "bool", "kind": "str", "pending_count": "int", "secret_hint": "str",
     "secret_updated_at": "str", "status": "str", "status_checked_at": "str", "status_detail": "str",
     "supports_retract": "bool", "surface_id": "str", "title": "str",
+    # Whether the channel has a showcase (channel-showcase-v1); the address
+    # itself is only behind the named-person gate of `/showcase`.
+    "showcase_eligible": "bool",
 }
 
 USAGE_OVERVIEW = {"periods": "dict", "tracking_since": "str|null"}

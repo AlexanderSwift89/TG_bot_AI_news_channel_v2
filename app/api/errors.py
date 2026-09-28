@@ -91,7 +91,12 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
         "material not found",
         # An application the administrator asks for by id (`presale-landing-leads-v1`).
         "lead not found",
+        # A channel that cannot have a showcase -- the administrator's own, or
+        # Dzen (`channel-showcase-v1`): answered like a channel that is not yours.
+        "showcase not available",
     }, status.HTTP_404_NOT_FOUND, "not_found"),
+    # The slug in a channel showcase's address (`channel-showcase-v1`).
+    (lambda d: d.startswith("showcase slug must"), status.HTTP_422_UNPROCESSABLE_CONTENT, "showcase_slug_invalid"),
     # The post exists and the image may exist too, but this post has no claim
     # on it. 404 is the honest answer *and* the discreet one: a 403 would
     # confirm that the id belongs to somebody else's material.

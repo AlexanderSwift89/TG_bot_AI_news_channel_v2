@@ -350,6 +350,13 @@ class Settings(BaseSettings):
     # domain with Dzen instead. `deploy/Caddyfile` exempts `/feeds/*` and
     # `/news/*` from that domain's `noindex` so a crawler can read them.
     public_site_base_url: str = ""
+    # The form a channel showcase's address is written in (channel-showcase-v1,
+    # design D2), on the reader's site (`FRONTEND_BASE_URL`). `fragment` --
+    # `/c/#<slug>/<token>` -- asks nothing of the static host; `path` --
+    # `/c/<slug>/<token>` -- needs it to run `c/.htaccess`, which the REG.RU
+    # check P-2 has to prove first. The page reads both forms forever: a link
+    # already sent to MAX cannot be edited, whichever way this is switched.
+    channel_showcase_addressing: Literal["fragment", "path"] = "fragment"
 
     @property
     def public_base_url(self) -> str:
