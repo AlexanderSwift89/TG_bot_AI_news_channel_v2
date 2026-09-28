@@ -648,6 +648,87 @@ def test_the_restore_script_ships_with_the_release_and_refuses_a_bad_backup() ->
     assert "SURFACE_SECRET_KEY" in script
 
 
+def test_every_operations_script_ships_to_the_vm() -> None:
+    """The guide runs `sudo python3 deploy/<script>` from /opt/signal-desk. A
+    script missing from the upload, or uploaded and never moved into `deploy/`,
+    is absent on the VM exactly when the operator is sent to it."""
+
+    workflow = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+    upload = workflow[workflow.index("scp -i"):workflow.index('"$YC_USER@$YC_HOST:/opt/signal-desk/"')]
+    scripts = sorted(path.name for path in (ROOT / "deploy").iterdir() if path.suffix in {".sh", ".py"})
+    assert {"db_counters.py", "ops_check.py", "restore-backend.sh"} <= set(scripts)
+    for name in scripts:
+        assert f"deploy/{name}" in upload, name
+        assert f"mv /opt/signal-desk/{name} /opt/signal-desk/deploy/{name}" in workflow, name
+
+
+def test_the_operator_commands_after_a_release_can_be_pasted() -> None:
+    """Twice the counters act broke on a placeholder pasted into bash, where
+    `<name>` is a redirection. The command blocks of the act (§11.2) and of the
+    daily check (§10.2) carry no `<`, and they run the scripts the release ships."""
+
+    guide = (ROOT / "docs" / "deployment" / "deployment-guide.ru.md").read_text(encoding="utf-8")
+    act = guide[guide.index("### 11.2 "):guide.index("**Миграция v3")]
+    daily = guide[guide.index("### 10.2 "):guide.index("## 11. ")]
+    commands = {
+        name: "\n".join(re.findall(r"```bash\n(.*?)```", section, re.S)) for name, section in (("act", act), ("daily", daily))
+    }
+    for name, block in commands.items():
+        assert block, name
+        assert "<" not in block, name
+        # A real stamp in a block is a past release's backup, still on the VM for
+        # a month: pasted at the next release, the act compares against it.
+        assert re.search(r"\d{8}T\d{2}", block) is None, name
+    assert "sudo python3 deploy/db_counters.py data/service.sqlite3 --against-backup" in commands["act"]
+    assert "head -1" not in commands["act"]
+    assert "sudo python3 deploy/ops_check.py --logs" in commands["daily"]
+    assert "--against-backup" in (ROOT / "deploy" / "db_counters.py").read_text(encoding="utf-8")
+    assert '"--logs"' in (ROOT / "deploy" / "ops_check.py").read_text(encoding="utf-8")
+
+
+def test_the_act_commands_pasted_as_they_are_compare_nothing(tmp_path: Path, monkeypatch, capsys) -> None:
+    """The blocks of §11.2 run line by line, unchanged, on a VM that still holds
+    the backups of R1 and PR #24: every line ends with exit 2 and no verdict,
+    because the parts the operator must fill in are forms the script refuses."""
+
+    import shlex
+
+    from tests.test_db_counters import _backup, _migrated, db_counters
+
+    vm = tmp_path / "opt-signal-desk"
+    (vm / "data").mkdir(parents=True)
+    live = _migrated(tmp_path)
+    live.rename(vm / "data" / "service.sqlite3")
+    for stamp in ("20260927T204912Z", "20260927T213005Z"):
+        _backup(vm / "data" / "service.sqlite3", vm / "data" / "backups", stamp)
+    monkeypatch.chdir(vm)
+
+    guide = (ROOT / "docs" / "deployment" / "deployment-guide.ru.md").read_text(encoding="utf-8")
+    act = guide[guide.index("### 11.2 "):guide.index("**Миграция v3")]
+    lines = [
+        line.strip()
+        for block in re.findall(r"```bash\n(.*?)```", act, re.S)
+        for line in block.splitlines()
+        if line.strip().startswith("sudo python3 deploy/db_counters.py")
+    ]
+    assert len(lines) >= 2
+    for line in lines:
+        words = shlex.split(line, comments=True)[3:]
+        target = None
+        if ">" in words:
+            words, target = words[: words.index(">")], words[words.index(">") + 1]
+        words = [str(tmp_path) + word if word.startswith("/tmp/") else word for word in words]
+        code = db_counters.main(words)
+        captured = capsys.readouterr()
+        if target is not None:
+            redirected = Path(str(tmp_path) + target)
+            redirected.parent.mkdir(parents=True, exist_ok=True)
+            redirected.write_text(captured.out, encoding="utf-8")
+        assert code == 2, (line, captured.err)
+        assert captured.out == "", line
+        assert "baseline: " not in captured.err, line
+
+
 def test_backups_are_compact_verified_and_kept_by_age() -> None:
     script = (ROOT / "deploy" / "backup-backend.sh").read_text(encoding="utf-8")
     deploy = (ROOT / "deploy" / "deploy-backend.sh").read_text(encoding="utf-8")

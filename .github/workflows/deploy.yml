@@ -96,7 +96,7 @@ jobs:
           scp -i "$HOME/.ssh/yc_deploy" \
             compose.production.yml deploy/Caddyfile deploy/deploy-backend.sh \
             deploy/rollback-backend.sh deploy/restore-backend.sh deploy/backup-backend.sh deploy/smoke-test.sh \
-            deploy/db_counters.py \
+            deploy/db_counters.py deploy/ops_check.py \
             "$YC_USER@$YC_HOST:/opt/signal-desk/"
           ssh -i "$HOME/.ssh/yc_deploy" "$YC_USER@$YC_HOST" \
             "mv /opt/signal-desk/Caddyfile /opt/signal-desk/deploy/Caddyfile && \
@@ -105,7 +105,8 @@ jobs:
              mv /opt/signal-desk/restore-backend.sh /opt/signal-desk/deploy/restore-backend.sh && \
              mv /opt/signal-desk/backup-backend.sh /opt/signal-desk/deploy/backup-backend.sh && \
              mv /opt/signal-desk/smoke-test.sh /opt/signal-desk/deploy/smoke-test.sh && \
-             mv /opt/signal-desk/db_counters.py /opt/signal-desk/deploy/db_counters.py"
+             mv /opt/signal-desk/db_counters.py /opt/signal-desk/deploy/db_counters.py && \
+             mv /opt/signal-desk/ops_check.py /opt/signal-desk/deploy/ops_check.py"
 
       - name: Deploy backend to Yandex Cloud
         shell: bash
