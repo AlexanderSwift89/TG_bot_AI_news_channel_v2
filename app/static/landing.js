@@ -1,6 +1,6 @@
 // The public pages (`/business/`, `/privacy/` and their English editions):
 // the language switch, the page switch, the application dialog, the cookie
-// notice and the Metrika goals. A classic script loaded after
+// notice, the top bar's shadow and the Metrika goals. A classic script loaded after
 // `runtime-config.js`; the console script and its dictionary are not part of
 // these pages. Every visible text lives in the markup, translated at build
 // time -- this file only shows and hides nodes, it never builds markup.
@@ -30,9 +30,18 @@
     };
   }
 
-  function goal(name) {
+  function goal(name, params) {
     if (typeof ym !== "function") return;
-    try { ym(METRIKA_ID, "reachGoal", name); } catch (error) { /* analytics never breaks the page */ }
+    try { ym(METRIKA_ID, "reachGoal", name, params); } catch (error) { /* analytics never breaks the page */ }
+  }
+
+  // Where a door stands, for the goal's `placement`: the top bar, or the
+  // section of the page it closes (`hero`, `plans`, `lead`).
+  function placementOf(node) {
+    if (!node || typeof node.closest !== "function") return "page";
+    if (node.closest(".topbar")) return "header";
+    var section = node.closest("section[id]");
+    return section ? section.id : "page";
   }
 
   function show(node) { if (node) node.hidden = false; }
@@ -174,6 +183,29 @@
     });
   }
 
+  // --- the top bar -------------------------------------------------------
+  // Sticky on a wide screen (`styles.css`), and with the visitor's two doors
+  // in it the bar stays in view: once the page has scrolled under it, it
+  // takes the showcase's shadow (`setupTopBarShadow` in `app.js`).
+  function setupTopBarShadow() {
+    var bar = document.querySelector(".topbar");
+    if (!bar) return;
+    var sync = function () { bar.classList.toggle("is-scrolled", window.scrollY > 4); };
+    window.addEventListener("scroll", sync, { passive: true });
+    sync();
+  }
+
+  // «Регистрация» of the top bar leads to the showcase's sign-in dialog on
+  // its registration step (`/#register`); the click is the showcase's goal
+  // (`presale-header-and-max-examples-v1`). «Оставить заявку» beside it is
+  // a door of the dialog and counts as `lead_cta_click` with `header`.
+  function setupHeaderGoals() {
+    var register = byId("topbarRegisterLink");
+    if (register) {
+      register.addEventListener("click", function () { goal("register_nav_click", { placement: "header" }); });
+    }
+  }
+
   // --- the application dialog ----------------------------------------------
   // Every call to action (`data-lead-open`) opens the form in a modal dialog;
   // the button names the interest -- «Записаться на пилот» `pilot`, «Оставить
@@ -252,7 +284,7 @@
       button.setAttribute("aria-controls", "leadDialog");
       button.addEventListener("click", function (event) {
         event.preventDefault();
-        goal("lead_cta_click");
+        goal("lead_cta_click", { placement: placementOf(button) });
         open(button.getAttribute("data-lead-open"), button);
       });
     });
@@ -515,6 +547,8 @@
     var settings = config();
     setupLanguageSwitch();
     setupCookieNotice();
+    setupTopBarShadow();
+    setupHeaderGoals();
     var form = setupForm(settings);
     var dialog = setupDialog(form);
     landingState(settings).then(function (state) {
@@ -523,9 +557,15 @@
       // dialog shows the mailbox instead of the form.
       if (state && !state.leads_enabled && form) disableForm(form);
       showLandingLinks(state);
-      // A link to the form itself (`/business/#lead`, the offer's address in
-      // the structured data) opens it.
-      if (dialog && window.location.hash === "#lead") dialog.open("other", null);
+      // A link to the form itself (`/business/#lead`: the offer's address in
+      // the structured data, «Оставить заявку» of the showcase) opens it over
+      // the top of the page: closed, the dialog leaves the visitor at the
+      // offer's first screen rather than at the foot the anchor scrolled to.
+      // Without a script the anchor still leads to the mailbox there.
+      if (dialog && window.location.hash === "#lead") {
+        window.scrollTo(0, 0);
+        dialog.open("other", null);
+      }
     });
   }
 

@@ -123,6 +123,8 @@ edit.title
 footer.signIn
 footer.tagline
 nav.chip
+nav.lead
+nav.register
 nav.skip
 nav.tabDesk
 nav.tabDigest

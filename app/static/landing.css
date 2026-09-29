@@ -199,6 +199,88 @@ a.btn { text-decoration: none; }
   font: var(--md-sys-typescale-body-large);
 }
 
+/* Examples in MAX (`presale-header-and-max-examples-v1`, OR-11): outlined
+   cards (guide §7.6), each one link to a channel -- its name, its address and
+   the `open_in_new` arrow of a link to another site. The whole card is the
+   target, 72 px tall at the least; the pointer gets the state layer in the
+   link's own `primary` and a `primary` outline. Tiles of up to 360 px in the
+   rhythm of the buttons above rather than bars across the card; one column
+   on a phone. */
+.landing-channels { margin-top: 32px; }
+.landing-channels h3 {
+  margin: 0 0 8px;
+  font: var(--md-sys-typescale-title-large);
+}
+.landing-channel-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 360px));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.landing-channel {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 16px;
+  row-gap: 2px;
+  min-height: 72px;
+  padding: 14px 16px 14px 20px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-medium);
+  background: var(--md-sys-color-surface-container-lowest);
+  text-decoration: none;
+  transition: border-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
+}
+.landing-channel::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: currentColor;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
+}
+.landing-channel:hover { border-color: var(--md-sys-color-primary); }
+.landing-channel:hover::before { opacity: var(--md-sys-state-hover); }
+.landing-channel:active::before { opacity: var(--md-sys-state-pressed); }
+/* The link is `primary` (`.landing-main a`): the arrow and the state layer
+   take it, the two lines of text keep the colours of a card. */
+.landing-channel-name {
+  grid-column: 1;
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-title-medium);
+  overflow-wrap: anywhere;
+}
+.landing-channel-address {
+  grid-column: 1;
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-body-medium);
+  overflow-wrap: anywhere;
+}
+.landing-channel-icon {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+/* «opens in a new tab» is heard, not seen (the rule of the password meter's
+   status in `styles.css`): the arrow says it to the eye. */
+.landing-channel-hint {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* --- 7. Comparison ------------------------------------------------------ */
 .landing-table-wrap { overflow-x: auto; }
 .landing-table {

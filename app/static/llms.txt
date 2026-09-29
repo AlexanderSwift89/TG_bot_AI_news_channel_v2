@@ -21,6 +21,7 @@ IT-интеграторы и разработчики, EdTech, финтех и B
 - Лента новостей: https://ainewsdesk.ru/ (English: https://ainewsdesk.ru/en/)
 - Политика обработки персональных данных: https://ainewsdesk.ru/privacy/ (English: https://ainewsdesk.ru/en/privacy/)
 - Заявка на пилот: https://ainewsdesk.ru/business/#lead — имя и электронная почта обязательны, фамилия и телефон по желанию
+- Примеры публикаций в MAX: канал AI News Desk — https://max.ru/channel_ai_news_desk, канал AutoNewsAI — https://max.ru/channel_autonews_ai
 - RSS-лента: https://api.ainewsdesk.ru/feeds/dzen.xml
 
 ## Контакт

@@ -87,26 +87,33 @@ def test_links_to_the_landing_wait_for_the_service(tmp_path: Path) -> None:
 
 
 def test_both_links_of_the_showcase_follow_the_switch() -> None:
-    """The top bar and the footer lead to the page only while it is on."""
+    """The top bar and the footer lead to the page only while it is on; so does
+    «Оставить заявку» of the top bar, which leads to the page's form
+    (`presale-header-and-max-examples-v1`)."""
 
     script = fe.script()
     body = fe.function_body(script, "function applyLandingState(state)", "adminLandingSwitch.addEventListener")
     case = (
+        "let hasAccount = false;\n"
         "const topbarBusinessLink = { hidden: true };\n"
+        "const topbarLeadLink = { hidden: true };\n"
         "const footerBusinessLink = { hidden: true };\n"
+        "const topbarRegisterBtn = { hidden: false };\n"
+        "const topbarActions = { hidden: false };\n"
         + body
         + """
 const seen = [];
+const links = () => [topbarBusinessLink.hidden, topbarLeadLink.hidden, footerBusinessLink.hidden];
 applyLandingState({ enabled: true, leads_enabled: true });
-seen.push([topbarBusinessLink.hidden, footerBusinessLink.hidden]);
+seen.push(links());
 applyLandingState({ enabled: false, leads_enabled: false });
-seen.push([topbarBusinessLink.hidden, footerBusinessLink.hidden]);
+seen.push(links());
 applyLandingState(null);
-seen.push([topbarBusinessLink.hidden, footerBusinessLink.hidden]);
+seen.push(links());
 console.log(JSON.stringify(seen));
 """
     )
-    assert json.loads(fe.run_node(case)) == [[False, False], [True, True], [True, True]]
+    assert json.loads(fe.run_node(case)) == [[False, False, False], [True, True, True], [True, True, True]]
 
 
 def test_a_hidden_link_to_the_landing_is_not_drawn() -> None:

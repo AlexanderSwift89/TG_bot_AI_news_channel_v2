@@ -114,6 +114,17 @@
         <span data-i18n="nav.business">Для бизнеса</span>
         <svg class="topbar-business-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
       </a>
+      <!-- The visitor's two doors (`presale-header-and-max-examples-v1`, OR-10;
+           guide §7.13): «Регистрация» opens the sign-in dialog on its
+           registration step and is drawn for a reader without an account;
+           «Оставить заявку» opens the offer page with its application form and
+           waits for the service like «Для бизнеса» (`applyLandingState`). The
+           group with nothing to show is hidden (`refreshTopbarActions`); the
+           console's bar draws neither. -->
+      <div class="topbar-actions" id="topbarActions">
+        <button class="md-btn md-btn--outlined topbar-action" id="topbarRegisterBtn" type="button" aria-haspopup="dialog" aria-controls="authDialog" data-i18n="nav.register">Регистрация</button>
+        <a class="md-btn md-btn--filled topbar-action" id="topbarLeadLink" href="/business/#lead" data-localized-href hidden data-i18n="nav.lead">Оставить заявку</a>
+      </div>
       <div class="lang-switch" role="group" aria-label="Language" id="langSwitch">
         <button class="lang-btn" id="langRuBtn" type="button" data-lang="ru" lang="ru">RU</button>
         <button class="lang-btn" id="langEnBtn" type="button" data-lang="en" lang="en">EN</button>

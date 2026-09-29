@@ -78,6 +78,12 @@ GRAPH_PLACEHOLDER = '<script type="application/ld+json" data-build="landing-grap
 # personal data, and it has to say who collects them and how to reach them.
 OPERATOR_PLACEHOLDER = "ФИО оператора"
 CONTACT_EMAIL = "ainewsdesk4u@gmail.com"
+# The service's own channel in MAX: the organization's profile there (`sameAs`
+# of the structured data) and the first example of the offer page
+# (`presale-header-and-max-examples-v1`); `tests/test_landing_build.py` keeps
+# the page's link and this address one address. The page's second example is
+# another channel, not the organization, and stays out of `sameAs`.
+MAX_CHANNEL_URL = "https://max.ru/channel_ai_news_desk"
 
 # Assets that make up the English edition served from `<site>/en/`.
 EN_DIR = "en"
@@ -364,9 +370,10 @@ def render_landing_graph(table: dict[str, str], language: str, edition_path: str
     """The structured data of the landing, from the dictionary the visible text comes from.
 
     One `@graph`: the organization (shared `@id` with the showcase's `WebSite`
-    publisher), the page, the service with a pre-order offer and no price,
-    the eight questions, the breadcrumb. Rendered with the default site URL so
-    the site-URL substitution of the build rewrites it like the rest.
+    publisher, its channel in MAX as `sameAs`), the page, the service with a
+    pre-order offer and no price, the eight questions, the breadcrumb.
+    Rendered with the default site URL so the site-URL substitution of the
+    build rewrites it like the rest.
     """
 
     site = DEFAULT_SITE_URL
@@ -395,6 +402,7 @@ def render_landing_graph(table: dict[str, str], language: str, edition_path: str
                     "email": CONTACT_EMAIL,
                     "availableLanguage": ["ru", "en"],
                 },
+                "sameAs": [MAX_CHANNEL_URL],
             },
             {
                 "@type": "WebPage",
