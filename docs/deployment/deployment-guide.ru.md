@@ -1273,7 +1273,7 @@ docker compose --env-file .release.env -f compose.production.yml up -d --force-r
 
 1. В логе шага `Verify public deployment` деплоя витрины — строка
    `site /c/: the path form of a showcase address opens the page`, а не `WARN`.
-2. `curl -s https://ainewsdesk.ru/c/p2-probe/p2probe000000000000000 | grep -c showcaseFeed` → `1`;
+2. `curl -s https://ainewsdesk.ru/c/p2-probe/p2probe000000000000000 | grep -c 'id="showcaseFeed"'` → `1`;
    `curl -sI https://ainewsdesk.ru/c/` → `200`; `curl -sI https://ainewsdesk.ru/` и `/business/` →
    `200` (`03-reg-ru.ru.md` §7, пп. 10–11).
 3. Витрина канала пилота — адрес из диалога «Витрина канала», открытого администратором через
