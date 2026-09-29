@@ -980,43 +980,70 @@ sudo python3 deploy/db_counters.py data/service.sqlite3 --compare /tmp/counters-
 пишется. Если план конфигурации не проходит валидатор плана, в журнале контейнера ошибка
 `moderators' topic plans not seeded`, строк и отметки нет — исправьте `.env` и перезапустите `api`.
 
-До выкладки (только чтение, по свежему pre-deploy бэкапу, `python3` на ВМ, как `db_counters.py`):
+До выкладки — P-4(b) и P-5, обе только читают. **P-4(b)** — кому посев запишет план. Запрос читает
+живую базу по её пути (`mode=ro`, сервис при этом работает как обычно) хостовым `python3`, как
+`db_counters.py`. Путь написан в команде, а не взят из переменной shell: на пустой переменной
+сорвалась первая сверка после R1 (журнал реестра, 2026-09-28), а `mode=ro` несуществующий файл не
+создаёт — опечатка в пути даёт `unable to open database file`, а не пустой ответ:
 
 ```bash
-sudo python3 - "$BEFORE" <<'PY'
+cd /opt/signal-desk
+sudo python3 - data/service.sqlite3 <<'PY'
 import sqlite3, sys
 conn = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
 print("marker:", conn.execute("SELECT value FROM runtime_settings WHERE key = 'topic_plan_moderators_seeded'").fetchall())
+print("without a plan (login, status, automation):")
 for row in conn.execute("""
     SELECT a.login, a.status,
            (SELECT value FROM account_settings s WHERE s.account_id = a.account_id AND s.key = 'daily_schedule_enabled')
     FROM moderator_accounts a
     WHERE a.role = 'moderator' AND NOT EXISTS (
-      SELECT 1 FROM account_settings s WHERE s.account_id = a.account_id AND s.key = 'topic_plan')"""):
-    print(row)
+      SELECT 1 FROM account_settings s WHERE s.account_id = a.account_id AND s.key = 'topic_plan')
+    ORDER BY a.login"""):
+    print(" ", row)
+print("seeded from the configuration (login, updated_at):")
+for row in conn.execute("""
+    SELECT a.login, s.updated_at
+    FROM moderator_accounts a JOIN account_settings s ON s.account_id = a.account_id AND s.key = 'topic_plan'
+    WHERE s.updated_by = 'system:configuration'
+    ORDER BY a.login"""):
+    print(" ", row)
 PY
 ```
 
-Отметки быть не должно; список — модераторы, которым посев запишет план (их число — ожидаемое
-`K`). Проверка P-5 плана серии: план конфигурации проходит валидатор новым образом —
-`docker compose run --rm api python -c "from app.config import get_settings; from app.topic_plan import default_plan, validate_plan_payload; validate_plan_payload(default_plan(get_settings()).as_dict()); print('ok')"`.
+До выкладки: `marker: []`; «without a plan» — модераторы, которым посев запишет план, их число —
+ожидаемое `K` (`None` в третьей колонке — автовыпуск выключен, умолчание модератора; `'true'` —
+включён, и без посева этот модератор остался бы без поста дня); «seeded» пуст.
 
-Ожидаемое в сверке счётчиков после старта (`changed as expected`; сохраняемые — без сдвигов, отметка
-из счётчика `runtime_settings` исключена):
+**P-5** — план конфигурации проходит валидатор плана. Сборку плана из конфигурации (`default_plan`) и
+валидатор (`validate_plan_payload`) R2 не меняет, а `.env` у нового образа тот же, поэтому ответ
+работающего контейнера — ответ нового образа. Команда ничего не пишет и в сеть не ходит:
+
+```bash
+cd /opt/signal-desk
+docker compose --env-file .release.env -f compose.production.yml exec -T api python -c "from app.config import get_settings; from app.topic_plan import default_plan, validate_plan_payload; validate_plan_payload(default_plan(get_settings()).as_dict()); print('ok')"
+```
+
+`ok` — посев пройдёт. `ValueError` с причиной — посев на старте ничего не запишет, и модераторы из
+списка «without a plan» останутся с пустым планом: без тем и без поста дня. Тогда сначала исправить
+`DAILY_TOPICS` / `TOPIC_KEYWORDS` в `.env` (§13), повторить P-5 и только потом выкладывать.
+
+После выкладки — акт счётчиков этим разделом (`--against-backup` с префиксом pre-deploy бэкапа
+деплоя R2 из лога шага `Deploy backend to Yandex Cloud`). Код `0` или `3` (рост от работы
+сервиса); отметка из сохраняемого `runtime_settings` исключена, `surface_showcases` — среди
+сохраняемых (выше). В `changed as expected`:
 
 - `topic_plan_moderators_seeded: None -> K`
 - `account_settings_topic_plan: N -> N+K`
 - `account_settings: M -> M+K`
 
-После выкладки повтор запроса выше по живой базе возвращает ноль строк, а у каждого модератора из
-списка «до» — `updated_by = 'system:configuration'`. Откат — штатный `rollback-backend.sh` без
-восстановления базы: прежний образ читает записанный план (он совпадает с его собственным умолчанием)
-и не знает об отметке. Модератор, заведённый в окне отката, при повторной выкладке плана не получит —
-отметка уже стоит, и он начнёт с пустого плана; если он успел включить автовыпуск, тик отвечает ему
-`no_topics` без трат. Такие учётные записи — тот же запрос с условием
-`AND EXISTS (SELECT 1 FROM account_settings s WHERE s.account_id = a.account_id AND s.key = 'daily_schedule_enabled' AND s.value = 'true')`:
-их владелец набирает темы сам («Взять темы из шаблона»), либо администратор делает это за него через
-селектор владельца.
+Затем повтор запроса P-4(b) по живой базе: `marker: [('K',)]`, «without a plan» пуст, в «seeded» —
+модераторы из списка «до». Откат — штатный `rollback-backend.sh` без восстановления базы: прежний
+образ читает записанный план (он совпадает с его собственным умолчанием) и не знает об отметке.
+Модератор, заведённый в окне отката, при повторной выкладке плана не получит — отметка уже стоит, и
+он начнёт с пустого плана. Такие учётные записи — в списке «without a plan» того же запроса; с
+`'true'` в третьей колонке тик отвечает `no_topics` без трат. Темы набирает сам модератор («Взять
+темы из шаблона») либо администратор за него через селектор владельца.
 
 **Репетиция миграции v3 — проведена дважды, зафиксировано 2026-09-22 (владелец).** На той же ВМ,
 в каталоге `/opt/signal-desk-drill` и compose-проекте `signal-desk-drill`, без Caddy и без портов
