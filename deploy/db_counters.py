@@ -115,6 +115,15 @@ PRESERVED: tuple[tuple[str, str], ...] = (
     # The release that created the table counted it in CHANGING; it is preserved
     # from the next one on, as that release promised.
     ("leads", "SELECT COUNT(*) FROM leads"),
+    # The channel showcases (channel-showcase-v1): their tokens are printed in
+    # messages already sent to MAX, which nobody can edit, so a lost row is a
+    # dead link in every one of them. The release that created the table
+    # counted it in CHANGING -- rows appeared before its act could be taken --
+    # and it is preserved from the next one on, as that release promised.
+    # Nothing in the application deletes a row (a deleted channel leaves its
+    # row behind, `app/db.py`), so it is not in LOWERED_BY_USE: fewer rows is
+    # a loss, and a new showcase between the backup and the act is growth.
+    ("surface_showcases", "SELECT COUNT(*) FROM surface_showcases"),
     ("latest_post_date", "SELECT MAX(post_date) FROM published_posts"),
     ("latest_publication_at", "SELECT MAX(created_at) FROM published_posts"),
 )
@@ -172,14 +181,6 @@ CHANGING: tuple[tuple[str, str], ...] = (
     ),
     ("surface_accounts_ownerless", "SELECT COUNT(*) FROM surface_accounts WHERE owner_account_id IS NULL"),
     ("generation_usage_ownerless", "SELECT COUNT(*) FROM generation_usage WHERE account_id IS NULL"),
-    # The channel showcases (channel-showcase-v1). The release that brings the
-    # table also puts showcase links into posts, and a row appears before the
-    # act can be taken -- an owner opens the dialog, the first send to a
-    # messenger channel creates one -- so `None -> N` would read as a change,
-    # not as a table introduced. Counted here for that release; the next one
-    # moves it to PRESERVED, because from then on a lost row is a dead link in
-    # a message nobody can edit.
-    ("surface_showcases", "SELECT COUNT(*) FROM surface_showcases"),
     # The release that seeds the moderators' topic plans: the mark goes from
     # absent to the number of plans written, and so many `topic_plan` rows
     # appear. Both stay put on every later start.

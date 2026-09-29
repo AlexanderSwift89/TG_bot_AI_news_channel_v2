@@ -101,14 +101,35 @@ def test_a_migration_moves_nothing_that_is_counted(tmp_path: Path) -> None:
     assert "leads" not in after["changing"]
     assert before["preserved"]["leads"] is None
     assert after["preserved"]["leads"] == 0
-    # The channel showcases (channel-showcase-v1) arrive as an expected change:
-    # absent before, empty after the first start -- a row appears when an owner
-    # opens the showcase or the first post goes to a moderator's messenger
-    # channel, often before the act. Preserved from the next release, when
-    # their tokens are in messages nobody can edit.
-    assert "surface_showcases" not in after["preserved"]
-    assert before["changing"]["surface_showcases"] is None
-    assert after["changing"]["surface_showcases"] == 0
+    # The channel showcases (channel-showcase-v1) were an expected change in
+    # the release that brought them; from the next one on their tokens are in
+    # messages nobody can edit, so the count is preserved like the applications.
+    assert "surface_showcases" not in after["changing"]
+    assert before["preserved"]["surface_showcases"] is None
+    assert after["preserved"]["surface_showcases"] == 0
+
+
+def test_a_lost_channel_showcase_is_a_loss(tmp_path: Path) -> None:
+    """A showcase row gone is a dead link in every message that printed its
+    token: nothing in the application deletes one, so the drop is `shrank`
+    and the act takes the loss path, while a new showcase is growth."""
+    path = _migrated(tmp_path)
+    showcase = (
+        "INSERT INTO surface_showcases(surface_id, slug, token, created_at, updated_at) "
+        "VALUES (?, 'novosti-ii', ?, '2026-09-29T06:00:00', '2026-09-29T06:00:00')"
+    )
+    _write(path, showcase, ("surface-a", "A" * 22))
+    before = counters(path)
+
+    _write(path, showcase, ("surface-b", "B" * 22))
+    grown = counters(path)
+    assert compare(before, grown) == []
+    assert db_counters.activity(before, grown) == ["surface_showcases: 1 -> 2 (grew)"]
+
+    _write(path, "DELETE FROM surface_showcases")
+    lost = counters(path)
+    assert compare(before, lost) == ["surface_showcases: 1 -> 0 (shrank)"]
+    assert db_counters.lowered(before, lost) == []
 
 
 def test_a_lost_row_is_reported(tmp_path: Path) -> None:
@@ -211,6 +232,8 @@ def test_the_counters_only_a_loss_lowers_are_named() -> None:
         "moderator_accounts",
         "generation_usage",
         "usage_rates",
+        # A deleted channel leaves its showcase row behind (channel-showcase-v1).
+        "surface_showcases",
         "latest_post_date",
         "latest_publication_at",
     }
