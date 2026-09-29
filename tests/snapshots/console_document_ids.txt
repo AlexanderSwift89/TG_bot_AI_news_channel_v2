@@ -304,6 +304,9 @@ tab-usage
 templateTopicsBtn
 toastRegion
 toggleRegisterBtn
+topbarActions
+topbarLeadLink
+topbarRegisterBtn
 topics
 topicsHint
 topicsRows

@@ -140,6 +140,9 @@ let adminLeadsTotal = 0;
 const cookieNotice = document.getElementById("cookieNotice");
 const topbarBusinessLink = document.getElementById("topbarBusinessLink");
 const footerBusinessLink = document.getElementById("footerBusinessLink");
+const topbarActions = document.getElementById("topbarActions");
+const topbarRegisterBtn = document.getElementById("topbarRegisterBtn");
+const topbarLeadLink = document.getElementById("topbarLeadLink");
 const adminLandingSwitch = document.getElementById("adminLandingSwitch");
 const adminLandingState = document.getElementById("adminLandingState");
 const adminLandingLeads = document.getElementById("adminLandingLeads");
@@ -2111,6 +2114,9 @@ function setActionBusy(busy) {
 
 function openAuthDialog() {
   if (isModeratorAuthorized || typeof authDialog.showModal !== "function") return;
+  // «Регистрация» of the top bar may have left the dialog on registration;
+  // every other door -- the footer, `#login`, an expired session -- signs in.
+  if (registerMode && typeof switchRegisterMode === "function") switchRegisterMode(false);
   if (!authDialog.open) authDialog.showModal();
   loginInput.focus();
 }
@@ -2137,6 +2143,7 @@ function refreshAuthUi() {
   topbar.classList.toggle("is-moderator", isModeratorAuthorized);
   sessionBar.classList.toggle("hidden", !hasAccount);
   openSignInBtn.classList.toggle("hidden", hasAccount);
+  refreshTopbarActions();
   dailySummary.classList.toggle("hidden", !isModeratorAuthorized);
   publicFeed.classList.toggle("moderator-view", isModeratorAuthorized);
   // Панель вкладок появляется у любой учётной записи: гостю нужна вкладка
@@ -4115,7 +4122,7 @@ function publicationAnchor(item, isDigest) {
 
 function isReservedHash(hash) {
   const key = String(hash || "").replace(/^#/, "").toLowerCase();
-  return key === "desk" || key === "login" || key.startsWith("reset=") || key.startsWith("auth=");
+  return key === "desk" || key === "login" || key === "register" || key.startsWith("reset=") || key.startsWith("auth=");
 }
 
 // The address points at one publication (`#post-42`, `#digest`), not only
@@ -5970,12 +5977,37 @@ async function loadLandingState() {
 }
 
 // Both links lead to the page only while it is on: a page that is off sends
-// its visitor straight back here.
+// its visitor straight back here. «Оставить заявку» of the top bar leads to
+// the page's form, so it follows the same switch.
 function applyLandingState(state) {
   const enabled = Boolean(state && state.enabled);
-  [topbarBusinessLink, footerBusinessLink].forEach((link) => {
+  [topbarBusinessLink, topbarLeadLink, footerBusinessLink].forEach((link) => {
     if (link) link.hidden = !enabled;
   });
+  refreshTopbarActions();
+}
+
+// The visitor's two doors of the top bar (`presale-header-and-max-examples-v1`,
+// OR-10): «Регистрация» for a reader without an account -- the rule of the
+// footer's «Вход для редакции» -- and «Оставить заявку» while the offer page
+// is on (`applyLandingState`). A group left with no door is hidden whole: its
+// empty cell would still take a column of the bar and a gap.
+function refreshTopbarActions() {
+  if (topbarRegisterBtn) topbarRegisterBtn.hidden = hasAccount;
+  if (topbarActions) {
+    topbarActions.hidden = [topbarRegisterBtn, topbarLeadLink].every((door) => !door || door.hidden);
+  }
+}
+
+// Each door is a Metrika goal next to `business_nav_click`, so the funnel
+// shows which one a visitor took.
+function trackTopbarActions() {
+  if (topbarLeadLink) {
+    topbarLeadLink.addEventListener("click", () => reachGoal("lead_nav_click", { placement: "header" }));
+  }
+  if (topbarRegisterBtn) {
+    topbarRegisterBtn.addEventListener("click", () => reachGoal("register_nav_click", { placement: "header" }));
+  }
 }
 
 adminLandingSwitch.addEventListener("change", () => {
@@ -11584,6 +11616,32 @@ function setRegisterMode(active) {
   refreshYandexSignInButton();
 }
 
+// The dialog's two modes and who switches them: the toggle inside it, and
+// the doors outside -- «Вход для редакции», `#login` and an expired session
+// sign in (`openAuthDialog`); «Регистрация» of the top bar and `#register`
+// register (`openRegisterDialog`, `presale-header-and-max-examples-v1`).
+function switchRegisterMode(active) {
+  resetLoginCodeStep();
+  loginInput.readOnly = false;
+  passwordInput.closest(".auth-field").classList.remove("hidden");
+  passwordInput.required = true;
+  setRegisterMode(active);
+}
+
+// A registration left half-way, its code step included, is where the next
+// «Регистрация» returns. An account holder has nothing to register; an
+// invitation or a password link being redeemed keeps its own step.
+function openRegisterDialog() {
+  if (hasAccount || isModeratorAuthorized || typeof authDialog.showModal !== "function") return;
+  if (pendingInvite || pendingReset !== null || forgotMode) {
+    openAuthDialog();
+    return;
+  }
+  if (!registerMode) switchRegisterMode(true);
+  if (!authDialog.open) authDialog.showModal();
+  (pendingRegistration ? authCodeInput : loginInput).focus();
+}
+
 async function submitRegistration() {
   const payload = await apiFetch("/api/auth/register", {
     method: "POST",
@@ -12009,13 +12067,7 @@ authBackBtn.addEventListener("click", () => {
   returnToSignIn();
   loginInput.focus();
 });
-toggleRegisterBtn.addEventListener("click", () => {
-  resetLoginCodeStep();
-  loginInput.readOnly = false;
-  passwordInput.closest(".auth-field").classList.remove("hidden");
-  passwordInput.required = true;
-  setRegisterMode(!registerMode);
-});
+toggleRegisterBtn.addEventListener("click", () => switchRegisterMode(!registerMode));
 
 yandexSignInBtn.addEventListener("click", () => startYandexHandshake("login"));
 securityYandexLinkBtn.addEventListener("click", () => startYandexHandshake("link"));
@@ -12169,6 +12221,7 @@ deskDateTodayBtn.addEventListener("click", () => {
 });
 
 openSignInBtn.addEventListener("click", openAuthDialog);
+topbarRegisterBtn.addEventListener("click", openRegisterDialog);
 
 // The cookie notice (R-53): remembered per browser once dismissed; the
 // landing page reads and writes the same key in `landing.js`. Storage can
@@ -12208,6 +12261,10 @@ window.addEventListener("hashchange", () => {
   const hash = (location.hash || "").toLowerCase();
   if (hash === "#desk" || hash === "#login") {
     openAuthDialog();
+    return;
+  }
+  if (hash === "#register") {
+    openRegisterDialog();
     return;
   }
   applyPublicDeepLink();
@@ -12408,6 +12465,7 @@ async function bootstrap() {
   watchExpansionStates();
   // Independent of the session: whether the showcase links to the offer.
   trackBusinessLinks();
+  trackTopbarActions();
   void loadLandingState();
   // The Yandex handshake returns here carrying its outcome in the fragment,
   // and the cookie it set is already in place -- so this runs before the
@@ -12421,6 +12479,8 @@ async function bootstrap() {
   consumeResetFragment();
   const hash = (location.hash || "").toLowerCase();
   if (hash === "#desk" || hash === "#login") openAuthDialog();
+  // «Регистрация» of the offer page leads here.
+  if (hash === "#register") openRegisterDialog();
   await loadPublicWeek(requestedWeekKey(), { applyDeepLink: true });
   await loadOwnerAccounts();
   await applyOwnerScope({ reload: false });

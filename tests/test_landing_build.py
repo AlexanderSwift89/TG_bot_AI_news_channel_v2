@@ -30,6 +30,7 @@ from build_frontend import (  # noqa: E402
     CONTACT_EMAIL,
     LANDING_DICTIONARY,
     LANDING_PAGE,
+    MAX_CHANNEL_URL,
     OPERATOR_PLACEHOLDER,
     PAGES,
     POLICY_PAGE,
@@ -70,6 +71,12 @@ FORBIDDEN = (
 # The form of the owner's decision on 2026-09-25: first name and e-mail
 # required, last name and phone optional, and the consent.
 FORM_FIELDS = ("first_name", "last_name", "email", "phone", "consent")
+# The examples in MAX the owner named on 2026-09-30, in the order of the page:
+# the service's own channel first.
+MAX_CHANNELS = (
+    ("AI News Desk", "https://max.ru/channel_ai_news_desk"),
+    ("AutoNewsAI", "https://max.ru/channel_autonews_ai"),
+)
 
 
 def _text(path: Path) -> str:
@@ -344,9 +351,9 @@ def test_both_pages_carry_the_showcases_language_switch() -> None:
 def test_every_call_to_action_opens_the_application_dialog() -> None:
     html = _text(LANDING)
     openers = re.findall(r"<a [^>]*\bdata-lead-open=\"([a-z]+)\"[^>]*>", html)
-    # The hero opens «Оставить заявку», the plans and the foot «Записаться на
-    # пилот».
-    assert sorted(openers) == ["other", "pilot", "pilot"], openers
+    # The top bar and the hero open «Оставить заявку», the plans and the foot
+    # «Записаться на пилот».
+    assert sorted(openers) == ["other", "other", "pilot", "pilot"], openers
     for tag in re.findall(r"<a [^>]*\bdata-lead-open=\"[a-z]+\"[^>]*>", html):
         assert 'href="#lead"' in tag, "without a script the button is a link to the call to action"
     section = html[html.index('<section class="landing-card landing-cta" id="lead"') :]
@@ -387,6 +394,54 @@ def test_the_weekly_digest_link_asks_the_showcase_for_the_latest_digest(artifact
     english = _text(artifact / f"en/{LANDING_PAGE}")
     link = re.search(r'<a [^>]*data-i18n="landing.proof.linkDigest"[^>]*>', english).group(0)
     assert 'href="/en/#digest"' in link, link
+
+
+def test_the_proof_block_links_to_the_examples_in_max(artifact: Path) -> None:
+    """«Уже работает — посмотрите» shows the site and, after it, two channels
+    in MAX the visitor opens to see the posts as a subscriber does (owner,
+    2026-09-30). Each card is one link to another site: a new tab, so the offer
+    stays open, without `opener` and `Referer`, and a hidden line tells a screen
+    reader so; the arrow is decoration. Names and addresses are the same in both
+    editions: the English one keeps the links as they are."""
+
+    html = _text(LANDING)
+    proof = html[html.index('<section class="landing-card" id="proof"') :]
+    proof = proof[: proof.index("</section>")]
+    assert proof.index('data-i18n="landing.proof.linkDigest"') < proof.index('<div class="landing-channels">')
+    block = proof[proof.index('<div class="landing-channels">') :]
+    assert '<h3 data-i18n="landing.proof.channelsTitle">Примеры публикаций в MAX</h3>' in block
+    cards = re.findall(r'<a class="landing-channel" ([^>]*)>(.*?)</a>', block, re.S)
+    assert [re.search(r'href="([^"]+)"', attrs).group(1) for attrs, _ in cards] == [url for _, url in MAX_CHANNELS]
+    for (attrs, inner), (name, url) in zip(cards, MAX_CHANNELS):
+        assert 'target="_blank"' in attrs and 'rel="noopener noreferrer"' in attrs, url
+        assert "aria-label" not in attrs, "the visible name is the name of the link"
+        assert f'<span class="landing-channel-name">{name}</span>' in inner
+        address = re.search(r'<span class="landing-channel-address">(.*?)</span>', inner).group(1)
+        assert address.replace("<wbr />", "") == url.removeprefix("https://")
+        assert '<span class="landing-channel-hint" data-i18n="landing.proof.channelNewTab">' in inner
+        assert re.search(r'<svg class="landing-channel-icon"[^>]*aria-hidden="true"', inner)
+    english = _text(artifact / f"en/{LANDING_PAGE}")
+    for _name, url in MAX_CHANNELS:
+        assert english.count(f'href="{url}"') == 1, url
+    assert ">(opens in a new tab)<" in english and ">Examples of posts in MAX<" in english
+    llms = _text(STATIC / "llms.txt")
+    assert all(url in llms for _name, url in MAX_CHANNELS)
+    # The card is the target, and the hint is heard, not seen.
+    styles = _text(STYLES)
+    assert re.search(r"\.landing-channel \{[^}]*min-height: 72px", styles)
+    assert re.search(r"\.landing-channel-hint \{[^}]*clip-path: inset\(50%\)", styles)
+
+
+def test_the_organization_names_its_channel_in_max(artifact: Path) -> None:
+    """The service's own channel is its profile in MAX: `sameAs` of the
+    organization, and the first example of the page -- one address. The second
+    example is another channel, not the organization."""
+
+    for name in (LANDING_PAGE, f"en/{LANDING_PAGE}"):
+        nodes = {node["@type"]: node for node in _graph(_text(artifact / name))["@graph"]}
+        assert nodes["Organization"]["sameAs"] == [MAX_CHANNEL_URL], name
+    first = re.search(r'<a class="landing-channel" href="([^"]+)"', _text(LANDING)).group(1)
+    assert first == MAX_CHANNEL_URL == MAX_CHANNELS[0][1]
 
 
 def test_the_form_is_built_as_the_threat_model_says() -> None:
