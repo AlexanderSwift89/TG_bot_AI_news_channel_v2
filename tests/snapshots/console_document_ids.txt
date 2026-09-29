@@ -301,6 +301,7 @@ tab-public-feed
 tab-security
 tab-topics
 tab-usage
+templateTopicsBtn
 toastRegion
 toggleRegisterBtn
 topics

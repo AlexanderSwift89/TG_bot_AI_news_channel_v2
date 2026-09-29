@@ -381,6 +381,16 @@ def test_settings_are_read_and_saved_one_owner_at_a_time(owners) -> None:
 
 
 def test_the_automation_toggle_belongs_to_the_desk_it_is_sent_from(owners) -> None:
+    # Automation needs topics, and a moderator starts without any
+    # (`moderator-empty-topic-plan-v1`): the desk saves its plan first.
+    planned = owners.one.client.post(
+        "/api/moderation/topics",
+        json={
+            "topics": [{"slug": "pharma_rules", "label_ru": "Фарма", "label_en": "Pharma", "keywords": []}],
+            "schedule": {str(weekday): "pharma_rules" for weekday in range(5)},
+        },
+    )
+    assert planned.status_code == 200, planned.text
     switched = owners.one.client.post(
         "/api/moderation/schedule/automation", json={"enabled": True}
     )

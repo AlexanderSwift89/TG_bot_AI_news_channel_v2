@@ -53,6 +53,8 @@ from app.editorial_settings import (  # noqa: F401 -- the setting keys are re-ex
     IMAGE_PROVIDER_SETTING_KEY,
     LANGUAGE_QUOTA_SETTING_KEY,
     PUBLISH_TIME_SETTING_KEY,
+    TOPIC_PLAN_SEED_ACTOR,
+    TOPIC_PLAN_SEED_MARKER,
     TOPIC_PLAN_SETTING_KEY,
     EditorialSettings,
 )
@@ -110,7 +112,7 @@ from app.time_utils import (
     local_date_from_utc,
     utc_now_naive,
 )
-from app.topic_plan import TopicSnapshot
+from app.topic_plan import EMPTY_PLAN_DETAIL, TopicSnapshot, default_plan, serialize_plan, validate_plan_payload
 from app.usage_tracking import (
     ACTOR_SCHEDULER,
     UsageRecord,
@@ -273,6 +275,7 @@ class AINewsService:
         )
         self._bootstrap_moderator_account()
         self._adopt_ownerless_material()
+        self._seed_moderator_topic_plans()
         # The administrator's settings are what the generator starts with, as
         # before. Every generation re-applies its own owner's (`owner_generation`),
         # so this is the state of an idle process rather than a promise.
@@ -318,6 +321,74 @@ class AINewsService:
         if adopted:
             logger.info("adopted %d ownerless rows for the administrator", adopted)
         self._enforce_showcase_owner()
+
+    def _seed_moderator_topic_plans(self) -> None:
+        """Give every moderator who has no plan of their own the configured one, once.
+
+        A moderator's missing plan is an empty plan (`moderator-empty-topic-plan-v1`,
+        decision 14): a new desk builds its own line. The moderators already
+        working read the configuration until this release, so they are given
+        it as their own plan on the first start, and their days stay what they
+        were -- the pilot among them. The administrator gets no row: their
+        missing plan still means the configuration.
+
+        A start step rather than a migration: a migration sees the connection
+        and not `.env`, and production has topic keywords of its own. The plan
+        is validated first, because the configuration's validator is weaker
+        than the plan's; a plan nobody can read back must not be written, and
+        without the mark the next start, with `.env` fixed, tries again. The
+        rows and the mark are one transaction, and the mark is what makes the
+        step run once: a moderator registered afterwards starts empty.
+        """
+
+        with self.db.lock:
+            if self.db.read_runtime_setting(TOPIC_PLAN_SEED_MARKER) is not None:
+                return
+        try:
+            plan = validate_plan_payload(default_plan(self.settings).as_dict())
+        except ValueError as exc:
+            logger.error(
+                "moderators' topic plans not seeded: the configured topics do not make "
+                "a valid topic plan (%s); fix DAILY_TOPICS/TOPIC_KEYWORDS and restart",
+                exc,
+            )
+            return
+        value = serialize_plan(plan)
+        with self.db.lock:
+            try:
+                cursor = self.db.conn.execute(
+                    """
+                    INSERT INTO account_settings(account_id, key, value, updated_at, updated_by)
+                    SELECT account_id, ?, ?, ?, ?
+                    FROM moderator_accounts
+                    WHERE role = ?
+                      AND NOT EXISTS (
+                        SELECT 1 FROM account_settings AS stored
+                        WHERE stored.account_id = moderator_accounts.account_id
+                          AND stored.key = ?
+                      )
+                    """,
+                    (
+                        TOPIC_PLAN_SETTING_KEY,
+                        value,
+                        utc_now_naive().isoformat(),
+                        TOPIC_PLAN_SEED_ACTOR,
+                        ROLE_MODERATOR,
+                        TOPIC_PLAN_SETTING_KEY,
+                    ),
+                )
+                seeded = max(cursor.rowcount or 0, 0)
+                # Commits the rows above together with the mark.
+                self.db.write_runtime_setting(
+                    TOPIC_PLAN_SEED_MARKER, str(seeded), TOPIC_PLAN_SEED_ACTOR
+                )
+            except Exception:
+                self.db.conn.rollback()
+                raise
+        # A set read before the rows existed must not outlive them.
+        self.editorial_by_owner.invalidate()
+        if seeded:
+            logger.info("gave %d moderator(s) the configured topics as their own plan", seeded)
 
     def _enforce_showcase_owner(self) -> None:
         """Take any digest that is not the administrator's off the public site.
@@ -374,6 +445,10 @@ class AINewsService:
             # The administrator's day has always been published automatically;
             # a moderator turns it on when their desk is ready.
             default_daily_schedule=owner_account_id in (None, self.admin_account_id),
+            # The same line for the topics: the administrator's missing plan is
+            # the configuration, a moderator builds their own
+            # (`moderator-empty-topic-plan-v1`, decision 14).
+            seed_topics_from_config=owner_account_id in (None, self.admin_account_id),
         )
         editorial.load()
         return editorial
@@ -381,6 +456,17 @@ class AINewsService:
     def editorial_for(self, owner_account_id: str | None) -> EditorialSettings:
         """The editorial settings in force for `owner_account_id`'s material."""
         return self.editorial_by_owner.for_owner(owner_account_id)
+
+    def _require_topics(self, owner_account_id: str | None) -> None:
+        """Refuse a day for an owner whose plan has no topics, before anything is spent.
+
+        Without it the day's topic falls back to the literal `ai_news`, and a
+        moderator's empty desk would pay for a rubric nobody defined. In memory:
+        no database write, no network (`moderator-empty-topic-plan-v1`).
+        """
+
+        if not self.editorial_for(owner_account_id).plan.topics:
+            raise ValueError(EMPTY_PLAN_DETAIL)
 
     @property
     def editorial(self) -> EditorialSettings:
@@ -451,9 +537,24 @@ class AINewsService:
 
         One entry per owner: a moderator whose budget ran out must not see the
         administrator's last failure, and the administrator must not see theirs.
+
+        The scheduler's empty-plan refusal is a state of the owner's settings,
+        and only the scheduler writes it, so it is read against them: gone as
+        soon as the plan has topics, and gone for a moderator who switched
+        automation off -- the scheduler no longer visits them and would never
+        clear it (`moderator-empty-topic-plan-v1`). The administrator is on
+        every pass whatever their switch says.
         """
 
-        return self._pipeline_errors.get(owner_account_id or self.admin_account_id)
+        owner = owner_account_id or self.admin_account_id
+        error = self._pipeline_errors.get(owner)
+        if error == EMPTY_PLAN_DETAIL:
+            editorial = self.editorial_for(owner)
+            if editorial.plan.topics or (
+                owner != self.admin_account_id and not editorial.daily_schedule_enabled
+            ):
+                return None
+        return error
 
     @property
     def last_pipeline_error(self) -> str | None:
@@ -808,6 +909,8 @@ class AINewsService:
         extra_metadata: dict[str, str] | None = None,
         fallback_image_url: str | None = None,
     ) -> Draft:
+        # First: an empty plan asks no source for anything.
+        self._require_topics(owner_account_id)
         topic = self.resolve_topic_for_date(scheduled_post_date, owner_account_id)
         gnews_query = self._build_gnews_query_for_topic(topic, owner_account_id)
         report_stage(STAGE_SOURCES)
@@ -1223,6 +1326,9 @@ class AINewsService:
         result: dict[str, str] = {"action": "none"}
 
         editorial = self.editorial_for(owner)
+        if editorial.plan.topics and self._pipeline_errors.get(owner) == EMPTY_PLAN_DETAIL:
+            # The plan has topics again: the refusal below is history.
+            self._pipeline_errors[owner] = None
         publish_time = parse_publish_time(editorial.publish_time)
         generation_time = draft_generation_time(
             editorial.publish_time,
@@ -1254,6 +1360,14 @@ class AINewsService:
                 return result
             draft_id = self._existing_daily_draft(today.isoformat(), owner)
             if not draft_id:
+                if not editorial.plan.topics:
+                    # Nothing to write about: said on this owner's desk, the
+                    # pass's generation stays free for the next owner, and the
+                    # next pass asks the same in-memory question -- no network,
+                    # no retry of a generation (`moderator-empty-topic-plan-v1`).
+                    self._pipeline_errors[owner] = EMPTY_PLAN_DETAIL
+                    result["action"] = "no_topics"
+                    return result
                 if not allow_generation:
                     # Somebody else's day is being generated on this pass.
                     result["action"] = "daily_generation_deferred"
@@ -1367,6 +1481,13 @@ class AINewsService:
         the calendar skips (Saturday). The scheduler still skips that day, so such a post
         is prepared and published manually. Sunday stays reserved for the digest.
         """
+        # The draft lands on the desk of whoever asked for it; a request with no
+        # account behind it (the operations token) is the administrator's.
+        owner = owner_account_id or self.admin_account_id
+        # Before the day check too: on a Saturday the console would otherwise
+        # ask to confirm an off-schedule post only to be refused for this. And
+        # before the budget, the job and the sources: an empty plan costs nothing.
+        self._require_topics(owner)
         today = self._resolve_local_now(now).date()
         post_date = today.isoformat()
         decision = day_decision(today)
@@ -1375,9 +1496,6 @@ class AINewsService:
             if not (allow_skipped_day and decision.allows_manual_post):
                 raise ValueError(f"daily post is not scheduled for {post_date}")
             manual_day = True
-        # The draft lands on the desk of whoever asked for it; a request with no
-        # account behind it (the operations token) is the administrator's.
-        owner = owner_account_id or self.admin_account_id
         previous_draft_id = self._existing_daily_draft(post_date, owner)
         with self.owner_generation(owner), job_progress(
             self.jobs, "generate", post_date, STAGES_GENERATE,
@@ -1807,6 +1925,11 @@ class AINewsService:
         extra_metadata: dict[str, str] | None = None,
     ) -> str:
         """Generate the daily draft from live sources, optionally replacing a previous version."""
+        # The failure and its clearing belong to the desk whose day this is:
+        # `last_pipeline_error` is the administrator's slot, and writing through
+        # it put a moderator's failure on the administrator's release card and
+        # let a moderator's good day wipe the administrator's own failure.
+        owner = owner_account_id or self.admin_account_id
         attempts = 0
         metadata = dict(extra_metadata or {})
         fallback_image_url: str | None = None
@@ -1831,9 +1954,9 @@ class AINewsService:
                 fallback_image_url=fallback_image_url,
             )
         except Exception as exc:
-            self.last_pipeline_error = f"{post_date}: {exc}"
+            self._pipeline_errors[owner] = f"{post_date}: {exc}"
             raise
-        self.last_pipeline_error = None
+        self._pipeline_errors[owner] = None
         # Supersede only after the replacement exists: a failed run must keep the old draft current.
         if parent_draft_id:
             with self.db.lock:

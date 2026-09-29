@@ -176,7 +176,7 @@ Canonical Stage 1 API:
 - `GET /api/moderation/quota`, `POST /api/moderation/quota`, `POST /api/moderation/quota/reset` - read, change and drop the RU/EN language quota (see "Language quota" below). `POST` takes `{"ru_percent": 1-99}`; the English share is its complement and is never sent. Returns `422` outside that band. The payload also carries `en_percent`, `env_ru_percent`, `is_custom`, `updated_at`, `updated_by` and the resulting `target_ru_items`/`target_en_items` for the configured `ITEMS_PER_POST`.
 - `GET /api/moderation/schedule`, `POST /api/moderation/schedule`, `POST /api/moderation/schedule/reset` - read, change and drop the service-wide publication time (see "Publication time" below). `POST` takes `{"publish_time": "HH:MM"}` (`00:00`–`23:59`) in the service `TIMEZONE` and returns `422` for anything that is not a valid time; `reset` deletes the stored value and returns to `PUBLISH_TIME` from `.env`. The payload also carries `env_publish_time`, `is_custom`, `updated_at`, `updated_by` and the derived `draft_window_opens_at`.
 - `GET /api/moderation/providers`, `POST /api/moderation/providers` - read and change the networks used for generation. The body accepts `content_provider` (`auto|deepseek|gigachat|local`) and/or `image_provider` (`auto|yandexart|local`); at least one is required. Returns `422` for an unknown value, `409` for a provider whose API key is not configured.
-- `GET /api/moderation/topics`, `POST /api/moderation/topics`, `POST /api/moderation/topics/reset` - read, replace and drop the moderator's topic plan (see "Topic configuration" below). `POST` replaces the plan as one document: `topics` (each with `slug`, `label_ru`, `label_en`, `keywords`) and `schedule` mapping weekday `0`-`4` to a slug present in `topics`. Returns `422` with a moderator-readable `detail` for a duplicate or reserved slug, an empty name, a weekday outside Monday-Friday, a missing weekday, or a weekday naming a topic the catalogue does not hold. `reset` deletes the stored plan and returns to the `.env` topics.
+- `GET /api/moderation/topics`, `POST /api/moderation/topics`, `POST /api/moderation/topics/reset` - read, replace and drop the moderator's topic plan (see "Topic configuration" below). `POST` replaces the plan as one document: `topics` (each with `slug`, `label_ru`, `label_en`, `keywords`) and `schedule` mapping weekday `0`-`4` to a slug present in `topics`. Returns `422` with a moderator-readable `detail` for a duplicate or reserved slug, an empty name, a weekday outside Monday-Friday, a missing weekday, or a weekday naming a topic the catalogue does not hold. `reset` deletes the stored plan and returns the desk to its default: the `.env` topics for the administrator, an empty plan for a moderator. Every answer carries `default_source` (`configuration` or `empty`), `template` (the `.env` plan) and `plan_error` (why a stored plan could not be read, or `null`).
 - `GET /api/moderation/usage/overview`, `GET /api/moderation/usage/summary?granularity=day|week|month|year&anchor=YYYY-MM-DD[&bucket=…]` or `?from=YYYY-MM-DDTHH:MM&to=YYYY-MM-DDTHH:MM&bucket=hour|day|month|year` (`[&actor=…]` on both), `GET /api/moderation/usage/rates` - the spend ledger (see "Generation spend" below): the four current periods for the tiles; one range — a calendar period (the current one ends now and starts no earlier than the first ledger row) or the moments named by `from`/`to` — with its totals, the same buckets the chart draws (`by_period`, by hour, day, month or year; the default per period is hour / day / day / month), by kind, by provider and model, for an administrator by initiator, and `unpriced_reasons` (per provider and model: which units have no price, whether the price starts after the calls, which billing window lacks one, how many calls and when); and the price list in force plus `models` — the ids the rate form offers per provider. The response's `period` names the resolved range (`from_at`/`to_at`, `bucket`). Named-account routes: a moderator is always filtered to their own calls (the `actor` parameter is honoured for administrators only) and the shared `X-Moderator-Token` is refused with `403`. Sums are fixed-point strings per currency (`{"USD": "3.180000", "RUB": "1240.000000"}`) and are never added across currencies. `anchor` or `from`/`to` outside `2024-01-01..tomorrow`, an unknown `granularity` or `bucket`, both ways of naming the range at once, or more than 1 000 buckets return `422`.
 - `GET /api/moderation/usage/series?bucket=hour|day|month|year&from=YYYY-MM-DDTHH:MM&to=YYYY-MM-DDTHH:MM[&actor=…]` - spend over time alone, the same contiguous buckets `summary` carries in `by_period`, for a caller that wants only the chart (defaults: the last 30 days by day). At most 1 000 buckets; `from`/`to` outside `2024-01-01..tomorrow`, a backwards range or an unknown bucket returns `422`. Same gate and actor rules as `summary`.
 - `POST /api/moderation/usage/rates` - administrator only; appends a hand-entered rate (`{"provider", "model", "unit", "window", "currency", "price", "effective_from", "note"}`), reprices the ledger from its date and journals `usage_rate_added`; a duplicate key or a nonsense field returns `422`. `POST /api/moderation/usage/rates/sync` - administrator only; runs the providers' price check now and journals `usage_rates_checked`. `GET /api/moderation/usage/rates` also carries `checks`: the freshness state per provider.
@@ -1191,8 +1191,9 @@ time, would lose it. The **Spend / Расходы** tab reads that ledger.
 ## Topic configuration
 
 The topic plan is a catalogue of rubrics plus the weekday assignment that selects from
-it. A moderator owns it from the **Topics** tab of the console; `.env` supplies only the
-seed used until they save a plan of their own.
+it. Every owner has their own, edited from the **Topics** tab of the console. `.env` is the
+administrator's seed and a moderator's template (owner decision 14,
+`openspec/changes/moderator-empty-topic-plan-v1`).
 
 - The plan is one persistent revision, not a per-week document. A saved plan governs every
   following week until it is edited again — there is no weekly re-approval.
@@ -1201,12 +1202,24 @@ seed used until they save a plan of their own.
   so renaming a topic never rewrites what has already been published. Regenerating, reviewing
   or re-covering an existing draft runs under that draft's rubric; the rule that picks the live
   definition or the snapshot is in `openspec/changes/topic-rename-new-entity-v1/design.md`.
-- Until a moderator saves anything, the plan is derived from `DAILY_TOPICS` (JSON list, at
-  least 5 items) and `TOPIC_KEYWORDS` (JSON object `{topic: [keywords...]}`), with the
-  display names from `TOPIC_LABELS_RU` / `TOPIC_LABELS_EN`. A service that has never been
+- Until the administrator saves anything, their plan is derived from `DAILY_TOPICS` (JSON
+  list, at least 5 items) and `TOPIC_KEYWORDS` (JSON object `{topic: [keywords...]}`), with
+  the display names from `TOPIC_LABELS_RU` / `TOPIC_LABELS_EN`. A service that has never been
   edited behaves exactly as it did before the plan existed.
-- Stored under the `topic_plan` key of `runtime_settings`, which also records who saved the
-  revision and when. **Restore from configuration** deletes the row and returns to `.env`.
+- **A moderator starts with an empty plan.** **Use template topics** fills the form with the
+  `.env` topics; nothing is stored until **Save plan**. An empty plan prepares no daily draft:
+  **Generate today's draft** answers `409 topic_plan_empty` before any source, budget check or
+  paid call, the scheduler reports `no_topics` for that desk without taking the pass's
+  generation, and **Release on schedule** cannot be switched on (`409 topic_plan_empty`;
+  switching it off always works).
+- Moderators who had no plan of their own when this rule arrived were given the `.env` topics
+  as their own plan once, on the first start of that release (`updated_by` is
+  `system:configuration`, mark `runtime_settings.topic_plan_moderators_seeded`); the
+  deployment check is in `docs/deployment/deployment-guide.ru.md` §11.2.
+- Stored per owner under the `topic_plan` key of `account_settings`, which also records who
+  saved the revision and when. **Restore from configuration** is offered only where the
+  default is `.env` (the administrator); it deletes the row. A stored plan that cannot be read
+  falls back to `.env` for every owner and is reported (`plan_error`), not read as empty.
 - A rubric carries a slug, a Russian and an English name, and its keywords. The slug is
   what published material is filed under, and the console derives it from the Russian name
   (transliterated, made unique within 40 characters, never `weekly_digest`) and shows it as

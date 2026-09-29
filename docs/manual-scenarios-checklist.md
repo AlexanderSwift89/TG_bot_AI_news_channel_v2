@@ -410,6 +410,9 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   7. Try to delete a topic that a weekday still points at. Verify the console refuses and names the weekday, and that a direct `POST` with such a plan returns `422`.
   8. Press `Вернуть из конфигурации` and verify the plan returns to `DAILY_TOPICS` with `is_custom` back to `false`.
   9. Switch the interface to English and verify the tab, the weekday rows, and the topic names are translated; a topic saved without an English name falls back to its Russian one.
+  10. Steps 1 and 8 describe the administrator's desk. Sign in as a moderator registered after the first start (`moderator-empty-topic-plan-v1`): **Тематики** shows no topics, the hint «План пуст…», **Взять темы из шаблона** and no **Вернуть из конфигурации**; `GET /api/moderation/topics` answers `default_source: "empty"`. **Собрать черновик дня** refuses with «В плане нет ни одной темы…» (`409 topic_plan_empty`), leaves no job row and no spend; switching **Автовыпуск по расписанию** on is refused the same way and the switch returns to off.
+  11. Press **Взять темы из шаблона**: the form fills with the `.env` topics and week and nothing is sent; with rows in the form it asks first. A row added by mistake to the empty form can be removed. Press **Сохранить план**, then **Собрать черновик дня** and switching automation on both work.
+  12. A moderator who existed before the first start of that release has the `.env` topics as their own plan: hint «План сохранил system:configuration, …», `is_custom: true`.
 
 - [ ] bilingual RU/EN publication and interface
   1. With `CONTENT_PROVIDER=deepseek|gigachat` and `TRANSLATION_REQUIRED=true`, generate a draft and capture the provider request proving a third text call: the finished `body_ru` plus the localisation system prompt → `body_en`. The offline local provider does not prove this step.

@@ -259,7 +259,10 @@ def check_security(conn: sqlite3.Connection, now: datetime, since_hours: int) ->
         INFO, "security",
         f"password_reset_requested {by_type.get('password_reset_requested', 0)}, "
         f"password_reset_completed {by_type.get('password_reset_completed', 0)} "
-        "(both stay 0 while PASSWORD_RESET_ENABLED is off)",
+        # Written only by the reset routes, which answer 404 and write nothing
+        # while PASSWORD_RESET_ENABLED is off -- so the line says when the counts
+        # move rather than what the flag is (the flag is in GET /api/auth/session).
+        "(written only while PASSWORD_RESET_ENABLED is on)",
     ))
     if by_type.get("email_send_failed", 0):
         findings.append(Finding(

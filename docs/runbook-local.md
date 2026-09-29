@@ -166,7 +166,7 @@ Behavior:
 - Sun: builds a digest over the Monday-Saturday window of that week as `awaiting_moderation/unpublished`. It stores `week_key` as the Sunday ISO date. With DeepSeek/GigaChat configured, `body_ru` is a model-written review of the week's published posts; the offline local provider keeps the deterministic assembly of the post bodies. Both open with a single line `Недельный дайджест: <title derived from the week's posts>`; that line is the card title, and the covered week goes in the subtitle (`window_start`/`window_end` in the public API). The digest also gets its own cover in `weekly_summaries.image_url`; when the image provider fails on the first build, the digest keeps its text and borrows the cover of the newest public post of the week (`metadata_json.image_fallback = inherited_post_cover`, the reason in `image_generation_error`; the console shows a notice next to **Regenerate cover**). Only a week whose posts have no cover at all returns `digest_generation_failed` with the provider reason. It becomes public only after **Approve** and **Publish**; then its Sunday `week_key` places it above the week's daily posts.
 - When generation fails (most often a provider error while the mandatory cover is produced), no draft row is written. The tick returns `daily_generation_failed` with the provider reason, and the same reason is reported as `last_error` and a failed `scheduler` stage by `GET /api/pipeline/status/latest`. The reason is kept in memory only and is lost on restart.
 - Moderation reminders are emitted only to process stdout.
-- The weekday-to-topic mapping comes from the moderator's topic plan (see 7.8). Until a plan is saved it is derived from `.env`: Monday-Friday use `DAILY_TOPICS[0]` through `[4]`. A manual Saturday post reuses Friday's topic, because the weekday index is clamped to the number of scheduled days.
+- The weekday-to-topic mapping comes from the owner's topic plan (see 7.8). Until the administrator saves a plan it is derived from `.env`: Monday-Friday use `DAILY_TOPICS[0]` through `[4]`; a moderator with no saved plan has no topics, and no daily draft is prepared. A manual Saturday post reuses Friday's topic, because the weekday index is clamped to the number of scheduled days.
 - **Generate today's draft** on a Saturday first returns `409 daily post is not scheduled`. The UI then asks for confirmation and repeats the call with `{"allow_skipped_day": true}`, which creates a manual off-schedule draft marked `metadata_json.manual_day_post="true"`. Sunday stays reserved for the digest and rejects the flag.
 
 ### 3.4 Expected local demo result in the web UI
@@ -513,19 +513,35 @@ curl -sS -X POST "$BASE_URL/api/moderation/topics"   -H "X-Moderator-Token: $MOD
    topic, and the prompt log (`topic_selection`) carries its name and keywords.
    Check that every source of the finished post belongs to that topic.
 
-The plan is stored in `runtime_settings` under the `topic_plan` key and survives a
-restart. A saved revision governs every following week until the moderator edits
+The plan is stored per owner — `account_settings`, key `topic_plan` — and survives
+a restart. A saved revision governs every following week until the moderator edits
 it — topics never need weekly re-approval. A change applies to the next generation
 run: material already created keeps the topic, labels and keywords frozen into its
 `metadata_json`, so renaming a topic never rewrites the archive. Regenerating,
 reviewing or re-covering an existing draft runs under that draft's rubric (rule:
 `topic-rename-new-entity-v1/design.md`).
 
-Until anything is saved the plan is derived from `DAILY_TOPICS` and
-`TOPIC_KEYWORDS`, and the service behaves exactly as before. `Вернуть из
-конфигурации` (`POST /api/moderation/topics/reset`) deletes the stored plan and
-returns to those values. Saturday repeats Friday's topic; Sunday belongs to the
-weekly digest.
+Until the administrator saves anything, their plan is derived from
+`DAILY_TOPICS` and `TOPIC_KEYWORDS`, and the service behaves exactly as before.
+Only they get `Вернуть из конфигурации` (`POST /api/moderation/topics/reset`),
+which deletes the stored plan and returns to those values. Saturday repeats
+Friday's topic; Sunday belongs to the weekly digest.
+
+A moderator starts with an empty plan (decision 14, change
+`moderator-empty-topic-plan-v1`). To check it locally, sign in as a moderator
+registered after the first start:
+
+1. The **Тематики** tab shows the hint «План пуст…» and `Взять темы из
+   шаблона`; there is no `Вернуть из конфигурации`.
+2. `Собрать черновик дня` answers «В плане нет ни одной темы…»
+   (`409 topic_plan_empty`): no source is asked and no spend row appears.
+   `Автовыпуск по расписанию` cannot be switched on, with the same message.
+3. `Взять темы из шаблона` fills the form with the `.env` topics; after
+   `Сохранить план` the daily draft is prepared and automation switches on.
+
+A moderator registered before the first start of the version with this rule is
+given the `.env` topics as their own plan once (hint «План сохранил
+system:configuration, …», mark `runtime_settings.topic_plan_moderators_seeded`).
 
 ---
 

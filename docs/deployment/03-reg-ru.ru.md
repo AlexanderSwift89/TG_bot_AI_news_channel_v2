@@ -225,7 +225,7 @@ GitHub Actions кладёт в каталог сайта frontend-артефак
     повторный деплой; до него адрес остаётся с решёткой. Руками файл на хостинге не правят (§6).
 11. Форма пути (проверка P-2, `deployment-guide.ru.md` §13): в логе шага `Verify public deployment`
     строка `site /c/: the path form of a showcase address opens the page`, и
-    `curl -s https://ainewsdesk.ru/c/p2-probe/p2probe000000000000000 | grep -c showcaseFeed` → `1`.
+    `curl -s https://ainewsdesk.ru/c/p2-probe/p2probe000000000000000 | grep -c 'id="showcaseFeed"'` → `1`.
     `WARN` вместо неё — хостинг правило пути не исполняет; ничего делать не нужно, адрес остаётся с
     решёткой.
 

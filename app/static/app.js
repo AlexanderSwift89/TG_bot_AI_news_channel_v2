@@ -312,6 +312,7 @@ const quotaHint = document.getElementById("quotaHint");
 const topicsRows = document.getElementById("topicsRows");
 const topicsSchedule = document.getElementById("topicsSchedule");
 const addTopicBtn = document.getElementById("addTopicBtn");
+const templateTopicsBtn = document.getElementById("templateTopicsBtn");
 const saveTopicsBtn = document.getElementById("saveTopicsBtn");
 const resetTopicsBtn = document.getElementById("resetTopicsBtn");
 const topicsHint = document.getElementById("topicsHint");
@@ -7951,22 +7952,38 @@ function renderTopicsHint() {
     topicsHint.textContent = t("topics.loadFailed");
     return;
   }
-  if (!topicPlanMeta.is_custom) {
-    topicsHint.textContent = t("topics.hintDefault");
-    return;
+  let text;
+  if (topicPlanMeta.is_custom) {
+    text = t("topics.hintCustom", {
+      actor: topicPlanMeta.updated_by || "n/a",
+      stamp: formatPlanStamp(topicPlanMeta.updated_at) || "n/a",
+    });
+  } else {
+    // A moderator's desk starts with no topics (OR-5): the hint says that no
+    // day is prepared until it has some, and where to take them from.
+    text = t(topicPlanMeta.default_source === "empty" ? "topics.hintEmpty" : "topics.hintDefault");
   }
-  topicsHint.textContent = t("topics.hintCustom", {
-    actor: topicPlanMeta.updated_by || "n/a",
-    stamp: formatPlanStamp(topicPlanMeta.updated_at) || "n/a",
-  });
+  // A stored plan the service could not read: the configuration is in force,
+  // and the next save would write over the row, so the moderator is told.
+  if (topicPlanMeta.plan_error) {
+    text = `${t("topics.storedError", { detail: topicPlanMeta.plan_error })} ${text}`;
+  }
+  topicsHint.textContent = text;
 }
 
 function renderTopicPlan() {
   const editable = topicsEditable();
-  [addTopicBtn, saveTopicsBtn, resetTopicsBtn].forEach((node) => {
+  [addTopicBtn, templateTopicsBtn, saveTopicsBtn, resetTopicsBtn].forEach((node) => {
     node.disabled = !editable;
     node.setAttribute("aria-disabled", String(!editable));
   });
+  // A desk whose default is the configuration can go back to it; a desk that
+  // starts empty takes the configuration as a template instead (OR-5,
+  // `moderator-empty-topic-plan-v1`). Never both, and neither before the
+  // service has said which desk this is.
+  const source = topicPlanMeta ? topicPlanMeta.default_source : "";
+  templateTopicsBtn.classList.toggle("hidden", source !== "empty");
+  resetTopicsBtn.classList.toggle("hidden", source !== "configuration");
   renderTopicRows();
   renderTopicSchedule();
   renderTopicsHint();
@@ -8027,7 +8044,18 @@ function addTopicRow() {
 function removeTopicRow(row) {
   if (!topicPlanDraft || !topicsEditable()) return;
   if (topicPlanDraft.topics.length <= 1) {
-    showToast(t("topics.removeLast"), "error");
+    // A desk that has saved nothing may go back to nothing: a moderator who
+    // pressed «Добавить тему» by mistake is not stuck with the row. A saved
+    // plan keeps at least one topic, as the service requires.
+    const savedNothing = Boolean(topicPlanMeta) && !(topicPlanMeta.topics || []).length;
+    if (!savedNothing || row.saved_slug) {
+      showToast(t("topics.removeLast"), "error");
+      return;
+    }
+    topicPlanDraft.topics = [];
+    topicPlanDraft.schedule = {};
+    renderTopicRows();
+    renderTopicSchedule();
     return;
   }
   // Removing a topic a weekday still points at would leave the plan inconsistent,
@@ -8046,6 +8074,37 @@ function removeTopicRow(row) {
   topicPlanDraft.topics = topicPlanDraft.topics.filter((item) => item !== row);
   renderTopicRows();
   renderTopicSchedule();
+}
+
+// «Взять темы из шаблона» (OR-5): a desk that starts empty takes the
+// configuration's topics and week into the form. Nothing is sent -- the
+// moderator reviews them and saves with «Сохранить план», like any other edit
+// -- and a form that already holds topics asks before they are replaced.
+function fillTopicsFromTemplate() {
+  if (!topicPlanDraft || !topicsEditable()) return;
+  const template = topicPlanMeta && topicPlanMeta.template;
+  if (!template || !Array.isArray(template.topics) || !template.topics.length) return;
+  if (topicPlanDraft.topics.length && !window.confirm(t("topics.templateConfirm"))) return;
+  topicPlanDraft.topics = template.topics.map((row) => ({
+    slug: row.slug,
+    label_ru: row.label_ru || "",
+    label_en: row.label_en || "",
+    keywords: Array.isArray(row.keywords) ? row.keywords.slice() : [],
+    // Not saved by this desk: a new name before the first save is simply the
+    // name, and the identifier follows it like on any unsaved row.
+    saved_slug: "",
+    saved_label_ru: "",
+  }));
+  const known = new Set(topicPlanDraft.topics.map((row) => row.slug));
+  const fallback = topicPlanDraft.topics[0].slug;
+  topicPlanDraft.schedule = {};
+  scheduledWeekdays().forEach((day) => {
+    const slug = (template.schedule || {})[String(day)];
+    topicPlanDraft.schedule[day] = known.has(slug) ? slug : fallback;
+  });
+  renderTopicRows();
+  renderTopicSchedule();
+  showToast(t("topics.templateFilled"), "success");
 }
 
 async function loadTopicPlan() {
@@ -12195,6 +12254,7 @@ saveQuotaBtn.addEventListener("click", () => saveLanguageQuota());
 quotaInput.addEventListener("input", () => markFieldInvalid(quotaInput, false));
 resetQuotaBtn.addEventListener("click", () => resetLanguageQuota());
 addTopicBtn.addEventListener("click", () => addTopicRow());
+templateTopicsBtn.addEventListener("click", () => fillTopicsFromTemplate());
 saveTopicsBtn.addEventListener("click", () => saveTopicPlan());
 resetTopicsBtn.addEventListener("click", () => resetTopicPlan());
 digestApproveBtn.addEventListener("click", () => submitDigestAction("approve"));

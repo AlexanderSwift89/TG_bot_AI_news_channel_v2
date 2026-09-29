@@ -1420,6 +1420,9 @@ select.auth-input:disabled {
 
 .topics-toolbar {
   display: flex;
+  /* «Добавить тему» and «Взять темы из шаблона» share the row; on a phone the
+     second one goes under the first instead of widening the page. */
+  flex-wrap: wrap;
   gap: 10px;
   margin-top: 14px;
 }

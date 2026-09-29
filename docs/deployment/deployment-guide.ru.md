@@ -712,8 +712,12 @@ sudo python3 deploy/ops_check.py --logs
 
 Строки `INFO` — контекст, действий не требуют: публикации в каналы по состояниям, двадцать самых
 частых пар «событие/исход» журнала безопасности за окно, счётчики `password_reset_requested` и
-`password_reset_completed` (оба `0`, пока `PASSWORD_RESET_ENABLED` выключен, §13), число заявок,
-последний пост, самый свежий pre-deploy бэкап.
+`password_reset_completed`, число заявок, последний пост, самый свежий pre-deploy бэкап. Счётчики
+сброса пишут только маршруты сброса, а с выключенным `PASSWORD_RESET_ENABLED` они отвечают `404` и
+не пишут ничего (§13); сам флаг — в ответе `GET /api/auth/session`. Среди пар «событие/исход»
+`password_reset_requested/success` — ссылка поставлена в отправку годной учётной записи,
+`/denied` — запрос по логину администратора (`admin_excluded`) или записи, которой ссылка не
+положена (не активна, почта не подтверждена), `/failure` — неизвестный логин или почта.
 
 Чего скрипт не делает никогда: не пишет в базу (открывает её `mode=ro`), не исполняет
 `.deploy.env`, не перезапускает контейнеры, не шлёт писем и ничего не публикует. Единственный
@@ -899,8 +903,10 @@ R1: сразу за ним вышел PR #24. Поэтому префикс об
 | `2` | Неверна сама команда: нет файла, пустой файл, не SQLite, префикс не из цифр штампа, не задан или подходит к нескольким бэкапам, базовый снимок не JSON этого скрипта | Прочитать сообщение и исправить команду; о данных код `2` ничего не говорит |
 
 Перед восстановлением по коду `1` прочтите метки в блоке «LOST OR REWRITTEN»: `changed` вида
-`None -> N` у таблицы, которую ввёл этот же релиз, — строки, пришедшие после деплоя (сверьте их
-`created_at` со временем бэкапа), а не потеря; восстановление их сотрёт.
+`None -> N` у таблицы, которой в бэкапе ещё нет, — её ввёл этот же релиз или, при сверке со старым
+бэкапом, более поздний, — это строки, пришедшие после бэкапа (сверьте их `created_at` со временем
+бэкапа), а не потеря; восстановление их сотрёт. Так, сверка с бэкапом старше 2026-09-25
+показывает `leads: None -> N`, старше 2026-09-28 — `surface_showcases: None -> N`.
 
 Сверку снимают сразу после деплоя: рост, который код `3` признаёт работой сервиса, может скрыть
 потерю того же размера, и чем короче окно, тем меньше в нём законного роста. Окно деплоя — после
@@ -962,12 +968,88 @@ sudo python3 deploy/db_counters.py data/service.sqlite3 --compare /tmp/counters-
 `CREATE TABLE IF NOT EXISTS` при старте, шага в `app/migrations.py` нет, `user_version` остаётся `4`.
 Тот же релиз ставит ссылку витрины в посты модераторов в MAX и Telegram, поэтому строки появляются
 ещё до сверки: владелец открыл витрину в кабинете, первая отправка в канал модератора создала её.
-Счётчик в этом релизе — среди меняющихся: в сверке `changed as expected` строка
+В релизе витрины счётчик стоял среди меняющихся: в сверке `changed as expected` строка
 `surface_showcases: None -> N`, где `N` — витрины, созданные к моменту сверки (`0`, если ни одной).
-Следующий релиз переводит его в сохраняемые: токены уже в сообщениях MAX, которые не правятся, и
-пропавшая строка — это мёртвая ссылка. По той же причине откат образом возможен (прежний образ
-таблицу не видит), но с момента первой отправки ссылка витрины в отправленных постах после отката
-показывает «Витрина недоступна», как и восстановление бэкапа старше отправки (design D11 change).
+С релиза R2 серии замечаний владельца (OR-5) он в сохраняемых: токены уже в сообщениях MAX, которые
+не правятся, и пропавшая строка — это мёртвая ссылка. Строку не удаляет ничто в приложении
+(удалённый канал оставляет свою), поэтому уменьшение — `shrank`, путь потери, а витрина, созданная
+между бэкапом и сверкой, — `grew`. Откат образом возможен (прежний образ таблицу не видит), но с
+момента первой отправки ссылка витрины в отправленных постах после отката показывает «Витрина
+недоступна», как и восстановление бэкапа старше отправки (design D11 change).
+
+**Посев планов тем модераторам (change `moderator-empty-topic-plan-v1`, релиз R2 серии замечаний
+владельца).** Не миграция схемы: шага в `app/migrations.py` нет, `user_version` остаётся `4`. С этого
+релиза план модератора без сохранённой записи пуст, поэтому при первом старте нового образа сервис
+один раз записывает каждому модератору без плана его нынешние пять тем из `DAILY_TOPICS` /
+`TOPIC_KEYWORDS` (`account_settings`, ключ `topic_plan`, автор `system:configuration`) и ставит
+отметку `runtime_settings.topic_plan_moderators_seeded` — одной транзакцией. Администратору строка не
+пишется. Если план конфигурации не проходит валидатор плана, в журнале контейнера ошибка
+`moderators' topic plans not seeded`, строк и отметки нет — исправьте `.env` и перезапустите `api`.
+
+До выкладки — P-4(b) и P-5, обе только читают. **P-4(b)** — кому посев запишет план. Запрос читает
+живую базу по её пути (`mode=ro`, сервис при этом работает как обычно) хостовым `python3`, как
+`db_counters.py`. Путь написан в команде, а не взят из переменной shell: на пустой переменной
+сорвалась первая сверка после R1 (журнал реестра, 2026-09-28), а `mode=ro` несуществующий файл не
+создаёт — опечатка в пути даёт `unable to open database file`, а не пустой ответ:
+
+```bash
+cd /opt/signal-desk
+sudo python3 - data/service.sqlite3 <<'PY'
+import sqlite3, sys
+conn = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+print("marker:", conn.execute("SELECT value FROM runtime_settings WHERE key = 'topic_plan_moderators_seeded'").fetchall())
+print("without a plan (login, status, automation):")
+for row in conn.execute("""
+    SELECT a.login, a.status,
+           (SELECT value FROM account_settings s WHERE s.account_id = a.account_id AND s.key = 'daily_schedule_enabled')
+    FROM moderator_accounts a
+    WHERE a.role = 'moderator' AND NOT EXISTS (
+      SELECT 1 FROM account_settings s WHERE s.account_id = a.account_id AND s.key = 'topic_plan')
+    ORDER BY a.login"""):
+    print(" ", row)
+print("seeded from the configuration (login, updated_at):")
+for row in conn.execute("""
+    SELECT a.login, s.updated_at
+    FROM moderator_accounts a JOIN account_settings s ON s.account_id = a.account_id AND s.key = 'topic_plan'
+    WHERE s.updated_by = 'system:configuration'
+    ORDER BY a.login"""):
+    print(" ", row)
+PY
+```
+
+До выкладки: `marker: []`; «without a plan» — модераторы, которым посев запишет план, их число —
+ожидаемое `K` (`None` в третьей колонке — автовыпуск выключен, умолчание модератора; `'true'` —
+включён, и без посева этот модератор остался бы без поста дня); «seeded» пуст.
+
+**P-5** — план конфигурации проходит валидатор плана. Сборку плана из конфигурации (`default_plan`) и
+валидатор (`validate_plan_payload`) R2 не меняет, а `.env` у нового образа тот же, поэтому ответ
+работающего контейнера — ответ нового образа. Команда ничего не пишет и в сеть не ходит:
+
+```bash
+cd /opt/signal-desk
+docker compose --env-file .release.env -f compose.production.yml exec -T api python -c "from app.config import get_settings; from app.topic_plan import default_plan, validate_plan_payload; validate_plan_payload(default_plan(get_settings()).as_dict()); print('ok')"
+```
+
+`ok` — посев пройдёт. `ValueError` с причиной — посев на старте ничего не запишет, и модераторы из
+списка «without a plan» останутся с пустым планом: без тем и без поста дня. Тогда сначала исправить
+`DAILY_TOPICS` / `TOPIC_KEYWORDS` в `.env` (§13), повторить P-5 и только потом выкладывать.
+
+После выкладки — акт счётчиков этим разделом (`--against-backup` с префиксом pre-deploy бэкапа
+деплоя R2 из лога шага `Deploy backend to Yandex Cloud`). Код `0` или `3` (рост от работы
+сервиса); отметка из сохраняемого `runtime_settings` исключена, `surface_showcases` — среди
+сохраняемых (выше). В `changed as expected`:
+
+- `topic_plan_moderators_seeded: None -> K`
+- `account_settings_topic_plan: N -> N+K`
+- `account_settings: M -> M+K`
+
+Затем повтор запроса P-4(b) по живой базе: `marker: [('K',)]`, «without a plan» пуст, в «seeded» —
+модераторы из списка «до». Откат — штатный `rollback-backend.sh` без восстановления базы: прежний
+образ читает записанный план (он совпадает с его собственным умолчанием) и не знает об отметке.
+Модератор, заведённый в окне отката, при повторной выкладке плана не получит — отметка уже стоит, и
+он начнёт с пустого плана. Такие учётные записи — в списке «without a plan» того же запроса; с
+`'true'` в третьей колонке тик отвечает `no_topics` без трат. Темы набирает сам модератор («Взять
+темы из шаблона») либо администратор за него через селектор владельца.
 
 **Репетиция миграции v3 — проведена дважды, зафиксировано 2026-09-22 (владелец).** На той же ВМ,
 в каталоге `/opt/signal-desk-drill` и compose-проекте `signal-desk-drill`, без Caddy и без портов
@@ -1067,6 +1149,48 @@ signal-desk-drill … down`) и каталог `/opt/signal-desk-drill`.
 `moderator_sessions_live` и `runtime_settings` двигает любая работа сервиса, даже пробы smoke-теста
 самого деплоя, поэтому код `1` здесь не означал потерю, а восстановление из бэкапа 11:07Z стёрло бы
 всё записанное после него. `deploy/smoke-test.sh` и `/readyz` в этой сверке вручную не снимались.
+
+**Сверка после R1 (P-6) — снята, зафиксировано 2026-09-29 (владелец).** Релиз R1 серии замечаний
+владельца: PR #23, деплой #111 от 2026-09-27. Сверка снята 2026-09-29 около 17:53 UTC — на день
+раньше назначенной среды (пункт 12 очереди реестра). База не восстанавливалась.
+
+База «до» — `data/backups/service-20260927T204941Z-pre-deploy.sqlite3`, pre-deploy бэкап деплоя
+#111, снят 2026-09-27 в 20:49:41 UTC. Команда — вторая строка первого блока этого раздела с
+префиксом `20260927T20`; он совпал ровно с этим файлом. Соседний
+`service-20260927T212912Z-pre-deploy.sqlite3` — повторный деплой PR #24, уже после R1, в сверку не
+входил.
+
+Код выхода `3`: `integrity_check ok`, `user_version 4`, строка скрипта — рост с момента снимка есть
+работа сервиса, а не потеря. В `changed as expected` — `surface_showcases: None -> 1`: таблицу
+принёс релиз витрины 2026-09-28 (PR #26), к сверке в ней одна строка; к R1 сдвиг не относится.
+Блок `activity since the baseline` за окно около 45 часов, с 20:49 UTC 27.09:
+
+| Счётчик | Было | Стало |
+|---|---|---|
+| `generation_usage` | 846 | 969 |
+| `generation_usage_cost_micros` | 1 690 739 398 | 1 907 288 448 |
+| `latest_post_date` | 2026-09-26 | 2026-09-29 |
+| `latest_publication_at` | 2026-09-26T06:30:09 | 2026-09-29T06:00:28 |
+| `moderation_events` | 703 | 725 |
+| `moderator_sessions_live` | 15 | 17 |
+| `post_drafts` | 250 | 257 |
+| `post_image_links` | 438 | 450 |
+| `post_images` | 495 | 507 |
+| `published_posts` | 40 | 42 |
+| `published_posts_public` | 27 | 29 |
+| `security_events` | 543 | 596 |
+| `surface_content` | 40 | 47 |
+| `surface_publications` | 26 | 32 |
+| `surface_publications_published` | 16 | 20 |
+
+Не сдвинулись, среди прочего: `leads` 1 (впервые среди сохраняемых — с R1), `moderator_accounts` 3,
+`weekly_summaries` 6, `weekly_summaries_max_id` 582, `runtime_settings` 10, `surface_accounts` 3,
+`usage_rates` 26. Уменьшений нет — ни `lowered`, ни `shrank`. Потерь не найдено.
+
+**Допущение.** Окно около 45 часов вместо «сразу после деплоя»: рост того же размера мог скрыть
+потерю (выше: «Сверку снимают сразу после деплоя»). Сверка принята как отложенный акт P-6, а не как
+снимок в минуту деплоя; восстановление не требуется. Акт «после» v4 (пункт 5a очереди реестра) тем
+же заходом не снят.
 
 ## 12. Rollback
 
@@ -1197,7 +1321,7 @@ docker compose --env-file .release.env -f compose.production.yml up -d --force-r
 
 1. В логе шага `Verify public deployment` деплоя витрины — строка
    `site /c/: the path form of a showcase address opens the page`, а не `WARN`.
-2. `curl -s https://ainewsdesk.ru/c/p2-probe/p2probe000000000000000 | grep -c showcaseFeed` → `1`;
+2. `curl -s https://ainewsdesk.ru/c/p2-probe/p2probe000000000000000 | grep -c 'id="showcaseFeed"'` → `1`;
    `curl -sI https://ainewsdesk.ru/c/` → `200`; `curl -sI https://ainewsdesk.ru/` и `/business/` →
    `200` (`03-reg-ru.ru.md` §7, пп. 10–11).
 3. Витрина канала пилота — адрес из диалога «Витрина канала», открытого администратором через

@@ -2,10 +2,13 @@
 
 The plan is a single persistent revision, not a per-week document. One saved
 revision governs every future week until a moderator edits it, so nothing has to
-be re-approved on Monday. It lives under one `runtime_settings` key and is read
-back through `parse_plan()`; while that key is absent the plan is derived from
-`DAILY_TOPICS` / `TOPIC_KEYWORDS`, which keeps a fresh install behaving exactly
-as it did before the plan existed.
+be re-approved on Monday. It lives under one key of its owner's settings and is
+read back through `read_stored_plan()`. While the key is absent, what is in force
+depends on the owner: the administrator's plan is derived from `DAILY_TOPICS` /
+`TOPIC_KEYWORDS`, which keeps a fresh install behaving exactly as it did before
+the plan existed; a moderator's is empty, and the configuration is only their
+template (`moderator-empty-topic-plan-v1`, decision 14). A stored value that
+cannot be read falls back to the configuration for everyone, and says why.
 
 This module deliberately knows nothing about the database or the API: it parses,
 validates and answers questions about a plan, and the service layer owns storage.
@@ -58,6 +61,11 @@ MAX_LABEL_CHARS = 80
 MAX_KEYWORD_CHARS = 60
 
 PLAN_VERSION = 1
+
+# The refusal of a day for an owner whose plan has no topics. The console and the
+# API read the code (`topic_plan_empty`, `app/api/errors.py`); the text is what
+# the release card and the scheduler's outcome carry.
+EMPTY_PLAN_DETAIL = "topic plan is empty: add at least one topic"
 
 
 @dataclass(slots=True)
@@ -158,26 +166,58 @@ def default_plan(settings: "Settings") -> TopicPlan:
     return TopicPlan(topics=topics, schedule=schedule)
 
 
+def empty_plan() -> TopicPlan:
+    """No topics and no schedule: where a moderator's desk starts."""
+    return TopicPlan(topics=[], schedule={})
+
+
 def serialize_plan(plan: TopicPlan) -> str:
     return json.dumps(plan.as_dict(), ensure_ascii=False)
 
 
-def parse_plan(raw: str | None, settings: "Settings") -> TopicPlan:
-    """Read a stored plan, falling back to the default on anything unreadable.
+@dataclass(frozen=True, slots=True)
+class StoredPlan:
+    """What a stored plan yielded: the plan in force, and why it is not the stored one.
 
-    A corrupt row must not take the service down on startup: an unparsable value
-    is treated as "no plan saved yet", which is the safe, previously-working state.
+    `error` is `None` when the value was taken as it is, or when there was no
+    value at all. Otherwise it says, in the console's language, why the value
+    could not be read -- the precedent is `StoredProfile` of the generation
+    profile: a row that stopped validating must not vanish without a trace.
     """
-    if not raw:
-        return default_plan(settings)
+
+    plan: TopicPlan
+    error: str | None = None
+
+
+def read_stored_plan(raw: str | None, settings: "Settings", *, empty_default: bool = False) -> StoredPlan:
+    """Read an owner's stored plan.
+
+    No value (`None`): nothing was saved, and `empty_default` decides what that
+    means -- the empty plan of a moderator, or the configuration of the
+    administrator. A value that cannot be read -- not JSON, not a plan, an
+    empty string -- is not "nothing saved": it falls back to the configuration
+    for every owner, the safe, previously-working state, and the reason comes
+    back with it. Reading it as empty instead would silently turn a moderator's
+    running automation into daily refusals, and the next save would write over
+    a row that could still be repaired.
+    """
+    if raw is None:
+        return StoredPlan(empty_plan() if empty_default else default_plan(settings))
+    if not raw.strip():
+        return StoredPlan(default_plan(settings), error="сохранённый план пуст")
     try:
         payload = json.loads(raw)
-    except (TypeError, json.JSONDecodeError):
-        return default_plan(settings)
+    except (TypeError, json.JSONDecodeError) as exc:
+        return StoredPlan(default_plan(settings), error=f"сохранённый план не читается как JSON: {exc}")
     try:
-        return validate_plan_payload(payload)
-    except ValueError:
-        return default_plan(settings)
+        return StoredPlan(validate_plan_payload(payload))
+    except ValueError as exc:
+        return StoredPlan(default_plan(settings), error=str(exc))
+
+
+def parse_plan(raw: str | None, settings: "Settings", *, empty_default: bool = False) -> TopicPlan:
+    """The plan in force for a stored value; `read_stored_plan()` without the reason."""
+    return read_stored_plan(raw, settings, empty_default=empty_default).plan
 
 
 def _clean_keywords(value: Any, *, slug: str) -> list[str]:

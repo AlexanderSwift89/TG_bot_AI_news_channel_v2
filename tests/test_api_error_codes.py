@@ -42,6 +42,7 @@ from tests import _frontend as fe
         ("showcase not available", 404, "not_found"),
         ("showcase slug must be 3-40 latin letters, digits or hyphens, starting and ending with a letter or a digit", 422, "showcase_slug_invalid"),
         ("surface publication is claimed: a message is being sent to this channel", 409, "publication_claimed"),
+        ("topic plan is empty: add at least one topic", 409, "topic_plan_empty"),
     ],
 )
 def test_status_and_code_come_from_one_table(detail: str, status: int, code: str) -> None:
