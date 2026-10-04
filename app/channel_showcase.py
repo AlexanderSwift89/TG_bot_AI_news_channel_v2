@@ -30,6 +30,13 @@ owner whose account is not active: `public_page` returns `None` for each, and
 the route turns every `None` into the same 404. A paused channel is *not*
 among them: a pause stops sending, and what was sent is still in the channel.
 
+**A page is a week, as on the site** (`channel-showcase-weeks-v1`). The week
+of a material is the site's: a post belongs to the Monday-Sunday week of its
+publication date, a digest to the week it sums up, so a digest stands with
+the posts it is made of even when it went out on the Monday after. The
+channel's weeks are those that hold something: the arrows step between them
+and never land on an empty one, which only its own key can open.
+
 No network anywhere in this module; the methods that touch the database take
 `db.lock` themselves, and the serialisation of a public page runs inside it
 (`resolve_source_links_json` reads `news_normalized`).
@@ -41,9 +48,12 @@ import re
 import secrets
 import sqlite3
 from collections.abc import Callable
+from datetime import UTC, date, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from app.auth_accounts import STATUS_ACTIVE
+from app.calendar_logic import digest_window_dates, week_key_for_date
 from app.config import Settings
 from app.db import Database, synchronized
 from app.material import ENTITY_DIGEST, ENTITY_POST
@@ -75,21 +85,18 @@ TOKEN_BYTES = 16
 # `token_urlsafe(16)`: 16 bytes are 22 characters of the URL-safe alphabet.
 TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{22}$")
 
-PAGE_LIMIT_DEFAULT = 10
-PAGE_LIMIT_MAX = 20
-
 # The two forms of the address (design D2). The page reads both, always.
 ADDRESSING_FRAGMENT = "fragment"
 ADDRESSING_PATH = "path"
 
-# `<moment>|<publication id>`: the keyset of the last item of a page.
-CURSOR_REGEX = r"^[0-9T:.\-]{10,32}\|\d{1,12}$"
+# The Sunday that names a week, as `/api/public/weeks/{week_key}` takes it.
+WEEK_REGEX = r"^\d{4}-\d{2}-\d{2}$"
 # A post's anchor (`<date>-<8 hex of the draft id>`, the `/news` slug) or a
 # digest's (`digest-<week_key>`).
 FOCUS_REGEX = r"^((\d{4}-\d{2}-\d{2}-)?[0-9a-f]{6,32}|digest-\d{4}-\d{2}-\d{2})$"
 _DIGEST_FOCUS = re.compile(r"^digest-(\d{4}-\d{2}-\d{2})$")
 _POST_FOCUS = re.compile(r"^(?:\d{4}-\d{2}-\d{2}-)?([0-9a-f]{6,32})$")
-_CURSOR = re.compile(CURSOR_REGEX)
+_WEEK = re.compile(WEEK_REGEX)
 
 DIGEST_ANCHOR_PREFIX = "digest-"
 
@@ -177,17 +184,32 @@ def showcase_url(
     return f"{url}/{anchor}" if anchor else url
 
 
-def _cursor_of(row: dict[str, Any]) -> str:
-    return f"{row['shown_at']}|{int(row['publication_id'])}"
+def parse_week(value: str | None) -> str | None:
+    """The Sunday a reader asks a week by, or `ValueError` with the site's refusal.
 
+    The same two refusals `/api/public/weeks/{week_key}` gives (`week_key_invalid`
+    in `app/api/errors.py`). The route calls this before it looks the token up,
+    so a 422 says nothing about which tokens exist.
+    """
 
-def _parse_cursor(cursor: str | None) -> tuple[str, int] | None:
-    if cursor is None or cursor == "":
+    if value is None or value == "":
         return None
-    if not _CURSOR.fullmatch(cursor):
-        raise ValueError("showcase cursor is malformed")
-    moment, _, publication_id = cursor.partition("|")
-    return moment, int(publication_id)
+    if not _WEEK.fullmatch(value):
+        raise ValueError("week_key must use YYYY-MM-DD")
+    try:
+        sunday = date.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError("week_key must use YYYY-MM-DD") from exc
+    if sunday.weekday() != 6:
+        raise ValueError("week_key must be a Sunday")
+    return sunday.isoformat()
+
+
+def _iso_day(value: object) -> date | None:
+    try:
+        return date.fromisoformat(str(value)[:10]) if value else None
+    except ValueError:
+        return None
 
 
 _LIVE = f"('{STATE_CLAIMED}', '{STATE_PUBLISHED}')"
@@ -239,6 +261,7 @@ class ChannelShowcaseDesk:
         *,
         default_owner: Callable[[], str | None],
         origin: Callable[[], str],
+        today: Callable[[], date] | None = None,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -247,6 +270,9 @@ class ChannelShowcaseDesk:
         # Where the page lives -- `FRONTEND_BASE_URL`, the reader's site
         # (`SurfaceService.reader_origin`).
         self.origin = origin
+        # The service's local day, which names the current week -- the site's
+        # rule (`/api/public/weeks/current`). A callable so a test can pin it.
+        self.today = today or (lambda: datetime.now(tz=ZoneInfo(settings.timezone)).date())
 
     # -- who has a showcase --------------------------------------------------
 
@@ -426,32 +452,36 @@ class ChannelShowcaseDesk:
         surface_id: str,
         owner: str,
         *,
-        limit: int,
-        after: tuple[str, int] | None = None,
+        publication_ids: list[int] | None = None,
         prefix: str | None = None,
         week_key: str | None = None,
+        limit: int | None = None,
     ) -> list[dict[str, Any]]:
-        """What this channel carries, newest first, as dicts with their anchor."""
+        """What this channel carries, last out first, as dicts with their anchor."""
 
+        if publication_ids is not None and not publication_ids:
+            return []
+        ids = ""
+        params: dict[str, Any] = {
+            "surface_id": surface_id,
+            "owner": owner,
+            "prefix": f"{prefix}%" if prefix else None,
+            "week_key": week_key,
+            "limit": -1 if limit is None else int(limit),
+        }
+        if publication_ids is not None:
+            names = [f":id{index}" for index in range(len(publication_ids))]
+            params.update({name[1:]: int(value) for name, value in zip(names, publication_ids, strict=True)})
+            ids = " AND sp.id IN (" + ", ".join(names) + ")"
         parts = []
         if week_key is None:
-            parts.append(_CARRIED_POSTS + (" AND d.draft_id LIKE :prefix" if prefix else ""))
+            parts.append(_CARRIED_POSTS + ids + (" AND d.draft_id LIKE :prefix" if prefix else ""))
         if prefix is None:
-            parts.append(_CARRIED_DIGESTS + (" AND w.week_key = :week_key" if week_key else ""))
+            parts.append(_CARRIED_DIGESTS + ids + (" AND w.week_key = :week_key" if week_key else ""))
         rows = self.db.conn.execute(
             "SELECT * FROM (" + " UNION ALL ".join(parts) + ") "
-            "WHERE (:after_at IS NULL OR shown_at < :after_at "
-            "OR (shown_at = :after_at AND publication_id < :after_id)) "
             "ORDER BY shown_at DESC, publication_id DESC LIMIT :limit",
-            {
-                "surface_id": surface_id,
-                "owner": owner,
-                "prefix": f"{prefix}%" if prefix else None,
-                "week_key": week_key,
-                "after_at": after[0] if after else None,
-                "after_id": after[1] if after else None,
-                "limit": limit,
-            },
+            params,
         ).fetchall()
         carried = []
         for row in rows:
@@ -478,22 +508,87 @@ class ChannelShowcaseDesk:
             found = self._carried(surface_id, owner, limit=1, prefix=post.group(1))
         return found[0] if found else None
 
+    # -- weeks -----------------------------------------------------------------
+
+    def _day_of(self, row: Any) -> date | None:
+        """The day a material stands under on the week page -- the site's ordering key.
+
+        A digest: its Sunday. A post: its publication date, or, for a row that
+        has none (written before the column existed), the local day the
+        channel got it.
+        """
+
+        if row["entity_kind"] == ENTITY_DIGEST:
+            return _iso_day(row["week_key"])
+        day = _iso_day(row["post_date"])
+        if day is not None:
+            return day
+        try:
+            moment = datetime.fromisoformat(str(row["shown_at"]))
+        except (TypeError, ValueError):
+            return None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        return moment.astimezone(ZoneInfo(self.settings.timezone)).date()
+
+    def _week_of(self, row: Any) -> str | None:
+        day = self._day_of(row)
+        return week_key_for_date(day).isoformat() if day is not None else None
+
+    def _weeks(self, surface_id: str, owner: str) -> dict[str, list[int]]:
+        """Every week this channel carried something in, and what, by publication id.
+
+        Only the keys of the rows are read: the bodies of the one week shown
+        are fetched afterwards, so a channel's whole history is never loaded
+        to draw seven cards.
+        """
+
+        rows = self.db.conn.execute(
+            "SELECT publication_id, entity_kind, post_date, week_key, shown_at FROM ("
+            + _CARRIED_POSTS + " UNION ALL " + _CARRIED_DIGESTS + ")",
+            {"surface_id": surface_id, "owner": owner},
+        ).fetchall()
+        weeks: dict[str, list[int]] = {}
+        for row in rows:
+            week = self._week_of(row)
+            # A row with no day to stand under is on no week, and so on no page.
+            if week is not None:
+                weeks.setdefault(week, []).append(int(row["publication_id"]))
+        return weeks
+
+    def _default_week(self, weeks: list[str], current: str) -> str:
+        """The week a showcase opens on: `/api/public/weeks/current`'s rule.
+
+        The current week if the channel carried something in it; else the
+        latest week before it that has something; else the earliest there is;
+        else the current one, empty.
+        """
+
+        if current in weeks:
+            return current
+        earlier = [week for week in weeks if week < current]
+        if earlier:
+            return earlier[-1]
+        return weeks[0] if weeks else current
+
     @synchronized
     def public_page(
         self,
         token: str,
         *,
         serialize: Callable[[dict[str, Any]], dict[str, Any]],
-        limit: int = PAGE_LIMIT_DEFAULT,
-        cursor: str | None = None,
+        week: str | None = None,
         focus: str | None = None,
     ) -> dict[str, Any] | None:
-        """One page of a showcase, or `None` for everything that is not one.
+        """One week of a showcase, or `None` for everything that is not one.
 
         `serialize` turns a carried row into the public item; it runs here,
         under the lock, because it reads the source links' headlines from the
-        database. `focus` is the anchor of the link the reader followed: that
-        item comes back on its own even when it is not on this page.
+        database. `week` is a Sunday; without it the page is the week of
+        `focus` -- the anchor of the link the reader followed -- when that is
+        still on the showcase, and the default week otherwise. The focused
+        item also comes back on its own, whatever week is shown. The
+        neighbours are the nearest weeks that hold something, as on the site.
         """
 
         if not isinstance(token, str) or not TOKEN_PATTERN.fullmatch(token):
@@ -501,16 +596,33 @@ class ChannelShowcaseDesk:
         head = self.db.showcase_by_token(token)
         if head is None or not self._live(head):
             return None
-        after = _parse_cursor(cursor)
-        bounded = max(1, min(int(limit), PAGE_LIMIT_MAX))
+        requested = parse_week(week)
         surface_id = str(head["surface_id"])
         owner = str(head["owner_account_id"])
-        rows = self._carried(surface_id, owner, limit=bounded + 1, after=after)
-        page = rows[:bounded]
         focused = self._focused(surface_id, owner, focus)
+        weeks = self._weeks(surface_id, owner)
+        keys = sorted(weeks)
+        current = week_key_for_date(self.today()).isoformat()
+        chosen = requested or (self._week_of(focused) if focused is not None else None)
+        if chosen is None:
+            chosen = self._default_week(keys, current)
+        rows = self._carried(surface_id, owner, publication_ids=weeks.get(chosen, []))
+        # The site's order inside a week: the later day first -- the Sunday
+        # digest above the posts it sums up -- then the later message.
+        rows.sort(
+            key=lambda row: (str(self._day_of(row) or ""), str(row["shown_at"]), int(row["publication_id"])),
+            reverse=True,
+        )
+        earlier = [key for key in keys if key < chosen]
+        later = [key for key in keys if key > chosen]
         return {
             "channel": {"title": str(head["title"]), "kind": str(head["kind"]), "slug": str(head["slug"])},
-            "items": [serialize(row) for row in page],
+            "week_key": chosen,
+            "window_start": digest_window_dates(date.fromisoformat(chosen))[0].isoformat(),
+            "window_end": chosen,
+            "is_current": chosen == current,
+            "previous_week_key": earlier[-1] if earlier else None,
+            "next_week_key": later[0] if later else None,
+            "items": [serialize(row) for row in rows],
             "focus": serialize(focused) if focused is not None else None,
-            "next_cursor": _cursor_of(page[-1]) if len(rows) > bounded else None,
         }

@@ -50,7 +50,8 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   `PAGES` в `scripts/build_frontend.py`, словарь `landing.i18n.js` (листовые `data-i18n`, в артефакт
   не выкладывается; ссылка на страницу сайта — с `data-localized-href`), `landing.js` без `app.js`.
   Витрина канала модератора (`channel-showcase-v1`; «витрина» без уточнения — сайт администратора):
-  `app/channel_showcase.py` — годность, токен, адрес, выборка канала (таблица `surface_showcases`);
+  `app/channel_showcase.py` — годность, токен, адрес, выборка канала по неделям сайта
+  (таблица `surface_showcases`; недели и «Поделиться» — `channel-showcase-weeks-v1`);
   страница `app/static/c/` и `channel-showcase.js` без `app.js`, читает обе формы адреса. Ссылку поста
   модератора `build_payload` берёт через внедрённый `showcase_link`. Строку витрины создают первое
   обращение владельца (`GET`/`PATCH /api/surfaces/{id}/showcase`, `POST …/rotate` — `_ensure`) и

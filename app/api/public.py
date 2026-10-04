@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from app.api.deps import get_serializers, get_service, get_settings
 from app.api.serializers import Serializers
 from app.calendar_logic import digest_window_dates, week_key_for_date
-from app.channel_showcase import CURSOR_REGEX, FOCUS_REGEX, PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX
+from app.channel_showcase import FOCUS_REGEX, WEEK_REGEX, parse_week
 from app.config import Settings
 from app.service import AINewsService
 
@@ -280,26 +280,31 @@ def _etag(payload: str) -> str:
 
 
 # The showcase of one moderator channel, as its page reads it
-# (`channel-showcase-v1`). The token is a capability, so everything that is not
-# a showcase -- unknown, malformed or rotated token, a showcase switched off, a
-# deleted or ineligible channel, an owner who is not active -- is one
+# (`channel-showcase-v1`), one week at a time like the site's weeks
+# (`channel-showcase-weeks-v1`). The token is a capability, so everything that
+# is not a showcase -- unknown, malformed or rotated token, a showcase switched
+# off, a deleted or ineligible channel, an owner who is not active -- is one
 # byte-identical 404, and a miss writes nothing: 128 bits are not guessed, and
-# a scanner must not grow the database. The parameters are checked by FastAPI
-# before the lookup, so a 422 says nothing about which tokens exist. The answer
-# is the reader's to keep and revalidate, never a shared cache's; its
-# `X-Robots-Tag` comes from Caddy, which marks all of `/api/*` noindex.
+# a scanner must not grow the database. The parameters are checked before the
+# lookup -- the patterns by FastAPI, the Sunday here -- so a 422 says nothing
+# about which tokens exist. The answer is the reader's to keep and revalidate,
+# never a shared cache's; its `X-Robots-Tag` comes from Caddy, which marks all
+# of `/api/*` noindex.
 @router.get("/api/public/showcases/{token}")
 def public_channel_showcase(
     token: str,
     request: Request,
-    limit: int = Query(PAGE_LIMIT_DEFAULT, ge=1, le=PAGE_LIMIT_MAX),
-    cursor: str | None = Query(None, max_length=48, pattern=CURSOR_REGEX),
+    week: str | None = Query(None, max_length=10, pattern=WEEK_REGEX),
     focus: str | None = Query(None, max_length=48, pattern=FOCUS_REGEX),
     service: AINewsService = Depends(get_service),
     serializers: Serializers = Depends(get_serializers),
 ) -> Response:
+    try:
+        parse_week(week)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     page = service.channel_showcases.public_page(
-        token, limit=limit, cursor=cursor, focus=focus,
+        token, week=week, focus=focus,
         serialize=serializers.serialize_showcase_item,
     )
     if page is None:

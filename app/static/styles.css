@@ -4131,9 +4131,17 @@ aside.card .buttons, aside.card .notice, aside.card .queue-datebar { background:
    under it. */
 .showcase-page .topbar { position: static; margin: 0; padding: 0 0 16px; box-shadow: none; }
 .showcase-main { display: grid; gap: 20px; padding-top: 20px; min-width: 0; }
-/* The channel heads the page; a rule under it sets it apart from the first
-   card, whose headline is nearly as large. */
-.showcase-head { display: grid; gap: 6px; min-width: 0; padding-bottom: 16px; border-bottom: 1px solid var(--border-strong); }
+/* The channel heads the page, the site's week bar under it
+   (channel-showcase-weeks-v1): the bar's rule sets both apart from the first
+   card, so the head draws none of its own, and the grid's gap stands for
+   the bar's margin. On a phone the arrows are the site's 44 px circles. */
+.showcase-head { display: grid; gap: 6px; min-width: 0; }
+.showcase-page .week-nav { margin-bottom: 0; }
+/* The column is narrower than the site's card: the dates break in two even
+   halves rather than leave the year alone on a line. */
+.showcase-page .week-range { text-wrap: balance; }
+#showcasePrevWeek:hover:not(:disabled) .week-nav-icon { transform: translateX(-2px); }
+#showcaseNextWeek:hover:not(:disabled) .week-nav-icon { transform: translateX(2px); }
 .showcase-title {
   margin: 0;
   font-family: "Source Serif 4", Georgia, serif;
@@ -4149,13 +4157,11 @@ aside.card .buttons, aside.card .notice, aside.card .queue-datebar { background:
 .showcase-page .archive-item.is-shared-target { outline-offset: 4px; }
 .showcase-page .post-text { font-size: 17px; overflow-wrap: anywhere; }
 .showcase-page .sources a { overflow-wrap: anywhere; }
-/* «Показать ещё» and «Попробовать ещё раз»: the whole row under the thumb on
-   a phone, 44 px tall; beside the text from a tablet up. */
-.showcase-page .showcase-more,
+/* «Попробовать ещё раз»: the whole row under the thumb on a phone, 44 px
+   tall; beside the text from a tablet up. */
 .showcase-page .showcase-retry { width: 100%; min-height: 44px; justify-content: center; }
 @media (min-width: 681px) {
   .showcase-page .container { padding-top: 28px; }
-  .showcase-page .showcase-more,
   .showcase-page .showcase-retry { width: auto; justify-self: start; }
   .showcase-page .post-text { font-size: 19px; }
 }

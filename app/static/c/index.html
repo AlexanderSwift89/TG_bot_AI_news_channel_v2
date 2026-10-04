@@ -6,12 +6,15 @@
   <meta name="theme-color" content="#f4f1ea" />
   <meta name="color-scheme" content="light" />
   <!-- A channel showcase (channel-showcase-v1): what went out in one moderator
-       channel, read by a link whose token is the capability to read it. The
-       page hands that address to nobody (design D8): no indexing (this meta,
-       and the header of c/.htaccess), no Referer to anything it loads or links
-       to, no canonical, hreflang, og:url or structured data, no line in
-       sitemap.xml. robots.txt stays open: a crawler kept out would never read
-       the noindex. Russian only in v1. -->
+       channel, week by week, read by a link whose token is the capability to
+       read it. The page hands that address to no third party (design D8): no
+       indexing (this meta, and the header of c/.htaccess), no Referer to
+       anything it loads or links to, no canonical, hreflang, og:url or
+       structured data, no line in sitemap.xml. robots.txt stays open: a
+       crawler kept out would never read the noindex. «Поделиться» gives the
+       link only to the reader -- the device's share sheet or the clipboard,
+       never a sharing service's address (channel-showcase-weeks-v1, D4).
+       Russian only in v1. -->
   <meta name="robots" content="noindex, nofollow" />
   <meta name="referrer" content="no-referrer" />
   <title>Витрина канала — AI News Desk</title>
@@ -56,16 +59,37 @@
         <h1 class="showcase-title" id="showcaseTitle">Витрина канала</h1>
         <p class="meta showcase-kind" id="showcaseKind" hidden></p>
       </div>
+      <!-- One week at a time, as on the site (channel-showcase-weeks-v1; guide
+           §11.1): the site's week bar, its arrows stepping over the weeks the
+           channel carried nothing in. Hidden until the first week arrives. -->
+      <nav class="week-nav showcase-week-nav" id="showcaseWeekNav" aria-label="Навигация по неделям" hidden>
+        <button class="btn" id="showcasePrevWeek" type="button" aria-label="Предыдущая неделя" disabled>
+          <span class="week-nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" fill="none">
+              <path d="M10.5 3.5 6 8l4.5 4.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </span>
+          <span class="week-nav-label">Предыдущая</span>
+        </button>
+        <div class="week-nav-copy">
+          <p class="week-heading" id="showcaseWeekTitle">Текущая неделя</p>
+          <h2 class="week-range" id="showcaseWeekRange" tabindex="-1"></h2>
+        </div>
+        <button class="btn" id="showcaseNextWeek" type="button" aria-label="Следующая неделя" disabled>
+          <span class="week-nav-label">Следующая</span>
+          <span class="week-nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" fill="none">
+              <path d="m5.5 3.5 4.5 4.5-4.5 4.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </span>
+        </button>
+      </nav>
       <!-- Closed is `hidden` (guide §11); `.showcase-page [hidden]` in
            styles.css makes the attribute win over the author `display`. -->
       <p class="notice showcase-status" id="showcaseStatus" role="status" aria-live="polite">Загружаем публикации канала…</p>
       <noscript><p class="notice">Витрине канала нужен JavaScript: публикации загружаются после открытия страницы.</p></noscript>
       <button class="btn showcase-retry" id="showcaseRetry" type="button" hidden>Попробовать ещё раз</button>
-      <section class="archive-list showcase-focus" id="showcaseFocus" aria-labelledby="showcaseFocusLabel" hidden>
-        <p class="label" id="showcaseFocusLabel">Публикация по ссылке</p>
-      </section>
-      <section class="archive-list showcase-feed" id="showcaseFeed" aria-labelledby="showcaseTitle" aria-busy="true" tabindex="-1"></section>
-      <button class="btn showcase-more" id="showcaseMore" type="button" hidden>Показать ещё</button>
+      <section class="archive-list showcase-feed" id="showcaseFeed" aria-labelledby="showcaseWeekRange" aria-busy="true" tabindex="-1"></section>
     </main>
   </div>
   <!-- A notice, not a consent gate, above the footer like on every public page
@@ -82,6 +106,8 @@
       <a href="/privacy/">Политика конфиденциальности</a>
     </nav>
   </footer>
+  <!-- «Поделиться» answers here: «Ссылка скопирована» or why not (guide §7.9). -->
+  <div class="toast-region" id="showcaseToast" aria-live="polite" aria-atomic="true"></div>
   <script src="/channel-showcase.js"></script>
 </body>
 </html>
