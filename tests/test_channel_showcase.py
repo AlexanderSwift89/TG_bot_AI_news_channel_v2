@@ -3,8 +3,8 @@
 A channel showcase is the public page of one moderator channel in MAX or
 Telegram: what went out in *that* channel, found by a capability token
 (decision 15). These are the desk's rules -- who has a showcase, what its
-address is, what it shows and when it is not there -- without HTTP; the
-routes have their own files.
+address is, what it shows week by week (`channel-showcase-weeks-v1`) and when
+it is not there -- without HTTP; the routes have their own files.
 
 Nothing here reaches a network: channels are published through
 `LocalPublisher` or written into `surface_publications` directly.
@@ -13,6 +13,7 @@ Nothing here reaches a network: channels are published through
 from __future__ import annotations
 
 import threading
+from datetime import date
 
 import pytest
 
@@ -22,10 +23,10 @@ from app.channel_showcase import (
     ADDRESSING_FRAGMENT,
     ADDRESSING_PATH,
     NOT_AVAILABLE,
-    PAGE_LIMIT_MAX,
     SLUG_REFUSAL,
     TOKEN_PATTERN,
     new_token,
+    parse_week,
     showcase_url,
     transliterate_slug,
     validate_slug,
@@ -35,6 +36,8 @@ from app.surface_service import publication_slug
 
 POST_DATE = "2026-09-14"
 WEEK_KEY = "2026-09-20"
+# A Thursday of the week `WEEK_KEY` names: the service's local day in these tests.
+TODAY = date(2026, 9, 17)
 
 
 def _item(row: dict) -> dict:
@@ -85,6 +88,7 @@ def _surface(service: AINewsService, *, kind: str, title: str, owner: str | None
 @pytest.fixture()
 def channels(surface_service: AINewsService, moderator_id: str) -> dict[str, str]:
     admin = str(surface_service.admin_account_id)
+    surface_service.channel_showcases.today = lambda: TODAY
     return {
         "their_max": _surface(
             surface_service, kind="max", title="Новости ИИ", owner=moderator_id,
@@ -108,7 +112,7 @@ def channels(surface_service: AINewsService, moderator_id: str) -> dict[str, str
 def _approved(service: AINewsService, sample_raw_items, owner: str | None, post_date: str = POST_DATE) -> str:
     draft = service.ingest_and_prepare(sample_raw_items, scheduled_post_date=post_date, owner_account_id=owner)
     service.moderate(
-        draft.draft_id, request_id=f"approve-{post_date}-{owner or 'admin'}", action="approve",
+        draft.draft_id, request_id=f"approve-{draft.draft_id}", action="approve",
         actor="moderator:editor.two",
     )
     return draft.draft_id
@@ -258,7 +262,11 @@ def test_a_showcase_lists_only_what_its_channel_carried(
     assert page["items"] == [
         {"anchor": publication_slug(POST_DATE, theirs), "kind": "post", "key": theirs}
     ]
-    assert page["next_cursor"] is None and page["focus"] is None
+    assert page["focus"] is None
+    # The week of the post's date, the current one: Monday to Sunday.
+    assert (page["week_key"], page["window_start"], page["window_end"]) == (WEEK_KEY, POST_DATE, WEEK_KEY)
+    assert page["is_current"] is True
+    assert page["previous_week_key"] is None and page["next_week_key"] is None
     assert _page(surface_service, telegram_token)["items"] == []
 
 
@@ -304,6 +312,8 @@ def test_a_digest_is_shown_with_its_week_as_the_anchor(
     assert page["items"] == [{"anchor": f"digest-{WEEK_KEY}", "kind": "digest", "key": digest_key}]
     assert page["focus"] == page["items"][0]
     assert post not in {item["key"] for item in page["items"]}
+    # Sent today, weeks after its Sunday, it stays on the week it sums up.
+    assert page["week_key"] == WEEK_KEY
 
 
 @pytest.mark.parametrize("step", ["reject", "reopen", "regenerate"])
@@ -345,45 +355,161 @@ def test_a_rejected_reopened_or_regenerated_digest_leaves_the_showcase(
     assert surface_service.surfaces.has_live_publication("digest", digest_key)
 
 
-def test_pages_run_newest_first_and_a_focus_is_found_beyond_the_first(
+def _weekly_channel(service: AINewsService, sample_raw_items, surface_id: str, owner: str) -> dict[str, str]:
+    """Posts in three weeks with an empty one between: 09-06, (09-13), 09-20."""
+
+    days = {"early": "2026-09-01", "monday": "2026-09-14", "wednesday": "2026-09-16"}
+    drafts = {name: _approved(service, sample_raw_items, owner, day) for name, day in days.items()}
+    for name, moment in (
+        ("early", "2026-09-01T07:00:00"), ("monday", "2026-09-14T07:00:00"), ("wednesday", "2026-09-16T07:00:00"),
+    ):
+        _carry(service, surface_id, drafts[name], at=moment)
+    return drafts
+
+
+def _keys(page: dict) -> list[str]:
+    return [item["key"] for item in page["items"]]
+
+
+def test_a_page_is_one_week_and_the_arrows_skip_the_empty_ones(
     surface_service: AINewsService, sample_raw_items, channels, moderator_id: str
 ) -> None:
-    drafts = [
-        _approved(surface_service, sample_raw_items, moderator_id, day)
-        for day in ("2026-09-14", "2026-09-15", "2026-09-16")
-    ]
+    """The site's weeks (`/api/public/weeks/*`): Monday to Sunday by the
+    material's date, the current week first, the neighbours the nearest weeks
+    that hold something."""
+
+    drafts = _weekly_channel(surface_service, sample_raw_items, channels["their_max"], moderator_id)
     token = _token(surface_service, channels["their_max"])
-    # The same moment twice: the publication id breaks the tie, so no item is
-    # repeated or skipped across the page boundary.
-    for draft_id, moment in zip(
-        drafts, ("2026-09-14T09:00:00", "2026-09-16T09:00:00", "2026-09-16T09:00:00"), strict=True
-    ):
-        _carry(surface_service, channels["their_max"], draft_id, at=moment)
 
-    first = _page(surface_service, token, limit=2)
-    second = _page(surface_service, token, limit=2, cursor=first["next_cursor"])
+    current = _page(surface_service, token)
+    assert current["week_key"] == WEEK_KEY and current["is_current"] is True
+    assert _keys(current) == [drafts["wednesday"], drafts["monday"]]
+    assert current["previous_week_key"] == "2026-09-06", "the empty week 09-13 is stepped over"
+    assert current["next_week_key"] is None
 
-    assert [item["key"] for item in first["items"]] == [drafts[2], drafts[1]]
-    assert first["next_cursor"] == f"2026-09-16T09:00:00|{_publication_id(surface_service, drafts[1])}"
-    assert [item["key"] for item in second["items"]] == [drafts[0]]
-    assert second["next_cursor"] is None
+    earlier = _page(surface_service, token, week="2026-09-06")
+    assert _keys(earlier) == [drafts["early"]]
+    assert (earlier["window_start"], earlier["window_end"]) == ("2026-08-31", "2026-09-06")
+    assert earlier["is_current"] is False
+    assert (earlier["previous_week_key"], earlier["next_week_key"]) == (None, WEEK_KEY)
 
+    # An empty week opens only by its own key, and knows its neighbours.
+    empty = _page(surface_service, token, week="2026-09-13")
+    assert empty["items"] == [] and empty["week_key"] == "2026-09-13"
+    assert (empty["previous_week_key"], empty["next_week_key"]) == ("2026-09-06", WEEK_KEY)
+
+
+def test_the_link_opens_the_week_of_its_post(
+    surface_service: AINewsService, sample_raw_items, channels, moderator_id: str
+) -> None:
+    drafts = _weekly_channel(surface_service, sample_raw_items, channels["their_max"], moderator_id)
+    token = _token(surface_service, channels["their_max"])
     # The anchor of the oldest post, as its message carried it -- and a day
-    # moved since: the id prefix alone finds it.
-    focused = _page(surface_service, token, limit=1, focus=publication_slug("2026-09-01", drafts[0]))
-    assert [item["key"] for item in focused["items"]] == [drafts[2]]
-    assert focused["focus"]["key"] == drafts[0]
-    assert _page(surface_service, token, focus="2026-09-14-ffffffff")["focus"] is None
-    # A page is never longer than the ceiling, whatever the caller asks for.
-    assert len(_page(surface_service, token, limit=500)["items"]) == 3 <= PAGE_LIMIT_MAX
+    # moved since: the id prefix alone finds it, and its week is its own.
+    anchor = publication_slug("2026-08-20", drafts["early"])
+
+    linked = _page(surface_service, token, focus=anchor)
+    assert linked["week_key"] == "2026-09-06"
+    assert _keys(linked) == [drafts["early"]]
+    assert linked["focus"]["key"] == drafts["early"]
+
+    # A week asked for by its key wins; the focused item still comes back.
+    asked = _page(surface_service, token, week=WEEK_KEY, focus=anchor)
+    assert asked["week_key"] == WEEK_KEY and asked["focus"]["key"] == drafts["early"]
+
+    # A link to what is no longer there opens the default week.
+    gone = _page(surface_service, token, focus="2026-09-14-ffffffff")
+    assert gone["focus"] is None and gone["week_key"] == WEEK_KEY
 
 
-def _publication_id(service: AINewsService, draft_id: str) -> int:
-    return int(
-        service.db.conn.execute(
-            "SELECT id FROM surface_publications WHERE entity_key = ?", (draft_id,)
-        ).fetchone()[0]
+@pytest.mark.parametrize(
+    ("today", "opens"),
+    [
+        (date(2026, 9, 30), WEEK_KEY),  # a current week with nothing: the latest before it
+        (date(2026, 8, 12), "2026-09-06"),  # nothing before today: the earliest there is
+    ],
+)
+def test_the_default_week_follows_the_sites_rule(
+    surface_service: AINewsService, sample_raw_items, channels, moderator_id: str, today: date, opens: str
+) -> None:
+    _weekly_channel(surface_service, sample_raw_items, channels["their_max"], moderator_id)
+    token = _token(surface_service, channels["their_max"])
+    surface_service.channel_showcases.today = lambda: today
+
+    page = _page(surface_service, token)
+
+    assert page["week_key"] == opens and page["is_current"] is False
+
+
+def test_a_channel_with_nothing_opens_the_current_week_empty(surface_service: AINewsService, channels) -> None:
+    page = _page(surface_service, _token(surface_service, channels["their_max"]))
+
+    assert page["items"] == [] and page["week_key"] == WEEK_KEY and page["is_current"] is True
+    assert page["previous_week_key"] is None and page["next_week_key"] is None
+
+
+def test_inside_a_week_the_later_day_and_the_later_message_come_first(
+    surface_service: AINewsService, sample_raw_items, channels, moderator_id: str
+) -> None:
+    """A digest sent on the Monday after stays above the posts it sums up; two
+    posts of one day run by when the channel got them, the publication id
+    breaking a tie."""
+
+    first, second, third = (
+        _approved(surface_service, sample_raw_items, moderator_id, "2026-09-16") for _ in range(3)
     )
+    monday = _approved(surface_service, sample_raw_items, moderator_id, "2026-09-14")
+    surface_service.build_weekly_digest(WEEK_KEY, ["2026-09-14"], owner_account_id=moderator_id)
+    digest_key = surface_service.digest_key(WEEK_KEY, moderator_id)
+    surface_service.moderate_weekly_digest(
+        WEEK_KEY, "approve-their-digest", "approve", "moderator:editor.two", owner_account_id=moderator_id,
+    )
+    surface_id = channels["their_max"]
+    _carry(surface_service, surface_id, digest_key, at="2026-09-21T07:00:00", kind="digest")
+    _carry(surface_service, surface_id, monday, at="2026-09-14T07:00:00")
+    _carry(surface_service, surface_id, second, at="2026-09-16T09:00:00")
+    _carry(surface_service, surface_id, first, at="2026-09-16T07:00:00")
+    _carry(surface_service, surface_id, third, at="2026-09-16T09:00:00")
+
+    page = _page(surface_service, _token(surface_service, surface_id))
+
+    assert page["week_key"] == WEEK_KEY
+    assert _keys(page) == [digest_key, third, second, first, monday]
+
+
+def test_a_post_without_a_date_stands_under_the_local_day_it_went_out(
+    surface_service: AINewsService, sample_raw_items, channels, moderator_id: str
+) -> None:
+    """A row written before `scheduled_post_date` existed: 22:30 UTC on Sunday
+    is 01:30 on Monday in Moscow, the next week."""
+
+    draft = _approved(surface_service, sample_raw_items, moderator_id, POST_DATE)
+    with surface_service.db.lock:
+        surface_service.db.conn.execute(
+            "UPDATE post_drafts SET scheduled_post_date = NULL WHERE draft_id = ?", (draft,)
+        )
+        surface_service.db.conn.commit()
+    _carry(surface_service, channels["their_max"], draft, at="2026-09-20T22:30:00")
+
+    page = _page(surface_service, _token(surface_service, channels["their_max"]))
+
+    assert page["week_key"] == "2026-09-27" and _keys(page) == [draft]
+
+
+@pytest.mark.parametrize(
+    ("value", "refusal"),
+    [
+        ("2026-09-21", "week_key must be a Sunday"),
+        ("2026-02-30", "week_key must use YYYY-MM-DD"),
+        ("20260920", "week_key must use YYYY-MM-DD"),
+        ("2026-W38-7", "week_key must use YYYY-MM-DD"),
+    ],
+)
+def test_a_week_is_a_sunday_or_a_refusal(value: str, refusal: str) -> None:
+    with pytest.raises(ValueError, match=f"^{refusal}$"):
+        parse_week(value)
+    assert parse_week(WEEK_KEY) == WEEK_KEY
+    assert parse_week(None) is None and parse_week("") is None
 
 
 def test_a_crossed_row_and_an_unapproved_post_are_not_shown(
@@ -486,10 +612,10 @@ def test_a_paused_channel_keeps_its_showcase(surface_service: AINewsService, cha
     assert _page(surface_service, token) is not None
 
 
-def test_a_malformed_cursor_or_focus_is_refused(surface_service: AINewsService, channels) -> None:
+def test_a_malformed_week_or_focus_is_refused(surface_service: AINewsService, channels) -> None:
     token = _token(surface_service, channels["their_max"])
-    with pytest.raises(ValueError, match="cursor"):
-        _page(surface_service, token, cursor="yesterday")
+    with pytest.raises(ValueError, match="week_key"):
+        _page(surface_service, token, week="yesterday")
     with pytest.raises(ValueError, match="focus"):
         _page(surface_service, token, focus="not-an-anchor")
 

@@ -4,10 +4,13 @@ Anonymous by nature -- a reader who followed a link in MAX has no session --
 and therefore guarded by what the design asks of a capability (channel-showcase-v1,
 D4, D8): one byte-identical 404 for everything that is not a showcase, no
 journal row per miss, parameters checked before the lookup, a cache that stays
-with the reader, and nothing internal in the answer.
+with the reader, and nothing internal in the answer. A page is one week, as
+on the site (`channel-showcase-weeks-v1`).
 """
 
 from __future__ import annotations
+
+from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
@@ -20,8 +23,13 @@ from app.service import AINewsService
 from app.surface_service import publication_slug
 
 POST_DATE = "2026-09-14"
+WEEK_KEY = "2026-09-20"
 
-SHOWCASE_PAGE = {"channel": "dict", "focus": "dict|null", "items": "list", "next_cursor": "str|null"}
+SHOWCASE_PAGE = {
+    "channel": "dict", "focus": "dict|null", "items": "list",
+    "week_key": "str", "window_start": "str", "window_end": "str", "is_current": "bool",
+    "previous_week_key": "str|null", "next_week_key": "str|null",
+}
 SHOWCASE_CHANNEL = {"kind": "str", "slug": "str", "title": "str"}
 SHOWCASE_ITEM = {
     "anchor": "str", "body_ru": "str", "generated_by": "str", "image_url": "str|null",
@@ -83,6 +91,8 @@ def client(surface_service: AINewsService) -> TestClient:
 
 @pytest.fixture()
 def their_max(surface_service: AINewsService, moderator_id: str) -> str:
+    # A Thursday of the post's week: the service's local day here.
+    surface_service.channel_showcases.today = lambda: date(2026, 9, 17)
     account = surface_service.surfaces.save_account(
         surface_id=None, kind="max", title="Новости ИИ", enabled=True,
         config={"chat_id": "-70987654321098"}, secrets={"bot_token": "a-token"},
@@ -130,7 +140,10 @@ def test_a_reader_gets_the_channel_and_its_posts_without_internals(
     # A stored cover is an absolute address on the API origin: the page lives
     # on another host.
     assert item["image_url"].startswith("https://api.test/api/images/")
-    assert body["focus"] is None and body["next_cursor"] is None
+    assert body["focus"] is None
+    assert (body["week_key"], body["window_start"], body["window_end"]) == (WEEK_KEY, POST_DATE, WEEK_KEY)
+    assert body["is_current"] is True
+    assert body["previous_week_key"] is None and body["next_week_key"] is None
     for key in FORBIDDEN_KEYS:
         assert key not in body and key not in item and key not in body["channel"]
     assert token not in response.text
@@ -143,9 +156,27 @@ def test_the_page_asks_for_the_post_its_link_named(
     token = _token(surface_service, their_max)
     anchor = publication_slug(POST_DATE, published)
 
-    body = client.get(f"/api/public/showcases/{token}", params={"focus": anchor, "limit": 1}).json()
+    body = client.get(f"/api/public/showcases/{token}", params={"focus": anchor}).json()
 
     assert body["focus"]["anchor"] == anchor
+    assert body["week_key"] == WEEK_KEY
+
+
+def test_a_week_is_asked_for_by_its_sunday(
+    client: TestClient, surface_service: AINewsService, their_max: str, published: str
+) -> None:
+    token = _token(surface_service, their_max)
+
+    earlier = client.get(f"/api/public/showcases/{token}", params={"week": "2026-09-13"})
+
+    assert earlier.status_code == 200, earlier.text
+    body = earlier.json()
+    assert body["week_key"] == "2026-09-13" and body["items"] == []
+    assert body["previous_week_key"] is None and body["next_week_key"] == WEEK_KEY
+    # A parameter of the paged page before weeks is ignored, not refused: an
+    # old copy of the page in a reader's cache still gets an answer.
+    legacy = client.get(f"/api/public/showcases/{token}", params={"limit": 10, "cursor": "x"})
+    assert legacy.status_code == 200 and legacy.json()["week_key"] == WEEK_KEY
 
 
 def test_the_cache_stays_with_the_reader_and_revalidates(
@@ -209,18 +240,22 @@ def test_everything_that_is_not_a_showcase_is_the_same_404(
 
 @pytest.mark.parametrize(
     "params",
-    [{"limit": 21}, {"limit": 0}, {"cursor": "yesterday"}, {"cursor": "2026-09-14T09:00:00|x"}, {"focus": "<script>"}],
+    [
+        {"week": "yesterday"}, {"week": "2026-09-21"}, {"week": "2026-02-30"}, {"week": "2026-09-200"},
+        {"focus": "<script>"},
+    ],
 )
 def test_parameters_are_checked_before_the_lookup(
     client: TestClient, surface_service: AINewsService, their_max: str, params: dict
 ) -> None:
     """A 422 for a known token and for an unknown one alike, so the parameters
-    are not an oracle of which tokens exist."""
+    are not an oracle of which tokens exist: a week that is no Sunday too."""
 
     known = _token(surface_service, their_max)
-    for token in (known, new_token()):
-        response = client.get(f"/api/public/showcases/{token}", params=params)
-        assert response.status_code == 422, (token, response.text)
+    answers = [client.get(f"/api/public/showcases/{token}", params=params) for token in (known, new_token())]
+    for response in answers:
+        assert response.status_code == 422, response.text
+    assert answers[0].content == answers[1].content
 
 
 def test_an_anonymous_reader_with_no_origin_is_served(
