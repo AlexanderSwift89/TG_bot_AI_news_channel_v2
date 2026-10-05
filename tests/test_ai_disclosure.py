@@ -217,6 +217,27 @@ def test_a_material_no_model_touched_ends_with_the_link(
     assert "<i>" not in text
 
 
+def test_a_digest_message_ends_with_the_disclosure_too(
+    surface_service: AINewsService, telegram_surface: str, max_surface: str, sample_raw_items
+) -> None:
+    """The Sunday digest goes to the channels through the same payload as a post."""
+
+    week_key = _published_digest(surface_service, sample_raw_items)
+    _provenance(surface_service, "weekly_summaries", "digest_id", week_key, "gigachat", "yandexart")
+    telegram = TelegramPublisher(secrets={"bot_token": "1:AA"}, config={"chat_id": "@channel"})
+
+    for surface_id in (telegram_surface, max_surface):
+        payload = surface_service.surfaces.build_payload(
+            surface_service.surfaces.account(surface_id), "digest", week_key
+        )
+        assert payload.image_absolute_url, "the digest's cover goes out with the message"
+        assert payload.credit == TEXT_AND_COVER
+        text = telegram.render(payload).text
+        assert text.endswith(f"</a>\n<i>{TEXT_AND_COVER}</i>")
+        for name in MODEL_NAMES:
+            assert name not in text
+
+
 def test_the_dzen_item_ends_with_the_disclosure_and_names_no_model(
     surface_service: AINewsService, approved_draft
 ) -> None:
