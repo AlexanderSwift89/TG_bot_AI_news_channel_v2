@@ -187,10 +187,14 @@ def publication_page(
         metadata = {}
 
     cover = service.surfaces.absolute_image_url(row["image_url"])
-    from app.content_generation import generated_by_label
+    from app.ai_disclosure import ai_disclosure_ru
 
-    credit = generated_by_label(
-        str(metadata.get("content_provider") or ""), str(metadata.get("image_provider") or "")
+    # The page is the reader's copy of a channel's message, and ends the way
+    # the message does: with the AI disclosure, never the model names.
+    credit = ai_disclosure_ru(
+        str(metadata.get("content_provider") or ""),
+        str(metadata.get("image_provider") or ""),
+        has_cover=bool(cover),
     )
     page = _PAGE.format(
         title=html.escape(title),
@@ -248,7 +252,7 @@ def digest_page(
     if row is None:
         raise HTTPException(status_code=404, detail="digest is not available")
 
-    from app.content_generation import generated_by_label
+    from app.ai_disclosure import ai_disclosure_ru
     from app.surfaces.dzen import body_to_html, sources_to_html
 
     body = str(row["body_ru"] or "")
@@ -275,9 +279,10 @@ def digest_page(
         body=body_to_html(body),
         sources=sources_to_html(links if isinstance(links, list) else []),
         credit=html.escape(
-            generated_by_label(
+            ai_disclosure_ru(
                 str(metadata.get("content_provider") or ""),
                 str(metadata.get("image_provider") or ""),
+                has_cover=bool(cover),
             )
         ),
     )

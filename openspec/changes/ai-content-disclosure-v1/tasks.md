@@ -13,7 +13,7 @@
       `ai_disclosure` публичного API, карточки сайта и витрины канала. Проверка:
       `tests/test_ai_disclosure.py`, `tests/test_channel_showcase_page.py`; рендер мессенджера с
       раскрытием и предел подписи Telegram — `tests/test_messenger_render.py`.
-- [ ] T3. `app/ai_disclosure.py` (правило D1, формулировки D2); `build_payload` кладёт строку
+- [x] T3. `app/ai_disclosure.py` (правило D1, формулировки D2); `build_payload` кладёт строку
       раскрытия в `credit` (D4); подвал страниц `/news/{slug}` и `/digest/{key}`. Проверка:
       `tests/test_ai_disclosure.py`, `tests/test_messenger_render.py`, `tests/test_dzen_feed.py`,
       `tests/test_public_material_page.py`.

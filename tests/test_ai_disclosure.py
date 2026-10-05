@@ -108,7 +108,6 @@ def _client(service: AINewsService) -> TestClient:
 # --- the rule and the words ------------------------------------------------------
 
 
-@PENDING
 @pytest.mark.parametrize(
     ("content", "image", "has_cover", "kind"),
     [
@@ -134,7 +133,6 @@ def test_the_kind_follows_what_a_model_made(content, image, has_cover, kind) -> 
     assert ai_disclosure_kind(content, image, has_cover=has_cover) == kind
 
 
-@PENDING
 def test_the_line_is_the_owners_wording() -> None:
     from app.ai_disclosure import AI_DISCLOSURE_RU, ai_disclosure_ru
 
@@ -150,7 +148,6 @@ def test_the_line_is_the_owners_wording() -> None:
 # --- the message in MAX and Telegram, the Dzen item ----------------------------------
 
 
-@PENDING
 def test_a_message_ends_with_the_disclosure_and_names_no_model(
     surface_service: AINewsService, telegram_surface: str, max_surface: str, approved_draft
 ) -> None:
@@ -170,7 +167,6 @@ def test_a_message_ends_with_the_disclosure_and_names_no_model(
             assert name not in text
 
 
-@PENDING
 def test_a_message_without_a_cover_says_only_the_text_was_prepared_with_ai(
     surface_service: AINewsService, telegram_surface: str, approved_draft
 ) -> None:
@@ -187,7 +183,6 @@ def test_a_message_without_a_cover_says_only_the_text_was_prepared_with_ai(
     assert payload.credit == TEXT_ONLY
 
 
-@PENDING
 def test_a_local_cover_is_not_called_the_work_of_ai(
     surface_service: AINewsService, telegram_surface: str, approved_draft
 ) -> None:
@@ -196,7 +191,6 @@ def test_a_local_cover_is_not_called_the_work_of_ai(
     assert _payload(surface_service, telegram_surface, approved_draft.draft_id).credit == TEXT_ONLY
 
 
-@PENDING
 def test_a_template_text_under_a_model_cover_names_only_the_cover(
     surface_service: AINewsService, telegram_surface: str, approved_draft
 ) -> None:
@@ -205,7 +199,6 @@ def test_a_template_text_under_a_model_cover_names_only_the_cover(
     assert _payload(surface_service, telegram_surface, approved_draft.draft_id).credit == COVER_ONLY
 
 
-@PENDING
 def test_a_record_without_provenance_counts_as_made_by_a_model(
     surface_service: AINewsService, telegram_surface: str, approved_draft
 ) -> None:
@@ -214,7 +207,6 @@ def test_a_record_without_provenance_counts_as_made_by_a_model(
     assert _payload(surface_service, telegram_surface, approved_draft.draft_id).credit == TEXT_AND_COVER
 
 
-@PENDING
 def test_a_material_no_model_touched_ends_with_the_link(
     surface_service: AINewsService, telegram_surface: str, approved_draft
 ) -> None:
@@ -229,7 +221,6 @@ def test_a_material_no_model_touched_ends_with_the_link(
     assert "<i>" not in text
 
 
-@PENDING
 def test_the_dzen_item_ends_with_the_disclosure_and_names_no_model(
     surface_service: AINewsService, approved_draft
 ) -> None:
@@ -251,7 +242,6 @@ def test_the_dzen_item_ends_with_the_disclosure_and_names_no_model(
 # --- the pages a channel links to ------------------------------------------------
 
 
-@PENDING
 def test_the_material_page_ends_with_the_disclosure(
     surface_service: AINewsService, sample_raw_items
 ) -> None:
@@ -266,7 +256,6 @@ def test_the_material_page_ends_with_the_disclosure(
         assert name not in page.text
 
 
-@PENDING
 def test_the_digest_page_ends_with_the_disclosure(
     surface_service: AINewsService, sample_raw_items
 ) -> None:

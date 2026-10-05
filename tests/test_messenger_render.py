@@ -13,6 +13,10 @@ from app.surfaces.base import MESSENGER_BODY_LIMIT, SurfaceError, SurfacePayload
 from app.surfaces.max import MaxPublisher
 from app.surfaces.telegram import TelegramPublisher
 
+# What `build_payload` puts into `credit` for a model's text under a model's
+# cover (`app/ai_disclosure.py`; the rule is pinned in `test_ai_disclosure.py`).
+DISCLOSURE = "Текст и обложка подготовлены с помощью ИИ и могут содержать неточности"
+
 
 def _payload(body: str, **overrides) -> SurfacePayload:
     values = dict(
@@ -30,7 +34,7 @@ def _payload(body: str, **overrides) -> SurfacePayload:
         public_url="https://ainewsdesk.ru/?week=2026-09-13#post-42",
         topic="llm_and_agents",
         topic_label="LLM и агенты",
-        credit="DeepSeek/Alice AI ART",
+        credit=DISCLOSURE,
         published_at="2026-09-07T09:00:00",
         site_host="ainewsdesk.ru",
     )
@@ -60,7 +64,7 @@ def test_the_post_is_headline_theses_and_a_link_to_the_site(telegram: TelegramPu
         '<a href="https://ainewsdesk.ru/?week=2026-09-13#post-42">Читать на ainewsdesk.ru</a>'
         in rendered.text
     )
-    assert rendered.text.endswith("<i>DeepSeek/Alice AI ART</i>")
+    assert rendered.text.endswith(f"<i>{DISCLOSURE}</i>")
 
 
 def test_the_site_link_falls_back_when_no_host_is_configured(telegram: TelegramPublisher) -> None:
@@ -178,8 +182,6 @@ def test_telegram_and_max_send_the_same_post(
 # here is its place -- last, in italics, under the reading link, outside the
 # editor's budget -- and that a body using its whole budget still leaves the
 # Telegram caption room for it.
-
-DISCLOSURE = "Текст и обложка подготовлены с помощью ИИ и могут содержать неточности"
 
 
 def test_the_disclosure_is_the_last_line_under_the_link(
