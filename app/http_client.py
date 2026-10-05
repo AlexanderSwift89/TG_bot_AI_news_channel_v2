@@ -36,12 +36,21 @@ def redact_url(url: str) -> str:
     if _BOT_TOKEN_PATH.search(path):
         path = _BOT_TOKEN_PATH.sub("/bot***", path)
         redacted = True
+    # `user:password@` is a credential as surely as `?token=`, and `urlsplit`
+    # keeps it in `netloc` as written. Everything before the last `@` goes --
+    # where `urlsplit` itself splits -- the username too: a token passed as
+    # one (`https://<token>@host`) is a token all the same.
+    netloc = parsed.netloc
+    _userinfo, at, host = netloc.rpartition("@")
+    if at:
+        netloc = f"***@{host}"
+        redacted = True
     if not redacted:
         return url
     return urlunsplit(
         (
             parsed.scheme,
-            parsed.netloc,
+            netloc,
             path,
             urlencode(query, doseq=True, safe="*"),
             parsed.fragment,
