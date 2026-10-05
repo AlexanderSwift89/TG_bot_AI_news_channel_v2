@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import gzip
 import json
 import logging
 import re
@@ -54,7 +53,10 @@ def short_error(exc: BaseException) -> str:
     if isinstance(exc, HTTPError):
         snippet = ""
         try:
-            snippet = decode_payload(exc.read(), exc.headers).decode("utf-8", errors="replace")[:180]
+            # An error's body is the other side's choice as much as any other
+            # answer's, so it is read and inflated under the same limit.
+            raw = _read_body(exc, MAX_RESPONSE_BYTES)
+            snippet = decode_payload(raw, exc.headers).decode("utf-8", errors="replace")[:180]
             snippet = " ".join(snippet.split())
         except Exception:
             snippet = ""
@@ -96,19 +98,95 @@ def is_transient_error(message: str) -> bool:
     return message.startswith(("URLError", "TimeoutError", "timeout", "socket.timeout"))
 
 
-def decode_payload(raw: bytes, headers: object | None = None) -> bytes:
+# The most a response body may weigh, both as it arrives and once inflated.
+# The largest bodies this client legitimately receives are an Images API
+# answer, which carries the cover as base64 inside JSON (a 1024x1024 PNG cover
+# runs to 1.7 MB, 2.3 MB encoded), and a feed: the busiest in `.env.example`,
+# arXiv cs.AI, is about 1 MB, and Dzen gives up on a whole feed past 10 MB
+# (`surfaces/dzen.py`). Past 32 MiB a body is a mistake or a decompression
+# bomb -- 8 KiB of gzip inflates to 8 MiB of zeros, and a body that starts
+# like gzip is inflated even when no `Content-Encoding` says so -- and reading
+# on would only spend the memory every other request needs.
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+
+# How many gzip members one body may hold. HTTP bodies hold one; the format
+# allows a series, and `gzip.decompress` read any number of them. Each member
+# costs a copy of the rest of the body, so a body of empty 20-byte members is
+# a bomb of its own: 1 MiB of them takes `gzip.decompress` seconds, 32 MiB hours.
+_MAX_GZIP_MEMBERS = 16
+_GZIP_WBITS = 16 + zlib.MAX_WBITS
+
+
+class ResponseTooLarge(ValueError):
+    """A response body past its limit, as it arrived or once inflated."""
+
+
+def _read_body(resp, limit: int) -> bytes:
+    """The body of `resp`, refused as soon as it would pass `limit` bytes.
+
+    A declared length -- `http.client` parses `Content-Length` into `length` --
+    is checked before anything is read, and within the limit it bounds the
+    read on its own, so a body cut short still raises `IncompleteRead`. A
+    chunked or close-delimited body declares nothing and is read one byte past
+    the limit, which tells "exactly at it" from "over it".
+    """
+
+    declared = getattr(resp, "length", None)
+    if isinstance(declared, int):
+        if declared > limit:
+            raise ResponseTooLarge(f"declared body of {declared} bytes exceeds {limit} bytes")
+        return resp.read()
+    body = resp.read(limit + 1)
+    if len(body) > limit:
+        raise ResponseTooLarge(f"response body exceeds {limit} bytes")
+    return body
+
+
+def _inflate(raw: bytes, wbits: int, limit: int) -> bytes:
+    """Decompress `raw` without ever producing more than `limit` bytes.
+
+    `gzip.decompress` and `zlib.decompress` hand back whatever a body inflates
+    to; `max_length` stops the decompressor one byte past the limit instead.
+    As with `gzip.decompress`, a gzip body is read member after member, zero
+    padding between them skipped; as with `zlib.decompress`, a zlib or raw
+    deflate stream ends at its end-of-stream marker.
+    """
+
+    parts: list[bytes] = []
+    size = 0
+    while raw:
+        if len(parts) == _MAX_GZIP_MEMBERS:
+            raise ResponseTooLarge(f"gzip body holds more than {_MAX_GZIP_MEMBERS} members")
+        decompressor = zlib.decompressobj(wbits)
+        part = decompressor.decompress(raw, limit - size + 1)
+        size += len(part)
+        if size > limit:
+            raise ResponseTooLarge(f"decompressed body exceeds {limit} bytes")
+        if not decompressor.eof:
+            raise EOFError("compressed body ended before the end-of-stream marker")
+        parts.append(part)
+        if wbits != _GZIP_WBITS:
+            break
+        raw = decompressor.unused_data.lstrip(b"\x00")
+    return b"".join(parts)
+
+
+def decode_payload(raw: bytes, headers: object | None = None, max_bytes: int = MAX_RESPONSE_BYTES) -> bytes:
     encoding = ""
     if headers is not None:
         getter = getattr(headers, "get", None)
         if callable(getter):
             encoding = str(getter("Content-Encoding") or getter("content-encoding") or "").lower()
     if encoding == "gzip" or raw.startswith(b"\x1f\x8b"):
-        return gzip.decompress(raw)
+        return _inflate(raw, _GZIP_WBITS, max_bytes)
     if encoding == "deflate":
         try:
-            return zlib.decompress(raw)
-        except zlib.error:
-            return zlib.decompress(raw, -zlib.MAX_WBITS)
+            return _inflate(raw, zlib.MAX_WBITS, max_bytes)
+        except (zlib.error, EOFError):
+            # `deflate` names the zlib wrapper, yet some servers send raw
+            # deflate. A stream that ended early came here too, as the
+            # `zlib.error` of `zlib.decompress`.
+            return _inflate(raw, -zlib.MAX_WBITS, max_bytes)
     return raw
 
 
@@ -243,10 +321,11 @@ def get_bytes(
     timeout: int = 20,
     allow_insecure_retry: bool = False,
     proxy: str = "",
+    max_bytes: int = MAX_RESPONSE_BYTES,
 ) -> bytes:
     req = Request(url, headers=_merge_headers(headers))
     with _urlopen(req, timeout, allow_insecure_retry, proxy) as resp:
-        return decode_payload(resp.read(), getattr(resp, "headers", None))
+        return decode_payload(_read_body(resp, max_bytes), getattr(resp, "headers", None), max_bytes)
 
 
 def post_bytes(
@@ -256,10 +335,11 @@ def post_bytes(
     timeout: int = 30,
     allow_insecure_retry: bool = False,
     proxy: str = "",
+    max_bytes: int = MAX_RESPONSE_BYTES,
 ) -> bytes:
     req = Request(url, data=data, method="POST", headers=_merge_headers(headers))
     with _urlopen(req, timeout, allow_insecure_retry, proxy) as resp:
-        return decode_payload(resp.read(), getattr(resp, "headers", None))
+        return decode_payload(_read_body(resp, max_bytes), getattr(resp, "headers", None), max_bytes)
 
 
 def delete_bytes(
@@ -268,10 +348,11 @@ def delete_bytes(
     timeout: int = 30,
     allow_insecure_retry: bool = False,
     proxy: str = "",
+    max_bytes: int = MAX_RESPONSE_BYTES,
 ) -> bytes:
     req = Request(url, method="DELETE", headers=_merge_headers(headers))
     with _urlopen(req, timeout, allow_insecure_retry, proxy) as resp:
-        return decode_payload(resp.read(), getattr(resp, "headers", None))
+        return decode_payload(_read_body(resp, max_bytes), getattr(resp, "headers", None), max_bytes)
 
 
 def get_json(

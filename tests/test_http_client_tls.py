@@ -11,7 +11,7 @@ from app import http_client
 class _Response:
     headers = None
 
-    def read(self) -> bytes:
+    def read(self, amt: int | None = None) -> bytes:
         return b"ok"
 
     def __enter__(self):
