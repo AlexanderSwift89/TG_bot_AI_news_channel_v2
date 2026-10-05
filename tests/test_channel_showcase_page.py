@@ -23,7 +23,6 @@ import sys
 from datetime import date, timedelta
 from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 
 from app.moderation_api import build_app
@@ -682,7 +681,6 @@ def test_every_card_has_the_sites_share_button() -> None:
     assert post["icon"] == ["http://www.w3.org/2000/svg", "true", ["CIRCLE", "CIRCLE", "CIRCLE", "PATH"]]
 
 
-@pytest.mark.xfail(strict=True, reason="ai-content-disclosure-v1 T2: the expectation is written before the code")
 def test_a_card_ends_with_the_ai_disclosure_and_its_meta_names_no_model() -> None:
     """The channel's message ends with the AI disclosure, and so does its card
     here (`ai-content-disclosure-v1`): after the sources, in Russian, while the

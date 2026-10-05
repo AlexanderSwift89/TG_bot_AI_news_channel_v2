@@ -42,10 +42,6 @@ MODEL_NAMES = ("DeepSeek", "GigaChat", "Alice AI ART", "Local/Local")
 POST_DATE = "2026-09-14"
 WEEK_KEY = "2026-09-20"
 
-PENDING = pytest.mark.xfail(
-    strict=True, reason="ai-content-disclosure-v1 T2: the expectation is written before the code"
-)
-
 
 def _provenance(
     service: AINewsService, table: str, key_column: str, key: str,
@@ -319,7 +315,6 @@ globalThis.window = {
 """
 
 
-@PENDING
 def test_the_site_words_the_line_in_both_languages() -> None:
     dictionary = fe.i18n()
     russian = dictionary[dictionary.index("  ru: {"):dictionary.index("  en: {")]
@@ -335,7 +330,6 @@ def test_the_site_words_the_line_in_both_languages() -> None:
     assert "common.aiCredit" not in dictionary
 
 
-@PENDING
 def test_the_site_line_is_the_readers_language_and_nothing_for_an_unknown_kind() -> None:
     document = fe.document()
     script = (
@@ -358,7 +352,6 @@ console.log(JSON.stringify({ ru, en, missing: aiDisclosureText(null) }));
     assert seen["missing"] == ""
 
 
-@PENDING
 def test_the_site_card_names_no_model_and_ends_with_the_line() -> None:
     card = fe.function_body(fe.document(), "function createArchiveItem(", "function weekArchiveEntries(")
 
@@ -375,7 +368,6 @@ def test_the_site_card_names_no_model_and_ends_with_the_line() -> None:
 # --- the channel showcase ---------------------------------------------------------------
 
 
-@PENDING
 def test_the_showcase_words_the_line_like_the_channel() -> None:
     script = (fe.STATIC_DIR / "channel-showcase.js").read_text(encoding="utf-8")
 
@@ -385,7 +377,6 @@ def test_the_showcase_words_the_line_like_the_channel() -> None:
     assert "generated_by" not in script
 
 
-@PENDING
 def test_the_three_dictionaries_carry_the_servers_words() -> None:
     """The service words the channels, the dictionaries word the pages: the
     Russian line must not drift between them."""

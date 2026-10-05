@@ -799,6 +799,17 @@ body {
   margin: 8px 0 0;
 }
 
+/* The public card's last line, after its sources: that a model prepared the
+   material (`ai-content-disclosure-v1`). Quiet like the meta line, but read as
+   a sentence, in italics like its twin at the end of the channel's message. */
+.ai-disclosure {
+  margin: 16px 0 0;
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-style: italic;
+  line-height: 1.5;
+}
+
 .sources {
   margin: 0;
   padding: 0;

@@ -57,7 +57,9 @@
     digestTitle: "Недельный дайджест",
     digestLabel: "Воскресный дайджест",
     digestWeek: "за неделю {range}",
-    aiCredit: "ИИ",
+    aiDisclosureTextAndCover: "Текст и обложка подготовлены с помощью ИИ и могут содержать неточности",
+    aiDisclosureText: "Текст подготовлен с помощью ИИ и может содержать неточности",
+    aiDisclosureCover: "Обложка подготовлена с помощью ИИ и может содержать неточности",
     sources: "Источники",
     sourcesMissing: "Источники не указаны.",
     moreSourcesOne: "Ещё {count} источник",
@@ -77,6 +79,16 @@
       text = text.split("{" + name + "}").join(String(params[name]));
     });
     return text;
+  }
+
+  // The line a card ends with, the same line the channel's message ends with
+  // (`ai-content-disclosure-v1`): the service says what a model made, this
+  // page words it. An unknown kind says nothing rather than a dictionary key.
+  var DISCLOSURE = { text_and_cover: "aiDisclosureTextAndCover", text: "aiDisclosureText", cover: "aiDisclosureCover" };
+
+  function disclosureOf(item) {
+    var kind = item ? item.ai_disclosure : null;
+    return kind && Object.prototype.hasOwnProperty.call(DISCLOSURE, kind) ? say(DISCLOSURE[kind]) : "";
   }
 
   // --- the address -----------------------------------------------------------
@@ -444,7 +456,6 @@
     }
     var moment = formatMoment(item.published_at);
     if (moment) parts.push(moment);
-    if (item.generated_by) parts.push(say("aiCredit") + ": " + item.generated_by);
     meta.textContent = parts.join(" · ");
     var head = document.createElement("div");
     head.className = "archive-item-head";
@@ -479,6 +490,13 @@
     renderSources(sources, item.source_links);
     article.appendChild(label);
     article.appendChild(sources);
+    var disclosure = disclosureOf(item);
+    if (disclosure) {
+      var note = document.createElement("p");
+      note.className = "ai-disclosure";
+      note.textContent = disclosure;
+      article.appendChild(note);
+    }
     return article;
   }
 
