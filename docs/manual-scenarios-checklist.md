@@ -303,8 +303,8 @@ The pytest command is a focused automated baseline (including offline demo / RSS
      curl -sS -X POST "$BASE_URL/api/moderation/providers" -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json" -d '{"content_provider":"deepseek","image_provider":"yandexart"}'
      ```
   3. Verify a provider without a configured key is shown as `— ключ не настроен`, cannot be picked in the UI, and returns `409` when posted directly.
-  4. Generate a draft, approve, and publish it. Verify the public card subtitle reads `ИИ: DeepSeek/Alice AI ART` and `generated_by` matches in `GET /api/public/posts/latest`.
-  5. Rebuild the Sunday digest and verify the same credit appears in its subtitle and in `GET /api/public/digest/latest`.
+  4. Generate a draft, approve, and publish it. Verify the public card subtitle names no network and the card ends with the AI disclosure line after its sources (`ai-content-disclosure-v1`); `GET /api/public/posts/latest` still carries `generated_by` = `DeepSeek/Alice AI ART`, and `ai_disclosure` = `text_and_cover`.
+  5. Rebuild the Sunday digest and verify the same on its card and in `GET /api/public/digest/latest`; the console's draft and digest meta lines still name the networks.
   6. Restart the service and verify the selection survived (`GET /api/moderation/providers`).
   7. Negative check: select DeepSeek whose key is present but invalid, generate a draft, and verify the recorded credit is `Local` — the credit must name the network that actually produced the text, not the requested one. Repeat with GigaChat: the author may still fall back to local, but with `TRANSLATION_REQUIRED=true` the run must fail; `last_error` must name the OAuth/transport failure (`URLError`, `HTTP 401`, `gigachat oauth returned no access_token`), not `gigachat returned no translation`. A Python CA store without Минцифры НУЦ must still complete a valid GigaChat run (OAuth + chat retry without verifying the chain, as `scripts/check_sources.py`).
 
@@ -603,3 +603,22 @@ Changes `channel-showcase-v1` (OR-7, решение 15) и `channel-showcase-wee
 | M-S05 | | | | |
 | M-S06 | | | | |
 | M-S07 | | | | |
+
+## Приёмка раскрытия ИИ — набор M-D01…M-D03
+
+Change `ai-content-disclosure-v1` (OR-13, решение 19); правило — `app/ai_disclosure.py`, где строка
+стоит — `docs/deployment/07-surfaces.ru.md` §3, «Как выглядит пост в Telegram». На проде ничего не отправлять ради проверки: смотреть
+сообщение, которое ушло по расписанию. На стенде `LocalPublisher` сообщение не печатает: строка,
+которая ушла бы в канал, — `build_payload(…).credit` в консоли стенда.
+
+| # | Сценарий | Среда | Признак успеха |
+|---|---|---|---|
+| M-D01 | Сообщение в MAX: первый пост по расписанию после выкладки — открыть в приложении MAX на телефоне и на десктопе | прод — канал администратора | последняя строка под «Читать на …» курсивом — «Текст и обложка подготовлены с помощью ИИ и могут содержать неточности»; имён `DeepSeek`, `GigaChat`, `Alice AI ART` в сообщении нет; заголовок, тезисы и ссылка — как прежде |
+| M-D02 | Сайт и витрина канала: неделя с постами и дайджестом на RU и EN; витрина канала пилота; телефон 375 и 320 px, десктоп | стенд, затем прод после выкладки | в строке мета нет «ИИ:» и имён сетей; последняя строка каждой карточки после источников — раскрытие на языке страницы (в английском издании — «Text and cover were prepared with AI and may contain inaccuracies»); прокрутки вбок нет; в кабинете очередь и дайджест по-прежнему называют сети |
+| M-D03 | Дзен и страницы: статья в ленте Дзена и страница `/news/…` поста с обложкой Alice AI ART; пост с локальной SVG-обложкой; пост без обложки | стенд | последний абзац статьи и подвал страницы — раскрытие, имён сетей нет; при SVG или без обложки — «Текст подготовлен с помощью ИИ и может содержать неточности» |
+
+| Сценарий | Дата | Кто | Результат | Доказательство |
+|---|---|---|---|---|
+| M-D01 | | | | |
+| M-D02 | | | | |
+| M-D03 | | | | |

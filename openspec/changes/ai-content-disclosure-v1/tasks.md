@@ -31,10 +31,11 @@
 
 ## Документы
 
-- [ ] T6. `CHANGELOG.md`; глоссарий (`generated_by`, `ai_disclosure`); контракт API (§ полей поста и
-      дайджеста); канон `service-spec-v1.md` §4.3; README; `runbook-local.md` и `.ru.md`;
-      `05-acceptance-ui.ru.md`; `07-surfaces.ru.md`; `deployment-guide.ru.md` §12 (откат);
-      чек-лист; гайд; реестр OR-13; `CLAUDE.md` (карта кода).
+- [x] T6. `CHANGELOG.md`; глоссарий (`generated_by`, `ai_disclosure`); контракт API (§ полей поста и
+      дайджеста); канон `service-spec-v1.md` §4.3 (вместе с T5); описания этапа 1 (`01-app`, описание
+      сайта и README макета); README; `runbook-local.md` и `.ru.md`; `05-acceptance-ui.ru.md`;
+      `07-surfaces.ru.md`; `deployment-guide.ru.md` §12 (откат); чек-лист (M-D01…M-D03); гайд §11.1;
+      реестр OR-13; `CLAUDE.md` (карта кода).
 
 ## Выкладка и приёмка (владелец)
 
