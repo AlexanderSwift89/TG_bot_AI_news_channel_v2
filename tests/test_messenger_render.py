@@ -171,6 +171,53 @@ def test_telegram_and_max_send_the_same_post(
     assert left.limit == right.limit == MESSENGER_BODY_LIMIT
 
 
+# --- The last line says the post was prepared with AI ------------------------------
+#
+# `build_payload` puts the AI disclosure into `credit` (`ai-content-disclosure-v1`,
+# owner decision 19; the rule is pinned in `test_ai_disclosure.py`). What is pinned
+# here is its place -- last, in italics, under the reading link, outside the
+# editor's budget -- and that a body using its whole budget still leaves the
+# Telegram caption room for it.
+
+DISCLOSURE = "Текст и обложка подготовлены с помощью ИИ и могут содержать неточности"
+
+
+def test_the_disclosure_is_the_last_line_under_the_link(
+    telegram: TelegramPublisher, max_publisher: MaxPublisher
+) -> None:
+    payload = _payload(POST, credit=DISCLOSURE)
+
+    for publisher in (telegram, max_publisher):
+        rendered = publisher.render(payload)
+        assert rendered.text.endswith(f"Читать на ainewsdesk.ru</a>\n<i>{DISCLOSURE}</i>")
+        assert rendered.visible_length == publisher.render(_payload(POST, credit="")).visible_length
+
+
+@pytest.mark.parametrize("link_label", ["", "Читать полностью"])
+def test_at_the_full_budget_the_whole_caption_still_fits_telegram(
+    telegram: TelegramPublisher, link_label: str
+) -> None:
+    """Telegram caps a photo caption at 1024 UTF-16 units of visible text: the
+    body may take 700 of them, the link and the disclosure live in the rest."""
+
+    from app.surfaces import telegram as telegram_surface
+    from app.surfaces.base import TELEGRAM_SPEC
+
+    body = "Заголовок\n\n" + "x" * (MESSENGER_BODY_LIMIT - len("Заголовок\n\n"))
+    rendered = telegram.render(
+        _payload(
+            body,
+            credit=DISCLOSURE,
+            link_label=link_label,
+            site_host="news.a-rather-long-subdomain.ainewsdesk.ru",
+        )
+    )
+
+    assert rendered.visible_length == MESSENGER_BODY_LIMIT
+    assert not rendered.over_budget
+    assert telegram_surface.visible_length(rendered.text) <= TELEGRAM_SPEC.body_limit
+
+
 # -- the helpers both adapters share -------------------------------------------
 
 

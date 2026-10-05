@@ -23,6 +23,7 @@ import sys
 from datetime import date, timedelta
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.moderation_api import build_app
@@ -679,6 +680,36 @@ def test_every_card_has_the_sites_share_button() -> None:
     assert digest["button"] == ["button", "Поделиться", "Поделиться: Недельный итог"]
     assert post["button"][2] == "Поделиться: Пост 2026-09-15-99999999"
     assert post["icon"] == ["http://www.w3.org/2000/svg", "true", ["CIRCLE", "CIRCLE", "CIRCLE", "PATH"]]
+
+
+@pytest.mark.xfail(strict=True, reason="ai-content-disclosure-v1 T2: the expectation is written before the code")
+def test_a_card_ends_with_the_ai_disclosure_and_its_meta_names_no_model() -> None:
+    """The channel's message ends with the AI disclosure, and so does its card
+    here (`ai-content-disclosure-v1`): after the sources, in Russian, while the
+    meta line no longer names the networks (`generated_by` stays in the API)."""
+
+    seen = _flow(
+        "/c/", f"#novosti-ii/{TOKEN}",
+        [_page_answer([
+            _item("digest-2026-09-20", ai_disclosure="text_and_cover", generated_by="GigaChat/Alice AI ART"),
+            _item("2026-09-15-99999999", ai_disclosure="text"),
+            _item("2026-09-14-1a2b3c4d", ai_disclosure=None, generated_by="Local/Local"),
+        ])],
+        "await settle();\n"
+        "console.log(JSON.stringify(cards(registry.showcaseFeed).map((card) => {\n"
+        "  const last = card.children[card.children.length - 1];\n"
+        "  const meta = walk(card).find((n) => n.classes.has('meta'));\n"
+        "  return { last: [last.tagName, last.className, last.textContent], meta: meta.textContent };\n"
+        "})));",
+    )
+    digest, post, local = seen
+    assert digest["last"] == ["P", "ai-disclosure", "Текст и обложка подготовлены с помощью ИИ и могут содержать неточности"]
+    assert post["last"] == ["P", "ai-disclosure", "Текст подготовлен с помощью ИИ и может содержать неточности"]
+    # Nothing a model made, nothing to say: the card ends with its sources.
+    assert local["last"][1] == "sources-block"
+    for card in seen:
+        assert "ИИ" not in card["meta"]
+        assert "Alice AI ART" not in card["meta"] and "DeepSeek" not in card["meta"] and "Local" not in card["meta"]
 
 
 def test_share_copies_the_cards_channel_link_and_says_so() -> None:

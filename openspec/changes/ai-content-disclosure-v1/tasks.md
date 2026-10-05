@@ -6,9 +6,9 @@
 
 ## Сервис
 
-- [ ] T1. Спека: proposal, design (условия провайдеров, D1–D7), дельта; решение 19; OR-13;
+- [x] T1. Спека: proposal, design (условия провайдеров, D1–D7), дельта; решение 19; OR-13;
       `openspec validate --all`.
-- [ ] T2. Тесты-ожидания вперёд, `xfail(strict)`: правило и формулировки, сообщение MAX и Telegram из
+- [x] T2. Тесты-ожидания вперёд, `xfail(strict)`: правило и формулировки, сообщение MAX и Telegram из
       `build_payload`, элемент ленты Дзена, страницы `/news/{slug}` и `/digest/{key}`, поле
       `ai_disclosure` публичного API, карточки сайта и витрины канала. Проверка:
       `tests/test_ai_disclosure.py`, `tests/test_channel_showcase_page.py`; рендер мессенджера с
