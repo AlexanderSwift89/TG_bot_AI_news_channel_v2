@@ -777,6 +777,62 @@ def test_the_act_commands_pasted_as_they_are_compare_nothing(tmp_path: Path, mon
         assert "baseline: " not in captured.err, line
 
 
+def test_the_disk_measurement_only_reads_and_runs_on_the_current_schema(tmp_path: Path) -> None:
+    """The block of §11.3 is pasted on the production VM: its shell lines only
+    measure and list, and its python part runs as it is against a database of
+    the current schema without changing a byte of it."""
+
+    import hashlib
+    import sqlite3
+    from datetime import datetime, timezone
+
+    from app.db import Database
+
+    guide = (ROOT / "docs" / "deployment" / "deployment-guide.ru.md").read_text(encoding="utf-8")
+    section = guide[guide.index("### 11.3 "):guide.index("## 12. ")]
+    (block,) = re.findall(r"```bash\n(.*?)```", section, re.S)
+    shell, _, rest = block.partition(" <<'PY'\n")
+    script, _, tail = rest.partition("\nPY\n")
+    assert script and tail == ""
+    assert ">" not in shell
+    for line in shell.splitlines():
+        for command in line.split("#")[0].split("|"):
+            words = command.split()
+            words = words[1:] if words[:1] == ["sudo"] else words
+            assert words and words[0] in {"cd", "df", "du", "ls", "grep", "python3"}, line
+    assert "?mode=ro" in script
+    assert re.search(r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|VACUUM|REPLACE)\b", script, re.I) is None
+
+    vm = tmp_path / "opt-signal-desk"
+    path = vm / "data" / "service.sqlite3"
+    database = Database(str(path))
+    database.init_schema()
+    database.conn.close()
+    conn = sqlite3.connect(path)
+    conn.executemany(
+        "INSERT INTO post_images(sha256, media_type, bytes, created_at) VALUES(?, 'image/png', zeroblob(?), ?)",
+        [
+            ("old", 3 * 2**20, "2026-01-05 06:00:00"),
+            ("new", 2**20, datetime.now(timezone.utc).replace(tzinfo=None).isoformat()),
+        ],
+    )
+    conn.commit()
+    conn.close()
+    before = hashlib.sha256(path.read_bytes()).hexdigest()
+
+    result = subprocess.run(
+        [sys.executable, "-", "data/service.sqlite3"],
+        input=script, cwd=vm, capture_output=True, text=True, timeout=60, check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "covers: 2, 4.0 MiB, 2.00 MiB each",
+        "covers, 30 days: 1, 1.0 MiB, 1.00 MiB each",
+    ]
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == before
+
+
 def test_backups_are_compact_verified_and_kept_by_age() -> None:
     script = (ROOT / "deploy" / "backup-backend.sh").read_text(encoding="utf-8")
     deploy = (ROOT / "deploy" / "deploy-backend.sh").read_text(encoding="utf-8")

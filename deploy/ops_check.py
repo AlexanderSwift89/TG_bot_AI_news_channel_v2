@@ -26,8 +26,10 @@ names of `app/security_audit.py`) are repeated on purpose and pinned by
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -58,6 +60,14 @@ NIGHTLY_MAX_AGE_HOURS = 26
 # about the whole picture.
 NOISY_EVENTS_THRESHOLD = 50
 SECURITY_TOP = 20
+# The data disk holds the database and every copy of it: a month of nightly
+# copies plus one per deploy (`deploy/backup-backend.sh`), so each MiB the
+# database grows costs tens on the disk, and every backup run writes a whole
+# new copy before it deletes old ones. 2 GiB is about what the 10 GB disk of
+# the guide has left at 80 % used; the share keeps that margin on a disk grown
+# later. When the disk fills: deployment-guide.ru.md §11.3.
+DISK_MIN_FREE_SHARE = 0.20
+DISK_MIN_FREE_BYTES = 2 * 2**30
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 _BACKUP = re.compile(r"service-(\d{8}T\d{6}Z)-(.+)\.sqlite3")
@@ -132,6 +142,14 @@ def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
 
 def _hours(delta: timedelta) -> str:
     return f"{delta.total_seconds() / 3600:.1f} h"
+
+
+def _size(size: int) -> str:
+    """Bytes in the binary units `df -h` and `du -h` print."""
+
+    if size >= 2**30:
+        return f"{size / 2**30:.1f} GiB"
+    return f"{size / 2**20:.1f} MiB"
 
 
 def previous_weekday(today: date) -> date:
@@ -326,6 +344,64 @@ def check_backups(directory: Path, now: datetime) -> list[Finding]:
     return findings
 
 
+def check_disk(database: Path, backups: Path) -> list[Finding]:
+    # `free` is what an unprivileged process may still write (statvfs f_bavail):
+    # the database and the copies are written by the container's user 10001,
+    # which cannot use the blocks ext4 reserves for root.
+    try:
+        usage = shutil.disk_usage(database.parent)
+    except OSError as exc:
+        return [Finding(ATTENTION, "disk", f"cannot measure the disk of {database}: {exc}")]
+    share = usage.free / usage.total if usage.total else 0.0
+    text = f"{_size(usage.free)} free of {_size(usage.total)} ({int(share * 100)} %) on the disk of {database}"
+    if share < DISK_MIN_FREE_SHARE or usage.free < DISK_MIN_FREE_BYTES:
+        findings = [Finding(
+            ATTENTION, "disk",
+            f"{text}: below {int(DISK_MIN_FREE_SHARE * 100)} % or {_size(DISK_MIN_FREE_BYTES)}, the next backups may not fit",
+        )]
+    else:
+        findings = [Finding(OK, "disk", text)]
+
+    # What else sits beside the database: `restore-backend.sh` keeps the file it
+    # replaced, and nothing ever removes it.
+    own = {database.name, f"{database.name}-wal", f"{database.name}-shm"}
+    wal = database.with_name(f"{database.name}-wal")
+    wal_size = wal.stat().st_size if wal.is_file() else 0
+    beside = [item.stat().st_size for item in database.parent.iterdir() if item.is_file() and item.name not in own]
+    text = f"database {database} {_size(database.stat().st_size)}"
+    if wal_size:
+        text += f", WAL {_size(wal_size)}"
+    if beside:
+        text += f"; {len(beside)} other file(s) beside it, {_size(sum(beside))}"
+    findings.append(Finding(INFO, "disk", text))
+
+    labels: dict[str, int] = {}
+    copies_size = 0
+    others: list[int] = []
+    # Everything under the directory, as `du -sh` counts it. The retention of
+    # `backup-backend.sh` deletes only `service-*.sqlite3` at the top level: the
+    # manual copy of §11 (`manual.sqlite3`) or a copy moved into a subdirectory
+    # stays until someone deletes it.
+    for item in backups.rglob("*") if backups.is_dir() else ():
+        if not item.is_file():
+            continue
+        if item.parent != backups or not fnmatch.fnmatchcase(item.name, "service-*.sqlite3"):
+            others.append(item.stat().st_size)
+            continue
+        match = _BACKUP.fullmatch(item.name)
+        label = match.group(2) if match else "other"
+        labels[label] = labels.get(label, 0) + 1
+        copies_size += item.stat().st_size
+    count = sum(labels.values())
+    text = f"backups {backups}: {count} {'copy' if count == 1 else 'copies'}, {_size(copies_size)}"
+    if labels:
+        text += " (" + ", ".join(f"{label} {number}" for label, number in sorted(labels.items())) + ")"
+    if others:
+        text += f"; {len(others)} other file(s), {_size(sum(others))}, which the retention never removes"
+    findings.append(Finding(INFO, "disk", text))
+    return findings
+
+
 def check_integrity(conn: sqlite3.Connection) -> list[Finding]:
     verdict = conn.execute("PRAGMA quick_check").fetchone()[0]
     if verdict == "ok":
@@ -438,6 +514,7 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
         findings += check_security(conn, moment, args.since_hours)
         findings += check_leads(conn, moment, args.since_hours)
         findings += check_backups(Path(args.backups), moment)
+        findings += check_disk(Path(args.database), Path(args.backups))
         findings += check_integrity(conn)
     finally:
         conn.close()
