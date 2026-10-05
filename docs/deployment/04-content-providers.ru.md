@@ -230,6 +230,13 @@ python scripts/check_sources.py
    ошибка OAuth попадает в `last_error` (и в тост), а не маскируется под
    «gigachat returned no translation». DeepSeek и Yandex AI Studio по-прежнему
    fail-closed.
+7. Запрос на тему из ограничений GigaChat (<https://developers.sber.ru/docs/ru/gigachat/limitations>)
+   приходит с `finish_reason=blacklist` и шаблонным отказом вместо ответа. Сервис
+   не берёт такой ответ и не тратит на него вторую попытку: причина
+   `GigaChat content filter blocked the answer (finish_reason=blacklist)` видна в
+   черновике и в **Промптах генерации**, строка леджера — со статусом `empty`.
+   У DeepSeek тот же признак — `finish_reason=content_filter`. Материал, который
+   фильтр не пропускает, перегенерируйте на DeepSeek (**Нейросети генерации**).
 
 **Проверка.** Задайте `CONTENT_PROVIDER=gigachat` (или выберите `GigaChat` в
 кабинете, **Editorial desk -> Нейросети генерации**), пересоздайте контейнер API
