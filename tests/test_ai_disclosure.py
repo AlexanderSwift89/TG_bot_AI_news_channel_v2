@@ -273,7 +273,6 @@ def test_the_digest_page_ends_with_the_disclosure(
 # --- the public API ----------------------------------------------------------------
 
 
-@PENDING
 def test_public_posts_and_digests_carry_the_kind_and_keep_the_names_for_the_api(
     surface_service: AINewsService, sample_raw_items
 ) -> None:
@@ -299,7 +298,6 @@ def test_public_posts_and_digests_carry_the_kind_and_keep_the_names_for_the_api(
         assert item["generated_by"] == "GigaChat/Alice AI ART"
 
 
-@PENDING
 def test_a_material_no_model_touched_has_no_kind(
     surface_service: AINewsService, sample_raw_items
 ) -> None:

@@ -33,6 +33,7 @@ SHOWCASE_PAGE = {
 }
 SHOWCASE_CHANNEL = {"kind": "str", "slug": "str", "title": "str"}
 SHOWCASE_ITEM = {
+    "ai_disclosure": "str|null",
     "anchor": "str", "body_ru": "str", "generated_by": "str", "image_url": "str|null",
     "kind": "str", "post_date": "str|null", "published_at": "str", "source_links": "list",
     "title": "str", "week_key": "str|null", "window_end": "str|null", "window_start": "str|null",
@@ -151,7 +152,6 @@ def test_a_reader_gets_the_channel_and_its_posts_without_internals(
     assert published not in response.text
 
 
-@pytest.mark.xfail(strict=True, reason="ai-content-disclosure-v1 T2: the expectation is written before the code")
 def test_a_card_carries_the_ai_disclosure_kind_and_the_api_keeps_the_names(
     client: TestClient, surface_service: AINewsService, their_max: str, published: str
 ) -> None:

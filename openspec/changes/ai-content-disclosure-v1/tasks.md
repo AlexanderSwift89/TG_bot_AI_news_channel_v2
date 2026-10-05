@@ -17,7 +17,7 @@
       раскрытия в `credit` (D4); подвал страниц `/news/{slug}` и `/digest/{key}`. Проверка:
       `tests/test_ai_disclosure.py`, `tests/test_messenger_render.py`, `tests/test_dzen_feed.py`,
       `tests/test_public_material_page.py`.
-- [ ] T4. API: `ai_disclosure` в публичном посте, дайджесте и карточке витрины (D5); формы ответов.
+- [x] T4. API: `ai_disclosure` в публичном посте, дайджесте и карточке витрины (D5); формы ответов.
       Проверка: `tests/test_ai_disclosure.py`, `tests/test_api_shapes.py`,
       `tests/test_showcase_public_api.py`.
 
