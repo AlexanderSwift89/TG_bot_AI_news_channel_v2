@@ -176,12 +176,10 @@ APP_DIR = Path(__file__).resolve().parents[1] / "app"
 
 # `@generating` without an owner context, and why it is allowed. The value is
 # the method that opens the context instead, asserted below: an entry that stops
-# delegating stops being justified.
-DELEGATED_GENERATIONS = {
-    # Fetches the feeds -- no model call of its own -- then hands the owner to
-    # `ingest_and_prepare`, which wraps every model call in their context.
-    "AINewsService.ingest_from_sources": "ingest_and_prepare",
-}
+# delegating stops being justified. Empty: delegating is not enough for a method
+# that reaches the network first -- `ingest_from_sources`, the last entry,
+# fetched every feed before the budget was checked (`tests/test_owner_budget.py`).
+DELEGATED_GENERATIONS: dict[str, str] = {}
 
 
 def _decorator_name(node: ast.expr) -> str:

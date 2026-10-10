@@ -115,7 +115,10 @@ def ops_ingest(
     auth: AuthContext = Depends(moderator_auth),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, str]:
-    draft = service.ingest_from_sources(actor=auth.audit_actor)
+    try:
+        draft = service.ingest_from_sources(actor=auth.audit_actor)
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
     return {"draft_id": draft.draft_id, "state": draft.state}
 
 

@@ -39,7 +39,7 @@ from app.covers import (  # noqa: F401 -- the owner kinds are re-exported for th
     IMAGE_PROMPT_SOURCE_INHERITED,
     CoverStore,
 )
-from app.db import Database, generating, synchronized  # noqa: F401 -- both decorators are re-exported for the tests
+from app.db import Database, generating, generating_for, synchronized  # noqa: F401 -- generating and synchronized are re-exported for the tests
 from app.dedup import (
     select_items_with_ratio,
     unique_news_items,
@@ -898,7 +898,10 @@ class AINewsService:
     def current_cover_url(self, owner_kind: str, owner_id: str) -> str | None:
         return self.covers.current_url(owner_kind, owner_id)
 
-    @generating
+    # The owner's context opens before the sources are asked, not only before
+    # the models: a spent month is refused ahead of any network call (ADR-003
+    # §3), on `/ops/ingest` too -- the tick and "generate now" open it earlier.
+    @generating_for(owner_is="owner_account_id")
     @usage_scoped("ingest")
     def ingest_from_sources(
         self,
@@ -2020,8 +2023,9 @@ class AINewsService:
         return topic or "ai_news"
 
     def _build_gnews_query_for_topic(self, topic: str, owner_account_id: str | None = None) -> str:
-        # The owner's vocabulary, read from their settings: this runs while the
-        # sources are fetched, before the generation context is open.
+        # The owner's vocabulary, read from their settings rather than from the
+        # shared generator, whose catalogue is only the owner's inside their
+        # generation context.
         topic_keywords = self.editorial_for(owner_account_id).topic_keywords(topic)
         if topic_keywords:
             return " OR ".join(topic_keywords)
