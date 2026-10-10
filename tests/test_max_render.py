@@ -11,6 +11,7 @@ import pytest
 
 from app.config import Settings
 from app.content_generation import ContentGenerator
+from app.prompts import channel as channel_prompts
 from app.surfaces.base import SurfaceError, SurfacePayload
 from app.surfaces.max import MaxPublisher, visible_length
 
@@ -149,9 +150,9 @@ def test_adaptation_rules_exist_for_max(surface_settings: Settings) -> None:
 def test_max_and_telegram_share_one_adaptation_prompt() -> None:
     """One prompt, one budget: the two messengers cannot be asked for different posts."""
 
-    assert ContentGenerator.MESSENGER_ADAPT_SYSTEM_PROMPT
-    assert not hasattr(ContentGenerator, "MAX_ADAPT_SYSTEM_PROMPT")
-    assert not hasattr(ContentGenerator, "TELEGRAM_ADAPT_SYSTEM_PROMPT")
+    assert channel_prompts.MESSENGER_ADAPT_SYSTEM_PROMPT
+    assert not hasattr(channel_prompts, "MAX_ADAPT_SYSTEM_PROMPT")
+    assert not hasattr(channel_prompts, "TELEGRAM_ADAPT_SYSTEM_PROMPT")
 
 
 def test_an_unknown_surface_still_has_no_adaptation_rules(surface_settings: Settings) -> None:

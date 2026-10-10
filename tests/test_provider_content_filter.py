@@ -26,6 +26,8 @@ from app.db import Database
 from app.http_client import is_transient_error
 from app.ingestion import normalize_items
 from app.models import RawNewsItem
+from app.prompts.author import POST_SYSTEM_PROMPT
+from app.prompts.translation import SOURCE_TITLES_SYSTEM_PROMPT, TRANSLATION_SYSTEM_PROMPT
 from app.service import AINewsService
 from app.usage_tracking import STATUS_EMPTY, STATUS_OK
 
@@ -315,9 +317,9 @@ def test_a_draft_whose_body_the_filter_refused_says_why(settings, monkeypatch) -
         FakeChat(
             [
                 (SELECTION_PROMPT, reply(json.dumps({"selected_indices": [1, 2, 3, 4]}))),
-                (ContentGenerator.POST_SYSTEM_PROMPT, filtered_reply("blacklist")),
-                (ContentGenerator.SOURCE_TITLES_SYSTEM_PROMPT, reply('{"titles": {}}')),
-                (ContentGenerator.TRANSLATION_SYSTEM_PROMPT, reply(EN_BODY)),
+                (POST_SYSTEM_PROMPT, filtered_reply("blacklist")),
+                (SOURCE_TITLES_SYSTEM_PROMPT, reply('{"titles": {}}')),
+                (TRANSLATION_SYSTEM_PROMPT, reply(EN_BODY)),
             ]
         ),
     )
@@ -343,9 +345,9 @@ def test_a_required_translation_the_filter_refused_fails_with_the_reason(
         FakeChat(
             [
                 (SELECTION_PROMPT, reply(json.dumps({"selected_indices": [1, 2, 3, 4]}))),
-                (ContentGenerator.POST_SYSTEM_PROMPT, reply(RU_BODY)),
-                (ContentGenerator.SOURCE_TITLES_SYSTEM_PROMPT, reply('{"titles": {}}')),
-                (ContentGenerator.TRANSLATION_SYSTEM_PROMPT, filtered_reply("blacklist")),
+                (POST_SYSTEM_PROMPT, reply(RU_BODY)),
+                (SOURCE_TITLES_SYSTEM_PROMPT, reply('{"titles": {}}')),
+                (TRANSLATION_SYSTEM_PROMPT, filtered_reply("blacklist")),
             ]
         ),
     )

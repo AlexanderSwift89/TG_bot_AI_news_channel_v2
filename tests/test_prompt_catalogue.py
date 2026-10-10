@@ -1,0 +1,287 @@
+"""The prompt catalogue as a contract: one place, a version per text, a schema per JSON answer.
+
+`app/prompts/` holds every prompt a model receives as a `PromptSpec`
+(`openspec/changes/prompt-catalogue-v1`, step DS-0.7a). Three promises are
+kept here.
+
+- **One place.** No module of `app/` outside the package defines a system
+  prompt or passes a literal as one.
+- **A version per text.** `tests/snapshots/prompts/catalogue.txt` records, per
+  prompt, the version it was recorded under and the sha256 of its parts
+  rendered on the examples below. A text that changes under the same version
+  fails and names the prompt; the fix is to raise `PromptSpec.version` and
+  record: `PROMPT_SNAPSHOTS=record pytest tests/test_prompt_catalogue.py` adds
+  the new version and refuses to rewrite a recorded one.
+- **A schema per JSON answer.** A prompt that asks for JSON carries a schema,
+  and its user part names every key the schema requires.
+
+The text a model receives, byte for byte, is the business of
+`tests/test_prompt_snapshots.py`; this file keeps the versions honest.
+"""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import os
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from app.editorial_review import (
+    DIGEST_QUALITY_CRITERIA,
+    QUALITY_CRITERIA,
+    ReviewIssue,
+)
+from app.prompts import CATALOGUE, PromptSpec
+from tests._prompt_trail import (
+    AI_FIXTURE,
+    COVER_GUIDANCE,
+    MODERATOR_NOTES,
+    RECORD_SWITCH,
+    SNAPSHOT_DIR,
+    WEEK_KEY,
+)
+
+MANIFEST = SNAPSHOT_DIR / "catalogue.txt"
+APP_DIR = Path(__file__).resolve().parents[1] / "app"
+PROMPTS_DIR = APP_DIR / "prompts"
+
+Example = tuple[dict[str, Any], dict[str, Any]]
+
+SOURCES = [
+    "[ru] Северный банк перевёл агентов поддержки в работу. Кратко: 40% обращений без оператора.",
+    "[en] Survey: inference cost is the top blocker for agents.",
+]
+CHECKS = ["длина 503 символов — в диапазоне 900–1400", "подзаголовков-строк: 3 — в норме"]
+ISSUES = [
+    ReviewIssue(criterion="grounding", severity="blocker", problem="цифры нет в источниках", fix="опереться на источник"),
+    ReviewIssue(criterion="language", severity="minor", problem="калька с английского", advisory=True),
+]
+
+
+def _examples() -> dict[str, list[Example]]:
+    """Inputs each prompt is rendered on: every branch of its text at least once."""
+
+    fixture = AI_FIXTURE
+    items = list(fixture.items)
+    post = {"topic_label": fixture.label_ru, "min_chars": 900, "max_chars": 1400}
+    review = {**post, "sources": SOURCES}
+    return {
+        "topic_selection": [
+            ({}, {"topic_label": fixture.label_ru, "keywords": ["LLM", "агент"], "limit": 6, "items": items}),
+            ({}, {"topic_label": fixture.label_ru, "keywords": [], "limit": 6, "items": items}),
+        ],
+        "topic_selection_local": [({}, {"topic": fixture.topic, "limit": 6, "keywords": ["LLM", "агент"]})],
+        "post_summary": [({}, {**post, "items": items})],
+        "post_summary_empty": [({}, {"topic_label": fixture.label_ru})],
+        "weekly_digest": [
+            ({}, {"bodies": list(fixture.digest_posts), "week_key": WEEK_KEY, "min_chars": 900, "max_chars": 1400}),
+        ],
+        "editorial_review": [
+            (
+                {},
+                {
+                    **review,
+                    "body": fixture.post,
+                    "checks": CHECKS,
+                    "criteria": QUALITY_CRITERIA,
+                    "min_score": 4,
+                    "moderator_notes": MODERATOR_NOTES,
+                },
+            ),
+            (
+                {},
+                {
+                    **review,
+                    "body": fixture.digest,
+                    "sources": [],
+                    "checks": CHECKS,
+                    "criteria": DIGEST_QUALITY_CRITERIA,
+                    "min_score": 4,
+                    "digest": True,
+                },
+            ),
+        ],
+        "fact_check": [
+            ({}, {"body": fixture.post, "sources": SOURCES}),
+            ({}, {"body": fixture.post, "sources": []}),
+        ],
+        "editorial_revision": [
+            ({}, {**review, "body": fixture.post, "issues": ISSUES, "criteria": QUALITY_CRITERIA, "moderator_notes": MODERATOR_NOTES}),
+            ({}, {**review, "body": fixture.digest, "issues": [], "criteria": DIGEST_QUALITY_CRITERIA, "digest": True}),
+        ],
+        "moderator_revision": [
+            ({}, {**review, "body": fixture.post, "notes": MODERATOR_NOTES, "criteria": QUALITY_CRITERIA}),
+            ({}, {**review, "body": fixture.digest, "notes": MODERATOR_NOTES, "criteria": DIGEST_QUALITY_CRITERIA, "digest": True}),
+        ],
+        "translation": [({}, {"body_ru": fixture.post, "min_chars": 900, "max_chars": 1400})],
+        "source_titles_translation": [({}, {"titles": [item.title for item in items]})],
+        "surface_adapt_messenger": [
+            ({"limit": 700}, {"source": fixture.post, "topic_label": fixture.label_ru}),
+            ({"limit": 700}, {"source": fixture.post, "topic_label": "", "limit": 700, "previous_length": 812}),
+        ],
+        "surface_adapt_dzen": [
+            ({"limit": 3000}, {"source": fixture.post, "topic_label": fixture.label_ru}),
+            ({"limit": 3000}, {"source": fixture.post, "topic_label": fixture.label_ru, "limit": 3000, "previous_length": 3410}),
+        ],
+        "messenger_editorial_review": [
+            (
+                {},
+                {
+                    "body": fixture.messenger,
+                    "topic_label": fixture.label_ru,
+                    "canonical": fixture.post,
+                    "checks": CHECKS,
+                    "limit_chars": 700,
+                    "min_score": 4,
+                },
+            ),
+            (
+                {},
+                {"body": fixture.messenger, "topic_label": "", "canonical": "", "checks": [], "limit_chars": 700, "min_score": 4},
+            ),
+        ],
+        "messenger_editorial_revision": [
+            (
+                {},
+                {"body": fixture.messenger, "topic_label": fixture.label_ru, "canonical": fixture.post, "issues": ISSUES, "limit_chars": 700},
+            ),
+            ({}, {"body": fixture.messenger, "topic_label": "", "canonical": "", "issues": [], "limit_chars": 700}),
+        ],
+        "image_prompt": [
+            ({}, {"topic_label": fixture.label_ru, "post_text": fixture.post, "guidance": COVER_GUIDANCE}),
+            ({}, {"topic_label": fixture.label_ru, "post_text": fixture.post}),
+        ],
+        "cover_local": [
+            ({}, {"topic_label": fixture.label_ru, "post_text": fixture.post, "guidance": COVER_GUIDANCE}),
+            ({}, {"topic_label": fixture.label_ru, "post_text": fixture.post * 3}),
+        ],
+    }
+
+
+EXAMPLES = _examples()
+
+
+def _rendered(spec: PromptSpec) -> str:
+    parts: list[str] = []
+    for system_kwargs, user_kwargs in EXAMPLES[spec.name]:
+        parts += [spec.system(**system_kwargs), spec.build_user(**user_kwargs)]
+    return "\x1e".join(parts)
+
+
+def _digest(spec: PromptSpec) -> str:
+    return hashlib.sha256(_rendered(spec).encode("utf-8")).hexdigest()
+
+
+def _recorded() -> dict[str, tuple[int, str]]:
+    if not MANIFEST.exists():
+        return {}
+    entries: dict[str, tuple[int, str]] = {}
+    for line in MANIFEST.read_bytes().decode("utf-8").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        name, version, digest = line.split()
+        entries[name] = (int(version.removeprefix("v")), digest)
+    return entries
+
+
+def _write_manifest(entries: dict[str, tuple[int, str]]) -> None:
+    lines = [
+        "# name version sha256 -- tests/test_prompt_catalogue.py; an entry is never rewritten under its version",
+        *(f"{name} v{version} {digest}" for name, (version, digest) in sorted(entries.items())),
+    ]
+    MANIFEST.parent.mkdir(parents=True, exist_ok=True)
+    MANIFEST.write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
+
+
+def test_the_catalogue_names_every_prompt_once() -> None:
+    # Seventeen: every prompt the generator had before the move, the offline
+    # notes it logs in a prompt's place included. A count that drops means a
+    # prompt left the catalogue for somewhere it is not versioned.
+    assert len(CATALOGUE) == 17
+    for name, spec in CATALOGUE.items():
+        assert isinstance(spec, PromptSpec)
+        assert spec.name == name
+        assert isinstance(spec.version, int) and spec.version >= 1, name
+        assert callable(spec.system) and callable(spec.build_user), name
+
+
+def test_every_prompt_is_rendered_on_examples() -> None:
+    assert EXAMPLES.keys() == CATALOGUE.keys()
+
+
+def test_a_prompt_text_changes_only_with_its_version() -> None:
+    recorded = _recorded()
+    current = {name: (spec.version, _digest(spec)) for name, spec in CATALOGUE.items()}
+    unversioned: list[str] = []
+    stale: list[str] = []
+    for name, (version, digest) in sorted(current.items()):
+        if name not in recorded:
+            stale.append(f"prompt {name} v{version} is not recorded")
+            continue
+        old_version, old_digest = recorded[name]
+        if version == old_version and digest != old_digest:
+            unversioned.append(
+                f"prompt {name} changed without a new version: raise its PromptSpec.version "
+                f"(v{version}) and record it"
+            )
+        elif version != old_version:
+            stale.append(f"prompt {name} is v{version}, the snapshot records v{old_version}: record it")
+    stale += [f"prompt {name} is recorded but not in the catalogue" for name in sorted(recorded.keys() - current.keys())]
+    # The recorder writes new versions, never a text under a recorded one.
+    assert not unversioned, "\n".join(unversioned)
+    if os.environ.get(RECORD_SWITCH) == "record":
+        _write_manifest(current)
+        pytest.skip(f"recorded {MANIFEST.name}")
+    assert not stale, "\n".join(stale) + f"\n(record with {RECORD_SWITCH}=record)"
+
+
+def test_a_prompt_that_asks_for_json_says_what_it_asks_for() -> None:
+    for name, spec in CATALOGUE.items():
+        for system_kwargs, user_kwargs in EXAMPLES[name]:
+            system = spec.system(**system_kwargs)
+            user = spec.build_user(**user_kwargs)
+            assert ("JSON" in system) == (spec.schema is not None), name
+            if spec.schema is None:
+                continue
+            assert spec.schema["type"] == "object", name
+            for key in spec.schema["required"]:
+                assert f'"{key}"' in user, (name, key)
+
+
+def _literal(node: ast.expr) -> bool:
+    """A string written in place: a literal, an f-string, or literals glued together."""
+    if isinstance(node, ast.JoinedStr):
+        return True
+    return isinstance(node, ast.Constant) and isinstance(node.value, str)
+
+
+def test_no_module_outside_the_catalogue_writes_a_prompt() -> None:
+    """One place: a prompt written anywhere else in `app/` is a prompt no version covers.
+
+    Two shapes are looked for: a module-level or class-level `*_SYSTEM_PROMPT`,
+    which is how the prompts were kept before the move, and a literal passed as
+    `system_prompt=` or `user_prompt=` straight into a call, which is how the
+    art director and topic selection were.
+    """
+
+    offenders: list[str] = []
+    for path in sorted(APP_DIR.rglob("*.py")):
+        if PROMPTS_DIR in path.parents:
+            continue
+        tree = ast.parse(path.read_bytes().decode("utf-8"))
+        where = path.relative_to(APP_DIR).as_posix()
+        for node in ast.walk(tree):
+            targets: list[ast.expr] = []
+            if isinstance(node, ast.Assign):
+                targets = list(node.targets)
+            elif isinstance(node, ast.AnnAssign):
+                targets = [node.target]
+            for target in targets:
+                if isinstance(target, ast.Name) and target.id.endswith("_SYSTEM_PROMPT"):
+                    offenders.append(f"{where}: {target.id}")
+            if isinstance(node, ast.keyword) and node.arg in {"system_prompt", "user_prompt"} and _literal(node.value):
+                offenders.append(f"{where}:{node.value.lineno}: {node.arg}= literal")
+    assert offenders == []

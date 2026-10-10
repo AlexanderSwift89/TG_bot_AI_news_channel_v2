@@ -10,12 +10,12 @@ from app.config import Settings
 from app.content_generation import STRUCTURED_CHAT_KINDS, ContentGenerator
 from app.editorial_review import (
     MESSENGER_QUALITY_CRITERIA,
-    build_messenger_editor_prompt,
     messenger_structure_checks,
     normalize_messenger_layout,
     normalize_structure,
 )
 from app.moderation_api import build_app
+from app.prompts.channel import build_messenger_editor_prompt
 from app.service import AINewsService
 
 

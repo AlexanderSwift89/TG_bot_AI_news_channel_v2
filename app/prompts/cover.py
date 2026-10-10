@@ -1,0 +1,78 @@
+"""The cover: the art director's prompt and the description of the offline cover."""
+
+from __future__ import annotations
+
+from app.prompts.spec import PromptSpec, fixed
+
+IMAGE_PROMPT_SYSTEM_PROMPT = (
+    "Ты арт-директор AI-издания. По готовому тексту статьи создай один "
+    "самодостаточный промпт для генератора изображения. Опиши сюжет, "
+    "композицию, настроение и визуальный стиль. Не добавляй текст, "
+    "буквы, логотипы или пояснения вне промпта. Если модератор передал "
+    "требования к обложке, они важнее твоих предпочтений. Ответ должен "
+    "быть короче 450 символов с пробелами."
+)
+
+
+def build_image_prompt_request(
+    *,
+    topic_label: str,
+    post_text: str,
+    guidance: str | None = None,
+) -> str:
+    note = " ".join((guidance or "").split())
+    # Stated after the article and marked as binding: a recommendation buried
+    # above several thousand characters of body is one the model reads first
+    # and forgets last.
+    guidance_block = (
+        f"\n\nОбязательные требования модератора к обложке:\n{note}" if note else ""
+    )
+    # The rubric's name, not its identifier: `ai_ethics` or a transliterated
+    # slug tells an art director nothing about the picture to draw.
+    return (
+        f"Тема статьи: {topic_label}\n\n"
+        "Полный текст статьи:\n"
+        f"{post_text}"
+        f"{guidance_block}"
+    )
+
+
+IMAGE_PROMPT = PromptSpec(
+    name="image_prompt",
+    version=1,
+    system=fixed(IMAGE_PROMPT_SYSTEM_PROMPT),
+    build_user=build_image_prompt_request,
+)
+
+
+# Not read by a model: the offline cover is a fixed SVG, and the audit trail
+# records the description it stands for in place of a prompt.
+LOCAL_COVER_NOTE = "Локальная SVG-обложка без внешнего генератора."
+
+
+def build_local_cover_prompt(
+    *,
+    topic_label: str,
+    post_text: str,
+    guidance: str | None = None,
+) -> str:
+    trimmed = post_text.strip()
+    if len(trimmed) > 900:
+        trimmed = f"{trimmed[:900]}..."
+    note = " ".join((guidance or "").split())
+    requirements = f"Требования модератора: {note}. " if note else ""
+    return (
+        f"Обложка для AI-новостей. Тема: {topic_label}. "
+        "Стиль: современная editorial-иллюстрация, "
+        "без текста и логотипов. "
+        f"{requirements}"
+        f"Сюжет по сводке: {trimmed}"
+    )
+
+
+LOCAL_COVER = PromptSpec(
+    name="cover_local",
+    version=1,
+    system=fixed(LOCAL_COVER_NOTE),
+    build_user=build_local_cover_prompt,
+)

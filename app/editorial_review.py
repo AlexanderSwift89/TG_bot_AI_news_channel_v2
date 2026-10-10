@@ -1,4 +1,4 @@
-"""Quality rubric and prompt builders for the multi-agent editorial review.
+"""Quality rubric, structure contract and verdict parsing for the editorial review.
 
 The generated post used to go straight from the model to the moderator: the only
 things between them were `clean_editorial_text()` and `enforce_body_length()`,
@@ -6,6 +6,11 @@ and the latter pads a short body with a canned filler paragraph instead of
 improving it. This module holds the vocabulary of an actual review -- what
 "ready" means, how an editor states an objection, and how a verdict is read back
 from a model answer.
+
+The prompts that quote this vocabulary -- the editor's, the fact-checker's, the
+revisions', the skeletons of both layouts -- are in the prompt catalogue,
+`app/prompts/` (step DS-0.7a). A criterion stays here: its key is what the
+parser, the scores and the readiness rule share; the catalogue renders its words.
 
 Everything here is pure: no network, no `Settings`, no domain models. The loop
 that spends LLM calls lives in `ContentGenerator.run_editorial_review()`, so the
@@ -30,10 +35,11 @@ MAX_SCORE = 5
 # Structure contract
 # --------------------------------------------------------------------------
 # One layout, quoted verbatim into the author prompt, the revision prompt and
-# the editor prompt, measured by `analyze_structure()` and repaired by
-# `normalize_structure()`. A weaker model (GigaChat in particular) ignores a
-# prose description of "write it structured" but follows a literal skeleton it
-# can copy, so the skeleton -- not an adjective -- is what the prompts carry.
+# the editor prompt (`app/prompts/layout.py`), measured by `analyze_structure()`
+# and repaired by `normalize_structure()`. A weaker model (GigaChat in
+# particular) ignores a prose description of "write it structured" but follows
+# a literal skeleton it can copy, so the skeleton -- not an adjective -- is what
+# the prompts carry.
 
 # The closing block opens with this line, letter for letter. The console styles
 # a standalone short line ending in a colon as a subheading, so this wording is
@@ -267,161 +273,6 @@ def criteria_for(*, digest: bool) -> tuple[QualityCriterion, ...]:
     topic, a digest against the coherence of the week it summarises.
     """
     return DIGEST_QUALITY_CRITERIA if digest else QUALITY_CRITERIA
-
-
-def render_structure_template(*, digest: bool = False) -> list[str]:
-    """The required layout, written out as a skeleton the model can copy.
-
-    Returned as prompt lines rather than one string so every builder can splice
-    it into its own list. The author, the reviser and the editor all receive
-    this exact text: when they disagree about "structured", they disagree about
-    a skeleton with measurable parts instead of about a word.
-    """
-    # The wording stays neutral: these same lines are read by the author, who
-    # has to reproduce the skeleton, and by the editor, who has to check a body
-    # against it.
-    subject = "дайджеста" if digest else "поста"
-    lead = "сквозной тезис недели" if digest else "главный факт или вопрос дня"
-    block_topic = (
-        "повторяющийся сюжет недели"
-        if digest
-        else "конкретная практика, решение или событие"
-    )
-    headline = (
-        "Недельный дайджест: <название, выведенное из текстов постов недели>"
-        if digest
-        else "<Название рубрики>: <заголовок поста>"
-    )
-    headline_rule = (
-        "заголовок — первая строка вида «Недельный дайджест: <название>», "
-        f"до {HEADLINE_MAX_CHARS} символов, без точки в конце; не копируй слово "
-        "«Заголовок»;"
-        if digest
-        else "заголовок — первая строка вида «<Название рубрики>: <заголовок поста>», "
-        f"до {HEADLINE_MAX_CHARS} символов, без точки в конце; название рубрики "
-        "копируй дословно, не пиши слова «Тема дня» и «Заголовок»; название рубрики "
-        "стоит в заголовке ровно один раз — после двоеточия новый факт или вопрос, "
-        "а не повтор рубрики и не другая рубрика перед ней;"
-    )
-    return [
-        f"Обязательная разметка {subject} — блоки строго в этом порядке, каждый "
-        "отделён от соседнего пустой строкой:",
-        "",
-        headline,
-        "",
-        "<Вводный абзац>",
-        "",
-        "<Подзаголовок первого блока>:",
-        "",
-        "<Абзац первого блока>",
-        "",
-        "<Подзаголовок второго блока>:",
-        "",
-        "<Абзац второго блока>",
-        "",
-        CONCLUSION_HEADING,
-        "",
-        "<Абзац с выводом>",
-        "",
-        "Правила разметки:",
-        f"- {headline_rule}",
-        f"- вводный абзац — 2–3 предложения, первое из них даёт {lead};",
-        f"- смысловых блоков {MIN_SEMANTIC_BLOCKS}–{MAX_SEMANTIC_BLOCKS}, в каждом — "
-        f"{block_topic};",
-        f"- подзаголовок блока — ОТДЕЛЬНАЯ строка до {SUBHEADING_MAX_CHARS} символов, "
-        "заканчивается двоеточием; текст блока начинается со следующего абзаца, "
-        "а не в одной строке с подзаголовком;",
-        f"- последний блок открывается строкой «{CONCLUSION_HEADING}» слово в слово;",
-        "- между всеми блоками — пустая строка; сплошное полотно текста недопустимо;",
-        f"- абзац — 2–4 предложения, не длиннее {PARAGRAPH_MAX_CHARS} символов;",
-        "- никаких маркированных и нумерованных списков, никаких Markdown-маркеров "
-        "(**, __, #, обратные кавычки) и никаких URL.",
-    ]
-
-
-EDITOR_SYSTEM_PROMPT = (
-    "Ты требовательный выпускающий редактор AI-издания. Тебе присылают готовый "
-    "текст, и ты решаешь, можно ли его публиковать. Ты не переписываешь текст: "
-    "ты ставишь оценку по каждому критерию и формулируешь замечания так, чтобы "
-    "автор мог их исправить за один заход. Замечание без конкретной цитаты и "
-    "без предложенного исправления бесполезно. Не придирайся к стилю ради "
-    "придирки: если материал готов, так и скажи. "
-    "Вёрстку проверяй так же строго, как факты: читатель видит текст блоками, "
-    "поэтому отсутствие заголовка отдельной строкой, подзаголовок, склеенный с "
-    "абзацем, пропущенный финальный блок с выводом или сплошное полотно без "
-    "пустых строк — это замечание уровня blocker по критерию structure, даже "
-    "если содержание безупречно. "
-    "Отвечай только JSON без пояснений и без Markdown."
-)
-
-FACT_CHECK_SYSTEM_PROMPT = (
-    "Ты фактчекер AI-издания. Тебе даны готовый текст и полный список "
-    "источников, на которых он должен быть основан. Твоя работа — вытащить из "
-    "текста проверяемые утверждения (числа, даты, названия компаний и "
-    "продуктов, заявления о запусках и результатах) и для каждого указать, "
-    "подтверждается ли оно источниками. "
-    "Утверждение, которого нет в источниках, помечай как unsupported, даже если "
-    "оно похоже на правду. Если по собственным знаниям ты считаешь утверждение "
-    "сомнительным, но источники этого не показывают, пиши это в advisory_notes: "
-    "такие заметки не блокируют публикацию, их читает человек. "
-    "Отвечай только JSON без пояснений и без Markdown."
-)
-
-MODERATOR_REVISION_SYSTEM_PROMPT = (
-    "Ты автор аналитического материала AI-издания. Редакция прислала тебе "
-    "рекомендации по улучшению уже готового текста. Выпусти новую версию, "
-    "которая выполняет каждую рекомендацию, сохраняя всё, что рекомендации не "
-    "затрагивают. Рекомендация — это указание, а не тема для обсуждения: если "
-    "выполнить её нельзя без выдуманных фактов, оставь этот фрагмент как есть, "
-    "но не придумывай данные. "
-    "Новая версия обязана быть свёрстана по разметке из задания: заголовок "
-    "отдельной строкой, вводный абзац, блоки с подзаголовками на отдельных "
-    f"строках и финальный блок «{CONCLUSION_HEADING}», между блоками — пустая "
-    "строка. "
-    "Не отвечай редакции и не комментируй правки. "
-    "Отвечай только готовым текстом статьи."
-)
-
-REVISION_SYSTEM_PROMPT = (
-    "Ты автор аналитического материала AI-издания. Редактор вернул твой текст со "
-    "списком замечаний. Выпусти исправленную версию: устрани каждое замечание, "
-    "сохрани всё, что было хорошо, и не переписывай материал с нуля. "
-    "Не выдумывай новых фактов — работай только с переданными источниками. "
-    "Исправленная версия обязана быть свёрстана по разметке из задания: "
-    "заголовок отдельной строкой, вводный абзац, блоки с подзаголовками на "
-    f"отдельных строках и финальный блок «{CONCLUSION_HEADING}», между блоками — "
-    "пустая строка. "
-    "Не отвечай редактору и не комментируй правки. "
-    "Отвечай только готовым текстом статьи."
-)
-
-MESSENGER_EDITOR_SYSTEM_PROMPT = (
-    "Ты требовательный выпускающий редактор канала об искусственном интеллекте "
-    "в мессенджере (Telegram и MAX получают один и тот же пост). Тебе присылают "
-    "короткую версию готового материала с сайта, и ты решаешь, можно ли её "
-    "публиковать в канале. Ты не переписываешь текст: ты ставишь оценку по "
-    "каждому критерию и формулируешь замечания так, чтобы автор мог их "
-    "исправить за один заход. Замечание без конкретной цитаты и без "
-    "предложенного исправления бесполезно. Не придирайся к стилю ради "
-    "придирки: если материал готов, так и скажи. "
-    "Вёрстку проверяй так же строго, как факты: нет заголовка отдельной "
-    "строкой, тезисы склеены без пустой строки, тезис без эмодзи в начале или "
-    "их не три–пять — это замечание уровня blocker по критерию structure. "
-    "Отвечай только JSON без пояснений и без Markdown."
-)
-
-MESSENGER_REVISION_SYSTEM_PROMPT = (
-    "Ты автор короткой версии поста для канала об искусственном интеллекте "
-    "(Telegram и MAX получают один и тот же текст). Редактор вернул твой текст "
-    "со списком замечаний. Выпусти исправленную версию: устрани каждое "
-    "замечание, сохрани факты и вывод, не переписывай материал с нуля. "
-    "Не выдумывай новых фактов — работай только с каноническим текстом с сайта. "
-    "Исправленная версия: заголовок первой строкой, затем три–пять тезисов, "
-    "каждый с новой строки с эмодзи и пробела в начале, между тезисами ровно "
-    "одна пустая строка. Без Markdown, без URL, без списка источников. "
-    "Не отвечай редактору и не комментируй правки. "
-    "Ответь только текстом поста."
-)
 
 
 @dataclass(slots=True)
@@ -961,20 +812,6 @@ def deterministic_checks(body: str, *, min_chars: int, max_chars: int) -> list[s
     return checks
 
 
-def _render_criteria(criteria: tuple[QualityCriterion, ...]) -> list[str]:
-    return [
-        f"- {criterion.key} ({criterion.title}): {criterion.rule}. "
-        f"Блокер: {criterion.blocker}."
-        for criterion in criteria
-    ]
-
-
-def _render_sources(sources: list[str]) -> list[str]:
-    if not sources:
-        return ["(источники не переданы — считай непроверяемым всё, что требует ссылки)"]
-    return [f"{index}. {line}" for index, line in enumerate(sources, start=1)]
-
-
 def normalize_moderator_notes(notes: str | None) -> str:
     """The moderator's recommendation as one clean block, or an empty string.
 
@@ -987,187 +824,6 @@ def normalize_moderator_notes(notes: str | None) -> str:
 
     lines = [" ".join(line.split()) for line in str(notes or "").splitlines()]
     return "\n".join(line for line in lines if line)
-
-
-def render_moderator_notes(notes: str | None, *, binding: bool) -> list[str]:
-    """The moderator block for a prompt, or nothing when there is no note.
-
-    `binding` distinguishes the two readers. The author is told to carry the
-    recommendations out; the editor is told to check that they were, which is
-    what stops a round from approving a text that quietly ignored them.
-    """
-
-    normalized = normalize_moderator_notes(notes)
-    if not normalized:
-        return []
-    heading = (
-        "Рекомендации модератора, обязательные к выполнению:"
-        if binding
-        else "Рекомендации модератора (проверь, что текст их выполняет; "
-        "невыполненная рекомендация — замечание уровня major):"
-    )
-    return ["", heading, *[f"- {line}" for line in normalized.splitlines()]]
-
-
-def build_editor_prompt(
-    body: str,
-    *,
-    topic_label: str,
-    sources: list[str],
-    checks: list[str],
-    criteria: tuple[QualityCriterion, ...],
-    min_chars: int,
-    max_chars: int,
-    min_score: int,
-    digest: bool = False,
-    moderator_notes: str | None = None,
-) -> str:
-    subject = "недельный дайджест" if digest else "аналитический пост"
-    score_shape = ", ".join(f'"{criterion.key}": 1-5' for criterion in criteria)
-    return "\n".join(
-        [
-            f"Оцени готовность материала к публикации. Это {subject}. Тема: {topic_label}.",
-            f"Требуемый объём: {min_chars}–{max_chars} символов.",
-            "",
-            "Критерии (оценка от 1 до 5 по каждому):",
-            *_render_criteria(criteria),
-            "",
-            *render_structure_template(digest=digest),
-            "",
-            "Автоматические проверки (считаны программой, они верны — не оспаривай их):",
-            *[f"- {check}" for check in checks],
-            "",
-            "Источники, на которых материал обязан быть основан:",
-            *_render_sources(sources),
-            *render_moderator_notes(moderator_notes, binding=False),
-            "",
-            "Проверяемый текст:",
-            body,
-            "",
-            "Формат ответа — только JSON:",
-            '{"verdict": "approve" | "revise",',
-            f' "scores": {{{score_shape}}},',
-            ' "issues": [{"criterion": "<ключ критерия>", "severity": "blocker|major|minor",'
-            ' "problem": "<что именно не так, с цитатой>", "fix": "<что сделать автору>"}],',
-            ' "summary": "<одно предложение об общем состоянии материала>"}',
-            "",
-            f"Ставь verdict=approve только если ни по одному критерию оценка не ниже {min_score} "
-            "и нет замечаний уровня blocker или major.",
-        ]
-    )
-
-
-def build_fact_check_prompt(body: str, *, sources: list[str]) -> str:
-    return "\n".join(
-        [
-            "Проверь проверяемые утверждения текста по источникам.",
-            "",
-            "Источники:",
-            *_render_sources(sources),
-            "",
-            "Проверяемый текст:",
-            body,
-            "",
-            "Формат ответа — только JSON:",
-            '{"claims": [{"claim": "<утверждение из текста>",'
-            ' "status": "supported|unsupported|contradicted|unverifiable",'
-            ' "source": "<номер источника или пусто>", "note": "<пояснение>"}],',
-            ' "advisory_notes": ["<сомнение по твоим собственным знаниям, которое источники'
-            ' не подтверждают и не опровергают>"]}',
-        ]
-    )
-
-
-def build_revision_prompt(
-    body: str,
-    *,
-    topic_label: str,
-    sources: list[str],
-    issues: list[ReviewIssue],
-    criteria: tuple[QualityCriterion, ...],
-    min_chars: int,
-    max_chars: int,
-    digest: bool = False,
-    moderator_notes: str | None = None,
-) -> str:
-    subject = "недельный дайджест" if digest else "аналитический пост"
-    actionable = [issue for issue in issues if not issue.advisory]
-    issue_lines = [
-        f"- [{issue.severity}] {issue.criterion}: {issue.problem}"
-        + (f" → {issue.fix}" if issue.fix else "")
-        for issue in actionable
-    ] or ["- (замечаний нет, доведи текст до требований ниже)"]
-    return "\n".join(
-        [
-            f"Выпусти исправленную версию материала. Это {subject}. Тема: {topic_label}.",
-            "",
-            "Замечания редактора, которые нужно устранить:",
-            *issue_lines,
-            "",
-            "Требования, которые должны остаться выполненными:",
-            *_render_criteria(criteria),
-            f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
-            "- без мета-описаний процесса подготовки.",
-            "",
-            *render_structure_template(digest=digest),
-            "",
-            "Источники (единственный допустимый источник фактов):",
-            *_render_sources(sources),
-            *render_moderator_notes(moderator_notes, binding=True),
-            "",
-            "Текущая версия текста:",
-            body,
-            "",
-            "Ответь только исправленным текстом статьи, без комментариев к правкам.",
-        ]
-    )
-
-
-def build_moderator_revision_prompt(
-    body: str,
-    *,
-    topic_label: str,
-    sources: list[str],
-    notes: str,
-    criteria: tuple[QualityCriterion, ...],
-    min_chars: int,
-    max_chars: int,
-    digest: bool = False,
-) -> str:
-    """The author's first pass, driven by the moderator instead of the editor.
-
-    `build_revision_prompt` answers an editor's list of defects; this one answers
-    a human's list of wishes, which is a different task: there is nothing wrong
-    with the text yet, and the author must not treat the absence of defects as
-    permission to leave it alone. Sharing one builder would have meant faking a
-    `ReviewIssue` per recommendation and losing the distinction in the process.
-    """
-
-    subject = "недельный дайджест" if digest else "аналитический пост"
-    normalized = normalize_moderator_notes(notes)
-    return "\n".join(
-        [
-            f"Улучши материал по рекомендациям редакции. Это {subject}. Тема: {topic_label}.",
-            "",
-            "Рекомендации, каждая из которых должна быть выполнена:",
-            *[f"- {line}" for line in normalized.splitlines()],
-            "",
-            "Требования, которые должны остаться выполненными:",
-            *_render_criteria(criteria),
-            f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
-            "- без мета-описаний процесса подготовки.",
-            "",
-            *render_structure_template(digest=digest),
-            "",
-            "Источники (единственный допустимый источник фактов):",
-            *_render_sources(sources),
-            "",
-            "Текущая версия текста:",
-            body,
-            "",
-            "Ответь только улучшенным текстом статьи, без комментариев к правкам.",
-        ]
-    )
 
 
 # Pictographic / dingbat / flag sequences that typically open a messenger thesis.
@@ -1402,110 +1058,3 @@ def messenger_deterministic_checks(body: str, *, limit_chars: int) -> list[str]:
 
     checks.extend(messenger_structure_checks(text))
     return checks
-
-
-def render_messenger_structure_template() -> list[str]:
-    """Skeleton the author, reviser and editor copy for a channel post."""
-
-    return [
-        "Обязательная разметка короткой версии — строго в этом порядке:",
-        "",
-        "<Название рубрики>: <факт или вопрос>",
-        "",
-        "🚀 Первый тезис. Одно-два предложения.",
-        "",
-        "📊 Второй тезис. Одно-два предложения.",
-        "",
-        "💡 Третий тезис. Одно-два предложения.",
-        "",
-        "Правила разметки:",
-        "- заголовок — первая строка, без точки в конце;",
-        f"- тезисов {MESSENGER_MIN_THESES}–{MESSENGER_MAX_THESES};",
-        "- каждый тезис с новой строки, начинается с одного эмодзи и пробела;",
-        "- между заголовком и первым тезисом и между тезисами — ровно одна пустая строка;",
-        "- никаких URL, списка источников, Markdown-маркеров и нумерации.",
-    ]
-
-
-def build_messenger_editor_prompt(
-    body: str,
-    *,
-    topic_label: str,
-    canonical: str,
-    checks: list[str],
-    limit_chars: int,
-    min_score: int,
-) -> str:
-    score_shape = ", ".join(
-        f'"{criterion.key}": 1-5' for criterion in MESSENGER_QUALITY_CRITERIA
-    )
-    return "\n".join(
-        [
-            "Оцени готовность короткой версии к публикации в канале "
-            f"(Telegram и MAX). Тема: {topic_label}.",
-            f"Жёсткий лимит: не больше {limit_chars} символов, включая пробелы и переводы строк.",
-            "",
-            "Критерии (оценка от 1 до 5 по каждому):",
-            *_render_criteria(MESSENGER_QUALITY_CRITERIA),
-            "",
-            *render_messenger_structure_template(),
-            "",
-            "Автоматические проверки (считаны программой, они верны — не оспаривай их):",
-            *[f"- {check}" for check in checks],
-            "",
-            "Канонический текст с сайта — единственный допустимый источник фактов:",
-            canonical or "(канон не передан — считай непроверяемым всё, что требует опоры)",
-            "",
-            "Проверяемый текст:",
-            body,
-            "",
-            "Формат ответа — только JSON:",
-            '{"verdict": "approve" | "revise",',
-            f' "scores": {{{score_shape}}},',
-            ' "issues": [{"criterion": "<ключ критерия>", "severity": "blocker|major|minor",'
-            ' "problem": "<что именно не так, с цитатой>", "fix": "<что сделать автору>"}],',
-            ' "summary": "<одно предложение об общем состоянии короткой версии>"}',
-            "",
-            f"Ставь verdict=approve только если ни по одному критерию оценка не ниже {min_score} "
-            "и нет замечаний уровня blocker или major.",
-        ]
-    )
-
-
-def build_messenger_revision_prompt(
-    body: str,
-    *,
-    topic_label: str,
-    canonical: str,
-    issues: list[ReviewIssue],
-    limit_chars: int,
-) -> str:
-    actionable = [issue for issue in issues if not issue.advisory]
-    issue_lines = [
-        f"- [{issue.severity}] {issue.criterion}: {issue.problem}"
-        + (f" → {issue.fix}" if issue.fix else "")
-        for issue in actionable
-    ] or ["- (замечаний нет, доведи текст до требований ниже)"]
-    return "\n".join(
-        [
-            f"Выпусти исправленную короткую версию для канала. Тема: {topic_label}.",
-            f"Весь ответ должен уместиться в {limit_chars} знаков.",
-            "",
-            "Замечания редактора, которые нужно устранить:",
-            *issue_lines,
-            "",
-            "Требования, которые должны остаться выполненными:",
-            *_render_criteria(MESSENGER_QUALITY_CRITERIA),
-            "",
-            *render_messenger_structure_template(),
-            "",
-            "Канонический текст с сайта (единственный допустимый источник фактов):",
-            canonical or "(канон не передан)",
-            "",
-            "Текущая версия текста:",
-            body,
-            "",
-            "Ответь только исправленным текстом поста, без комментариев к правкам.",
-        ]
-    )
-
