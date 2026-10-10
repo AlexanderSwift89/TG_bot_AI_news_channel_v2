@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
+from app.ai_disclosure import ai_disclosure_kind
 from app.calendar_logic import digest_window_dates, draft_generation_time
 from app.config import Settings
 from app.content_generation import digest_headline, generated_by_label
@@ -185,6 +186,7 @@ class Serializers:
         )
         content_provider = metadata.get("content_provider")
         image_provider = metadata.get("image_provider")
+        image_url = self.public_cover_url(row["image_url"])
         return {
             "id": post_id,
             "draft_id": row["draft_id"],
@@ -193,7 +195,7 @@ class Serializers:
             "title_en": self.build_title(body_en, "en") if body_en else None,
             "body_ru": row["body_ru"],
             "body_en": body_en,
-            "image_url": self.public_cover_url(row["image_url"]),
+            "image_url": image_url,
             "source_links": self.parse_source_links(row["source_links_json"]),
             "post_date": post_date,
             "published_at": row["created_at"],
@@ -201,7 +203,10 @@ class Serializers:
             "visibility": row["visibility"],
             "content_provider": content_provider,
             "image_provider": image_provider,
+            # Not shown to readers any more (`ai-content-disclosure-v1`): the
+            # card ends with the disclosure the page words from the kind below.
             "generated_by": generated_by_label(content_provider, image_provider),
+            "ai_disclosure": ai_disclosure_kind(content_provider, image_provider, has_cover=bool(image_url)),
         }
 
     @staticmethod
@@ -491,13 +496,14 @@ class Serializers:
         # The covered week travels with the digest so a card can render it as a
         # subtitle without reloading the week it belongs to.
         window_start, window_end = digest_window_bounds(row["week_key"])
+        image_url = self.public_cover_url(row["image_url"])
         return {
             "week_key": row["week_key"],
             "window_start": window_start,
             "window_end": window_end,
             "body_ru": row["body_ru"],
             "body_en": body_en,
-            "image_url": self.public_cover_url(row["image_url"]),
+            "image_url": image_url,
             "source_links": self.parse_source_links(row["source_links_json"]),
             "published_at": row["created_at"],
             "title": digest_headline(row["body_ru"]),
@@ -507,6 +513,7 @@ class Serializers:
             "content_provider": content_provider,
             "image_provider": image_provider,
             "generated_by": generated_by_label(content_provider, image_provider),
+            "ai_disclosure": ai_disclosure_kind(content_provider, image_provider, has_cover=bool(image_url)),
         }
 
     def serialize_showcase_item(self, row: object) -> dict[str, object]:
@@ -523,12 +530,13 @@ class Serializers:
         metadata = parse_metadata(row["metadata_json"])
         is_digest = row["entity_kind"] == ENTITY_DIGEST
         window_start, window_end = digest_window_bounds(row["week_key"]) if is_digest else (None, None)
+        image_url = self.public_cover_url(row["image_url"])
         return {
             "kind": ENTITY_DIGEST if is_digest else ENTITY_POST,
             "anchor": row["anchor"],
             "title": digest_headline(row["body_ru"]) if is_digest else self.build_title(row["body_ru"]),
             "body_ru": row["body_ru"],
-            "image_url": self.public_cover_url(row["image_url"]),
+            "image_url": image_url,
             "source_links": self.parse_source_links(row["source_links_json"]),
             "post_date": None if is_digest else row["post_date"],
             "week_key": row["week_key"] if is_digest else None,
@@ -537,6 +545,10 @@ class Serializers:
             "published_at": row["shown_at"],
             "generated_by": generated_by_label(
                 metadata.get("content_provider"), metadata.get("image_provider")
+            ),
+            # The card ends the way the channel's message does (`ai-content-disclosure-v1`).
+            "ai_disclosure": ai_disclosure_kind(
+                metadata.get("content_provider"), metadata.get("image_provider"), has_cover=bool(image_url)
             ),
         }
 

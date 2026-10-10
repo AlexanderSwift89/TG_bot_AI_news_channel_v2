@@ -323,7 +323,10 @@ def test_moderator_console_exposes_the_provider_controls() -> None:
     assert '"/api/moderation/providers"' in html
     assert "content_provider: contentProviderSelect.value" in html
     assert "image_provider: imageProviderSelect.value" in html
-    assert "item.generated_by" in html
+    # The networks are named to the editors only: the draft card names them,
+    # the public card ends with the AI disclosure (`ai-content-disclosure-v1`).
+    assert "draft.generated_by" in html
+    assert "item.generated_by" not in html
     assert 'saveProvidersBtn.addEventListener("click", () => saveProviderSettings());' in html
 
 

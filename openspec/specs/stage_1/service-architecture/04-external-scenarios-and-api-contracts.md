@@ -750,7 +750,7 @@ guidance-поля, `image_url`) плюс `week_key` и `item` карточки �
   материалу); `image_id < 1` -> `422`; недоступный статус -> `409`; неизвестный черновик -> `404`;
 - `image_prompt`, `image_prompt_source` и `image_provider` переписываются из связи
   выбранной обложки — они описывают действующую обложку, а провайдер ещё и питает
-  публичную подпись `generated_by`. У legacy-связи их нет, и тогда сохранённые значения
+  `generated_by` и раскрытие ИИ (`ai_disclosure`). У legacy-связи их нет, и тогда сохранённые значения
   остаются;
 - `image_generation_error`, `image_fallback` и `image_inherited_from` удаляются, а
   `image_selected_at` / `image_selected_by` записываются: осознанный выбор старше
@@ -879,8 +879,9 @@ guidance-поля, `image_url`) плюс `week_key` и `item` карточки �
 
 - `GET /api/public/posts/latest` -> `{"item":null}` либо `{"item":Post}`.
 - `GET /api/public/posts/{post_id}` -> `{"item":Post}`; неизвестный, unpublished или hidden integer id -> `404 {"detail":"post not found"}`.
-- `Post`: `id`, UUID `draft_id`, `title`, `body_ru`, `image_url`, уникальные `source_links[]`, `post_date`, `published_at`, `public_url`, `visibility:"public"`, nullable `content_provider`/`image_provider` и `generated_by`.
-- `generated_by` — подпись нейросетей в формате `DeepSeek/Alice AI ART` (текст/изображение). Значения читаются из `post_drafts.metadata_json` исходного черновика через LEFT JOIN по `draft_id`; для публикаций, созданных до появления фичи, поля пусты, и UI не выводит подпись.
+- `Post`: `id`, UUID `draft_id`, `title`, `body_ru`, `image_url`, уникальные `source_links[]`, `post_date`, `published_at`, `public_url`, `visibility:"public"`, nullable `content_provider`/`image_provider`, `generated_by` и `ai_disclosure`.
+- `generated_by` — подпись нейросетей в формате `DeepSeek/Alice AI ART` (текст/изображение). Значения читаются из `post_drafts.metadata_json` исходного черновика через LEFT JOIN по `draft_id`; для публикаций, созданных до появления фичи, поля пусты. Читателю подпись не показывается (`ai-content-disclosure-v1`): имена моделей — для кабинета и API.
+- `ai_disclosure` — вид раскрытия ИИ: `text_and_cover`, `text`, `cover` или `null`, когда модель ничего не сделала. Правило — `app/ai_disclosure.py` (по тем же `content_provider`/`image_provider` и наличию `image_url`); страница формулирует строку на языке читателя и ставит её последней строкой карточки.
 - Все public endpoints и legacy `/feed` фильтруют только `visibility=public`.
 
 `public_url` вычисляется как `/news/{id}`, но FastAPI не регистрирует такой route: это логический будущий URL, а не routable страница MVP. Публичный UI сейчас доступен только на `/` и `/en/`. Кнопка «Поделиться» копирует клиентский адрес `/?week={week_key}#post-{id}` (для дайджеста — `#digest`) на документе текущей локали; `public_url` в буфер не подставляется.
@@ -891,8 +892,8 @@ guidance-поля, `image_url`) плюс `week_key` и `item` карточки �
 - `GET /api/public/digest/{week_key}` -> `{"item":Digest}`; неизвестный ключ -> `404`.
 - `Digest`: `week_key`, `body_ru`, `image_url`, уникальные `source_links[]`
   (без повторов статей из нескольких дней недели), `published_at`, `title`,
-  `public_url`, nullable `content_provider`/`image_provider` и `generated_by`.
-  Значения читаются из `weekly_summaries.metadata_json`.
+  `public_url`, nullable `content_provider`/`image_provider`, `generated_by` и `ai_disclosure`
+  (смысл — как у `Post`). Значения читаются из `weekly_summaries.metadata_json`.
 
 Ответ всегда обернут в `item`. Scheduler передает в `week_key` ISO-дату воскресенья (например, `2026-08-02`), а не `2026-W31`. `public_url=/news/digest/{week_key}` также логический и не имеет HTML-route.
 Поле API `published_at` здесь является alias для `weekly_summaries.created_at`;
