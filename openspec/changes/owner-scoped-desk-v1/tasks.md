@@ -16,7 +16,7 @@
       `site_allowed`. Роль 5. Проверка: `tests/test_owner_isolation.py` (четыре ожидания сняты),
       `test_api_shapes.py` (`DRAFT` += два ключа), `test_owner_writers.py`.
       **Не сделано:** `moderation_week_keys` и `job_progress` по владельцу — дайджест уезжает в `owner-digest-v1`
-      (там же миграция v4), прогресс задач требует владельца в `JobProgress`.
+      (там же миграция v4), прогресс задач требует владельца в `JobProgress` — сделано в T7.
 - [x] T4. Site-actions → `admin_auth` (посты: `publish/unpublish/hide/restore/schedule/unschedule`; дайджесты:
       `publish/unpublish/hide/restore`); отказ `site_not_allowed` в `SitePublisher._ensure_site_material`;
       `/ops/publish-approved` ищет одобренный черновик **администратора**; код в `api/errors.py`; словарь RU/EN.
@@ -31,3 +31,8 @@
       ролевым гейтом»; плюс матрица владения как `xfail(strict)`-ожидания (очередь модератора, 404 на
       чужое, `?owner=` у администратора, site-actions только администратору, `site_allowed` в форме).
       Ожидания снимаются коммитами T3 и T4. Роль 12.
+- [x] T7. Прогресс задач по владельцу (2026-10-10, найдено при планировании этапа 2 Discovery v2):
+      `JobProgress.owner_account_id` берётся из счёта (`usage_account`, его открывает `owner_generation`),
+      ключ реестра — `(owner, kind, entity_key)`; `/api/moderation/jobs/*` читают через `OwnerScope`
+      (`scope_owners`), чужое задание — `404`. Проверка: `tests/test_owner_isolation.py` (три теста),
+      `tests/test_job_progress.py` (два), `tests/test_lock_contention.py` без правок.
