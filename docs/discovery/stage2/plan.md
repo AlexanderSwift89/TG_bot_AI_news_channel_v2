@@ -1,6 +1,6 @@
 # План этапа 2 Discovery v2: поиск новостей на произвольную тему
 
-**Редакция 2.1 — после красной команды и её повторной проверки.** Что нашли проверки и как исправлено —
+**Редакция 2.2 — после красной команды, повторной и финальной проверки.** Что нашли проверки и как исправлено —
 `98-red-team.md`.
 
 - **Код:** `main` @ `dc62d2e` (после PR #32–#35). Ссылки `файл:строка` сверены с этим деревом 2026-10-10.
@@ -94,7 +94,8 @@
 
 | Модуль | Что | Волна |
 |---|---|---|
-| `paid.py` | `owner_billing` помогает и проверяет: `require_billing()` — платный клиент отказывает до сети, если контекст оплаты не открыт или для пары (провайдер, модель) нет ставки; `submit_in_context()` — задача в пуле потоков через `contextvars.copy_context()` | 0 |
+| `paid.py` | `discovery_billing()` — вход в платный контекст из `app/discovery/*` со стражем замков (I-D2); `require_billing()` — платный клиент отказывает до сети, если контекст оплаты не открыт, если вызов идёт под `db.lock` или `generation_lock`, или если для пары (провайдер, модель) нет ставки; `submit_in_context()` — задача в пуле потоков через `contextvars.copy_context()` | 0 |
+| `modes.py` | `effective_mode(owner)` (§2.4) — одна функция для тика, прогона, плательщика и маршрутов | 1 |
 | `policy.py` | каталог политики, уровни T, Q, S, M, P, гейты Q1–Q9, `admit_url()`, индекс имён и доменов | 1 |
 | `registries.py` | синхронизация реестров. Клиент волны 1: `get_bytes` с фиксированными адресами, строгим TLS, `ProxyHandler({})`, `max_bytes`; XLSX и DOCX — ZIP с XML через `defusedxml` | 1 |
 | `llm_client.py` | клиент DeepSeek и Alice AI LLM Flash без состояния: свой payload с `response_format` и моделью `DISCOVERY_LLM_MODEL` (`build_chat_payload`, `app/content_generation.py:687`, этого не умеет), разбор через `extract_chat_completion` (`:585`), строка леджера — `chat_usage_record` (`app/usage_tracking.py:276`), `user_id` — хеш владельца | 1 |
@@ -215,9 +216,12 @@
   - Страж стоит у входа в платный контекст **из `app/discovery/*`** (`discovery_billing` в
     `app/discovery/paid.py`, по образцу стража `generating`, `app/db.py:135-140`): вход под `db.lock` или
     под `generation_lock` даёт `RuntimeError`.
+  - Тот же страж проверяет `require_billing()` перед каждым платным вызовом, поэтому обойти его нельзя.
   - Общее ядро `owner_billing` такого стража не имеет. Через него идёт `owner_generation` v1, а v1 входит
-    в него уже под `generation_lock` («сначала замок, потом контекст», `app/db.py:74`;
-    `app/service.py:997, 1222, 1500`).
+    в него под `generation_lock` («сначала замок, потом контекст», `app/db.py:74`;
+    `app/service.py:997, 1222, 1500`). Исключение — адаптация для поверхностей
+    (`app/surface_service.py:1204, 1437`): она открывает `owner_generation` до замка. Это гонка v1, её
+    исправляет отдельная задача.
 - **I-D3. Платные вызовы.**
   - Платный вызов идёт только в `owner_billing` или `owner_generation`, с плательщиком по §2.6.
   - Месячный бюджет проверяется при claim прогона; шаги внутри прогона идут с `budget=False`.
@@ -239,7 +243,8 @@
   - v1 в тени работает как сегодня.
 - **I-D6. Дневные лимиты.**
   - Считаются по владельцу материала, а не по плательщику.
-  - Резерв ставится до отправки и возвращается, если операция не получила `id`.
+  - Резерв ставится до отправки. Возвращается, только если запрос точно не дошёл до провайдера (ошибка
+    соединения до отправки). У операции в состоянии `unknown` резерв остаётся: запрос мог быть оплачен.
   - Если HTTP и задание упираются в лимит одновременно, проходит один.
 - **I-D7. Хранение (Р-Д7).** Полный текст живёт в срок Р-Д7. В основную базу уходит только постоянный
   список `07` §2.2. Не больше 300 знаков одного источника допускается в:
@@ -359,10 +364,10 @@
 | 1.2 | 12, 5 | L | 1.1 | **Каталог политики v1.**<br>— Коды: З-01…З-18, О-01…О-10, МП-1…МП-14.<br>— Тексты `{reason}` RU и EN.<br>— Условия одобрения (`ru_only`, `official_sources_only`, строгий Q3 для О-05).<br>— Словари — данные пакета.<br>— `POLICY_VERSION` и тест-снимок sha256. Р-Д30 — новая версия | правка без новой версии валит тест; смена версии переклассифицирует брифы (POL-07) |
 | 1.3a | 11 | S | 1.1 | **Тесты-ожидания задания `discovery`:**<br>— четыре задания (`tests/test_runtime_scheduler.py:104-117` с фейком `_Service`, `tests/test_scheduler_wiring.py:70-72`);<br>— обязанности §2.4 работают при выключенных переключателях v2 | `xfail(strict=True)` |
 | 1.3b | 9, 12 | M | 1.3a, 1.2 | **Задание `discovery` и синхронизация реестров.**<br>— `PeriodicJob("discovery", …)` в `app/runtime_scheduler.py:115-117`.<br>— Клиент `registries.py`.<br>— Пустой или резко сократившийся список не применяется; дифф — письмо администратору.<br>— I-D11 (fail-closed за 72 ч).<br>— Свежесть — `ok` или `stale` в `/readyz` и `ops_check` | 1.3a снимаются; I-D11; ИНН, СНИЛС и даты рождения не импортируются; XML-бомба в XLSX — отказ |
-| 1.4 | 5, 10 | M | 1.3b | **Гейты Q1–Q9** — чистые функции, журнал `discovery_queries`.<br>— Для GNews v1 — набор Q3(а–г) и Q6: у запроса GNews нет окна, Q3(д) к нему не применяется. Режим `policy_gnews_mode`: `log`, затем `enforce` после сухого прогона.<br>— Q5: `ProxyHandler({})` для поиска, реестров и `llm_client` | табличные тесты Q3 с обходами (регистр, ё/е, склонения, транслит, гомоглифы, zero-width); `HTTPS_PROXY` в окружении не используется; запрещённая тема → 0 вызовов |
-| 1.5 | 7, 12 | M | 1.2 | **Уровень T.**<br>— Словарная часть — без LLM, на метках и ключевых словах тем v1 при сохранении, и разово по планам модераторов (Р-Д19).<br>— Два голоса — DeepSeek Flash и Alice AI LLM Flash, `policy_verdict.v1`; сведение — Р-Д31.<br>— Ответ с `blocked` (PR #34) → «на одобрении, спорно».<br>— Словарь З-15 — до отправки ввода в DeepSeek; `user_id` — хеш | все сочетания голосов; инъекция «ответь allowed» не даёт «разрешено»; тело запроса не несёт лишнего |
+| 1.4 | 5, 10 | M | 1.3b | **Гейты Q1–Q9** — чистые функции, журнал `discovery_queries`.<br>— Для GNews v1 — набор Q3(а–г) и Q6: у запроса GNews нет окна, Q3(д) к нему не применяется. Режим `policy_gnews_mode`: `log`, затем `enforce` после сухого прогона.<br>— Q5: `ProxyHandler({})` для поиска, реестров и `llm_client` | табличные тесты Q3 с обходами (регистр, ё/е, склонения, транслит, гомоглифы, zero-width); `HTTPS_PROXY` в окружении не используется; запрещённая тема → 0 вызовов; реестр старше 72 ч → GNews в `enforce` не уходит (I-D11) |
+| 1.5 | 7, 12 | M | 1.2 | **Уровень T.**<br>— Словарная часть — без LLM, на метках и ключевых словах тем v1 при сохранении, и разово по планам модераторов (Р-Д19).<br>— Два голоса — DeepSeek Flash и Alice AI LLM Flash, `policy_verdict.v1`; сведение — Р-Д31.<br>— Ответ с `blocked` (PR #34) → «на одобрении, спорно».<br>— Словарь З-15 — до отправки ввода в DeepSeek; `user_id` — хеш | все сочетания голосов; инъекция «ответь allowed» не даёт «разрешено»; тело запроса не несёт лишнего; реестр старше 72 ч → вердикт не «разрешено» (I-D11) |
 | 1.6 | 7, 5 | M | 1.5 | **Бриф L1.**<br>— `topic_brief_draft.v1`: Б1–Б24, `verbatim`, `expected_breadth`, `edition_hint`.<br>— `json_object` с проверкой кодом; один повтор, затем ручная форма.<br>— Виды — в `STRUCTURED_CHAT_KINDS` (`app/content_generation.py:176`).<br>— Q1 — по вердикту именно этой версии; T — на сыром вводе и на всех полях, которые уходят в запросы и каталог.<br>— Бриф хранится вне плана тем: `validate_plan_payload` (`app/topic_plan.py:268`) теряет ключи | `verbatim` — подстрока ввода; IN-02; пределы полей; вопросы — только при омониме или двух темах |
-| 1.7 | 5, 3, 10 | M | 1.6 | **Маршруты.**<br>— Владелец: `MODERATOR_SCOPE`/`SIGNED_SCOPE`.<br>— Администратор (одобрение с условиями, «Отказ верен», режимы, журналы): `ADMIN_SCOPE`/`admin_auth`, не `moderator_auth`.<br>— События — в журнал безопасности; ловушка: `_sanitize_payload` выбрасывает ключи с `code` и `hash`.<br>— Роутер — до `surfaces` и `drafts` (`app/moderation_api.py:114-124`). Новые коды ошибок — RU и EN | `tests/test_owner_isolation.py`, `tests/test_auth_matrix.py`, `tests/test_api_error_codes.py`; в `off` разбор отклонён без вызовов; модератор не получает сработавшие слова, голоса и `rationale_admin` |
+| 1.7 | 5, 3, 10 | M | 1.6 | **Маршруты.**<br>— Владелец: `MODERATOR_SCOPE`/`SIGNED_SCOPE`.<br>— Администратор (одобрение с условиями, «Отказ верен», режимы, журналы): `ADMIN_SCOPE`/`admin_auth`, не `moderator_auth`.<br>— События — в журнал безопасности; ловушка: `_sanitize_payload` выбрасывает ключи с `code` и `hash`.<br>— Роутер — до `surfaces` и `drafts` (`app/moderation_api.py:114-124`). Новые коды ошибок — RU и EN.<br>— Маршрут режима и `effective_mode` (`app/discovery/modes.py`) | `tests/test_owner_isolation.py`, `tests/test_auth_matrix.py`, `tests/test_api_error_codes.py`; маршрут режима отказывает в `live` всем, включая администратора (`live_not_available`), — обычный тест, действует до 4.4b; в `off` разбор отклонён без вызовов; модератор не получает сработавшие слова, голоса и `rationale_admin` |
 | 1.8 | 8 | L | 1.7 | **Кабинет «Тематики»** (`12` U2–U3): карточки, окна ниши и темы, отказ с «Оспорить», ожидание, очередь администратора. В `off` новый кабинет скрыт | `tests/test_bilingual_ui.py`, `tests/test_frontend_gates.py`, снимки; строки с открытого веба: `<img onerror>` не исполняется, `href` — только http(s) |
 | 1.9 | 12, 11 | M | 1.5 | **H10 (Р-Д32).**<br>— В CI — разрешённые и ограниченные формулировки и шаблоны.<br>— Полнота по запрещённым — локальный прогон по независимому закрытому набору роли 12 (`data/discovery_lab/`); sha256 набора — в акте.<br>— Голоса до G-S3 — решение владельца: малый бюджет лаборатории или явное принятие риска | акт |
 | 1.10 | 2, 12 | S | 1.5 | Тексты отказа, ожидания и паузы — на утверждение владельцу | — |
@@ -387,11 +392,11 @@
 | 2.3a | 6, 10 | L | 2.1b | **Fetcher, сеть.**<br>1. Только http и https.<br>2. Уровень S (`admit_url`) до DNS и на каждом переходе.<br>3. Все адреса — `is_global`, включая CGNAT, IPv4-mapped, NAT64 `64:ff9b::/96`, 6to4, Teredo и числовые формы.<br>4. Пин IP с SNI.<br>5. Не больше 5 редиректов вручную.<br>6. Отказ на `user:pass@`.<br>7. Общий дедлайн ≤ 10 с: чтение кусками с `settimeout(остаток)`, включая заголовки.<br>8. Пределы: страница 2 МиБ, лента 10 МиБ; распаковка только по `Content-Encoding`; сигнатура сжатия без него, `br` и `zstd` — отказ.<br>9. Без прокси и без небезопасного повтора TLS.<br>10. Не больше 1 запроса в секунду на домен | `tests/discovery/test_fetcher_ssrf.py`, `test_fetcher_limits.py` — таблицы `08` T2; резолвер внедряемый |
 | 2.3b | 6, 9 | M | 2.3a | **`robots.txt` и агент.**<br>— Свой разбор RFC 9309: `urllib.robotparser` берёт первое совпадение и ходит голым `urlopen`.<br>— `noai` в meta и `X-Robots-Tag`, `isAccessibleForFree=false` → только заголовок и сниппет.<br>— UA `AINewsDeskBot/<v> (+https://ainewsdesk.ru/bot)`.<br>— Страница `/bot`: строка `PAGES` (`scripts/build_frontend.py`), английское издание, выкладка в `deploy.yml` (явный список статики), счётчик PUBLIC | `test_robots.py`, `tests/test_deployment_artifacts.py`, `tests/test_owner_isolation.py` |
 | 2.4 | 6 | M | 2.3a | **Извлечение.**<br>— `trafilatura.extract` и htmldate получают **строку** (декодируем сами), а не байты: иначе экстрактор сам распакует бомбу.<br>— `MAX_TREE_SIZE` ≈ 50 000; потоки ≤ 4 (Р-Д38); счётчик брошенных потоков.<br>— Цепочка дат; лиды 600–1 200; меньше 500 знаков → «без текста».<br>— Тексты по Р-Д7, очистка, отказ издателя, Q8 | `test_extract.py`: шпион — экстрактор и htmldate получают только `str`; замер пиковой памяти. `test_text_retention.py`: ретенция идёт и при выключенных переключателях v2 |
-| 2.5 | 6 | M | 2.3a | **Ленты.**<br>— `defusedxml` потоково; RSS, Atom, RDF; `content:encoded` и `yandex:full-text`.<br>— Записи проходят `admit_url`.<br>— Нет даты — `None`, а не «сейчас», как в v1 (`app/sources.py:350-361`).<br>— Условный GET; `feed_cache`; до 50 записей с ленты; параллельно с общим дедлайном.<br>— Опросы — в `fetch_log` | `test_feeds.py`: T2-XML, 304, одна загрузка на двух владельцев |
-| 2.6 | 6, 9 | L | 2.2 | **`search_client.py`.**<br>— Отложенный режим: строка `discovery_operations` (время отправки) → опрос (первый через 5 мин, дальше каждые 60–120 с) → время готовности. Синхронный режим. Параметры — C4 `99`.<br>— Ограничители 8 RPS, 28 000 в час на отложенные и 8 000 в час на синхронные; предохранитель.<br>— Q-гейты и I-D4 на входе.<br>— Чтение через `post_bytes`/`get_bytes` с явным `max_bytes` (`app/http_client.py:367`); `rawData` — XML через `defusedxml`; канарейка `period`.<br>— Путь, `folderId` и авторизацию синхронного режима сверить по proto до кода | `test_search_client.py`: `submitting` до отправки, рестарт без `id` → `unknown` без повтора (I-D9); 150/30 и пустой бюджет → 0 вызовов; при выключенных переключателях опрос оплаченного идёт, новых отправок 0; операция темы, ставшей неразрешённой, закрывается без чтения выдачи |
+| 2.5 | 6 | M | 2.3a | **Ленты.**<br>— `defusedxml` потоково; RSS, Atom, RDF; `content:encoded` и `yandex:full-text`.<br>— Записи проходят `admit_url`.<br>— Нет даты — `None`, а не «сейчас», как в v1 (`app/sources.py:350-361`).<br>— Условный GET; `feed_cache`; до 50 записей с ленты; параллельно с общим дедлайном.<br>— Опросы — в `fetch_log` | `test_feeds.py`: T2-XML, 304, одна загрузка на двух владельцев; реестр старше 72 ч → 0 опросов лент v2 (I-D11) |
+| 2.6 | 6, 9 | L | 2.2 | **`search_client.py`.**<br>— Отложенный режим: строка `discovery_operations` (время отправки) → опрос (первый через 5 мин, дальше каждые 60–120 с) → время готовности. Синхронный режим. Параметры — C4 `99`.<br>— Ограничители 8 RPS, 28 000 в час на отложенные и 8 000 в час на синхронные; предохранитель.<br>— Q-гейты и I-D4 на входе.<br>— Чтение через `post_bytes`/`get_bytes` с явным `max_bytes` (`app/http_client.py:367`); `rawData` — XML через `defusedxml`; канарейка `period`.<br>— Путь, `folderId` и авторизацию синхронного режима сверить по proto до кода | `test_search_client.py`: `submitting` до отправки, рестарт без `id` → `unknown` без повтора (I-D9); 150/30 и пустой бюджет → 0 вызовов; при выключенных переключателях опрос оплаченного идёт, новых отправок 0; операция темы, ставшей неразрешённой, закрывается без чтения выдачи; реестр старше 72 ч → 0 поисков (I-D11) |
 | 2.7 | 7 | M | 1.6 | **План L2** (`query_plan.v1`, Р-Д33): язык задаёт тип поиска; Wordstat — 1–3 раза на версию брифа; шаблонный путь без LLM; `period` обязателен для поиска, `site:` и каталога | покрытие граней; операторы ставит код |
-| 2.8 | 6, 7 | L | 2.3b, 2.5, 2.6, 2.7 | **Каталог — машина состояний** (Р-Д39).<br>— Кандидаты: примеры брифа, домены выдачи, предложения LLM.<br>— Путь: S → `robots.txt` → поиск ленты на сайте (`<link rel=alternate>`, типовые пути, news-sitemap) → проверка → разделы.<br>— Пределы Р-Д21: размер каталога, добавления, пересборки. Действия «Не подходит», «Добавить свой», «Исключить сайт» | `test_catalog.py`: чужой каталог → 404; сборка не сдвигает срез другого владельца |
-| 2.9 | 6, 3 | L | 2.4, 2.5, 2.6, 2.7 | **`runs.py`.**<br>— Claim с арендой и проверкой месячного бюджета.<br>— Плательщик — по `effective_mode`.<br>— Ходы с бюджетом времени и приоритетами (§2.4).<br>— Потолок прогона и предел платформы — перед каждым платным шагом (I-D3).<br>— Отправка в `S`; срез `G − 10` → `ready` или `partial`; порядок записи двух баз (§2.3); поздние операции → `late`.<br>— `site:` — вне окна черновика. I-D4 перед каждым шагом. Ретенция | рестарт посреди прогона; срез; `ready` без пула → запасной путь; сбой одного владельца не трогает других; реестры и ретенция не сдвигают срез; потолок прогона → `partial` |
+| 2.8 | 6, 7 | L | 2.3b, 2.5, 2.6, 2.7 | **Каталог — машина состояний** (Р-Д39).<br>— Кандидаты: примеры брифа, домены выдачи, предложения LLM.<br>— Путь: S → `robots.txt` → поиск ленты на сайте (`<link rel=alternate>`, типовые пути, news-sitemap) → проверка → разделы.<br>— Пределы Р-Д21: размер каталога, добавления, пересборки. Действия «Не подходит», «Добавить свой», «Исключить сайт» | `test_catalog.py`: чужой каталог → 404 |
+| 2.9 | 6, 3 | L | 2.3b, 2.4, 2.5, 2.6, 2.7, 2.8 | **`runs.py`.**<br>— Claim с арендой и проверкой месячного бюджета.<br>— Плательщик — по `effective_mode` при claim; он записывается в `discovery_runs`, и шаги начатого прогона берут его оттуда.<br>— Фазы — по всем владельцам: срезы, затем отправки, опрос, загрузка по кругу; любое исключение владельца изолировано.<br>— Ходы с бюджетом времени и приоритетами (§2.4).<br>— Потолок прогона и предел платформы — перед каждым платным шагом (I-D3).<br>— Отправка в `S`; срез `G − 10` → `ready` или `partial`; порядок записи двух баз (§2.3); поздние операции → `late`.<br>— `site:` — вне окна черновика. I-D4 перед каждым шагом. Ретенция | рестарт посреди прогона; срез; `ready` без пула → запасной путь; сбой одного владельца не трогает других; реестры, ретенция, сборка каталога и загрузка владельца A не сдвигают срез владельца B; потолок прогона → `partial`; реестр старше 72 ч → 0 загрузок (I-D11) |
 | 2.10 | 8 | M | 2.8 | **Кабинет: окно «Каталог источников»** — строки, «почему», статус ленты, «Не подходит», «Добавить свой», «Каталог собирается…», исключённые сайты | UI-тесты; XSS |
 | 2.11 | 9, владелец | S | — | **Ночной бэкап** — в 21:30 UTC (Р-Д45): таймер на ВМ и текст §11 руководства | акт |
 
@@ -535,35 +540,35 @@
 ```
 discovery.run_due(now):                     # поток discovery: вне db.lock и generation_lock
   budget = time_budget(now)
-  for owner in owners_with_v2(now):         # effective_mode(owner) in {shadow, live}
-      try:
-          mode  = effective_mode(owner)                                    # §2.4 — одна функция
-          payer = admin if mode == shadow else owner                       # §2.6
-          # 1. срез
-          for run in runs_at_cutoff(owner, now):                           # G - 10
-              cutoff(run)       # пул → commit → discovery_runs.state = ready | partial
-          # 2. отправка
-          for run in runs_to_submit(owner, now):                           # S = G - 60
-              require_allowed(run)                                         # I-D4
-              with discovery_billing(owner, payer=payer, budget=True):     # месячный бюджет — при claim
-                  claim(run)                                               # UNIQUE + аренда
-              with discovery_billing(owner, payer=payer, budget=False):    # страж: не под замками (I-D2)
-                  plan = q_gates(planner(brief))                           # LLM — в контексте оплаты
-                  reserve_quota(owner, len(plan))                          # лимит — владельца (I-D6)
-                  submit_async(plan)                # строка `submitting` до отправки, `id` — по ответу (I-D9)
-          # 3. опрос и 4. загрузка
-          for op in pending_operations(owner):
-              if not allowed(op.run): close_unread(op); continue           # I-D4: выдача не читается
-              result = poll(op)
-              if result:
-                  with discovery_billing(owner, payer=payer, budget=False):
-                      check_run_caps(op.run)                               # потолок прогона, предел платформы
-                      fetch(S, robots) → extract → M → embed → stories → grade (L3) → rank
-          if mode_mix(owner) == search_on_shortfall and suitable < k:
-              shortfall_round()                     # тот же контекст и потолки
-      except ExternalError as exc:
-          mark(owner, code(exc))                    # WARNING; остальные владельцы идут дальше
-  # 5. каталог и ленты — каждый шаг в discovery_billing по §2.6; ленты бесплатны
+  owners = owners_with_v2(now)              # effective_mode(owner) in {shadow, live}; порядок — по кругу
+  # Фазы идут по всем владельцам; исключение одного владельца изолировано (WARNING), остальные идут дальше.
+  # 1. срезы
+  for run in runs_at_cutoff(owners, now):                              # G - 10
+      cutoff(run)            # пул → commit → discovery_runs.state = ready | partial
+  # 2. отправки
+  for run in runs_to_submit(owners, now):                              # S = G - 60
+      require_allowed(run)                                             # I-D4
+      payer = admin if effective_mode(run.owner) == shadow else run.owner   # §2.6
+      with discovery_billing(run.owner, payer=payer, budget=True):     # месячный бюджет — при claim
+          claim(run, payer)                     # UNIQUE + аренда; плательщик — в discovery_runs
+      with discovery_billing(run.owner, payer=run.payer, budget=False):    # страж замков (I-D2)
+          check_run_caps(run)                                          # потолок прогона, предел платформы
+          plan = q_gates(planner(brief))                               # LLM — в контексте оплаты
+          check_run_caps(run)
+          reserve_quota(run.owner, len(plan))                          # лимит — владельца (I-D6)
+          submit_async(plan)               # строка `submitting` до отправки, `id` — по ответу (I-D9)
+  # 3. опрос
+  for op in pending_operations(owners):
+      if not allowed(op.run): close_unread(op); continue               # I-D4: выдача не читается
+      poll(op)
+  # 4. загрузка и отбор — по кругу между владельцами, кусками в бюджет хода
+  for run in runs_with_ready_results(owners):
+      require_allowed(run)
+      with discovery_billing(run.owner, payer=run.payer, budget=False):    # плательщик — из discovery_runs
+          check_run_caps(run)
+          fetch(S, robots) → extract → M → embed → stories → grade (L3) → rank
+          if run.mix == search_on_shortfall and suitable < k: shortfall_round()   # те же потолки
+  # 5. каталог, ленты, site: — каждый платный шаг в discovery_billing по §2.6; ленты бесплатны
   catalog_steps_due(budget); feeds_due(budget); site_queries_due(budget)
   # обязанности, не зависящие от переключателей v2 (§2.4)
   poll_paid_operations_of_off_owners(budget)        # закрыть оплаченное
@@ -705,7 +710,8 @@ _tick_for_owner(owner, now):               # как сегодня, под gener
   - `tests/test_owner_isolation.py` — матрица как в `plan-owner-model.md` §8.1, угадываемые ключи → 404.
   - `tests/test_auth_matrix.py` — корзины гейтов, перехват путей, `admin_auth` у маршрутов администратора.
 - **Замки.** Сеть вне `db.lock` и вне замка хранилища (по образцу `tests/test_surface_lock_contention.py`).
-  Вход в `owner_billing` под замком → `RuntimeError`.
+  `discovery_billing` и `require_billing()` под `db.lock` или `generation_lock` → `RuntimeError`;
+  `owner_generation` v1 под `generation_lock` работает, как сегодня.
 - **Деньги.**
   - Инвентари `@generating` и `PAID_MODULES` с обратным тестом бесплатных модулей; `require_billing` до сети.
   - Плательщик строки равен плательщику прогона; цена есть у каждой строки.
