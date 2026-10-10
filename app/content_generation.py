@@ -554,6 +554,19 @@ def _message_text(content: Any) -> str:
     return str(content).strip()
 
 
+# Finish reasons with which a provider's content filter, not the model, ends a
+# completion. `content` then holds a canned refusal (GigaChat) or what the
+# filter left of the answer (DeepSeek) -- text that reads like an answer and
+# used to be taken for one: as the post body, the English edition, the cover
+# prompt. A filter answers the same request the same way, so nothing retries it.
+# GigaChat `blacklist`, «запрос попадает под тематические ограничения»:
+# developers.sber.ru/docs/ru/gigachat/api/reference/rest/post-chat (updated
+# 2026-09-28, read 2026-10-05). DeepSeek `content_filter`, "content was omitted
+# due to a flag from our content filters":
+# api-docs.deepseek.com/api/create-chat-completion (read 2026-10-05).
+CONTENT_FILTER_FINISH_REASONS = frozenset({"blacklist", "content_filter"})
+
+
 @dataclass(frozen=True, slots=True)
 class ChatCompletionExtract:
     """The user-facing answer plus why a 200 can still be empty."""
@@ -563,17 +576,26 @@ class ChatCompletionExtract:
     reasoning_tokens: int | None = None
     empty_detail: str = ""
 
+    @property
+    def blocked(self) -> bool:
+        """The provider's content filter ended the completion, not the model."""
+        return self.finish_reason in CONTENT_FILTER_FINISH_REASONS
+
 
 def extract_chat_completion(
     response: dict[str, Any] | None,
     *,
     max_tokens: int | None = None,
+    provider: str = "",
 ) -> ChatCompletionExtract:
     """Read `message.content` without treating reasoning as the post body.
 
     DeepSeek thinking returns HTTP 200 with `content` null or blank when
     `max_tokens` was spent on `reasoning_content`. `.strip()` on a null field
     used to crash; a bare "empty completion" hid `finish_reason=length`.
+
+    A completion a content filter ended carries no answer, whatever its
+    `content` says; `provider` only names whose filter it was.
     """
     if not isinstance(response, dict):
         return ChatCompletionExtract(text=None, empty_detail="empty completion")
@@ -594,6 +616,14 @@ def extract_chat_completion(
             reasoning_tokens = _as_int(details.get("reasoning_tokens"))
         if reasoning_tokens is None:
             reasoning_tokens = _as_int(usage.get("reasoning_tokens"))
+    if finish_reason in CONTENT_FILTER_FINISH_REASONS:
+        source = f"{provider_label(provider)} content filter" if provider else "content filter"
+        return ChatCompletionExtract(
+            text=None,
+            finish_reason=finish_reason,
+            reasoning_tokens=reasoning_tokens,
+            empty_detail=f"{source} blocked the answer (finish_reason={finish_reason})",
+        )
     if text:
         return ChatCompletionExtract(
             text=text,
@@ -1030,6 +1060,9 @@ class ContentGenerator:
         # Set by `_complete_text()` on every path that returns no text, so a
         # caller that falls back to the offline template can say what happened.
         self._last_completion_error: str | None = None
+        # Whether that path was a provider's content filter. A loop that spends
+        # its second attempt on an empty answer stops on this one instead.
+        self._last_completion_blocked = False
         # Moderator-selected providers; `None` keeps the `.env` configuration.
         self.content_provider_override: str | None = None
         self.image_provider_override: str | None = None
@@ -1805,6 +1838,9 @@ class ContentGenerator:
                 user_prompt=user_prompt,
             ) or ""
             if not text:
+                if self._last_completion_blocked:
+                    # The filter refuses the same post the same way.
+                    break
                 continue
             cleaned = (
                 self.clean_messenger_text(text)
@@ -2079,6 +2115,10 @@ class ContentGenerator:
                     # because the reader-facing "Russian only" badge keys off an
                     # *empty* field. Spend the second attempt on it instead.
                     self._last_request_error = "translation returned Russian text"
+                elif self._last_completion_blocked:
+                    # The second attempt is for an echo. A content filter
+                    # answers the same body the same way, only billed again.
+                    break
             self.last_translation_provider = None
             self.last_translation_error = (
                 self._last_request_error or f"{provider} returned no translation"
@@ -2344,6 +2384,8 @@ class ContentGenerator:
         self.last_image_error = None
         self.last_image_prompt = None
         self.last_image_prompt_source = None
+        # Only an art director asked by this call can have been refused.
+        self._last_completion_blocked = False
         provider = self.resolve_image_provider()
         self.last_image_provider = provider
         override = " ".join((prompt_override or "").split())
@@ -2359,6 +2401,13 @@ class ContentGenerator:
                     prompt_source = "llm"
                 if not image_prompt:
                     self.last_image_error = "text LLM did not return an image prompt"
+                    if self._last_completion_blocked:
+                        # The filter refuses the same article the same way; a
+                        # second turn would only pay for the refusal again.
+                        self.last_image_error = (
+                            f"{self.last_image_error}: {self._last_completion_error}"
+                        )
+                        break
                     continue
                 self._active_image_call = self._log_prompt(
                     kind="image_generation",
@@ -3035,6 +3084,7 @@ class ContentGenerator:
             round=round,
         )
         self._last_completion_error = None
+        self._last_completion_blocked = False
         payload = build_chat_payload(
             self.settings,
             provider,
@@ -3071,7 +3121,7 @@ class ContentGenerator:
             self._last_completion_error = detail
             return None
         requested_max = _payload_max_tokens(payload)
-        extract = extract_chat_completion(response, max_tokens=requested_max)
+        extract = extract_chat_completion(response, max_tokens=requested_max, provider=provider)
         self._record_chat_usage(entry, payload, response, attempt=1, has_text=bool(extract.text))
         if (
             extract.text is None
@@ -3083,7 +3133,7 @@ class ContentGenerator:
             retry_payload.pop("max_tokens", None)
             retry_response = self._post_chat(provider, retry_payload, timeout)
             if retry_response:
-                extract = extract_chat_completion(retry_response, max_tokens=None)
+                extract = extract_chat_completion(retry_response, max_tokens=None, provider=provider)
                 self._record_chat_usage(
                     entry, retry_payload, retry_response, attempt=2, has_text=bool(extract.text)
                 )
@@ -3097,6 +3147,11 @@ class ContentGenerator:
         detail = extract.empty_detail or "empty completion"
         entry.response = f"(no answer: {detail})"
         self._last_completion_error = detail
+        if extract.blocked:
+            self._last_completion_blocked = True
+            # The request came back refused, so the paths that report
+            # `_last_request_error` name the filter instead of a bare "no text".
+            self._last_request_error = detail
         return None
 
     def _build_image_prompt(
