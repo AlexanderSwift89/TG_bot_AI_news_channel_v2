@@ -17,14 +17,16 @@ next time it is shown, and a moderator has nothing to delete (POL-07, POL-10).
 In a message it is a service line like the AI disclosure -- outside the
 editor's 700 characters, inside the platform's cap.
 
-Expectations written before the code: `build_payload` lives in
-`app/surface_service.py` and the renderers in `app/surfaces/*`, which change
-only after a test (`CLAUDE.md`). A material that names nobody must not change
-by a byte: those tests pass today and keep passing.
+Expectations written before the code (DS-0.11a, strict xfail until DS-0.11b):
+`build_payload` lives in `app/surface_service.py` and the renderers in
+`app/surfaces/*`, which change only after a test (`CLAUDE.md`). A material
+that names nobody must not change by a byte: those tests passed before the
+marks and pass after them.
 """
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 from dataclasses import replace
@@ -109,10 +111,6 @@ LGBT_DIGEST_EN = (
 # What a messenger reader sees when a site host is long: the reading link
 # grows with it (`tests/test_messenger_render.py` pins the same host).
 LONG_HOST = "news.a-rather-long-subdomain.ainewsdesk.ru"
-
-EXPECTATION = pytest.mark.xfail(
-    strict=True, reason="DS-0.11a: the marks arrive with DS-0.11b (decision R-D46)"
-)
 
 
 # --- helpers ---------------------------------------------------------------------
@@ -305,7 +303,6 @@ def _showcase_item(
 # --- the names and the wording ------------------------------------------------------
 
 
-@EXPECTATION
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
@@ -351,7 +348,6 @@ def test_a_name_is_found_in_its_forms_and_marked_in_the_wording_of_07(text: str,
     assert policy_marks([text], language="ru") == expected
 
 
-@EXPECTATION
 def test_the_english_edition_carries_the_english_wording() -> None:
     from app.policy_marks import policy_marks
 
@@ -359,7 +355,45 @@ def test_the_english_edition_carries_the_english_wording() -> None:
     assert policy_marks(["LGBT users and Meta"], language="en") == (META_EN, LGBT_EN)
 
 
-@EXPECTATION
+def test_the_list_moves_together_with_its_version() -> None:
+    """A wording, a name or a domain changes only with a new
+    `POLICY_MARKS_VERSION`: the pair is pinned, so an edit of the list that
+    keeps the version fails here. Ju-3 is expected to change the wording."""
+
+    from dataclasses import asdict
+
+    from app.policy_marks import MARKED_ORGANISATIONS, POLICY_MARKS_VERSION
+
+    data = json.dumps([asdict(entry) for entry in MARKED_ORGANISATIONS], ensure_ascii=False, sort_keys=True)
+    assert (POLICY_MARKS_VERSION, hashlib.sha256(data.encode("utf-8")).hexdigest()) == (
+        1, "80f299059c2e3339a9dc7310891714cf6bbc581deff87ddbbd2cfc59292b1ab3",
+    )
+    # The wording is the one every copy carries.
+    assert [(entry.key, entry.mark_ru, entry.mark_en) for entry in MARKED_ORGANISATIONS] == [
+        ("meta", META_RU, META_EN),
+        ("lgbt_movement", LGBT_RU, LGBT_EN),
+    ]
+
+
+def test_a_copy_has_one_of_two_languages() -> None:
+    from app.policy_marks import policy_marks
+
+    with pytest.raises(ValueError, match="language"):
+        policy_marks(["Meta"], language="de")
+
+
+def test_a_footnote_typed_in_by_hand_is_not_added_twice() -> None:
+    """The post of 2026-09-09 may be fixed by hand with the wording of `07`
+    §6; the other organisation still gets its own footnote."""
+
+    from app.policy_marks import policy_marks
+
+    assert policy_marks([f"{META_POST_RU}\n\n{META_RU}"], language="ru") == ()
+    assert policy_marks([f"{META_POST_RU}\n\n{META_RU}", "ЛГБТ-сообщество"], language="ru") == (LGBT_RU,)
+    # The other language's wording is not this edition's footnote.
+    assert policy_marks([f"{META_POST_EN}\n\n{META_RU}"], language="en") == (META_EN,)
+
+
 @pytest.mark.parametrize(
     ("url", "expected"),
     [
@@ -384,7 +418,6 @@ def test_a_source_on_the_organisations_domain_counts(url: str, expected: tuple) 
 # --- the site and its English edition -------------------------------------------------
 
 
-@EXPECTATION
 def test_the_site_marks_a_post_in_both_editions_and_keeps_the_stored_text(
     surface_service: AINewsService, sample_raw_items
 ) -> None:
@@ -421,7 +454,6 @@ def test_the_site_marks_a_post_in_both_editions_and_keeps_the_stored_text(
     )
 
 
-@EXPECTATION
 def test_the_site_marks_a_digest_in_both_editions(
     surface_service: AINewsService, sample_raw_items
 ) -> None:
@@ -440,7 +472,6 @@ def test_the_site_marks_a_digest_in_both_editions(
         assert digest["body_en"] == f"{LGBT_DIGEST_EN}\n\n{LGBT_EN}"
 
 
-@EXPECTATION
 def test_a_source_headline_naming_meta_marks_the_card(
     surface_service: AINewsService, sample_raw_items
 ) -> None:
@@ -456,6 +487,19 @@ def test_a_source_headline_naming_meta_marks_the_card(
 
     assert post["body_ru"] == f"{PLAIN_POST_RU}\n\n{META_RU}"
     assert post["body_en"] == f"{PLAIN_POST_EN}\n\n{META_EN}"
+
+
+def test_the_site_does_not_double_a_footnote_typed_in_by_hand(
+    surface_service: AINewsService, sample_raw_items
+) -> None:
+    draft_id = _published_post(surface_service, sample_raw_items)
+    by_hand_ru = f"{META_POST_RU}\n\n{META_RU}"
+    by_hand_en = f"{META_POST_EN}\n\n{META_EN}"
+    _rewrite_post(surface_service, draft_id, by_hand_ru, by_hand_en)
+
+    post = _client(surface_service).get("/api/public/posts/latest").json()["item"]
+
+    assert (post["body_ru"], post["body_en"]) == (by_hand_ru, by_hand_en)
 
 
 _DOM_SHIM = (
@@ -490,7 +534,6 @@ def test_the_site_and_the_showcase_draw_each_footnote_as_a_paragraph_after_the_t
 # --- the channel showcase ----------------------------------------------------------------
 
 
-@EXPECTATION
 def test_the_channel_showcase_marks_a_post(
     surface_service: AINewsService, sample_raw_items, moderator_id: str, their_max: str, local_publisher
 ) -> None:
@@ -504,7 +547,6 @@ def test_the_channel_showcase_marks_a_post(
 # --- the pages a channel links to ------------------------------------------------------
 
 
-@EXPECTATION
 def test_the_material_page_carries_the_footnote_after_the_text(
     surface_service: AINewsService, sample_raw_items
 ) -> None:
@@ -518,7 +560,6 @@ def test_the_material_page_carries_the_footnote_after_the_text(
     assert page.index(body_to_html(META_POST_RU)) < page.index(mark) < page.index("<h2>Источники</h2>")
 
 
-@EXPECTATION
 def test_the_digest_page_carries_the_footnote_after_the_text(
     surface_service: AINewsService, sample_raw_items
 ) -> None:
@@ -535,7 +576,6 @@ def test_the_digest_page_carries_the_footnote_after_the_text(
 # --- the Dzen item --------------------------------------------------------------------------
 
 
-@EXPECTATION
 def test_the_dzen_item_carries_the_footnote_after_the_text(
     surface_service: AINewsService, approved_draft
 ) -> None:
@@ -552,7 +592,6 @@ def test_the_dzen_item_carries_the_footnote_after_the_text(
     assert content.index(mark) < content.index("<h2>Источники</h2>")
 
 
-@EXPECTATION
 def test_the_dzen_feed_carries_the_footnote(
     surface_service: AINewsService, approved_draft, local_publisher
 ) -> None:
@@ -571,7 +610,6 @@ def test_the_dzen_feed_carries_the_footnote(
 # --- the messages in MAX and Telegram ------------------------------------------------------
 
 
-@EXPECTATION
 def test_max_and_telegram_carry_the_footnote_after_the_text_as_a_service_line(
     surface_service: AINewsService, telegram_surface: str, max_surface: str, approved_draft
 ) -> None:
@@ -594,7 +632,6 @@ def test_max_and_telegram_carry_the_footnote_after_the_text_as_a_service_line(
         assert rendered.limit == MESSENGER_BODY_LIMIT
 
 
-@EXPECTATION
 def test_an_adapted_messenger_version_is_marked_by_its_own_text(
     surface_service: AINewsService, telegram_surface: str, max_surface: str, approved_draft
 ) -> None:
@@ -613,7 +650,6 @@ def test_an_adapted_messenger_version_is_marked_by_its_own_text(
         assert f"<i>{META_RU}</i>" in text
 
 
-@EXPECTATION
 def test_a_digest_message_is_marked_too(
     surface_service: AINewsService, telegram_surface: str, max_surface: str, sample_raw_items
 ) -> None:
@@ -625,7 +661,6 @@ def test_a_digest_message_is_marked_too(
         assert f"<i>{LGBT_RU}</i>" in text
 
 
-@EXPECTATION
 def test_max_keeps_the_footnotes_out_of_the_editors_700_and_inside_its_4000() -> None:
     """Both organisations, a body at its whole budget, the longest reading link."""
 
@@ -639,7 +674,6 @@ def test_max_keeps_the_footnotes_out_of_the_editors_700_and_inside_its_4000() ->
     assert max_module.visible_length(rendered.text) <= MAX_SPEC.body_limit
 
 
-@EXPECTATION
 def test_a_telegram_caption_with_a_footnote_at_the_full_budget_still_fits() -> None:
     payload = _messenger_payload(_full_body(), policy_marks=(META_RU,))
 
@@ -650,7 +684,6 @@ def test_a_telegram_caption_with_a_footnote_at_the_full_budget_still_fits() -> N
     assert telegram_module.visible_length(rendered.text) <= TELEGRAM_SPEC.body_limit
 
 
-@EXPECTATION
 def test_a_telegram_caption_past_its_1024_is_refused_before_the_network(monkeypatch) -> None:
     """Two footnotes, a full body and a long reading link overflow a photo
     caption: the message is not sent rather than cut or bounced by the API."""
