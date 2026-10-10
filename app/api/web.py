@@ -176,5 +176,7 @@ def readiness(
     # status stays "ok" for the same reason; the marks of the background jobs
     # are for an external probe to read -- a job whose `last_finished_at` is
     # far behind its `last_started_at` is hung, one whose marks are old is dead.
+    # Anyone can read this route, so a mark is a time, a number or the class
+    # of a failure, never the text of an exception (`PeriodicJob`).
     service.db.conn.execute("SELECT 1").fetchone()
     return {"status": "ok", "jobs": jobs}

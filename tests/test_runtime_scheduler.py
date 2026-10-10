@@ -12,8 +12,12 @@ and look at what they did.
 
 from __future__ import annotations
 
+import json
+import logging
 import threading
 import time
+
+import pytest
 
 from app.runtime_scheduler import PeriodicJob, SchedulerRuntime
 
@@ -89,7 +93,7 @@ def test_the_dispatch_runs_while_the_tick_holds_its_lock() -> None:
 
 def test_a_failing_job_keeps_its_error_and_does_not_stop_the_others() -> None:
     """One unreachable surface must not take publication down with it -- and
-    the failure must be readable afterwards, not only in a log line."""
+    that it failed must be visible afterwards, not only in a log line."""
 
     service = _Service(fail_dispatch=True)
     runtime = _runtime(service)
@@ -100,9 +104,35 @@ def test_a_failing_job_keeps_its_error_and_does_not_stop_the_others() -> None:
         runtime.stop()
     assert "dispatch-raised" in service.journal
     marks = runtime.marks()
-    assert marks["surface_dispatch"]["last_error"] == "RuntimeError: Telegram is down"
+    assert marks["surface_dispatch"]["last_error"] == "RuntimeError"
     assert marks["editorial_tick"]["last_error"] is None
     assert marks["editorial_tick"]["runs"] >= 2
+
+
+def test_the_marks_name_the_class_of_a_failure_and_the_log_keeps_its_text(caplog: pytest.LogCaptureFixture) -> None:
+    """The marks are what the public `/readyz` shows, and the text of an
+    exception is not for every visitor: it carries provider error bodies
+    (`app/http_client.short_error`), URLs, file paths, account ids. The marks
+    say which class failed; the message and the traceback stay in the log."""
+
+    secret = "secret https://x/y?token=1 acc-123"
+
+    def fail() -> None:
+        raise RuntimeError(secret)
+
+    job = PeriodicJob("surface_dispatch", fail, interval_seconds=30)
+    with caplog.at_level(logging.ERROR, logger="app.runtime_scheduler"):
+        job.run_once()
+
+    marks = job.marks()
+    assert marks["last_error"] == "RuntimeError"
+    assert marks["runs"] == 1
+    shown = json.dumps(marks)
+    for fragment in ("secret", "https://x/y", "token=1", "acc-123"):
+        assert fragment not in shown, fragment
+    [record] = [record for record in caplog.records if record.name == "app.runtime_scheduler"]
+    assert record.exc_info is not None and str(record.exc_info[1]) == secret
+    assert secret in caplog.text
 
 
 def test_every_job_leaves_marks_of_its_last_turn() -> None:

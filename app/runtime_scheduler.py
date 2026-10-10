@@ -30,10 +30,13 @@ logger = logging.getLogger(__name__)
 class PeriodicJob:
     """One duty on one daemon thread, run every `interval_seconds`.
 
-    An exception in a turn is logged with its traceback and kept as
-    `last_error` until a turn succeeds; it never ends the thread. Marks are
-    read from other threads (the readiness probe), so they are copied out
-    under a lock as one consistent snapshot.
+    An exception in a turn is logged with its traceback, and its class name is
+    kept as `last_error` until a turn succeeds; it never ends the thread. Only
+    the class: the marks are served by `/readyz`, which is public, and the text
+    of an exception here carries provider error bodies, URLs, file paths and
+    account ids. Whoever needs the text reads the log. Marks are read from
+    other threads (the readiness probe), so they are copied out under a lock
+    as one consistent snapshot.
     """
 
     def __init__(self, name: str, action: Callable[[], object], interval_seconds: float) -> None:
@@ -73,7 +76,7 @@ class PeriodicJob:
         try:
             self.action()
         except Exception as exc:  # a failed turn is recorded, never fatal
-            error = f"{type(exc).__name__}: {exc}"
+            error = type(exc).__name__
             logger.exception("%s failed", self.name)
         with self._marks_lock:
             self._last_finished_at = utc_now_naive().isoformat()

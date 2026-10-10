@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import FastAPI
 
 from app.main import attach_scheduler
+from app.runtime_scheduler import SchedulerRuntime
 
 
 class _RuntimeSpy:
@@ -44,17 +45,13 @@ def test_scheduler_is_wired_to_the_application_lifecycle() -> None:
     assert runtime.stopped == 1
 
 
-def test_readiness_reports_the_scheduler_marks() -> None:
-    """`/readyz` stays a 200 -- it must never be wired to a restart policy --
-    but its body now says when each job last ran, so an external probe can
-    tell a hung scheduler inside a live process from a quiet one."""
-
-    from fastapi.testclient import TestClient
+def _readiness_app() -> tuple[FastAPI, SchedulerRuntime]:
+    """The real application with a runtime attached but not started: the tests
+    call `TestClient(app)` outside a `with` block, so no startup handler runs."""
 
     from app.content_generation import ContentGenerator
     from app.db import Database
     from app.moderation_api import build_app
-    from app.runtime_scheduler import SchedulerRuntime
     from app.service import AINewsService
     from tests.conftest import settings as make_settings
 
@@ -63,6 +60,17 @@ def test_readiness_reports_the_scheduler_marks() -> None:
     app = build_app(settings=settings, service=service)
     runtime = SchedulerRuntime(service=service, interval_seconds=30)
     attach_scheduler(app, runtime)
+    return app, runtime
+
+
+def test_readiness_reports_the_scheduler_marks() -> None:
+    """`/readyz` stays a 200 -- it must never be wired to a restart policy --
+    but its body now says when each job last ran, so an external probe can
+    tell a hung scheduler inside a live process from a quiet one."""
+
+    from fastapi.testclient import TestClient
+
+    app, _ = _readiness_app()
 
     payload = TestClient(app).get("/readyz").json()
 
@@ -70,6 +78,31 @@ def test_readiness_reports_the_scheduler_marks() -> None:
     assert set(payload["jobs"]) == {"surface_dispatch", "price_check", "editorial_tick"}
     assert payload["jobs"]["editorial_tick"]["last_finished_at"] is None
     assert payload["jobs"]["editorial_tick"]["interval_seconds"] == 30
+
+
+def test_readiness_names_a_failure_without_its_message() -> None:
+    """`/readyz` is public -- no session, and Caddy passes it through -- so
+    whatever a job's exception says is read by any visitor: provider error
+    bodies, URLs, file paths, account ids. The probe needs only "failed, and
+    of which class"; the text is in the container log."""
+
+    from fastapi.testclient import TestClient
+
+    app, runtime = _readiness_app()
+    [dispatch] = [job for job in runtime.jobs if job.name == "surface_dispatch"]
+
+    def fail() -> None:
+        raise RuntimeError("secret https://x/y?token=1 acc-123")
+
+    dispatch.action = fail
+    dispatch.run_once()
+
+    response = TestClient(app).get("/readyz")
+
+    assert response.status_code == 200
+    assert response.json()["jobs"]["surface_dispatch"]["last_error"] == "RuntimeError"
+    for fragment in ("secret", "https://x/y", "token=1", "acc-123"):
+        assert fragment not in response.text, fragment
 
 
 def test_importing_main_does_not_touch_the_developer_database() -> None:
