@@ -32,8 +32,12 @@
       Проверка: `tests/test_bilingual_ui.py`, `tests/test_frontend_gates.py`, снимки; строки с открытого
       веба — `<img onerror>` не исполняется, `href` — только http(s).
 - [ ] DS-1.10. Тексты отказа, ожидания и паузы — на утверждение владельцу. Роли 2, 12; S; после DS-1.5.
-- [ ] DS-1.11. Политика конфиденциальности (`app/static/privacy/`, RU и EN): что уходит в DeepSeek и
-      Яндекс (Ю-8). Роли 2, 12; S. Проверка: `tests/test_landing_build.py`.
+- [x] DS-1.11. Политика конфиденциальности (`app/static/privacy/`, RU и EN): что уходит в DeepSeek и
+      Яндекс (Ю-8) — раздел 8: получатели сейчас и с запуска поиска, сроки хранения; редакция
+      2026-10-11 вместе с версией согласия формы. Текст ждёт ответа юриста на Ю-8. Роли 2, 12; S.
+      Проверка: `tests/test_landing_build.py`
+      (`test_the_policy_says_what_the_models_and_the_search_receive`,
+      `test_a_new_edition_of_the_policy_is_dated_everywhere_it_shows`).
 
 ## Выкладка
 
