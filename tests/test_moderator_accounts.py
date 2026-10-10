@@ -175,3 +175,27 @@ def test_email_masking_never_reveals_the_local_part() -> None:
 def test_invalid_emails_are_rejected(value: str) -> None:
     with pytest.raises(AccountError):
         normalize_email(value)
+
+
+def test_an_account_keeps_the_consent_it_was_created_with() -> None:
+    # `registration-consent-v1`: the edition of the policy and the moment arrive
+    # in the same INSERT as the account, and a later consent replaces them.
+    database = Database(":memory:")
+    database.init_schema()
+    database.insert_account(
+        account_id="a1",
+        login="consenting.person",
+        role="guest",
+        password_hash=None,
+        privacy_consent_version="2026-10-01",
+        privacy_consent_at="2026-10-11T09:00:00",
+    )
+    account = database.find_account("a1")
+    assert (account["privacy_consent_version"], account["privacy_consent_at"]) == ("2026-10-01", "2026-10-11T09:00:00")
+
+    database.update_account("a1", privacy_consent_version="2026-10-11", privacy_consent_at="2026-10-12T09:00:00")
+    assert database.find_account("a1")["privacy_consent_version"] == "2026-10-11"
+
+    # An account made before the console asked keeps NULL: no proof, said honestly.
+    database.insert_account(account_id="a2", login="older.person", role="guest", password_hash=None)
+    assert database.find_account("a2")["privacy_consent_version"] is None

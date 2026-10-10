@@ -5,7 +5,7 @@
 
 - [x] T1. `docs(openspec)`: proposal, design, tasks, дельта `specs/service-v1/spec.md`.
       Проверка: `openspec validate --all` — change валиден.
-- [ ] T2. `feat(schema)`: колонки `privacy_consent_version` и `privacy_consent_at` у
+- [x] T2. `feat(schema)`: колонки `privacy_consent_version` и `privacy_consent_at` у
       `moderator_accounts` (`_ensure_column`), `insert_account` и список обновляемых колонок; снимок
       `schema_v7.sql` и `CURRENT`; строка `moderator_accounts` в `openspec/config.yaml`; абзац
       `docs/deployment/deployment-guide.ru.md` §11.2. Проверка: `tests/test_schema_snapshot.py`, тест
