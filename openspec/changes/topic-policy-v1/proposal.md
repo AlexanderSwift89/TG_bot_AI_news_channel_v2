@@ -62,7 +62,8 @@
 ## Влияние
 
 - **Код:**
-  - новые `app/discovery/policy.py` и `app/discovery/registries.py`;
+  - новые пакет `app/discovery/policy/` (каталог и данные — DS-1.2; гейты Q, уровень T и индекс имён —
+    соседними модулями своих шагов) и `app/discovery/registries.py`;
   - `app/runtime_scheduler.py` — после теста-ожидания;
   - `app/db.py` — схема S1;
   - `app/service.py` — Q-гейты GNews;
