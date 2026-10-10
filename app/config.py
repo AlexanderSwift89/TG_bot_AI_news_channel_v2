@@ -10,6 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.auth_passwords import describe_hash_problem
 from app.calendar_logic import normalize_publish_time
+from app.generation_profile import MODEL_ID_PATTERN
 from app.surface_secrets import KEY_BYTES as SURFACE_KEY_BYTES
 
 
@@ -118,6 +119,14 @@ class Settings(BaseSettings):
     # so raising the cover budget silently raised this one too -- and this one
     # is held under `db.lock` whenever the scheduler tick generates.
     llm_thinking_timeout_seconds: int = Field(default=120, ge=10, le=600)
+    # The DeepSeek model of the Discovery v2 tasks (topic brief, query plan,
+    # grading, policy vote), apart from `deepseek_model`, which writes the
+    # posts: the two move separately (decision R-D36 of
+    # docs/discovery/stage2/plan.md). The default is the id production pins.
+    # Since 2026-09-10 DeepSeek routes it "temporarily" to V4.1-Flash, whose own
+    # id is `deepseek-flash` (docs/discovery/06-llm.md L9.4); the switch waits
+    # until `raw_usage.model` on a backup copy shows what serves the old id.
+    discovery_llm_model: str = "deepseek-v4-flash"
     gigachat_api_key: str = ""
     gigachat_base_url: str = "https://gigachat.devices.sberbank.ru/api/v1/chat/completions"
     gigachat_oauth_url: str = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
@@ -398,6 +407,22 @@ class Settings(BaseSettings):
             normalized_keywords = [word.strip() for word in keywords if word and word.strip()]
             cleaned[topic_key] = normalized_keywords
         return cleaned
+
+    @field_validator("discovery_llm_model")
+    @classmethod
+    def validate_discovery_llm_model(cls, value: str) -> str:
+        # The shape a preset's model id is held to, read from the same pattern so
+        # the two cannot drift. Shape only: whether the id can be paid for is the
+        # ledger's answer (`require_billing`), and a list of ids would go stale.
+        # Empty is refused rather than defaulted -- leaving the variable out is
+        # what gives the default.
+        model = value.strip()
+        if not MODEL_ID_PATTERN.match(model):
+            raise ValueError(
+                "discovery_llm_model must be a model id: Latin letters, digits, '.', '_', ':' "
+                "or '-', 1 to 64 characters"
+            )
+        return model
 
     @field_validator("moderator_password_hash")
     @classmethod

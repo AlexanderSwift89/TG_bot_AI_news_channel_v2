@@ -344,6 +344,18 @@ def test_require_billing_inside_the_context_passes(service: AINewsService, moder
         paid.require_billing(provider="yandexart", model="aliceai-image-art-9.0")
 
 
+def test_the_discovery_model_and_the_id_it_moves_to_are_priced(service: AINewsService, moderator_id: str) -> None:
+    """The Discovery tasks call `DISCOVERY_LLM_MODEL` (step DS-0.8, R-D36):
+    `deepseek-v4-flash` until the switch, `deepseek-flash` after it. A paid
+    client opens with `require_billing`, so an id without a rate in force would
+    refuse every call of those tasks before the network. The built-in price
+    list carries both."""
+
+    with paid.discovery_billing(service, moderator_id):
+        paid.require_billing(provider="deepseek", model=service.settings.discovery_llm_model)
+        paid.require_billing(provider="deepseek", model="deepseek-flash")
+
+
 def test_require_billing_refuses_a_pair_without_a_rate(service: AINewsService, moderator_id: str) -> None:
     """A row without a price is spend the budget does not see (I-D8): the
     month looks cheaper than it is. So a pair the ledger could not price is

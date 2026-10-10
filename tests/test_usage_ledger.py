@@ -275,13 +275,17 @@ def test_deepseek_bills_peak_on_weekday_mornings_and_off_peak_otherwise() -> Non
     assert billing_window("gigachat", "2026-09-14T03:00:00") == WINDOW_ANY
 
 
-def test_deepseek_cost_splits_cache_hits_and_does_not_double_count_reasoning(settings) -> None:
+@pytest.mark.parametrize("model", ["deepseek-v4-flash", "deepseek-flash"])
+def test_deepseek_cost_splits_cache_hits_and_does_not_double_count_reasoning(settings, model: str) -> None:
+    """`deepseek-flash`, the id of V4.1-Flash (step DS-0.8), costs what the pinned
+    `deepseek-v4-flash` costs: moving a preset or `DISCOVERY_LLM_MODEL` to it
+    changes no price."""
     db = Database(":memory:")
     db.init_schema()
     db.seed_usage_rates()
-    rates = select_rates(db.list_usage_rates("deepseek"), "deepseek", "deepseek-v4-flash", "2026-09-14T03:00:00")
+    rates = select_rates(db.list_usage_rates("deepseek"), "deepseek", model, "2026-09-14T03:00:00")
     record = UsageRecord(
-        call_id="c", kind="post_summary", provider="deepseek", model="deepseek-v4-flash",
+        call_id="c", kind="post_summary", provider="deepseek", model=model,
         status=STATUS_OK, input_tokens=1_000_000, input_cached_tokens=400_000,
         output_tokens=100_000, reasoning_tokens=60_000,
     )
@@ -291,7 +295,7 @@ def test_deepseek_cost_splits_cache_hits_and_does_not_double_count_reasoning(set
     assert cost == 2_400 + 180_000 + 120_000
     assert len(used) == 3
 
-    off_peak = select_rates(db.list_usage_rates("deepseek"), "deepseek", "deepseek-v4-flash", "2026-09-14T12:00:00")
+    off_peak = select_rates(db.list_usage_rates("deepseek"), "deepseek", model, "2026-09-14T12:00:00")
     assert cost_for(record, off_peak)[1] == (2_400 + 180_000 + 120_000) // 2
 
 
