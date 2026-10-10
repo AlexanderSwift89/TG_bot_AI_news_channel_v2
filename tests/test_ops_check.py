@@ -450,13 +450,14 @@ def test_friday_covers_monday(tmp_path: Path, readyz, capsys) -> None:
 
 def test_a_job_error_or_a_silent_api_needs_attention(site: Path, readyz, capsys) -> None:
     broken = json.loads(json.dumps(HEALTHY_READYZ))
-    broken["jobs"]["surface_dispatch"]["last_error"] = "RuntimeError: channel down"
+    # `/readyz` names only the class of the failure; the message is in the api log.
+    broken["jobs"]["surface_dispatch"]["last_error"] = "RuntimeError"
     readyz.answer = broken
 
     code, output = _run(site, readyz, capsys)
     assert code == 1
     attention = _lines(output, "ATTENTION", "readyz")
-    assert len(attention) == 1 and "surface_dispatch" in attention[0] and "channel down" in attention[0]
+    assert len(attention) == 1 and "surface_dispatch" in attention[0] and "RuntimeError" in attention[0]
 
     readyz.answer = {"status": "ok", "jobs": {}}
     code, output = _run(site, readyz, capsys)
