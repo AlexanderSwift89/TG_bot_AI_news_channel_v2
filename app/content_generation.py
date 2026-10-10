@@ -225,6 +225,25 @@ AI_DOMAIN_TERMS: tuple[str, ...] = (
     "алгоритм", "чат-бот", "чатбот", "генеративн", "датасет", "языков модел",
 )
 
+# A topic keyword whose last word is this short finds only itself; see
+# `ContentGenerator.topic_relevance`.
+SHORT_KEYWORD_MAX_CHARS = 3
+
+
+@lru_cache(maxsize=4096)
+def _topic_keyword_pattern(keyword: str) -> re.Pattern[str]:
+    """Matcher for one lower-cased topic keyword: from the start of a word, on into it.
+
+    The rule is `ContentGenerator.topic_relevance`'s. Bounded cache: keywords
+    come from every owner's plan, not from a fixed list.
+    """
+    words = keyword.split()
+    last_word = words[-1] if words else keyword
+    body = re.escape(keyword)
+    if len(last_word) <= SHORT_KEYWORD_MAX_CHARS:
+        return re.compile(rf"(?<!\w){body}(?!\w)")
+    return re.compile(rf"(?<!\w){body}")
+
 
 def coerce_selection_index(value: object) -> int | None:
     """A 1-based index token from a model's JSON, or `None` if it is not a whole number.
@@ -2934,20 +2953,26 @@ class ContentGenerator:
     def topic_relevance(self, item: NormalizedNewsItem, topic: str) -> int:
         """How many of `topic`'s keywords the item mentions.
 
-        Matching is word-bounded rather than a bare substring test: the score now
+        A keyword finds the words that begin with it: the stem `нейросет` finds
+        `нейросети`, `robot` finds `robots`. That is what the console tells a
+        moderator to write (`topics.catalogueLede`) and what the stems of the
+        default rubrics (`app/config.py`) need; whole-word matching left every
+        stem unmatched (step DS-0.10, finding of role 6 in
+        `docs/discovery/06-llm.md`). A word of `SHORT_KEYWORD_MAX_CHARS` letters
+        or fewer finds only itself -- as a prefix `ai` would fire on `airlines`
+        and `чип` on `чипсы`.
+
+        The start stays word-bounded rather than a bare substring test: the score
         *excludes* material from a post, so `api` must not be found inside
         `capital`. Multi-word keywords (`open source`, `edge ai`) keep working --
-        the boundary is applied to the phrase, not to each word of it.
+        the boundary is applied to the phrase, and its last word follows the rule
+        above (`edge ai` does not find `edge aims`).
         """
         keywords = [word.lower() for word in self.topic_keywords(topic) if word.strip()]
         if not keywords:
             return 0
         haystack = f"{item.title or ''} {item.summary or ''}".lower()
-        return sum(
-            1
-            for word in keywords
-            if re.search(rf"(?<!\w){re.escape(word)}(?!\w)", haystack)
-        )
+        return sum(1 for word in keywords if _topic_keyword_pattern(word).search(haystack))
 
     def is_ai_related(self, item: NormalizedNewsItem) -> bool:
         """Whether the item belongs to this publication's subject at all.
