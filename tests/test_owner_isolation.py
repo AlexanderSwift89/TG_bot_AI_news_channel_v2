@@ -19,6 +19,8 @@ accident and is unmarked by the commit that earns it.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date
 
 import pytest
@@ -301,6 +303,71 @@ def test_the_administrator_reads_a_moderators_desk_by_owner(owners, sample_raw_i
 
     assert {item["draft_id"] for item in listed} == {theirs}
     assert listed[0]["owner"]["login"] == "editor.two"
+
+
+@contextmanager
+def _running_job(service: AINewsService, owner_account_id: str, day: str, draft_id: str) -> Iterator[None]:
+    """A day's generation in progress for `owner_account_id`, opened the way the
+    service opens one: inside the owner's bill, which is where the job learns
+    whose it is (`app/job_progress.py`)."""
+
+    from app.job_progress import STAGES_GENERATE, job_progress, set_result
+    from app.usage_tracking import usage_account
+
+    with usage_account(owner_account_id), job_progress(service.jobs, "generate", day, STAGES_GENERATE):
+        set_result(draft_id=draft_id)
+        yield
+
+
+def test_a_moderator_sees_only_their_own_running_jobs(owners) -> None:
+    """Two owners generate the same day, so both jobs carry the same key."""
+
+    day = "2026-10-12"
+    with _running_job(owners.service, owners.one.account_id, day, "draft-of-one"), _running_job(
+        owners.service, owners.two.account_id, day, "draft-of-two"
+    ):
+        listed = owners.one.client.get("/api/moderation/jobs/active").json()["jobs"]
+        single = owners.one.client.get(f"/api/moderation/jobs/generate/{day}")
+
+    assert [job["result"]["draft_id"] for job in listed] == ["draft-of-one"]
+    assert single.status_code == 200
+    assert single.json()["result"]["draft_id"] == "draft-of-one"
+
+
+def test_a_foreign_job_does_not_exist_for_a_moderator(owners) -> None:
+    day = "2026-10-12"
+    with _running_job(owners.service, owners.two.account_id, day, "draft-of-two"):
+        listed = owners.one.client.get("/api/moderation/jobs/active").json()["jobs"]
+        response = owners.one.client.get(f"/api/moderation/jobs/generate/{day}")
+        posing = owners.one.client.get(
+            "/api/moderation/jobs/active", params={"owner": owners.two.account_id}
+        )
+
+    assert listed == []
+    assert (response.status_code, response.json()["code"]) == (404, "not_found")
+    assert posing.status_code == 404
+
+
+def test_the_administrator_reads_a_moderators_jobs_by_owner(owners) -> None:
+    day = "2026-10-12"
+    with _running_job(owners.service, owners.two.account_id, day, "draft-of-two"):
+        own = owners.admin.client.get("/api/moderation/jobs/active").json()["jobs"]
+        theirs = owners.admin.client.get(
+            "/api/moderation/jobs/active", params={"owner": owners.two.account_id}
+        ).json()["jobs"]
+        everyone = owners.admin.client.get(
+            "/api/moderation/jobs/active", params={"owner": "all"}
+        ).json()["jobs"]
+        single = owners.admin.client.get(
+            f"/api/moderation/jobs/generate/{day}", params={"owner": owners.two.account_id}
+        )
+        not_own = owners.admin.client.get(f"/api/moderation/jobs/generate/{day}")
+
+    assert own == []
+    assert [job["result"]["draft_id"] for job in theirs] == ["draft-of-two"]
+    assert [job["result"]["draft_id"] for job in everyone] == ["draft-of-two"]
+    assert single.status_code == 200
+    assert not_own.status_code == 404
 
 
 def test_publishing_to_the_site_is_the_administrators_alone(owners, sample_raw_items) -> None:
