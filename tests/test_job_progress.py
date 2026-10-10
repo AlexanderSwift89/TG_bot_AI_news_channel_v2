@@ -151,6 +151,38 @@ def test_a_status_read_does_not_wait_for_the_job() -> None:
     assert registry.get("generate", "k")["status"] == "done"
 
 
+def test_two_owners_jobs_of_one_day_do_not_overwrite_each_other() -> None:
+    """A day's generation is keyed by its date, and two owners generate the
+    same day. Each record is filed under its owner, so the second does not
+    replace the first, and a read names whose records it may see."""
+
+    registry = _registry()
+    one = registry.start("generate", "2026-10-12", jp.STAGES_GENERATE, owner="acc-one")
+    registry.start("generate", "2026-10-12", jp.STAGES_GENERATE, owner="acc-two")
+    registry.finish(one, result={"draft_id": "d-one"})
+
+    assert registry.get("generate", "2026-10-12", owners={"acc-one"})["result"] == {"draft_id": "d-one"}
+    assert registry.get("generate", "2026-10-12", owners={"acc-two"})["status"] == "running"
+    assert registry.get("generate", "2026-10-12", owners={"acc-three"}) is None
+    assert [job["status"] for job in registry.active(owners={"acc-two"})] == ["running"]
+    assert registry.active(owners={"acc-one"}) == []
+    # No filter is everybody's records (the administrator's `?owner=all`).
+    assert len(registry.active()) == 1
+
+
+def test_a_job_is_filed_under_the_account_that_pays_for_it() -> None:
+    """Every desk opens its job inside the owner's bill (`owner_generation`),
+    so the job takes its owner from there and no desk has to pass one."""
+
+    from app.usage_tracking import usage_account
+
+    registry = _registry()
+    with usage_account("acc-one"), jp.job_progress(registry, "review", "d-9", jp.STAGES_REVIEW) as job:
+        assert job.owner_account_id == "acc-one"
+    assert registry.get("review", "d-9", owners={"acc-one"})["status"] == "done"
+    assert registry.get("review", "d-9", owners={"acc-two"}) is None
+
+
 def test_a_manual_adaptation_is_a_job_keyed_by_surface_and_material(
     surface_service, max_surface: str, approved_draft,
 ) -> None:
