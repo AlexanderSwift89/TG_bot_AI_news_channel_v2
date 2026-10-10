@@ -1425,11 +1425,6 @@ class SurfaceService:
                 raise ValueError(
                     "editorial review is disabled: set EDITORIAL_REVIEW_ENABLED=true to run extra cycles"
                 )
-            provider = self.generator.resolve_review_provider()
-            if provider not in LLM_TEXT_PROVIDERS:
-                raise ValueError(
-                    f"editorial review needs a DeepSeek or GigaChat provider; current is '{provider}'"
-                )
             entity = self._entity_row(entity_kind, entity_key)
             if entity is None:
                 raise ValueError("material not found")
@@ -1445,6 +1440,15 @@ class SurfaceService:
         # are paid calls, billed to whoever owns the material rather than to
         # whoever asked for them, and run under that owner's settings.
         with self._adapt_call, self.owner_generation(self.owner_of_material(entity_kind, entity_key)):
+            # Whether there is an editor is the owner's provider, and only from
+            # here on does the shared generator name it: before the lock it held
+            # whoever ran last. The offline provider has no critic -- the loop
+            # would hand the text back untouched, read as a review that passed.
+            provider = self.generator.resolve_review_provider()
+            if provider not in LLM_TEXT_PROVIDERS:
+                raise ValueError(
+                    f"editorial review needs a DeepSeek or GigaChat provider; current is '{provider}'"
+                )
             self.generator.drain_prompt_logs()
             reviewed = self.generator.run_messenger_editorial_review(
                 body,

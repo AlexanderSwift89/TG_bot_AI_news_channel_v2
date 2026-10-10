@@ -814,3 +814,66 @@ def test_an_adaptation_and_a_review_are_billed_to_the_material(
     )
 
     assert accounts == [moderator_id, moderator_id]
+
+
+def test_a_review_is_allowed_or_refused_by_its_own_owners_provider(
+    surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str, monkeypatch
+) -> None:
+    """«Дополнительные циклы» need an editor, DeepSeek or GigaChat, and whether
+    there is one is the material owner's selection -- not the one the last
+    generation, somebody else's, left on the shared generator (ADR-002).
+
+    Both ways round: an owner on DeepSeek is not refused for a moderator's
+    local provider, and a moderator on the local provider is not let through
+    by the administrator's DeepSeek -- their loop would hand the text back
+    untouched, and the console would show it as reviewed.
+    """
+
+    from app.usage_tracking import current_account
+
+    admin = str(surface_service.admin_account_id)
+    mine = _approved(surface_service, sample_raw_items, admin, "2026-09-14")
+    theirs = _approved(surface_service, sample_raw_items, moderator_id, "2026-09-15")
+    # Writing the posts queued their adaptations on the worker; each applies its
+    # owner to the generator, so they have to be over before it is set up here.
+    assert surface_service.surfaces.wait_for_adaptations(timeout=30)
+
+    # A key only now, after the local template wrote the posts: from here on the
+    # one model call is the review, and it is answered below.
+    monkeypatch.setattr(surface_service.settings, "deepseek_api_key", "a-test-key")
+    surface_service.editorial_for(admin).update_provider_settings(content_provider="deepseek")
+    surface_service.editorial_for(moderator_id).update_provider_settings(content_provider="local")
+    for surface_id, draft_id in ((surfaces["admin_telegram"], mine), (surfaces["their_telegram"], theirs)):
+        surface_service.surfaces.save_override(
+            surface_id=surface_id, entity_kind="post", entity_key=draft_id,
+            title=None, body="Версия для канала.", image_url=None,
+            adapted_by="manual", actor="moderator:editor.two",
+        )
+    reviewed: list[str | None] = []
+
+    def recording_review(body, **_kwargs):
+        reviewed.append(current_account())
+        return body
+
+    monkeypatch.setattr(
+        surface_service.generator, "run_messenger_editorial_review", recording_review
+    )
+
+    # The moderator's generation ran last: the generator holds their local provider.
+    with surface_service.owner_generation(moderator_id):
+        pass
+    surface_service.surfaces.review(
+        surface_id=surfaces["admin_telegram"], entity_kind="post", entity_key=mine,
+        actor="admin:alexa", rounds=1, request_id="review-mine",
+    )
+    assert reviewed == [admin]
+
+    # The administrator's ran last: the generator holds DeepSeek, which is not theirs.
+    with surface_service.owner_generation(admin):
+        pass
+    with pytest.raises(ValueError, match="needs a DeepSeek or GigaChat provider; current is 'local'"):
+        surface_service.surfaces.review(
+            surface_id=surfaces["their_telegram"], entity_kind="post", entity_key=theirs,
+            actor="moderator:editor.two", rounds=1, request_id="review-theirs",
+        )
+    assert reviewed == [admin]
