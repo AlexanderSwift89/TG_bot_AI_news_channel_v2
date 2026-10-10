@@ -38,9 +38,10 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
+from app.ai_disclosure import ai_disclosure_ru
 from app.calendar_logic import week_key_for_date
 from app.config import Settings
-from app.content_generation import LLM_TEXT_PROVIDERS, generated_by_label
+from app.content_generation import LLM_TEXT_PROVIDERS
 from app.db import Database, synchronized
 from app.job_progress import STAGES_SURFACE_ADAPT, JobRegistry, job_progress
 from app.material import (
@@ -1086,21 +1087,27 @@ class SurfaceService:
                 )
                 public_url = showcase or self.public_post_url(post_date, entity_key)
 
+        image_absolute_url = self.absolute_image_url(image_url)
         return SurfacePayload(
             entity_kind=entity_kind,
             entity_key=entity_key,
             title=title,
             body=body or "",
             image_url=image_url,
-            image_absolute_url=self.absolute_image_url(image_url),
+            image_absolute_url=image_absolute_url,
             source_links=source_links if isinstance(source_links, list) else [],
             public_url=public_url,
             link_label=link_label,
             topic=str(metadata.get("topic") or ""),
             topic_label=str(metadata.get("topic_label") or ""),
-            credit=generated_by_label(
+            # The last line of every copy says a model prepared it, never which
+            # one (`app/ai_disclosure.py`). A cover counts only when the surface
+            # can fetch it: without an address the message goes out without
+            # the picture, and must not call one the work of AI.
+            credit=ai_disclosure_ru(
                 str(metadata.get("content_provider") or ""),
                 str(metadata.get("image_provider") or ""),
+                has_cover=bool(image_absolute_url),
             ),
             published_at=str(
                 (published["created_at"] if published is not None else None)

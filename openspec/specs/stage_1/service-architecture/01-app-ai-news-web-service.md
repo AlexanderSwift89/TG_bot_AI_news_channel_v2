@@ -70,7 +70,7 @@ Implementation status:
 - для Alice AI ART шаг 5 реализован отдельным вызовом выбранного DeepSeek/GigaChat по полному `body_ru`; результат передаётся image provider;
 - локальный шаблон prompt используется только offline image provider;
 - prompt logs доступны в кабинете модератора, pipeline UI и `GET /api/moderation/{draft_id}/prompts`;
-- выбор провайдеров доступен модератору в `Editorial desk -> Нейросети генерации` (вверху правой колонки, над `Generate today's draft`) и через `GET|POST /api/moderation/providers`; подпись `generated_by` (`DeepSeek/Alice AI ART`) отдаётся public API поста и дайджеста и выводится в подзаголовке публикации;
+- выбор провайдеров доступен модератору в `Editorial desk -> Нейросети генерации` (вверху правой колонки, над `Generate today's draft`) и через `GET|POST /api/moderation/providers`; подпись `generated_by` (`DeepSeek/Alice AI ART`) отдаётся public API поста и дайджеста и выводится только в кабинете; читатель видит раскрытие ИИ последней строкой публикации (`ai_disclosure`, `ai-content-disclosure-v1`);
 - языковую квоту RU/EN задаёт модератор во вкладке `Контроль выпуска` и через
   `GET|POST /api/moderation/quota` (+ `POST /api/moderation/quota/reset`): доля русских
   источников в процентах, от 1 до 99; английская доля — дополнение. Квота действует

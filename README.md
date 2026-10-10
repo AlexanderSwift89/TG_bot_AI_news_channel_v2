@@ -292,7 +292,7 @@ whether the deployed console shows the Yandex button — is collected in
 12. A partial unique index enforces one public daily post per `post_date`; publishing/restoring a replacement automatically unpublishes the previous public version.
 13. Covers can be replaced on their own: `regenerate_image` reruns only the image flow over the unchanged `body_ru`, for both a daily draft and the Sunday digest. Every cover generated along the way is bound to the material it was made for in `post_image_links`, together with the prompt behind it, so the gallery survives the regeneration that replaces it -- and `select_image` puts any of them back on the post without calling a provider.
 14. A moderator can correct the draft directly instead of asking the machine again: rewrite the text, leave a recommendation for the author or for the art director, or write the image prompt themselves (see "Moderator corrections").
-14. Every draft and digest records the networks that actually produced it (`metadata_json.content_provider`, `metadata_json.image_provider`); the public subtitle credits them as `ИИ: DeepSeek/Alice AI ART`.
+14. Every draft and digest records the networks that actually produced it (`metadata_json.content_provider`, `metadata_json.image_provider`). The console names them (`DeepSeek/Alice AI ART`); readers are told only that a model prepared the material: every public copy ends with the AI disclosure line (`ai-content-disclosure-v1`, `app/ai_disclosure.py`).
 
 ## Post structure
 
@@ -762,7 +762,7 @@ Image API migration (this section is temporary and should be deleted once every 
 - An `.env` written before the migration pins `YANDEX_ART_MODEL=yandex-art/latest` and will keep calling the retired model. Update it, or drop the line to take the new default.
 - `python scripts/check_sources.py` sends the exact request the service sends (it shares `build_images_payload`/`build_images_headers` with the runtime) and prints the endpoint, the model and the size of the returned image, so the contract can be proven against a live key without generating a draft.
 
-The credit line is exposed as `generated_by` by the public post/digest APIs, the moderation queue, and the digest workspace, and is rendered in the subtitle of both the daily post and the weekly digest.
+The credit line is exposed as `generated_by` by the public post/digest APIs, the moderation queue, and the digest workspace, and is rendered in the console only. What readers see instead is the AI disclosure (`ai-content-disclosure-v1`): the public APIs carry its kind as `ai_disclosure` (`text_and_cover`, `text`, `cover` or `null`), the site and the channel showcase word it as the card's last line, and the MAX/Telegram message, the Dzen item and the `/news`, `/digest` pages end with «Текст и обложка подготовлены с помощью ИИ и могут содержать неточности» or its text-only or cover-only form. The providers' terms ask for it (DeepSeek 8.1, Sber's AI policy 5.1 for GigaChat, Yandex AI Studio 3.11.4); the change's design records them.
 
 Stage 1 content behavior:
 - `_generate_post_local()` produces a deterministic connected RU review without embedding source URLs; external providers produce the model-generated review.
@@ -1287,7 +1287,7 @@ administrator's seed and a moderator's template (owner decision 14,
   layout drops to one column and the account card returns to its place directly under the
   reader's own sessions, ahead of the two administrative panels.
 - The provider selector sits at the top of the Editorial desk sidebar, directly above **Generate today's draft**, because it decides what the next generation run uses.
-- Public post and digest cards, the draft meta line, and the digest meta line show the networks behind the publication as `DeepSeek/Alice AI ART`; drafts created before this feature have no recorded providers and simply omit the credit.
+- The draft meta line and the digest meta line show the networks behind the publication as `DeepSeek/Alice AI ART`; drafts created before this feature have no recorded providers and simply omit the credit. Public post and digest cards name no network: they end with the AI disclosure line after the sources, in the reader's language (`ai-content-disclosure-v1`).
 - The `RU | EN` switch in the top bar changes both the interface labels and the
   language edition of every publication, for guests and moderators alike. The
   local server also serves `/en/`, mirroring the deployed static artifact.

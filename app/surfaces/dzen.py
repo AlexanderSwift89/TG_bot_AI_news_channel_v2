@@ -130,6 +130,8 @@ def build_item(payload: SurfacePayload, *, author: str = "") -> str:
 
     content = body_to_html(payload.body)
     sources = sources_to_html(payload.source_links)
+    # The AI disclosure is the article's last paragraph, as it is the
+    # messengers' last line (`app/ai_disclosure.py`).
     credit = f"<p><i>{xml_escape(payload.credit)}</i></p>" if payload.credit else ""
 
     parts = [

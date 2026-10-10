@@ -328,16 +328,6 @@ class Settings(BaseSettings):
     # ran that way (review finding N-11). Off once the root is in place; on is
     # reported as a production warning so it cannot go unnoticed.
     tls_insecure_retry: bool = True
-    # An additional CA file (PEM) loaded next to the system store: the root of
-    # Минцифры's НУЦ, which `platform-api2.max.ru` and Sber's endpoints chain to
-    # and `python:3.11-slim` does not ship. In the image the same root goes into
-    # the system store from `app/certs/` (see Dockerfile), so this is for a venv.
-    tls_ca_bundle: str = ""
-    # While the root is absent the MAX and GigaChat adapters retry a failed
-    # certificate check without verification -- every production call to MAX
-    # ran that way (review finding N-11). Off once the root is in place; on is
-    # reported as a production warning so it cannot go unnoticed.
-    tls_insecure_retry: bool = True
     # Dzen reads the whole feed on every poll and gives up after 10 seconds and
     # 10 MB, so the window is bounded by item count rather than by history.
     dzen_feed_max_items: int = Field(default=50, ge=1, le=500)

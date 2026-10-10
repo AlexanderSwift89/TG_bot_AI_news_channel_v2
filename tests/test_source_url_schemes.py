@@ -3,6 +3,8 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 
+import pytest
+
 from app.http_client import redact_url
 from app.ingestion import canonicalize_url, normalize_items
 from app.models import RawNewsItem
@@ -73,3 +75,26 @@ def test_redact_url_hides_the_telegram_bot_token_in_the_path() -> None:
     # Query secrets are still redacted, and a URL without secrets is untouched.
     assert redact_url("https://x.test/a?apikey=s3cret") == "https://x.test/a?apikey=***"
     assert redact_url("https://x.test/robots.txt") == "https://x.test/robots.txt"
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://reader:s3cret@feeds.example.test/rss", "https://***@feeds.example.test/rss"),
+        ("https://ghp_t0ken@example.test/repo.atom", "https://***@example.test/repo.atom"),
+        ("https://reader:p%40ss@[2001:db8::1]:8443/rss", "https://***@[2001:db8::1]:8443/rss"),
+        ("https://reader:s3cret@x.test/a?apikey=k&sig=s", "https://***@x.test/a?apikey=***&sig=s"),
+        ("https://u:p@api.telegram.org/bot123:ABC/getMe", "https://***@api.telegram.org/bot***/getMe"),
+    ],
+)
+def test_redact_url_hides_credentials_in_the_authority(url: str, expected: str) -> None:
+    """`user:password@` is a credential as surely as `?token=`, and it stayed in
+    the log whenever no query key matched. A username alone goes too: a token
+    passed as one (`https://<token>@host`) is a token all the same."""
+
+    assert redact_url(url) == expected
+
+
+def test_an_at_sign_outside_the_authority_is_not_a_credential() -> None:
+    url = "https://x.test/people/@alice?mention=@bob#@carol"
+    assert redact_url(url) == url

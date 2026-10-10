@@ -4266,6 +4266,22 @@ function createShareButton(item, isDigest, heading, weekKey) {
   return button;
 }
 
+// The line a public card ends with, the same line the channel's message ends
+// with (`ai-content-disclosure-v1`): the service says what a model made --
+// `ai_disclosure` -- and the dictionary words it in the reader's language. An
+// unknown kind says nothing rather than a dictionary key.
+const AI_DISCLOSURE_KEYS = {
+  text_and_cover: "common.aiDisclosureTextAndCover",
+  text: "common.aiDisclosureText",
+  cover: "common.aiDisclosureCover",
+};
+
+function aiDisclosureText(item) {
+  const kind = item ? item.ai_disclosure : null;
+  if (!kind || !Object.prototype.hasOwnProperty.call(AI_DISCLOSURE_KEYS, kind)) return "";
+  return t(AI_DISCLOSURE_KEYS[kind]);
+}
+
 function createArchiveItem(item, isDigest = false) {
   const article = document.createElement("article");
   article.className = `archive-item${isDigest ? " digest-item" : ""}`;
@@ -4277,14 +4293,14 @@ function createArchiveItem(item, isDigest = false) {
   title.textContent = heading;
   const meta = document.createElement("div");
   meta.className = "meta";
-  // Credit the networks that produced the text and the cover, e.g. "DeepSeek/Alice AI ART".
-  const credit = item.generated_by ? ` · ${t("common.aiCredit")}: ${item.generated_by}` : "";
+  // No network names here: the card ends with the AI disclosure instead
+  // (`aiDisclosureText`), and the names stay with the editors.
   const edition = localizedBody(item);
   const shown = edition.fallback ? (currentLanguage === "en" ? "RU" : "EN") : currentLanguage.toUpperCase();
   const digestWeek = isDigest ? digestWeekLabel(item) : "";
   meta.textContent = isDigest
-    ? `${t("digest.label")}${digestWeek} · ${formatPublishStamp(item.published_at)}${credit}`
-    : `${item.post_date} · ${formatPublishStamp(item.published_at)} · ${shown}${credit}`;
+    ? `${t("digest.label")}${digestWeek} · ${formatPublishStamp(item.published_at)}`
+    : `${item.post_date} · ${formatPublishStamp(item.published_at)} · ${shown}`;
   if (edition.fallback) {
     // A record written before the bilingual feature carries one language only.
     const note = document.createElement("span");
@@ -4322,6 +4338,13 @@ function createArchiveItem(item, isDigest = false) {
   sources.className = "sources-block";
   renderSourceLinks(sources, item.source_links, t("common.sourcesMissing"));
   article.append(sourceLabel, sources);
+  const disclosure = aiDisclosureText(item);
+  if (disclosure) {
+    const note = document.createElement("p");
+    note.className = "ai-disclosure";
+    note.textContent = disclosure;
+    article.appendChild(note);
+  }
   return article;
 }
 

@@ -99,6 +99,8 @@ DRAFT = {
 }
 
 POST = {
+    # The kind of the card's AI disclosure; the page words it (`ai-content-disclosure-v1`).
+    "ai_disclosure": "str|null",
     "body_en": "str|null", "body_ru": "str", "content_provider": "str|null", "draft_id": "str",
     "generated_by": "str|null", "id": "int", "image_provider": "str|null", "image_url": "str|null",
     "post_date": "str", "public_url": "str", "published_at": "str", "source_links": "list",
