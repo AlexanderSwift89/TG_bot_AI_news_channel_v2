@@ -1201,11 +1201,20 @@ class SurfaceService:
         # The owner of the material pays for its adaptation and it runs under
         # their preset, whoever pressed «Адаптировать» -- and a spent month stops
         # it here, before the call, with the message landing on the job.
-        with self.owner_generation(self.owner_of_material(entity_kind, entity_key)), \
-                self._adapt_call, job_progress(
-            self.jobs, "surface_adapt", f"{entity_kind}/{entity_key}/{surface_id}",
-            STAGES_SURFACE_ADAPT, provider=str(self.generator.resolve_content_provider()),
-            rounds=int(self.settings.messenger_editorial_review_max_rounds),
+        # Lock first, owner second: `owner_generation` writes the owner's
+        # settings into the shared generator, which serves whoever holds the
+        # lock -- entered while still waiting for it, it would re-point a
+        # generation running for somebody else. The job comes last: the
+        # provider it shows is read from the generator, which names this
+        # owner's only once their settings are in it.
+        with (
+            self._adapt_call,
+            self.owner_generation(self.owner_of_material(entity_kind, entity_key)),
+            job_progress(
+                self.jobs, "surface_adapt", f"{entity_kind}/{entity_key}/{surface_id}",
+                STAGES_SURFACE_ADAPT, provider=str(self.generator.resolve_content_provider()),
+                rounds=int(self.settings.messenger_editorial_review_max_rounds),
+            ),
         ):
             self.generator.drain_prompt_logs()
             adapted = self.generator.adapt_for_surface(
@@ -1432,9 +1441,10 @@ class SurfaceService:
         # (`_prompt_logs`, `last_editorial_review`), and the adaptation worker
         # thread uses the same instance. Without the lock a manual review could
         # drain the worker's prompt logs into this material's metadata. And the
-        # same owner: extra editorial cycles are paid calls, billed to whoever
-        # owns the material rather than to whoever asked for them.
-        with self.owner_generation(self.owner_of_material(entity_kind, entity_key)), self._adapt_call:
+        # same owner, entered inside the lock as there: extra editorial cycles
+        # are paid calls, billed to whoever owns the material rather than to
+        # whoever asked for them, and run under that owner's settings.
+        with self._adapt_call, self.owner_generation(self.owner_of_material(entity_kind, entity_key)):
             self.generator.drain_prompt_logs()
             reviewed = self.generator.run_messenger_editorial_review(
                 body,

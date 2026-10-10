@@ -201,7 +201,6 @@ def _review(service: AINewsService, surface_id: str, draft_id: str) -> None:
     )
 
 
-@pytest.mark.xfail(strict=True, reason="a channel version enters its owner before generation_lock")
 @pytest.mark.parametrize("channel_version", [_adapt, _review], ids=["adapt", "review"])
 def test_a_channel_version_waits_for_the_generator_before_applying_its_owners_settings(
     surface_service: AINewsService, moderator_id: str, their_channel, monkeypatch, channel_version
