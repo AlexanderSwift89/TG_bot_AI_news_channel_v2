@@ -214,14 +214,15 @@
 
 ## Защищающие тесты
 
-- `tests/test_owner_budget.py`:
-  - исчерпанный месяц и `/ops/ingest` → `fetch_rss` не вызван, строк леджера нет (шаг 0.3);
-  - бюджет читается под `db.lock`.
-- `tests/test_owner_settings.py`:
-  - инвентарь по `app/**`, модуль-подкидыш (шаг 0.4a);
-  - AST-тест `PAID_MODULES` и обратный тест бесплатных модулей (шаг 0.4b).
-- `tests/test_lock_contention.py`:
-  - `discovery_billing` и `require_billing()` под `db.lock` или `generation_lock` → `RuntimeError`;
-  - `owner_generation` под `generation_lock` работает, как сегодня.
-- `tests/test_usage_ledger.py` — строка из рабочего потока несёт `account_id` плательщика.
+- `tests/test_owner_billing.py` (шаги 0.4a и 0.4b):
+  - ядро не берёт `generation_lock` и не применяет настройки; в строке леджера — плательщик;
+  - исчерпанный месяц плательщика — отказ до блока;
+  - `discovery_billing` и `require_billing()` под `db.lock` или `generation_lock` → `RuntimeError`, а
+    `owner_generation` под `generation_lock` работает, как сегодня;
+  - пара (провайдер, модель) без ставки — отказ до вызова;
+  - бюджет читается под `db.lock`; строка из рабочего потока несёт `account_id` плательщика;
+  - AST-тест `PAID_MODULES` и обратный тест бесплатных модулей.
+- `tests/test_owner_settings.py` — инвентарь по `app/**`, модуль-подкидыш (шаг 0.4a).
+- `tests/test_owner_budget.py` — исчерпанный месяц и `/ops/ingest`: `fetch_rss` не вызван, строк
+  леджера нет (шаг 0.3).
 - Образец теста конкурентного чтения — `tests/test_session_concurrency.py`.

@@ -5,12 +5,13 @@
 
 ## Волна 0
 
-- [ ] DS-0.7a. `refactor`: снимок промптов → `app/prompts/`, `PromptSpec(name, version, system,
+- [x] DS-0.7a. `refactor`: снимок промптов → `app/prompts/`, `PromptSpec(name, version, system,
       build_user, schema)`. Текст побайтно прежний; строка в `docs/review/refactoring-log-stage1.1.md`.
       Роль 7; M. Проверка: новый снапшот-тест промптов.
-- [ ] DS-0.7b. `Edition` (03-1.1-08): бриф ниши вместо констант ниши ИИ — `AI_DOMAIN_TERMS`, персоны
-      и рубрики в `app/content_generation.py` и `app/editorial_review.py`. Роль 7; M; после DS-0.7a.
-      Проверка: снапшот — для ниши ИИ побайтно прежний; для другой ниши — без формулировок ниши ИИ.
+- [x] DS-0.7b. `Edition` (03-1.1-08): издание владельца вместо констант ниши ИИ — персоны и рубрики в
+      `app/content_generation.py` и `app/editorial_review.py`; `AI_DOMAIN_TERMS` и добор про ИИ остаются
+      до DS-0b.2. Роль 7; M; после DS-0.7a. Проверка: снапшот — для ниши ИИ побайтно прежний; для
+      другой ниши — без формулировок ниши ИИ.
 
 ## Выкладка
 

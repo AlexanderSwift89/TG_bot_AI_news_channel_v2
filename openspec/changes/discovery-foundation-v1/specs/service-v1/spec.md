@@ -3,10 +3,12 @@
 ## Статус и границы
 
 Предложено 2026-10-10. Решения — ADR-D02 и ADR-D04 (`docs/discovery/adr/`). Требования проверяют
-`tests/test_owner_budget.py`, `tests/test_owner_settings.py`, `tests/test_lock_contention.py`,
-`tests/test_usage_ledger.py`, `tests/test_usage_rates_sync.py`, `tests/test_generation_profile.py`.
+`tests/test_owner_budget.py`, `tests/test_owner_billing.py`, `tests/test_owner_settings.py`,
+`tests/test_lock_contention.py`, `tests/test_usage_ledger.py`, `tests/test_usage_rates_sync.py`,
+`tests/test_generation_profile.py`.
 
-Шаг DS-0.3 сделан в ветке `discovery-w0` (`9cfbef5`). Его требования проверяют
+Шаги волны 0: DS-0.3 — `9cfbef5`, DS-0.4a и DS-0.4b — `2aae696` и `6d65c57`, DS-0.5 — `5ff5290`,
+DS-0.8 — `70a20d6`. Требования DS-0.3 проверяют
 `tests/test_owner_budget.py::test_ops_ingest_answers_budget_exhausted_before_the_sources` и
 `tests/test_owner_budget.py::test_a_spent_month_is_refused_before_the_sources_are_asked`.
 
