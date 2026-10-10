@@ -91,6 +91,17 @@ jobs:
           done
           docker logs signal-desk-smoke
           exit 1
+      - name: Check the extraction stack in the image
+        # Discovery v2 parses feeds and pages from the open web, and the expat
+        # that matters is the image's own: defusedxml refuses entity expansion
+        # and DTDs, not expat's allocator bugs (docs/discovery/stage2/plan.md,
+        # R13). The version goes into the log; a stack that does not import in
+        # the image fails here rather than in production.
+        run: >-
+          docker run --rm --entrypoint python "${{ steps.image.outputs.ref }}" -c
+          "import pyexpat, resource, trafilatura, defusedxml.ElementTree;
+          print('expat', pyexpat.EXPAT_VERSION, 'trafilatura', trafilatura.__version__,
+          'max_rss_kb', resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)"
       - name: Stop smoke container
         if: always()
         run: docker rm --force signal-desk-smoke || true
