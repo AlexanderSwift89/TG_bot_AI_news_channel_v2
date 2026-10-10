@@ -55,7 +55,7 @@ class SurfaceKindSpec:
     # How many *visible* characters the rendered body may occupy on this surface.
     body_limit: int
     # What the adaptation prompt is asked to hit. Below `body_limit` because the
-    # credit line is added after the model is done.
+    # reading link and the AI disclosure line are added after the model is done.
     adapt_budget: int
     title_limit: int
     secret_fields: tuple[SurfaceField, ...]
@@ -234,6 +234,10 @@ class SurfacePayload:
     public_url: str
     topic: str
     topic_label: str
+    # The material's last line: that a model prepared it, never which model
+    # (`app/ai_disclosure.py`, ai-content-disclosure-v1). The service words it
+    # from the material's provenance; renderers print it last. Empty when no
+    # model made anything in this copy.
     credit: str
     published_at: str
     # The bare host of the public site ("ainewsdesk.ru"), for the "read on ..."

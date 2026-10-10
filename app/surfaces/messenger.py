@@ -7,7 +7,9 @@ character and how long one message may be.
 
 The shape is one message: a bold headline, a handful of short theses (each
 led by an emoji, each separated by a blank line), a link to where the reader
-can read it all, and the credit line. The service chooses the link
+can read it all, and, last and in italics, the line saying a model prepared
+it (`payload.credit`, worded by `app/ai_disclosure.py`; the providers' terms
+ask for it, and it names no model). The service chooses the link
 (`SurfaceService.build_payload`): the public archive card (`/?week=` plus
 `#post-{id}` / `#digest`) for the administrator's material; for anybody
 else's, the showcase of the channel the message goes to, at this material, or
@@ -159,9 +161,11 @@ def render_messenger(
 
     return RenderedPost(
         text="\n".join(parts),
-        # The budget is the body's: the site link and the credit are the
-        # service's own lines, the same on every post, and a moderator cannot
-        # shorten them by editing the version.
+        # The budget is the body's: the site link and the AI disclosure are
+        # the service's own lines, the same on every post, and a moderator
+        # cannot shorten them by editing the version. With the body at 700,
+        # the whole Telegram caption stays under its 1024
+        # (`tests/test_messenger_render.py`).
         visible_length=measure(body_markup),
         limit=MESSENGER_BODY_LIMIT,
         image_url=payload.image_absolute_url,

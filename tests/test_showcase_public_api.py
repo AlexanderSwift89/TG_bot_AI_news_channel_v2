@@ -10,6 +10,7 @@ on the site (`channel-showcase-weeks-v1`).
 
 from __future__ import annotations
 
+import json
 from datetime import date
 
 import pytest
@@ -32,6 +33,7 @@ SHOWCASE_PAGE = {
 }
 SHOWCASE_CHANNEL = {"kind": "str", "slug": "str", "title": "str"}
 SHOWCASE_ITEM = {
+    "ai_disclosure": "str|null",
     "anchor": "str", "body_ru": "str", "generated_by": "str", "image_url": "str|null",
     "kind": "str", "post_date": "str|null", "published_at": "str", "source_links": "list",
     "title": "str", "week_key": "str|null", "window_end": "str|null", "window_start": "str|null",
@@ -148,6 +150,32 @@ def test_a_reader_gets_the_channel_and_its_posts_without_internals(
         assert key not in body and key not in item and key not in body["channel"]
     assert token not in response.text
     assert published not in response.text
+
+
+def test_a_card_carries_the_ai_disclosure_kind_and_the_api_keeps_the_names(
+    client: TestClient, surface_service: AINewsService, their_max: str, published: str
+) -> None:
+    """The page words the card's last line from `ai_disclosure`
+    (`ai-content-disclosure-v1`): here the text is a model's and the cover is
+    drawn locally, so only the text is disclosed."""
+
+    with surface_service.db.lock:
+        row = surface_service.db.conn.execute(
+            "SELECT metadata_json FROM post_drafts WHERE draft_id = ?", (published,)
+        ).fetchone()
+        metadata = json.loads(row["metadata_json"] or "{}")
+        metadata.update({"content_provider": "deepseek", "image_provider": "local"})
+        surface_service.db.conn.execute(
+            "UPDATE post_drafts SET metadata_json = ? WHERE draft_id = ?",
+            (json.dumps(metadata, ensure_ascii=False), published),
+        )
+        surface_service.db.conn.commit()
+    token = _token(surface_service, their_max)
+
+    [item] = client.get(f"/api/public/showcases/{token}").json()["items"]
+
+    assert item["ai_disclosure"] == "text"
+    assert item["generated_by"] == "DeepSeek/Local"
 
 
 def test_the_page_asks_for_the_post_its_link_named(

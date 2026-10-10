@@ -176,7 +176,7 @@ The default local profile (`SOURCE_PROVIDER=local` or `auto` with empty RSS/GNew
 After `POST /ops/ingest` → approve → `POST /ops/publish-approved` (or a scheduler tick after approve), the public feed should show:
 - a Russian headline of the form `<day's topic>: <fact or question>` (first line of `body_ru`), without the meta phrase `Тема дня:` and without `RSS item from ...`; the rubric is named exactly once in that line -- `ИИ в городской среде: Технологии: ИИ в городской среде` is a headline defect;
 - an analytical `body_ru` built from current article titles and RSS/GNews descriptions, laid out as blocks separated by blank lines -- a headline line, a lead paragraph, 2-4 blocks each opening with its own subheading line ending in a colon, and a `Что это значит для индустрии:` block followed by the verdict -- not a wall of text and not a numbered list of feed URLs;
-- a publication meta line like `2026-09-06 · 08:30 · RU · ИИ: Local/Local` -- date, publication time, the locale currently shown, and a credit matching the selected providers;
+- a publication meta line like `2026-09-06 · 08:30 · RU` -- date, publication time and the locale currently shown, with no network names; with the offline providers (both `local`) the card has no AI disclosure line, while a model's text or cover ends the card with one after its sources (`ai-content-disclosure-v1`);
 - a numbered `Статьи-источники` block with unique article-title hyperlinks to current permalinks, not visible raw URLs and not repeated sources; the first three links are visible immediately, the rest stay collapsed under «Ещё N источников» until expanded;
 - a visible cover image (an inline SVG for the offline image provider), served from `/api/images/<id>`.
 
@@ -472,8 +472,10 @@ curl -sS "$BASE_URL/api/moderation/providers" -H "X-Moderator-Token: $MODERATOR_
 curl -sS -X POST "$BASE_URL/api/moderation/providers"   -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json"   -d '{"content_provider":"deepseek","image_provider":"yandexart"}'
 ```
 
-5. Generate and publish a draft: the public post and digest cards carry the
-   `ИИ: DeepSeek/Alice AI ART` credit in their subtitle.
+5. Generate and publish a draft: the public post and digest cards end with
+   «Текст и обложка подготовлены с помощью ИИ и могут содержать неточности»
+   after their sources, and the console's draft card names the networks
+   (`DeepSeek/Alice AI ART`).
 
 The selection is stored in the `runtime_settings` table and survives a restart.
 It takes precedence over `CONTENT_PROVIDER`/`IMAGE_PROVIDER` from `.env`, and
@@ -674,7 +676,7 @@ Only a cover from *this* post's history can be chosen: the id is looked up in
 belonging to another post answers `404`, exactly as an id that exists nowhere does.
 
 The chosen cover's prompt, prompt source and provider are copied onto the post, because
-they describe the cover in force and the provider feeds the public `generated_by` byline.
+they describe the cover in force and the provider feeds `generated_by` and the AI disclosure.
 Any `image_generation_error`, `image_fallback` and `image_inherited_from` are cleared,
 and `image_selected_at` / `image_selected_by` are written -- a cover a human picked is not
 a fallback. The switch appears in the decision history as `select_image`.

@@ -57,6 +57,11 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   обращение владельца (`GET`/`PATCH /api/surfaces/{id}/showcase`, `POST …/rotate` — `_ensure`) и
   отправка сообщения (`sending=True` — один вызов, в `_prepare_dispatch`); `build_payload` вне
   отправки её не создаёт (design D5).
+  Раскрытие ИИ (`ai-content-disclosure-v1`, решение 19): `app/ai_disclosure.py` — правило и русская
+  строка; `build_payload` кладёт её в `SurfacePayload.credit` (последняя строка сообщения, статьи
+  Дзена, подвал `/news`, `/digest`), публичный API отдаёт вид `ai_disclosure`, сайт и витрина канала
+  формулируют его своими словарями. Имена моделей (`generated_by`) читателю не показываются — только
+  кабинету и в API.
   Прогресс длительных задач — `job_progress.py` (реестр в памяти, отчёт стадий из `_log_prompt`,
   `GET /api/moderation/jobs/*`); визуальные правила кабинета — `docs/design/material-guide.ru.md`.
 - Замки: `db.lock` — только база; `generation_lock` — каждый разговор с моделями (`@generating`,

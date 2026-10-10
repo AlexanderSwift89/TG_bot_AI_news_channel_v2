@@ -187,7 +187,9 @@ STRUCTURED_CHAT_KINDS = frozenset(
 )
 CHAT_COMPLETION_TIMEOUT_SECONDS = 40
 
-# Display names of the networks; they are shown in the public post subtitle.
+# Display names of the networks, for the editors: the console's credit line and
+# the API field `generated_by`. Readers are not shown them -- every public copy
+# ends with the AI disclosure instead (`app/ai_disclosure.py`).
 PROVIDER_LABELS = {
     "deepseek": "DeepSeek",
     "gigachat": "GigaChat",
@@ -674,7 +676,7 @@ def chat_completion_timeout_seconds(
 
 
 def generated_by_label(content_provider: str | None, image_provider: str | None) -> str:
-    """`DeepSeek/Alice AI ART` style credit line for a post or a digest."""
+    """`DeepSeek/Alice AI ART` style credit line for a post or a digest, for the editors."""
     parts = [
         provider_label(content_provider),
         provider_label(image_provider),
