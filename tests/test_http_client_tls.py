@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import ssl
 from urllib.error import URLError
 
@@ -11,7 +12,7 @@ from app import http_client
 class _Response:
     headers = None
 
-    def read(self) -> bytes:
+    def read(self, amt: int | None = None) -> bytes:
         return b"ok"
 
     def __enter__(self):
@@ -46,6 +47,16 @@ def test_a_bad_certificate_fails_by_default(urlopen_calls) -> None:
 
     assert len(urlopen_calls) == 1
     assert urlopen_calls[0]["verify"] is True
+
+
+def test_the_certificate_warning_never_prints_credentials_from_the_url(urlopen_calls, caplog) -> None:
+    # The URL is logged exactly when it is least trustworthy, and `redact_url`
+    # used to keep `user:password@` whenever no query key matched.
+    with caplog.at_level(logging.WARNING, logger=http_client.__name__), pytest.raises(URLError):
+        http_client.get_bytes("https://reader:s3cret@feeds.example.test/rss")
+
+    assert "s3cret" not in caplog.text
+    assert "https://***@feeds.example.test/rss" in caplog.text
 
 
 def test_ingestion_may_opt_into_the_retry(urlopen_calls) -> None:

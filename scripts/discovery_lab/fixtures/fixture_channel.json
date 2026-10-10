@@ -1,0 +1,53 @@
+{
+  "schema": "discovery-lab/fixture-channel/v1",
+  "note": "Synthetic articles for the offline dry run: invented headlines on .example hosts, not news. published_offset_hours is relative to the issue moment of the recorded day (09:00 Moscow); the recording happens at -3.",
+  "topics": {
+    "llm_and_agents": [
+      {"title": "Сбер выпустил ИИ-агент для аналитиков данных", "url": "https://tech-daily.example/news/sber-agent-analytics", "lang": "ru", "published_offset_hours": -5, "summary": "Агент строит отчёты по запросу на естественном языке и работает в контуре банка.", "text_chars": 3200},
+      {"title": "OpenAI ships an agent toolkit for enterprise copilots", "url": "https://ai-wire.example/2026/10/openai-agent-toolkit", "lang": "en", "published_offset_hours": -8, "summary": "The toolkit bundles tool calling, memory and evaluation for building agent workflows.", "text_chars": 2800},
+      {"title": "Вышел открытый copilot для разработчиков на Python", "url": "https://dev-news.example/articles/open-copilot-python", "lang": "ru", "published_offset_hours": -10, "summary": "Расширение для редактора подсказывает код и тесты.", "text_chars": 1900},
+      {"title": "OpenAI agent toolkit: what changes for developers", "url": "https://dev-blog.example/openai-agent-toolkit-explained", "lang": "en", "published_offset_hours": -6, "summary": "A walkthrough of the new toolkit.", "text_chars": 1200},
+      {"title": "Как писать промпт для языковой модели: практикум", "url": "https://edu-portal.example/guides/prompt-practice", "lang": "ru", "published_offset_hours": -20, "summary": "Разбор приёмов с примерами.", "text_chars": 900},
+      {"title": "Сбер выпустил ИИ-агент для аналитиков данных", "url": "https://tech-daily.example/news/sber-agent-analytics?utm_source=tg&utm_medium=social", "lang": "ru", "published_offset_hours": -5, "summary": "Агент строит отчёты по запросу на естественном языке и работает в контуре банка.", "text_chars": 3200},
+      {"title": "Вышел открытый copilot для разработчиков на Python", "url": "https://mirror-news.example/copy/open-copilot-python", "lang": "ru", "published_offset_hours": -9, "summary": "Перепечатка.", "text_chars": 400},
+      {"title": "Survey: GPT-based support agents cut costs by a third", "url": "https://biz-wire.example/survey-gpt-support", "lang": "en", "published_offset_hours": -30, "summary": "A survey of 400 companies on support automation.", "text_chars": 2100},
+      {"title": "Ипотека подорожала: банки подняли ставки", "url": "https://finance-daily.example/mortgage-rates-up", "lang": "ru", "published_offset_hours": -4, "summary": "Средняя ставка выросла до 21%.", "text_chars": 1500},
+      {"title": "Football: the derby ends in a draw", "url": "https://sport-wire.example/derby-draw", "lang": "en", "published_offset_hours": -3, "summary": "", "text_chars": null},
+      {"title": "Нейросети меняют рынок труда: исследование", "url": "https://science-news.example/neural-jobs", "lang": "ru", "published_offset_hours": -12, "summary": "Исследователи оценили, какие профессии затронет автоматизация.", "text_chars": 2600},
+      {"title": "Claude adds prompt caching for long documents", "url": "https://ai-wire.example/2026/10/claude-prompt-caching", "lang": "en", "published_offset_hours": -70, "summary": "", "text_chars": 1700},
+      {"title": "Breaking: click here", "url": "javascript:alert(1)", "lang": "en", "published_offset_hours": -4, "summary": "", "text_chars": null},
+      {"title": "Anthropic and OpenAI agents compared on a new benchmark", "url": "https://research-wire.example/agents-benchmark", "lang": "en", "published_offset_hours": -15, "summary": "The benchmark scores tool use and planning of LLM agents.", "text_chars": 4100}
+    ],
+    "mortgage_housing": [
+      {"title": "ЦБ сохранил ключевую ставку, банки не спешат снижать ставки по ипотеке", "url": "https://finance-daily.example/cbr-rate-mortgage", "lang": "ru", "published_offset_hours": -6, "summary": "Решение регулятора и реакция крупнейших банков.", "text_chars": 2400},
+      {"title": "Ставки на новостройки снизились до минимума года", "url": "https://realty-news.example/new-builds-rates-low", "lang": "ru", "published_offset_hours": -9, "summary": "Застройщики субсидируют ставки.", "text_chars": 1800},
+      {"title": "Спрос на ипотеку в сентябре вырос на 12%", "url": "https://bank-review.example/mortgage-demand-september", "lang": "ru", "published_offset_hours": -14, "summary": "Данные бюро кредитных историй.", "text_chars": 1300},
+      {"title": "Ставки на новостройки снова снизились — данные застройщиков", "url": "https://city-portal.example/realty/new-builds-rates", "lang": "ru", "published_offset_hours": -11, "summary": "Обзор предложений.", "text_chars": 700},
+      {"title": "Russia's mortgage market slows as rates stay high", "url": "https://emerging-markets.example/russia-mortgage-slowdown", "lang": "en", "published_offset_hours": -18, "summary": "Analysts expect a slower recovery.", "text_chars": 3000},
+      {"title": "Цены на вторичное жилье в Казани выросли за месяц на 2%", "url": "https://kazan-news.example/housing-prices", "lang": "ru", "published_offset_hours": -22, "summary": "", "text_chars": 1100},
+      {"title": "Нейросеть оценит квартиру по фотографиям", "url": "https://tech-daily.example/ai-flat-valuation", "lang": "ru", "published_offset_hours": -7, "summary": "Сервис для покупателей вторичного жилья.", "text_chars": 1600},
+      {"title": "AI agents for real estate brokers raise $20M", "url": "https://ai-wire.example/2026/10/ai-real-estate-agents", "lang": "en", "published_offset_hours": -10, "summary": "The startup automates listings.", "text_chars": 900},
+      {"title": "Новый GPT-агент для бухгалтеров", "url": "https://dev-news.example/articles/gpt-accounting-agent", "lang": "ru", "published_offset_hours": -5, "summary": "Помогает закрывать месяц.", "text_chars": 800},
+      {"title": "Семейная ипотека: новые правила с 1 ноября", "url": "https://gov-digest.example/family-mortgage-rules", "lang": "ru", "published_offset_hours": -30, "summary": "Что меняется для заёмщиков.", "text_chars": 2200},
+      {"title": "Рынок жилья: девелоперы откладывают запуск проектов", "url": "https://realty-news.example/developers-delay", "lang": "ru", "published_offset_hours": -60, "summary": "", "text_chars": 1500},
+      {"title": "Housing starts fall in the Moscow region", "url": "https://emerging-markets.example/moscow-housing-starts", "lang": "en", "published_offset_hours": -20, "summary": "", "text_chars": null}
+    ]
+  },
+  "model_selects": {
+    "llm_and_agents": [
+      "Сбер выпустил ИИ-агент",
+      "OpenAI ships an agent toolkit",
+      "copilot для разработчиков",
+      "Anthropic and OpenAI agents",
+      "Нейросети меняют рынок труда"
+    ],
+    "mortgage_housing": [
+      "ЦБ сохранил ключевую ставку",
+      "Ставки на новостройки снизились до минимума",
+      "Спрос на ипотеку",
+      "Семейная ипотека",
+      "Russia's mortgage market",
+      "Нейросеть оценит квартиру"
+    ]
+  }
+}

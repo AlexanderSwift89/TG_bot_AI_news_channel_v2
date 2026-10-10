@@ -411,3 +411,15 @@ head_replacements, dictionary)`, таблица `PAGES` пока из одной
 попытка учтена, `spend_challenge` гасит, второй расход — отказ), без правок —
 `tests/test_moderator_credentials_2fa.py`, `tests/test_admin_accounts.py`,
 `tests/test_admin_email_and_registration.py`, `tests/test_moderation_api_auth.py`.
+
+### Одно объявление полей TLS в `Settings` (без изменения поведения)
+
+`app/config.py`: поля `tls_ca_bundle` и `tls_insecure_retry` с комментариями были объявлены в `Settings`
+дважды подряд — обе копии пришли одним коммитом `95189fb` (`feat(tls): process TLS policy`). Второй блок
+удалён, первый остался на месте; дифф — десять удалённых строк. Зачем: в теле класса действует последнее
+присваивание, поэтому правка умолчания или типа в первой копии молча перекрывалась бы второй. Проверено
+отдельно от прогона: `Settings.model_fields` (порядок, типы, умолчания) и `Settings().model_dump()` до и
+после совпадают. ID находки — нет. **Не сделано:** правило ruff `PIE794` ловит ровно этот дубль и после
+правки чисто по `app tests scripts`; расширение выбора правил — своё изменение (`pyproject.toml`).
+Защищают: `tests/test_production_config.py`, `tests/test_http_client_tls.py`,
+`tests/test_env_examples_parity.py`, `tests/test_tls_policy.py`.
