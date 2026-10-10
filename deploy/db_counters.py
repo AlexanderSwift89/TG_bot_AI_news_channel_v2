@@ -189,6 +189,23 @@ CHANGING: tuple[tuple[str, str], ...] = (
         f"SELECT value FROM runtime_settings WHERE key = '{TOPIC_PLAN_SEED_MARKER}'",
     ),
     ("account_settings_topic_plan", "SELECT COUNT(*) FROM account_settings WHERE key = 'topic_plan'"),
+    # Schema S1 of Discovery v2 (`docs/discovery/stage2/plan.md` §4, step
+    # DS-1.1). The release that brings these six tables brings what writes them
+    # before the act can be taken -- the GNews queries of v1 are journalled
+    # from the first day in `log` mode, a saved topic plan leaves a decision --
+    # and `None -> N` in PRESERVED is a loss (exit 1), not a table introduced.
+    # So all six are counted here in that release. The schema commit of the
+    # next wave (S2, step 2.1a) moves `topic_briefs` to PRESERVED, the
+    # journals' COUNT to LOWERED_BY_USE with their growth read from
+    # `sqlite_sequence` in PRESERVED (an emptied journal has no MAX(id)), and
+    # leaves the two register tables here for good: synchronisation rewrites
+    # them both ways.
+    ("topic_briefs", "SELECT COUNT(*) FROM topic_briefs"),
+    ("policy_denylist", "SELECT COUNT(*) FROM policy_denylist"),
+    ("policy_names", "SELECT COUNT(*) FROM policy_names"),
+    ("policy_sync_runs", "SELECT COUNT(*) FROM policy_sync_runs"),
+    ("policy_decisions", "SELECT COUNT(*) FROM policy_decisions"),
+    ("discovery_queries", "SELECT COUNT(*) FROM discovery_queries"),
 )
 
 LOSS_LABELS: frozenset[str] = frozenset({"shrank", "changed"})

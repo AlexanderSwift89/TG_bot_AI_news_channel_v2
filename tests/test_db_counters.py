@@ -652,3 +652,83 @@ def test_the_topic_plan_seed_moves_only_what_it_announces(tmp_path: Path, settin
     assert after["changing"]["account_settings"] == before["changing"]["account_settings"] + 1
     # The script is standard library only and repeats the key; it must not drift.
     assert db_counters.TOPIC_PLAN_SEED_MARKER == TOPIC_PLAN_SEED_MARKER
+
+
+# --- Schema S1 of Discovery v2: six tables, expected to change in their release ----
+
+# One row of each table, as the code of wave 1 writes one: the columns without
+# a default and nothing else, so the case also proves the table takes a row of
+# that shape.
+S1_ROWS: dict[str, str] = {
+    "topic_briefs": (
+        "INSERT INTO topic_briefs(account_id, topic_slug, version, state, brief_json, origin, "
+        "created_at, created_by, updated_at) VALUES('acct-admin', 'llm_and_agents', 1, 'active', '{}', "
+        "'backfill', '2026-10-12T06:00:00', 'system:backfill', '2026-10-12T06:00:00')"
+    ),
+    "policy_denylist": (
+        "INSERT INTO policy_denylist(address, kind, register, added_at, added_by) "
+        "VALUES('excluded.example.test', 'domain', 'manual', '2026-10-12T06:00:00', 'admin:alexa')"
+    ),
+    "policy_names": (
+        "INSERT INTO policy_names(register, entry_ref, entity_kind, name, normalized, added_at, added_by) "
+        "VALUES('manual', 'manual-1', 'organisation', 'Организация-образец', 'организация образец', "
+        "'2026-10-12T06:00:00', 'admin:alexa')"
+    ),
+    "policy_sync_runs": (
+        "INSERT INTO policy_sync_runs(register, started_at, status) "
+        "VALUES('extremist_orgs', '2026-10-12T06:00:00', 'running')"
+    ),
+    "policy_decisions": (
+        "INSERT INTO policy_decisions(decision_id, created_at, account_id, kind, policy_version, outcome, actor) "
+        "VALUES('decision-1', '2026-10-12T06:00:00', 'acct-admin', 'verdict', 1, 'allowed', 'system')"
+    ),
+    "discovery_queries": (
+        "INSERT INTO discovery_queries(created_at, kind, channel, purpose, account_id, policy_version, outcome) "
+        "VALUES('2026-10-12T06:00:00', 'search', 'gnews', 'v1_day', 'acct-admin', 1, 'sent')"
+    ),
+}
+
+
+def test_schema_s1_is_counted_among_the_changing_in_the_release_that_brings_it() -> None:
+    """`docs/discovery/stage2/plan.md` §4: rows appear in these tables before the
+    act can be taken (the GNews journal in `log` mode, a decision on a saved
+    plan), and `None -> N` among the preserved is a loss. So none of the six is
+    preserved yet; the next wave's schema commit moves them."""
+
+    changing = {name for name, _ in db_counters.CHANGING}
+    preserved = {name for name, _ in db_counters.PRESERVED}
+    assert set(S1_ROWS) <= changing
+    assert set(S1_ROWS).isdisjoint(preserved)
+    assert set(S1_ROWS).isdisjoint(db_counters.LOWERED_BY_USE)
+
+
+@pytest.mark.parametrize("table", sorted(S1_ROWS))
+def test_a_schema_s1_table_changes_as_expected_and_never_as_a_loss(tmp_path: Path, capsys, table: str) -> None:
+    """A case per table. Absent before the release, empty after its first
+    start; a row written before the act and the same row dropped again -- a
+    purge, a synchronisation that rewrote a register -- are printed as expected
+    changes and never decide the verdict."""
+
+    path = _seeded(tmp_path)
+    baseline = tmp_path / "before.json"
+    assert main([str(path)]) == 0
+    baseline.write_text(capsys.readouterr().out, encoding="utf-8")
+    assert json.loads(baseline.read_text(encoding="utf-8"))["changing"][table] is None
+
+    Database(str(path)).init_schema()
+    after = counters(path)
+    assert after["changing"][table] == 0
+    assert table not in after["preserved"]
+
+    _write(path, S1_ROWS[table])
+    assert main([str(path), "--compare", str(baseline)]) == 0
+    report = capsys.readouterr().err
+    expected = report[report.index("changed as expected:"):]
+    assert f"  {table}: None -> 1\n" in expected
+    assert "LOST OR REWRITTEN" not in report
+    assert "every preserved counter matches" in report
+
+    _write(path, f"DELETE FROM {table}")
+    assert counters(path)["changing"][table] == 0
+    assert main([str(path), "--compare", str(baseline)]) == 0
+    assert "LOST OR REWRITTEN" not in capsys.readouterr().err

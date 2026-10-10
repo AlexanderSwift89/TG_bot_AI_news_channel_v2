@@ -18,10 +18,12 @@
 
 ## Волна 1
 
-- [ ] DS-1.1. Схема S1 — отдельным коммитом: `topic_briefs`, `policy_denylist`, `policy_names`,
+- [x] DS-1.1. Схема S1 — отдельным коммитом: `topic_briefs`, `policy_denylist`, `policy_names`,
       `policy_sync_runs`, `policy_decisions`, `discovery_queries`. В коммите — снимок `schema_v7.sql` и
       `CURRENT`, классификация счётчиков `plan.md` §4, абзац §11.2. Роли 9, 11; S; после G-S0.
       Проверка: `tests/test_schema_snapshot.py`; `tests/test_db_counters.py` — случай на каждую таблицу.
+      Сделано: все шесть счётчиков — `CHANGING`; в силе не больше одной версии темы — частичный
+      уникальный индекс `uq_topic_briefs_in_force` (`tests/test_schema_s1.py`).
 - [ ] DS-1.2. Каталог политики v1: коды З-01…З-18, О-01…О-10, МП-1…МП-14; тексты `{reason}` RU и EN;
       условия одобрения (`ru_only`, `official_sources_only`, строгий Q3 для О-05); словари — данные
       пакета; `POLICY_VERSION` и тест-снимок sha256; Р-Д30 — новая версия. Роли 12, 5; L; после DS-1.1.
