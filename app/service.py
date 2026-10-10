@@ -489,7 +489,10 @@ class AINewsService:
         able to reject a draft.
 
         Entered by every method that reaches a model; the inventory test in
-        `tests/test_owner_settings.py` fails on one that does not.
+        `tests/test_owner_settings.py` fails on one that does not. Entered
+        inside the generation lock, never before it: a caller still waiting
+        for the lock would re-point the generation that holds it
+        (`tests/test_surface_lock_contention.py`).
         """
 
         owner = owner_account_id or self.admin_account_id
