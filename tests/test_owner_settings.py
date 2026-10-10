@@ -193,9 +193,9 @@ def _decorator_name(node: ast.expr) -> str:
 
 
 def _generations(root: Path = APP_DIR) -> list[tuple[str, str, ast.FunctionDef]]:
-    """Every method under `root` decorated as a generation, with which decorator."""
+    """Every method under `root`, subpackages included, decorated as a generation, with which decorator."""
     found: list[tuple[str, str, ast.FunctionDef]] = []
-    for path in sorted(root.glob("*.py")):
+    for path in sorted(root.rglob("*.py")):
         tree = ast.parse(path.read_bytes().decode("utf-8"))
         for holder in ast.walk(tree):
             if not isinstance(holder, ast.ClassDef):
@@ -253,7 +253,6 @@ def test_every_generation_enters_the_owner_of_the_material() -> None:
         assert _calls(node, delegate), f"{name} no longer delegates to {delegate}"
 
 
-@pytest.mark.xfail(strict=True, reason="DS-0.4b: the inventory reads app/**, not only the top of app/")
 def test_a_bare_generation_in_a_subpackage_fails_the_inventory(tmp_path: Path) -> None:
     """Discovery v2 lives in a package of its own, `app/discovery/` (ADR-D02):
     an inventory that reads only the top of `app/` would pass over a bare

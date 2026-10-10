@@ -474,15 +474,42 @@ class AINewsService:
         return self.editorial_for(None)
 
     @contextmanager
+    def owner_billing(
+        self, owner_account_id: str | None, *, payer: str | None = None, budget: bool = True
+    ) -> Iterator[str | None]:
+        """Bill a block to its payer: their month checked first, their account on every row.
+
+        The core both paid contexts stand on (ADR-D02). `owner_generation` adds
+        the owner's settings on the shared generator and is entered under the
+        generation lock; `discovery_billing` (`app/discovery/paid.py`) adds the
+        guard against both service locks for the clients of `app/discovery/*`.
+        This core has neither: it takes no lock but `db.lock` for the budget
+        read, and refuses nothing but a spent month -- v1 enters it under
+        `generation_lock`, lock first and context second (`generating_for`).
+
+        The payer is `payer`, else the owner of the material, else the
+        administrator. The two differ when the platform pays for an owner's
+        material: a shadow run, a brief for an existing topic
+        (`docs/discovery/stage2/plan.md` §2.6). Yields the payer.
+        """
+
+        account = payer or owner_account_id or self.admin_account_id
+        if budget:
+            ensure_budget(self.budget_state(account))
+        with usage_account(account):
+            yield account
+
+    @contextmanager
     def owner_generation(self, owner_account_id: str | None, *, budget: bool = True) -> Iterator[None]:
         """Run a generation as `owner_account_id`: their settings, their bill.
 
-        Three things happen here and nowhere else. The month's ceiling is
-        checked before anything is applied, so a refusal costs nothing and
-        leaves no half-written material. The owner's provider selection, tuning
-        preset and topic plan are pushed into the shared generator, which serves
-        one owner at a time under the generation lock. And the spend of every
-        call inside is booked to that account, whoever pressed the button.
+        `owner_billing` with the owner as the payer, and the one thing only the
+        shared generator needs. The month's ceiling is checked before anything
+        is applied, so a refusal costs nothing and leaves no half-written
+        material. The owner's provider selection, tuning preset and topic plan
+        are pushed into the shared generator, which serves one owner at a time
+        under the generation lock. And the spend of every call inside is booked
+        to that account, whoever pressed the button.
 
         `budget=False` is for a method that exists to decide rather than to
         spend (`generating_for`): a moderator whose month is spent must still be
@@ -496,18 +523,23 @@ class AINewsService:
         """
 
         owner = owner_account_id or self.admin_account_id
-        if budget:
-            ensure_budget(self.budget_state(owner))
-        self.editorial_for(owner).apply_to(self.generator)
-        with usage_account(owner):
+        with self.owner_billing(owner, budget=budget):
+            self.editorial_for(owner).apply_to(self.generator)
             yield
 
+    @synchronized
     def budget_state(self, owner_account_id: str | None = None) -> BudgetState:
         """This owner's monthly budget as it stands today.
 
         The exchange rate is the administrator's single setting: a budget is in
         roubles, some providers bill in dollars, and two owners must not be
         measured against different rates (`app/budget.py`).
+
+        Under `db.lock`, whoever asks: the check on the way into a paid call
+        runs from HTTP threads, the tick and the discovery job at once, and the
+        month's sums, the calls with no price, the limit and the rate are reads
+        of the one connection every thread shares
+        (`tests/test_owner_billing.py`).
         """
 
         owner = owner_account_id or self.admin_account_id

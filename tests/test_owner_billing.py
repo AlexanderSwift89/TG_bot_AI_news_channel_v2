@@ -20,22 +20,18 @@ DS-0.4a of `docs/discovery/stage2/plan.md`, invariants I-D2 and I-D3):
 The control case is v1: `owner_generation` is entered under `generation_lock`
 and must keep working exactly as it does.
 
-Every expectation is `xfail(strict=True)` until the commit that earns it
-(DS-0.4b) removes the marker -- strict, so one that starts passing by accident
-fails the suite instead of quietly becoming a lie. `app.discovery.paid` is
-imported inside each test, so the file collects before the module exists.
+The expectations were committed as `xfail(strict=True)` before the code
+(DS-0.4a) and lost the marker with it (DS-0.4b).
 """
 
 from __future__ import annotations
 
 import ast
-import importlib
 import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
-from types import ModuleType
 from typing import TypeVar
 from zoneinfo import ZoneInfo
 
@@ -44,14 +40,13 @@ import pytest
 from app.auth_accounts import ROLE_MODERATOR, new_account_id
 from app.budget import BudgetExhausted
 from app.db import generating, synchronized
+from app.discovery import paid
 from app.editorial_settings import EditorialSettings
 from app.service import AINewsService
 from app.usage_pricing import MICRO, Rate
 from app.usage_tracking import STATUS_OK, UsageRecord, current_account
 
 T = TypeVar("T")
-
-EXPECTED = pytest.mark.xfail(strict=True, reason="DS-0.4b: owner_billing and app/discovery/paid.py")
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -62,14 +57,8 @@ REPO = Path(__file__).resolve().parents[1]
 DB_LOCK_WAYS = ("db.lock by @synchronized", "db.lock by with")
 GENERATOR_LOCK_WAYS = ("generation_lock by @generating", "generation_lock by with")
 
-# A pair the built-in price list prices, and one it does not: the model that
-# died on 2026-07-24 has no rate row (`app/generation_models.py`).
+# A pair the built-in price list prices.
 PRICED = {"provider": "deepseek", "model": "deepseek-v4-flash"}
-
-
-def _paid() -> ModuleType:
-    """`app.discovery.paid`, imported when a test runs rather than when the file is collected."""
-    return importlib.import_module("app.discovery.paid")
 
 
 @pytest.fixture()
@@ -163,7 +152,6 @@ def _lock_named(how: str) -> str:
 # --- The core: budget and account, nothing else -----------------------------------
 
 
-@EXPECTED
 def test_owner_billing_takes_no_generator_lock_and_applies_no_settings(
     service: AINewsService, moderator_id: str, monkeypatch
 ) -> None:
@@ -207,13 +195,11 @@ def test_owner_billing_takes_no_generator_lock_and_applies_no_settings(
     assert seen == [(moderator_id, moderator_id)]
 
 
-@EXPECTED
 def test_the_payer_not_the_owner_is_on_the_ledger_row(service: AINewsService, moderator_id: str) -> None:
     """The platform pays for a shadow run of a moderator's topic
     (`docs/discovery/stage2/plan.md` §2.6): the material is the moderator's,
     the ledger row the administrator's. Without a payer the owner pays."""
 
-    paid = _paid()
     admin = _admin(service)
 
     with paid.discovery_billing(service, moderator_id, payer=admin) as payer:
@@ -234,14 +220,12 @@ def test_the_payer_not_the_owner_is_on_the_ledger_row(service: AINewsService, mo
     assert current_account() is None
 
 
-@EXPECTED
 def test_a_spent_month_of_the_payer_is_refused_before_the_block(
     service: AINewsService, moderator_id: str
 ) -> None:
     """ADR-003 §3 for the new way in: the refusal comes before the first
     request, so it costs nothing and writes no line."""
 
-    paid = _paid()
     _spent_month(service, moderator_id)
     lines = _ledger_lines(service)
     entered: list[str] = []
@@ -260,7 +244,6 @@ def test_a_spent_month_of_the_payer_is_refused_before_the_block(
     assert _ledger_lines(service) == lines
 
 
-@EXPECTED
 def test_the_payers_month_decides_and_a_step_of_a_claimed_run_skips_it(
     service: AINewsService, moderator_id: str
 ) -> None:
@@ -269,7 +252,6 @@ def test_the_payers_month_decides_and_a_step_of_a_claimed_run_skips_it(
     claimed goes with `budget=False`: the month was checked at the claim and
     the run's own caps take it from there (I-D3, ADR-003 §5)."""
 
-    paid = _paid()
     _spent_month(service, moderator_id)
     entered: list[str] = []
 
@@ -284,7 +266,6 @@ def test_the_payers_month_decides_and_a_step_of_a_claimed_run_skips_it(
 # --- The way in from app/discovery: never under a service lock ---------------------
 
 
-@EXPECTED
 @pytest.mark.parametrize("how", DB_LOCK_WAYS + GENERATOR_LOCK_WAYS)
 def test_discovery_billing_is_refused_under_either_lock(
     service: AINewsService, moderator_id: str, how: str
@@ -293,7 +274,6 @@ def test_discovery_billing_is_refused_under_either_lock(
     way into a paid call is where that is checked -- before the budget is
     read, before the account is set."""
 
-    paid = _paid()
     entered: list[str] = []
 
     def enter() -> None:
@@ -336,15 +316,12 @@ def test_owner_generation_under_generation_lock_works_as_it_does_today(
 # --- The first line of a paid client ------------------------------------------------
 
 
-@EXPECTED
 def test_require_billing_without_an_open_context_is_refused(
     service: AINewsService, moderator_id: str
 ) -> None:
     """A paid client of `app/discovery/*` runs inside `discovery_billing` and
     nowhere else. The core alone is not that: the lock guard lives in the
     way in, and a client reached from v1's context would skip it."""
-
-    paid = _paid()
 
     with pytest.raises(RuntimeError, match="billing"):
         paid.require_billing()
@@ -358,10 +335,7 @@ def test_require_billing_without_an_open_context_is_refused(
             paid.require_billing(**PRICED)
 
 
-@EXPECTED
 def test_require_billing_inside_the_context_passes(service: AINewsService, moderator_id: str) -> None:
-    paid = _paid()
-
     with paid.discovery_billing(service, moderator_id):
         paid.require_billing()
         paid.require_billing(**PRICED)
@@ -370,7 +344,6 @@ def test_require_billing_inside_the_context_passes(service: AINewsService, moder
         paid.require_billing(provider="yandexart", model="aliceai-image-art-9.0")
 
 
-@EXPECTED
 def test_require_billing_refuses_a_pair_without_a_rate(service: AINewsService, moderator_id: str) -> None:
     """A row without a price is spend the budget does not see (I-D8): the
     month looks cheaper than it is. So a pair the ledger could not price is
@@ -379,8 +352,6 @@ def test_require_billing_refuses_a_pair_without_a_rate(service: AINewsService, m
     output: half a price is a wrong price, and the row would carry none. The
     price list is read as it stands: what the administrator types in counts
     at once."""
-
-    paid = _paid()
 
     def rate(unit: str) -> None:
         with service.db.lock:
@@ -391,6 +362,7 @@ def test_require_billing_refuses_a_pair_without_a_rate(service: AINewsService, m
             )
 
     with paid.discovery_billing(service, moderator_id):
+        # The model that died on 2026-07-24 has no rate row (`app/generation_models.py`).
         with pytest.raises(RuntimeError, match="rate"):
             paid.require_billing(provider="deepseek", model="deepseek-chat")
         with pytest.raises(RuntimeError, match="rate"):
@@ -403,7 +375,6 @@ def test_require_billing_refuses_a_pair_without_a_rate(service: AINewsService, m
         paid.require_billing(provider="nosuchprovider", model="m-1")
 
 
-@EXPECTED
 @pytest.mark.parametrize("how", DB_LOCK_WAYS + GENERATOR_LOCK_WAYS)
 def test_require_billing_is_refused_under_either_lock(
     service: AINewsService, moderator_id: str, how: str
@@ -411,8 +382,6 @@ def test_require_billing_is_refused_under_either_lock(
     """The context is open first and a lock is taken afterwards: the guard is
     asked again at every paid call, so opening the context early is no way
     round it (I-D2)."""
-
-    paid = _paid()
 
     with paid.discovery_billing(service, moderator_id):
         with pytest.raises(RuntimeError, match=_lock_named(how)):
@@ -424,7 +393,6 @@ def test_require_billing_is_refused_under_either_lock(
 # --- The budget read and the thread pool ------------------------------------------
 
 
-@EXPECTED
 @pytest.mark.parametrize("entry", ["owner_generation", "owner_billing"])
 def test_the_budget_is_read_under_db_lock(
     service: AINewsService, moderator_id: str, monkeypatch, entry: str
@@ -493,7 +461,6 @@ def test_the_budget_is_read_under_db_lock(
     assert [name for name, _, own in reads if not own] == [], "read without db.lock"
 
 
-@EXPECTED
 def test_a_ledger_row_from_a_pool_thread_carries_the_payer(service: AINewsService, moderator_id: str) -> None:
     """Embeddings and page extraction run in a thread pool (plan, steps 2.4
     and 3.1), and a pool thread does not inherit the context of the thread
@@ -505,7 +472,6 @@ def test_a_ledger_row_from_a_pool_thread_carries_the_payer(service: AINewsServic
     The plain `submit` beside it is the trap itself, and the proof that the
     tasks really ran on another thread rather than on this one."""
 
-    paid = _paid()
     caller = threading.get_ident()
 
     def checked_call(call_id: str) -> int:
@@ -689,32 +655,25 @@ PLAN_PAID = ("app.discovery.llm_client", "app.discovery.search_client", "app.dis
 PLAN_FREE = ("app.discovery.fetcher", "app.discovery.feeds", "app.discovery.registries", "app.discovery.extract")
 
 
-@EXPECTED
 def test_the_paid_and_free_lists_are_the_plans() -> None:
     """A module moves from one list to the other in a commit that says so."""
-
-    paid = _paid()
 
     assert paid.PAID_MODULES == PLAN_PAID
     assert paid.FREE_MODULES == PLAN_FREE
 
 
-@EXPECTED
 def test_every_transport_call_of_a_paid_module_checks_its_billing_first() -> None:
     """I-D3: the runtime check refuses a request that may not be paid for, and
     this makes sure it is asked -- first, before anything that could fail
     half-way through a paid request."""
 
-    assert _unbilled(REPO, _paid().PAID_MODULES) == {}
+    assert _unbilled(REPO, paid.PAID_MODULES) == {}
 
 
-@EXPECTED
 def test_no_free_module_imports_a_paid_client() -> None:
     """The fetcher, the feeds, the registries and the extractor spend nothing,
     and a paid client imported there would be a paid call outside every run
     cap (I-D3)."""
-
-    paid = _paid()
 
     assert _importing_paid(REPO, paid.FREE_MODULES, paid.PAID_MODULES) == {}
 
