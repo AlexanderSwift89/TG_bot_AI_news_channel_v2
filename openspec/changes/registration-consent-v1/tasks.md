@@ -10,7 +10,7 @@
       `schema_v7.sql` и `CURRENT`; строка `moderator_accounts` в `openspec/config.yaml`; абзац
       `docs/deployment/deployment-guide.ru.md` §11.2. Проверка: `tests/test_schema_snapshot.py`, тест
       записи согласия в `tests/test_moderator_accounts.py`.
-- [ ] T3. `feat(accounts)`: `consent`/`consent_version` у регистрации и принятия приглашения, запись
+- [x] T3. `feat(accounts)`: `consent`/`consent_version` у регистрации и принятия приглашения, запись
       в учётную запись и в журнал; отметка, ссылка и отказ в кабинете (RU и EN); строка в
       `CHANGELOG.md`. Проверка: `tests/test_registration_consent.py` красный до кода и зелёный после;
       существующие тесты регистрации и приглашений несут согласие; полный `pytest -q`, `ruff`, сборка

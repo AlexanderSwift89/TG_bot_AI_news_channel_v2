@@ -33,6 +33,11 @@ ROOT = Path(__file__).resolve().parents[1]
 PHRASE_UNIT = "plum-lantern-quietly-orbits-"
 
 
+# Registration and an accepted invitation carry the consent of the privacy
+# policy (`registration-consent-v1`); `tests/test_registration_consent.py` covers it.
+CONSENT = {"consent": True, "consent_version": "2026-10-01"}
+
+
 def _code_of(message: str) -> str:
     return moderation_error_code(message)
 
@@ -177,7 +182,7 @@ def _mail_code(outbox) -> str:
 def test_registration_refuses_the_login_inside_the_password(app, service) -> None:
     response = TestClient(app).post(
         "/api/auth/register",
-        json={"login": "lantern.keeper", "email": "keeper@example.com", "password": "lantern.keeper-2026"},
+        json={**CONSENT, "login": "lantern.keeper", "email": "keeper@example.com", "password": "lantern.keeper-2026"},
     )
 
     assert response.status_code == 422
@@ -188,7 +193,7 @@ def test_registration_refuses_the_login_inside_the_password(app, service) -> Non
 def test_a_long_password_gets_its_code_and_not_a_form_refusal(app) -> None:
     response = TestClient(app).post(
         "/api/auth/register",
-        json={"login": "long.one", "email": "long@example.com", "password": "x" + "y" * 298 + "z"},
+        json={**CONSENT, "login": "long.one", "email": "long@example.com", "password": "x" + "y" * 298 + "z"},
     )
 
     assert response.status_code == 422
@@ -246,11 +251,11 @@ def test_an_invitation_survives_a_password_with_the_login(app, settings, sign_in
 
     refused = invitee.post(
         "/api/auth/invite/accept",
-        json={"challenge_id": created["challenge_id"], "code": code, "password": "Lantern.Keeper!2026"},
+        json={**CONSENT, "challenge_id": created["challenge_id"], "code": code, "password": "Lantern.Keeper!2026"},
     )
     accepted = invitee.post(
         "/api/auth/invite/accept",
-        json={"challenge_id": created["challenge_id"], "code": code, "password": "violet tram rides on friday"},
+        json={**CONSENT, "challenge_id": created["challenge_id"], "code": code, "password": "violet tram rides on friday"},
     )
 
     assert refused.status_code == 422
@@ -263,7 +268,7 @@ def test_a_generic_refusal_spends_no_attempt(app, settings, sign_in, service, em
 
     refused = TestClient(app).post(
         "/api/auth/invite/accept",
-        json={"challenge_id": created["challenge_id"], "code": _mail_code(email_outbox), "password": "short"},
+        json={**CONSENT, "challenge_id": created["challenge_id"], "code": _mail_code(email_outbox), "password": "short"},
     )
 
     assert refused.status_code == 422
@@ -278,7 +283,7 @@ def test_the_login_rule_answers_nothing_to_a_bare_code_id(app, settings, sign_in
 
     response = TestClient(app).post(
         "/api/auth/invite/accept",
-        json={"challenge_id": created["challenge_id"], "code": "000000", "password": "Lantern.Keeper!2026"},
+        json={**CONSENT, "challenge_id": created["challenge_id"], "code": "000000", "password": "Lantern.Keeper!2026"},
     )
 
     assert response.status_code == 401
