@@ -1,33 +1,16 @@
-"""Fixtures of the discovery lab tests, and a guarantee that none of them reaches the network.
+"""Fixtures of the discovery lab tests.
 
-The suite as a whole keeps the network out by mocking `app.http_client`; the
-lab adds its own code that will fetch (channels, model clients), so here any
-socket connection or DNS lookup fails the test outright instead of trusting
-that every path was mocked.
+The lab adds code of its own that will fetch (channels, model clients); none of
+it reaches the network here, because the guard of the whole suite refuses any
+connection or lookup past loopback and fails the test that made it
+(`no_network`, `tests/conftest.py`).
 """
 
 from __future__ import annotations
 
-import socket
 from pathlib import Path
 
 import pytest
-
-
-class NetworkAccessInLabTest(RuntimeError):
-    pass
-
-
-def _refuse(*args, **kwargs):
-    raise NetworkAccessInLabTest("network access from a discovery lab test")
-
-
-@pytest.fixture(autouse=True)
-def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(socket.socket, "connect", _refuse)
-    monkeypatch.setattr(socket.socket, "connect_ex", _refuse)
-    monkeypatch.setattr(socket, "create_connection", _refuse)
-    monkeypatch.setattr(socket, "getaddrinfo", _refuse)
 
 
 @pytest.fixture()
