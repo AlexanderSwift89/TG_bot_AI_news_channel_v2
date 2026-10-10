@@ -2382,7 +2382,12 @@ class Database:
         return int(cursor.lastrowid or 0)
 
     def reprice_usage(self, from_day: str, to_day: str) -> int:
-        """Recompute cost from stored tokens for every row in the day range."""
+        """Recompute cost from stored counts for every row in the day range.
+
+        `cost_for` reads what the counts are -- tokens, images, requests -- from
+        the row's (provider, model), so a search is repriced per request and an
+        embeddings batch by its input tokens, with no column to consult.
+        """
 
         rows = self.conn.execute(
             """
@@ -2433,6 +2438,9 @@ class Database:
         generated -- the two differ whenever the scheduler or an administrator
         works on somebody's else's day, and the bill follows the material
         (`docs/platform/adr/ADR-001-owner-is-account.md`).
+
+        `units` is summed as it is: images for one pair, requests for another.
+        The report reads which from the pair (`app/usage_pricing.price_form`).
         """
 
         query = """
@@ -2443,7 +2451,7 @@ class Database:
                    SUM(COALESCE(input_tokens, 0)) AS input_tokens,
                    SUM(COALESCE(input_cached_tokens, 0)) AS input_cached_tokens,
                    SUM(COALESCE(output_tokens, 0)) AS output_tokens,
-                   SUM(units) AS images
+                   SUM(units) AS units
             FROM generation_usage
             WHERE created_at >= ? AND created_at < ?
         """
@@ -2482,7 +2490,7 @@ class Database:
     def usage_unpriced(
         self, from_at: str, to_at: str, actor: str | None = None, account_id: str | None = None
     ) -> list[sqlite3.Row]:
-        """Successful calls in a UTC range that have tokens or images but no cost.
+        """Successful calls in a UTC range that have no cost, whatever they counted.
 
         The rows the tab marks "no rate"; the report works out from the price
         list why each one could not be priced, so the badge can say what to add.

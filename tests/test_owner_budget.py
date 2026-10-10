@@ -744,3 +744,45 @@ def test_a_broken_stored_rate_is_no_rate_for_the_card_and_for_a_new_ceiling(
 
     refused = admin.put(f"/api/admin/accounts/{moderator_id}/budget", json={"monthly_budget_rub": "300"})
     assert refused.status_code == 422 and refused.json()["code"] == "budget_fx_required"
+
+
+# --- Discovery v2: every paid call of the stage has a price (DS-0.5) ---------------
+
+# One call of each pair stage 2 pays for, with the built-in price it must carry
+# (`docs/discovery/11-cost-and-ops.md` O3.1, roubles with VAT). The calls are made
+# at 15:00 Moscow time, so a search pays the day price.
+STAGE_CALLS = [
+    pytest.param("search_submit", "yandexsearch", "web-async", {"units": 1}, 30_500, id="web-async"),
+    pytest.param("search_sync", "yandexsearch", "web-sync", {"units": 1}, 488_000, id="web-sync"),
+    pytest.param("wordstat", "yandexsearch", "wordstat-top", {"units": 1}, 20_000, id="wordstat-top"),
+    pytest.param("wordstat", "yandexsearch", "wordstat-dynamics", {"units": 1}, 20_000, id="wordstat-dynamics"),
+    pytest.param("wordstat", "yandexsearch", "wordstat-regions", {"units": 1}, 50_000, id="wordstat-regions"),
+    pytest.param("embedding", "yandexai", "text-embeddings-v2-doc", {"input_tokens": 10_000}, 101_000, id="embeddings-doc"),
+    pytest.param("embedding", "yandexai", "text-embeddings-v2-query", {"input_tokens": 1_000}, 10_100, id="embeddings-query"),
+    pytest.param(
+        "query_plan", "yandexai", "aliceai-llm-flash",
+        {"input_tokens": 10_000, "input_cached_tokens": 4_000, "output_tokens": 2_000}, 1_100_000,
+        id="alice-ai-llm-flash",
+    ),
+]
+
+
+@pytest.mark.parametrize(("kind", "provider", "model", "counts", "micros"), STAGE_CALLS)
+def test_every_paid_call_of_the_stage_is_priced_and_counted_in_the_month(
+    service: AINewsService, moderator_id: str, kind: str, provider: str, model: str, counts: dict, micros: int
+) -> None:
+    """I-D8 of the stage 2 plan: no row of v2 without a price. An unpriced row
+    stays out of the month (`month_spend`), and the ceiling would let the next
+    run through on a total that is too low."""
+
+    from app.usage_tracking import UsageRecord
+
+    service.db.insert_usage(UsageRecord(
+        call_id=f"stage-{model}", kind=kind, provider=provider, model=model, status=STATUS_OK,
+        account_id=moderator_id, created_at=f"{_today(service).isoformat()}T12:00:00", **counts,
+    ))
+
+    state = service.budget_state(moderator_id)
+
+    assert state.unpriced_calls == 0
+    assert state.spent_micros == micros

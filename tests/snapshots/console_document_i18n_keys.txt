@@ -310,7 +310,10 @@ usage.rates.unit.image
 usage.rates.unit.input
 usage.rates.unit.input_cached
 usage.rates.unit.output
+usage.rates.unit.request
 usage.rates.window.any
+usage.rates.window.day
+usage.rates.window.night
 usage.rates.window.offpeak
 usage.rates.window.peak
 usage.tilesAria

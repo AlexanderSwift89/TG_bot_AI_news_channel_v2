@@ -9341,10 +9341,17 @@ async function submitDigestAction(action, extras = null) {
 // Four tiles for the current day, week, month and year; the blocks below
 // follow the chosen granularity and can be paged into the past. Sums arrive
 // as fixed-point strings per currency and are never added across currencies:
-// DeepSeek bills in dollars, GigaChat and Alice AI ART in roubles.
+// DeepSeek bills in dollars, GigaChat, Alice AI ART, Search API and AI Studio
+// in roubles.
 
 const USAGE_GRANULARITIES = ["day", "week", "month", "year"];
-const USAGE_PROVIDER_LABELS = { deepseek: "DeepSeek", gigachat: "GigaChat", yandexart: "Alice AI ART" };
+const USAGE_PROVIDER_LABELS = {
+  deepseek: "DeepSeek",
+  gigachat: "GigaChat",
+  yandexart: "Alice AI ART",
+  yandexsearch: "Yandex Search API",
+  yandexai: "Yandex AI Studio",
+};
 const USAGE_TIMELINE_PAGE_SIZES = [5, 10, 15, 20, 25];
 const USAGE_TIMELINE_PAGE_SIZE_KEY = "ai-news-usage-rows";
 const USAGE_CUSTOM_MODEL = "__custom__";
@@ -9672,6 +9679,7 @@ function usageTokenLine(entry) {
     parts.push(tokens);
   }
   if (Number(entry.images) > 0) parts.push(usagePlural(Number(entry.images), "usage.images"));
+  if (Number(entry.requests) > 0) parts.push(usagePlural(Number(entry.requests), "usage.requests"));
   return parts.join(" · ");
 }
 
@@ -9717,7 +9725,7 @@ function usageUnpricedBadge(reasons) {
   const prefill = first && first.reason !== "no_tokens" ? {
     provider: first.provider,
     model: first.model,
-    unit: (first.units && first.units[0]) || (first.category === "image" ? "image" : "input"),
+    unit: (first.units && first.units[0]) || usageDefaultUnit(first.provider),
     window: first.window || "any",
     effective_from: String(first.first_at || "").slice(0, 10),
   } : null;
@@ -9924,8 +9932,9 @@ function renderUsageSummary() {
   const timeline = renderUsageTimeline();
   if (timeline) usageBody.append(timeline);
 
-  // Text before covers: the order a reader expects, not the alphabet's.
-  const categoryOrder = { text: 0, image: 1 };
+  // Text, covers, then what finding the news costs: the order a reader
+  // expects, not the alphabet's.
+  const categoryOrder = { text: 0, image: 1, search: 2, embedding: 3 };
   const categories = (usageSummary.by_category || [])
     .slice()
     .sort((a, b) => (categoryOrder[a.category] ?? 9) - (categoryOrder[b.category] ?? 9))
@@ -9956,6 +9965,45 @@ function renderUsageSummary() {
 
 function usageRateUnitLabel(unit) {
   return t(`usage.rates.unit.${unit}`);
+}
+
+// The unit a provider is priced in: what the rate form opens with and what a
+// "no rate" badge falls back to. A cover per image, a Search API call per
+// request, the rest per token; the service reads it from the pair (provider,
+// model), `price_form` in `app/usage_pricing.py`.
+function usageDefaultUnit(provider) {
+  if (provider === "yandexart") return "image";
+  if (provider === "yandexsearch") return "request";
+  return "input";
+}
+
+// One model's price line, in the units its rates name: tokens per million, an
+// image apiece, requests per thousand -- the way each provider prints its price.
+// A pair of windows is DeepSeek's peak / off-peak or Search API's day / night.
+const USAGE_RATE_UNITS = ["input", "input_cached", "output", "image", "request"];
+const USAGE_RATE_WINDOW_PAIRS = [["peak", "offpeak"], ["day", "night"]];
+
+function usageRateLine(rates) {
+  const pieces = [];
+  USAGE_RATE_UNITS.forEach((unit) => {
+    const forUnit = rates.filter((rate) => rate.unit === unit);
+    if (!forUnit.length) return;
+    const inWindow = (name) => forUnit.find((rate) => rate.window === name);
+    const pair = USAGE_RATE_WINDOW_PAIRS
+      .map(([first, second]) => [inWindow(first), inWindow(second)])
+      .find(([first, second]) => first && second);
+    const one = inWindow("any") || forUnit[0];
+    const price = pair
+      ? `${usageMoney(pair[0].price, pair[0].currency)} / ${usageMoney(pair[1].price, pair[1].currency)}`
+      : usageMoney(one.price, one.currency);
+    pieces.push(unit === "image" || unit === "request" ? price : `${usageRateUnitLabel(unit)} ${price}`);
+  });
+  let suffix = t("usage.rates.perMillion");
+  if (rates.some((rate) => rate.unit === "image")) suffix = t("usage.rates.perImage");
+  else if (rates.some((rate) => rate.unit === "request")) suffix = t("usage.rates.perRequests");
+  if (rates.some((rate) => rate.window === "peak" || rate.window === "offpeak")) suffix += t("usage.rates.windows");
+  else if (rates.some((rate) => rate.window === "day" || rate.window === "night")) suffix += t("usage.rates.windowsNight");
+  return `${pieces.join(" · ")} ${suffix}`;
 }
 
 function renderUsageRates() {
@@ -9994,24 +10042,7 @@ function renderUsageRates() {
     box.append(title);
     const lines = document.createElement("div");
     lines.className = "usage-rate-lines";
-    const units = ["input", "input_cached", "output", "image"];
-    const pieces = [];
-    units.forEach((unit) => {
-      const forUnit = rates.filter((rate) => rate.unit === unit);
-      if (!forUnit.length) return;
-      const peak = forUnit.find((rate) => rate.window === "peak");
-      const off = forUnit.find((rate) => rate.window === "offpeak");
-      const any = forUnit.find((rate) => rate.window === "any");
-      let price;
-      if (peak && off) price = `${usageMoney(peak.price, peak.currency)} / ${usageMoney(off.price, off.currency)}`;
-      else price = usageMoney((any || peak || off).price, (any || peak || off).currency);
-      pieces.push(unit === "image" ? price : `${usageRateUnitLabel(unit)} ${price}`);
-    });
-    const hasImage = rates.some((rate) => rate.unit === "image");
-    const hasWindows = rates.some((rate) => rate.window !== "any");
-    let suffix = hasImage ? t("usage.rates.perImage") : t("usage.rates.perMillion");
-    if (hasWindows) suffix += t("usage.rates.windows");
-    lines.textContent = `${pieces.join(" · ")} ${suffix}`;
+    lines.textContent = usageRateLine(rates);
     box.append(lines);
     const since = rates.map((rate) => rate.effective_from).sort().pop();
     const meta = document.createElement("div");
@@ -10034,6 +10065,7 @@ function renderUsageHow() {
     t("usage.how.images"),
     t("usage.how.noUsage"),
     t("usage.how.windows"),
+    t("usage.how.searchWindows"),
     t("usage.how.periods", { timezone: deskTimezone || "Europe/Moscow" }),
     t("usage.how.autoCheck"),
   ];
@@ -10761,7 +10793,7 @@ function renderUsageRateModels(preferred) {
 usageRateProvider.addEventListener("change", () => {
   renderUsageRateModels("");
   // The provider says what it sells and in which currency; the reader can still override.
-  usageRateUnit.value = usageRateProvider.value === "yandexart" ? "image" : "input";
+  usageRateUnit.value = usageDefaultUnit(usageRateProvider.value);
   usageRateCurrency.value = usageRateProvider.value === "deepseek" ? "USD" : "RUB";
   usageRateWindow.value = "any";
 });
@@ -10777,7 +10809,7 @@ function prefillUsageRate(spec) {
   hideUsageTip();
   usageRateProvider.value = spec.provider;
   renderUsageRateModels(spec.model);
-  usageRateUnit.value = spec.unit || "input";
+  usageRateUnit.value = spec.unit || usageDefaultUnit(spec.provider);
   usageRateWindow.value = spec.window || "any";
   usageRateCurrency.value = spec.provider === "deepseek" ? "USD" : "RUB";
   if (spec.effective_from) usageRateFromField.value = spec.effective_from;
