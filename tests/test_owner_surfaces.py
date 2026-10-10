@@ -816,7 +816,6 @@ def test_an_adaptation_and_a_review_are_billed_to_the_material(
     assert accounts == [moderator_id, moderator_id]
 
 
-@pytest.mark.xfail(strict=True, reason="the review asks the shared generator for an editor before its owner is applied")
 def test_a_review_is_allowed_or_refused_by_its_own_owners_provider(
     surface_service: AINewsService, sample_raw_items, surfaces, moderator_id: str, monkeypatch
 ) -> None:
