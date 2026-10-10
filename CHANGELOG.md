@@ -5,6 +5,24 @@
 
 ## Не выпущено
 
+### GigaChat: адрес по умолчанию — `api.giga.chat`
+
+Шаг DS-0.10 этапа 2 Discovery v2 (`docs/discovery/stage2/plan.md`; находка роли 6 —
+`docs/discovery/06-llm.md` §L9.5). С 17 июля 2026 года целевой адрес GigaChat API для всех клиентов —
+`https://api.giga.chat`. Прежний `gigachat.devices.sberbank.ru` обслуживает подключения, сделанные до
+этой даты, и будет выведен из эксплуатации; структурированный вывод документирован только для нового
+адреса. Токен по-прежнему выдаёт `ngw.devices.sberbank.ru:9443`. Цепочки обоих адресов подписаны
+корнем НУЦ Минцифры из `app/certs/`, поэтому правила TLS прежние.
+
+- Умолчания кода `GIGACHAT_BASE_URL` и `GIGACHAT_MODELS_URL` и шаблоны `.env.example`,
+  `.env.production.example` — новый адрес.
+- **Оператору.** Адрес, записанный в `.env` явно, перекрывает умолчание: пока `.env` не исправлен, сервис
+  ходит на прежний адрес, как сейчас. Чтобы перейти, замените в `.env` на ВМ две строки:
+  `GIGACHAT_BASE_URL=https://api.giga.chat/v1/chat/completions` и
+  `GIGACHAT_MODELS_URL=https://api.giga.chat/v1/models`. Затем перезапустите контейнер и выполните
+  `python scripts/check_sources.py` (`docs/deployment/deployment-guide.ru.md` §4). Откат — вернуть
+  прежние строки.
+
 ### Пометки об организациях из перечней — в каждой публичной копии
 
 Шаг DS-0.11b этапа 2 Discovery v2 (`docs/discovery/stage2/plan.md`, решение Р-Д46); правило МП-1 и

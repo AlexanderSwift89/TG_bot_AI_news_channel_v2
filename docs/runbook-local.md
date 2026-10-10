@@ -131,7 +131,7 @@ and chat retry without verification when Python lacks Минцифры НУЦ. P
 `python -m scripts.check_sources` for a check that matches the app.
 
 ```bash
-curl -sS https://gigachat.devices.sberbank.ru/api/v1/chat/completions \
+curl -sS https://api.giga.chat/v1/chat/completions \
   -H "Authorization: Bearer <GIGACHAT_ACCESS_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{"model":"GigaChat-2-Max","messages":[{"role":"user","content":"Return exactly: OK-GIGACHAT"}],"temperature":0}'

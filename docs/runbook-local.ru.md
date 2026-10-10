@@ -135,7 +135,7 @@ GigaChat при отсутствии НУЦ Минцифры повторяют�
 совпадающей с приложением, используйте `python -m scripts.check_sources`.
 
 ```bash
-curl -sS https://gigachat.devices.sberbank.ru/api/v1/chat/completions \
+curl -sS https://api.giga.chat/v1/chat/completions \
   -H "Authorization: Bearer <GIGACHAT_ACCESS_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{"model":"GigaChat-2-Max","messages":[{"role":"user","content":"Return exactly: OK-GIGACHAT"}],"temperature":0}'

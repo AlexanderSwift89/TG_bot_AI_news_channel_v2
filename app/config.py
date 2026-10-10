@@ -128,9 +128,17 @@ class Settings(BaseSettings):
     # until `raw_usage.model` on a backup copy shows what serves the old id.
     discovery_llm_model: str = "deepseek-v4-flash"
     gigachat_api_key: str = ""
-    gigachat_base_url: str = "https://gigachat.devices.sberbank.ru/api/v1/chat/completions"
+    # Since 2026-07-17 Sber's target address for every client is api.giga.chat;
+    # the old gigachat.devices.sberbank.ru keeps serving earlier connections
+    # and is to be retired, and structured output is documented for the new
+    # one only. The token is still issued by ngw.devices.sberbank.ru. Both
+    # hosts chain to the Russian Trusted Root CA of app/certs/ (step DS-0.10
+    # of docs/discovery/stage2/plan.md; developers.sber.ru, GigaChat API,
+    # "URL для подключения", checked 2026-10-11). An `.env` that names the old
+    # address overrides these defaults until it is edited.
+    gigachat_base_url: str = "https://api.giga.chat/v1/chat/completions"
     gigachat_oauth_url: str = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
-    gigachat_models_url: str = "https://gigachat.devices.sberbank.ru/api/v1/models"
+    gigachat_models_url: str = "https://api.giga.chat/v1/models"
     gigachat_scope: str = "GIGACHAT_API_PERS"
     gigachat_model: str = "GigaChat-2-Max"
     # Price sources for the spend ledger. DeepSeek publishes a server-rendered
