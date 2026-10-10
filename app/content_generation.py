@@ -14,16 +14,16 @@ from typing import TYPE_CHECKING, Any
 
 from app.config import Settings
 from app.dedup import source_link_language, unique_news_items, unique_source_links
+from app.edition import AI_EDITION, NEWS_EDITION, Edition, rubric_edition
 from app.editorial_review import (
-    CONCLUSION_HEADING,
     HEADLINE_MAX_CHARS,
-    MESSENGER_QUALITY_CRITERIA,
     ReviewCandidate,
     ReviewVerdict,
     criteria_for,
     deterministic_checks,
     is_ready,
     messenger_blockers,
+    messenger_criteria,
     messenger_deterministic_checks,
     normalize_messenger_layout,
     normalize_moderator_notes,
@@ -964,6 +964,13 @@ class ContentGenerator:
         # built-in label tables. Injected by `AINewsService`, never read from disk here.
         self.topic_catalogue: "TopicPlan | None" = None
         self.generation_profile: GenerationProfile | None = None
+        # The owner's edition: the niche every prompt speaks for
+        # (`app/edition.py`). `None` is a moderator, who has no niche of their
+        # own before a brief: each prompt then names the rubric of its material.
+        # Told by `EditorialSettings.apply_to` with the rest of the owner's
+        # settings; a bare generator -- scripts, the lab, the tests -- speaks for
+        # the administrator, as it always has.
+        self.edition: Edition | None = AI_EDITION
         # Provider that actually produced the last text/cover, recorded in draft
         # metadata and shown in the public subtitle.
         self.last_content_provider: str | None = None
@@ -1013,6 +1020,40 @@ class ContentGenerator:
     def set_topic_catalogue(self, plan: "TopicPlan | None") -> None:
         """Apply the moderator's topic catalogue to labels and keyword selection."""
         self.topic_catalogue = plan
+
+    def set_edition(self, edition: Edition | None) -> None:
+        """Apply the owner's edition; `None` -- the prompts name the rubric instead."""
+        self.edition = edition
+
+    def edition_for(self, label_ru: str = "", label_en: str = "") -> Edition:
+        """The edition a prompt about material under this rubric speaks for.
+
+        The owner's own, when they have one. Otherwise the rubric's --
+        «издание новостей на тему «…»» -- and, for material without a rubric
+        (the weekly digest, the source headlines), a news publication's.
+        """
+        if self.edition is not None:
+            return self.edition
+        if label_ru:
+            return rubric_edition(label_ru, label_en)
+        return NEWS_EDITION
+
+    def _topic_edition(self, topic: str) -> Edition:
+        """`edition_for` the rubric `topic` names; the digest has none."""
+        if topic == WEEKLY_DIGEST_TOPIC:
+            return self.edition_for()
+        return self.edition_for(self.topic_label(topic), self.topic_label(topic, "en"))
+
+    def _prompt_label(self, topic: str, edition: Edition) -> str:
+        """The rubric's name as a prompt quotes it; the digest's is the edition's.
+
+        The weekly digest is not a rubric of any plan: its name in the review and
+        cover prompts belongs to the edition -- «недельный AI-дайджест» for the
+        AI edition, the same line the label table holds for it.
+        """
+        if topic == WEEKLY_DIGEST_TOPIC:
+            return edition.digest_ru
+        return self.topic_label(topic)
 
     @contextmanager
     def pinned_topic(self, snapshot: "TopicSnapshot | None") -> Iterator["TopicDefinition | None"]:
@@ -1290,7 +1331,7 @@ class ContentGenerator:
             self._log_prompt(
                 kind="post_summary",
                 provider="local_empty",
-                system_prompt=POST_SUMMARY_EMPTY.system(),
+                system_prompt=POST_SUMMARY_EMPTY.system(self._topic_edition(topic)),
                 user_prompt=POST_SUMMARY_EMPTY.build_user(topic_label=self.topic_label(topic)),
             )
             return self.enforce_body_length(body), []
@@ -1398,11 +1439,12 @@ class ContentGenerator:
         record["enabled"] = True
         record["provider"] = provider
 
-        criteria = criteria_for(digest=digest)
+        edition = self._topic_edition(topic)
+        criteria = criteria_for(digest=digest, edition=edition)
         min_chars = self.settings.post_body_min_chars
         max_chars = self.settings.post_body_max_chars
         min_score = self.settings.editorial_review_min_score
-        label = self.topic_label(topic)
+        label = self._prompt_label(topic, edition)
         notes = normalize_moderator_notes(moderator_notes)
         record["moderator_notes"] = notes
         candidates: list[ReviewCandidate] = []
@@ -1413,7 +1455,7 @@ class ContentGenerator:
                 provider=author_provider,
                 kind="moderator_revision",
                 round=0,
-                system_prompt=MODERATOR_REVISION.system(),
+                system_prompt=MODERATOR_REVISION.system(edition),
                 user_prompt=MODERATOR_REVISION.build_user(
                     current,
                     topic_label=label,
@@ -1423,6 +1465,7 @@ class ContentGenerator:
                     min_chars=min_chars,
                     max_chars=max_chars,
                     digest=digest,
+                    edition=edition,
                 ),
             )
             improved_text = self.clean_editorial_text(improved or "")
@@ -1440,12 +1483,17 @@ class ContentGenerator:
                 )
 
         for round_no in range(1, max_rounds + 1):
-            checks = deterministic_checks(current, min_chars=min_chars, max_chars=max_chars)
+            checks = deterministic_checks(
+                current,
+                min_chars=min_chars,
+                max_chars=max_chars,
+                conclusion_heading=edition.conclusion_ru,
+            )
             answer = self._complete_text(
                 provider=provider,
                 kind="editorial_review",
                 round=round_no,
-                system_prompt=EDITORIAL_REVIEW.system(),
+                system_prompt=EDITORIAL_REVIEW.system(edition),
                 user_prompt=EDITORIAL_REVIEW.build_user(
                     current,
                     topic_label=label,
@@ -1457,6 +1505,7 @@ class ContentGenerator:
                     min_score=min_score,
                     digest=digest,
                     moderator_notes=notes,
+                    edition=edition,
                 ),
             )
             verdict = parse_review(answer or "", criteria=criteria)
@@ -1478,6 +1527,7 @@ class ContentGenerator:
                     sources=sources,
                     provider=provider,
                     round_no=round_no,
+                    edition=edition,
                 )
                 record["fact_check_ran"] = True
 
@@ -1493,7 +1543,7 @@ class ContentGenerator:
                 provider=author_provider,
                 kind="editorial_revision",
                 round=round_no,
-                system_prompt=EDITORIAL_REVISION.system(),
+                system_prompt=EDITORIAL_REVISION.system(edition),
                 user_prompt=EDITORIAL_REVISION.build_user(
                     current,
                     topic_label=label,
@@ -1504,6 +1554,7 @@ class ContentGenerator:
                     max_chars=max_chars,
                     digest=digest,
                     moderator_notes=notes,
+                    edition=edition,
                 ),
             )
             revised_text = self.clean_editorial_text(revised or "")
@@ -1540,6 +1591,7 @@ class ContentGenerator:
         provider: str,
         round_no: int,
         kind: str = "editorial_fact_check",
+        edition: Edition = AI_EDITION,
     ) -> None:
         """Focused grounding pass, run only when the editor doubts the sourcing.
 
@@ -1552,7 +1604,7 @@ class ContentGenerator:
             provider=provider,
             kind=kind,
             round=round_no,
-            system_prompt=FACT_CHECK.system(),
+            system_prompt=FACT_CHECK.system(edition),
             user_prompt=FACT_CHECK.build_user(body, sources=sources),
         )
         issues, notes = parse_fact_check(answer or "")
@@ -1610,7 +1662,7 @@ class ContentGenerator:
             text = self._complete_text(
                 provider=provider,
                 kind="weekly_digest",
-                system_prompt=WEEKLY_DIGEST.system(),
+                system_prompt=WEEKLY_DIGEST.system(self._topic_edition(WEEKLY_DIGEST_TOPIC)),
                 user_prompt=self._build_digest_prompt(bodies=bodies, week_key=week_key),
             )
             if text:
@@ -1636,7 +1688,7 @@ class ContentGenerator:
         self._log_prompt(
             kind="weekly_digest",
             provider="local",
-            system_prompt=WEEKLY_DIGEST.system(),
+            system_prompt=WEEKLY_DIGEST.system(self._topic_edition(WEEKLY_DIGEST_TOPIC)),
             user_prompt=self._build_digest_prompt(bodies=bodies, week_key=week_key),
         )
         headline = ensure_prefixed_headline(
@@ -1652,6 +1704,7 @@ class ContentGenerator:
             week_key=week_key,
             min_chars=self.settings.post_body_min_chars,
             max_chars=self.settings.post_body_max_chars,
+            edition=self._topic_edition(WEEKLY_DIGEST_TOPIC),
         )
 
     def adapt_for_surface(
@@ -1687,7 +1740,7 @@ class ContentGenerator:
         if surface_kind not in specs:
             raise ValueError(f"нет правил адаптации для поверхности '{surface_kind}'")
         spec = specs[surface_kind]
-        system_prompt = spec.system(limit=limit_chars)
+        system_prompt = spec.system(limit=limit_chars, edition=self.edition_for(topic_label))
         messenger = surface_kind in {"telegram", "max"}
 
         provider = self.resolve_content_provider()
@@ -1811,6 +1864,8 @@ class ContentGenerator:
         min_score = self.settings.editorial_review_min_score
         label = topic_label or ""
         canon = (canonical or "").strip()
+        edition = self.edition_for(label)
+        criteria = messenger_criteria(edition)
         candidates: list[ReviewCandidate] = []
         pending_revision = False
 
@@ -1820,7 +1875,7 @@ class ContentGenerator:
                 provider=provider,
                 kind="messenger_editorial_review",
                 round=round_no,
-                system_prompt=MESSENGER_REVIEW.system(),
+                system_prompt=MESSENGER_REVIEW.system(edition),
                 user_prompt=MESSENGER_REVIEW.build_user(
                     current,
                     topic_label=label,
@@ -1828,9 +1883,10 @@ class ContentGenerator:
                     checks=checks,
                     limit_chars=limit_chars,
                     min_score=min_score,
+                    criteria=criteria,
                 ),
             )
-            verdict = parse_review(answer or "", criteria=MESSENGER_QUALITY_CRITERIA)
+            verdict = parse_review(answer or "", criteria=criteria)
             if verdict is None:
                 record["error"] = (
                     self._last_request_error or "editor returned no readable verdict"
@@ -1855,6 +1911,7 @@ class ContentGenerator:
                     provider=provider,
                     round_no=round_no,
                     kind="messenger_editorial_fact_check",
+                    edition=edition,
                 )
                 record["fact_check_ran"] = True
 
@@ -1870,13 +1927,14 @@ class ContentGenerator:
                 provider=author_provider,
                 kind="messenger_editorial_revision",
                 round=round_no,
-                system_prompt=MESSENGER_REVISION.system(),
+                system_prompt=MESSENGER_REVISION.system(edition),
                 user_prompt=MESSENGER_REVISION.build_user(
                     current,
                     topic_label=label,
                     canonical=canon,
                     issues=verdict.issues,
                     limit_chars=limit_chars,
+                    criteria=criteria,
                 ),
             )
             revised_text = self.clean_messenger_text(revised or "")
@@ -1965,14 +2023,15 @@ class ContentGenerator:
                 ru_prefix=topic_label,
                 en_prefix=topic_label_en or topic_label,
             )
-        prompt = self._build_translation_prompt(source)
+        edition = self.edition_for() if digest else self.edition_for(topic_label, topic_label_en)
+        prompt = self._build_translation_prompt(source, edition)
         provider = self.resolve_content_provider()
         if provider in LLM_TEXT_PROVIDERS:
             for _ in range(2):
                 text = self._complete_text(
                     provider=provider,
                     kind=kind,
-                    system_prompt=TRANSLATION.system(),
+                    system_prompt=TRANSLATION.system(edition),
                     user_prompt=prompt,
                 )
                 if text and not _looks_russian(text):
@@ -2002,7 +2061,7 @@ class ContentGenerator:
         self._log_prompt(
             kind=kind,
             provider="local",
-            system_prompt=TRANSLATION.system(),
+            system_prompt=TRANSLATION.system(edition),
             user_prompt=prompt,
         )
         self.last_translation_provider = "local"
@@ -2045,11 +2104,12 @@ class ContentGenerator:
             return prefix.rstrip(":")
         return ensure_prefixed_headline(text, prefix, fallback_title=prefix.rstrip(":"))
 
-    def _build_translation_prompt(self, body_ru: str) -> str:
+    def _build_translation_prompt(self, body_ru: str, edition: Edition | None = None) -> str:
         return TRANSLATION.build_user(
             body_ru=body_ru,
             min_chars=self.settings.post_body_min_chars,
             max_chars=self.settings.post_body_max_chars,
+            edition=edition or self.edition_for(),
         )
 
     def _translate_local(self, body_ru: str) -> str:
@@ -2130,7 +2190,7 @@ class ContentGenerator:
             self._log_prompt(
                 kind="source_titles_translation",
                 provider="local",
-                system_prompt=SOURCE_TITLES.system(),
+                system_prompt=SOURCE_TITLES.system(self.edition_for()),
                 user_prompt=self._build_source_titles_prompt(
                     [links[index]["title"] for index in pending]
                 ),
@@ -2157,7 +2217,7 @@ class ContentGenerator:
         answer = self._complete_text(
             provider=provider,
             kind="source_titles_translation",
-            system_prompt=SOURCE_TITLES.system(),
+            system_prompt=SOURCE_TITLES.system(self.edition_for()),
             user_prompt=self._build_source_titles_prompt(titles),
         )
         if not answer:
@@ -2293,6 +2353,7 @@ class ContentGenerator:
         facts = [self._as_sentence(self._article_fact(item)) for item in items]
         source_links = self._source_links_from_items(items)
         label = self.topic_label(topic)
+        edition = self._topic_edition(topic)
         headline = self._local_headline(facts[0], label)
         opening = (
             f"{facts[0]} Это один из сигналов, которые сейчас задают повестку в теме «{label}»."
@@ -2319,7 +2380,7 @@ class ContentGenerator:
                 self._as_sentence(fact) for fact in more_facts
             )
         conclusion = (
-            f"{CONCLUSION_HEADING}\n\n"
+            f"{edition.conclusion_ru}\n\n"
             f"Тема «{label}» перестаёт быть набором разрозненных новостей и складывается "
             "в набор рабочих практик. Команды, которые раньше других собирают такие сигналы "
             "в систему решений, получают преимущество в скорости и доверии пользователей. "
@@ -2334,7 +2395,7 @@ class ContentGenerator:
         self._log_prompt(
             kind="post_summary",
             provider="local",
-            system_prompt=POST_SUMMARY.system(),
+            system_prompt=POST_SUMMARY.system(edition),
             user_prompt=prompt,
         )
         return body, source_links
@@ -2507,7 +2568,7 @@ class ContentGenerator:
         return self._complete_text(
             provider=provider,
             kind="post_summary",
-            system_prompt=POST_SUMMARY.system(),
+            system_prompt=POST_SUMMARY.system(self._topic_edition(topic)),
             user_prompt=prompt,
         )
 
@@ -2521,12 +2582,13 @@ class ContentGenerator:
         provider = self.resolve_content_provider()
         if provider not in LLM_TEXT_PROVIDERS:
             return None
+        edition = self._topic_edition(topic)
         return self._complete_text(
             provider=provider,
             kind="image_prompt",
-            system_prompt=IMAGE_PROMPT.system(),
+            system_prompt=IMAGE_PROMPT.system(edition),
             user_prompt=IMAGE_PROMPT.build_user(
-                topic_label=self.topic_label(topic),
+                topic_label=self._prompt_label(topic, edition),
                 post_text=post_text,
                 guidance=guidance,
             ),
@@ -2850,6 +2912,7 @@ class ContentGenerator:
             topic_label=self.topic_label(topic),
             min_chars=self.settings.post_body_min_chars,
             max_chars=self.settings.post_body_max_chars,
+            edition=self._topic_edition(topic),
         )
 
     def _complete_text(
@@ -2950,10 +3013,12 @@ class ContentGenerator:
         *,
         guidance: str | None = None,
     ) -> str:
+        edition = self._topic_edition(topic)
         return LOCAL_COVER.build_user(
-            topic_label=self.topic_label(topic),
+            topic_label=self._prompt_label(topic, edition),
             post_text=post_text,
             guidance=guidance,
+            edition=edition,
         )
 
     @staticmethod

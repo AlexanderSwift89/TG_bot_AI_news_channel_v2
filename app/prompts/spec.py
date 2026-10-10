@@ -12,9 +12,10 @@ class PromptSpec:
     """One prompt: its name, its version, its two parts and the answer it asks for.
 
     `system` and `build_user` produce the two parts a model receives. Both are
-    callables, because both may take inputs: the system part of a channel
-    version quotes its character budget, and every user part carries the
-    material. `version` is raised with any change of text --
+    callables, because both may take inputs: a system part names the owner's
+    edition (`app/edition.py`) and, for a channel version, its character
+    budget; every user part carries the material. `version` is raised with any
+    change of text --
     `tests/test_prompt_catalogue.py` fails on a prompt whose text changed under
     the version it was recorded with. `schema` describes the JSON object the
     prompt asks for and is `None` for free text. It documents the answer; the

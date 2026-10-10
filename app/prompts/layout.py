@@ -1,15 +1,15 @@
 """The two layouts a model is asked for, written out as skeletons it can copy.
 
-The structure contract itself -- the limits, the closing heading, how a body is
-measured and repaired -- stays in `app/editorial_review.py`; these are its
-renderings into prompt lines, quoted verbatim by the author, the reviser and
-the editor alike.
+The structure contract itself -- the limits, how a body is measured and
+repaired -- stays in `app/editorial_review.py`; these are its renderings into
+prompt lines, quoted verbatim by the author, the reviser and the editor alike.
+The closing heading is the edition's (`app/edition.py`).
 """
 
 from __future__ import annotations
 
+from app.edition import AI_EDITION, Edition
 from app.editorial_review import (
-    CONCLUSION_HEADING,
     HEADLINE_MAX_CHARS,
     MAX_SEMANTIC_BLOCKS,
     MESSENGER_MAX_THESES,
@@ -20,7 +20,7 @@ from app.editorial_review import (
 )
 
 
-def render_structure_template(*, digest: bool = False) -> list[str]:
+def render_structure_template(*, digest: bool = False, edition: Edition = AI_EDITION) -> list[str]:
     """The required layout, written out as a skeleton the model can copy.
 
     Returned as prompt lines rather than one string so every builder can splice
@@ -70,7 +70,7 @@ def render_structure_template(*, digest: bool = False) -> list[str]:
         "",
         "<Абзац второго блока>",
         "",
-        CONCLUSION_HEADING,
+        edition.conclusion_ru,
         "",
         "<Абзац с выводом>",
         "",
@@ -82,7 +82,7 @@ def render_structure_template(*, digest: bool = False) -> list[str]:
         f"- подзаголовок блока — ОТДЕЛЬНАЯ строка до {SUBHEADING_MAX_CHARS} символов, "
         "заканчивается двоеточием; текст блока начинается со следующего абзаца, "
         "а не в одной строке с подзаголовком;",
-        f"- последний блок открывается строкой «{CONCLUSION_HEADING}» слово в слово;",
+        f"- последний блок открывается строкой «{edition.conclusion_ru}» слово в слово;",
         "- между всеми блоками — пустая строка; сплошное полотно текста недопустимо;",
         f"- абзац — 2–4 предложения, не длиннее {PARAGRAPH_MAX_CHARS} символов;",
         "- никаких маркированных и нумерованных списков, никаких Markdown-маркеров "

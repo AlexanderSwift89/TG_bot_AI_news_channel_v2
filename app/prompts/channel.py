@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from app.editorial_review import MESSENGER_QUALITY_CRITERIA, ReviewIssue
+from app.edition import AI_EDITION, Edition
+from app.editorial_review import MESSENGER_QUALITY_CRITERIA, QualityCriterion, ReviewIssue
 from app.prompts.layout import render_messenger_structure_template
 from app.prompts.review import EDITOR_VERDICT_SCHEMA, render_criteria
-from app.prompts.spec import PromptSpec, fixed
+from app.prompts.spec import PromptSpec
+
 
 # Adaptation for a publication surface. Not a translation and not a rewrite:
 # the facts, the conclusion and the voice stay, the shape changes to fit
@@ -13,47 +15,43 @@ from app.prompts.spec import PromptSpec, fixed
 # -- share one prompt because they share one post: a headline, a few
 # emoji-led theses and a link to the site, inside 700 characters. The
 # source list is not the model's concern; the service adds only the site
-# link, and the titles stay on the site.
-MESSENGER_ADAPT_SYSTEM_PROMPT = (
-    "Ты — автор короткой версии поста для канала об искусственном интеллекте "
-    "(Telegram и MAX получают один и тот же пост). Тебе дают готовый пост "
-    "с сайта, и ты делаешь из него короткую версию для канала. "
-    "Первой строкой оставь заголовок. Дальше — от трёх до пяти главных "
-    "тезисов: каждый с новой строки, каждый начинается с одного уместного "
-    "по смыслу эмодзи и пробела, затем одно-два предложения; между тезисами "
-    "ровно одна пустая строка. Сохрани факты, цифры, названия продуктов и "
-    "итоговый вывод; убери подводки и повторы: в канале читают с телефона "
-    "и по диагонали. "
-    "Весь ответ должен уместиться в {limit} знаков, включая пробелы и "
-    "переводы строк; это жёсткий предел, а не пожелание. "
-    "Пиши обычным текстом: без Markdown, без **, __, #, обратных кавычек, "
-    "без маркеров и нумерации, без ссылок и без списка источников — "
-    "ссылку на сайт добавит сервис. Ответь только текстом поста."
-)
+# link, and the titles stay on the site. A rubric's name is text a moderator
+# typed and may hold braces: the parts are composed, never `str.format`-ted.
+def messenger_adapt_system(*, limit: int, edition: Edition = AI_EDITION) -> str:
+    return (
+        f"Ты — автор короткой версии поста для {edition.channel_ru} "
+        "(Telegram и MAX получают один и тот же пост). Тебе дают готовый пост "
+        "с сайта, и ты делаешь из него короткую версию для канала. "
+        "Первой строкой оставь заголовок. Дальше — от трёх до пяти главных "
+        "тезисов: каждый с новой строки, каждый начинается с одного уместного "
+        "по смыслу эмодзи и пробела, затем одно-два предложения; между тезисами "
+        "ровно одна пустая строка. Сохрани факты, цифры, названия продуктов и "
+        "итоговый вывод; убери подводки и повторы: в канале читают с телефона "
+        "и по диагонали. "
+        f"Весь ответ должен уместиться в {limit} знаков, включая пробелы и "
+        "переводы строк; это жёсткий предел, а не пожелание. "
+        "Пиши обычным текстом: без Markdown, без **, __, #, обратных кавычек, "
+        "без маркеров и нумерации, без ссылок и без списка источников — "
+        "ссылку на сайт добавит сервис. Ответь только текстом поста."
+    )
+
 
 # Dzen is the opposite pressure: the reader arrived to read, the format
 # rewards length, and the block structure the editorial pipeline already
 # produces maps directly onto Dzen's headings.
-DZEN_ADAPT_SYSTEM_PROMPT = (
-    "Ты — редактор канала в Дзене об искусственном интеллекте. Тебе дают "
-    "готовый пост с сайта, и ты делаешь из него версию для Дзена. "
-    "Сохрани заголовок первой строкой, все факты, цифры и итоговый вывод. "
-    "Формат Дзена вознаграждает развёрнутый текст: раскрой контекст и "
-    "последствия там, где на сайте была сжатая формулировка. "
-    "Держи структуру блоками: подзаголовок на отдельной строке с двоеточием "
-    "на конце, затем абзацы, блоки разделены пустой строкой. "
-    "Ориентир объёма — около {limit} знаков. "
-    "Пиши обычным текстом: без Markdown, без **, __, #, обратных кавычек и "
-    "без списков. Ответь только текстом статьи."
-)
-
-
-def messenger_adapt_system(*, limit: int) -> str:
-    return MESSENGER_ADAPT_SYSTEM_PROMPT.format(limit=limit)
-
-
-def dzen_adapt_system(*, limit: int) -> str:
-    return DZEN_ADAPT_SYSTEM_PROMPT.format(limit=limit)
+def dzen_adapt_system(*, limit: int, edition: Edition = AI_EDITION) -> str:
+    return (
+        f"Ты — редактор {edition.dzen_channel_ru}. Тебе дают "
+        "готовый пост с сайта, и ты делаешь из него версию для Дзена. "
+        "Сохрани заголовок первой строкой, все факты, цифры и итоговый вывод. "
+        "Формат Дзена вознаграждает развёрнутый текст: раскрой контекст и "
+        "последствия там, где на сайте была сжатая формулировка. "
+        "Держи структуру блоками: подзаголовок на отдельной строке с двоеточием "
+        "на конце, затем абзацы, блоки разделены пустой строкой. "
+        f"Ориентир объёма — около {limit} знаков. "
+        "Пиши обычным текстом: без Markdown, без **, __, #, обратных кавычек и "
+        "без списков. Ответь только текстом статьи."
+    )
 
 
 def _adapt_prompt(
@@ -132,33 +130,41 @@ DZEN_ADAPT = PromptSpec(
 )
 
 
-MESSENGER_EDITOR_SYSTEM_PROMPT = (
-    "Ты требовательный выпускающий редактор канала об искусственном интеллекте "
-    "в мессенджере (Telegram и MAX получают один и тот же пост). Тебе присылают "
-    "короткую версию готового материала с сайта, и ты решаешь, можно ли её "
-    "публиковать в канале. Ты не переписываешь текст: ты ставишь оценку по "
-    "каждому критерию и формулируешь замечания так, чтобы автор мог их "
-    "исправить за один заход. Замечание без конкретной цитаты и без "
-    "предложенного исправления бесполезно. Не придирайся к стилю ради "
-    "придирки: если материал готов, так и скажи. "
-    "Вёрстку проверяй так же строго, как факты: нет заголовка отдельной "
-    "строкой, тезисы склеены без пустой строки, тезис без эмодзи в начале или "
-    "их не три–пять — это замечание уровня blocker по критерию structure. "
-    "Отвечай только JSON без пояснений и без Markdown."
-)
+def messenger_editor_system(edition: Edition = AI_EDITION) -> str:
+    return (
+        f"Ты требовательный выпускающий редактор {edition.channel_ru} "
+        "в мессенджере (Telegram и MAX получают один и тот же пост). Тебе присылают "
+        "короткую версию готового материала с сайта, и ты решаешь, можно ли её "
+        "публиковать в канале. Ты не переписываешь текст: ты ставишь оценку по "
+        "каждому критерию и формулируешь замечания так, чтобы автор мог их "
+        "исправить за один заход. Замечание без конкретной цитаты и без "
+        "предложенного исправления бесполезно. Не придирайся к стилю ради "
+        "придирки: если материал готов, так и скажи. "
+        "Вёрстку проверяй так же строго, как факты: нет заголовка отдельной "
+        "строкой, тезисы склеены без пустой строки, тезис без эмодзи в начале или "
+        "их не три–пять — это замечание уровня blocker по критерию structure. "
+        "Отвечай только JSON без пояснений и без Markdown."
+    )
 
-MESSENGER_REVISION_SYSTEM_PROMPT = (
-    "Ты автор короткой версии поста для канала об искусственном интеллекте "
-    "(Telegram и MAX получают один и тот же текст). Редактор вернул твой текст "
-    "со списком замечаний. Выпусти исправленную версию: устрани каждое "
-    "замечание, сохрани факты и вывод, не переписывай материал с нуля. "
-    "Не выдумывай новых фактов — работай только с каноническим текстом с сайта. "
-    "Исправленная версия: заголовок первой строкой, затем три–пять тезисов, "
-    "каждый с новой строки с эмодзи и пробела в начале, между тезисами ровно "
-    "одна пустая строка. Без Markdown, без URL, без списка источников. "
-    "Не отвечай редактору и не комментируй правки. "
-    "Ответь только текстом поста."
-)
+
+def messenger_revision_system(edition: Edition = AI_EDITION) -> str:
+    return (
+        f"Ты автор короткой версии поста для {edition.channel_ru} "
+        "(Telegram и MAX получают один и тот же текст). Редактор вернул твой текст "
+        "со списком замечаний. Выпусти исправленную версию: устрани каждое "
+        "замечание, сохрани факты и вывод, не переписывай материал с нуля. "
+        "Не выдумывай новых фактов — работай только с каноническим текстом с сайта. "
+        "Исправленная версия: заголовок первой строкой, затем три–пять тезисов, "
+        "каждый с новой строки с эмодзи и пробела в начале, между тезисами ровно "
+        "одна пустая строка. Без Markdown, без URL, без списка источников. "
+        "Не отвечай редактору и не комментируй правки. "
+        "Ответь только текстом поста."
+    )
+
+
+# The administrator's texts: the AI edition.
+MESSENGER_EDITOR_SYSTEM_PROMPT = messenger_editor_system()
+MESSENGER_REVISION_SYSTEM_PROMPT = messenger_revision_system()
 
 
 def build_messenger_editor_prompt(
@@ -169,9 +175,10 @@ def build_messenger_editor_prompt(
     checks: list[str],
     limit_chars: int,
     min_score: int,
+    criteria: tuple[QualityCriterion, ...] = MESSENGER_QUALITY_CRITERIA,
 ) -> str:
     score_shape = ", ".join(
-        f'"{criterion.key}": 1-5' for criterion in MESSENGER_QUALITY_CRITERIA
+        f'"{criterion.key}": 1-5' for criterion in criteria
     )
     return "\n".join(
         [
@@ -180,7 +187,7 @@ def build_messenger_editor_prompt(
             f"Жёсткий лимит: не больше {limit_chars} символов, включая пробелы и переводы строк.",
             "",
             "Критерии (оценка от 1 до 5 по каждому):",
-            *render_criteria(MESSENGER_QUALITY_CRITERIA),
+            *render_criteria(criteria),
             "",
             *render_messenger_structure_template(),
             "",
@@ -213,6 +220,7 @@ def build_messenger_revision_prompt(
     canonical: str,
     issues: list[ReviewIssue],
     limit_chars: int,
+    criteria: tuple[QualityCriterion, ...] = MESSENGER_QUALITY_CRITERIA,
 ) -> str:
     actionable = [issue for issue in issues if not issue.advisory]
     issue_lines = [
@@ -229,7 +237,7 @@ def build_messenger_revision_prompt(
             *issue_lines,
             "",
             "Требования, которые должны остаться выполненными:",
-            *render_criteria(MESSENGER_QUALITY_CRITERIA),
+            *render_criteria(criteria),
             "",
             *render_messenger_structure_template(),
             "",
@@ -247,7 +255,7 @@ def build_messenger_revision_prompt(
 MESSENGER_REVIEW = PromptSpec(
     name="messenger_editorial_review",
     version=1,
-    system=fixed(MESSENGER_EDITOR_SYSTEM_PROMPT),
+    system=messenger_editor_system,
     build_user=build_messenger_editor_prompt,
     schema=EDITOR_VERDICT_SCHEMA,
 )
@@ -255,6 +263,6 @@ MESSENGER_REVIEW = PromptSpec(
 MESSENGER_REVISION = PromptSpec(
     name="messenger_editorial_revision",
     version=1,
-    system=fixed(MESSENGER_REVISION_SYSTEM_PROMPT),
+    system=messenger_revision_system,
     build_user=build_messenger_revision_prompt,
 )

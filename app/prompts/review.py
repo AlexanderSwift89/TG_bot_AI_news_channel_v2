@@ -9,70 +9,85 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.edition import AI_EDITION, Edition
 from app.editorial_review import (
-    CONCLUSION_HEADING,
     QualityCriterion,
     ReviewIssue,
     normalize_moderator_notes,
 )
 from app.prompts.layout import render_structure_template
-from app.prompts.spec import PromptSpec, fixed
+from app.prompts.spec import PromptSpec
 
-EDITOR_SYSTEM_PROMPT = (
-    "Ты требовательный выпускающий редактор AI-издания. Тебе присылают готовый "
-    "текст, и ты решаешь, можно ли его публиковать. Ты не переписываешь текст: "
-    "ты ставишь оценку по каждому критерию и формулируешь замечания так, чтобы "
-    "автор мог их исправить за один заход. Замечание без конкретной цитаты и "
-    "без предложенного исправления бесполезно. Не придирайся к стилю ради "
-    "придирки: если материал готов, так и скажи. "
-    "Вёрстку проверяй так же строго, как факты: читатель видит текст блоками, "
-    "поэтому отсутствие заголовка отдельной строкой, подзаголовок, склеенный с "
-    "абзацем, пропущенный финальный блок с выводом или сплошное полотно без "
-    "пустых строк — это замечание уровня blocker по критерию structure, даже "
-    "если содержание безупречно. "
-    "Отвечай только JSON без пояснений и без Markdown."
-)
 
-FACT_CHECK_SYSTEM_PROMPT = (
-    "Ты фактчекер AI-издания. Тебе даны готовый текст и полный список "
-    "источников, на которых он должен быть основан. Твоя работа — вытащить из "
-    "текста проверяемые утверждения (числа, даты, названия компаний и "
-    "продуктов, заявления о запусках и результатах) и для каждого указать, "
-    "подтверждается ли оно источниками. "
-    "Утверждение, которого нет в источниках, помечай как unsupported, даже если "
-    "оно похоже на правду. Если по собственным знаниям ты считаешь утверждение "
-    "сомнительным, но источники этого не показывают, пиши это в advisory_notes: "
-    "такие заметки не блокируют публикацию, их читает человек. "
-    "Отвечай только JSON без пояснений и без Markdown."
-)
+def editor_system(edition: Edition = AI_EDITION) -> str:
+    return (
+        f"Ты требовательный выпускающий редактор {edition.outlet_ru}. Тебе присылают готовый "
+        "текст, и ты решаешь, можно ли его публиковать. Ты не переписываешь текст: "
+        "ты ставишь оценку по каждому критерию и формулируешь замечания так, чтобы "
+        "автор мог их исправить за один заход. Замечание без конкретной цитаты и "
+        "без предложенного исправления бесполезно. Не придирайся к стилю ради "
+        "придирки: если материал готов, так и скажи. "
+        "Вёрстку проверяй так же строго, как факты: читатель видит текст блоками, "
+        "поэтому отсутствие заголовка отдельной строкой, подзаголовок, склеенный с "
+        "абзацем, пропущенный финальный блок с выводом или сплошное полотно без "
+        "пустых строк — это замечание уровня blocker по критерию structure, даже "
+        "если содержание безупречно. "
+        "Отвечай только JSON без пояснений и без Markdown."
+    )
 
-MODERATOR_REVISION_SYSTEM_PROMPT = (
-    "Ты автор аналитического материала AI-издания. Редакция прислала тебе "
-    "рекомендации по улучшению уже готового текста. Выпусти новую версию, "
-    "которая выполняет каждую рекомендацию, сохраняя всё, что рекомендации не "
-    "затрагивают. Рекомендация — это указание, а не тема для обсуждения: если "
-    "выполнить её нельзя без выдуманных фактов, оставь этот фрагмент как есть, "
-    "но не придумывай данные. "
-    "Новая версия обязана быть свёрстана по разметке из задания: заголовок "
-    "отдельной строкой, вводный абзац, блоки с подзаголовками на отдельных "
-    f"строках и финальный блок «{CONCLUSION_HEADING}», между блоками — пустая "
-    "строка. "
-    "Не отвечай редакции и не комментируй правки. "
-    "Отвечай только готовым текстом статьи."
-)
 
-REVISION_SYSTEM_PROMPT = (
-    "Ты автор аналитического материала AI-издания. Редактор вернул твой текст со "
-    "списком замечаний. Выпусти исправленную версию: устрани каждое замечание, "
-    "сохрани всё, что было хорошо, и не переписывай материал с нуля. "
-    "Не выдумывай новых фактов — работай только с переданными источниками. "
-    "Исправленная версия обязана быть свёрстана по разметке из задания: "
-    "заголовок отдельной строкой, вводный абзац, блоки с подзаголовками на "
-    f"отдельных строках и финальный блок «{CONCLUSION_HEADING}», между блоками — "
-    "пустая строка. "
-    "Не отвечай редактору и не комментируй правки. "
-    "Отвечай только готовым текстом статьи."
-)
+def fact_check_system(edition: Edition = AI_EDITION) -> str:
+    return (
+        f"Ты фактчекер {edition.outlet_ru}. Тебе даны готовый текст и полный список "
+        "источников, на которых он должен быть основан. Твоя работа — вытащить из "
+        "текста проверяемые утверждения (числа, даты, названия компаний и "
+        "продуктов, заявления о запусках и результатах) и для каждого указать, "
+        "подтверждается ли оно источниками. "
+        "Утверждение, которого нет в источниках, помечай как unsupported, даже если "
+        "оно похоже на правду. Если по собственным знаниям ты считаешь утверждение "
+        "сомнительным, но источники этого не показывают, пиши это в advisory_notes: "
+        "такие заметки не блокируют публикацию, их читает человек. "
+        "Отвечай только JSON без пояснений и без Markdown."
+    )
+
+
+def moderator_revision_system(edition: Edition = AI_EDITION) -> str:
+    return (
+        f"Ты автор аналитического материала {edition.outlet_ru}. Редакция прислала тебе "
+        "рекомендации по улучшению уже готового текста. Выпусти новую версию, "
+        "которая выполняет каждую рекомендацию, сохраняя всё, что рекомендации не "
+        "затрагивают. Рекомендация — это указание, а не тема для обсуждения: если "
+        "выполнить её нельзя без выдуманных фактов, оставь этот фрагмент как есть, "
+        "но не придумывай данные. "
+        "Новая версия обязана быть свёрстана по разметке из задания: заголовок "
+        "отдельной строкой, вводный абзац, блоки с подзаголовками на отдельных "
+        f"строках и финальный блок «{edition.conclusion_ru}», между блоками — пустая "
+        "строка. "
+        "Не отвечай редакции и не комментируй правки. "
+        "Отвечай только готовым текстом статьи."
+    )
+
+
+def revision_system(edition: Edition = AI_EDITION) -> str:
+    return (
+        f"Ты автор аналитического материала {edition.outlet_ru}. Редактор вернул твой текст со "
+        "списком замечаний. Выпусти исправленную версию: устрани каждое замечание, "
+        "сохрани всё, что было хорошо, и не переписывай материал с нуля. "
+        "Не выдумывай новых фактов — работай только с переданными источниками. "
+        "Исправленная версия обязана быть свёрстана по разметке из задания: "
+        "заголовок отдельной строкой, вводный абзац, блоки с подзаголовками на "
+        f"отдельных строках и финальный блок «{edition.conclusion_ru}», между блоками — "
+        "пустая строка. "
+        "Не отвечай редактору и не комментируй правки. "
+        "Отвечай только готовым текстом статьи."
+    )
+
+
+# The administrator's texts: the AI edition.
+EDITOR_SYSTEM_PROMPT = editor_system()
+FACT_CHECK_SYSTEM_PROMPT = fact_check_system()
+MODERATOR_REVISION_SYSTEM_PROMPT = moderator_revision_system()
+REVISION_SYSTEM_PROMPT = revision_system()
 
 
 def render_criteria(criteria: tuple[QualityCriterion, ...]) -> list[str]:
@@ -121,6 +136,7 @@ def build_editor_prompt(
     min_score: int,
     digest: bool = False,
     moderator_notes: str | None = None,
+    edition: Edition = AI_EDITION,
 ) -> str:
     subject = "недельный дайджест" if digest else "аналитический пост"
     score_shape = ", ".join(f'"{criterion.key}": 1-5' for criterion in criteria)
@@ -132,7 +148,7 @@ def build_editor_prompt(
             "Критерии (оценка от 1 до 5 по каждому):",
             *render_criteria(criteria),
             "",
-            *render_structure_template(digest=digest),
+            *render_structure_template(digest=digest, edition=edition),
             "",
             "Автоматические проверки (считаны программой, они верны — не оспаривай их):",
             *[f"- {check}" for check in checks],
@@ -189,6 +205,7 @@ def build_revision_prompt(
     max_chars: int,
     digest: bool = False,
     moderator_notes: str | None = None,
+    edition: Edition = AI_EDITION,
 ) -> str:
     subject = "недельный дайджест" if digest else "аналитический пост"
     actionable = [issue for issue in issues if not issue.advisory]
@@ -209,7 +226,7 @@ def build_revision_prompt(
             f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
             "- без мета-описаний процесса подготовки.",
             "",
-            *render_structure_template(digest=digest),
+            *render_structure_template(digest=digest, edition=edition),
             "",
             "Источники (единственный допустимый источник фактов):",
             *render_sources(sources),
@@ -233,6 +250,7 @@ def build_moderator_revision_prompt(
     min_chars: int,
     max_chars: int,
     digest: bool = False,
+    edition: Edition = AI_EDITION,
 ) -> str:
     """The author's first pass, driven by the moderator instead of the editor.
 
@@ -257,7 +275,7 @@ def build_moderator_revision_prompt(
             f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
             "- без мета-описаний процесса подготовки.",
             "",
-            *render_structure_template(digest=digest),
+            *render_structure_template(digest=digest, edition=edition),
             "",
             "Источники (единственный допустимый источник фактов):",
             *render_sources(sources),
@@ -323,7 +341,7 @@ FACT_CHECK_SCHEMA: dict[str, Any] = {
 EDITORIAL_REVIEW = PromptSpec(
     name="editorial_review",
     version=1,
-    system=fixed(EDITOR_SYSTEM_PROMPT),
+    system=editor_system,
     build_user=build_editor_prompt,
     schema=EDITOR_VERDICT_SCHEMA,
 )
@@ -333,7 +351,7 @@ EDITORIAL_REVIEW = PromptSpec(
 FACT_CHECK = PromptSpec(
     name="fact_check",
     version=1,
-    system=fixed(FACT_CHECK_SYSTEM_PROMPT),
+    system=fact_check_system,
     build_user=build_fact_check_prompt,
     schema=FACT_CHECK_SCHEMA,
 )
@@ -341,13 +359,13 @@ FACT_CHECK = PromptSpec(
 EDITORIAL_REVISION = PromptSpec(
     name="editorial_revision",
     version=1,
-    system=fixed(REVISION_SYSTEM_PROMPT),
+    system=revision_system,
     build_user=build_revision_prompt,
 )
 
 MODERATOR_REVISION = PromptSpec(
     name="moderator_revision",
     version=1,
-    system=fixed(MODERATOR_REVISION_SYSTEM_PROMPT),
+    system=moderator_revision_system,
     build_user=build_moderator_revision_prompt,
 )

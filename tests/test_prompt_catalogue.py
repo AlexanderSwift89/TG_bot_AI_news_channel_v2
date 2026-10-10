@@ -11,7 +11,11 @@ kept here.
   rendered on the examples below. A text that changes under the same version
   fails and names the prompt; the fix is to raise `PromptSpec.version` and
   record: `PROMPT_SNAPSHOTS=record pytest tests/test_prompt_catalogue.py` adds
-  the new version and refuses to rewrite a recorded one.
+  the new version and refuses to rewrite a recorded one. A prompt that speaks
+  for an edition (`app/edition.py`, step DS-0.7b) is recorded twice: as the
+  administrator's -- the AI edition -- and, under `<name>@moderator`, in the
+  editions a moderator's prompts speak for, so a change of those words needs a
+  version as well.
 - **A schema per JSON answer.** A prompt that asks for JSON carries a schema,
   and its user part names every key the schema requires.
 
@@ -23,16 +27,21 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import inspect
 import os
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from app.edition import NEWS_EDITION, Edition, rubric_edition
 from app.editorial_review import (
     DIGEST_QUALITY_CRITERIA,
+    MESSENGER_QUALITY_CRITERIA,
     QUALITY_CRITERIA,
     ReviewIssue,
+    criteria_for,
+    messenger_criteria,
 )
 from app.prompts import CATALOGUE, PromptSpec
 from tests._prompt_trail import (
@@ -163,16 +172,62 @@ def _examples() -> dict[str, list[Example]]:
 
 EXAMPLES = _examples()
 
+# The editions a moderator's prompts speak for before a brief: a rubric's, and
+# the news publication's of material without one.
+MODERATOR_EDITIONS = (rubric_edition("Ипотека и жильё", "Mortgages and housing"), NEWS_EDITION)
 
-def _rendered(spec: PromptSpec) -> str:
+
+def _takes(function: object, name: str) -> bool:
+    return name in inspect.signature(function).parameters  # type: ignore[arg-type]
+
+
+def _rubric_in(edition: Edition, criteria: tuple[object, ...]) -> tuple[object, ...]:
+    """The same rubric in the edition's words."""
+    if criteria is QUALITY_CRITERIA:
+        return criteria_for(digest=False, edition=edition)
+    if criteria is DIGEST_QUALITY_CRITERIA:
+        return criteria_for(digest=True, edition=edition)
+    assert criteria is MESSENGER_QUALITY_CRITERIA
+    return messenger_criteria(edition)
+
+
+def _moderator_examples() -> dict[str, list[Example]]:
+    """The examples again, in every moderator edition, for each prompt that has an edition."""
+
+    examples: dict[str, list[Example]] = {}
+    for name, spec in CATALOGUE.items():
+        system_takes = _takes(spec.system, "edition")
+        user_takes = _takes(spec.build_user, "edition")
+        if not (system_takes or user_takes):
+            continue
+        rendered: list[Example] = []
+        for edition in MODERATOR_EDITIONS:
+            for system_kwargs, user_kwargs in EXAMPLES[name]:
+                system = {**system_kwargs, "edition": edition} if system_takes else dict(system_kwargs)
+                user = {**user_kwargs, "edition": edition} if user_takes else dict(user_kwargs)
+                if _takes(spec.build_user, "criteria"):
+                    default = inspect.signature(spec.build_user).parameters["criteria"].default
+                    user["criteria"] = _rubric_in(edition, user.get("criteria", default))
+                rendered.append((system, user))
+        examples[f"{name}@moderator"] = rendered
+    return examples
+
+
+MODERATOR_EXAMPLES = _moderator_examples()
+
+
+def _renders() -> dict[str, tuple[PromptSpec, list[Example]]]:
+    renders = {name: (spec, EXAMPLES[name]) for name, spec in CATALOGUE.items()}
+    for key, examples in MODERATOR_EXAMPLES.items():
+        renders[key] = (CATALOGUE[key.split("@")[0]], examples)
+    return renders
+
+
+def _digest(spec: PromptSpec, examples: list[Example]) -> str:
     parts: list[str] = []
-    for system_kwargs, user_kwargs in EXAMPLES[spec.name]:
+    for system_kwargs, user_kwargs in examples:
         parts += [spec.system(**system_kwargs), spec.build_user(**user_kwargs)]
-    return "\x1e".join(parts)
-
-
-def _digest(spec: PromptSpec) -> str:
-    return hashlib.sha256(_rendered(spec).encode("utf-8")).hexdigest()
+    return hashlib.sha256("\x1e".join(parts).encode("utf-8")).hexdigest()
 
 
 def _recorded() -> dict[str, tuple[int, str]]:
@@ -210,11 +265,17 @@ def test_the_catalogue_names_every_prompt_once() -> None:
 
 def test_every_prompt_is_rendered_on_examples() -> None:
     assert EXAMPLES.keys() == CATALOGUE.keys()
+    # Topic selection and its offline note name no publication; everything
+    # else speaks for an edition.
+    assert sorted(CATALOGUE.keys() - {key.split("@")[0] for key in MODERATOR_EXAMPLES}) == [
+        "topic_selection",
+        "topic_selection_local",
+    ]
 
 
 def test_a_prompt_text_changes_only_with_its_version() -> None:
     recorded = _recorded()
-    current = {name: (spec.version, _digest(spec)) for name, spec in CATALOGUE.items()}
+    current = {name: (spec.version, _digest(spec, examples)) for name, (spec, examples) in _renders().items()}
     unversioned: list[str] = []
     stale: list[str] = []
     for name, (version, digest) in sorted(current.items()):

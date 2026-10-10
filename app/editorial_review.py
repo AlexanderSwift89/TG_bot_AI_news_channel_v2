@@ -23,6 +23,8 @@ import json
 import re
 from dataclasses import dataclass, field
 
+from app.edition import AI_EDITION, Edition
+
 # Ordered by how much damage the issue does to a published post. Only the first
 # two block readiness; a `minor` remark is advice the author may take or leave.
 SEVERITIES = ("blocker", "major", "minor")
@@ -43,9 +45,11 @@ MAX_SCORE = 5
 
 # The closing block opens with this line, letter for letter. The console styles
 # a standalone short line ending in a colon as a subheading, so this wording is
-# also what makes the block render as one.
-CONCLUSION_HEADING = "Что это значит для индустрии:"
-CONCLUSION_HEADING_EN = "What this means for the industry:"
+# also what makes the block render as one. These are the administrator's -- the
+# AI edition's; another edition has its own (`app/edition.py`), and the parser
+# below recognises any heading of the form «Что это значит[ для <слово>]:».
+CONCLUSION_HEADING = AI_EDITION.conclusion_ru
+CONCLUSION_HEADING_EN = AI_EDITION.conclusion_en
 
 HEADLINE_MAX_CHARS = 120
 SUBHEADING_MAX_CHARS = 70
@@ -99,36 +103,47 @@ _WEEK_COHERENCE = QualityCriterion(
     blocker="дайджест распадается на пересказ отдельных постов или нумерует дни",
 )
 
-_STRUCTURE = QualityCriterion(
-    key="structure",
-    title="Структура",
-    rule=(
-        "заголовок отдельной первой строкой в формате «рубрика: название» "
-        "(для дайджеста «Недельный дайджест: название»), где рубрика названа один "
-        "раз, а после двоеточия стоит факт или вопрос; вводный абзац; "
-        f"{MIN_SEMANTIC_BLOCKS}–{MAX_SEMANTIC_BLOCKS} смысловых блока, у каждого "
-        "подзаголовок отдельной строкой с двоеточием и следующий за ним абзац; "
-        f"финальный блок, открывающийся строкой «{CONCLUSION_HEADING}»; "
-        "между всеми блоками — пустая строка"
-    ),
-    blocker=(
-        "нет заголовка отдельной строкой, заголовок — голое слово «Заголовок», "
-        "заголовок повторяет название рубрики вместо факта или вопроса, "
-        "нет финального блока с выводом, подзаголовок стоит в одной строке с "
-        "текстом абзаца или материал идёт сплошным полотном без пустых строк "
-        "между блоками"
-    ),
-)
 
-_SPECIFICITY = QualityCriterion(
-    key="specificity",
-    title="Конкретность",
-    rule=(
-        "названы компании, продукты, цифры и практики; каждый блок сообщает то, "
-        "чего читатель не знал"
-    ),
-    blocker="текст состоит из общих утверждений вроде «ИИ меняет отрасль»",
-)
+# Two criteria quote the edition: the closing heading and the example of an
+# empty claim. Built by a function so that every edition gets the same words
+# around its own; the module-level ones below are the AI edition's.
+def _structure(conclusion_heading: str) -> QualityCriterion:
+    return QualityCriterion(
+        key="structure",
+        title="Структура",
+        rule=(
+            "заголовок отдельной первой строкой в формате «рубрика: название» "
+            "(для дайджеста «Недельный дайджест: название»), где рубрика названа один "
+            "раз, а после двоеточия стоит факт или вопрос; вводный абзац; "
+            f"{MIN_SEMANTIC_BLOCKS}–{MAX_SEMANTIC_BLOCKS} смысловых блока, у каждого "
+            "подзаголовок отдельной строкой с двоеточием и следующий за ним абзац; "
+            f"финальный блок, открывающийся строкой «{conclusion_heading}»; "
+            "между всеми блоками — пустая строка"
+        ),
+        blocker=(
+            "нет заголовка отдельной строкой, заголовок — голое слово «Заголовок», "
+            "заголовок повторяет название рубрики вместо факта или вопроса, "
+            "нет финального блока с выводом, подзаголовок стоит в одной строке с "
+            "текстом абзаца или материал идёт сплошным полотном без пустых строк "
+            "между блоками"
+        ),
+    )
+
+
+def _specificity(vague_claim: str) -> QualityCriterion:
+    return QualityCriterion(
+        key="specificity",
+        title="Конкретность",
+        rule=(
+            "названы компании, продукты, цифры и практики; каждый блок сообщает то, "
+            "чего читатель не знал"
+        ),
+        blocker=f"текст состоит из общих утверждений вроде {vague_claim}",
+    )
+
+
+_STRUCTURE = _structure(CONCLUSION_HEADING)
+_SPECIFICITY = _specificity(AI_EDITION.vague_claim_ru)
 
 _NO_META = QualityCriterion(
     key="no_meta",
@@ -214,15 +229,20 @@ _MESSENGER_STRUCTURE = QualityCriterion(
     ),
 )
 
-_MESSENGER_SPECIFICITY = QualityCriterion(
-    key="specificity",
-    title="Конкретность",
-    rule=(
-        "названы компании, продукты, цифры; каждый тезис сообщает то, чего "
-        "читатель не знал, без подводок и повторов"
-    ),
-    blocker="текст состоит из общих утверждений вроде «ИИ меняет отрасль»",
-)
+
+def _messenger_specificity(vague_claim: str) -> QualityCriterion:
+    return QualityCriterion(
+        key="specificity",
+        title="Конкретность",
+        rule=(
+            "названы компании, продукты, цифры; каждый тезис сообщает то, чего "
+            "читатель не знал, без подводок и повторов"
+        ),
+        blocker=f"текст состоит из общих утверждений вроде {vague_claim}",
+    )
+
+
+_MESSENGER_SPECIFICITY = _messenger_specificity(AI_EDITION.vague_claim_ru)
 
 _MESSENGER_NO_META = QualityCriterion(
     key="no_meta",
@@ -266,13 +286,40 @@ MESSENGER_CRITERION_KEYS = frozenset(
 )
 
 
-def criteria_for(*, digest: bool) -> tuple[QualityCriterion, ...]:
-    """Rubric for a daily post or for the weekly digest.
+def criteria_for(*, digest: bool, edition: Edition = AI_EDITION) -> tuple[QualityCriterion, ...]:
+    """Rubric for a daily post or for the weekly digest, in the edition's words.
 
     The two differ only in the second axis: a post is judged against the day's
-    topic, a digest against the coherence of the week it summarises.
+    topic, a digest against the coherence of the week it summarises. An edition
+    changes words, never keys: the parser, the scores and the readiness rule
+    read the same criteria whoever the owner is.
     """
-    return DIGEST_QUALITY_CRITERIA if digest else QUALITY_CRITERIA
+    if edition == AI_EDITION:
+        return DIGEST_QUALITY_CRITERIA if digest else QUALITY_CRITERIA
+    return (
+        _GROUNDING,
+        _WEEK_COHERENCE if digest else _TOPIC_RELEVANCE,
+        _structure(edition.conclusion_ru),
+        _specificity(edition.vague_claim_ru),
+        _NO_META,
+        _FORMAT,
+        _LANGUAGE,
+    )
+
+
+def messenger_criteria(edition: Edition = AI_EDITION) -> tuple[QualityCriterion, ...]:
+    """The channel version's rubric, in the edition's words; the keys are the same."""
+    if edition == AI_EDITION:
+        return MESSENGER_QUALITY_CRITERIA
+    return (
+        _MESSENGER_GROUNDING,
+        _MESSENGER_TOPIC,
+        _MESSENGER_STRUCTURE,
+        _messenger_specificity(edition.vague_claim_ru),
+        _MESSENGER_NO_META,
+        _MESSENGER_FORMAT,
+        _MESSENGER_LANGUAGE,
+    )
 
 
 @dataclass(slots=True)
@@ -732,8 +779,12 @@ def normalize_structure(text: str) -> str:
     return "\n\n".join(blocks)
 
 
-def structure_checks(body: str) -> list[str]:
-    """Layout facts for the editor prompt, phrased as verdicts it must not re-derive."""
+def structure_checks(body: str, *, conclusion_heading: str = CONCLUSION_HEADING) -> list[str]:
+    """Layout facts for the editor prompt, phrased as verdicts it must not re-derive.
+
+    `conclusion_heading` is the line the edition's skeleton asks for; any
+    heading the parser recognises counts as the closing block.
+    """
     report = analyze_structure(body)
     checks: list[str] = []
 
@@ -757,12 +808,12 @@ def structure_checks(body: str) -> list[str]:
         )
 
     if not report.has_conclusion:
-        checks.append(f"финального блока «{CONCLUSION_HEADING}» НЕТ")
+        checks.append(f"финального блока «{conclusion_heading}» НЕТ")
     elif report.conclusion_index < len(report.blocks) - 1:
-        checks.append(f"финальный блок «{CONCLUSION_HEADING}» есть")
+        checks.append(f"финальный блок «{conclusion_heading}» есть")
     else:
         checks.append(
-            f"строка «{CONCLUSION_HEADING}» есть, но за ней НЕТ абзаца с выводом"
+            f"строка «{conclusion_heading}» есть, но за ней НЕТ абзаца с выводом"
         )
 
     if report.longest_paragraph > PARAGRAPH_MAX_CHARS:
@@ -775,7 +826,13 @@ def structure_checks(body: str) -> list[str]:
     return checks
 
 
-def deterministic_checks(body: str, *, min_chars: int, max_chars: int) -> list[str]:
+def deterministic_checks(
+    body: str,
+    *,
+    min_chars: int,
+    max_chars: int,
+    conclusion_heading: str = CONCLUSION_HEADING,
+) -> list[str]:
     """Mechanical facts about the body, measured in Python.
 
     These go into the editor prompt as given. Length and Markdown residue are
@@ -808,7 +865,7 @@ def deterministic_checks(body: str, *, min_chars: int, max_chars: int) -> list[s
         checks.append(f"в тексте есть URL ({len(urls)} шт.) — их быть не должно")
 
     checks.append(f"блоков (разделённых пустой строкой): {len(split_blocks(text))}")
-    checks.extend(structure_checks(text))
+    checks.extend(structure_checks(text, conclusion_heading=conclusion_heading))
     return checks
 
 

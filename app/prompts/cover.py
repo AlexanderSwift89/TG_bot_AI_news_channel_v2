@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+from app.edition import AI_EDITION, Edition
 from app.prompts.spec import PromptSpec, fixed
 
-IMAGE_PROMPT_SYSTEM_PROMPT = (
-    "Ты арт-директор AI-издания. По готовому тексту статьи создай один "
-    "самодостаточный промпт для генератора изображения. Опиши сюжет, "
-    "композицию, настроение и визуальный стиль. Не добавляй текст, "
-    "буквы, логотипы или пояснения вне промпта. Если модератор передал "
-    "требования к обложке, они важнее твоих предпочтений. Ответ должен "
-    "быть короче 450 символов с пробелами."
-)
+
+def image_prompt_system(edition: Edition = AI_EDITION) -> str:
+    return (
+        f"Ты арт-директор {edition.outlet_ru}. По готовому тексту статьи создай один "
+        "самодостаточный промпт для генератора изображения. Опиши сюжет, "
+        "композицию, настроение и визуальный стиль. Не добавляй текст, "
+        "буквы, логотипы или пояснения вне промпта. Если модератор передал "
+        "требования к обложке, они важнее твоих предпочтений. Ответ должен "
+        "быть короче 450 символов с пробелами."
+    )
+
+
+# The administrator's text: the AI edition.
+IMAGE_PROMPT_SYSTEM_PROMPT = image_prompt_system()
 
 
 def build_image_prompt_request(
@@ -40,7 +47,7 @@ def build_image_prompt_request(
 IMAGE_PROMPT = PromptSpec(
     name="image_prompt",
     version=1,
-    system=fixed(IMAGE_PROMPT_SYSTEM_PROMPT),
+    system=image_prompt_system,
     build_user=build_image_prompt_request,
 )
 
@@ -55,6 +62,7 @@ def build_local_cover_prompt(
     topic_label: str,
     post_text: str,
     guidance: str | None = None,
+    edition: Edition = AI_EDITION,
 ) -> str:
     trimmed = post_text.strip()
     if len(trimmed) > 900:
@@ -62,7 +70,7 @@ def build_local_cover_prompt(
     note = " ".join((guidance or "").split())
     requirements = f"Требования модератора: {note}. " if note else ""
     return (
-        f"Обложка для AI-новостей. Тема: {topic_label}. "
+        f"Обложка для {edition.cover_ru}. Тема: {topic_label}. "
         "Стиль: современная editorial-иллюстрация, "
         "без текста и логотипов. "
         f"{requirements}"

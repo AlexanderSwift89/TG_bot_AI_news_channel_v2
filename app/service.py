@@ -47,6 +47,7 @@ from app.dedup import (
 from app.digest_desk import DigestDesk
 from app.draft_desk import DraftDesk
 from app.draft_store import DraftStore
+from app.edition import AI_EDITION
 from app.editorial_settings import (  # noqa: F401 -- the setting keys are re-exported for the tests
     CONTENT_PROVIDER_SETTING_KEY,
     GENERATION_PROFILE_SETTING_KEY,
@@ -449,6 +450,11 @@ class AINewsService:
             # the configuration, a moderator builds their own
             # (`moderator-empty-topic-plan-v1`, decision 14).
             seed_topics_from_config=owner_account_id in (None, self.admin_account_id),
+            # And for the niche of the prompts: the administrator's is AI, the
+            # one this service has always written for; a moderator's prompts
+            # name the rubric of the day until a brief gives them a niche
+            # (step DS-0.7b, clarification У-5).
+            edition=AI_EDITION if owner_account_id in (None, self.admin_account_id) else None,
         )
         editorial.load()
         return editorial

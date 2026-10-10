@@ -4,7 +4,9 @@ Each prompt is a `PromptSpec` -- its name, its version, the system part, the
 builder of the user part and the schema of the answer -- and `CATALOGUE` lists
 them all. The generator (`app/content_generation.py`) takes its prompts from
 here and from nowhere else; the rubric they quote and the parsers that read
-the answers stay with the review (`app/editorial_review.py`).
+the answers stay with the review (`app/editorial_review.py`). A prompt that
+names the publication takes the owner's `Edition` (`app/edition.py`, step
+DS-0.7b): the AI niche's words by default, a moderator's rubric otherwise.
 
 Moved here out of `app/content_generation.py` and `app/editorial_review.py`
 without a byte of text changing (step DS-0.7a of the Discovery v2 stage 2
