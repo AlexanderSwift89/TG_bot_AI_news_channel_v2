@@ -586,6 +586,78 @@ def test_a_republication_past_the_retract_window_still_goes_out_with_a_warning(
     assert "срок отзыва истёк" in again["last_error"]
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="the dispatcher takes the old message down before publish refuses the new one; fixed next",
+)
+@pytest.mark.parametrize("surface_fixture", ["telegram_surface", "max_surface"])
+def test_a_republication_over_the_limit_leaves_the_old_message_in_the_channel(
+    surface_service: AINewsService, approved_draft, monkeypatch, request, surface_fixture: str
+) -> None:
+    """A version saved over the limit is refused by `publish` before the network.
+
+    The dispatcher used to take the old message down first, so the channel was
+    left with neither version and the row forgot the message (review of part 3
+    of wave 0; the defect predates it). A text the surface refuses changes
+    nothing in the channel: no deletion, no message, the row still points at
+    what is there. The transports are the real publishers' with the wire faked.
+    """
+    from app.surface_service import STATE_FAILED
+    from app.surfaces import max as max_module
+    from app.surfaces import telegram as telegram_module
+    from app.surfaces.base import MESSENGER_BODY_LIMIT
+
+    calls: list[str] = []
+
+    def telegram_post(url, payload, **_kwargs):
+        method = url.rsplit("/", 1)[-1]
+        calls.append(method)
+        if method in ("sendPhoto", "sendMessage"):
+            return {"ok": True, "result": {"message_id": 100 + len(calls), "chat": {"username": "test_channel"}}}
+        return {"ok": True, "result": True}
+
+    def max_post(url, payload, **_kwargs):
+        calls.append("POST /messages")
+        return {"message": {"body": {"mid": f"mid-{len(calls)}"}, "url": "https://max.ru/c/post/1"}}
+
+    def max_delete(url, **_kwargs):
+        calls.append("DELETE /messages")
+        return {"success": True}
+
+    monkeypatch.setattr(telegram_module, "post_json", telegram_post)
+    monkeypatch.setattr(max_module, "post_json", max_post)
+    monkeypatch.setattr(max_module, "delete_json", max_delete)
+    # One surface at a time: with Telegram enabled, MAX would publish Telegram's version.
+    surface = request.getfixturevalue(surface_fixture)
+    key = approved_draft.draft_id
+
+    surface_service.surfaces.save_override(
+        surface_id=surface, entity_kind="post", entity_key=key, title=None,
+        body="Новости недели\n\n🚀 Тезис один.\n\n📊 Тезис два.", image_url=None,
+        adapted_by="manual", actor="moderator",
+    )
+    first = surface_service.surfaces.publish_now(
+        surface_id=surface, entity_kind="post", entity_key=key, actor="moderator",
+    )
+    assert first["state"] == STATE_PUBLISHED and first["external_id"]
+
+    # The editor saves a version without measuring it; the renderer measures it.
+    calls.clear()
+    surface_service.surfaces.save_override(
+        surface_id=surface, entity_kind="post", entity_key=key, title=None,
+        body="Новости недели\n\n" + "Тезис. " * (MESSENGER_BODY_LIMIT // 7 + 1), image_url=None,
+        adapted_by="manual", actor="moderator",
+    )
+    second = surface_service.surfaces.publish_now(
+        surface_id=surface, entity_kind="post", entity_key=key, actor="moderator",
+    )
+
+    assert second["state"] == STATE_FAILED
+    assert "текст длиннее лимита" in second["last_error"]
+    assert calls == [], "nothing may reach the channel: neither a deletion nor a message"
+    assert second["external_id"] == first["external_id"], "the row still points at the message in the channel"
+
+
 def test_a_retracted_row_forgets_its_message_so_the_next_publication_is_clean(
     surface_service: AINewsService, telegram_surface: str, approved_draft, monkeypatch
 ) -> None:
