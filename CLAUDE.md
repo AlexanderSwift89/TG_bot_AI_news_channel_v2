@@ -87,9 +87,10 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   `generation_lock`, вход под `db.lock` или `generation_lock` — `RuntimeError`. Поэтому в `app/**`
   нет голого `@generating` — только `@generating_for(...)` или запись в allow-list инвентарного
   теста (`tests/test_owner_settings.py`). Функция с транспортом в `PAID_MODULES` первой строкой
-  зовёт `require_billing(provider=…, model=…)`: без контекста, под замком или без ставки — отказ до
-  сети. Задача в пуле потоков — только через `submit_in_context`, иначе строка леджера теряет
-  плательщика и при старте достаётся администратору (`tests/test_owner_billing.py`).
+  зовёт `require_billing(provider=…, model=…)`: без контекста, под замком, на чужом счёте, без пары
+  или без ставки — отказ до сети. Задача в пуле потоков во всём `app` — только через
+  `submit_in_context` (под замком — отказ), иначе строка леджера теряет плательщика и при старте
+  достаётся администратору; потоков в `app/discovery` нет (`tests/test_owner_billing.py`).
 - Чужой материал — `404 not_found`, никогда `403`: иначе ответ подтверждает, что материал есть
   (`tests/test_owner_isolation.py`).
 - Одно соединение SQLite на все потоки сервера. Метод `Database`, который зовут из HTTP-потока

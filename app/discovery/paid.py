@@ -9,25 +9,40 @@ the core *under* `generation_lock` (`generating_for`: lock first, context
 second), so the guard belongs to this way in alone.
 
 - `discovery_billing` is the only way in. It refuses to open under `db.lock`
-  or `generation_lock`, then bills through `owner_billing`, then marks the
-  context open.
+  or `generation_lock`, then bills through `owner_billing`, then opens the
+  context: one object naming the service and the payer, closed when the
+  block ends.
 - `require_billing` is the first statement of every function of
-  `PAID_MODULES` that reaches a transport. It refuses before the request when
-  no context is open, when the calling thread holds either lock, or when the
-  rates in force would leave a request of the (provider, model) pair
-  unpriced: a row without a price is spend no budget sees (I-D8).
+  `PAID_MODULES` that reaches a transport, naming the pair it is about to
+  bill. It refuses before the request when the calling thread holds either
+  lock, when no context is open or the one the call was queued from has
+  closed, when the account on the bill is not the context's payer, when no
+  pair is named, or when the rates in force would leave a request of the
+  pair unpriced: a row without a price, or on another bill, is spend the
+  payer's budget does not see (I-D8).
 - `submit_in_context` queues a task with the context of the thread that
-  queues it. A pool thread inherits nothing: without it a ledger row has no
-  payer, and the next start hands it to the administrator (risk R2).
+  queues it, and never from under either lock. A pool thread inherits
+  nothing: without the copy a ledger row has no payer, and the next start
+  hands it to the administrator (risk R2). And a pool thread holds no lock
+  of its own, so its guard would pass while the thread that queued the task
+  holds one and waits for the result: the network would go out under that
+  lock, or wait for `db.lock` for ever.
 
 The guard reads a lock two ways. The decorators count their depth in
 `app.db.lock_state`; a plain `with` counts nothing -- the surface adaptation
 takes the generator lock exactly that way (`_adapt_call`) -- so the lock
 objects are asked too. Both are re-entrant locks, and an `RLock` knows which
-thread holds it.
+thread holds it. Asking the objects takes the service; before any context is
+open, `submit_in_context` has none and reads the depths alone.
 
-`tests/test_owner_billing.py` holds the paid modules to the first statement
-and the free ones to importing no paid client.
+What no guard at the queue can see is a lock taken after the task was queued,
+and the wait for the task under it. For `db.lock` the price list ends it: a
+paid call waits `PRICE_LIST_WAIT_SECONDS` for the lock and then refuses.
+
+`tests/test_owner_billing.py` holds the paid modules to the first statement,
+the free ones to importing no paid client, every module of `app/discovery`
+that reaches the network to one of the two lists, and every task there to
+`submit_in_context`.
 """
 
 from __future__ import annotations
@@ -36,12 +51,13 @@ import contextvars
 from collections.abc import Callable, Iterator
 from concurrent.futures import Executor, Future
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.db import lock_state
 from app.time_utils import utc_now_naive
 from app.usage_pricing import cost_for, select_rates
-from app.usage_tracking import STATUS_OK, UsageRecord
+from app.usage_tracking import STATUS_OK, UsageRecord, current_account
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from app.service import AINewsService
@@ -54,10 +70,33 @@ T = TypeVar("T")
 PAID_MODULES = ("app.discovery.llm_client", "app.discovery.search_client", "app.discovery.embeddings")
 FREE_MODULES = ("app.discovery.fetcher", "app.discovery.feeds", "app.discovery.registries", "app.discovery.extract")
 
+# How long a paid call waits for `db.lock` to read the price list. The lock is
+# held for a statement and its commit -- milliseconds; the longest hold there
+# is, a rate typed in with a date long past repricing the ledger since, takes
+# seconds. A wait past this is a thread that holds the lock and waits for this
+# one -- a task queued before the lock was taken and waited for under it --
+# and refusing is what ends the wait for both: otherwise neither runs again,
+# and nor does anything else that needs the database.
+PRICE_LIST_WAIT_SECONDS = 10.0
 
-# The mark of an open paid context: the service it was opened on, which also
-# knows the prices. A context variable, so it follows `submit_in_context`.
-_open: contextvars.ContextVar[AINewsService | None] = contextvars.ContextVar("discovery_billing", default=None)
+
+@dataclass(eq=False)
+class _Context:
+    """An open paid context: the service it was opened on, which also knows the
+    prices, and the account it bills.
+
+    One mutable object, shared by every copy of the context taken while the
+    block is open (`submit_in_context`): closed when the block ends, it is
+    closed for a pool task that outlives the block, too.
+    """
+
+    service: AINewsService
+    payer: str | None
+    closed: bool = False
+
+
+# The open paid context. A context variable, so it follows `submit_in_context`.
+_open: contextvars.ContextVar[_Context | None] = contextvars.ContextVar("discovery_billing", default=None)
 
 
 def _held_by_this_thread(lock: object) -> bool:
@@ -88,8 +127,8 @@ def _refuse_under_locks(what: str, service: AINewsService | None) -> None:
     held = _held_locks(service)
     if held:
         raise RuntimeError(
-            f"{what}: a paid call of app/discovery must not run under {' or '.join(held)}; "
-            "its network goes outside both locks"
+            f"{what}: refused under {' or '.join(held)}; "
+            "the network of app/discovery goes outside both locks"
         )
 
 
@@ -102,15 +141,18 @@ def discovery_billing(
     `owner` is whose material the calls are for, `payer` whose bill -- the
     platform pays for a shadow run of somebody's topic (plan §2.6); without a
     payer the owner pays. `budget=False` is for the steps of a run whose
-    month was checked when it was claimed (I-D3).
+    month was checked when it was claimed (I-D3). The context closes with the
+    block, for every copy of it a pool task carries.
     """
 
     _refuse_under_locks("discovery_billing", service)
     with service.owner_billing(owner, payer=payer, budget=budget) as account:
-        token = _open.set(service)
+        context = _Context(service, account)
+        token = _open.set(context)
         try:
             yield account
         finally:
+            context.closed = True
             _open.reset(token)
 
 
@@ -121,19 +163,38 @@ def require_billing(
 
     The first statement of every function of `PAID_MODULES` that reaches a
     transport, naming the pair it is about to bill
-    (`tests/test_owner_billing.py`). The rate is checked only for a named
-    pair; `service` defaults to the open context's.
+    (`tests/test_owner_billing.py`); `service` defaults to the open context's.
+    Refused, in this order: under a service lock; with no context open, or
+    with the one the call was queued from closed; when the account on the
+    bill is not the context's payer -- a billing block opened inside it,
+    `owner_billing`, `owner_generation` or a bare `usage_account`, would put
+    the spend on another bill; without a pair; without a price for it.
     """
 
-    opened = _open.get()
-    if service is None:
-        service = opened
+    context = _open.get()
+    if service is None and context is not None:
+        service = context.service
     _refuse_under_locks("require_billing", service)
-    if opened is None:
+    if context is None:
         raise RuntimeError(
             "require_billing: no paid context is open; a paid call of app/discovery runs inside discovery_billing"
         )
-    if provider is not None and not _priced_now(service, provider, model or ""):
+    if context.closed:
+        raise RuntimeError(
+            "require_billing: the paid context this call was queued from has closed; "
+            "a task queued with submit_in_context is waited for inside its block"
+        )
+    if current_account() != context.payer:
+        raise RuntimeError(
+            "require_billing: the account on the bill is not the payer of the open paid context; "
+            "a billing block opened inside discovery_billing must not move its spend to another bill"
+        )
+    if not provider or not model:
+        raise RuntimeError(
+            "require_billing: a paid call names the pair it bills, a provider and a model; "
+            "without the pair there is no rate to check"
+        )
+    if not _priced_now(service, provider, model):
         raise RuntimeError(
             f"require_billing: the rates in force do not price {provider}/{model}; "
             "a ledger row without a price is spend the budget does not see"
@@ -154,11 +215,19 @@ def _priced_now(service: AINewsService, provider: str, model: str) -> bool:
     the input alone is not enough for a call that reports output: half a price
     is a wrong price, and that row would be unpriced as a whole. The list is
     read under `db.lock`, which the guard has just shown this thread does not
-    hold.
+    hold, and the lock is waited for `PRICE_LIST_WAIT_SECONDS` at most.
     """
 
-    with service.db.lock:
+    lock = service.db.lock
+    if not lock.acquire(timeout=PRICE_LIST_WAIT_SECONDS):
+        raise RuntimeError(
+            f"require_billing: db.lock was not free for {PRICE_LIST_WAIT_SECONDS:g} s to read the price list; "
+            "a thread that holds it may be waiting for this call"
+        )
+    try:
         listed = service.db.list_usage_rates(provider)
+    finally:
+        lock.release()
     rates = select_rates(listed, provider, model, utc_now_naive().isoformat())
     return any(
         cost_for(UsageRecord(call_id="", kind="", provider=provider, model=model, status=STATUS_OK, **probe), rates)[0]
@@ -168,12 +237,16 @@ def _priced_now(service: AINewsService, provider: str, model: str) -> bool:
 
 
 def submit_in_context(executor: Executor, fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> Future[T]:
-    """`executor.submit(fn, ...)` in a copy of the calling thread's context.
+    """`executor.submit(fn, ...)` in a copy of the calling thread's context, never from under a lock.
 
     The account on the bill, the open paid context and the job's progress are
     context variables, and a pool thread does not inherit them. The copy is
-    taken when the task is queued: a task that outlives the block it was
-    queued from still bills that block's payer, so wait for it inside.
+    taken when the task is queued, and the paid context in it closes with its
+    block: a task that outlives the block is refused at its next paid call, so
+    wait for it inside. The guard is asked first, on this thread: the pool
+    thread holds no lock of its own, and its guard would pass while this one
+    holds a lock and waits for the task.
     """
 
+    _refuse_under_locks("submit_in_context", getattr(_open.get(), "service", None))
     return executor.submit(contextvars.copy_context().run, fn, *args, **kwargs)
