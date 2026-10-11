@@ -30,7 +30,6 @@ KEYWORD_SELECTION = [
     "https://dev-blog.example/openai-agent-toolkit-explained",
     "https://ai-wire.example/2026/10/openai-agent-toolkit",
     "https://dev-news.example/articles/open-copilot-python",
-    "https://science-news.example/neural-jobs",
     "https://research-wire.example/agents-benchmark",
     "https://edu-portal.example/guides/prompt-practice",
     "https://biz-wire.example/survey-gpt-support",
@@ -65,12 +64,12 @@ def selected_urls(result) -> list[str]:
 def test_keyword_mode_selects_what_todays_code_selects(store: LabStore) -> None:
     result = run_v1(store, selection="keywords")
     assert selected_urls(result) == KEYWORD_SELECTION
-    # "Нейросети меняют рынок труда" carries the stem `нейросет` of the rubric:
-    # since DS-0.10 a keyword finds the words that begin with it, so the keyword
-    # path sees it (it used to match whole words only and missed it).
-    assert NEURAL_JOBS in selected_urls(result)
+    # "Нейросети меняют рынок труда" carries the stem `нейросет` of the rubric,
+    # written as production's plan has it -- without the forms mark `*`. A
+    # keyword is a whole word (step DS-0.10), so the keyword path does not see it.
+    assert NEURAL_JOBS not in selected_urls(result)
     assert result.trace["reasons"]["topic_selection"] == "llm topic selection unavailable; used keyword fallback"
-    assert result.trace["reasons"]["quota"] == "quota fallback: requested ru=7, en=3, available ru=4, en=5"
+    assert result.trace["reasons"]["quota"] == "quota fallback: requested ru=7, en=3, available ru=3, en=5"
     assert result.trace["counts"]["normalized"] == 11  # 14 fixture entries: a utm copy, a reprint, a javascript: link out
     assert result.trace["model_calls"] == []
     assert result.cost["total"] == 0.0
@@ -85,7 +84,7 @@ def test_recorded_model_answer_replays_to_the_same_selection(store: LabStore) ->
     assert call["record"] == "llm_and_agents/model/001.json.gz" and call["answered"]
     assert first.trace["reasons"]["topic_selection"] is None
     assert first.trace["counts"]["thematic"] == 5
-    assert NEURAL_JOBS in selected_urls(first)  # the model picks it too
+    assert NEURAL_JOBS in selected_urls(first)  # the model saw what the keywords missed
 
 
 def test_scores_are_quality_scores_at_the_recording_moment(store: LabStore) -> None:

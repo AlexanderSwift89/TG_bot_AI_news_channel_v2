@@ -75,27 +75,36 @@ class Settings(BaseSettings):
             "ai_regulation_and_security",
         ]
     )
+    # A keyword is found as a whole word, a Latin one with its plural; `*` at the
+    # end of a word finds every word that begins with it
+    # (`ContentGenerator.topic_relevance`). A stem whose family is one word goes
+    # with the star (`нейросет*`); one that runs on into another family is
+    # spelled out in forms: `агенты`, not `агент*` (`агентство`), `разработчик*`,
+    # not `разработк*` (`разработка месторождения`), `этика`, not `этик*`
+    # (`этикетка`). `tests/test_source_relevance.py` holds each rubric to both.
     topic_keywords: dict[str, list[str]] = Field(
         default_factory=lambda: {
             "llm_and_agents": [
                 "llm", "agent", "copilot", "gpt", "claude", "prompt",
-                "агент", "промпт", "нейросет", "языков",
+                "агент", "агенты", "агентов", "ии-агент*", "ai-агент*", "агентн*",
+                "промпт*", "нейросет*", "языков* модел*",
             ],
             "ai_in_business": [
-                "startup", "funding", "enterprise", "рынок", "бизнес", "productivity",
-                "стартап", "внедрен", "корпоратив",
+                "startup", "funding", "enterprise", "productivity",
+                "рынок", "рынк*", "бизнес", "бизнеса", "бизнесу", "бизнесе",
+                "стартап*", "внедрен*", "корпоративн*",
             ],
             "ai_in_development": [
-                "open source", "framework", "model release", "api", "benchmark", "sdk",
-                "фреймворк", "релиз", "открыт", "разработк",
+                "open source", "open-source", "framework", "model release", "api", "benchmark", "sdk",
+                "фреймворк*", "релиз*", "открытый код", "открытым кодом", "открытого кода", "разработчик*",
             ],
             "robotics_and_hardware": [
-                "robot", "drone", "chip", "npu", "gpu", "edge ai",
-                "робот", "роботов", "дрон", "чип", "железо", "нейроморф",
+                "robot*", "drone", "chip", "npu", "gpu", "edge ai",
+                "робот*", "дрон", "дроны", "дронов", "чип", "чипы", "чипов", "железо", "нейроморф*",
             ],
             "ai_regulation_and_security": [
                 "safety", "regulation", "compliance", "ethics", "privacy", "risk",
-                "регулирован", "этик", "безопасност", "конфиденциальн", "риск",
+                "регулирован*", "этика", "этики", "этике", "безопасност*", "конфиденциальн*", "риск*",
             ],
         }
     )

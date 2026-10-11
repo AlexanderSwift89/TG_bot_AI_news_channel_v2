@@ -199,6 +199,15 @@ PROVIDER_LABELS = {
 }
 
 
+# The plural a Latin word takes: `agent` finds `agents` and nothing longer --
+# not `agency`, not `promptly`. Shared by the domain gate and topic keywords.
+LATIN_PLURAL_SUFFIX = r"(?:e?s)?"
+
+
+def _has_cyrillic(text: str) -> bool:
+    return any("Ѐ" <= char <= "ӿ" for char in text)
+
+
 # Vocabulary of this publication's subject, used to keep material that is not
 # about AI at all out of a post's `Источники`. Deliberately broad and stemmed
 # (`нейросет` covers `нейросети`/`нейросетей`, `agent` covers `agents`): it is a
@@ -212,9 +221,9 @@ def _domain_term_pattern(term: str) -> re.Pattern[str]:
     so `ai` does not fire inside `Airlines` and `agent` still matches `agents`.
     """
     body = re.escape(term)
-    if any("Ѐ" <= char <= "ӿ" for char in term):
+    if _has_cyrillic(term):
         return re.compile(rf"(?<!\w){body}\w*")
-    return re.compile(rf"(?<!\w){body}(?:e?s)?(?!\w)")
+    return re.compile(rf"(?<!\w){body}{LATIN_PLURAL_SUFFIX}(?!\w)")
 
 
 AI_DOMAIN_TERMS: tuple[str, ...] = (
@@ -225,24 +234,74 @@ AI_DOMAIN_TERMS: tuple[str, ...] = (
     "алгоритм", "чат-бот", "чатбот", "генеративн", "датасет", "языков модел",
 )
 
-# A topic keyword whose last word is this short finds only itself; see
+# A topic keyword is found as a whole word; this mark at the end of a word asks
+# for every word that begins with it (`нейросет*`). The rule and why --
 # `ContentGenerator.topic_relevance`.
-SHORT_KEYWORD_MAX_CHARS = 3
+KEYWORD_FORMS_MARKER = "*"
+
+# Fewer letters than this before the mark, and the mark is ignored: the word is
+# found whole. A stem that short runs on into words of other families -- `ai*`
+# would find `airlines`, `чип*` `чипсы`, `рос*` `Россия` -- and the forms of
+# such a word are few enough to list (чипы, чипов).
+MIN_FORMS_STEM_LETTERS = 4
+
+# A keyword with no word in it; the callers drop blank keywords before asking.
+_NEVER_MATCHES = re.compile(r"(?!)")
+# The forms marks that end a word with something else in it.
+_MARK = re.escape(KEYWORD_FORMS_MARKER)
+_FORMS_MARKS = re.compile(rf"(?<=[^\s{_MARK}]){_MARK}+(?=\s|$)")
+
+
+def _forms_stem(word: str) -> str | None:
+    """The part of `word` before its forms mark, if the mark counts; else `None`."""
+
+    stem = word.rstrip(KEYWORD_FORMS_MARKER)
+    if stem == word or sum(char.isalpha() for char in stem) < MIN_FORMS_STEM_LETTERS:
+        return None
+    return stem
+
+
+def query_keyword(keyword: str) -> str:
+    """`keyword` as a search query takes it: the forms mark of each word dropped.
+
+    GNews reads special characters only inside quotes
+    (`docs/discovery/04-retrieval.md` §2), so `нейросет*` goes out as `нейросет`,
+    the query this keyword made before the mark existed. A keyword without the
+    mark goes out exactly as written.
+    """
+
+    return _FORMS_MARKS.sub("", keyword)
 
 
 @lru_cache(maxsize=4096)
 def _topic_keyword_pattern(keyword: str) -> re.Pattern[str]:
-    """Matcher for one lower-cased topic keyword: from the start of a word, on into it.
+    """Matcher for one lower-cased topic keyword, by the rule of `topic_relevance`.
 
-    The rule is `ContentGenerator.topic_relevance`'s. Bounded cache: keywords
+    Each word of the keyword is found whole, unless it ends with the forms mark
+    and keeps `MIN_FORMS_STEM_LETTERS` letters before it: then the words that
+    begin with that stem (`языков* модел*` finds `языковых моделей`). A mark
+    anywhere else is the character itself, and so is a word of marks alone. A
+    Latin last word found whole also finds its plural. Bounded cache: keywords
     come from every owner's plan, not from a fixed list.
     """
     words = keyword.split()
-    last_word = words[-1] if words else keyword
-    body = re.escape(keyword)
-    if len(last_word) <= SHORT_KEYWORD_MAX_CHARS:
-        return re.compile(rf"(?<!\w){body}(?!\w)")
-    return re.compile(rf"(?<!\w){body}")
+    if not words:
+        return _NEVER_MATCHES
+    parts: list[str] = []
+    open_end = False
+    for word in words:
+        stem = _forms_stem(word)
+        open_end = stem is not None
+        if stem is not None:
+            parts.append(re.escape(stem) + r"\w*")
+        else:
+            parts.append(re.escape(word.rstrip(KEYWORD_FORMS_MARKER) or word))
+    body = r"\s+".join(parts)
+    if open_end:
+        return re.compile(rf"(?<!\w){body}")
+    last = words[-1].rstrip(KEYWORD_FORMS_MARKER) or words[-1]
+    plural = "" if _has_cyrillic(last) else LATIN_PLURAL_SUFFIX
+    return re.compile(rf"(?<!\w){body}{plural}(?!\w)")
 
 
 def coerce_selection_index(value: object) -> int | None:
@@ -2803,20 +2862,24 @@ class ContentGenerator:
     def topic_relevance(self, item: NormalizedNewsItem, topic: str) -> int:
         """How many of `topic`'s keywords the item mentions.
 
-        A keyword finds the words that begin with it: the stem `нейросет` finds
-        `нейросети`, `robot` finds `robots`. That is what the console tells a
-        moderator to write (`topics.catalogueLede`) and what the stems of the
-        default rubrics (`app/config.py`) need; whole-word matching left every
-        stem unmatched (step DS-0.10, finding of role 6 in
-        `docs/discovery/06-llm.md`). A word of `SHORT_KEYWORD_MAX_CHARS` letters
-        or fewer finds only itself -- as a prefix `ai` would fire on `airlines`
-        and `чип` on `чипсы`.
+        A keyword is found as a whole word, a Latin one with its plural: `agent`
+        finds `agents`, never `agency`, and `prompt` never `promptly`. Every form
+        of a word is asked for, with `KEYWORD_FORMS_MARKER` at its end:
+        `нейросет*` finds `нейросети` and `нейросетей` (`_topic_keyword_pattern`).
+        That is the rule the console states (`topics.catalogueLede`).
+
+        Why not a prefix for every keyword (step DS-0.10 tried it): a match here
+        widens the model's cut (`expand_topic_pool`), and the quota then ranks
+        by quality alone, so a stem that ran on into another family put
+        «…сообщает агентство Moody's» under «LLM и агенты» (`агент`) and a new
+        species of spider («открытии») first under «ИИ в разработке» (`открыт`).
+        A stem written before the mark existed keeps finding what it always
+        found -- itself, as a whole word.
 
         The start stays word-bounded rather than a bare substring test: the score
         *excludes* material from a post, so `api` must not be found inside
-        `capital`. Multi-word keywords (`open source`, `edge ai`) keep working --
-        the boundary is applied to the phrase, and its last word follows the rule
-        above (`edge ai` does not find `edge aims`).
+        `capital`. A multi-word keyword (`open source`, `языков* модел*`) is
+        matched word by word, with any whitespace between.
         """
         keywords = [word.lower() for word in self.topic_keywords(topic) if word.strip()]
         if not keywords:

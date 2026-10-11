@@ -30,6 +30,7 @@ from app.channel_showcase import ChannelShowcaseDesk
 from app.config import Settings
 from app.content_generation import (
     ContentGenerator,
+    query_keyword,
 )
 from app.covers import (  # noqa: F401 -- the owner kinds are re-exported for the routers and the tests
     IMAGE_GUIDANCE_METADATA_KEY,
@@ -2066,5 +2067,6 @@ class AINewsService:
         # generation context.
         topic_keywords = self.editorial_for(owner_account_id).topic_keywords(topic)
         if topic_keywords:
-            return " OR ".join(topic_keywords)
+            # Without the forms mark: it is the selection's syntax, not GNews's.
+            return " OR ".join(query_keyword(word) for word in topic_keywords)
         return self.settings.gnews_query
