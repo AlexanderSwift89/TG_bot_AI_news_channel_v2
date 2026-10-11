@@ -42,7 +42,12 @@ class _Surfaces:
 
 
 class _Service:
-    """Just enough of `AINewsService` for the runtime: three duties and a lock."""
+    """Just enough of `AINewsService` for the runtime: its duties and a lock.
+
+    Four duties from step DS-1.3b of the Discovery v2 plan on: the fourth is
+    the turn of the `discovery` job (`run_discovery_turn`), which the fake has
+    before the runtime asks for it (DS-1.3a).
+    """
 
     def __init__(self, *, fail_dispatch: bool = False, tick_blocks: bool = False) -> None:
         self.journal: list[str] = []
@@ -54,7 +59,20 @@ class _Service:
         self.tick_release = threading.Event()
         self.dispatched = threading.Event()
         self.ticked_twice = threading.Event()
+        self.discovered = threading.Event()
         self.dispatch_seen_tick_locked: list[bool] = []
+        self.discovery_seen_tick_locked: list[bool] = []
+
+    def run_discovery_turn(self) -> dict:
+        # Seen from another thread, as the dispatch sees it: a turn of the
+        # discovery job must not wait for the tick's critical section.
+        held_elsewhere = not self.lock.acquire(blocking=False)
+        if not held_elsewhere:
+            self.lock.release()
+        self.discovery_seen_tick_locked.append(held_elsewhere)
+        self.journal.append("discovery")
+        self.discovered.set()
+        return {}
 
     def sync_usage_rates_if_due(self) -> None:
         self.journal.append("prices")
@@ -151,6 +169,57 @@ def test_every_job_leaves_marks_of_its_last_turn() -> None:
         assert job["last_duration_s"] is not None and job["last_duration_s"] >= 0, name
         assert job["interval_seconds"] == 0.01, name
         assert job["runs"] >= 1, name
+
+
+FOURTH_JOB = pytest.mark.xfail(
+    strict=True,
+    reason="DS-1.3a: the fourth job, discovery, arrives with DS-1.3b (docs/discovery/stage2/plan.md §2.4, ADR-D01 item 3)",
+)
+
+
+@FOURTH_JOB
+def test_the_discovery_job_is_the_fourth_and_leaves_marks() -> None:
+    """ADR-D01 item 3: `discovery` beside the three jobs, on a thread of its
+    own, registered whatever the switches of v2 say -- its duties (the
+    registers, the retention, the polling of what was paid for) do not wait
+    for search to be switched on."""
+
+    service = _Service()
+    runtime = _runtime(service)
+    assert [job.name for job in runtime.jobs] == ["surface_dispatch", "price_check", "editorial_tick", "discovery"]
+    runtime.start()
+    try:
+        assert service.discovered.wait(timeout=5), "the discovery job never ran"
+        assert service.ticked_twice.wait(timeout=5)
+    finally:
+        runtime.stop()
+    marks = runtime.marks()
+    assert set(marks) == {"surface_dispatch", "price_check", "editorial_tick", "discovery"}
+    discovery = marks["discovery"]
+    assert discovery["last_started_at"] and discovery["last_finished_at"]
+    assert discovery["last_error"] is None
+    assert discovery["runs"] >= 1
+    assert discovery["interval_seconds"] == 0.01
+
+
+@FOURTH_JOB
+def test_a_discovery_turn_runs_while_the_tick_holds_its_lock() -> None:
+    """Risk R1 of the plan: the network of the discovery job -- the registers
+    now, search later -- must never wait for a generation, and a busy tick
+    must not delay it."""
+
+    service = _Service(tick_blocks=True)
+    runtime = _runtime(service)
+    assert "discovery" in [job.name for job in runtime.jobs]
+    runtime.start()
+    try:
+        assert service.tick_started.wait(timeout=5), "the tick never started"
+        service.discovered.clear()
+        assert service.discovered.wait(timeout=5), "no discovery turn ran while the tick was busy"
+        assert any(service.discovery_seen_tick_locked), "the discovery turn never overlapped the tick"
+    finally:
+        service.tick_release.set()
+        runtime.stop()
 
 
 def test_a_job_that_never_ran_says_so() -> None:

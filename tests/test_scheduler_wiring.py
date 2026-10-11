@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pytest
 from fastapi import FastAPI
 
 from app.main import attach_scheduler
@@ -102,6 +103,53 @@ def test_readiness_names_a_failure_without_its_message() -> None:
     assert response.status_code == 200
     assert response.json()["jobs"]["surface_dispatch"]["last_error"] == "RuntimeError"
     for fragment in ("secret", "https://x/y", "token=1", "acc-123"):
+        assert fragment not in response.text, fragment
+
+
+FOURTH_JOB = pytest.mark.xfail(
+    strict=True,
+    reason="DS-1.3a: the fourth job, discovery, arrives with DS-1.3b (docs/discovery/stage2/plan.md §2.4, I-D12)",
+)
+
+
+@FOURTH_JOB
+def test_readiness_reports_the_discovery_job() -> None:
+    """`/readyz` shows the fourth job's marks beside the other three: an
+    operator sees a hung or dead discovery thread the way they see a hung tick."""
+
+    from fastapi.testclient import TestClient
+
+    app, _ = _readiness_app()
+
+    payload = TestClient(app).get("/readyz").json()
+
+    assert set(payload["jobs"]) == {"surface_dispatch", "price_check", "editorial_tick", "discovery"}
+    assert payload["jobs"]["discovery"]["last_finished_at"] is None
+    assert payload["jobs"]["discovery"]["interval_seconds"] == 30
+
+
+@FOURTH_JOB
+def test_readiness_names_a_discovery_failure_without_its_text() -> None:
+    """I-D12: the marks of the discovery job are public like the others, and
+    a failure there may carry a brief, a query or a page address -- the probe
+    gets the class of the failure and nothing of its text."""
+
+    from fastapi.testclient import TestClient
+
+    app, runtime = _readiness_app()
+    [discovery] = [job for job in runtime.jobs if job.name == "discovery"]
+
+    def fail() -> None:
+        raise RuntimeError("brief: секретная тема; query: q=private; https://registry.example/x?token=1 acc-123")
+
+    discovery.action = fail
+    discovery.run_once()
+
+    response = TestClient(app).get("/readyz")
+
+    assert response.status_code == 200
+    assert response.json()["jobs"]["discovery"]["last_error"] == "RuntimeError"
+    for fragment in ("brief", "секретная", "query", "q=private", "registry.example", "token=1", "acc-123"):
         assert fragment not in response.text, fragment
 
 
