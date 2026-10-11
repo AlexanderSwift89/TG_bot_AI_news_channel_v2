@@ -586,10 +586,6 @@ def test_a_republication_past_the_retract_window_still_goes_out_with_a_warning(
     assert "срок отзыва истёк" in again["last_error"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the dispatcher takes the old message down before publish refuses the new one; fixed next",
-)
 @pytest.mark.parametrize("surface_fixture", ["telegram_surface", "max_surface"])
 def test_a_republication_over_the_limit_leaves_the_old_message_in_the_channel(
     surface_service: AINewsService, approved_draft, monkeypatch, request, surface_fixture: str

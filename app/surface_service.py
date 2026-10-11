@@ -1848,9 +1848,13 @@ class SurfaceService:
             # the old message cannot be removed by the bot; the new one still
             # goes out -- that is what the moderator asked for -- and the
             # publication says so, so someone removes the old one by hand.
+            # Not for a text over the surface's limit: `publish` refuses it
+            # before the network, and taking the old message down first left
+            # the channel with neither version and the row without its
+            # message. The old one stays; the refusal is the surface's own.
             warning = ""
             previous = self._previous_receipt(record)
-            if previous is not None:
+            if previous is not None and not rendered.over_budget:
                 try:
                     publisher.retract(previous)
                 except SurfaceError as exc:
