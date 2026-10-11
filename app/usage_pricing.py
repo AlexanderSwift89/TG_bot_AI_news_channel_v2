@@ -85,11 +85,20 @@ PRICE_FORMS: tuple[tuple[str, str, str], ...] = (
     ("yandexai", "text-search-", FORM_INPUT_TOKENS),
 )
 
-# The billing windows a provider's rates may name, beside `any`.
-PROVIDER_WINDOWS: dict[str, tuple[str, ...]] = {
-    "deepseek": (WINDOW_ANY, WINDOW_PEAK, WINDOW_OFFPEAK),
-    "yandexsearch": (WINDOW_ANY, WINDOW_DAY, WINDOW_NIGHT),
-}
+# The billing windows a rate of a pair may name: (provider, model prefix,
+# windows), the first match wins, as in `PRICE_FORMS`; a pair nobody listed has
+# one price round the clock, `any`. Search API sells web search at a day price
+# and a night price and has none for the whole day, so its modes take no
+# `any`: `select_rates` lets a window's row beat `any` whatever their dates,
+# and an `any` row typed beside the built-in day and night would be stored,
+# reported as added, and read by no call. DeepSeek keeps `any` beside its
+# windows, as it always has -- the rule of `select_rates` was written for it,
+# and a model id its list does not window yet is priced round the clock.
+PRICE_WINDOWS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("deepseek", "", (WINDOW_ANY, WINDOW_PEAK, WINDOW_OFFPEAK)),
+    ("yandexsearch", "web-", (WINDOW_DAY, WINDOW_NIGHT)),
+    ("yandexsearch", "", (WINDOW_ANY, WINDOW_DAY, WINDOW_NIGHT)),
+)
 
 _MOSCOW = ZoneInfo("Europe/Moscow")
 # Search API's night is 00:00:00-07:59:59 Moscow time, every day of the week.
@@ -225,10 +234,13 @@ def units_for(provider: str, model: str) -> tuple[str, ...]:
     return FORM_UNITS[price_form(provider, model)]
 
 
-def windows_for(provider: str) -> tuple[str, ...]:
-    """The billing windows a rate of this provider may name."""
+def windows_for(provider: str, model: str) -> tuple[str, ...]:
+    """The billing windows a rate of this pair may name (`PRICE_WINDOWS`)."""
 
-    return PROVIDER_WINDOWS.get(provider, (WINDOW_ANY,))
+    for known, prefix, windows in PRICE_WINDOWS:
+        if provider == known and model.startswith(prefix):
+            return windows
+    return (WINDOW_ANY,)
 
 
 def billing_window(provider: str, created_at: str) -> str:
@@ -271,6 +283,7 @@ def select_rates(candidates: Iterable[Rate], provider: str, model: str, created_
     only then does the newest `effective_from` decide. So a later `any` row
     never retires an older `peak`/`offpeak` pair: if a provider drops its
     windows, add a new pair with equal prices rather than a single `any` row.
+    A pair sold by window alone takes no `any` row at all (`PRICE_WINDOWS`).
     """
 
     window = billing_window(provider, created_at)

@@ -9977,6 +9977,17 @@ function usageDefaultUnit(provider) {
   return "input";
 }
 
+// The windows a rate of the pair may name, as the service reads them
+// (`windows_for` in `app/usage_pricing.py`): DeepSeek's peak and off-peak
+// beside "always"; Search API's day and night, and for web search nothing
+// else -- it has no price for the whole day, and an "always" row beside the
+// day and the night would never be read; one price round the clock for the rest.
+function usageRateWindows(provider, model) {
+  if (provider === "deepseek") return ["any", "peak", "offpeak"];
+  if (provider === "yandexsearch") return String(model || "").startsWith("web-") ? ["day", "night"] : ["any", "day", "night"];
+  return ["any"];
+}
+
 // One model's price line, in the units its rates name: tokens per million, an
 // image apiece, requests per thousand -- the way each provider prints its price.
 // A pair of windows is DeepSeek's peak / off-peak or Search API's day / night.
@@ -10788,6 +10799,21 @@ function renderUsageRateModels(preferred) {
     usageRateModelCustom.value = wanted;
   } else usageRateModel.value = values[0];
   usageRateModelCustomField.classList.toggle("hidden", usageRateModel.value !== USAGE_CUSTOM_MODEL);
+  applyUsageRateWindows(false);
+}
+
+// The window select offers the windows the chosen pair is sold in and no
+// other. `reset` starts from the first of them, as a new provider does; a
+// window the pair does not take moves there too.
+function applyUsageRateWindows(reset) {
+  const model = usageRateModel.value === USAGE_CUSTOM_MODEL ? usageRateModelCustom.value.trim() : usageRateModel.value;
+  const offered = usageRateWindows(usageRateProvider.value, model);
+  Array.from(usageRateWindow.options).forEach((option) => {
+    const off = !offered.includes(option.value);
+    option.hidden = off;
+    option.disabled = off;
+  });
+  if (reset || !offered.includes(usageRateWindow.value)) usageRateWindow.value = offered[0];
 }
 
 usageRateProvider.addEventListener("change", () => {
@@ -10795,13 +10821,15 @@ usageRateProvider.addEventListener("change", () => {
   // The provider says what it sells and in which currency; the reader can still override.
   usageRateUnit.value = usageDefaultUnit(usageRateProvider.value);
   usageRateCurrency.value = usageRateProvider.value === "deepseek" ? "USD" : "RUB";
-  usageRateWindow.value = "any";
+  applyUsageRateWindows(true);
 });
 usageRateModel.addEventListener("change", () => {
   const custom = usageRateModel.value === USAGE_CUSTOM_MODEL;
   usageRateModelCustomField.classList.toggle("hidden", !custom);
   if (custom) usageRateModelCustom.focus();
+  applyUsageRateWindows(false);
 });
+usageRateModelCustom.addEventListener("input", () => applyUsageRateWindows(false));
 
 // Fill the form with what a "no rate" badge says is missing; the price is for the reader.
 function prefillUsageRate(spec) {
@@ -10811,6 +10839,7 @@ function prefillUsageRate(spec) {
   renderUsageRateModels(spec.model);
   usageRateUnit.value = spec.unit || usageDefaultUnit(spec.provider);
   usageRateWindow.value = spec.window || "any";
+  applyUsageRateWindows(false);
   usageRateCurrency.value = spec.provider === "deepseek" ? "USD" : "RUB";
   if (spec.effective_from) usageRateFromField.value = spec.effective_from;
   usageRateForm.open = true;

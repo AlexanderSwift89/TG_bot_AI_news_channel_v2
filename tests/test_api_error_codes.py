@@ -43,6 +43,12 @@ from tests import _frontend as fe
         ("showcase slug must be 3-40 latin letters, digits or hyphens, starting and ending with a letter or a digit", 422, "showcase_slug_invalid"),
         ("surface publication is claimed: a message is being sent to this channel", 409, "publication_claimed"),
         ("topic plan is empty: add at least one topic", 409, "topic_plan_empty"),
+        (
+            "window for yandexsearch web-async must be one of day, night: "
+            "the pair is sold by window and has no price round the clock",
+            422,
+            "rate_window_day_night",
+        ),
     ],
 )
 def test_status_and_code_come_from_one_table(detail: str, status: int, code: str) -> None:

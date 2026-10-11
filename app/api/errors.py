@@ -62,6 +62,11 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
     # itself next month or when the administrator raises the limit.
     (lambda d: d.startswith("budget exhausted"), status.HTTP_409_CONFLICT, "budget_exhausted"),
     (lambda d: d.startswith("monthly budget must"), status.HTTP_422_UNPROCESSABLE_CONTENT, "budget_invalid"),
+    # A price for Search API's web search names its window: the mode is sold
+    # by day and by night and has no price round the clock, and an `any` row
+    # beside the day and the night would never be read (`PRICE_WINDOWS` in
+    # `app/usage_pricing.py`). The form's other refusals keep their detail.
+    (lambda d: d.startswith("window for ") and " must be one of day, night: " in d, status.HTTP_422_UNPROCESSABLE_CONTENT, "rate_window_day_night"),
     # A ceiling in roubles cannot be enforced while half the spend is in dollars
     # and no rate is stored: the administrator enters one first.
     (lambda d: d.startswith("budget in roubles needs"), status.HTTP_422_UNPROCESSABLE_CONTENT, "budget_fx_required"),

@@ -277,8 +277,16 @@ def validate_rate_fields(
     sold_in = units_for(provider_text, model_text)
     if unit_text not in sold_in:
         raise ValueError(f"unit for {provider_text} {model_text} must be one of {', '.join(sold_in)}")
-    billed_in = windows_for(provider_text)
+    billed_in = windows_for(provider_text, model_text)
     if window_text not in billed_in:
+        if WINDOW_ANY not in billed_in:
+            # Search API's web search: a day price and a night price, none for
+            # the whole day. The reason names the pair and its windows, and the
+            # console reads it by its own code (`app/api/errors.py`).
+            raise ValueError(
+                f"window for {provider_text} {model_text} must be one of {', '.join(billed_in)}: "
+                "the pair is sold by window and has no price round the clock"
+            )
         raise ValueError(f"window for {provider_text} must be one of {', '.join(billed_in)}")
     currency_text = str(currency or "").strip().upper()
     if currency_text not in CURRENCIES:

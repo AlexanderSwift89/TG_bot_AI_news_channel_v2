@@ -27,10 +27,11 @@
       инвентарь `rglob`, AST-тест `PAID_MODULES` и обратный тест бесплатных модулей; три правила
       `CLAUDE.md` — по ADR-D02. Роли 3, 9; M; после DS-0.4a. Проверка: ожидания DS-0.4a сняты, прежние
       тесты бюджета и генерации зелёные.
-      - [x] Ревью части 2 волны 0, находки 1, 3–5 (ожидания — `8c9ab38`): `submit_in_context` под
-        замком — отказ, ставки ждут `db.lock` не дольше `PRICE_LIST_WAIT_SECONDS`; контекст хранит
-        плательщика и закрывается с блоком; вызов без пары — отказ; инвентари «модуль с сетью — в
-        одном из списков» и «задача — только через `submit_in_context`».
+      - [x] Ревью части 2 волны 0, находки 1, 3–5 (ожидания — `8c9ab38`, исправление — `f4bbf44`):
+        `submit_in_context` под замком — отказ, ставки ждут `db.lock` не дольше
+        `PRICE_LIST_WAIT_SECONDS`; контекст хранит плательщика и закрывается с блоком; вызов без пары —
+        отказ; инвентари «модуль с сетью — в одном из списков» и «задача — только через
+        `submit_in_context`».
 - [x] DS-0.5. Леджер по ADR-D04:
       - провайдеры `yandexsearch` и `yandexai`; форма цены по паре (провайдер, модель);
       - окна `day` и `night` по Москве; категории `search` и `embedding`;
@@ -42,6 +43,9 @@
       Роль 9; M; после DS-0.1. Проверка: `tests/test_usage_ledger.py` (обложка по прежней цене; поиск днём и
       ночью; эмбеддинг; Alice AI LLM Flash), `tests/test_usage_rates_sync.py` (×1000),
       `tests/test_owner_budget.py` (`unpriced_calls == 0` по каждому провайдеру этапа).
+      - [x] Ревью части 2 волны 0, находка 2: окна ставки — по паре (`PRICE_WINDOWS`, `windows_for`);
+        ставка «всегда» для `web-async` и `web-sync` — отказ с кодом `rate_window_day_night`; форма
+        предлагает окна пары. Строка в `CHANGELOG.md`.
 - [x] DS-0.8. `deepseek-flash` во встроенных моделях (`app/generation_profile.py`);
       `DISCOVERY_LLM_MODEL`, по умолчанию `deepseek-v4-flash` (Р-Д36). Роль 7; S. Проверка:
       `tests/test_generation_profile.py`; `python -c "import app.main"` из пустого каталога.
