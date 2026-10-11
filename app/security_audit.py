@@ -116,6 +116,10 @@ EVENT_LANDING_TOGGLED = "landing_toggled"
 EVENT_PASSWORD_RESET_REQUESTED = "password_reset_requested"
 EVENT_PASSWORD_RESET_COMPLETED = "password_reset_completed"
 EVENT_PASSWORD_RESET_BY_OPERATOR = "password_reset_by_operator"
+# The mode of the topic policy's gates on the GNews queries of v1 -- `off`,
+# `log` or `enforce` (`app/discovery/policy/gnews.py`, step DS-1.4): set by
+# the operator on the server, journaled like the other switches.
+EVENT_POLICY_GNEWS_MODE_SET = "policy_gnews_mode_set"
 
 EVENT_TYPES: tuple[str, ...] = (
     EVENT_LOGIN_SUCCEEDED,
@@ -164,6 +168,7 @@ EVENT_TYPES: tuple[str, ...] = (
     EVENT_PASSWORD_RESET_REQUESTED,
     EVENT_PASSWORD_RESET_COMPLETED,
     EVENT_PASSWORD_RESET_BY_OPERATOR,
+    EVENT_POLICY_GNEWS_MODE_SET,
 )
 
 # `runtime_settings` key holding the last purge moment, so retention runs at most

@@ -5264,6 +5264,7 @@ function fillSecurityFilters() {
     "password_reset_requested",
     "password_reset_completed",
     "password_reset_by_operator",
+    "policy_gnews_mode_set",
   ];
   const selectedType = securityEventTypeSelect.value;
   const selectedOutcome = securityOutcomeSelect.value;

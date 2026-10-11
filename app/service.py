@@ -48,6 +48,7 @@ from app.dedup import (
 from app.digest_desk import DigestDesk
 from app.discovery.job import DiscoveryJob
 from app.discovery.policy.freshness import RegisterFreshness
+from app.discovery.policy.gnews import GnewsGuard
 from app.draft_desk import DraftDesk
 from app.draft_store import DraftStore
 from app.edition import AI_EDITION
@@ -252,6 +253,9 @@ class AINewsService:
         # gates (I-D11), and the fourth background job that keeps them.
         self.register_freshness = RegisterFreshness(db)
         self.discovery_job = DiscoveryJob(self)
+        # The gates of the topic policy on the GNews query of a v1 day
+        # (step DS-1.4, decision R-D19), in the mode the operator set.
+        self.gnews_guard = GnewsGuard(db, self.register_freshness)
         # Covers: the bytes, their binding to a draft or a digest, the history.
         self.covers = CoverStore(settings, db, generator, default_topic=self.resolve_topic_for_date)
         # The Sunday digest: built from the week's public posts, moderated, edited.
@@ -973,11 +977,20 @@ class AINewsService:
         report_stage(STAGE_SOURCES)
         rss_items = self.sources.fetch_rss(self.settings.rss_urls)
         source_warnings = list(self.sources.fetch_warnings)
-        gnews_items = self.sources.fetch_gnews(
-            self.settings.gnews_api_key,
+        # Gates Q3(a)-(d) and Q6 of the topic policy (step DS-1.4, R-D19): in
+        # `log` the query leaves as it always did and the decision is
+        # journaled; in `enforce` a blocked one does not leave at all.
+        gnews_items, gnews_warnings = self.gnews_guard.fetch(
+            owner=owner_account_id or self.admin_account_id or "",
+            topic=topic,
             query=gnews_query,
+            send=self._send_gnews,
+            # `SourceClient.fetch_gnews` asks GNews with a key or with the
+            # real provider, and reads its offline corpus otherwise.
+            external=bool(self.settings.gnews_api_key) or self.settings.source_provider == "real",
+            params={"lang": self.settings.gnews_language, "max": self.settings.gnews_max_items},
         )
-        source_warnings.extend(self.sources.fetch_warnings)
+        source_warnings.extend(gnews_warnings)
         return self.ingest_and_prepare(
             rss_items + gnews_items,
             scheduled_post_date=scheduled_post_date,
@@ -990,6 +1003,12 @@ class AINewsService:
             extra_metadata=extra_metadata,
             fallback_image_url=fallback_image_url,
         )
+
+    def _send_gnews(self, query: str) -> tuple[list[RawNewsItem], list[str]]:
+        """One GNews query, as the day of v1 has always sent it: its items and the client's warnings."""
+
+        items = self.sources.fetch_gnews(self.settings.gnews_api_key, query=query)
+        return items, list(self.sources.fetch_warnings)
 
     @generating
     def ingest_and_prepare(
