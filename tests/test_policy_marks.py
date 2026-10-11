@@ -348,6 +348,54 @@ def test_a_name_is_found_in_its_forms_and_marked_in_the_wording_of_07(text: str,
     assert policy_marks([text], language="ru") == expected
 
 
+# The spellings the first list missed (review of part 3 of wave 0, DS-0.11b),
+# and the words next to them that stay unmarked. A missing footnote is the
+# offence and one too many costs a line (`07` §1.2, principle 1).
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # «Мета» in capitals and in any case as a word of its own.
+        ("МЕТА представила новую модель", (META_RU,)),
+        ("Акции МЕТЫ выросли", (META_RU,)),
+        ("компания мета запустила ассистента", (META_RU,)),
+        # Another transliteration, and the assistant's name written as one word.
+        ("Мэта представила очки", (META_RU,)),
+        ("Очки от Мэты", (META_RU,)),
+        ("MetaAI отвечает в мессенджере", (META_RU,)),
+        ("Ассистент metaai", (META_RU,)),
+        # Words made of the networks' names, and «Инста».
+        ("Инстаграмный блогер", (META_RU,)),
+        ("инстаграмные фильтры", (META_RU,)),
+        ("Фейсбучный пост", (META_RU,)),
+        ("фэйсбучная группа", (META_RU,)),
+        ("Фото в Инсте", (META_RU,)),
+        ("Подписчики Инсты", (META_RU,)),
+        # The abbreviation inside a word.
+        ("антиЛГБТ", (LGBT_RU,)),
+        ("antiLGBT", (LGBT_RU,)),
+        # A capital before a hyphen is the name's, as «Meta-» is: «Мета-анализ»
+        # opening a sentence gets a footnote too many -- a line, not an offence.
+        ("Мета-анализ 40 исследований", (META_RU,)),
+        # What merely begins with the name, and the lower-case prefix «мета-»:
+        # «метаданные» and «метавселенная» are not the company.
+        ("Метаданные модели", ()),
+        ("МЕТАДАННЫЕ", ()),
+        ("метаданные и метавселенная", ()),
+        ("Метавселенная", ()),
+        ("мета-анализ и мета-обучение", ()),
+        ("Метаболизм и метан", ()),
+        ("Мэтр и Мэтью", ()),
+        ("Институт, инстанция и инсталляция", ()),
+    ],
+)
+def test_the_spellings_the_review_found_are_marked_and_their_neighbours_are_not(
+    text: str, expected: tuple
+) -> None:
+    from app.policy_marks import policy_marks
+
+    assert policy_marks([text], language="ru") == expected
+
+
 def test_the_english_edition_carries_the_english_wording() -> None:
     from app.policy_marks import policy_marks
 
@@ -366,7 +414,7 @@ def test_the_list_moves_together_with_its_version() -> None:
 
     data = json.dumps([asdict(entry) for entry in MARKED_ORGANISATIONS], ensure_ascii=False, sort_keys=True)
     assert (POLICY_MARKS_VERSION, hashlib.sha256(data.encode("utf-8")).hexdigest()) == (
-        1, "80f299059c2e3339a9dc7310891714cf6bbc581deff87ddbbd2cfc59292b1ab3",
+        2, "158516676dbd6799e935e6177a1b15c1b4828d38c44e1fc695d0e2ab5ffa3488",
     )
     # The wording is the one every copy carries.
     assert [(entry.key, entry.mark_ru, entry.mark_en) for entry in MARKED_ORGANISATIONS] == [

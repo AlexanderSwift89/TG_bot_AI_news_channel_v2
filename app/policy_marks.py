@@ -31,12 +31,18 @@ comes back for as long as the text names the organisation. A message already
 in a MAX channel stays as it went out (Ju-10).
 
 How a name is found. The names of `07` §6 with their aliases, Russian cases
-and transliteration ("Meta", "Мета", "компании Meta", "Фейсбук"), and a source
-link by its domain, a subdomain included. The rule is the worst case (`07`
-§1.2, principle 1): a footnote too many costs a line, a missing one is the
-offence. So "ЛГБТ" and "LGBT" in any spelling count as the movement, and
-"Meta" counts even before a hyphen; only the lower-case "meta-" of
-"meta-analysis" and the words that merely begin with it do not.
+and transliteration ("Meta", "Мета", "Мэта", "компании Meta", "Фейсбук",
+"Инста"), the words made of a network's name ("инстаграмный", "фейсбучный"),
+and a source link by its domain, a subdomain included. The rule is the worst
+case (`07` §1.2, principle 1): a footnote too many costs a line, a missing one
+is the offence. So "ЛГБТ" and "LGBT" count in any spelling, inside a word too
+("антиЛГБТ"); "Мета" counts in any case, and with a capital even before a
+hyphen, as "Meta" does -- "Мета-анализ" opening a sentence gets a footnote
+too many. Only the lower-case prefix of "мета-анализ" and "meta-learning" and
+the words that merely begin with the name ("метаданные", "метавселенная",
+"Metaculus") do not. The spellings of the review of part 3 of wave 0 --
+"МЕТА", "Мэта", "MetaAI", "инстаграмный", "Инсте", "антиЛГБТ" -- are in
+`tests/test_policy_marks.py`.
 """
 
 from __future__ import annotations
@@ -47,7 +53,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 # Moves with any change of `MARKED_ORGANISATIONS`: a wording, a name, a domain.
-POLICY_MARKS_VERSION = 1
+POLICY_MARKS_VERSION = 2
 
 LANGUAGES = ("ru", "en")
 
@@ -84,12 +90,22 @@ MARKED_ORGANISATIONS: tuple[MarkedOrganisation, ...] = (
             "Meta — the company's activities in operating the Facebook and Instagram "
             "social networks are banned in Russia as extremist"
         ),
-        names=(r"Meta", r"META", r"Мет(?:а|ы|е|у|ой|ою)"),
+        # «Мета» with a capital, or in capitals, counts even before a hyphen:
+        # «Мета-анализ» opening a sentence gets a footnote too many, a line.
+        names=(r"Meta", r"META", r"Мет(?:а|ы|е|у|ой|ою)", r"МЕТ(?:А|Ы|Е|У|ОЙ|ОЮ)"),
         names_any_case=(
-            r"facebook",
-            r"ф[еэ]йсбук(?:а|у|ом|е)?",
-            r"instagram",
-            r"инстаграмм?(?:а|у|ом|е)?",
+            # Any other case too, as a word of its own; the lower-case «мета-»
+            # before a hyphen is the prefix of «мета-анализ», «мета-обучение».
+            r"мет(?:а|ы|е|у|ой|ою)(?![-\u2010\u2011]\w)",
+            r"мэт(?:а|ы|е|у|ой|ою)",
+            r"meta\s?ai",
+            # The networks with every word made of their names: «инстаграмный»,
+            # «фейсбучный», «Facebook’а»; and «Инста» in its cases.
+            r"facebook\w*",
+            r"ф[еэ]йсбу[кч]\w*",
+            r"instagram\w*",
+            r"инстаграм\w*",
+            r"инст(?:[аеуы]|ой)",
         ),
         domains=("meta.com", "meta.ai", "facebook.com", "fb.com", "fb.me", "instagram.com", "instagr.am"),
     ),
@@ -103,9 +119,9 @@ MARKED_ORGANISATIONS: tuple[MarkedOrganisation, ...] = (
         ),
         mark_en="International LGBT public movement — banned in Russia as extremist",
         names=(),
-        # The abbreviation in any spelling -- "ЛГБТ-сообщество", "LGBTQ+" --
-        # and with it the full name of the movement.
-        names_any_case=(r"ЛГБТ\w*", r"LGBT\w*"),
+        # The abbreviation in any spelling and inside a word -- "ЛГБТ-сообщество",
+        # "LGBTQ+", "антиЛГБТ" -- and with it the full name of the movement.
+        names_any_case=(r"\w*ЛГБТ\w*", r"\w*LGBT\w*"),
     ),
 )
 
