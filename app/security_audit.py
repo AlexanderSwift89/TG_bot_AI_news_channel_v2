@@ -83,6 +83,12 @@ EVENT_SURFACE_RETRACTED = "surface_retracted"
 # `surface_id` (and the switch), never the token.
 EVENT_SHOWCASE_UPDATED = "showcase_updated"
 EVENT_SHOWCASE_ROTATED = "showcase_rotated"
+# A rubric of v1 saved before the topic policy checked it, now found forbidden
+# by its dictionaries: suspended, and the administrator told (clarification
+# U-4 of the stage 2 registry; `app/discovery/policy/topic_level.py`). Kept out
+# of `EVENT_TYPES` like the showcase events; the payload names the owner's
+# rubric by its slug and the category, never its words.
+EVENT_TOPIC_SUSPENDED = "topic_suspended"
 EVENT_REGISTRATION_CONFIRMED = "registration_confirmed"
 EVENT_ACCESS_REQUESTED = "access_requested"
 EVENT_ACCESS_GRANTED = "access_granted"

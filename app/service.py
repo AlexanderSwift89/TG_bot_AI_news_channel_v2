@@ -49,6 +49,7 @@ from app.digest_desk import DigestDesk
 from app.discovery.job import DiscoveryJob
 from app.discovery.policy.freshness import RegisterFreshness
 from app.discovery.policy.gnews import GnewsGuard
+from app.discovery.policy.topic_level import TOPIC_SUSPENDED_DETAIL, TopicLevel, suspended_detail
 from app.draft_desk import DraftDesk
 from app.draft_store import DraftStore
 from app.edition import AI_EDITION
@@ -256,6 +257,13 @@ class AINewsService:
         # The gates of the topic policy on the GNews query of a v1 day
         # (step DS-1.4, decision R-D19), in the mode the operator set.
         self.gnews_guard = GnewsGuard(db, self.register_freshness)
+        # Level T of the topic policy (step DS-1.5): the dictionaries over the
+        # rubrics of v1 -- each save of a plan, each day's rubric, the pass
+        # below -- and the two votes over a topic of v2. No network here; its
+        # transport and the freshness of the registers are wired in by steps
+        # DS-1.4 and DS-1.3b, and until then it sends nothing and treats every
+        # register as stale.
+        self.topic_level = TopicLevel(self)
         # Covers: the bytes, their binding to a draft or a digest, the history.
         self.covers = CoverStore(settings, db, generator, default_topic=self.resolve_topic_for_date)
         # The Sunday digest: built from the week's public posts, moderated, edited.
@@ -289,6 +297,10 @@ class AINewsService:
         self._bootstrap_moderator_account()
         self._adopt_ownerless_material()
         self._seed_moderator_topic_plans()
+        # Every plan in force through the dictionaries of the topic policy: a
+        # rubric saved before they checked it, and found forbidden now, is
+        # journalled and reported once (clarification U-4).
+        self.topic_level.run_plan_pass()
         # The administrator's settings are what the generator starts with, as
         # before. Every generation re-applies its own owner's (`owner_generation`),
         # so this is the state of an idle process rather than a promise.
@@ -467,6 +479,11 @@ class AINewsService:
             # name the rubric of the day until a brief gives them a niche
             # (step DS-0.7b, clarification У-5).
             edition=AI_EDITION if owner_account_id in (None, self.admin_account_id) else None,
+            # Every rubric a save adds or changes passes the dictionaries of the
+            # topic policy first; a forbidden one refuses the save (U-4).
+            plan_check=lambda plan, previous, actor: self.topic_level.check_plan(
+                owner_account_id, plan, previous, actor=actor
+            ),
         )
         editorial.load()
         return editorial
@@ -606,6 +623,13 @@ class AINewsService:
             if editorial.plan.topics or (
                 owner != self.admin_account_id and not editorial.daily_schedule_enabled
             ):
+                return None
+        if error is not None and error.startswith(TOPIC_SUSPENDED_DETAIL):
+            # The same for a suspended rubric: history as soon as today's
+            # rubric of the plan may run -- edited, replaced in the schedule,
+            # or allowed by a new policy version (clarification U-4).
+            today = datetime.now(tz=ZoneInfo(self.settings.timezone)).date().isoformat()
+            if self.topic_level.suspension(owner, self.resolve_topic_for_date(today, owner)) is None:
                 return None
         return error
 
@@ -973,6 +997,9 @@ class AINewsService:
         # First: an empty plan asks no source for anything.
         self._require_topics(owner_account_id)
         topic = self.resolve_topic_for_date(scheduled_post_date, owner_account_id)
+        # Nor does a rubric the topic policy suspended: neither the feeds nor
+        # GNews hear of it (clarification U-4, I-D4).
+        self.topic_level.refuse_if_suspended(owner_account_id, topic)
         gnews_query = self._build_gnews_query_for_topic(topic, owner_account_id)
         report_stage(STAGE_SOURCES)
         rss_items = self.sources.fetch_rss(self.settings.rss_urls)
@@ -1444,6 +1471,16 @@ class AINewsService:
                     self._pipeline_errors[owner] = EMPTY_PLAN_DETAIL
                     result["action"] = "no_topics"
                     return result
+                topic = self.resolve_topic_for_date(today.isoformat(), owner)
+                suspension = self.topic_level.suspension(owner, topic)
+                if suspension is not None:
+                    # The day's rubric is one the topic policy suspended: the
+                    # same answer as an empty plan -- said on this desk, the
+                    # pass's generation left to the next owner, no source asked
+                    # (clarification U-4).
+                    self._pipeline_errors[owner] = suspended_detail(topic, suspension.primary)
+                    result["action"] = "topic_suspended"
+                    return result
                 if not allow_generation:
                     # Somebody else's day is being generated on this pass.
                     result["action"] = "daily_generation_deferred"
@@ -1572,6 +1609,9 @@ class AINewsService:
             if not (allow_skipped_day and decision.allows_manual_post):
                 raise ValueError(f"daily post is not scheduled for {post_date}")
             manual_day = True
+        # A rubric the topic policy suspended is refused here as well, before
+        # the budget, the job and the sources (clarification U-4).
+        self.topic_level.refuse_if_suspended(owner, self.resolve_topic_for_date(post_date, owner))
         previous_draft_id = self._existing_daily_draft(post_date, owner)
         with self.owner_generation(owner), job_progress(
             self.jobs, "generate", post_date, STAGES_GENERATE,

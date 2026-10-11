@@ -75,6 +75,11 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
     # spent month: the request is fine, and the answer changes once topics are
     # saved.
     (lambda d: d.startswith("topic plan is empty"), status.HTTP_409_CONFLICT, "topic_plan_empty"),
+    # The day's rubric falls under a forbidden category of the topic policy
+    # (`TOPIC_SUSPENDED_DETAIL`, `app/discovery/policy/topic_level.py`): no day
+    # is prepared for it. A conflict, like the empty plan: the request is fine,
+    # and the answer changes once the rubric is edited or replaced.
+    (lambda d: d.startswith("topic is suspended by the topic policy"), status.HTTP_409_CONFLICT, "topic_suspended"),
     # "Everybody" is a listing notion: a card, a save or an action belongs to one
     # owner, and `?owner=all` names none of them. Every such refusal ends the
     # same way, so one rule covers the settings, a budget and a surface.

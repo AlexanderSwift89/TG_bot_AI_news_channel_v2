@@ -9,6 +9,7 @@ restart; the `.env` value is only the seed a reset returns to.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.api.auth import moderator_auth
@@ -18,8 +19,16 @@ from app.api.owner_scope import MODERATOR_SCOPE, SIGNED_SCOPE, OwnerScope
 from app.config import Settings
 from app.content_generation import generated_by_label, provider_label
 from app.dedup import MAX_RU_PERCENT, MIN_RU_PERCENT
+from app.discovery.policy.topic_level import TopicRefused
 from app.generation_models import merged_catalogue
 from app.service import AINewsService
+
+# A rubric the topic policy refuses (step DS-1.5, clarification U-4): the plan
+# is not saved. The code is the contract; `detail` is the moderator's sentence
+# in Russian, as every other refusal of a plan is, and `refusal` carries the
+# category, its reason in both languages and the number of the decision for the
+# console of step 1.8 -- never the words of the rubric (POL-02).
+CODE_TOPIC_REFUSED = "topic_refused"
 
 # Tier 2 of narrowing the operations token (registry N-12): an editorial
 # decision that changes what the site shows -- and the desk's own settings --
@@ -362,16 +371,21 @@ def moderation_topics(
 ) -> dict[str, object]:
     return service.editorial_for(owner_of(scope)).topic_plan()
 
-@router.post("/api/moderation/topics")
+@router.post("/api/moderation/topics", response_model=None)
 def moderation_topics_update(
     payload: TopicPlanRequest,
     scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
-) -> dict[str, object]:
+) -> dict[str, object] | JSONResponse:
     try:
         result = service.editorial_for(owner_of(scope)).update_topic_plan(
             payload.model_dump(),
             actor=scope.auth.audit_actor,
+        )
+    except TopicRefused as exc:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            content={"detail": str(exc), "code": CODE_TOPIC_REFUSED, "refusal": exc.public()},
         )
     except ValueError as exc:
         # Every rejection from `validate_plan_payload()` is a fault in the

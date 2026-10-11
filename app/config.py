@@ -144,6 +144,27 @@ class Settings(BaseSettings):
     # hours -- keeps the policy closed (I-D11): no search of v2, no GNews query
     # in `enforce`, no topic verdict "allowed".
     policy_sync_enabled: bool = False
+    # The switches of Discovery v2 (docs/discovery/stage2/plan.md §2.4), off in
+    # code. `discovery_enabled` lets v2 work at all: the brief, the votes of the
+    # topic policy, and later the catalogue and the runs. `discovery_live_enabled`
+    # lets a stored `live` of anybody but the administrator act as `live`; until
+    # then it acts as `shadow` (decision R-D27: not before the lawyer answers).
+    # The administrator's switch of new paid steps lives in the database, not
+    # here: it is flipped without a deploy (`app/discovery/modes.py`).
+    discovery_enabled: bool = False
+    discovery_live_enabled: bool = False
+    # Alice AI LLM Flash, the second voice of the topic policy (level T, step
+    # DS-1.5): Yandex AI Studio, OpenAI-compatible chat completions. The address
+    # is the one the provider's own SDK (yandex-ai-studio-sdk) sends them to; the
+    # key is the service account's the owner issues for Discovery (decision
+    # R-D37), with its folder. The model id could not be read in any documentation
+    # this service reaches -- the pages answer a robot with a captcha -- so it is a
+    # setting, and a wrong id is an edit of `.env`; the ledger prices it by the
+    # bare id (`require_billing` refuses an id without a rate before the network).
+    discovery_yandex_api_key: str = ""
+    discovery_yandex_folder_id: str = ""
+    discovery_alice_url: str = "https://llm.api.cloud.yandex.net/v1/chat/completions"
+    discovery_alice_model: str = "aliceai-llm-flash"
     gigachat_api_key: str = ""
     # Since 2026-07-17 Sber's target address for every client is api.giga.chat;
     # the old gigachat.devices.sberbank.ru keeps serving earlier connections
@@ -448,6 +469,20 @@ class Settings(BaseSettings):
                 "or '-', 1 to 64 characters"
             )
         return model
+
+    @field_validator("discovery_alice_model")
+    @classmethod
+    def validate_discovery_alice_model(cls, value: str) -> str:
+        # The model of a URI `gpt://<folder>/<model>[/<branch>]`: the same shape
+        # as any model id, and AI Studio's branch (`latest`, `rc`) when one is
+        # named. The folder is not written here -- it is the folder setting's.
+        model, _, branch = value.strip().partition("/")
+        if not MODEL_ID_PATTERN.match(model) or (branch and not branch.isalnum()) or len(branch) > 16:
+            raise ValueError(
+                "discovery_alice_model must be a model id, optionally with a branch: "
+                "'aliceai-llm-flash' or 'aliceai-llm-flash/latest'"
+            )
+        return value.strip()
 
     @field_validator("moderator_password_hash")
     @classmethod

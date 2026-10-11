@@ -25,6 +25,7 @@ from __future__ import annotations
 from app.prompts.author import POST_SUMMARY, POST_SUMMARY_EMPTY, WEEKLY_DIGEST
 from app.prompts.channel import DZEN_ADAPT, MESSENGER_ADAPT, MESSENGER_REVIEW, MESSENGER_REVISION
 from app.prompts.cover import IMAGE_PROMPT, LOCAL_COVER
+from app.prompts.policy import POLICY_VERDICT
 from app.prompts.review import EDITORIAL_REVIEW, EDITORIAL_REVISION, FACT_CHECK, MODERATOR_REVISION
 from app.prompts.selection import TOPIC_SELECTION, TOPIC_SELECTION_LOCAL
 from app.prompts.spec import PromptSpec
@@ -50,6 +51,7 @@ CATALOGUE: dict[str, PromptSpec] = {
         MESSENGER_REVISION,
         IMAGE_PROMPT,
         LOCAL_COVER,
+        POLICY_VERDICT,
     )
 }
 
@@ -65,6 +67,7 @@ __all__ = [
     "MESSENGER_REVIEW",
     "MESSENGER_REVISION",
     "MODERATOR_REVISION",
+    "POLICY_VERDICT",
     "POST_SUMMARY",
     "POST_SUMMARY_EMPTY",
     "SOURCE_TITLES",

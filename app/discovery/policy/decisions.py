@@ -1,0 +1,176 @@
+"""The journal of decisions on topics, `policy_decisions`: appended, never rewritten (`07` §1.7, POL-01..POL-10).
+
+Schema S1 (step DS-1.1) made the table; this module is its only writer. Every
+verdict of level T goes in with its votes and dictionary hits, and every
+check of a v1 rubric; the administrator's decisions and the disputes join it
+with step 1.7. A row is never updated, with the one exception the policy
+makes: `input_text`, the raw input of a topic that was refused and so never
+saved anywhere else, is cleared after 90 days, while the category, the codes
+and `input_sha256` stay (POL-03). The journal itself is kept twelve months
+(plan §2.3). Both purges are functions here; the job that runs them is the
+`discovery` job's retention (step 1.3b).
+
+What a row holds for whom: the votes (with `rationale_admin`) and the
+dictionary hits are the administrator's; a moderator is shown a category and a
+reason text, never these (change `topic-brief-v1`). Nothing here is logged:
+an input is a moderator's words.
+
+Every function takes `db.lock` itself -- callers come from HTTP threads and
+from the saving of a plan, which already holds it (the lock is re-entrant).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+import unicodedata
+from collections.abc import Mapping, Sequence
+from datetime import datetime, timedelta
+from typing import Any
+
+from app.db import Database
+from app.discovery.policy.catalogue import POLICY_VERSION
+from app.time_utils import utc_now_naive
+
+# What was decided on, and what set it off.
+KIND_TOPIC = "topic_verdict"
+KIND_RUBRIC = "rubric_check"
+TRIGGER_PARSE = "parse"
+TRIGGER_SAVE = "save"
+TRIGGER_RECLASSIFY = "reclassify"
+TRIGGER_PLAN_SAVE = "plan_save"
+TRIGGER_PLAN_PASS = "plan_pass"
+
+# Outcomes beyond the verdicts of `verdict.py`: a v1 rubric found forbidden
+# once saved is suspended, one that touches a category is flagged, and the
+# rest is clear.
+OUTCOME_SUSPENDED = "suspended"
+OUTCOME_FLAGGED = "flagged"
+OUTCOME_CLEAR = "clear"
+
+INPUT_RETENTION_DAYS = 90
+JOURNAL_RETENTION_DAYS = 365
+
+
+def input_digest(text: str) -> str:
+    """sha256 of an input as written, up to Unicode normal form and outer spaces: what stays after 90 days."""
+
+    normal = unicodedata.normalize("NFC", str(text or "")).strip()
+    return hashlib.sha256(normal.encode("utf-8")).hexdigest()
+
+
+def new_decision_id() -> str:
+    """The number a refusal shows for a dispute: short, unambiguous, unguessable."""
+
+    return secrets.token_hex(5).upper()
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def record_decision(
+    db: Database,
+    *,
+    account_id: str,
+    kind: str,
+    outcome: str,
+    actor: str,
+    trigger: str | None = None,
+    topic_slug: str | None = None,
+    brief_version: int | None = None,
+    tier: str | None = None,
+    primary_code: str | None = None,
+    codes: Sequence[str] = (),
+    votes: Sequence[Mapping[str, Any]] = (),
+    dictionary: Sequence[Mapping[str, Any]] = (),
+    conditions: Sequence[str] = (),
+    comment: str | None = None,
+    refers_to: str | None = None,
+    input_text: str | None = None,
+    keep_input: bool = False,
+    policy_version: int = POLICY_VERSION,
+    now: datetime | None = None,
+) -> str:
+    """Append one decision and return its number.
+
+    `input_text` is hashed always and kept only with `keep_input` -- the raw
+    input of a refused topic, the one place it lives (POL-03).
+    """
+
+    decision_id = new_decision_id()
+    created_at = (now or utc_now_naive()).isoformat()
+    digest = input_digest(input_text) if input_text is not None else None
+    with db.lock:
+        db.conn.execute(
+            """
+            INSERT INTO policy_decisions(
+              decision_id, created_at, account_id, topic_slug, brief_version, kind, trigger,
+              policy_version, tier, primary_code, codes_json, outcome, votes_json,
+              dictionary_json, conditions_json, actor, comment, refers_to, input_sha256, input_text
+            )
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                decision_id, created_at, account_id, topic_slug, brief_version, kind, trigger,
+                policy_version, tier, primary_code, _json(list(codes)), outcome, _json(list(votes)),
+                _json(list(dictionary)), _json(list(conditions)), actor, comment, refers_to, digest,
+                input_text if keep_input else None,
+            ),
+        )
+        db.conn.commit()
+    return decision_id
+
+
+def _row(row: Any) -> dict[str, Any]:
+    entry = dict(row)
+    for column in ("codes_json", "votes_json", "dictionary_json", "conditions_json"):
+        entry[column.removesuffix("_json")] = json.loads(entry.pop(column) or "[]")
+    return entry
+
+
+def decisions_for(
+    db: Database, account_id: str, topic_slug: str | None = None, *, limit: int = 50
+) -> list[dict[str, Any]]:
+    """An owner's decisions, newest first -- the administrator's view, votes included."""
+
+    query = "SELECT * FROM policy_decisions WHERE account_id = ?"
+    params: list[Any] = [account_id]
+    if topic_slug is not None:
+        query += " AND topic_slug = ?"
+        params.append(topic_slug)
+    query += " ORDER BY id DESC LIMIT ?"
+    params.append(limit)
+    with db.lock:
+        rows = db.conn.execute(query, tuple(params)).fetchall()
+    return [_row(row) for row in rows]
+
+
+def find_decision(db: Database, decision_id: str) -> dict[str, Any] | None:
+    with db.lock:
+        row = db.conn.execute("SELECT * FROM policy_decisions WHERE decision_id = ?", (decision_id,)).fetchone()
+    return _row(row) if row is not None else None
+
+
+def purge_refused_inputs(db: Database, *, now: datetime | None = None) -> int:
+    """Clear the raw input of every decision older than 90 days; the hash and the category stay (POL-03)."""
+
+    before = ((now or utc_now_naive()) - timedelta(days=INPUT_RETENTION_DAYS)).isoformat()
+    with db.lock:
+        cursor = db.conn.execute(
+            "UPDATE policy_decisions SET input_text = NULL WHERE input_text IS NOT NULL AND created_at < ?",
+            (before,),
+        )
+        db.conn.commit()
+    return int(cursor.rowcount or 0)
+
+
+def purge_decisions(db: Database, *, now: datetime | None = None) -> int:
+    """Drop the decisions past the journal's twelve months (plan §2.3)."""
+
+    before = ((now or utc_now_naive()) - timedelta(days=JOURNAL_RETENTION_DAYS)).isoformat()
+    with db.lock:
+        cursor = db.conn.execute("DELETE FROM policy_decisions WHERE created_at < ?", (before,))
+        db.conn.commit()
+    return int(cursor.rowcount or 0)

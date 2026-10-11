@@ -17,6 +17,7 @@ from app.calendar_logic import digest_window_dates, draft_generation_time
 from app.config import Settings
 from app.content_generation import digest_headline, generated_by_label
 from app.dedup import source_link_language
+from app.discovery.policy.topic_level import TOPIC_SUSPENDED_DETAIL
 from app.material import ENTITY_DIGEST, ENTITY_POST, parse_editorial_review, parse_metadata, parse_prompt_logs
 from app.policy_marks import material_marks, with_marks
 from app.service import AINewsService
@@ -46,12 +47,13 @@ def _scheduler_stage(last_error: str | None, idle: dict[str, str]) -> dict[str, 
     A plan with no topics is a state of the owner's settings rather than a
     failed run, so it waits like a desk before its window instead of turning
     red (`moderator-empty-topic-plan-v1`; red is for failures,
-    `docs/design/material-guide.ru.md`, rule 2).
+    `docs/design/material-guide.ru.md`, rule 2). So is a day whose rubric the
+    topic policy suspended: a decision, not a breakage (`12` K9).
     """
 
     if not last_error:
         return idle
-    if last_error.startswith(EMPTY_PLAN_DETAIL):
+    if last_error.startswith((EMPTY_PLAN_DETAIL, TOPIC_SUSPENDED_DETAIL)):
         return {"name": "scheduler", "status": "pending", "result": last_error}
     return {"name": "scheduler", "status": "failed", "result": f"last generation failed: {last_error}"}
 

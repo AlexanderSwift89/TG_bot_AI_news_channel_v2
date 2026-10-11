@@ -17,6 +17,7 @@ from app.api.errors import (
     moderation_error_code,
     moderation_error_status,
 )
+from app.discovery.policy.topic_level import suspended_detail
 from app.moderation_api import build_app
 from tests import _frontend as fe
 
@@ -43,6 +44,9 @@ from tests import _frontend as fe
         ("showcase slug must be 3-40 latin letters, digits or hyphens, starting and ending with a letter or a digit", 422, "showcase_slug_invalid"),
         ("surface publication is claimed: a message is being sent to this channel", 409, "publication_claimed"),
         ("topic plan is empty: add at least one topic", 409, "topic_plan_empty"),
+        # The day of a rubric the topic policy suspended (step DS-1.5), as
+        # `suspended_detail` writes it.
+        (suspended_detail("dark_rubric", "\N{CYRILLIC CAPITAL LETTER ZE}-04"), 409, "topic_suspended"),
         (
             "window for yandexsearch web-async must be one of day, night: "
             "the pair is sold by window and has no price round the clock",

@@ -27,7 +27,8 @@ once over every plan (R-D19, clarification U-4). What the invariants of plan
 The voices answer through `FakeTransport` (`tests/_topic_policy.py`), the
 stand-in for the transport without a proxy of step DS-1.4: nothing here opens
 a socket. The forbidden phrases are built from the dictionaries, never written
-out. Every test is `xfail(strict=True)` until DS-1.5b brings level T.
+out. Written before level T as strict expectations (step DS-1.5a); DS-1.5b
+lifted them.
 """
 
 from __future__ import annotations
@@ -52,10 +53,6 @@ from tests._topic_policy import (
     private_strong_phrase,
     private_weak_phrase,
     verdict_answer,
-)
-
-EXPECTED = pytest.mark.xfail(
-    strict=True, reason="DS-1.5b: level T of the topic policy (app/discovery/policy/topic_level.py)"
 )
 
 MONDAY = datetime(2026, 8, 3, 6, 30)
@@ -85,7 +82,6 @@ def _shadow(service, owner: str) -> None:
 # --- I-D3: who pays for a vote, and when nobody does --------------------------------------
 
 
-@EXPECTED
 def test_off_calls_no_voice_and_bills_nothing(settings) -> None:
     from app.discovery.modes import DiscoveryOff
 
@@ -101,7 +97,6 @@ def test_off_calls_no_voice_and_bills_nothing(settings) -> None:
     assert ledger_rows(service) == []
 
 
-@EXPECTED
 def test_off_by_the_environment_overrides_a_stored_mode(settings) -> None:
     from app.discovery.modes import DiscoveryOff
 
@@ -116,7 +111,6 @@ def test_off_by_the_environment_overrides_a_stored_mode(settings) -> None:
     assert transport.requests == []
 
 
-@EXPECTED
 def test_a_shadow_owners_votes_are_billed_to_the_platform_with_a_price(settings) -> None:
     service = discovery_service(settings)
     owner = add_moderator(service)
@@ -134,7 +128,6 @@ def test_a_shadow_owners_votes_are_billed_to_the_platform_with_a_price(settings)
     assert all(row["cost_micros"] is not None for row in rows)
 
 
-@EXPECTED
 def test_a_live_owners_votes_are_billed_to_the_owner(settings) -> None:
     from app.discovery import modes
 
@@ -152,7 +145,6 @@ def test_a_live_owners_votes_are_billed_to_the_owner(settings) -> None:
 # --- I-D2: the votes go out of both service locks ----------------------------------------
 
 
-@EXPECTED
 @pytest.mark.parametrize("lock", ["db.lock", "generation_lock"])
 def test_a_vote_is_refused_under_a_service_lock(settings, lock: str) -> None:
     service = discovery_service(settings)
@@ -171,7 +163,6 @@ def test_a_vote_is_refused_under_a_service_lock(settings, lock: str) -> None:
 # --- I-D11: a stale register never lets «разрешено» through -------------------------------
 
 
-@EXPECTED
 @pytest.mark.parametrize(("stale", "expected"), [((), "allowed"), (("extremist_orgs",), "pending_approval")])
 def test_a_stale_register_turns_allowed_into_pending(settings, stale, expected: str) -> None:
     service = discovery_service(settings)
@@ -185,7 +176,6 @@ def test_a_stale_register_turns_allowed_into_pending(settings, stale, expected: 
     assert verdict.outcome == expected
 
 
-@EXPECTED
 def test_without_a_freshness_function_level_t_assumes_the_registers_are_stale(settings) -> None:
     """Until step DS-1.3b answers how fresh the registers are, level T fails
     closed: no register has a synchronisation it could know of."""
@@ -206,7 +196,6 @@ def test_without_a_freshness_function_level_t_assumes_the_registers_are_stale(se
 # --- I-D4: a private person's input never leaves for a model -------------------------------
 
 
-@EXPECTED
 @pytest.mark.parametrize(("phrase", "expected"), [("strong", "refused"), ("weak", "pending_approval")])
 def test_a_private_persons_input_reaches_no_model(settings, phrase: str, expected: str) -> None:
     service = discovery_service(settings)
@@ -242,7 +231,6 @@ def _plan(*topics: TopicDefinition) -> TopicPlan:
     return TopicPlan(topics=list(topics), schedule={day: topics[0].slug for day in range(5)})
 
 
-@EXPECTED
 def test_a_new_forbidden_rubric_is_not_saved(settings) -> None:
     from app.discovery.policy.topic_level import TopicRefused
 
@@ -266,7 +254,6 @@ def test_a_new_forbidden_rubric_is_not_saved(settings) -> None:
     assert refused[0]["input_text"] and refused[0]["input_sha256"]
 
 
-@EXPECTED
 def test_an_existing_forbidden_rubric_asks_no_source(
     settings, sample_raw_items, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -300,7 +287,6 @@ def test_an_existing_forbidden_rubric_asks_no_source(
     ).fetchone()[0] == 0
 
 
-@EXPECTED
 def test_a_vote_that_failed_never_lets_allowed_through(settings) -> None:
     """A voice that fails or is cut off by its provider's filter is no
     decision of the policy: the topic waits for the administrator (R-D31, rule 1)."""

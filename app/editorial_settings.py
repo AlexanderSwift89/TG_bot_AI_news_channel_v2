@@ -22,6 +22,7 @@ and re-reads it, so the value in force is always the stored one.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from app.calendar_logic import draft_generation_time, normalize_publish_time
@@ -72,6 +73,10 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from app.content_generation import ContentGenerator
 
 logger = logging.getLogger(__name__)
+
+# What a topic plan passes before it is written: the plan, the plan in force,
+# who saves. It raises to refuse the save (the topic policy, step DS-1.5).
+PlanCheck = Callable[[TopicPlan, TopicPlan, "str | None"], None]
 
 # `runtime_settings` keys holding the moderator's provider selection.
 CONTENT_PROVIDER_SETTING_KEY = "content_provider"
@@ -132,6 +137,7 @@ class EditorialSettings:
         default_daily_schedule: bool = True,
         seed_topics_from_config: bool = True,
         edition: Edition | None = AI_EDITION,
+        plan_check: PlanCheck | None = None,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -151,6 +157,11 @@ class EditorialSettings:
         # (step DS-0.7b, clarification У-5). Not stored: the owner decides it,
         # not a setting a moderator edits.
         self._edition = edition
+        # The topic policy's check of a plan before it is written: the rubrics
+        # a save adds or changes pass the dictionaries, and a forbidden one
+        # refuses the save (step DS-1.5, clarification U-4). The owner's
+        # service gives it; a set built bare checks nothing.
+        self._plan_check = plan_check
         self._topic_plan: TopicPlan
         self._topic_plan_error: str | None = None
         # The provider selection as stored: `None` is "auto", i.e. `.env` decides.
@@ -753,6 +764,9 @@ class EditorialSettings:
         never rewrites what has already been published.
         """
         plan = validate_plan_payload(payload)
+        if self._plan_check is not None:
+            # Before the write: a refusal leaves the plan in force as it was.
+            self._plan_check(plan, self._topic_plan, actor)
         self.store.write(TOPIC_PLAN_SETTING_KEY, serialize_plan(plan), actor)
         self._apply_stored_topic_plan()
         return self.topic_plan()

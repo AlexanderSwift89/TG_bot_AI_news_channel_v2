@@ -183,6 +183,10 @@ STRUCTURED_CHAT_KINDS = frozenset(
         "source_titles_translation",
         "post_translation",
         "digest_translation",
+        # Discovery v2 (`app/discovery/llm_client.py`): a vote of the topic
+        # policy answers `policy_verdict.v1` and must not think its way past
+        # the schema or the 40 s (`docs/discovery/06-llm.md` §0).
+        "policy_check",
     }
 )
 CHAT_COMPLETION_TIMEOUT_SECONDS = 40
