@@ -46,6 +46,8 @@ from app.dedup import (
     unique_news_items,
 )
 from app.digest_desk import DigestDesk
+from app.discovery.job import DiscoveryJob
+from app.discovery.policy.freshness import RegisterFreshness
 from app.draft_desk import DraftDesk
 from app.draft_store import DraftStore
 from app.edition import AI_EDITION
@@ -245,6 +247,11 @@ class AINewsService:
         # were last synced, when the journal was last pruned, the exchange rate
         # a budget in roubles is measured with.
         self.runtime_settings = RuntimeSettingsStore(db)
+        # Discovery v2 (docs/discovery/stage2/plan.md §2.4): how fresh the
+        # policy's mandatory registers are, in memory for `/readyz` and the
+        # gates (I-D11), and the fourth background job that keeps them.
+        self.register_freshness = RegisterFreshness(db)
+        self.discovery_job = DiscoveryJob(self)
         # Covers: the bytes, their binding to a draft or a digest, the history.
         self.covers = CoverStore(settings, db, generator, default_topic=self.resolve_topic_for_date)
         # The Sunday digest: built from the week's public posts, moderated, edited.
@@ -612,6 +619,11 @@ class AINewsService:
         """The daily price check. Called from the scheduler loop, outside the tick."""
 
         return usage_rate_sync.check_if_due(self.db, self.settings, now=now, lock=self.db.lock)
+
+    def run_discovery_turn(self) -> dict[str, object]:
+        """One turn of the `discovery` job (`app/discovery/job.py`), on its own thread, outside both locks."""
+
+        return self.discovery_job.run_turn()
 
     def sync_usage_rates(self, *, actor: str) -> list[usage_rate_sync.RateCheck]:
         """The price check on demand, from the console."""

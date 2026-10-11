@@ -136,6 +136,14 @@ class Settings(BaseSettings):
     # id is `deepseek-flash` (docs/discovery/06-llm.md L9.4); the switch waits
     # until `raw_usage.model` on a backup copy shows what serves the old id.
     discovery_llm_model: str = "deepseek-v4-flash"
+    # The synchronisation of the topic policy's registers by the `discovery`
+    # job (step DS-1.3b of docs/discovery/stage2/plan.md, §2.4): the lists of
+    # the Ministry of Justice and the Bank of Russia's warning list, daily.
+    # Off in code, on with wave 1 after the counters act of schema S1. Off --
+    # or a mandatory register without a successful synchronisation for 72
+    # hours -- keeps the policy closed (I-D11): no search of v2, no GNews query
+    # in `enforce`, no topic verdict "allowed".
+    policy_sync_enabled: bool = False
     gigachat_api_key: str = ""
     # Since 2026-07-17 Sber's target address for every client is api.giga.chat;
     # the old gigachat.devices.sberbank.ru keeps serving earlier connections

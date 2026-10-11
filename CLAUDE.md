@@ -67,7 +67,8 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
 - Замки: `db.lock` — только база; `generation_lock` — каждый разговор общего генератора
   `ContentGenerator` (`@generating`, порядок «генератор → база», старт генерации под `db.lock` —
   `RuntimeError`); платные клиенты `app/discovery/*` его не берут (ADR-D02); фоновые задания —
-  три потока `PeriodicJob` (`runtime_scheduler.py`), метки — в `/readyz`.
+  четыре потока `PeriodicJob` (`runtime_scheduler.py`; четвёртый — `discovery`, `app/discovery/job.py`,
+  вне обоих замков), метки — в `/readyz`.
 - Фронтенд: `app/static/index.html` — разметка; `styles.css`, `i18n.js`, `app.js` — рядом, со штампом
   `?v=<hash>` в сборке. Тесты читают документ через `tests/_frontend.document()` (склеивает скрипты обратно).
 
@@ -111,8 +112,8 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   `app/runtime_scheduler.py` — только с тестом-ожиданием, написанным до правки.
 - Сеть никогда не под `db.lock`: вызовы общего генератора идут под `generation_lock` (`@generating`,
   порядок блокировок «генератор → база», старт генерации под `db.lock` — RuntimeError); платные
-  вызовы `app/discovery/*` — вне обоих замков, в `discovery_billing`; `dispatch_due()` и
-  `sync_usage_rates_if_due()` — вне обоих, каждое на своём потоке (`PeriodicJob` в
+  вызовы `app/discovery/*` — вне обоих замков, в `discovery_billing`; `dispatch_due()`,
+  `sync_usage_rates_if_due()` и ход `discovery` — вне обоих, каждое на своём потоке (`PeriodicJob` в
   `runtime_scheduler.py`; метки заданий — в `/readyz`). Защищают `tests/test_lock_contention.py`,
   `tests/test_surface_lock_contention.py` и `tests/test_owner_billing.py`. Сетевой вызов под
   `@synchronized` — регрессия.

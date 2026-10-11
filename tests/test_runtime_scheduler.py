@@ -6,8 +6,9 @@ last ran or how it went. A tick that hung (on a lock, on a socket) hung the
 dispatch with it, and nothing on the outside could tell a hung loop from a
 quiet one. Now each duty is a `PeriodicJob` on its own thread, and each keeps
 marks (`last_started_at`, `last_finished_at`, `last_duration_s`, `last_error`)
-that `/readyz` reports. These tests run the real jobs against a stub service
-and look at what they did.
+that `/readyz` reports. A fourth joined them with Discovery v2: the turn of
+the `discovery` job (step DS-1.3b). These tests run the real jobs against a
+stub service and look at what they did.
 """
 
 from __future__ import annotations
@@ -162,7 +163,7 @@ def test_every_job_leaves_marks_of_its_last_turn() -> None:
     finally:
         runtime.stop()
     marks = runtime.marks()
-    assert set(marks) == {"surface_dispatch", "price_check", "editorial_tick"}
+    assert set(marks) == {"surface_dispatch", "price_check", "editorial_tick", "discovery"}
     for name, job in marks.items():
         assert job["last_started_at"] and job["last_finished_at"], name
         assert job["last_finished_at"] >= job["last_started_at"], name
@@ -171,13 +172,6 @@ def test_every_job_leaves_marks_of_its_last_turn() -> None:
         assert job["runs"] >= 1, name
 
 
-FOURTH_JOB = pytest.mark.xfail(
-    strict=True,
-    reason="DS-1.3a: the fourth job, discovery, arrives with DS-1.3b (docs/discovery/stage2/plan.md §2.4, ADR-D01 item 3)",
-)
-
-
-@FOURTH_JOB
 def test_the_discovery_job_is_the_fourth_and_leaves_marks() -> None:
     """ADR-D01 item 3: `discovery` beside the three jobs, on a thread of its
     own, registered whatever the switches of v2 say -- its duties (the
@@ -202,7 +196,6 @@ def test_the_discovery_job_is_the_fourth_and_leaves_marks() -> None:
     assert discovery["interval_seconds"] == 0.01
 
 
-@FOURTH_JOB
 def test_a_discovery_turn_runs_while_the_tick_holds_its_lock() -> None:
     """Risk R1 of the plan: the network of the discovery job -- the registers
     now, search later -- must never wait for a generation, and a busy tick

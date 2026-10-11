@@ -1,0 +1,256 @@
+"""The fourth background job, `discovery`: short turns with a time budget and priorities (step DS-1.3b).
+
+ADR-D01 item 3 and `docs/discovery/stage2/plan.md` §2.4, §5. One thread
+(`app/runtime_scheduler.py`), outside `db.lock` and `generation_lock`, like the
+surface dispatch: the network of a turn never waits for a generation, and a
+generation never waits for it. The job is registered whatever the switches of
+v2 say, because three of its duties do not depend on them:
+
+- the polling of operations already paid for -- wave 2 (step 2.6, U-9); a duty
+  the turn calls, which has nothing to do yet;
+- the synchronisation of the policy registers, while `POLICY_SYNC_ENABLED` is
+  on: every mandatory register of I-D11 once a day, a failed one again an hour
+  later and then every six hours (`app.discovery.policy.registers`);
+- the retention of the search file and its texts -- wave 2 (steps 2.1b, 2.4).
+
+The work of v2 itself -- cutoffs, submissions, polls, fetches, the catalogue --
+comes first in a turn and only for owners whose effective mode is not `off`
+(step 2.9). In wave 1 there is none, and nothing of it runs.
+
+A turn has a time budget (`TURN_BUDGET_SECONDS`). What does not fit continues
+on the next turn: the registers are read one by one while the budget lasts, at
+least one per turn, so a slow source never delays the cutoff of a run in wave 2
+by more than one fetch (risk R15). A register that fails does not stop the
+others, and a step that fails does not stop the next.
+
+Failures of the outside -- a source that is down, a page that changed, a list
+the guard refused -- are expected: a `WARNING` in the log and a code in
+`policy_sync_runs`, never an `ERROR`. Anything else is a defect of the code: it
+is logged with its traceback, the other steps still run, and the turn ends
+with `DiscoveryTurnError`, which names the steps and nothing more. Its class is
+what the public `/readyz` shows (`PeriodicJob`); no text of an exception -- an
+address, a query, a brief -- leaves the log (I-D12).
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Callable, Sequence
+from datetime import datetime
+from typing import TYPE_CHECKING
+
+from app.discovery import registries
+from app.discovery.policy import registers as register_store
+from app.email_sender import EmailDeliveryError, EmailSender, resolve_email_sender
+from app.security_audit import EVENT_EMAIL_SEND_FAILED, OUTCOME_FAILURE, record_event
+from app.time_utils import utc_now_naive
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from app.service import AINewsService
+
+logger = logging.getLogger(__name__)
+
+# The interval of the job is the scheduler's, 30 s by default; a turn that
+# used more than this would leave the cutoff of the next one waiting, so the
+# registers stop being started once it is spent.
+TURN_BUDGET_SECONDS = 20.0
+
+STEP_V2 = "v2"
+STEP_PAID_POLL = "paid_poll"
+STEP_REGISTERS = "registers"
+STEP_RETENTION = "retention"
+
+# `policy_sync_runs.error` for a failure that is ours, not the source's.
+CODE_INTERNAL = "internal_error"
+CODE_APPLY = "apply_failed"
+
+
+class DiscoveryTurnError(RuntimeError):
+    """A turn in which a step failed on a defect of the code. It names the steps, nothing else."""
+
+
+class DiscoveryJob:
+    """The turn of the `discovery` job and its duties."""
+
+    def __init__(
+        self,
+        service: AINewsService,
+        *,
+        mailer: EmailSender | None = None,
+        sources: Sequence[registries.RegistrySource] | None = None,
+        clock: Callable[[], datetime] = utc_now_naive,
+        monotonic: Callable[[], float] = time.monotonic,
+        budget_seconds: float = TURN_BUDGET_SECONDS,
+    ) -> None:
+        self.service = service
+        self._mailer = mailer
+        self.sources = tuple(sources) if sources is not None else registries.SOURCES
+        self.clock = clock
+        self.monotonic = monotonic
+        self.budget_seconds = budget_seconds
+        self._defects: list[str] = []
+        # When each register is due, read once here -- the service is built
+        # before any thread runs -- and moved on by every attempt: the job is
+        # the only writer of `policy_sync_runs`. A turn decides what to fetch
+        # without the database, so a writer that holds `db.lock` for minutes
+        # (a cover being drawn) delays only the write of a synchronisation,
+        # never its request.
+        self._states = register_store.register_states(
+            service.db, [source.register for source in self.sources if source.enabled]
+        )
+
+    @property
+    def mailer(self) -> EmailSender:
+        # Resolved on first use, as `build_app` does, so the job built with the
+        # service at start-up opens no SMTP connection until it has a letter.
+        if self._mailer is None:
+            self._mailer = resolve_email_sender(self.service.settings)
+        return self._mailer
+
+    def run_turn(self) -> dict[str, object]:
+        """One turn: the steps in the order of the plan, within the budget. What each step did, by step."""
+
+        deadline = self.monotonic() + self.budget_seconds
+        self._defects = []
+        report: dict[str, object] = {}
+        steps = (
+            (STEP_V2, self.run_v2),
+            (STEP_PAID_POLL, self.poll_paid_operations),
+            (STEP_REGISTERS, self.sync_registers),
+            (STEP_RETENTION, self.run_retention),
+        )
+        for name, step in steps:
+            try:
+                report[name] = step(deadline)
+            except Exception:
+                logger.exception("discovery: the %s step failed", name)
+                self._defects.append(name)
+        if self._defects:
+            raise DiscoveryTurnError("steps failed: " + ", ".join(dict.fromkeys(self._defects)))
+        return report
+
+    # --- the duties of wave 2 --------------------------------------------------------------
+
+    def run_v2(self, deadline: float) -> int:
+        """Cutoffs, submissions, polls, fetches and the catalogue of the owners whose effective
+        mode is not `off` (step 2.9). Wave 1 has neither runs nor modes: nothing to do."""
+
+        return 0
+
+    def poll_paid_operations(self, deadline: float) -> int:
+        """Close the deferred operations already paid for, whatever the switches (step 2.6, U-9).
+        Wave 1 sends none: nothing to poll."""
+
+        return 0
+
+    def run_retention(self, deadline: float) -> int:
+        """The retention of the search file and its texts, whatever the switches (steps 2.1b, 2.4).
+        Wave 1 has no search file: nothing to keep or drop."""
+
+        return 0
+
+    # --- the registers ---------------------------------------------------------------------
+
+    def sync_registers(self, deadline: float) -> dict[str, str]:
+        """Synchronise the registers that are due, while the budget lasts. Status by register."""
+
+        if not self.service.settings.policy_sync_enabled:
+            return {}
+        now = self.clock()
+        outcome: dict[str, str] = {}
+        for source in self.sources:
+            state = self._states.get(source.register)
+            if not source.enabled or state is None or not state.due(now):
+                continue
+            if outcome and self.monotonic() >= deadline:
+                break
+            outcome[source.register] = self._sync(source)
+        return outcome
+
+    def _sync(self, source: registries.RegistrySource) -> str:
+        db = self.service.db
+        started = self.clock()
+        try:
+            # The network, with neither lock held (I-D2).
+            snapshot = registries.fetch_register(source)
+        except registries.RegistryError as exc:
+            result = register_store.record_failure(
+                db, source.register, started_at=started, finished_at=self.clock(), code=exc.code, source_url=source.url
+            )
+            self._moved_on(result)
+            logger.warning(
+                "policy register %s: not read (%s); the next attempt in %s",
+                source.register,
+                exc.code,
+                result.next_attempt_in(),
+            )
+            return result.status
+        except Exception:
+            logger.exception("policy register %s: the client failed", source.register)
+            return self._defect(source, started, CODE_INTERNAL)
+        try:
+            result = register_store.apply_snapshot(db, snapshot, started_at=started, finished_at=self.clock())
+        except Exception:
+            logger.exception("policy register %s: the list was read and could not be applied", source.register)
+            return self._defect(source, started, CODE_APPLY)
+        self._moved_on(result)
+        if result.succeeded:
+            self.service.register_freshness.record(source.register, result.finished_at)
+            logger.info(
+                "policy register %s: %s, %s positions in force (%s before), %s",
+                source.register,
+                result.status,
+                result.entries_in_force,
+                result.previous_in_force,
+                ", ".join(f"{key} {value}" for key, value in sorted(result.counts.items()) if value) or "no change",
+            )
+        else:
+            logger.warning(
+                "policy register %s: the list was not applied (%s): %s positions against %s in force; the previous list stays",
+                source.register,
+                result.error,
+                result.entries_in_force,
+                result.previous_in_force,
+            )
+        if result.notify:
+            try:
+                self._notify(result)
+            except Exception:
+                logger.exception("policy register %s: the letter to the administrator failed", source.register)
+                self._defects.append(STEP_REGISTERS)
+        return result.status
+
+    def _moved_on(self, result: register_store.SyncResult) -> None:
+        self._states[result.register] = register_store.state_after(self._states.get(result.register), result)
+
+    def _defect(self, source: registries.RegistrySource, started: datetime, code: str) -> str:
+        self._defects.append(STEP_REGISTERS)
+        try:
+            result = register_store.record_failure(
+                self.service.db, source.register, started_at=started, finished_at=self.clock(), code=code, source_url=source.url
+            )
+        except Exception:
+            logger.exception("policy register %s: the failure could not be recorded", source.register)
+        else:
+            self._moved_on(result)
+        return register_store.STATUS_FAILED
+
+    def _notify(self, result: register_store.SyncResult) -> None:
+        db = self.service.db
+        message = register_store.letter(result, to=self.service.settings.admin_email)
+        try:
+            self.mailer.send(message)
+        except EmailDeliveryError as exc:
+            # The run stays without `notified_at`, and the journal shows a mail
+            # outage the way it does for every other letter (`app/leads.py`).
+            record_event(
+                db,
+                EVENT_EMAIL_SEND_FAILED,
+                OUTCOME_FAILURE,
+                reason=str(exc),
+                payload={"purpose": "policy_register_diff", "register": result.register, "run_id": result.run_id},
+            )
+            logger.warning("policy register %s: the letter to the administrator was not sent (%s)", result.register, exc)
+            return
+        register_store.mark_notified(db, result.run_id, self.clock())

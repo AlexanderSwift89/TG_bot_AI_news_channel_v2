@@ -33,13 +33,24 @@
       по Р-Д30; снимок — `tests/snapshots/policy/catalogue.txt`, тест называет изменённые части;
       переклассификация — чистая функция `verdict_staleness` (хранение и задание — DS-1.3b, DS-1.5);
       тексты пометок МП-1 остаются в `app/policy_marks.py`, каталог ссылается на модуль.
-- [ ] DS-1.3a. Тесты-ожидания задания `discovery`, `xfail(strict=True)`: четыре задания
+- [x] DS-1.3a. Тесты-ожидания задания `discovery`, `xfail(strict=True)`: четыре задания
       (`tests/test_runtime_scheduler.py`, `tests/test_scheduler_wiring.py`); обязанности `plan.md` §2.4
       работают при выключенных переключателях v2. Роль 11; S; после DS-1.1.
-- [ ] DS-1.3b. Задание `discovery` в `app/runtime_scheduler.py`; клиент `registries.py`; пустой или резко
+      Сделано: десять ожиданий, в том числе `tests/test_discovery_job.py` — реестры при выключенных
+      `DISCOVERY_ENABLED` и `runtime_settings.discovery_enabled`, опрос оплаченного и ретенция
+      вызываются при любых флагах, сеть реестров — вне обоих замков, метка задания — только класс сбоя.
+- [x] DS-1.3b. Задание `discovery` в `app/runtime_scheduler.py`; клиент `registries.py`; пустой или резко
       сократившийся список не применяется, дифф — письмо администратору; I-D11; свежесть `ok` или `stale`
       в `/readyz` и `ops_check`. Роли 9, 12; M; после DS-1.3a и DS-1.2. Проверка: ожидания DS-1.3a
       сняты; I-D11; ИНН, СНИЛС и даты рождения не импортируются; XML-бомба в XLSX — отказ.
+      Сделано: ход задания — `app/discovery/job.py` (бюджет хода, приоритеты, повтор через 1 ч, затем
+      6 ч, расписание — в памяти задания, сбой внешнего источника — `WARNING`, дефект кода —
+      `DiscoveryTurnError`); клиент — `app/discovery/registries.py` (адреса источников, форматы HTML,
+      CSV, DOCX, XLSX и API реестров Минюста, пределы ZIP, `defusedxml`); запись и защита от сокращения
+      больше чем на пятую часть — `app/discovery/policy/registers.py`; свежесть — `.../freshness.py`;
+      индекс имён и адресов — `.../index.py`; Q5 — `app.http_client.direct` (без прокси, без
+      небезопасного повтора, явный `max_bytes`). Опрос оплаченного и ретенция — вызываемые обязанности
+      без работы до волны 2. Список ФСБ выключен в коде до G-S3.
 - [ ] DS-1.4. Гейты Q1–Q9 — чистые функции, журнал `discovery_queries`. Для GNews v1 — Q3(а–г) и Q6,
       режим `policy_gnews_mode`. Q5: `ProxyHandler({})` для поиска, реестров и `llm_client`. Роли 5, 10;
       M; после DS-1.3b. Проверка: табличные тесты Q3 с обходами; `HTTPS_PROXY` в окружении не

@@ -69,6 +69,14 @@ SECURITY_TOP = 20
 DISK_MIN_FREE_SHARE = 0.20
 DISK_MIN_FREE_BYTES = 2 * 2**30
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+# The registers of the topic policy (invariant I-D11 of
+# docs/discovery/stage2/plan.md): the mandatory ones, how long a successful
+# synchronisation keeps one fresh, and the statuses that are a success. The
+# application's own: `CATALOGUE.mandatory_registers`,
+# `app/discovery/policy/freshness.py` -- repeated here and pinned by the tests.
+MANDATORY_REGISTERS = ("extremist_orgs", "extremist_materials", "undesirable", "foreign_agents", "cbr_warning")
+REGISTER_FRESH_HOURS = 72
+REGISTER_SUCCESS = ("ok", "unchanged")
 
 _BACKUP = re.compile(r"service-(\d{8}T\d{6}Z)-(.+)\.sqlite3")
 _HOST = re.compile(r"[A-Za-z0-9.-]+(:\d{1,5})?")
@@ -309,6 +317,63 @@ def check_leads(conn: sqlite3.Connection, now: datetime, since_hours: int) -> li
     return [Finding(INFO, "leads", f"{total} in total, {recent} in the last {since_hours} h")]
 
 
+def check_registers(conn: sqlite3.Connection, now: datetime) -> list[Finding]:
+    """The freshness of each mandatory register of the topic policy, by its synchronisations.
+
+    A register without a successful synchronisation for 72 hours closes the
+    policy (I-D11): no GNews query in `enforce`, no topic verdict "allowed",
+    no search of v2. Codes only -- a status and an error code per run.
+    """
+
+    if not _table_exists(conn, "policy_sync_runs"):
+        return [Finding(INFO, "registers", "no policy_sync_runs table")]
+    placeholders = ", ".join("?" for _ in REGISTER_SUCCESS)
+    if conn.execute("SELECT COUNT(*) FROM policy_sync_runs").fetchone()[0] == 0:
+        return [Finding(
+            ATTENTION, "registers",
+            "never synchronised: POLICY_SYNC_ENABLED is off or the discovery job has not run; until every "
+            "mandatory register is fresh, GNews queries in enforce are held and no topic verdict is 'allowed'",
+        )]
+    findings = []
+    window = timedelta(hours=REGISTER_FRESH_HOURS)
+    for register in MANDATORY_REGISTERS:
+        row = conn.execute(
+            f"SELECT finished_at, entries_in_force FROM policy_sync_runs WHERE register = ? AND status IN ({placeholders}) "
+            "ORDER BY finished_at DESC LIMIT 1",
+            (register, *REGISTER_SUCCESS),
+        ).fetchone()
+        success, in_force = row if row is not None else (None, None)
+        last = conn.execute(
+            "SELECT status, error, finished_at FROM policy_sync_runs WHERE register = ? ORDER BY id DESC LIMIT 1",
+            (register,),
+        ).fetchone()
+        moment = None
+        if success:
+            try:
+                moment = datetime.fromisoformat(success).replace(tzinfo=timezone.utc)
+            except ValueError:
+                moment = None
+        if moment is not None and now - moment <= window:
+            # The number in force is what the first synchronisation on the VM
+            # is checked by (gate G-S1): 155 extremist organisations, about a
+            # thousand foreign agents in force -- docs/discovery/07-topic-policy.md §7.1.
+            count = f", {in_force} in force" if in_force is not None else ""
+            findings.append(Finding(
+                OK, "registers", f"{register} ok{count}, last synchronised {success} UTC ({_hours(now - moment)} ago)"
+            ))
+            if last is not None and last[0] not in REGISTER_SUCCESS:
+                findings.append(Finding(
+                    INFO, "registers", f"{register}: the last attempt was {last[0]} ({last[1] or 'no code'}) at {last[2]} UTC"
+                ))
+            continue
+        since = f"last synchronised {success} UTC" if success else "never synchronised"
+        attempt = f"; the last attempt was {last[0]} ({last[1] or 'no code'}) at {last[2]} UTC" if last is not None else ""
+        findings.append(Finding(
+            ATTENTION, "registers", f"{register} stale: {since}, more than {REGISTER_FRESH_HOURS} h{attempt}"
+        ))
+    return findings
+
+
 def check_backups(directory: Path, now: datetime) -> list[Finding]:
     if not directory.is_dir():
         return [Finding(ATTENTION, "backups", f"no backup directory {directory}")]
@@ -513,6 +578,7 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
         findings += check_channels(conn, moment)
         findings += check_security(conn, moment, args.since_hours)
         findings += check_leads(conn, moment, args.since_hours)
+        findings += check_registers(conn, moment)
         findings += check_backups(Path(args.backups), moment)
         findings += check_disk(Path(args.database), Path(args.backups))
         findings += check_integrity(conn)

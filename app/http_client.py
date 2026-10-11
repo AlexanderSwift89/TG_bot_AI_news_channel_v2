@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import re
@@ -245,8 +246,8 @@ def _default_context() -> ssl.SSLContext:
     return context
 
 
-def _opener(proxy: str):
-    """An opener that reaches the destination through `proxy`, or the default one.
+def _opener(proxy: str, direct: bool = False):
+    """An opener that reaches the destination through `proxy`, directly, or the default one.
 
     Scoped to a single call rather than set through `HTTP_PROXY`/`HTTPS_PROXY`,
     which `urlopen`'s default opener would otherwise pick up for *every* request
@@ -260,14 +261,21 @@ def _opener(proxy: str):
     issues a `CONNECT` and the TLS session is negotiated end to end with the
     destination, so the bot token stays encrypted across the proxy hop. The
     proxy sees the hostname, never the request.
+
+    `direct` is the other half of the same point: the default opener still
+    reads `HTTP_PROXY`/`HTTPS_PROXY`, and a call that must never leave through
+    a proxy -- every client of `app/discovery/*`, gate Q5 of the topic policy
+    (`app/discovery/transport.py`) -- gets `ProxyHandler({})` in its place.
     """
 
-    if not proxy:
-        return None
-    return build_opener(ProxyHandler({"http": proxy, "https": proxy}))
+    if proxy:
+        return build_opener(ProxyHandler({"http": proxy, "https": proxy}))
+    if direct:
+        return build_opener(ProxyHandler({}))
+    return None
 
 
-def _urlopen(req: Request, timeout: int, allow_insecure_retry: bool = False, proxy: str = ""):
+def _urlopen(req: Request, timeout: int, allow_insecure_retry: bool = False, proxy: str = "", direct: bool = False):
     """Open `req`, optionally retrying an untrusted certificate without verification.
 
     The retry exists because some news feeds serve broken chains, and losing a
@@ -282,7 +290,7 @@ def _urlopen(req: Request, timeout: int, allow_insecure_retry: bool = False, pro
     Everything else carrying a credential fails closed.
     """
 
-    opener = _opener(proxy)
+    opener = _opener(proxy, direct)
 
     def _open(context: ssl.SSLContext):
         if opener is None:
@@ -331,9 +339,10 @@ def get_bytes(
     allow_insecure_retry: bool = False,
     proxy: str = "",
     max_bytes: int = MAX_RESPONSE_BYTES,
+    direct: bool = False,
 ) -> bytes:
     req = Request(url, headers=_merge_headers(headers))
-    with _urlopen(req, timeout, allow_insecure_retry, proxy) as resp:
+    with _urlopen(req, timeout, allow_insecure_retry, proxy, direct) as resp:
         return decode_payload(_read_body(resp, max_bytes), getattr(resp, "headers", None), max_bytes)
 
 
@@ -345,9 +354,10 @@ def post_bytes(
     allow_insecure_retry: bool = False,
     proxy: str = "",
     max_bytes: int = MAX_RESPONSE_BYTES,
+    direct: bool = False,
 ) -> bytes:
     req = Request(url, data=data, method="POST", headers=_merge_headers(headers))
-    with _urlopen(req, timeout, allow_insecure_retry, proxy) as resp:
+    with _urlopen(req, timeout, allow_insecure_retry, proxy, direct) as resp:
         return decode_payload(_read_body(resp, max_bytes), getattr(resp, "headers", None), max_bytes)
 
 
@@ -427,3 +437,85 @@ def delete_json(
     if not isinstance(parsed, dict):
         raise ValueError("JSON object expected")
     return parsed
+
+
+# --- The network of app/discovery: gate Q5 of the topic policy ------------------------------
+
+
+class InsecureAddress(ValueError):
+    """An address the clients of `app/discovery/*` do not open: not https, or no host at all."""
+
+
+def _loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+class DirectTransport:
+    """How every client of `app/discovery/*` reaches the network: `direct.get_bytes`, `direct.post_bytes`.
+
+    The registers now (step DS-1.3b), the task model and the Search API next --
+    and none of them can forget one of the three rules, because they live here:
+
+    - **No proxy, whatever the environment says** (`_opener(direct=True)`). A
+      query or a page that left through somebody's proxy, VPN or "mirror" is
+      the aggravated form of article 13.53 of the Code of Administrative
+      Offences (`docs/discovery/07-topic-policy.md` §5.2, gate Q5 of §5.3).
+    - **A verified certificate, and no second try.** The system store plus
+      `TLS_CA_BUNDLE`, the root of НУЦ Минцифры (`configure_tls`); a host that
+      cannot prove who it is is not read another way (gate Q7) -- unlike the
+      RSS ingestion of v1, which retries without verification.
+    - **Limits the caller names.** `max_bytes`, checked as the body arrives
+      and once inflated, and `timeout` are required: a client says how much it
+      expects.
+
+    Plain `http` is refused, except on loopback, where only a test's own server
+    listens. The methods keep the names of the transports, so the inventory of
+    the paid modules sees a call through them (`tests/test_owner_billing.py`).
+    """
+
+    @staticmethod
+    def check_address(url: str) -> str:
+        """`url`, if a client of app/discovery may open it: https, or http on loopback."""
+
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        if not host:
+            raise InsecureAddress("no host in the address")
+        if parts.scheme == "https" or (parts.scheme == "http" and _loopback(host)):
+            return url
+        raise InsecureAddress(f"{parts.scheme or 'no'} scheme: only https leaves the service")
+
+    def get_bytes(self, url: str, *, max_bytes: int, timeout: float, headers: dict[str, str] | None = None) -> bytes:
+        """The body of a GET: no proxy, verified TLS without a second try, `max_bytes` at most."""
+
+        return get_bytes(
+            self.check_address(url),
+            headers=headers,
+            timeout=timeout,  # type: ignore[arg-type]
+            allow_insecure_retry=False,
+            max_bytes=max_bytes,
+            direct=True,
+        )
+
+    def post_bytes(
+        self, url: str, data: bytes, *, max_bytes: int, timeout: float, headers: dict[str, str] | None = None
+    ) -> bytes:
+        """The body of a POST, under the same three rules."""
+
+        return post_bytes(
+            self.check_address(url),
+            data,
+            headers=headers,
+            timeout=timeout,  # type: ignore[arg-type]
+            allow_insecure_retry=False,
+            max_bytes=max_bytes,
+            direct=True,
+        )
+
+
+direct = DirectTransport()
