@@ -259,10 +259,9 @@ class AINewsService:
         self.gnews_guard = GnewsGuard(db, self.register_freshness)
         # Level T of the topic policy (step DS-1.5): the dictionaries over the
         # rubrics of v1 -- each save of a plan, each day's rubric, the pass
-        # below -- and the two votes over a topic of v2. No network here; its
-        # transport and the freshness of the registers are wired in by steps
-        # DS-1.4 and DS-1.3b, and until then it sends nothing and treats every
-        # register as stale.
+        # below -- and the two votes over a topic of v2, sent through the
+        # direct transport (gate Q5) and never «разрешено» while a register
+        # above is stale (I-D11).
         self.topic_level = TopicLevel(self)
         # Covers: the bytes, their binding to a draft or a digest, the history.
         self.covers = CoverStore(settings, db, generator, default_topic=self.resolve_topic_for_date)

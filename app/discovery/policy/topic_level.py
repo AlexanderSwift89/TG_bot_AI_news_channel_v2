@@ -41,10 +41,12 @@ its brief (step 1.6) -- are classified by `classify`:
 6. the verdict goes to the journal with its votes; the raw input stays in the
    journal only when the topic was refused (POL-03).
 
-Two things are given, not built, here: the transport without a proxy (step
-DS-1.4, `transport`) and how fresh the mandatory registers are (step DS-1.3b,
-`freshness`). Without them the client sends nothing and every register counts
-as stale -- level T fails closed until the coordinator wires them in.
+Two things come from step DS-1.3b, not from here: the transport, which is
+`app.http_client.direct` (gate Q5: no proxy, verified TLS, https only), and
+how fresh the mandatory registers are, which is the service's
+`register_freshness` (I-D11) -- with the synchronisation off or a register
+unsynchronised for 72 hours, nothing is «разрешено». A test or the lab gives
+its own (`transport`, `freshness`).
 """
 
 from __future__ import annotations
@@ -55,7 +57,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from app.discovery import modes
-from app.discovery.llm_client import DiscoveryChat, PostBytes, unwired_transport
+from app.discovery.llm_client import DiscoveryChat, PostBytes
 from app.discovery.paid import discovery_billing
 from app.discovery.policy import decisions as journal
 from app.discovery.policy import terms
@@ -198,16 +200,19 @@ class TopicLevel:
     ) -> None:
         self.service = service
         self.catalogue = catalogue
-        self._transport: PostBytes = transport or unwired_transport
-        # I-D11: the mandatory registers without a successful synchronisation
-        # for 72 hours. Step DS-1.3b answers; until it does, every one of them.
-        self._freshness = freshness or (lambda: catalogue.mandatory_registers)
+        # `None`: the client's own, `app.http_client.direct`.
+        self._transport = transport
+        self._freshness = freshness
 
     def chat(self) -> DiscoveryChat:
         return DiscoveryChat(self.service.settings, post_bytes=self._transport, record_usage=self.service._store_usage)
 
     def stale_registers(self) -> tuple[str, ...]:
-        return tuple(self._freshness())
+        """I-D11: the mandatory registers without a successful synchronisation for 72 hours, read on every verdict."""
+
+        if self._freshness is not None:
+            return tuple(self._freshness())
+        return self.service.register_freshness.stale()
 
     # --- rubrics of v1 ------------------------------------------------------------------------
 

@@ -177,8 +177,9 @@ def test_a_stale_register_turns_allowed_into_pending(settings, stale, expected: 
 
 
 def test_without_a_freshness_function_level_t_assumes_the_registers_are_stale(settings) -> None:
-    """Until step DS-1.3b answers how fresh the registers are, level T fails
-    closed: no register has a synchronisation it could know of."""
+    """Level T asks the service how fresh the registers are (step DS-1.3b),
+    and a database with no synchronisation on record -- `POLICY_SYNC_ENABLED`
+    off -- answers that every one is stale: level T fails closed."""
 
     from app.discovery.policy.topic_level import TopicLevel
 

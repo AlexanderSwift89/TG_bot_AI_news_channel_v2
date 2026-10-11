@@ -8,7 +8,7 @@
 - What comes back: an answer, a completion the provider's filter cut off, a
   failed transport, a body that is not JSON -- each a `Completion` the votes
   can read, never an exception.
-- Until step DS-1.4 wires the transport without a proxy, nothing is sent.
+- The transport is `app.http_client.direct` unless a test gives its own.
 """
 
 from __future__ import annotations
@@ -177,14 +177,32 @@ def test_a_provider_without_a_key_is_not_asked(settings) -> None:
     assert ledger_rows(service) == []
 
 
-def test_until_the_transport_is_wired_nothing_is_sent(settings) -> None:
+def test_the_default_transport_is_the_direct_one(settings) -> None:
+    """Gate Q5: no proxy from the environment, a verified certificate, https only -- `app.http_client.direct`."""
+
+    from app.discovery.policy.topic_level import TopicLevel
+    from app.http_client import direct
+
     service = discovery_service(settings)
+
+    assert DiscoveryChat(service.settings, record_usage=service._store_usage).post_bytes == direct.post_bytes
+    assert TopicLevel(service).chat().post_bytes == direct.post_bytes
+
+
+def test_a_plain_http_address_never_leaves_and_the_vote_fails(settings) -> None:
+    """The direct transport refuses `http` before any socket; the vote is a failed one, with no price."""
+
+    service = discovery_service(settings, discovery_alice_url="http://llm.example.test/v1/chat/completions")
     owner = add_moderator(service)
+    chat = DiscoveryChat(service.settings, record_usage=service._store_usage)
 
-    first, second = _ask_both(service, llm_client.unwired_transport, owner)
+    with paid.discovery_billing(service, owner):
+        answer = chat.ask_alice(kind="policy_check", system=SYSTEM, user=USER, max_tokens=400)
 
-    assert (first.error, second.error) == ("not_wired", "not_wired")
-    assert ledger_rows(service) == []
+    assert (answer.ok, answer.error) == (False, "transport")
+    assert [(row["provider"], row["status"], row["cost_micros"]) for row in ledger_rows(service)] == [
+        ("yandexai", "failed", None)
+    ]
 
 
 def test_a_request_outside_a_paid_context_is_refused_before_the_transport(settings) -> None:

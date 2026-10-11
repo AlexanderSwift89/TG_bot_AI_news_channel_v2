@@ -25,11 +25,10 @@ DeepSeek also thinking off and `user_id`, the sha256 of the owner's account
 id -- DeepSeek's documented field for telling users apart, never a login or a
 mail. Alice gets no user field: none is documented for it.
 
-The transport is a parameter: the function that sends bytes without a proxy
-is step DS-1.4's (gate Q5, `ProxyHandler({})`), and until it is wired in the
-default refuses to send anything (`unwired_transport`), so nothing goes out
-through a proxy from the environment in the meantime. Each answer is read up
-to `MAX_ANSWER_BYTES`.
+The transport is `app.http_client.direct` (step DS-1.3b): no proxy from the
+environment whatever it says (gate Q5 of the policy), a verified certificate
+without a second try, https only. A test or the lab hands its own in its
+place. Each answer is read up to `MAX_ANSWER_BYTES`.
 """
 
 from __future__ import annotations
@@ -48,7 +47,7 @@ from app.content_generation import (
     uses_standard_sampling,
 )
 from app.discovery.paid import require_billing
-from app.http_client import short_error
+from app.http_client import direct, short_error
 from app.usage_tracking import UsageRecord, chat_usage_record, error_code, new_call_id, stamp_scope
 
 logger = logging.getLogger(__name__)
@@ -63,7 +62,6 @@ PROVIDER_YANDEX = "yandexai"
 MAX_ANSWER_BYTES = 256 * 1024
 
 ERROR_NOT_CONFIGURED = "not_configured"
-ERROR_NOT_WIRED = "not_wired"
 ERROR_TRANSPORT = "transport"
 ERROR_NOT_JSON = "not_json"
 ERROR_EMPTY = "empty"
@@ -71,19 +69,9 @@ ERROR_FILTERED = "content_filter"
 
 
 class PostBytes(Protocol):
-    """Send `data` to `url` and return the answer's body, read up to `max_bytes`."""
+    """Send `data` to `url` and return the answer's body, read up to `max_bytes`: `direct.post_bytes`'s shape."""
 
-    def __call__(self, url: str, data: bytes, *, headers: dict[str, str], timeout: int, max_bytes: int) -> bytes: ...
-
-
-class TransportNotWired(RuntimeError):
-    """No transport without a proxy has been given to the client yet; nothing was sent."""
-
-
-def unwired_transport(url: str, data: bytes, *, headers: dict[str, str], timeout: int, max_bytes: int) -> bytes:
-    """The default transport: refuses, so that no request leaves through a proxy of the environment."""
-
-    raise TransportNotWired("the transport without a proxy (step DS-1.4) is not wired into Discovery yet")
+    def __call__(self, url: str, data: bytes, *, max_bytes: int, timeout: float, headers: dict[str, str]) -> bytes: ...
 
 
 def owner_user_id(account_id: str | None) -> str | None:
@@ -126,13 +114,13 @@ class DiscoveryChat:
         self,
         settings: Settings,
         *,
-        post_bytes: PostBytes,
         record_usage: Callable[[UsageRecord], None],
+        post_bytes: PostBytes | None = None,
     ) -> None:
         self.settings = settings
         # Named for the transports of `app/http_client.py`, so the AST test of
         # the paid modules sees `self.post_bytes(...)` for what it is.
-        self.post_bytes = post_bytes
+        self.post_bytes: PostBytes = post_bytes or direct.post_bytes
         self._sink = record_usage
 
     @property
@@ -236,8 +224,6 @@ class DiscoveryChat:
             raw = self.post_bytes(
                 url, data, headers=headers, timeout=CHAT_COMPLETION_TIMEOUT_SECONDS, max_bytes=MAX_ANSWER_BYTES
             )
-        except TransportNotWired:
-            return Completion(provider, model, error=ERROR_NOT_WIRED)
         except Exception as exc:  # noqa: BLE001 - a failed vote is an answer of its own
             detail = short_error(exc)
             # The code alone: a provider's error body may echo the request.

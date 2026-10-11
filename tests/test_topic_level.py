@@ -15,7 +15,7 @@ The forbidden phrases are built from the dictionaries, never written out.
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -37,6 +37,7 @@ from app.discovery.policy.topic_level import (
 from app.editorial_settings import DAILY_SCHEDULE_SETTING_KEY, TOPIC_PLAN_SETTING_KEY
 from app.moderation_api import build_app
 from app.service import AINewsService
+from app.time_utils import utc_now_naive
 from app.topic_plan import TopicDefinition, TopicPlan, serialize_plan
 from tests._topic_policy import (
     FakeTransport,
@@ -434,6 +435,28 @@ def test_the_dictionaries_read_every_field_that_goes_to_the_queries(settings) ->
     verdict = _classify(service, owner, both_say(ALLOWED), field_texts=("выборы",))
 
     assert (verdict.outcome, verdict.rule, verdict.codes) == ("pending_approval", 7, (restricted(1),))
+
+
+@pytest.mark.parametrize(
+    ("synced_hours_ago", "expected"),
+    [(None, "pending_approval"), (1, "allowed"), (73, "pending_approval")],
+)
+def test_level_t_reads_how_fresh_the_services_registers_are(settings, synced_hours_ago, expected: str) -> None:
+    """I-D11 from `service.register_freshness` (step DS-1.3b): never synchronised or older than 72 hours, no «разрешено»."""
+
+    service = discovery_service(settings)
+    owner = add_moderator(service)
+    _shadow(service, owner)
+    if synced_hours_ago is not None:
+        moment = (utc_now_naive() - timedelta(hours=synced_hours_ago)).isoformat()
+        for register in service.register_freshness.registers:
+            service.register_freshness.record(register, moment)
+
+    verdict = TopicLevel(service, transport=both_say(ALLOWED)).classify(
+        owner, TopicSubject(level="topic", source_text=HOUSING), trigger="parse", actor="moderator:x"
+    )
+
+    assert verdict.outcome == expected
 
 
 def test_the_platform_pays_when_told_to_whatever_the_mode(settings) -> None:
