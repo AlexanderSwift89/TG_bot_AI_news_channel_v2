@@ -46,7 +46,7 @@ def test_a_rubric_edition_names_the_rubric_and_no_ai() -> None:
     # Without an English name the Russian one stands in, as on the site.
     assert rubric_edition(MORTGAGE_LABEL).outlet_en == 'a news publication on "Ипотека и жильё"'
     # What does not name the publication is the news edition's.
-    for field in ("digest_ru", "cover_ru", "conclusion_ru", "conclusion_en", "vague_claim_ru"):
+    for field in ("digest_ru", "cover_ru", "conclusion_ru", "conclusion_en", "vague_claim_ru", "feed_description_ru"):
         assert getattr(MORTGAGE, field) == getattr(NEWS_EDITION, field)
     for edition in (MORTGAGE, NEWS_EDITION):
         assert AI_NICHE.findall(" ".join(getattr(edition, name) for name in Edition.__slots__)) == []

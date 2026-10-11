@@ -7,6 +7,8 @@ wherever they named the publication -- «AI-издание», «канал об 
 «ИИ меняет отрасль» -- so a moderator's post about mortgages was written,
 edited, translated and illustrated as an AI publication's. An `Edition` holds
 those phrases, and the prompt catalogue (`app/prompts/`) takes them from it.
+The Dzen feed of the owner's channel describes itself with the edition too
+(`feed_description_ru`, `app/api/feeds.py`).
 
 Whose edition is whose (clarification У-5 of the stage 2 registry):
 - the administrator's niche is AI -- their topic plan is the AI configuration
@@ -52,6 +54,9 @@ class Edition:
     conclusion_en: str
     # The example of an empty claim in the rubric's «Конкретность».
     vague_claim_ru: str
+    # The channel's description in the owner's Dzen feed: what a reader of
+    # Dzen is told the channel is about.
+    feed_description_ru: str
 
 
 AI_EDITION = Edition(
@@ -64,6 +69,7 @@ AI_EDITION = Edition(
     conclusion_ru="Что это значит для индустрии:",
     conclusion_en="What this means for the industry:",
     vague_claim_ru="«ИИ меняет отрасль»",
+    feed_description_ru="Ежедневные материалы об искусственном интеллекте",
 )
 
 NEWS_EDITION = Edition(
@@ -76,6 +82,7 @@ NEWS_EDITION = Edition(
     conclusion_ru="Что это значит:",
     conclusion_en="What this means:",
     vague_claim_ru="«тема набирает обороты»",
+    feed_description_ru="Ежедневные новостные материалы",
 )
 
 

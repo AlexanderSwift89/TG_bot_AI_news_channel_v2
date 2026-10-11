@@ -24,6 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from app.api.deps import get_service, get_settings
 from app.config import Settings
+from app.edition import NEWS_EDITION
 from app.policy_marks import material_marks
 from app.service import AINewsService
 from app.surfaces.base import SurfaceError
@@ -107,11 +108,17 @@ def _feed_document(service: AINewsService, settings: Settings, token: str) -> st
         items.append(item)
 
     base = settings.public_base_url
+    # Whose channel it is says what it is about: the administrator's
+    # edition is the AI one, and their feed reads as it always has. A
+    # moderator has no edition until a brief brings one, and a feed of
+    # every rubric of theirs is material without a rubric -- the news
+    # publication's, as their digest is (step DS-0.7b, clarification У-10).
+    edition = service.editorial_for(service.surfaces.owner_of_surface(account)).edition
     return build_feed(
         items,
         channel_title=str(account["title"] or "AI News Desk"),
         channel_link=base or "https://ainewsdesk.ru",
-        channel_description="Ежедневные материалы об искусственном интеллекте",
+        channel_description=(edition or NEWS_EDITION).feed_description_ru,
     )
 
 
