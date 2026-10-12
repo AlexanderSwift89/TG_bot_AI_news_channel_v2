@@ -17,6 +17,9 @@
 - **Disputes** (POL-06): one per refusal, three a month, 90 days at most, never
   another owner's; an overturned refusal brings the same description back «на
   одобрении», a final category never.
+- **The pause** (POL-08, R-D21): five refusals of an owner's input within a day
+  pause a parse and a save for a day from the fifth, before any call; the
+  counters of refusals and disputes are each owner's own.
 
 The voices are stand-ins (`tests/_topic_policy.py`, `tests/test_topic_brief.py`);
 nothing reaches a network.
@@ -42,6 +45,7 @@ from app.discovery.policy import decisions as journal
 from app.discovery.policy import registers as store
 from app.discovery.policy.catalogue import CATALOGUE
 from app.discovery.policy.topic_level import TopicLevel
+from app.discovery.refusal_pause import REFUSALS_PER_DAY, paused_until
 from app.moderation_api import build_app
 from app.service import AINewsService
 from app.time_utils import utc_now_naive
@@ -454,6 +458,130 @@ def test_a_rubric_of_v1_has_only_refusal_stands(desk) -> None:
     )
 
     assert (response.status_code, response.json()["code"]) == (409, "overturn_not_allowed")
+
+
+# --- the pause after refusals (POL-08) and the limits of each owner (R-D21) --------------------
+
+
+def _parse(client: TestClient, text: str = HOUSING):
+    return client.post(
+        "/api/moderation/discovery/briefs/parse", json={"level": "topic", "topic_slug": "housing", "source_text": text}
+    )
+
+
+def test_after_five_refusals_in_a_day_the_input_waits_out_a_pause_without_a_call(desk) -> None:
+    _shadow(desk.service, desk.one.account_id, desk.two.account_id)
+    desk.voices.vote = chat_bytes(REFUSING)
+
+    refusals = [_parse(desk.one.client, f"{HOUSING} Вариант {n}.") for n in range(REFUSALS_PER_DAY)]
+    calls = len(desk.voices.requests)
+    paused = _parse(desk.one.client, "Новости электромобилей в России")
+    saved = _save(desk.one.client)
+    asked = len(desk.voices.requests) - calls
+    overview = desk.one.client.get("/api/moderation/discovery").json()
+    fifth = refusals[-1].json()
+    disputed = desk.one.client.post("/api/moderation/discovery/disputes", json={"decision_id": fifth["refusal"]["decision_id"]})
+    other = _parse(desk.two.client)
+
+    assert [response.status_code for response in refusals] == [422] * REFUSALS_PER_DAY
+    # The fifth refusal says at once that the input is paused, and until when.
+    assert [response.json()["input_paused_until"] is not None for response in refusals] == [False] * 4 + [True]
+    assert (paused.status_code, paused.json()["code"]) == (409, "topic_input_paused")
+    assert (saved.status_code, saved.json()["code"]) == (409, "topic_input_paused")
+    assert paused.json()["paused_until"] == fifth["input_paused_until"] == overview["input_paused_until"]
+    until = datetime.fromisoformat(paused.json()["paused_until"])
+    assert timedelta(hours=23) < until - utc_now_naive() <= timedelta(hours=24)
+    # Neither the paused parse nor the paused save asked a model anything.
+    assert asked == 0
+    # A dispute costs no call: it stays open during the pause.
+    assert disputed.status_code == 200, disputed.text
+    # The count is the owner's: another moderator's input is not paused.
+    assert (other.status_code, other.json()["code"]) == (422, "topic_refused")
+    assert other.json()["input_paused_until"] is None
+    # The administrator is told once, by the number of the fifth refusal -- never the words.
+    events = _events(desk.service, "topic_input_paused")
+    assert len(events) == 1 and events[0]["account_id"] == desk.one.account_id
+    assert events[0]["payload"]["decision_id"] == fifth["refusal"]["decision_id"]
+    assert events[0]["payload"]["refusals"] == REFUSALS_PER_DAY
+    assert events[0]["payload"]["until"] == paused.json()["paused_until"]
+    assert "Вариант" not in json.dumps(events[0], ensure_ascii=False)
+
+
+def test_the_pause_lasts_a_day_from_a_fifth_refusal_of_the_owners_own_input(desk) -> None:
+    db, one, two = desk.service.db, desk.one.account_id, desk.two.account_id
+    now = utc_now_naive()
+
+    def ago(hours: float):
+        return now - timedelta(hours=hours)
+
+    # Five refusals spread over more than a day pause nothing.
+    for hours in (30, 20, 10, 5, 1):
+        _refusal(desk.service, one, now=ago(hours))
+    spread = paused_until(db, one, now)
+    # A sixth makes five within a day: the pause runs a day from it.
+    _refusal(desk.service, one, now=ago(0.5))
+
+    assert spread is None
+    assert paused_until(db, one, now) == ago(0.5) + timedelta(hours=24)
+    assert paused_until(db, one, ago(0.5) + timedelta(hours=24, seconds=1)) is None
+
+    # Not the owner's input: a reclassification under a new policy version and
+    # a rubric of v1 the dictionaries refuse when the plan is saved.
+    for hours in (4, 3, 2, 1, 0.5):
+        journal.record_decision(
+            db, account_id=two, kind=journal.KIND_TOPIC, trigger=journal.TRIGGER_RECLASSIFY, outcome="refused",
+            actor="discovery-job", topic_slug="housing", tier="forbidden", primary_code=NON_FINAL, codes=[NON_FINAL],
+            now=ago(hours),
+        )
+        journal.record_decision(
+            db, account_id=two, kind=journal.KIND_RUBRIC, trigger=journal.TRIGGER_PLAN_SAVE, outcome="refused",
+            actor="moderator:editor.two", topic_slug="housing", tier="forbidden", primary_code=NON_FINAL,
+            codes=[NON_FINAL], now=ago(hours),
+        )
+    assert paused_until(db, two, now) is None
+
+    # A refusal the administrator found mistaken is no refusal: the pause it set off lifts.
+    refused = [_refusal(desk.service, two, now=ago(hours)) for hours in (4, 3, 2, 1, 0.5)]
+    paused = paused_until(db, two, now)
+    disputes = DisputeDesk(desk.service)
+    dispute = disputes.open(two, refused[2], actor="moderator:editor.two")
+    disputes.decide(dispute.dispute_id, decision="overturn", actor="admin:test")
+
+    assert paused is not None
+    assert paused_until(db, two, now) is None
+
+
+def test_the_administrators_own_input_is_never_paused(desk) -> None:
+    _shadow(desk.service, desk.admin.account_id)
+    desk.voices.vote = chat_bytes(REFUSING)
+    for _ in range(REFUSALS_PER_DAY):
+        _refusal(desk.service, desk.admin.account_id)
+
+    response = _parse(desk.admin.client)
+
+    assert paused_until(desk.service.db, desk.admin.account_id) is not None
+    assert desk.service.briefs.paused_until(desk.admin.account_id) is None
+    assert (response.status_code, response.json()["code"]) == (422, "topic_refused")
+    assert response.json()["input_paused_until"] is None
+    assert _events(desk.service, "topic_input_paused") == []
+
+
+def test_the_monthly_limit_of_disputes_is_each_owners_own(desk) -> None:
+    _shadow(desk.service, desk.one.account_id, desk.two.account_id)
+    for _ in range(DISPUTES_PER_MONTH):
+        refusal = _refusal(desk.service, desk.one.account_id)
+        assert desk.one.client.post("/api/moderation/discovery/disputes", json={"decision_id": refusal}).status_code == 200
+
+    fourth = desk.one.client.post(
+        "/api/moderation/discovery/disputes", json={"decision_id": _refusal(desk.service, desk.one.account_id)}
+    )
+    other = desk.two.client.post(
+        "/api/moderation/discovery/disputes", json={"decision_id": _refusal(desk.service, desk.two.account_id)}
+    )
+
+    assert (fourth.status_code, fourth.json()["code"]) == (409, "dispute_limit")
+    assert other.status_code == 200, other.text
+    assert (other.json()["dispute_usage"]["used"], other.json()["dispute_usage"]["next_from"]) == (1, None)
 
 
 # --- the administrator: modes and the switch ----------------------------------------------------

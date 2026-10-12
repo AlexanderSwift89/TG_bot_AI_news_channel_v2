@@ -5293,6 +5293,7 @@ function fillSecurityFilters() {
     "discovery_mode_set",
     "discovery_switch_set",
     "policy_sync_accepted",
+    "topic_input_paused",
   ];
   const selectedType = securityEventTypeSelect.value;
   const selectedOutcome = securityOutcomeSelect.value;
@@ -8685,6 +8686,28 @@ async function loadDiscovery() {
   renderDiscovery();
 }
 
+// POL-08: after five refusals within 24 hours the owner's topic input waits out
+// a pause of 24 hours. The cabinet and the window say so, and until when; the
+// service refuses a parse or a save meanwhile (`topic_input_paused`).
+function discoveryPausedUntil() {
+  const until = discoveryState && discoveryState.input_paused_until;
+  if (!until) return "";
+  const end = new Date(`${until}Z`);
+  return Number.isNaN(end.getTime()) || end.getTime() > Date.now() ? String(until) : "";
+}
+
+function noteDiscoveryPause(until) {
+  if (!discoveryState) return;
+  discoveryState.input_paused_until = until || null;
+  renderDiscoveryCabinet();
+}
+
+function discoveryPauseText(until) {
+  return until
+    ? `${t("topicIntake.paused")} ${t("topicIntake.pausedUntil", { date: formatPlanStamp(until) })}`
+    : t("topicIntake.paused");
+}
+
 function renderDiscovery() {
   renderDiscoveryCabinet();
   renderPolicyRegisters();
@@ -8704,6 +8727,8 @@ function renderDiscoveryCabinet() {
   discoveryHint.textContent = "";
   if (queue) renderDiscoveryQueue();
   if (!own) return;
+  const pausedUntil = discoveryPausedUntil();
+  if (pausedUntil) discoveryHint.textContent = discoveryPauseText(pausedUntil);
   discoveryAddTopicBtn.disabled = ownerScopeIsAll();
   renderDiscoveryNiche();
   renderDiscoveryTopics();
@@ -9027,6 +9052,7 @@ function openBriefDialog(options) {
     briefContext.verdict = version.verdict;
     briefContext.step = "card";
   }
+  if (discoveryPausedUntil()) briefContext.step = "paused";
   renderBriefDialog();
   if (!briefDialog.open) briefDialog.showModal();
   focusBriefHeading();
@@ -9080,6 +9106,7 @@ function renderBriefDialog() {
     if (context.step === "questions") renderBriefQuestions(context);
     else if (context.step === "card") renderBriefCard(context);
     else if (context.step === "refusal") renderBriefRefusal(context);
+    else if (context.step === "paused") renderBriefPause();
   }
   briefStatus.textContent = context.error || (context.step === "input" ? context.inputNote : "");
   briefStatus.classList.toggle("is-error", Boolean(context.error));
@@ -9111,6 +9138,8 @@ function renderBriefActions(context) {
     const pending = context.verdict && context.verdict.status === "pending";
     const saveKey = pending ? "topicIntake.submit" : context.level === "niche" ? "niche.save" : "topicIntake.save";
     briefActions.append(close("topicIntake.cancel"), discoveryButton(t(saveKey), "btn approve", () => saveBrief()));
+  } else if (context.step === "paused") {
+    briefActions.append(close("topicIntake.close"));
   } else if (context.step === "refusal") {
     if (context.dispute && context.dispute.open) {
       briefActions.append(
@@ -9169,6 +9198,10 @@ async function parseBrief(answers) {
     context.busy = false;
     if (error.code === "topic_refused" && error.payload && error.payload.refusal) {
       showBriefRefusal(context, error.payload.refusal);
+      noteDiscoveryPause(error.payload.input_paused_until);
+    } else if (error.code === "topic_input_paused") {
+      noteDiscoveryPause(error.payload && error.payload.paused_until);
+      context.step = "paused";
     } else {
       context.error = briefFailure(error);
     }
@@ -9224,6 +9257,12 @@ function describeAnotherTopic() {
   context.existing = false;
   if (!context.rubric && context.level === "topic") context.slug = "";
   briefSourceText.value = "";
+  if (discoveryPausedUntil()) {
+    context.step = "paused";
+    renderBriefDialog();
+    focusBriefHeading();
+    return;
+  }
   renderBriefDialog();
   briefSourceText.focus();
 }
@@ -9652,12 +9691,27 @@ async function saveBrief() {
     context.busy = false;
     if (error.code === "topic_refused" && error.payload && error.payload.refusal) {
       showBriefRefusal(context, error.payload.refusal);
+      noteDiscoveryPause(error.payload.input_paused_until);
+    } else if (error.code === "topic_input_paused") {
+      noteDiscoveryPause(error.payload && error.payload.paused_until);
+      context.step = "paused";
     } else {
       context.error = briefFailure(error);
     }
     renderBriefDialog();
     focusBriefHeading();
   }
+}
+
+function renderBriefPause() {
+  const box = discoveryNode("div", "brief-refusal");
+  const line = discoveryNode("p", "brief-heading", t("topicIntake.paused"));
+  line.setAttribute("tabindex", "-1");
+  line.setAttribute("data-brief-focus", "true");
+  box.appendChild(line);
+  const until = discoveryPausedUntil();
+  if (until) box.appendChild(discoveryNode("p", "", t("topicIntake.pausedUntil", { date: formatPlanStamp(until) })));
+  briefStep.appendChild(box);
 }
 
 function renderBriefRefusal(context) {

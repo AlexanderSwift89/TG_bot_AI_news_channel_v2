@@ -66,6 +66,7 @@ from tests import _frontend as fe
         ("refusal is too old to dispute", 409, "dispute_expired"),
         ("refusal is already disputed", 409, "dispute_exists"),
         ("disputes are limited to 3 a month", 409, "dispute_limit"),
+        ("topic input is paused after 5 refusals in 24 hours", 409, "topic_input_paused"),
         ("dispute not found", 404, "not_found"),
         ("dispute is already decided", 409, "dispute_decided"),
         ("refusal cannot be overturned: its category's refusal is final", 409, "overturn_not_allowed"),

@@ -147,6 +147,10 @@ EVENT_TOPIC_DISPUTE_DECIDED = "topic_dispute_decided"
 EVENT_DISCOVERY_MODE_SET = "discovery_mode_set"
 EVENT_DISCOVERY_SWITCH_SET = "discovery_switch_set"
 EVENT_POLICY_SYNC_ACCEPTED = "policy_sync_accepted"
+# The fifth refusal of an owner's topic input within 24 hours paused that input
+# for 24 hours (POL-08, decision R-D21; `app/discovery/refusal_pause.py`): the
+# administrator's notice. In the filter list: the administrator looks for it.
+EVENT_TOPIC_INPUT_PAUSED = "topic_input_paused"
 
 EVENT_TYPES: tuple[str, ...] = (
     EVENT_LOGIN_SUCCEEDED,
@@ -202,6 +206,7 @@ EVENT_TYPES: tuple[str, ...] = (
     EVENT_DISCOVERY_MODE_SET,
     EVENT_DISCOVERY_SWITCH_SET,
     EVENT_POLICY_SYNC_ACCEPTED,
+    EVENT_TOPIC_INPUT_PAUSED,
 )
 
 # `runtime_settings` key holding the last purge moment, so retention runs at most

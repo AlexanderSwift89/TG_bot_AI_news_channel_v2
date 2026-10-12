@@ -27,7 +27,10 @@ moderator without rights their `403`. The policy's own routes -- the three
 journals and the acceptance of a synchronisation -- stay open: the registers
 and the gates of GNews work in production from wave 1, before v2 does (plan
 §6). In the owner's effective mode `off` a parse or a save is refused with
-`409 discovery_off` before any call (`app/discovery/modes.py`).
+`409 discovery_off` before any call (`app/discovery/modes.py`), and while the
+owner's input waits out the pause after five refusals in 24 hours (POL-08)
+with `409 topic_input_paused` and the moment it ends
+(`app/discovery/refusal_pause.py`).
 
 **What a moderator is told** of a verdict is the serializers' business
 (`app/api/serializers.py`): its state, a restricted category or the category
@@ -47,6 +50,8 @@ its name, so the payloads say `category`, never `primary_code`.
 """
 
 from __future__ import annotations
+
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.responses import JSONResponse
@@ -92,6 +97,7 @@ from app.discovery.policy import registers as register_store
 from app.discovery.policy.catalogue import CATALOGUE
 from app.discovery.policy.gnews import query_journal
 from app.discovery.policy.topic_level import TopicRefused
+from app.discovery.refusal_pause import InputPaused
 from app.security_audit import (
     EVENT_DISCOVERY_MODE_SET,
     EVENT_DISCOVERY_SWITCH_SET,
@@ -112,6 +118,9 @@ CODE_TOPIC_REFUSED = "topic_refused"
 # A field of a brief outside its limits, as `BriefFieldError` names it: refused,
 # never cut (`app/discovery/brief.py`).
 CODE_BRIEF_INVALID = "brief_invalid"
+# The owner's topic input waits out the pause of POL-08 (`app/discovery/
+# refusal_pause.py`); the answer says until when, so the window can say it.
+CODE_INPUT_PAUSED = "topic_input_paused"
 COMMENT_REQUIRED_DETAIL = "a comment is required to reject or return a topic"
 
 router = APIRouter()
@@ -137,10 +146,28 @@ def _one_owner(scope: OwnerScope) -> str:
     return str(scope.viewing)
 
 
-def _refused(exc: TopicRefused) -> JSONResponse:
+def _stamp(moment: datetime | None) -> str | None:
+    return moment.isoformat() if moment is not None else None
+
+
+def _refused(exc: TopicRefused, service: AINewsService, owner: str) -> JSONResponse:
+    # The fifth refusal within 24 hours also pauses the input: the window says
+    # so at once instead of after the next description (POL-08).
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-        content={"detail": str(exc), "code": CODE_TOPIC_REFUSED, "refusal": exc.public()},
+        content={
+            "detail": str(exc),
+            "code": CODE_TOPIC_REFUSED,
+            "refusal": exc.public(),
+            "input_paused_until": _stamp(service.briefs.paused_until(owner)),
+        },
+    )
+
+
+def _paused(exc: InputPaused) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_409_CONFLICT,
+        content={"detail": str(exc), "code": CODE_INPUT_PAUSED, "paused_until": _stamp(exc.until)},
     )
 
 
@@ -261,6 +288,8 @@ def discovery_overview(
             "topics": sorted(cards.values(), key=lambda card: str(card["topic_slug"])),
             "disputes": [dispute_view(dispute) for dispute in desk.for_owner(owner)],
             "dispute_usage": desk.usage(owner),
+            # POL-08: the window shows a line instead of the field until then.
+            "input_paused_until": _stamp(service.briefs.paused_until(owner)),
         }
     )
     return payload
@@ -286,7 +315,9 @@ def discovery_parse_brief(
             answers=payload.answers,
         )
     except TopicRefused as exc:
-        return _refused(exc)
+        return _refused(exc, service, owner)
+    except InputPaused as exc:
+        return _paused(exc)
     except BriefFieldError as exc:
         raise _brief_invalid(exc) from exc
     except ValueError as exc:
@@ -317,7 +348,9 @@ def discovery_save_brief(
             parsed_by=payload.parsed_by,
         )
     except TopicRefused as exc:
-        return _refused(exc)
+        return _refused(exc, service, owner)
+    except InputPaused as exc:
+        return _paused(exc)
     except BriefFieldError as exc:
         raise _brief_invalid(exc) from exc
     except ValueError as exc:

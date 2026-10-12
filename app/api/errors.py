@@ -105,6 +105,10 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
     (lambda d: d.startswith("disputes are limited to"), status.HTTP_409_CONFLICT, "dispute_limit"),
     (lambda d: d == "dispute is already decided", status.HTTP_409_CONFLICT, "dispute_decided"),
     (lambda d: d.startswith("refusal cannot be overturned"), status.HTTP_409_CONFLICT, "overturn_not_allowed"),
+    # Five refusals of the owner's topic input within 24 hours pause it for 24
+    # hours (POL-08, `app/discovery/refusal_pause.py`). A conflict, like the
+    # dispute limit: the request is fine, and the answer changes by itself.
+    (lambda d: d.startswith("topic input is paused"), status.HTTP_409_CONFLICT, "topic_input_paused"),
     # A refused synchronisation of a register the administrator accepts as a
     # real shrink (`app/discovery/policy/registers.py`, `accept_refused`).
     (lambda d: d == "sync run is not refused", status.HTTP_409_CONFLICT, "sync_not_refused"),

@@ -76,10 +76,11 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from app.budget import BudgetExhausted
-from app.discovery import modes
+from app.discovery import modes, refusal_pause
 from app.discovery.llm_client import ERROR_EMPTY, ERROR_NOT_JSON
 from app.discovery.paid import discovery_billing
 from app.discovery.policy import decisions as journal
@@ -99,7 +100,7 @@ from app.edition import Edition, niche_edition
 from app.editorial_review import parse_json_object
 from app.prompts.brief import ANSWER_KEYS, TOPIC_BRIEF
 from app.prompts.data import clean, new_mark
-from app.security_audit import EVENT_TOPIC_INSTRUCTIONS, OUTCOME_DENIED, record_event
+from app.security_audit import EVENT_TOPIC_INPUT_PAUSED, EVENT_TOPIC_INSTRUCTIONS, OUTCOME_DENIED, record_event
 from app.time_utils import utc_now_naive
 from app.topic_plan import MAX_KEYWORD_CHARS, MAX_KEYWORDS_PER_TOPIC, MAX_LABEL_CHARS, SLUG_PATTERN
 from app.usage_tracking import usage_owner, usage_scope
@@ -916,6 +917,54 @@ class BriefDesk:
             raise modes.DiscoveryOff()
         return modes.payer_for(self.service, account, mode)
 
+    def paused_until(self, owner: str | None) -> datetime | None:
+        """When the owner's topic input opens again after the pause of POL-08 (naive UTC), or `None`.
+
+        The administrator's own input is never paused (`app/discovery/refusal_pause.py`).
+        """
+
+        account = self._account(owner)
+        if account == self.service.admin_account_id:
+            return None
+        return refusal_pause.paused_until(self.db, account)
+
+    def _refuse_if_paused(self, account: str) -> None:
+        # Before any call of a model: a paused input costs nothing (POL-08).
+        until = self.paused_until(account)
+        if until is not None:
+            raise refusal_pause.InputPaused(until)
+
+    def _refusal(self, account: str, verdict: Verdict, *, level: str, slug: str | None) -> TopicRefused:
+        """The refusal to raise; the one that is a fifth within 24 hours also pauses the input (POL-08).
+
+        The administrator learns of the pause from the security journal, once:
+        the payload names the decision and the end of the pause, never the
+        words, which stay in the journal of decisions.
+        """
+
+        if account != self.service.admin_account_id:
+            until = refusal_pause.pause_started(self.db, account)
+            if until is not None:
+                record_event(
+                    self.db,
+                    EVENT_TOPIC_INPUT_PAUSED,
+                    OUTCOME_DENIED,
+                    account_id=account,
+                    payload={
+                        "decision_id": verdict.decision_id,
+                        "refusals": refusal_pause.REFUSALS_PER_DAY,
+                        "until": until.isoformat(),
+                        "level": level,
+                        "topic_slug": slug,
+                    },
+                )
+        return TopicRefused(
+            category=str(verdict.primary),
+            decision_id=verdict.decision_id,
+            topic_slug=slug,
+            catalogue=self.topic_level.catalogue,
+        )
+
     def _excluded(self) -> Callable[[str], str | None]:
         return load_index(self.db, self.topic_level.catalogue).excluded
 
@@ -942,6 +991,7 @@ class BriefDesk:
         level = self._level(level)
         slug = self._slug(level, topic_slug, required=False)
         payer = self._payer(account)
+        self._refuse_if_paused(account)
         text = source_text_checked(source_text)
         extra = answers_checked(answers)
         if private_input(text, *extra, catalogue=self.topic_level.catalogue).found:
@@ -972,12 +1022,7 @@ class BriefDesk:
                 },
             )
         if verdict.outcome == OUTCOME_REFUSED:
-            raise TopicRefused(
-                category=str(verdict.primary),
-                decision_id=verdict.decision_id,
-                topic_slug=slug,
-                catalogue=self.topic_level.catalogue,
-            )
+            raise self._refusal(account, verdict, level=level, slug=slug)
         return ParsedBrief(draft=draft, verdict=verdict)
 
     def _remember_instructions(self, account: str, text: str) -> None:
@@ -1087,6 +1132,7 @@ class BriefDesk:
         if parsed_by not in (PARSED_BY_MODEL, PARSED_BY_MANUAL):
             raise ValueError("brief parsed_by must be model or manual")
         self._payer(account)
+        self._refuse_if_paused(account)
         text = source_text_checked(source_text)
         if self._instructions_remembered(account, text):
             fields = {**fields, "instructions_ignored": True}
@@ -1101,12 +1147,7 @@ class BriefDesk:
             account, draft.subject(), trigger=journal.TRIGGER_SAVE, actor=actor, topic_slug=slug, brief_version=number
         )
         if verdict.outcome == OUTCOME_REFUSED:
-            raise TopicRefused(
-                category=str(verdict.primary),
-                decision_id=verdict.decision_id,
-                topic_slug=slug,
-                catalogue=self.topic_level.catalogue,
-            )
+            raise self._refusal(account, verdict, level=level, slug=slug)
         state = STATE_ACTIVE if verdict.outcome == OUTCOME_ALLOWED else STATE_PENDING
         row = self._insert(account, slug, number, level, state, verdict, draft, origin=origin, actor=actor)
         if level == LEVEL_NICHE and state == STATE_ACTIVE:

@@ -394,6 +394,57 @@ console.log(JSON.stringify({{ refused, disputeActions, sent: seen.requests.find(
     assert "topicIntake.appealSent" in out["after"]
 
 
+def test_a_paused_input_is_a_line_instead_of_the_field_until_the_pause_ends() -> None:
+    """POL-08: after five refusals in a day the window says so, and until when -- on opening and on an answer."""
+
+    refusal = {
+        "topic_index": None, "topic_slug": None, "category": "З-09", "category_label_ru": "Категория",
+        "category_label_en": "Category", "reason_ru": "Причина.", "reason_en": "Reason.", "decision_id": "ABCDEF0123",
+    }
+    until = "2999-01-01T00:00:00"
+    out = _run(
+        f"""
+discoveryState = {{ available: true, registers_fresh: true, topics: [], niche: null, input_paused_until: "{until}" }};
+renderDiscovery();
+openBriefDialog({{ level: "topic" }});
+const opened = {{ step: briefStep.textContent, field: briefInputStep.classList.contains("hidden"),
+  actions: briefActions.children.map((b) => b.textContent), hint: discoveryHint.textContent }};
+closeBriefDialog(true);
+discoveryState = {{ available: true, registers_fresh: true, topics: [], niche: null, input_paused_until: null }};
+answers["/api/moderation/discovery/briefs/parse"] = Object.assign(new Error("refused"), {{ code: "topic_refused", status: 422,
+  payload: {{ refusal: {json.dumps(refusal, ensure_ascii=False)}, input_paused_until: "{until}" }} }});
+openBriefDialog({{ level: "topic" }});
+briefSourceText.value = "что-то";
+await parseBrief([]);
+const fifth = {{ step: briefStep.textContent, actions: briefActions.children.map((b) => b.textContent) }};
+briefActions.children[1].click();
+const another = {{ step: briefStep.textContent, field: briefInputStep.classList.contains("hidden"),
+  actions: briefActions.children.map((b) => b.textContent) }};
+closeBriefDialog(true);
+discoveryState = {{ available: true, registers_fresh: true, topics: [], niche: null, input_paused_until: null }};
+answers["/api/moderation/discovery/briefs/parse"] = Object.assign(new Error("paused"), {{ code: "topic_input_paused", status: 409,
+  payload: {{ code: "topic_input_paused", paused_until: "{until}" }} }});
+openBriefDialog({{ level: "topic" }});
+briefSourceText.value = "Новости электромобилей";
+await parseBrief([]);
+console.log(JSON.stringify({{ opened, fifth, another, answered: briefStep.textContent,
+  answeredActions: briefActions.children.map((b) => b.textContent), state: discoveryState.input_paused_until }}));
+"""
+    )
+    opened = out["opened"]
+    assert "topicIntake.paused" in opened["step"] and until in opened["step"]
+    assert opened["field"] is True and opened["actions"] == ["topicIntake.close"]
+    assert "topicIntake.paused" in opened["hint"]
+    # The fifth refusal is shown with its dispute; «Описать другую тему» then leads to the line.
+    assert "topicIntake.refusedTitle" in out["fifth"]["step"] and "topicIntake.appeal" in out["fifth"]["step"]
+    assert out["fifth"]["actions"] == ["topicIntake.close", "topicIntake.another"]
+    assert "topicIntake.paused" in out["another"]["step"] and out["another"]["field"] is True
+    assert out["another"]["actions"] == ["topicIntake.close"]
+    # A parse the service refuses as paused turns the window into the line too.
+    assert "topicIntake.paused" in out["answered"] and out["answeredActions"] == ["topicIntake.close"]
+    assert out["state"] == until
+
+
 def test_the_registers_card_offers_to_accept_a_real_shrink_only() -> None:
     registers = {
         "sync_enabled": True,
