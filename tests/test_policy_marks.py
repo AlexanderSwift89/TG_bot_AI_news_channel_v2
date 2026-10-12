@@ -240,6 +240,23 @@ def _messenger_payload(body: str, **overrides) -> SurfacePayload:
 # --- the channel showcase: a moderator's MAX channel ------------------------------
 
 
+@pytest.fixture(autouse=True)
+def _no_auto_adaptation(request) -> None:
+    """Every test here reads a message of a material whose text it set itself.
+
+    A daily draft and a published digest queue their adaptation on the
+    worker thread, and a version adapted from the text before a test rewrote
+    it is what the message would carry -- a race the digest test lost now and
+    then. The footnote on an adapted version has its own test, with the
+    version saved by hand.
+    """
+
+    if "surface_service" not in request.fixturenames:
+        return
+    service = request.getfixturevalue("surface_service")
+    service.surfaces.settings = service.settings.model_copy(update={"surface_auto_adapt": False})
+
+
 @pytest.fixture()
 def local_publisher(monkeypatch):
     from app.surfaces.local import LocalPublisher
