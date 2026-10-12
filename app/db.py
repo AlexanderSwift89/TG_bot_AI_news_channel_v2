@@ -867,6 +867,202 @@ class Database:
               material TEXT,
               error TEXT
             );
+
+            -- Discovery v2, schema S2: the catalogue and the runs (step
+            -- DS-2.1a of docs/discovery/stage2/plan.md, change
+            -- discovery-retrieval-v1). Four additive tables, like S1: no
+            -- MIGRATIONS step, user_version stays 4, no FOREIGN KEY. What a run
+            -- finds -- candidates, texts, vectors, stories, the caches of
+            -- feeds and robots.txt -- is not here but in the search file,
+            -- data/discovery.sqlite3, outside the backup (ADR-D03). This file
+            -- keeps what has to outlive that one: whose sources a topic has,
+            -- which runs there were and who paid for them, which operations
+            -- were paid for, how much of an owner's day is spent.
+
+            -- The catalogue of a topic's sources (step 2.8, decision R-D39):
+            -- one row per address, per owner and topic -- a site or a
+            -- section, with the feed found for it or without one, and then
+            -- searched with `site:`. `kind` -- what the row is: 'catalog' (a
+            -- source of the topic), 'excluded' (a site the owner excluded,
+            -- B13: nothing of it is fetched or kept for the topic; filed under
+            -- the niche's slug, it is excluded from every topic of the niche)
+            -- or 'off_catalog' (a site a run found outside the catalogue, which
+            -- the desk offers to add, step 4.2). `state` -- the catalogue's
+            -- machine, its names step 2.8's; `checked_at`, `next_check_at`,
+            -- `failures` and `error` (a code) are its schedule. `origin` --
+            -- where the source came from: the brief's examples (B12), the
+            -- domains of the topic's search, a model's suggestion, the owner.
+            -- `title` and `why` are what the window shows (step 2.10): the
+            -- site's name is a string of the open web, printed as text.
+            -- `tier` -- B12's tier, 1-3; `brief_version` -- the version the
+            -- source was found or checked for: a catalogue is rebuilt when the
+            -- brief's sources, geography, languages or breadth change (R-D21).
+            -- `feed_status` and `feed_last_entry_at` -- what the polls of the
+            -- feed say (a feed silent for 14 days is failing); the polls
+            -- themselves go to the search file's `fetch_log`. Kept for good:
+            -- the owner removes their own sources, so the counters act of the
+            -- next release counts the table among the counters the service
+            -- lowers itself, and each addition and removal leaves an event in
+            -- the security journal to explain a lower count (plan §4).
+            CREATE TABLE IF NOT EXISTS owner_sources (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              account_id TEXT NOT NULL,
+              topic_slug TEXT NOT NULL,
+              url TEXT NOT NULL,
+              host TEXT NOT NULL,
+              kind TEXT NOT NULL DEFAULT 'catalog',
+              state TEXT NOT NULL,
+              origin TEXT NOT NULL,
+              title TEXT,
+              why TEXT,
+              tier INTEGER,
+              language TEXT,
+              feed_url TEXT,
+              feed_kind TEXT,
+              feed_status TEXT,
+              feed_last_entry_at TEXT,
+              brief_version INTEGER,
+              checked_at TEXT,
+              next_check_at TEXT,
+              failures INTEGER NOT NULL DEFAULT 0,
+              error TEXT,
+              added_at TEXT NOT NULL,
+              added_by TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              updated_by TEXT,
+              UNIQUE(account_id, topic_slug, url)
+            );
+
+            -- A run of a day (step 2.9, ADR-D01 item 2): one owner's topic
+            -- for one post date, under one version of its brief and of the
+            -- policy; `attempt` grows with «Искать заново». `run_id`, a UUID4,
+            -- is the only key the pool in the search file carries, and a pool
+            -- is handed out only once the run here names the same owner
+            -- (ADR-D03 items 4-5): a database restored from a copy cannot hand
+            -- anybody a pool that is not theirs, and a pool without its run is
+            -- an orphan the retention drops. `payer_account_id` and `mode` are
+            -- fixed when the run is claimed, by the owner's effective mode
+            -- then -- the platform pays in the shadow, the owner in `live` --
+            -- and every step of the run bills them, whatever the mode becomes
+            -- meanwhile (ADR-D02 item 4); the day's limits are the owner's,
+            -- never the payer's (I-D6). `submit_at`, `cutoff_at` and
+            -- `generate_at` -- S = G - 60, G - 10 and G, in UTC, so the job
+            -- finds what is due by an index rather than by a calendar per
+            -- owner. `claimed_at` and `lease_until` -- the lease: a run whose
+            -- lease ran out, a restart, goes on from its operations and never
+            -- sends a request again (I-D9). `state` -- the run's machine, its
+            -- names step 2.9's; the cutoff leaves 'ready' or 'partial', and
+            -- only after its pool is committed in the search file (ADR-D03
+            -- item 4). `params_json` -- what the run was asked (the channel
+            -- mix, k, the window); `counters_json` -- what it did, in numbers;
+            -- `cost_rub_micros` -- the snapshot of its accumulated cost, the
+            -- ledger's rows of owner kind 'discovery_run' (ADR-D02 item 5);
+            -- `reason` and `trace_json` -- codes, never a brief, a query or an
+            -- address (I-D12). Kept 90 days.
+            CREATE TABLE IF NOT EXISTS discovery_runs (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              run_id TEXT NOT NULL UNIQUE,
+              account_id TEXT NOT NULL,
+              payer_account_id TEXT NOT NULL,
+              mode TEXT NOT NULL,
+              post_date TEXT NOT NULL,
+              topic_slug TEXT NOT NULL,
+              brief_version INTEGER NOT NULL,
+              policy_version INTEGER NOT NULL,
+              attempt INTEGER NOT NULL DEFAULT 1,
+              trigger TEXT NOT NULL DEFAULT 'schedule',
+              state TEXT NOT NULL,
+              submit_at TEXT,
+              cutoff_at TEXT,
+              generate_at TEXT,
+              claimed_at TEXT,
+              lease_until TEXT,
+              params_json TEXT NOT NULL DEFAULT '{}',
+              counters_json TEXT NOT NULL DEFAULT '{}',
+              cost_rub_micros INTEGER,
+              reason TEXT,
+              trace_json TEXT NOT NULL DEFAULT '[]',
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              finished_at TEXT,
+              UNIQUE(account_id, post_date, topic_slug, brief_version, attempt)
+            );
+
+            -- One row per deferred operation of the Search API, the thing that
+            -- is paid for (I-D9, ADR-D04 item 5). Written in 'submitting'
+            -- *before* the request leaves -- the default, so a writer cannot
+            -- forget it -- and given the provider's `operation_id` the moment
+            -- the answer comes. A row a restart finds without one becomes
+            -- 'unknown' and is never sent again: the request may have been
+            -- paid for, and the reconciliation with the bill shows a lost one,
+            -- where a second request would only pay twice; for the same reason
+            -- its reservation of the owner's day stays spent (I-D6). SQLite
+            -- lets NULLs share a UNIQUE column, so the requests of a run wait
+            -- side by side without an id, and an id, once set, is one
+            -- operation's. `purpose` -- a day's run ('run', with its `run_id`),
+            -- a catalogue being built ('catalog'), a preview ('preview');
+            -- `account_id` -- whose material and whose limits;
+            -- `payer_account_id` -- whose bill: the poll runs in a paid context
+            -- on that account (clarification U-9). `brief_version` and
+            -- `policy_version` -- what every poll checks the topic against
+            -- first: the operation of a topic that is no longer allowed is
+            -- closed with its results unread (I-D4). `query_id` -- the row of
+            -- `discovery_queries` with the query as sent and its gates; the
+            -- text of a query lives there and nowhere else. `submitted_at` is
+            -- the answer with the id, the moment the ledger bills; `ready_at`,
+            -- the operation done, which the latency gate G-S3 measures;
+            -- `next_poll_at` and `polls`, the schedule of the polls, which cost
+            -- nothing; `reason`, a code. Kept 90 days.
+            CREATE TABLE IF NOT EXISTS discovery_operations (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              operation_id TEXT UNIQUE,
+              purpose TEXT NOT NULL,
+              run_id TEXT,
+              account_id TEXT NOT NULL,
+              payer_account_id TEXT NOT NULL,
+              topic_slug TEXT,
+              brief_version INTEGER,
+              policy_version INTEGER NOT NULL,
+              query_id INTEGER,
+              state TEXT NOT NULL DEFAULT 'submitting',
+              created_at TEXT NOT NULL,
+              submitted_at TEXT,
+              next_poll_at TEXT,
+              polls INTEGER NOT NULL DEFAULT 0,
+              ready_at TEXT,
+              closed_at TEXT,
+              results INTEGER,
+              reason TEXT,
+              updated_at TEXT NOT NULL
+            );
+
+            -- An owner's day counters of v2 (I-D6, decision R-D21): one row per
+            -- owner, local day of the service, mode, kind and topic. `kind` is
+            -- what is counted: a Search API request, a Wordstat request, a
+            -- preview, a parse of a brief, a rebuild of a catalogue...; `mode`
+            -- is 'all' for every one of the kind and 'sync' for the synchronous
+            -- among them, each with a limit of its own (150 requests a day, 30
+            -- of them synchronous); `topic_slug` names the topic of a limit
+            -- per topic (two rebuilds of a catalogue a day), '' the owner's.
+            -- The owner is the material's, never the payer: a shadow run the
+            -- platform pays for spends its owner's day. `used` is reserved
+            -- under `db.lock` before a request leaves, by one conditional
+            -- UPDATE (`used + n <= cap`), so of two threads racing for the last
+            -- unit one passes; it goes back down only for a request that
+            -- certainly never reached the provider, and `returned` counts
+            -- those. Kept 30 days; a new day is a new row, so the counters act
+            -- never preserves the table (plan §4).
+            CREATE TABLE IF NOT EXISTS discovery_quota_days (
+              account_id TEXT NOT NULL,
+              local_day TEXT NOT NULL,
+              mode TEXT NOT NULL,
+              kind TEXT NOT NULL,
+              topic_slug TEXT NOT NULL DEFAULT '',
+              used INTEGER NOT NULL DEFAULT 0,
+              returned INTEGER NOT NULL DEFAULT 0,
+              updated_at TEXT NOT NULL,
+              PRIMARY KEY(account_id, local_day, mode, kind, topic_slug)
+            );
             """
         )
         # `body_en` is nullable on purpose: legacy rows created before the
@@ -1145,6 +1341,57 @@ class Database:
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_discovery_queries_run "
             "ON discovery_queries(run_id)"
+        )
+        # Schema S2 (the tables above). The catalogue is read by owner and
+        # topic -- the window, a run's sources -- and asked by host whether a
+        # site is excluded; its machine looks for the checks that are due
+        # across owners; a feed in two catalogues is polled once for both.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_owner_sources_topic "
+            "ON owner_sources(account_id, topic_slug, kind, state)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_owner_sources_host "
+            "ON owner_sources(account_id, host)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_owner_sources_due "
+            "ON owner_sources(state, next_check_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_owner_sources_feed "
+            "ON owner_sources(feed_url)"
+        )
+        # The job finds the runs due for their submission and for their cutoff
+        # by state and moment; the desk and the tick find an owner's day by the
+        # UNIQUE key; the purge drops runs, operations and day counters by age.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_discovery_runs_submit "
+            "ON discovery_runs(state, submit_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_discovery_runs_cutoff "
+            "ON discovery_runs(state, cutoff_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_discovery_runs_created "
+            "ON discovery_runs(created_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_discovery_operations_due "
+            "ON discovery_operations(state, next_poll_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_discovery_operations_run "
+            "ON discovery_operations(run_id)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_discovery_operations_created "
+            "ON discovery_operations(created_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_discovery_quota_days_day "
+            "ON discovery_quota_days(local_day)"
         )
         self.conn.commit()
         self._ensure_column("usage_rates", "created_by", "TEXT")

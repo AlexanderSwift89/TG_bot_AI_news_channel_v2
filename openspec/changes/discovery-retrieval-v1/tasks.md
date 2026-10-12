@@ -5,8 +5,12 @@
 
 ## Волна 2
 
-- [ ] DS-2.1a. Схема S2 — отдельным коммитом: `owner_sources`, `discovery_runs`, `discovery_operations`,
+- [x] DS-2.1a. Схема S2 — отдельным коммитом: `owner_sources`, `discovery_runs`, `discovery_operations`,
       `discovery_quota_days`. Роли 9, 11; S; после G-S1. Проверка: снимок, счётчики.
+      Сделано: снимок `schema_v8.sql`; четыре счётчика S2 — `CHANGING`; S1 переведена по `plan.md` §4
+      (`topic_briefs` — `PRESERVED`, журналы — число строк в `LOWERED_BY_USE`, рост по `sqlite_sequence`
+      в `PRESERVED`); у дневных счётчиков в ключе есть тема — для лимита пересборок каталога на тему
+      (Р-Д21); `tests/test_schema_s2.py`, `tests/test_db_counters.py`.
 - [ ] DS-2.1b. `DiscoveryStore` и `data/discovery.sqlite3` (ADR-D03); правка правила `CLAUDE.md` — в
       этом коммите; `DISCOVERY_SQLITE_PATH=:memory:` в тестах. Роли 3, 6; M; после DS-2.1a. Проверка:
       `discovery_v1.sql`; замки двух баз не вкладываются.
