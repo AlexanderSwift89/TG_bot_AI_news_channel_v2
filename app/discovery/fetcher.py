@@ -66,7 +66,9 @@ is asked its own. A page whose `X-Robots-Tag` says `noai` is answered without
 its body; one whose markup says `noai` or `isAccessibleForFree: false` with
 it. Either way `FetchResult.restrictions` names what the publisher said, and
 the caller keeps the title and the snippet of the search result alone
-(decision R-D7, variant (б)).
+(decision R-D7, variant (б)). A feed's `X-Robots-Tag` is read the same way,
+its body kept: its titles and summaries are the caller's, its full texts are
+not (step 2.5).
 
 **Locks and threads.** A free module (`app.discovery.paid.FREE_MODULES`): no
 paid client, no thread of its own (the rule of the pools). It refuses to
@@ -642,7 +644,8 @@ class FetchResult:
     publisher said of the page: `noai`, `paywalled`; while there is any, the
     text is not the caller's to use, only the title and the snippet of the
     search result (decision R-D7). A page refused by `X-Robots-Tag` comes
-    without its body. `truncated` -- a `robots.txt` cut at the parsing limit.
+    without its body; a feed refused so comes with it, for its titles and
+    summaries. `truncated` -- a `robots.txt` cut at the parsing limit.
     """
 
     url: str
@@ -1341,11 +1344,13 @@ class Fetcher:
         if kind in MEDIA_TYPES and media_type not in MEDIA_TYPES[kind]:
             raise FetchError(REASON_MEDIA_TYPE, gate=GATE_ANSWER, status=status)
         restrictions: frozenset[str] = frozenset()
-        if kind == KIND_PAGE:
+        if kind in (KIND_PAGE, KIND_FEED):
             restrictions = header_restrictions(response.msg.get_all("X-Robots-Tag"), AGENT)
-            if restrictions:
+            if restrictions and kind == KIND_PAGE:
                 # Refused in the header: the text is not ours to use, so it is not read.
                 return _Answer(status, headers, media_type=media_type, charset=charset, restrictions=restrictions)
+            # A feed refused so is still read for its titles and summaries;
+            # none of its full texts is kept (step 2.5).
         truncate = kind == KIND_ROBOTS
         limit = self.limits.body_bytes(kind)
         declared = response.length

@@ -95,6 +95,8 @@ LEAD_MAX_CHARS = 600
 TEXT_MAX_CHARS = 200_000
 # UTF-8 spends at most four bytes on a character: the most a kept text inflates to.
 _UTF8_MAX = 4
+# The most a cached feed inflates to: fifty entries are a few hundred kilobytes.
+_FEED_CACHE_BYTES = 8 * 1024 * 1024
 
 # The states of a run, in the main database, under which its pool may be read.
 POOL_STATES = ("ready", "partial")
@@ -184,8 +186,13 @@ CREATE INDEX IF NOT EXISTS idx_stories_created ON stories(created_at);
 
 -- The cache of a feed, shared by every catalogue that lists it, so a feed in
 -- two owners' catalogues is fetched once (plan §2.3, step 2.5): the validators
--- of the conditional GET and the last body, keyed by the hash of the feed's
--- address -- the address itself is in the catalogues, `owner_sources`. Kept
+-- of the conditional GET and what the last body gave, keyed by the hash of the
+-- feed's address -- the address itself is in the catalogues, `owner_sources`.
+-- `body` is the feed's title and newest entries, zlib-compressed JSON, never
+-- the feed as it came: their full texts are in `texts`, by their own term
+-- (`app/discovery/feeds.py`); `body_sha256` is the hash of the feed as it came,
+-- `entries` how many it gave. `fetched_at` -- the last poll, whatever it
+-- brought; `changed_at` -- when the body was another one than before. Kept
 -- seven days after the last poll.
 CREATE TABLE IF NOT EXISTS feed_cache (
   url_sha256 TEXT PRIMARY KEY,
@@ -290,6 +297,25 @@ class RobotsEntry:
     http_status: int | None
     body: str | None
     expires_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class FeedCache:
+    """A feed as `feed_cache` keeps it (step 2.5): its validators, its title and entries, when it was asked.
+
+    `entries` is `None` for a feed that was asked and never parsed -- its polls
+    failed: its row only says when it was last asked.
+    """
+
+    url_sha256: str
+    etag: str | None
+    last_modified: str | None
+    title: str | None
+    entries: list[dict[str, Any]] | None
+    body_sha256: str | None
+    http_status: int | None
+    polled_at: datetime
+    changed_at: datetime | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -621,8 +647,88 @@ class DiscoveryStore:
                 ),
             }
             self._conn.commit()
-            self._give_back()
+            if any(counts.values()):
+                self._give_back()
         return counts
+
+    # --- the feeds (step 2.5) ---------------------------------------------------------------
+
+    def feed_cache(self, url_sha256: str) -> FeedCache | None:
+        """What `feed_cache` holds of a feed: `None` if it was never asked; `entries` is `None` if it never parsed."""
+
+        with self.lock:
+            row = self._conn.execute("SELECT * FROM feed_cache WHERE url_sha256 = ?", (url_sha256,)).fetchone()
+        if row is None:
+            return None
+        title: str | None = None
+        entries: list[dict[str, Any]] | None = None
+        held = _inflate_json(bytes(row["body"])) if row["body"] is not None else None
+        if isinstance(held, dict) and isinstance(held.get("entries"), list):
+            title = held["title"] if isinstance(held.get("title"), str) else None
+            entries = [entry for entry in held["entries"] if isinstance(entry, dict)]
+        return FeedCache(
+            url_sha256=url_sha256,
+            etag=row["etag"],
+            last_modified=row["last_modified"],
+            title=title,
+            entries=entries,
+            body_sha256=row["body_sha256"],
+            http_status=row["http_status"],
+            polled_at=datetime.fromisoformat(row["fetched_at"]),
+            changed_at=datetime.fromisoformat(row["changed_at"]) if row["changed_at"] else None,
+        )
+
+    def put_feed(
+        self,
+        url_sha256: str,
+        *,
+        etag: str | None,
+        last_modified: str | None,
+        title: str | None,
+        entries: Sequence[Mapping[str, Any]],
+        body_sha256: str,
+        http_status: int,
+        polled_at: datetime,
+    ) -> None:
+        """A feed read now, for every owner until it is asked again: its validators, title and entries; committed.
+
+        The entries, not the body: at most fifty, their summaries short, their
+        full texts in `texts` by R-D7 (`app/discovery/feeds.py`). `changed_at`
+        moves only when the body is another one than the one before.
+        """
+
+        held = [dict(entry) for entry in entries]
+        body = zlib.compress(json.dumps({"title": title, "entries": held}, ensure_ascii=False, sort_keys=True).encode("utf-8"), 6)
+        stamp = polled_at.isoformat()
+        with self.lock:
+            self._conn.execute(
+                """
+                INSERT INTO feed_cache(
+                  url_sha256, etag, last_modified, body, body_sha256, http_status, entries, fetched_at, changed_at
+                )
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(url_sha256) DO UPDATE SET
+                  etag = excluded.etag, last_modified = excluded.last_modified, body = excluded.body,
+                  http_status = excluded.http_status, entries = excluded.entries, fetched_at = excluded.fetched_at,
+                  changed_at = CASE
+                    WHEN feed_cache.body_sha256 IS excluded.body_sha256 AND feed_cache.changed_at IS NOT NULL
+                    THEN feed_cache.changed_at ELSE excluded.changed_at END,
+                  body_sha256 = excluded.body_sha256
+                """,
+                (url_sha256, etag, last_modified, body, body_sha256, http_status, len(held), stamp, stamp),
+            )
+            self._conn.commit()
+
+    def touch_feed(self, url_sha256: str, *, http_status: int | None, polled_at: datetime) -> None:
+        """A poll that brought nothing new -- a `304`, an error: when and how it ended, the entries kept; committed."""
+
+        with self.lock:
+            self._conn.execute(
+                "INSERT INTO feed_cache(url_sha256, http_status, fetched_at) VALUES(?, ?, ?) "
+                "ON CONFLICT(url_sha256) DO UPDATE SET http_status = excluded.http_status, fetched_at = excluded.fetched_at",
+                (url_sha256, http_status, polled_at.isoformat()),
+            )
+            self._conn.commit()
 
     # --- the fetch log (step 2.3a) -------------------------------------------------------
 
@@ -695,6 +801,19 @@ class DiscoveryStore:
         # Both run to completion only when their rows are read.
         self._conn.execute("PRAGMA incremental_vacuum").fetchall()
         self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+
+
+def _inflate_json(body: bytes) -> Any:
+    """A cached feed from its row, inflated no further than `_FEED_CACHE_BYTES`; `None` if it does not read."""
+
+    decompressor = zlib.decompressobj()
+    try:
+        data = decompressor.decompress(body, _FEED_CACHE_BYTES + 1)
+        if not decompressor.eof or len(data) > _FEED_CACHE_BYTES:
+            return None
+        return json.loads(data.decode("utf-8"))
+    except (zlib.error, UnicodeDecodeError, ValueError, RecursionError):
+        return None
 
 
 def _inflate_text(body: bytes, chars: int) -> str | None:
