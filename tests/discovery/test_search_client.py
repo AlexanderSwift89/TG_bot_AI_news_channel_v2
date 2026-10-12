@@ -497,6 +497,20 @@ def test_a_request_that_never_left_gives_its_unit_back(world: World) -> None:
     assert _used(world.service, world.owner) == (0, 1)
     [line] = _ledger(world.service)
     assert (line["status"], line["cost_micros"]) == ("failed", None)
+    # The journal says so too: the row written before the request is the evidence of one that never left.
+    [query] = _journal(world.service)
+    assert (query["outcome"], query["error"], query["http_status"]) == ("not_sent", "URLError", None)
+
+
+def test_a_synchronous_request_that_never_left_gives_its_unit_back(world: World) -> None:
+    world.api.answer("sync", URLError(ConnectionRefusedError(111, "refused")))
+
+    with world.billing(), pytest.raises(sc.SearchFailed, match="not_sent"):
+        world.client.search_sync(_query(), world.scope())
+
+    [query] = _journal(world.service)
+    assert (query["channel"], query["outcome"], query["error"]) == ("search_sync", "not_sent", "URLError")
+    assert (_used(world.service, world.owner), _used(world.service, world.owner, mode="sync")) == ((0, 1), (0, 1))
 
 
 def test_a_refusal_of_the_provider_keeps_the_unit_and_is_not_billed(world: World) -> None:
@@ -1156,6 +1170,66 @@ def test_wordstat_stops_at_the_owners_ten_a_day(world: World) -> None:
     assert world.api.sent() == []
 
 
+def test_a_wordstat_request_that_never_left_is_not_sent_and_not_among_the_three(world: World) -> None:
+    """I-D6: the connection never opened -- its unit goes back, its row is `not_sent`, and the version
+    keeps its three requests."""
+
+    world.api.answer("wordstat", URLError(ConnectionRefusedError(111, "refused")), b'{"results": []}')
+    scope = world.scope(purpose=sc.PURPOSE_PLAN, run_id=None)
+
+    with world.billing():
+        with pytest.raises(sc.SearchFailed, match="not_sent"):
+            world.client.wordstat_top("ипотека казань", scope)
+        for _ in range(3):
+            world.client.wordstat_top("ипотека казань", scope)
+        with pytest.raises(sc.SearchRefused, match="wordstat_per_brief"):
+            world.client.wordstat_top("ипотека казань", scope)
+
+    assert [(row["outcome"], row["error"]) for row in _journal(world.service)] == [("not_sent", "URLError")] + [("sent", None)] * 3
+    assert len(world.api.sent("wordstat")) == 4
+    assert _used(world.service, world.owner, kind="wordstat") == (3, 1)
+    assert [(line["status"], line["cost_micros"]) for line in _ledger(world.service)] == [("failed", None)] + [("ok", 20_000)] * 3
+
+
+def test_a_wordstat_request_that_may_have_left_counts_among_the_three(world: World) -> None:
+    """No answer after the request was written: it may have been taken and paid for -- its unit and its
+    place among the three stay spent, and the fourth is refused before the network."""
+
+    world.api.answer("wordstat", TimeoutError("timed out"))
+    scope = world.scope(purpose=sc.PURPOSE_PLAN, run_id=None)
+
+    with world.billing():
+        for _ in range(3):
+            with pytest.raises(sc.SearchFailed, match="TimeoutError"):
+                world.client.wordstat_top("ипотека казань", scope)
+        with pytest.raises(sc.SearchRefused, match="wordstat_per_brief"):
+            world.client.wordstat_top("ипотека казань", scope)
+
+    assert [(row["outcome"], row["error"]) for row in _journal(world.service)] == [("sent", "TimeoutError")] * 3
+    assert len(world.api.sent("wordstat")) == 3
+    assert _used(world.service, world.owner, kind="wordstat") == (3, 0)
+
+
+def test_the_row_of_a_wordstat_request_decides_the_third(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two threads past the count at once, or a process before a restart: the row is written by one
+    conditional `INSERT`, so a fourth is never sent; the loser gives back its unit, its hour and its try."""
+
+    world.api.answer("wordstat", b'{"results": []}')
+    scope = world.scope(purpose=sc.PURPOSE_PLAN, run_id=None)
+    with world.billing():
+        for _ in range(3):
+            world.client.wordstat_top("ипотека казань", scope)
+        # The count that comes first, before any reservation, saw room.
+        monkeypatch.setattr(world.client, "_wordstat_asked", lambda _scope: 0)
+        with pytest.raises(sc.SearchRefused, match="wordstat_per_brief"):
+            world.client.wordstat_top("ипотека казань", scope)
+
+    assert len(world.api.sent("wordstat")) == 3 and len(_journal(world.service)) == 3
+    assert _used(world.service, world.owner, kind="wordstat") == (3, 1)
+    assert world.client.hourly["wordstat"].used() == 3
+    assert world.client.breakers["wordstat"].state() == "closed"
+
+
 # --- the canary of period, the parsers -----------------------------------------------------------
 
 
@@ -1220,6 +1294,27 @@ def test_a_query_is_what_the_proto_allows() -> None:
         "page": "0",
     }
     assert (body["region"], body["groupSpec"]["groupMode"]) == ("43", "GROUP_MODE_FLAT")
+    with pytest.raises(ValueError, match="plan"):
+        sc.SearchQuery("ипотека", plan={"origin": "the brief of the topic, word for word"})
+    planned = sc.SearchQuery("ипотека", plan={"origin": "model", "kind": "aspect"})
+    assert planned.plan == {"origin": "model", "kind": "aspect"} and "plan" not in json.dumps(planned.body(FOLDER))
+
+
+def test_the_values_of_a_request_are_the_protos() -> None:
+    """The enums of `yandex/cloud/searchapi/v2` as checked against `yandex-cloud/cloudapi` (master
+    `5978476`, 2026-10-12): `search_query.proto` (`d93b73f`) and `search_service.proto` (`7b03fe9`).
+    The policy's rules and the query plan name them the same way."""
+
+    assert set(sc.SEARCH_TYPES) == {"SEARCH_TYPE_RU", "SEARCH_TYPE_TR", "SEARCH_TYPE_COM", "SEARCH_TYPE_KK", "SEARCH_TYPE_BE", "SEARCH_TYPE_UZ"}
+    assert set(sc.FAMILY_MODES) == {"FAMILY_MODE_NONE", "FAMILY_MODE_MODERATE", "FAMILY_MODE_STRICT"}
+    assert set(sc.FIX_TYPO_MODES) == {"FIX_TYPO_MODE_ON", "FIX_TYPO_MODE_OFF"}
+    assert set(sc.SORT_MODES) == {"SORT_MODE_BY_RELEVANCE", "SORT_MODE_BY_TIME"}
+    assert set(sc.GROUP_MODES) == {"GROUP_MODE_FLAT", "GROUP_MODE_DEEP"}
+    assert set(sc.PERIODS) == {"PERIOD_ALL_TIME", "PERIOD_DAY", "PERIOD_2_WEEKS", "PERIOD_MONTH"}
+    assert set(sc.LOCALIZATIONS) == {f"LOCALIZATION_{code}" for code in ("RU", "UK", "BE", "KK", "TR", "EN")}
+    rules = CATALOGUE.search
+    assert rules.ru_search_type in sc.SEARCH_TYPES and rules.family_mode in sc.FAMILY_MODES
+    assert set(rules.windows) <= set(sc.PERIODS)
 
 
 def test_a_rate_limiter_gives_each_request_its_slot() -> None:

@@ -36,6 +36,10 @@ a retelling of them; `docs/discovery/04-retrieval.md` §1 has the history.
     (`e4d92b0`, 2026-06-22): `GET /operations/{operation_id}`; an operation
     is `id`, `done`, and, once done, exactly one of `error`
     (`google.rpc.Status`) or `response`.
+- The values of its enums are written by the proto's own names, here and in
+  the query plan that takes them from here (`SEARCH_TYPE_*`, `FAMILY_MODE_*`,
+  `FIX_TYPO_MODE_*`, `SORT_MODE_*`, `GROUP_MODE_*`, `PERIOD_*`; checked again
+  2026-10-12 at master `5978476`).
 - The JSON form is the proto's in lowerCamelCase, an int64 written as a string
   (`searchType`, `queryText`, `groupsOnPage`, `folderId`, `rawData`), as the
   REST reference in the sources of the documentation prints it
@@ -101,8 +105,26 @@ its gates at once (I-D6, `app/discovery/limits.py`); then, request by request,
 the breaker and the cloud's hour -- a request either of them stops gives its
 unit back. A query a gate stops, or that the registers or the topic stop, is
 journaled as `blocked` in `discovery_queries` -- the evidence that the gates
-ran (`07` §5.4); a query sent is journaled as `sent`. The client does not ask
-the ceilings of a run: the run does, before each of its paid steps (step 2.9).
+ran (`07` §5.4); a query sent is journaled as `sent` before it leaves, and as
+`not_sent` once it certainly never left; the words are those of
+`app/discovery/journal.py`. A query of the plan (step DS-2.7,
+`PlannedQuery.search_query`) passes the same gates here as any other -- the
+plan's step requires them at the client's entry --, and its one row carries
+the plan's origin and kind beside the gates' answer (`plan`); the plan
+journals only what its own gates stopped, which never comes here. The client
+does not ask the ceilings of a run: the run does, before each of its paid
+steps (step 2.9).
+
+**Wordstat** -- `GetTop` for the plan of a brief's version (step DS-2.7; the
+planner asks through `ClientWordstat`). The whole of a request's account is
+here: the registers, gate Q1 at the versions, Q3(a)-(d) -- Wordstat has no
+window and no family filter --, the owner's day (`wordstat`, R-D21), the
+cloud's hour, the breaker, the journal row and the ledger row. Three requests
+a version of the brief at most (`04` C3): the journal row is written `sent`
+before the request by one conditional `INSERT` under `db.lock` that counts the
+version's rows that may have reached the provider, so neither a restart nor a
+second thread makes a fourth; a request that certainly never left becomes
+`not_sent`, gives its unit back and does not count.
 
 **Limiters and the breaker** belong to the process, as the quotas belong to the
 cloud (`11` O4.4): 8 requests a second for each quota -- deferred submissions,
@@ -162,6 +184,20 @@ from defusedxml import DefusedXmlException
 from defusedxml import ElementTree as SafeElementTree
 
 from app.discovery import limits, modes
+from app.discovery.journal import (
+    CHANNEL_SEARCH_DEFERRED,
+    CHANNEL_SEARCH_SYNC,
+    CHANNEL_WORDSTAT,
+    GATE_MODE_ENFORCE,
+    KIND_QUERY,
+    OUTCOME_BLOCKED,
+    OUTCOME_NOT_SENT,
+    OUTCOME_SENT,
+    PURPOSE_CATALOG,
+    PURPOSE_PLAN,
+    PURPOSE_PREVIEW,
+    PURPOSE_RUN,
+)
 from app.discovery.paid import discovery_billing, require_billing
 from app.discovery.policy.catalogue import TIER_FORBIDDEN, verdict_staleness
 from app.discovery.policy.gates import (
@@ -209,23 +245,23 @@ PATH_SEARCH_SYNC = "/v2/web/search"
 PATH_WORDSTAT_TOP = "/v2/wordstat/topRequests"
 PATH_OPERATION = "/operations/"
 
-# The journal of the open web, `discovery_queries`: the channels are the
-# laboratory's names (`scripts/discovery_lab/contract.py`), `wordstat` beside them.
-CHANNEL_DEFERRED = "search_deferred"
-CHANNEL_SYNC = "search_sync"
-CHANNEL_WORDSTAT = "wordstat"
-JOURNAL_KIND = "query"
-GATE_MODE = "enforce"
-OUTCOME_SENT = "sent"
-OUTCOME_BLOCKED = "blocked"
-
 # What a search is for: a day's run, a catalogue being built, a preview of a
-# topic, the query plan of a brief's version (Wordstat).
-PURPOSE_RUN = "run"
-PURPOSE_CATALOG = "catalog"
-PURPOSE_PREVIEW = "preview"
-PURPOSE_PLAN = "plan"
+# topic, the query plan of a brief's version (Wordstat). The words of the
+# journal, `discovery_queries`, are `app/discovery/journal.py`'s.
 PURPOSES = (PURPOSE_RUN, PURPOSE_CATALOG, PURPOSE_PREVIEW, PURPOSE_PLAN)
+
+# The columns of a query's row of the journal, as this client writes them.
+_JOURNAL_COLUMNS = (
+    "created_at, kind, channel, purpose, account_id, topic_slug, brief_version, policy_version, run_id, "
+    "query_text, params_json, gate_mode, gates_json, outcome"
+)
+# The Wordstat requests of a version of a brief that may have reached the
+# provider: every row `sent` -- a request that certainly never left is
+# `not_sent`, one stopped by a gate `blocked`. Its parameters: `_wordstat_key`.
+_WORDSTAT_ASKED = (
+    "SELECT COUNT(*) FROM discovery_queries WHERE kind = ? AND channel = ? AND outcome = ? "
+    "AND account_id = ? AND topic_slug = ? AND brief_version = ?"
+)
 
 # The states of `discovery_operations` (the machine in the docstring).
 STATE_SUBMITTING = "submitting"
@@ -265,20 +301,28 @@ NOT_SENT = "not_sent"
 UNKNOWN = "unknown"
 FAILED = "failed"
 
-# The values the proto knows; the policy decides which of them may go out.
+# The values the proto knows, by its own names -- `SearchQuery.SearchType`,
+# `.FamilyMode`, `.FixTypoMode` (`search_query.proto`), `SortSpec.SortMode`,
+# `GroupSpec.GroupMode`, `WebSearchRequest.Period`, `.Localization`
+# (`search_service.proto`). The query plan takes those it sets from here; the
+# policy decides which of them may go out (gates Q3(e) and Q4).
 SEARCH_TYPE_RU = "SEARCH_TYPE_RU"
-SEARCH_TYPES = (SEARCH_TYPE_RU, "SEARCH_TYPE_TR", "SEARCH_TYPE_COM", "SEARCH_TYPE_KK", "SEARCH_TYPE_BE", "SEARCH_TYPE_UZ")
+SEARCH_TYPE_COM = "SEARCH_TYPE_COM"
+SEARCH_TYPES = (SEARCH_TYPE_RU, "SEARCH_TYPE_TR", SEARCH_TYPE_COM, "SEARCH_TYPE_KK", "SEARCH_TYPE_BE", "SEARCH_TYPE_UZ")
 PERIOD_DAY = "PERIOD_DAY"
 PERIOD_2_WEEKS = "PERIOD_2_WEEKS"
 PERIOD_MONTH = "PERIOD_MONTH"
 PERIODS = (PERIOD_DAY, PERIOD_2_WEEKS, PERIOD_MONTH, "PERIOD_ALL_TIME")
-FAMILY_STRICT = "FAMILY_MODE_STRICT"
-FAMILY_MODES = (FAMILY_STRICT, "FAMILY_MODE_MODERATE", "FAMILY_MODE_NONE")
-SORT_BY_RELEVANCE = "SORT_MODE_BY_RELEVANCE"
-SORT_MODES = (SORT_BY_RELEVANCE, "SORT_MODE_BY_TIME")
-GROUP_DEEP = "GROUP_MODE_DEEP"
-GROUP_MODES = (GROUP_DEEP, "GROUP_MODE_FLAT")
-FIX_TYPO_MODES = ("FIX_TYPO_MODE_ON", "FIX_TYPO_MODE_OFF")
+FAMILY_MODE_STRICT = "FAMILY_MODE_STRICT"
+FAMILY_MODES = (FAMILY_MODE_STRICT, "FAMILY_MODE_MODERATE", "FAMILY_MODE_NONE")
+SORT_MODE_BY_RELEVANCE = "SORT_MODE_BY_RELEVANCE"
+SORT_MODES = (SORT_MODE_BY_RELEVANCE, "SORT_MODE_BY_TIME")
+GROUP_MODE_DEEP = "GROUP_MODE_DEEP"
+GROUP_MODE_FLAT = "GROUP_MODE_FLAT"
+GROUP_MODES = (GROUP_MODE_DEEP, GROUP_MODE_FLAT)
+FIX_TYPO_MODE_ON = "FIX_TYPO_MODE_ON"
+FIX_TYPO_MODE_OFF = "FIX_TYPO_MODE_OFF"
+FIX_TYPO_MODES = (FIX_TYPO_MODE_ON, FIX_TYPO_MODE_OFF)
 LOCALIZATIONS = ("LOCALIZATION_RU", "LOCALIZATION_UK", "LOCALIZATION_BE", "LOCALIZATION_KK", "LOCALIZATION_TR", "LOCALIZATION_EN")
 QUERY_MAX_CHARS = 400
 PHRASE_MAX_CHARS = 400
@@ -425,15 +469,18 @@ class SearchQuery:
 
     `period` and `family_mode` may be absent: the gates Q3(e) and Q4 refuse such
     a query, and the refusal is journaled rather than raised here. `facet` is
-    the plan's name for what the query looks for (step 2.7), for the journal.
+    the plan's name for what the query looks for (step 2.7), for the journal;
+    `plan` -- what the plan says of the query, its origin (the model's or a
+    template's) and its kind -- goes to the query's row beside the gates'
+    answer: a query of the plan is journaled once, here (`PlannedQuery.search_query`).
     """
 
     text: str
     search_type: str = SEARCH_TYPE_RU
     period: str | None = PERIOD_DAY
-    family_mode: str | None = FAMILY_STRICT
-    sort_mode: str = SORT_BY_RELEVANCE
-    group_mode: str = GROUP_DEEP
+    family_mode: str | None = FAMILY_MODE_STRICT
+    sort_mode: str = SORT_MODE_BY_RELEVANCE
+    group_mode: str = GROUP_MODE_DEEP
     groups_on_page: int = DEFAULT_GROUPS_ON_PAGE
     docs_in_group: int = DEFAULT_DOCS_IN_GROUP
     max_passages: int = DEFAULT_MAX_PASSAGES
@@ -441,6 +488,7 @@ class SearchQuery:
     l10n: str | None = None
     fix_typo_mode: str | None = None
     facet: str = ""
+    plan: Mapping[str, str] | None = None
 
     def __post_init__(self) -> None:
         text = " ".join(str(self.text or "").split())
@@ -461,6 +509,15 @@ class SearchQuery:
             raise ValueError("region is the id of a region of the search, digits")
         if len(self.facet) > 64:
             raise ValueError("facet is a short name, 64 characters at most")
+        if self.plan is not None:
+            # A few short codes beside the gates' answer -- the query itself is the row's own column.
+            plan = dict(self.plan)
+            if len(plan) > 4 or not all(
+                isinstance(key, str) and isinstance(value, str) and len(key) <= 16 and len(value) <= 32
+                for key, value in plan.items()
+            ):
+                raise ValueError("plan is a few short codes of the query plan: its origin and its kind")
+            object.__setattr__(self, "plan", plan)
 
     def params(self) -> dict[str, Any]:
         """What the journal keeps beside the query, and what gates Q3(e) and Q4 read."""
@@ -870,6 +927,15 @@ def _failure_code(exc: BaseException) -> str:
     return type(exc).__name__
 
 
+def _failed_row(exc: BaseException, code: str, *, never: bool) -> dict[str, Any]:
+    """The journal row of a request that failed: why, the status of an answer, and `not_sent` for one that never left."""
+
+    row: dict[str, Any] = {"error": code, "http_status": exc.code if isinstance(exc, HTTPError) else None}
+    if never:
+        row["outcome"] = OUTCOME_NOT_SENT
+    return row
+
+
 # --- limiters and the breaker -----------------------------------------------------------------
 
 
@@ -1194,10 +1260,17 @@ class SearchClient:
         stale: Sequence[str],
         gates: QueryGates,
     ) -> tuple[QueryDecision, str | None]:
-        """Every gate a query of v2 passes, and the code that stops it, or `None`."""
+        """Every gate a query of v2 passes, and the code that stops it, or `None`.
+
+        A query of the plan is gated here again: its gates ran when the plan
+        was made, and the registers, the index and the topic may have changed
+        since. What the plan says of it rides along to its one row.
+        """
 
         decided = gates.check_search(query.text, query.params(), topic=topic, strict="strict_q3" in conditions)
         extra: dict[str, object] = {"registers": {"stale": list(stale)}}
+        if query.plan:
+            extra["plan"] = dict(query.plan)
         ru = None
         if "ru_only" in conditions:
             ru = GateDecision("ru_only", PASS if query.search_type == SEARCH_TYPE_RU else BLOCK, None if query.search_type == SEARCH_TYPE_RU else "not_ru_search")
@@ -1233,6 +1306,35 @@ class SearchClient:
 
     # --- the journal and the operations ---------------------------------------------------
 
+    @staticmethod
+    def _journal_values(
+        scope: SearchScope,
+        channel: str,
+        text: str,
+        params: Mapping[str, Any],
+        gates_json: Mapping[str, Any],
+        outcome: str,
+        now: datetime,
+    ) -> tuple[Any, ...]:
+        """The values of `_JOURNAL_COLUMNS` for one query of `scope`."""
+
+        return (
+            now.isoformat(),
+            KIND_QUERY,
+            channel,
+            scope.purpose,
+            scope.account_id,
+            scope.topic_slug,
+            scope.brief_version,
+            scope.policy_version,
+            scope.run_id,
+            text,
+            json.dumps(dict(params), ensure_ascii=False, sort_keys=True),
+            GATE_MODE_ENFORCE,
+            json.dumps(dict(gates_json), ensure_ascii=False, sort_keys=True),
+            outcome,
+        )
+
     def _journal_row(
         self,
         scope: SearchScope,
@@ -1243,30 +1345,8 @@ class SearchClient:
         outcome: str,
         now: datetime,
     ) -> tuple[str, tuple[Any, ...]]:
-        return (
-            """
-            INSERT INTO discovery_queries(
-              created_at, kind, channel, purpose, account_id, topic_slug, brief_version, policy_version, run_id,
-              query_text, params_json, gate_mode, gates_json, outcome
-            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                now.isoformat(),
-                JOURNAL_KIND,
-                channel,
-                scope.purpose,
-                scope.account_id,
-                scope.topic_slug,
-                scope.brief_version,
-                scope.policy_version,
-                scope.run_id,
-                text,
-                json.dumps(dict(params), ensure_ascii=False, sort_keys=True),
-                GATE_MODE,
-                json.dumps(dict(gates_json), ensure_ascii=False, sort_keys=True),
-                outcome,
-            ),
-        )
+        values = self._journal_values(scope, channel, text, params, gates_json, outcome, now)
+        return f"INSERT INTO discovery_queries({_JOURNAL_COLUMNS}) VALUES({', '.join('?' for _ in values)})", values
 
     def _journal(
         self,
@@ -1293,7 +1373,7 @@ class SearchClient:
         """The query's row in the journal and its operation in `submitting`, one transaction, before the request leaves (I-D9)."""
 
         db = self.service.db
-        sql, values = self._journal_row(scope, CHANNEL_DEFERRED, query.text, query.params(), decision.journal(), OUTCOME_SENT, now)
+        sql, values = self._journal_row(scope, CHANNEL_SEARCH_DEFERRED, query.text, query.params(), decision.journal(), OUTCOME_SENT, now)
         stamp = now.isoformat()
         with db.lock:
             try:
@@ -1428,7 +1508,9 @@ class SearchClient:
         `blocked` first; the owner's day, reserved for every query that passed
         its gates at once (I-D6). A query a gate stops is journaled `blocked`
         and the others go on. A query the breaker or the hour stops is not sent
-        and its unit goes back.
+        and its unit goes back. Every query handed here has one row of the
+        journal, written here; a plan of `app/discovery/planner.py` comes as
+        `QueryPlan.search_queries()` under `QueryPlan.search_scope()`.
         """
 
         self._require_configured()
@@ -1447,7 +1529,7 @@ class SearchClient:
             if code is None:
                 passing.append((index, query, decision))
                 continue
-            query_id = self._journal(scope, CHANNEL_DEFERRED, query.text, query.params(), decision.journal(), OUTCOME_BLOCKED, now)
+            query_id = self._journal(scope, CHANNEL_SEARCH_DEFERRED, query.text, query.params(), decision.journal(), OUTCOME_BLOCKED, now)
             outcomes[index] = Submission(index, BLOCKED, code, query_id=query_id)
             if code in (CODE_REGISTERS_STALE, CODE_TOPIC_NOT_ALLOWED):
                 refusal = code
@@ -1512,7 +1594,9 @@ class SearchClient:
             raw_usage = {"requests": 1, "mode": _ASYNC}
             if _never_sent(exc):
                 limits.release(self.service.db, unit, now=moment)
-                self._close_submission(operation, query_id, STATE_FAILED, CODE_NOT_SENT, code, None, moment)
+                self._close_submission(
+                    operation, query_id, STATE_FAILED, CODE_NOT_SENT, code, None, moment, outcome=OUTCOME_NOT_SENT
+                )
                 self._record(scope, kind=KIND_SEARCH_SUBMIT, model=MODEL_ASYNC, ok=False, moment=moment, raw_usage=raw_usage, error=code)
                 logger.warning("search: a deferred request did not leave (%s); its unit of the day went back", code)
                 return Submission(index, NOT_SENT, CODE_NOT_SENT, operation, query_id)
@@ -1576,14 +1660,28 @@ class SearchClient:
         return Submission(index, SUBMITTED, None, operation, query_id, operation_id)
 
     def _close_submission(
-        self, operation: int, query_id: int, state: str, reason: str, error: str, status: int | None, moment: datetime
+        self,
+        operation: int,
+        query_id: int,
+        state: str,
+        reason: str,
+        error: str,
+        status: int | None,
+        moment: datetime,
+        *,
+        outcome: str | None = None,
     ) -> None:
+        """The operation leaves `submitting` without an id; the query's row says why, and `outcome` what became of it."""
+
         stamp = moment.isoformat()
         values: dict[str, Any] = {"state": state, "reason": reason, "updated_at": stamp}
         if state == STATE_FAILED:
             values["closed_at"] = stamp
         self._update("discovery_operations", operation, values, states=(STATE_SUBMITTING,))
-        self._update("discovery_queries", query_id, {"error": error, "http_status": status})
+        row: dict[str, Any] = {"error": error, "http_status": status}
+        if outcome is not None:
+            row["outcome"] = outcome
+        self._update("discovery_queries", query_id, row)
 
     # --- the polls ------------------------------------------------------------------------
 
@@ -1927,7 +2025,7 @@ class SearchClient:
         topic, conditions = self._topic_gate(scope.account_id, scope.topic_slug, scope.brief_version, scope.policy_version)
         decision, code = self._screen(query, topic, conditions, self._stale(), gates or self._query_gates())
         if code is not None:
-            self._journal(scope, CHANNEL_SYNC, query.text, query.params(), decision.journal(), OUTCOME_BLOCKED, now)
+            self._journal(scope, CHANNEL_SEARCH_SYNC, query.text, query.params(), decision.journal(), OUTCOME_BLOCKED, now)
             raise SearchRefused(code)
         reservation = limits.reserve(
             self.service.db,
@@ -1943,7 +2041,7 @@ class SearchClient:
         data = json.dumps(query.body(self.settings.discovery_yandex_folder_id), ensure_ascii=False).encode("utf-8")
         self.rate[_SYNC].wait()
         try:
-            query_id = self._journal(scope, CHANNEL_SYNC, query.text, query.params(), decision.journal(), OUTCOME_SENT, now)
+            query_id = self._journal(scope, CHANNEL_SEARCH_SYNC, query.text, query.params(), decision.journal(), OUTCOME_SENT, now)
         except Exception:
             limits.release(self.service.db, reservation, now=now)
             self._unsend(_SYNC, _WEB)
@@ -1954,12 +2052,13 @@ class SearchClient:
             moment = self.clock()
             code = _failure_code(exc)
             self.breakers[_WEB].record(False)
-            if _never_sent(exc):
+            never = _never_sent(exc)
+            if never:
                 limits.release(self.service.db, reservation, now=moment)
-            self._update("discovery_queries", query_id, {"error": code, "http_status": exc.code if isinstance(exc, HTTPError) else None})
+            self._update("discovery_queries", query_id, _failed_row(exc, code, never=never))
             self._record(scope, kind=KIND_SEARCH_SYNC, model=MODEL_SYNC, ok=False, moment=moment, raw_usage={"requests": 1, "mode": _SYNC}, error=code)
             logger.warning("search: a synchronous request failed (%s)", code)
-            raise SearchFailed(CODE_NOT_SENT if _never_sent(exc) else code) from exc
+            raise SearchFailed(CODE_NOT_SENT if never else code) from exc
         moment = self.clock()
         # HTTP 200: the request was served and is billed, whatever its body.
         self._record(scope, kind=KIND_SEARCH_SYNC, model=MODEL_SYNC, ok=True, moment=moment, raw_usage={"requests": 1, "mode": _SYNC})
@@ -1997,7 +2096,14 @@ class SearchClient:
         What a search passes but the window and the family filter, which
         Wordstat has not: the registers (I-D11), gate Q1 (I-D4), Q3(a)-(d).
         Three requests a version of the brief at most, ten a day an owner
-        (R-D21), eighty an hour the cloud.
+        (R-D21), eighty an hour the cloud. The whole of the request's account
+        is this method's -- the planner reserves and journals nothing of it
+        (`ClientWordstat`): one unit of the day, one row of the journal, one
+        row of the ledger a request. Refused before the network
+        (`SearchRefused`, `SearchLimitReached`, `DiscoveryOff`); a request that
+        certainly never left is `SearchFailed` with `not_sent`, its unit given
+        back and its row `not_sent`; any other `SearchFailed` may have reached
+        the provider and counts among the three.
         """
 
         text = " ".join(str(phrase or "").split())
@@ -2031,6 +2137,8 @@ class SearchClient:
         if code is not None:
             self._journal(scope, CHANNEL_WORDSTAT, text, params, decision.journal(), OUTCOME_BLOCKED, now)
             raise SearchRefused(code)
+        # Asked first without a reservation, so that a spent version costs no
+        # unit of the day; the row below is what decides.
         if self._wordstat_asked(scope) >= WORDSTAT_PER_BRIEF_VERSION:
             raise SearchRefused(CODE_WORDSTAT_PER_BRIEF)
         reservation = limits.reserve(
@@ -2045,23 +2153,29 @@ class SearchClient:
             body["regions"] = list(wanted)
         self.rate[_WORDSTAT].wait()
         try:
-            query_id = self._journal(scope, CHANNEL_WORDSTAT, text, params, decision.journal(), OUTCOME_SENT, now)
+            query_id = self._claim_wordstat(scope, text, params, decision.journal(), now)
         except Exception:
             limits.release(self.service.db, reservation, now=now)
             self._unsend(_WORDSTAT, _WORDSTAT)
             raise
+        if query_id is None:
+            # Another thread, or another process before a restart, took the last of the three.
+            limits.release(self.service.db, reservation, now=now)
+            self._unsend(_WORDSTAT, _WORDSTAT)
+            raise SearchRefused(CODE_WORDSTAT_PER_BRIEF)
         try:
             raw = self._post_wordstat(json.dumps(body, ensure_ascii=False).encode("utf-8"))
         except Exception as exc:  # noqa: BLE001 - a failure of the outside is the caller's answer
             moment = self.clock()
             code = _failure_code(exc)
             self.breakers[_WORDSTAT].record(False)
-            if _never_sent(exc):
+            never = _never_sent(exc)
+            if never:
                 limits.release(self.service.db, reservation, now=moment)
-            self._update("discovery_queries", query_id, {"error": code, "http_status": exc.code if isinstance(exc, HTTPError) else None})
+            self._update("discovery_queries", query_id, _failed_row(exc, code, never=never))
             self._record(scope, kind=KIND_WORDSTAT, model=MODEL_WORDSTAT_TOP, ok=False, moment=moment, raw_usage={"requests": 1}, error=code)
             logger.warning("search: a Wordstat request failed (%s)", code)
-            raise SearchFailed(CODE_NOT_SENT if _never_sent(exc) else code) from exc
+            raise SearchFailed(CODE_NOT_SENT if never else code) from exc
         moment = self.clock()
         self._record(scope, kind=KIND_WORDSTAT, model=MODEL_WORDSTAT_TOP, ok=True, moment=moment, raw_usage={"requests": 1})
         try:
@@ -2074,15 +2188,45 @@ class SearchClient:
         self._update("discovery_queries", query_id, {"http_status": 200, "results": len(answer.results)})
         return answer
 
+    @staticmethod
+    def _wordstat_key(scope: SearchScope) -> tuple[Any, ...]:
+        """The parameters of `_WORDSTAT_ASKED` for the version of `scope`."""
+
+        return (KIND_QUERY, CHANNEL_WORDSTAT, OUTCOME_SENT, scope.account_id, scope.topic_slug, scope.brief_version)
+
     def _wordstat_asked(self, scope: SearchScope) -> int:
+        """The Wordstat requests of the version that may have reached the provider."""
+
         db = self.service.db
         with db.lock:
-            row = db.conn.execute(
-                "SELECT COUNT(*) FROM discovery_queries WHERE channel = ? AND outcome = ? AND account_id = ? "
-                "AND topic_slug = ? AND brief_version = ?",
-                (CHANNEL_WORDSTAT, OUTCOME_SENT, scope.account_id, scope.topic_slug, scope.brief_version),
-            ).fetchone()
+            row = db.conn.execute(_WORDSTAT_ASKED, self._wordstat_key(scope)).fetchone()
         return int(row[0])
+
+    def _claim_wordstat(
+        self, scope: SearchScope, text: str, params: Mapping[str, Any], gates_json: Mapping[str, Any], now: datetime
+    ) -> int | None:
+        """The row of a Wordstat request, `sent`, written before it leaves -- only while one of the three is left.
+
+        One statement under `db.lock`: the row is inserted only if the version
+        has fewer than three rows that may have reached the provider, so a
+        restart or a second thread cannot make a fourth. Its id, or `None`.
+        """
+
+        db = self.service.db
+        values = self._journal_values(scope, CHANNEL_WORDSTAT, text, params, gates_json, OUTCOME_SENT, now)
+        with db.lock:
+            try:
+                cursor = db.conn.execute(
+                    f"INSERT INTO discovery_queries({_JOURNAL_COLUMNS}) "
+                    f"SELECT {', '.join('?' for _ in values)} WHERE ({_WORDSTAT_ASKED}) < ?",
+                    (*values, *self._wordstat_key(scope), WORDSTAT_PER_BRIEF_VERSION),
+                )
+                db.conn.commit()
+            except Exception:
+                db.conn.rollback()
+                raise
+        # `lastrowid` keeps the connection's last insert when nothing was inserted.
+        return int(cursor.lastrowid) if cursor.rowcount == 1 and cursor.lastrowid else None
 
     # --- what /readyz will show (step 3.9) ------------------------------------------------
 

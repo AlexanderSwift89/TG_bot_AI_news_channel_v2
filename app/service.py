@@ -48,7 +48,7 @@ from app.dedup import (
 from app.digest_desk import DigestDesk
 from app.discovery.brief import BriefDesk
 from app.discovery.job import DiscoveryJob
-from app.discovery.planner import QueryPlanner
+from app.discovery.planner import ClientWordstat, QueryPlanner
 from app.discovery.policy.freshness import RegisterFreshness
 from app.discovery.policy.gnews import GnewsGuard
 from app.discovery.policy.topic_level import TOPIC_SUSPENDED_DETAIL, TopicLevel, suspended_detail
@@ -285,8 +285,10 @@ class AINewsService:
         # The plan of search queries of a brief's version in force (step
         # DS-2.7): the model's words or the templates', every operator and
         # window the code's, every query through the gates before it leaves.
-        # Wordstat arrives with the search client (step 2.6).
-        self.query_planner = QueryPlanner(self)
+        # Its Wordstat goes through the search client above, which keeps the
+        # whole of a request's account: one reservation, one journal row, one
+        # ledger row a request.
+        self.query_planner = QueryPlanner(self, wordstat=ClientWordstat(self))
         # Covers: the bytes, their binding to a draft or a digest, the history.
         self.covers = CoverStore(settings, db, generator, default_topic=self.resolve_topic_for_date)
         # The Sunday digest: built from the week's public posts, moderated, edited.

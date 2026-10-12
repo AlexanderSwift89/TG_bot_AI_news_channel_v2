@@ -104,6 +104,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import quote, urljoin, urlsplit
 
 from app.db import lock_state
+from app.discovery import journal
 from app.discovery.policy.catalogue import POLICY_VERSION
 from app.discovery.policy.gates import BLOCK, PASS
 from app.discovery.policy.index import PolicyIndex, load_index
@@ -142,7 +143,7 @@ USER_AGENT = f"{AGENT}/{AGENT_VERSION} (+{AGENT_PAGE})"
 
 # --- what is fetched, and how much of it -----------------------------------------------------
 
-KIND_PAGE = "page"  # an article: the journal of page loads, then the extractor (step 2.4)
+KIND_PAGE = journal.KIND_PAGE  # an article: the journal of page loads, then the extractor (step 2.4)
 KIND_FEED = "feed"  # a feed of the catalogue (step 2.5)
 KIND_SITEMAP = "sitemap"  # a news sitemap of a site (step 2.8)
 KIND_PROBE = "probe"  # a page of a site the catalogue looks for a feed on (step 2.8)
@@ -609,13 +610,15 @@ class FetchScope:
     run_id: str | None = None
 
 
-PURPOSE_RUN = "run"
-PURPOSE_CATALOG = "catalog"
-PURPOSE_PREVIEW = "preview"
-CHANNEL_SEARCH = "search"
-CHANNEL_FEED = "feed"
-CHANNEL_CATALOG = "catalog"
-CHANNEL_OWNER = "owner"
+# The words of the journal (`app/discovery/journal.py`, one vocabulary for all
+# its writers), named here for `FetchScope`'s callers.
+PURPOSE_RUN = journal.PURPOSE_RUN
+PURPOSE_CATALOG = journal.PURPOSE_CATALOG
+PURPOSE_PREVIEW = journal.PURPOSE_PREVIEW
+CHANNEL_SEARCH = journal.CHANNEL_SEARCH
+CHANNEL_FEED = journal.CHANNEL_FEED
+CHANNEL_CATALOG = journal.CHANNEL_CATALOG
+CHANNEL_OWNER = journal.CHANNEL_OWNER
 
 
 @dataclass(frozen=True, slots=True)
@@ -1481,7 +1484,7 @@ class Fetcher:
                         scope.run_id,
                         digest,
                         json.dumps({"redirects": trace.redirects}),
-                        "enforce",
+                        journal.GATE_MODE_ENFORCE,
                         json.dumps(trace.gates, ensure_ascii=False, sort_keys=True),
                         outcome,
                         status,
