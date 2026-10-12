@@ -436,6 +436,44 @@ class DiscoveryStore:
             ).fetchall()
         return [PoolEntry.from_row(row) for row in rows]
 
+    # --- the fetch log (step 2.3a) -------------------------------------------------------
+
+    def log_fetch(
+        self,
+        *,
+        kind: str,
+        url_sha256: str,
+        outcome: str,
+        url: str | None = None,
+        account_id: str | None = None,
+        run_id: str | None = None,
+        reason: str | None = None,
+        http_status: int | None = None,
+        size: int | None = None,
+        elapsed_ms: int | None = None,
+        now: datetime | None = None,
+    ) -> None:
+        """One row of `fetch_log`: a fetch or a poll and how it ended; committed.
+
+        `url` is `None` for an address a gate of the policy refused -- the
+        hash and the reason are all that is kept of it (gate Q6).
+        """
+
+        with self.lock:
+            self._conn.execute(
+                """
+                INSERT INTO fetch_log(
+                  created_at, kind, account_id, run_id, url_sha256, url, outcome, reason, http_status, bytes, elapsed_ms
+                )
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    (now or utc_now_naive()).isoformat(), kind, account_id, run_id, url_sha256, url, outcome, reason,
+                    http_status, size, elapsed_ms,
+                ),
+            )
+            self._conn.commit()
+
     # --- retention -----------------------------------------------------------------------
 
     def purge(self, now: datetime | None = None) -> dict[str, int]:

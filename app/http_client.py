@@ -246,6 +246,18 @@ def _default_context() -> ssl.SSLContext:
     return context
 
 
+def tls_context() -> ssl.SSLContext:
+    """The verified context of this process: the system store plus `TLS_CA_BUNDLE` (`configure_tls`).
+
+    For the fetcher of Discovery v2, which opens its own sockets to connect to
+    the very address it checked (`app/discovery/fetcher.py`) and must trust
+    what every call here trusts -- the root of НУЦ Минцифры included, nothing
+    unverified.
+    """
+
+    return _default_context()
+
+
 def _opener(proxy: str, direct: bool = False):
     """An opener that reaches the destination through `proxy`, directly, or the default one.
 
