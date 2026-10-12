@@ -403,10 +403,11 @@ def lab_service(*, deepseek_key: str, yandex_key: str, folder: str) -> AINewsSer
     """
 
     ensure_repo_app()
+    from app.budget import BUDGET_FX_SETTING_KEY
     from app.config import Settings
     from app.content_generation import ContentGenerator
     from app.db import Database
-    from app.discovery import modes
+    from app.discovery import limits, modes
     from app.service import AINewsService
 
     settings = Settings.model_construct(
@@ -431,6 +432,12 @@ def lab_service(*, deepseek_key: str, yandex_key: str, folder: str) -> AINewsSer
     service = AINewsService(settings=settings, db=Database(":memory:"), generator=ContentGenerator(settings=settings))
     modes.store_switch(service, True, by=LAB_ACTOR)
     modes.store_mode(service, str(service.admin_account_id), modes.MODE_SHADOW, by=LAB_ACTOR)
+    # The platform pays for this shadow, and a step it pays for starts only
+    # with a dollar rate stored (clarification U-2): the lab's own. What stops
+    # a run of the lab is its budget guard (`CostJournal`), not the product's
+    # ceiling of the platform's day (`app/discovery/limits.py`).
+    service.db.write_runtime_setting(BUDGET_FX_SETTING_KEY, str(USD_RUB), updated_by=LAB_ACTOR)
+    limits.store_platform_cap(service.db, "1000000", by=LAB_ACTOR)
     return service
 
 

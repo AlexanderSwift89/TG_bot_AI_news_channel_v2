@@ -74,6 +74,10 @@ from tests import _frontend as fe
         ("sync run is not refused", 409, "sync_not_refused"),
         ("an empty list is never accepted", 409, "sync_empty"),
         ("sync run is superseded by a later synchronisation", 409, "sync_superseded"),
+        # A day limit of Discovery v2, and the platform's ceiling of the day
+        # (step DS-2.2, `app/discovery/limits.py`).
+        ("search limit reached: search, synchronous, 30 a day", 409, "search_limit_reached"),
+        ("platform limit reached: 300.000000 of 300.000000 RUB spent on search today", 409, "platform_limit_reached"),
         (
             "window for yandexsearch web-async must be one of day, night: "
             "the pair is sold by window and has no price round the clock",

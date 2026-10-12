@@ -6,8 +6,8 @@
 проверяют тесты шагов DS-2.1–DS-2.10: `tests/discovery/test_fetcher_ssrf.py`, `test_fetcher_limits.py`,
 `test_robots.py`, `test_extract.py`, `test_text_retention.py`, `test_feeds.py`, `test_search_client.py`,
 `test_catalog.py`, тест прогона шага DS-2.9, а также `tests/test_schema_snapshot.py`,
-`tests/test_schema_s2.py`, `tests/test_discovery_store.py`, `tests/test_db_counters.py`,
-`tests/test_owner_isolation.py`, `tests/test_deployment_artifacts.py`.
+`tests/test_schema_s2.py`, `tests/test_discovery_store.py`, `tests/test_discovery_limits.py`,
+`tests/test_db_counters.py`, `tests/test_owner_isolation.py`, `tests/test_deployment_artifacts.py`.
 
 ## ADDED Requirements
 
@@ -94,6 +94,20 @@ SHALL ставить резерв под замком базы до отправ
 - **WHEN** прогон тени владельца оплачивает платформа
 - **THEN** запросы прогона расходуют дневной лимит владельца
 
+#### Scenario: Синхронный запрос сверх 30
+- **WHEN** владелец отправляет синхронный запрос, а синхронных за сутки уже 30
+- **THEN** запрос не уходит, сервис отвечает `409` с `code = search_limit_reached`, и единица из 150
+  ему не засчитывается
+
+#### Scenario: Разбор брифа сверх лимита
+- **WHEN** модератор запрашивает 21-й разбор брифа за сутки
+- **THEN** сервис отвечает `409` с `code = search_limit_reached`, вызовов моделей нет
+
+#### Scenario: Лимит меняет администратор
+- **WHEN** администратор задаёт лимиту новое значение командой оператора
+- **THEN** оно действует со следующего резерва, а значение не в форме лимита отклоняется и ничего не
+  меняет
+
 ### Requirement: Потолки прогона и предел платформы
 Система SHALL перед каждым платным шагом прогона сверять накопленную стоимость прогона с потолком
 прогона, а для шагов за счёт платформы — с дневным пределом платформы
@@ -111,6 +125,14 @@ SHALL ставить резерв под замком базы до отправ
 #### Scenario: Каталог отдельно
 - **WHEN** в день прогона пересобирается каталог темы
 - **THEN** стоимость сборки каталога не входит в потолок прогона
+
+#### Scenario: Нет курса доллара
+- **WHEN** администратор не задал курс USD → RUB
+- **THEN** шаги за счёт платформы не начинаются, сервис отвечает `409` с `code = platform_limit_reached`
+
+#### Scenario: Опрос оплаченного при достигнутом пределе
+- **WHEN** предел платформы достигнут, а оплаченные операции тени ещё не готовы
+- **THEN** их опрос продолжается: предел останавливает только новые платные шаги
 
 ### Requirement: Загрузка страниц закрыта от подмены адреса и бомб
 Система SHALL загружать страницы, ленты, `robots.txt` и sitemap одним загрузчиком, который принимает

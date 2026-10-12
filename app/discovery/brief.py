@@ -38,6 +38,11 @@ nothing. The brief lives here and not in the topic plan:
 `validate_plan_payload` drops the keys it does not know, and saving a plan
 must neither lose nor change a brief.
 
+**Day limits** (R-D21, step DS-2.2, `app/discovery/limits.py`): a parse and a
+save are steps of the owner's day -- 20 and 10 by default -- taken before any
+paid call; past them `search_limit_reached`. The platform's brief of an
+existing topic (R-D23) is not one of the owner's.
+
 **What goes out** (`query_basis`, gate Q1): the version in force, and only
 while its own verdict holds -- given under the policy in force (I-D4,
 `verdict_staleness`) and «разрешено», or «на одобрении» and approved under
@@ -80,7 +85,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from app.budget import BudgetExhausted
-from app.discovery import modes, refusal_pause
+from app.discovery import limits, modes, refusal_pause
 from app.discovery.llm_client import ERROR_EMPTY, ERROR_NOT_JSON
 from app.discovery.paid import discovery_billing
 from app.discovery.policy import decisions as journal
@@ -968,6 +973,11 @@ class BriefDesk:
     def _excluded(self) -> Callable[[str], str | None]:
         return load_index(self.db, self.topic_level.catalogue).excluded
 
+    def _take(self, account: str, kind: str) -> None:
+        """A step of the owner's day (R-D21), taken before any paid call: `search_limit_reached` past it."""
+
+        limits.reserve(self.db, account, [limits.Spend(kind)], timezone=self.service.settings.timezone)
+
     # --- parsing --------------------------------------------------------------------------
 
     def parse(
@@ -994,6 +1004,9 @@ class BriefDesk:
         self._refuse_if_paused(account)
         text = source_text_checked(source_text)
         extra = answers_checked(answers)
+        # A parse is a step of the owner's day whatever it costs, counted
+        # once the input is a parse's at all (step DS-2.2).
+        self._take(account, limits.KIND_BRIEF_PARSE)
         if private_input(text, *extra, catalogue=self.topic_level.catalogue).found:
             # Not even the brief's model may read it (decision З-15 of step 1.5).
             draft = manual_draft(text, level, extra)
@@ -1141,6 +1154,11 @@ class BriefDesk:
             raise BriefFieldError("a description that is not a topic is not saved: describe the topic")
         if not checked["label_ru"]:
             raise BriefFieldError("brief field label_ru must not be empty")
+        if origin != ORIGIN_BACKFILL:
+            # Every saved version goes through level T: a step of the owner's
+            # day (step DS-2.2). The platform's brief of an existing topic
+            # (R-D23) is the platform's step, not the owner's.
+            self._take(account, limits.KIND_BRIEF_SAVE)
         draft = BriefDraft(level=level, source_text=text, fields=checked, notes=notes, parsed_by=parsed_by)
         number = self._next_version(account, slug)
         verdict = self.topic_level.classify(
@@ -1452,7 +1470,9 @@ class BriefDesk:
                 left = True
                 continue
             except BudgetExhausted:
-                logger.warning("topic policy: the platform's month is spent; the reclassification waits")
+                # The platform's month, or its ceiling of the day -- reached, or
+                # unmeasurable without a dollar rate (`app/discovery/limits.py`).
+                logger.warning("topic policy: the platform may not pay now; the reclassification waits")
                 left = True
                 break
             if any(vote.status == VOTE_FAILED for vote in verdict.votes):

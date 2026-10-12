@@ -61,6 +61,12 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
     # request is well formed, the material is fine, and the answer changes by
     # itself next month or when the administrator raises the limit.
     (lambda d: d.startswith("budget exhausted"), status.HTTP_409_CONFLICT, "budget_exhausted"),
+    # A day limit of Discovery v2 is spent (R-D21, `app/discovery/limits.py`),
+    # and the platform's ceiling of the day for the steps it pays for (R-D26):
+    # conflicts like the spent month -- the request is fine, and the answer
+    # changes the next day or when the administrator raises the limit.
+    (lambda d: d.startswith("search limit reached"), status.HTTP_409_CONFLICT, "search_limit_reached"),
+    (lambda d: d.startswith("platform limit reached"), status.HTTP_409_CONFLICT, "platform_limit_reached"),
     (lambda d: d.startswith("monthly budget must"), status.HTTP_422_UNPROCESSABLE_CONTENT, "budget_invalid"),
     # A price for Search API's web search names its window: the mode is sold
     # by day and by night and has no price round the clock, and an `any` row

@@ -45,7 +45,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app.auth_accounts import ROLE_MODERATOR, new_account_id
-from app.budget import BudgetExhausted
+from app.budget import BUDGET_FX_SETTING_KEY, BudgetExhausted
 from app.db import generating, synchronized
 from app.discovery import paid
 from app.editorial_settings import EditorialSettings
@@ -83,6 +83,13 @@ def moderator_id(service: AINewsService) -> str:
 
 def _admin(service: AINewsService) -> str:
     return str(service.admin_account_id)
+
+
+def _platform_rate(service: AINewsService) -> None:
+    """A step the platform pays for starts only with the administrator's dollar
+    rate stored (clarification U-2, `app/discovery/limits.py`)."""
+
+    service.db.write_runtime_setting(BUDGET_FX_SETTING_KEY, "90", updated_by="test")
 
 
 def _spent_month(service: AINewsService, account_id: str) -> None:
@@ -208,6 +215,7 @@ def test_the_payer_not_the_owner_is_on_the_ledger_row(service: AINewsService, mo
     the ledger row the administrator's. Without a payer the owner pays."""
 
     admin = _admin(service)
+    _platform_rate(service)
 
     with paid.discovery_billing(service, moderator_id, payer=admin) as payer:
         assert payer == admin
@@ -260,6 +268,7 @@ def test_the_payers_month_decides_and_a_step_of_a_claimed_run_skips_it(
     the run's own caps take it from there (I-D3, ADR-003 §5)."""
 
     _spent_month(service, moderator_id)
+    _platform_rate(service)
     entered: list[str] = []
 
     with paid.discovery_billing(service, moderator_id, payer=_admin(service)):

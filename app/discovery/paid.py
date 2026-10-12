@@ -9,9 +9,10 @@ the core *under* `generation_lock` (`generating_for`: lock first, context
 second), so the guard belongs to this way in alone.
 
 - `discovery_billing` is the only way in. It refuses to open under `db.lock`
-  or `generation_lock`, then bills through `owner_billing`, then opens the
-  context: one object naming the service and the payer, closed when the
-  block ends.
+  or `generation_lock`, then bills through `owner_billing`, then -- when it
+  checks the budget and the platform pays -- asks the platform's ceiling of
+  the day (`app/discovery/limits.py`), then opens the context: one object
+  naming the service and the payer, closed when the block ends.
 - `require_billing` is the first statement of every function of
   `PAID_MODULES` that reaches a transport, naming the pair it is about to
   bill. It refuses before the request when the calling thread holds either
@@ -58,6 +59,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.db import lock_state
+from app.discovery.limits import ensure_platform_cap
 from app.time_utils import utc_now_naive
 from app.usage_pricing import cost_for, select_rates
 from app.usage_tracking import STATUS_OK, UsageRecord, current_account
@@ -150,12 +152,20 @@ def discovery_billing(
     `owner` is whose material the calls are for, `payer` whose bill -- the
     platform pays for a shadow run of somebody's topic (plan §2.6); without a
     payer the owner pays. `budget=False` is for the steps of a run whose
-    month was checked when it was claimed (I-D3). The context closes with the
-    block, for every copy of it a pool task carries.
+    month was checked when it was claimed (I-D3), and for the poll of what
+    was paid for already. With the budget checked and the platform paying,
+    the platform's ceiling of the day is checked too (`app/discovery/limits.py`).
+    The context closes with the block, for every copy of it a pool task
+    carries.
     """
 
     _refuse_under_locks("discovery_billing", service)
     with service.owner_billing(owner, payer=payer, budget=budget) as account:
+        if budget and account is not None and account == service.admin_account_id:
+            # The platform pays (plan §2.6) -- the shadow, a brief of an
+            # existing topic: its ceiling of the day before the first request,
+            # as the month's just above (R-D26, U-2).
+            ensure_platform_cap(service)
         context = _Context(service, account)
         token = _open.set(context)
         try:

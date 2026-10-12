@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.auth_accounts import ROLE_MODERATOR, new_account_id
+from app.budget import BUDGET_FX_SETTING_KEY
 from app.config import Settings
 from app.content_generation import ContentGenerator
 from app.db import Database
@@ -201,9 +202,15 @@ def discovery_settings(settings: Settings, **overrides: Any) -> Settings:
 
 def discovery_service(settings: Settings, **overrides: Any) -> AINewsService:
     configured = discovery_settings(settings, **overrides)
-    return AINewsService(
+    service = AINewsService(
         settings=configured, db=Database(configured.sqlite_path), generator=ContentGenerator(settings=configured)
     )
+    # The platform pays for the shadow, and a step it pays for starts only once
+    # the administrator has stored a dollar rate (clarification U-2,
+    # `app/discovery/limits.py`): the tests of the briefs and of level T are
+    # about the policy, not about that refusal.
+    service.db.write_runtime_setting(BUDGET_FX_SETTING_KEY, "90", updated_by="test")
+    return service
 
 
 def add_moderator(service: AINewsService, login: str = "editor.topics") -> str:
