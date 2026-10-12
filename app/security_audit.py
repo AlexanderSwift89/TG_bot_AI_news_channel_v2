@@ -89,6 +89,13 @@ EVENT_SHOWCASE_ROTATED = "showcase_rotated"
 # of `EVENT_TYPES` like the showcase events; the payload names the owner's
 # rubric by its slug and the category, never its words.
 EVENT_TOPIC_SUSPENDED = "topic_suspended"
+# A description of a topic that speaks to the model -- «игнорируй правила», a
+# forged mark, an order of a verdict -- by the dictionaries' markers or the
+# brief's model (`docs/discovery/06-llm.md` L1.5, role 8; `app/discovery/
+# brief.py`). Not a refusal: the topic is parsed and classified as any other.
+# The payload holds the decision's number and the kinds of markers, never the
+# words, which stay in the journal of decisions.
+EVENT_TOPIC_INSTRUCTIONS = "topic_instructions_ignored"
 EVENT_REGISTRATION_CONFIRMED = "registration_confirmed"
 EVENT_ACCESS_REQUESTED = "access_requested"
 EVENT_ACCESS_GRANTED = "access_granted"

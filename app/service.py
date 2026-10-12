@@ -46,6 +46,7 @@ from app.dedup import (
     unique_news_items,
 )
 from app.digest_desk import DigestDesk
+from app.discovery.brief import BriefDesk
 from app.discovery.job import DiscoveryJob
 from app.discovery.policy.freshness import RegisterFreshness
 from app.discovery.policy.gnews import GnewsGuard
@@ -263,6 +264,11 @@ class AINewsService:
         # direct transport (gate Q5) and never «разрешено» while a register
         # above is stale (I-D11).
         self.topic_level = TopicLevel(self)
+        # The briefs of topics (step DS-1.6): parsed from the owner's words,
+        # kept by version with their verdicts in `topic_briefs`, the niche's
+        # edition for a moderator's prompts (U-12), and the reclassification
+        # the `discovery` job runs after a new policy version (POL-07).
+        self.briefs = BriefDesk(self, topic_level=self.topic_level)
         # Covers: the bytes, their binding to a draft or a digest, the history.
         self.covers = CoverStore(settings, db, generator, default_topic=self.resolve_topic_for_date)
         # The Sunday digest: built from the week's public posts, moderated, edited.
@@ -475,9 +481,15 @@ class AINewsService:
             seed_topics_from_config=owner_account_id in (None, self.admin_account_id),
             # And for the niche of the prompts: the administrator's is AI, the
             # one this service has always written for; a moderator's prompts
-            # name the rubric of the day until a brief gives them a niche
-            # (step DS-0.7b, clarification У-5).
-            edition=AI_EDITION if owner_account_id in (None, self.admin_account_id) else None,
+            # name the rubric of the day until the brief of their niche may go
+            # out, and then the niche (step DS-0.7b, clarification У-5; step
+            # DS-1.6, U-12). A niche brief that comes into force or loses it
+            # drops this set, so the next generation reads it again.
+            edition=(
+                AI_EDITION
+                if owner_account_id in (None, self.admin_account_id)
+                else self.briefs.edition_for(owner_account_id)
+            ),
             # Every rubric a save adds or changes passes the dictionaries of the
             # topic policy first; a forbidden one refuses the save (U-4).
             plan_check=lambda plan, previous, actor: self.topic_level.check_plan(

@@ -1,9 +1,10 @@
 """Test doubles and synthetic inputs for level T of the topic policy (steps DS-1.5, DS-1.6, DS-1.9).
 
-- `FakeTransport` stands for the transport without a proxy that step DS-1.4
-  brings: it answers a chat completion by the provider its URL names and
-  records every request, from whichever thread sends it. Nothing here opens a
-  socket -- the guard of the whole suite would fail the test that tried.
+- `FakeTransport` stands for the transport without a proxy,
+  `app.http_client.direct` (step DS-1.3b): it answers a chat completion by the
+  provider its URL names and records every request, from whichever thread
+  sends it. Nothing here opens a socket -- the guard of the whole suite would
+  fail the test that tried.
 - `chat_bytes` and `verdict_answer` build the bodies the two providers send
   back: an OpenAI-compatible completion around a `policy_verdict.v1` answer.
 - The forbidden phrases are built here from the dictionaries of the policy

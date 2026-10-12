@@ -17,6 +17,20 @@ from app.prompts.layout import render_structure_template
 from app.prompts.spec import PromptSpec
 
 
+def _readers(edition: Edition) -> str:
+    """What a niche's brief tells the author about the channel (U-12); nothing for any other edition."""
+
+    told = ""
+    if edition.audience_ru:
+        told += f"Аудитория издания — {edition.audience_ru}. "
+    if edition.vocabulary_ru:
+        told += (
+            "Термины предметной области, которые читатель знает и которые нужно употреблять точно: "
+            f"{edition.vocabulary_ru}. "
+        )
+    return told
+
+
 # The layout is spelled out as a skeleton rather than described, and the
 # separators are named literally ("пустая строка", "отдельная строка"):
 # a weaker model reads "структурированно" as an adjective and answers with
@@ -25,7 +39,8 @@ from app.prompts.spec import PromptSpec
 # the editor agent and repaired by `normalize_structure()`.
 def post_summary_system(edition: Edition = AI_EDITION) -> str:
     return (
-        f"Ты аналитический редактор {edition.outlet_ru}. Пиши самостоятельный аналитический материал "
+        f"Ты аналитический редактор {edition.outlet_ru}. {_readers(edition)}"
+        "Пиши самостоятельный аналитический материал "
         "на русском языке. Без мета-описаний процесса («тема дня», «ниже обзор», "
         "«собрано из источников»). "
         "Первая строка — заголовок вида «<название рубрики>: <факт или вопрос>»: "
@@ -96,7 +111,9 @@ def build_post_summary_prompt(
 
 POST_SUMMARY = PromptSpec(
     name="post_summary",
-    version=1,
+    # v2: a niche's brief adds its audience and vocabulary (U-12, step DS-1.6);
+    # every edition without a brief reads as v1 did.
+    version=2,
     system=post_summary_system,
     build_user=build_post_summary_prompt,
 )
@@ -110,7 +127,8 @@ def build_empty_post_note(*, topic_label: str) -> str:
 # the audit trail records the author's prompt with this in place of the news.
 POST_SUMMARY_EMPTY = PromptSpec(
     name="post_summary_empty",
-    version=1,
+    # v2 with `post_summary`, whose system part it shares.
+    version=2,
     system=post_summary_system,
     build_user=build_empty_post_note,
 )
@@ -118,7 +136,7 @@ POST_SUMMARY_EMPTY = PromptSpec(
 
 def digest_system(edition: Edition = AI_EDITION) -> str:
     return (
-        f"Ты выпускающий редактор {edition.outlet_ru} и готовишь недельный дайджест. "
+        f"Ты выпускающий редактор {edition.outlet_ru} и готовишь недельный дайджест. {_readers(edition)}"
         "На вход даны опубликованные посты недели. Собери из них один связный "
         "обзор на русском языке: что было главным на неделе, какие сюжеты "
         "повторялись, какие выводы можно сделать. Не пересказывай посты по "
@@ -175,7 +193,8 @@ def build_weekly_digest_prompt(
 
 WEEKLY_DIGEST = PromptSpec(
     name="weekly_digest",
-    version=1,
+    # v2: a niche's brief adds its audience and vocabulary (U-12, step DS-1.6).
+    version=2,
     system=digest_system,
     build_user=build_weekly_digest_prompt,
 )

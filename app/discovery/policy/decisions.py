@@ -153,6 +153,18 @@ def find_decision(db: Database, decision_id: str) -> dict[str, Any] | None:
     return _row(row) if row is not None else None
 
 
+def latest_verdict_id(db: Database, account_id: str, topic_slug: str, brief_version: int) -> str | None:
+    """The number of the newest verdict of level T on one version of a brief: what a decision on it answers."""
+
+    with db.lock:
+        row = db.conn.execute(
+            "SELECT decision_id FROM policy_decisions WHERE account_id = ? AND topic_slug = ? AND brief_version = ?"
+            " AND kind = ? ORDER BY id DESC LIMIT 1",
+            (account_id, topic_slug, brief_version, KIND_TOPIC),
+        ).fetchone()
+    return str(row["decision_id"]) if row is not None else None
+
+
 def purge_refused_inputs(db: Database, *, now: datetime | None = None) -> int:
     """Clear the raw input of every decision older than 90 days; the hash and the category stay (POL-03)."""
 

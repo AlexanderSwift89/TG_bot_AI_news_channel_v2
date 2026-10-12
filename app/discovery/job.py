@@ -15,7 +15,8 @@ v2 say, because three of its duties do not depend on them:
 
 The work of v2 itself -- cutoffs, submissions, polls, fetches, the catalogue --
 comes first in a turn and only for owners whose effective mode is not `off`
-(step 2.9). In wave 1 there is none, and nothing of it runs.
+(step 2.9). In wave 1 there is one piece of it: after a new policy version,
+the versions of briefs go through level T again (POL-07, step DS-1.6).
 
 A turn has a time budget (`TURN_BUDGET_SECONDS`). What does not fit continues
 on the next turn: the registers are read one by one while the budget lasts, at
@@ -134,9 +135,11 @@ class DiscoveryJob:
 
     def run_v2(self, deadline: float) -> int:
         """Cutoffs, submissions, polls, fetches and the catalogue of the owners whose effective
-        mode is not `off` (step 2.9). Wave 1 has neither runs nor modes: nothing to do."""
+        mode is not `off` (step 2.9). Wave 1 has no runs; its one piece of v2 is POL-07: the
+        versions of briefs classified under an older policy go through level T again, the
+        platform paying, while the turn lasts (`BriefDesk.reclassify_stale`, step DS-1.6)."""
 
-        return 0
+        return self.service.briefs.reclassify_stale(until=lambda: self.monotonic() >= deadline)
 
     def poll_paid_operations(self, deadline: float) -> int:
         """Close the deferred operations already paid for, whatever the switches (step 2.6, U-9).

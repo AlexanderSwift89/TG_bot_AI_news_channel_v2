@@ -23,6 +23,7 @@ changed without one.
 from __future__ import annotations
 
 from app.prompts.author import POST_SUMMARY, POST_SUMMARY_EMPTY, WEEKLY_DIGEST
+from app.prompts.brief import TOPIC_BRIEF
 from app.prompts.channel import DZEN_ADAPT, MESSENGER_ADAPT, MESSENGER_REVIEW, MESSENGER_REVISION
 from app.prompts.cover import IMAGE_PROMPT, LOCAL_COVER
 from app.prompts.policy import POLICY_VERDICT
@@ -52,6 +53,7 @@ CATALOGUE: dict[str, PromptSpec] = {
         IMAGE_PROMPT,
         LOCAL_COVER,
         POLICY_VERDICT,
+        TOPIC_BRIEF,
     )
 }
 
@@ -71,6 +73,7 @@ __all__ = [
     "POST_SUMMARY",
     "POST_SUMMARY_EMPTY",
     "SOURCE_TITLES",
+    "TOPIC_BRIEF",
     "TOPIC_SELECTION",
     "TOPIC_SELECTION_LOCAL",
     "TRANSLATION",

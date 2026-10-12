@@ -57,6 +57,14 @@ class Edition:
     # The channel's description in the owner's Dzen feed: what a reader of
     # Dzen is told the channel is about.
     feed_description_ru: str
+    # What a niche's brief tells about its channel (`edition_hint`, Б24, step
+    # DS-1.6, clarification U-12): who reads it, how its covers look, the
+    # terms of its subject. Empty in every edition without a brief -- the AI
+    # niche, a rubric's, the news publication's -- and a prompt names them only
+    # when they are set, so those prompts stay byte for byte what they were.
+    audience_ru: str = ""
+    cover_style_ru: str = ""
+    vocabulary_ru: str = ""
 
 
 AI_EDITION = Edition(
@@ -101,4 +109,41 @@ def rubric_edition(label_ru: str, label_en: str = "") -> Edition:
         outlet_en=f'a news publication on "{label_en or label_ru}"',
         channel_ru=f"канала {subject_ru}",
         dzen_channel_ru=f"канала {subject_ru} в Дзене",
+    )
+
+
+def niche_edition(
+    *,
+    subject_ru: str,
+    subject_en: str,
+    audience_ru: str = "",
+    cover_style_ru: str = "",
+    vocabulary_ru: tuple[str, ...] = (),
+) -> Edition:
+    """The publication a moderator's niche brief describes (`edition_hint`, Б24): theirs, in every prompt.
+
+    `subject_ru` is the channel's subject in the genitive, without the word
+    «новости» -- «рынка недвижимости Казани» -- as the brief's model is asked to
+    write it (`app/prompts/brief.py`); `subject_en` -- "the Kazan real estate
+    market". The closing block and the empty claim stay the news
+    publication's: a subject says what the channel is about, not how a post
+    ends. The audience, the style of the covers and the vocabulary reach the
+    author's, the digest's and the cover's prompts.
+    """
+
+    subject = f"новостей {subject_ru}"
+    return replace(
+        NEWS_EDITION,
+        outlet_ru=f"издания {subject}",
+        outlet_en=f"a news publication on {subject_en or subject_ru}",
+        channel_ru=f"канала {subject}",
+        dzen_channel_ru=f"канала {subject} в Дзене",
+        digest_ru=f"недельный дайджест {subject}",
+        cover_ru=subject,
+        # The Dzen feed names the niche too, in the nominative: the subject
+        # is written to follow «новостей», so the line says «новости».
+        feed_description_ru=f"Ежедневные новости {subject_ru}",
+        audience_ru=audience_ru,
+        cover_style_ru=cover_style_ru,
+        vocabulary_ru=", ".join(term for term in vocabulary_ru if term),
     )
