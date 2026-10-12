@@ -120,6 +120,16 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
     (lambda d: d == "sync run is not refused", status.HTTP_409_CONFLICT, "sync_not_refused"),
     (lambda d: d == "an empty list is never accepted", status.HTTP_409_CONFLICT, "sync_empty"),
     (lambda d: d.startswith("sync run is superseded"), status.HTTP_409_CONFLICT, "sync_superseded"),
+    # The catalogue of a topic's sources (step DS-2.8, `app/discovery/catalog.py`):
+    # forty sources and a hundred excluded sites at most; an address that is no
+    # site's; a site level S excludes, or the owner did; a rebuild not offered
+    # now (R-D21), or confirmed at a price the rates have since moved past.
+    (lambda d: d.startswith("catalog is full"), status.HTTP_409_CONFLICT, "catalog_full"),
+    (lambda d: d.startswith("catalog address must be"), status.HTTP_422_UNPROCESSABLE_CONTENT, "catalog_address_invalid"),
+    (lambda d: d.startswith("source is excluded by the topic policy"), status.HTTP_409_CONFLICT, "source_excluded"),
+    (lambda d: d.startswith("site is excluded from this topic"), status.HTTP_409_CONFLICT, "catalog_site_excluded"),
+    (lambda d: d.startswith("catalog rebuild is unavailable"), status.HTTP_409_CONFLICT, "catalog_rebuild_unavailable"),
+    (lambda d: d.startswith("catalog price changed"), status.HTTP_409_CONFLICT, "catalog_price_changed"),
     # "Everybody" is a listing notion: a card, a save or an action belongs to one
     # owner, and `?owner=all` names none of them. Every such refusal ends the
     # same way, so one rule covers the settings, a budget and a surface.
@@ -155,6 +165,10 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
         "decision not found",
         "dispute not found",
         "sync run not found",
+        # Another owner's catalogue, source or excluded site (step DS-2.8).
+        "catalog not found",
+        "source not found",
+        "excluded site not found",
     }, status.HTTP_404_NOT_FOUND, "not_found"),
     # The slug in a channel showcase's address (`channel-showcase-v1`).
     (lambda d: d.startswith("showcase slug must"), status.HTTP_422_UNPROCESSABLE_CONTENT, "showcase_slug_invalid"),

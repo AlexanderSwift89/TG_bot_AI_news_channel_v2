@@ -173,7 +173,9 @@ def test_every_route_of_v2_waits_for_discovery_enabled_and_the_policy_routes_do_
         for method in route.methods
     }
 
-    assert len(routes) == 15
+    # 21 with the six routes of a topic's catalogue (step DS-2.8): read, add, reject,
+    # exclude a site, cancel the exclusion, rebuild.
+    assert len(routes) == 21
     assert POLICY_ROUTES <= set(routes)
     for key, route in sorted(routes.items()):
         assert _depends_on(route.dependant, discovery_available) is (key not in POLICY_ROUTES), key

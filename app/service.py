@@ -47,6 +47,7 @@ from app.dedup import (
 )
 from app.digest_desk import DigestDesk
 from app.discovery.brief import BriefDesk
+from app.discovery.catalog import CatalogDesk
 from app.discovery.job import DiscoveryJob
 from app.discovery.planner import ClientWordstat, QueryPlanner
 from app.discovery.policy.freshness import RegisterFreshness
@@ -289,6 +290,10 @@ class AINewsService:
         # whole of a request's account: one reservation, one journal row, one
         # ledger row a request.
         self.query_planner = QueryPlanner(self, wordstat=ClientWordstat(self))
+        # The catalogues of the topics' sources (step DS-2.8): built and checked
+        # by the `discovery` job one fetch at a time, kept by their owners --
+        # «Добавить свой», «Не подходит», «Исключить сайт», a rebuild at its price.
+        self.source_catalog = CatalogDesk(self)
         # Covers: the bytes, their binding to a draft or a digest, the history.
         self.covers = CoverStore(settings, db, generator, default_topic=self.resolve_topic_for_date)
         # The Sunday digest: built from the week's public posts, moderated, edited.

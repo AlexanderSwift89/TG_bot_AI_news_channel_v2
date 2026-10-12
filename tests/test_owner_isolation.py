@@ -135,7 +135,7 @@ def classify(method: str, path: str) -> str:
 
 def test_every_route_is_classified() -> None:
     """A route with no kind is a route nobody decided about. The service has
-    193; a new one names its kind in the commit that adds it."""
+    199; a new one names its kind in the commit that adds it."""
 
     settings_free_app = _app()
     unclassified = sorted(
@@ -192,9 +192,12 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # its AI top-up (step DS-0b.2).
         # 84 with the owner's routes of Discovery v2 (step DS-1.7): the cabinet,
         # the versions of a brief, the parse, the save and the dispute.
-        OWNED: 84,
+        # 90 with the catalogue of a topic's sources (step DS-2.8): read, add,
+        # reject, exclude a site, cancel the exclusion, rebuild -- an owner's
+        # catalogue, the administrator's through `?owner=`.
+        OWNED: 90,
     }
-    assert sum(counted.values()) == 193
+    assert sum(counted.values()) == 199
 
 
 def test_every_owned_route_carries_a_role_gate() -> None:

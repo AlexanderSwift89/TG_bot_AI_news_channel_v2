@@ -17,7 +17,9 @@ v2 say, because three of its duties do not depend on them:
 The work of v2 itself -- cutoffs, submissions, polls, fetches, the catalogue --
 comes first in a turn and only for owners whose effective mode is not `off`
 (step 2.9). In wave 1 there is one piece of it: after a new policy version,
-the versions of briefs go through level T again (POL-07, step DS-1.6).
+the versions of briefs go through level T again (POL-07, step DS-1.6). The
+catalogue of the topics' sources (step DS-2.8) is a step of its own, after the
+poll of what was paid for and before the registers -- priority 5 of plan §2.4.
 
 A turn has a time budget (`TURN_BUDGET_SECONDS`). What does not fit continues
 on the next turn: the registers are read one by one while the budget lasts, at
@@ -61,6 +63,7 @@ TURN_BUDGET_SECONDS = 20.0
 
 STEP_V2 = "v2"
 STEP_PAID_POLL = "paid_poll"
+STEP_CATALOG = "catalog"
 STEP_REGISTERS = "registers"
 STEP_RETENTION = "retention"
 
@@ -141,6 +144,7 @@ class DiscoveryJob:
         steps = (
             (STEP_V2, self.run_v2),
             (STEP_PAID_POLL, self.poll_paid_operations),
+            (STEP_CATALOG, self.run_catalog),
             (STEP_REGISTERS, self.sync_registers),
             (STEP_RETENTION, self.run_retention),
         )
@@ -176,6 +180,18 @@ class DiscoveryJob:
         """
 
         return self.service.search_client.poll_due(until=lambda: self.monotonic() >= deadline)
+
+    def run_catalog(self, deadline: float) -> dict[str, int]:
+        """The catalogues of the topics' sources (step DS-2.8): priority 5 of plan §2.4, after what was paid for.
+
+        `app/discovery/catalog.py`: the builds of the owners whose effective
+        mode is not `off` -- started, searched, their results read -- and the
+        sources due, one fetch a step while a whole fetch fits in the turn;
+        nothing while a mandatory register is stale (I-D11). One owner's
+        failure does not stop the others; the step reports how many failed.
+        """
+
+        return self.service.source_catalog.run_due(deadline)
 
     def run_retention(self, deadline: float) -> dict[str, int] | None:
         """The retention of the search file and of v2's journals, whatever the switches (step DS-2.1b).

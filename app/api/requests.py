@@ -301,3 +301,27 @@ class DiscoverySwitchRequest(BaseModel):
     """The administrator's switch of new paid steps of v2 (`runtime_settings.discovery_enabled`)."""
 
     enabled: StrictBool
+
+
+# The longest address the catalogue takes (`MAX_URL_CHARS` of the fetcher is
+# twice this): a site with the path of its section, never a page of a query.
+CATALOG_ADDRESS_MAX_CHARS = 2048
+
+
+class CatalogSourceRequest(BaseModel):
+    """«Добавить свой»: a site, or a section of it, for the topic's catalogue (`CatalogDesk.add_source`)."""
+
+    address: str = Field(min_length=1, max_length=CATALOG_ADDRESS_MAX_CHARS)
+
+
+class CatalogExcludeRequest(BaseModel):
+    """«Исключить сайт»: from the topic, or from every topic of the niche (`CatalogDesk.exclude_site`)."""
+
+    address: str = Field(min_length=1, max_length=CATALOG_ADDRESS_MAX_CHARS)
+    scope: str = Field(default="topic", pattern=r"^(topic|niche)$")
+
+
+class CatalogRebuildRequest(BaseModel):
+    """A rebuild of the topic's catalogue at the price the window showed, in roubles (R-D21)."""
+
+    price_rub: str = Field(pattern=r"^\d{1,6}(\.\d{1,6})?$")

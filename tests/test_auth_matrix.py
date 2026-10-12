@@ -332,7 +332,8 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # 48: the two reads of Discovery v2 (step DS-1.7) -- the cabinet «Тематики»
     # and the versions of one brief -- sit with the topic plan they stand next
     # to; what costs money or asks the administrator is a named person's below.
-    assert counts[frozenset({"moderator_auth"})] == 48
+    # 49: the read of a topic's catalogue (step DS-2.8), beside the brief it is built from.
+    assert counts[frozenset({"moderator_auth"})] == 49
     # 31 ungated: the public feed, the health probes, the static assets,
     # `/api/images/{image_id}` -- which serves cover bytes (GET and HEAD) and is
     # deliberately open, the cover being part of every published post -- and the
@@ -435,7 +436,10 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # never the shared operations token.
     # 32: the parse of a description and the save of a brief's version, which
     # spend money on the models, and the dispute of a refusal (step DS-1.7).
-    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 32
+    # 37: the five actions on a topic's catalogue (step DS-2.8) -- «Добавить свой»,
+    # «Не подходит», «Исключить сайт» and its cancellation change what the
+    # service fetches, a rebuild spends money: a named person, never the token.
+    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 37
 
 
 def test_the_admin_gate_always_carries_its_base_gate(app) -> None:

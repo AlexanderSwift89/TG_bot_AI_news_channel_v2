@@ -128,9 +128,12 @@ PLATFORM_CAP_NAME = "platform_cap_rub"
 # here -- `tests/test_discovery_limits.py` reads every `usage_owner` of
 # `app/discovery` and fails on one this list does not have. `query_plan` is a
 # version of a brief's plan and its Wordstat requests (step DS-2.7): a step of
-# the brief, outside a run's ceiling (plan §2.6).
+# the brief, outside a run's ceiling (plan §2.6). `discovery_catalog` is the
+# search of a topic's catalogue being built (step DS-2.8): outside a run's
+# ceiling too, inside the platform's (R-D26).
 OWNER_KIND_RUN = "discovery_run"
-V2_OWNER_KINDS = ("topic_brief", "topic_policy", OWNER_KIND_RUN, "query_plan")
+OWNER_KIND_CATALOG = "discovery_catalog"
+V2_OWNER_KINDS = ("topic_brief", "topic_policy", OWNER_KIND_RUN, "query_plan", OWNER_KIND_CATALOG)
 
 # Why a run's paid steps stop (`RunCapReached.code`): codes for its trace.
 CAP_RUN = "run_cap"

@@ -151,6 +151,19 @@ EVENT_POLICY_SYNC_ACCEPTED = "policy_sync_accepted"
 # for 24 hours (POL-08, decision R-D21; `app/discovery/refusal_pause.py`): the
 # administrator's notice. In the filter list: the administrator looks for it.
 EVENT_TOPIC_INPUT_PAUSED = "topic_input_paused"
+# The catalogue of a topic's sources (Discovery v2, step DS-2.8;
+# `app/discovery/catalog.py`): the owner's «Добавить свой», «Не подходит»,
+# «Исключить сайт» and its cancellation, a rebuild at its confirmed price. They
+# explain a catalogue that shrank -- the counters act counts `owner_sources`
+# among the tables the service lowers itself from the next release (plan §4).
+# Kept out of `EVENT_TYPES` like the showcase events; the payload names the
+# topic by its slug, the site by its domain -- a public address -- and the row
+# by its number, never a word of a brief.
+EVENT_CATALOG_SOURCE_ADDED = "catalog_source_added"
+EVENT_CATALOG_SOURCE_REJECTED = "catalog_source_rejected"
+EVENT_CATALOG_SITE_EXCLUDED = "catalog_site_excluded"
+EVENT_CATALOG_SITE_RESTORED = "catalog_site_restored"
+EVENT_CATALOG_REBUILD_REQUESTED = "catalog_rebuild_requested"
 
 EVENT_TYPES: tuple[str, ...] = (
     EVENT_LOGIN_SUCCEEDED,

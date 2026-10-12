@@ -12,6 +12,12 @@ Starlette matches in the order of registration.
   the dispute of a refusal. The administrator reaches a moderator's through
   `?owner=`; another owner's brief, refusal or dispute is `404 not_found`
   (I-D1), never `403`.
+- The owner's catalogue of a topic's sources (step DS-2.8,
+  `app/discovery/catalog.py`): read on `MODERATOR_SCOPE`; «Добавить свой»,
+  «Не подходит», «Исключить сайт» and its cancellation, a rebuild at its price
+  on `SIGNED_SCOPE` -- each changes what the service fetches, and a rebuild
+  spends money. A topic the owner has no brief for, another owner's source or
+  excluded site: `404 not_found`. Each action is in the security journal.
 - The administrator -- `admin_auth`, which refuses the operations token that
   `moderator_auth` would count as an administrator: the queue of versions and
   disputes awaiting them, the decision on a version (with the catalogue's
@@ -64,6 +70,9 @@ from app.api.requests import (
     BriefDecisionRequest,
     BriefParseRequest,
     BriefSaveRequest,
+    CatalogExcludeRequest,
+    CatalogRebuildRequest,
+    CatalogSourceRequest,
     DiscoveryModeRequest,
     DiscoverySwitchRequest,
     DisputeDecisionRequest,
@@ -73,6 +82,8 @@ from app.api.serializers import (
     brief_card,
     brief_changes,
     brief_version_view,
+    catalog_source_view,
+    catalog_view,
     category_card,
     dispute_view,
     journal_row,
@@ -91,6 +102,7 @@ from app.discovery.brief import (
     BriefFieldError,
     ParsedBrief,
 )
+from app.discovery.catalog import rub_micros, rub_text
 from app.discovery.disputes import COMMENT_MAX_CHARS, DisputeDesk
 from app.discovery.policy import decisions as journal
 from app.discovery.policy import registers as register_store
@@ -99,6 +111,11 @@ from app.discovery.policy.gnews import query_journal
 from app.discovery.policy.topic_level import TopicRefused
 from app.discovery.refusal_pause import InputPaused
 from app.security_audit import (
+    EVENT_CATALOG_REBUILD_REQUESTED,
+    EVENT_CATALOG_SITE_EXCLUDED,
+    EVENT_CATALOG_SITE_RESTORED,
+    EVENT_CATALOG_SOURCE_ADDED,
+    EVENT_CATALOG_SOURCE_REJECTED,
     EVENT_DISCOVERY_MODE_SET,
     EVENT_DISCOVERY_SWITCH_SET,
     EVENT_POLICY_SYNC_ACCEPTED,
@@ -355,6 +372,8 @@ def discovery_save_brief(
         raise _brief_invalid(exc) from exc
     except ValueError as exc:
         raise moderation_error(str(exc)) from exc
+    # A version allowed out may start the topic's catalogue (step DS-2.8).
+    service.source_catalog.wake()
     return {"version": brief_version_view(saved, catalogue=CATALOGUE)}
 
 
@@ -411,6 +430,187 @@ def discovery_dispute(
         },
     )
     return {"dispute": dispute_view(dispute, catalogue=CATALOGUE), "dispute_usage": desk.usage(owner)}
+
+
+# --- the owner: the catalogue of a topic's sources (step DS-2.8) ----------------------------------
+
+
+def _catalog_topic(service: AINewsService, scope: OwnerScope, topic_slug: str) -> tuple[str, str]:
+    """The owner and the slug of a topic they have a brief for: another owner's is `404 not_found` (I-D1)."""
+
+    owner = _one_owner(scope)
+    try:
+        return owner, service.source_catalog.require_topic(owner, topic_slug)
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+
+
+def _catalog(service: AINewsService, owner: str, slug: str) -> dict[str, object]:
+    return catalog_view(service.source_catalog.view(owner, slug))
+
+
+@router.get("/api/moderation/discovery/catalog/{topic_slug}")
+def discovery_catalog(
+    topic_slug: str,
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """A topic's catalogue: its build, its sources and why each is there, the excluded sites, the limits, the rebuild's price."""
+
+    owner, slug = _catalog_topic(service, scope, topic_slug)
+    return {"catalog": _catalog(service, owner, slug), "mode": modes.mode_for(service, owner)}
+
+
+@router.post("/api/moderation/discovery/catalog/{topic_slug}/sources")
+def discovery_catalog_add_source(
+    topic_slug: str,
+    payload: CatalogSourceRequest,
+    request: Request,
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """«Добавить свой»: a site or a section as a candidate, checked by the job; ten a day a topic, forty sources at most."""
+
+    owner, slug = _catalog_topic(service, scope, topic_slug)
+    try:
+        source, added = service.source_catalog.add_source(owner, slug, payload.address, actor=scope.auth.audit_actor)
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    if added:
+        _journal(
+            service,
+            request,
+            scope.auth,
+            EVENT_CATALOG_SOURCE_ADDED,
+            target=owner,
+            payload={"topic": slug, "source": source.id, "site": source.host, "address": source.url},
+        )
+    return {"source": catalog_source_view(source), "added": added, "catalog": _catalog(service, owner, slug)}
+
+
+@router.post("/api/moderation/discovery/catalog/{topic_slug}/sources/{source_id}/reject")
+def discovery_catalog_reject_source(
+    topic_slug: str,
+    source_id: int,
+    request: Request,
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """«Не подходит»: the source leaves the catalogue for good; a build does not bring it back."""
+
+    owner, slug = _catalog_topic(service, scope, topic_slug)
+    try:
+        source = service.source_catalog.reject_source(owner, slug, source_id, actor=scope.auth.audit_actor)
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    _journal(
+        service,
+        request,
+        scope.auth,
+        EVENT_CATALOG_SOURCE_REJECTED,
+        target=owner,
+        payload={"topic": slug, "source": source.id, "site": source.host, "origin": source.origin},
+    )
+    return {"source": catalog_source_view(source), "catalog": _catalog(service, owner, slug)}
+
+
+@router.post("/api/moderation/discovery/catalog/{topic_slug}/excluded")
+def discovery_catalog_exclude_site(
+    topic_slug: str,
+    payload: CatalogExcludeRequest,
+    request: Request,
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """«Исключить сайт»: nothing of the site for the topic -- or, `scope: niche`, for every topic of the niche."""
+
+    owner, slug = _catalog_topic(service, scope, topic_slug)
+    try:
+        excluded, left = service.source_catalog.exclude_site(
+            owner, slug, payload.address, niche=payload.scope == "niche", actor=scope.auth.audit_actor
+        )
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    _journal(
+        service,
+        request,
+        scope.auth,
+        EVENT_CATALOG_SITE_EXCLUDED,
+        target=owner,
+        payload={"topic": slug, "scope": payload.scope, "excluded": excluded.id, "site": excluded.host, "sources_left": left},
+    )
+    return {"excluded": catalog_source_view(excluded), "sources_left": left, "catalog": _catalog(service, owner, slug)}
+
+
+@router.delete("/api/moderation/discovery/catalog/{topic_slug}/excluded/{source_id}")
+def discovery_catalog_restore_site(
+    topic_slug: str,
+    source_id: int,
+    request: Request,
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """The exclusion cancelled (FB-04, FB-07): the sources it took out are checked again."""
+
+    owner, slug = _catalog_topic(service, scope, topic_slug)
+    try:
+        removed, back = service.source_catalog.restore_site(owner, slug, source_id, actor=scope.auth.audit_actor)
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    _journal(
+        service,
+        request,
+        scope.auth,
+        EVENT_CATALOG_SITE_RESTORED,
+        target=owner,
+        payload={
+            "topic": slug,
+            "scope": "niche" if removed.niche else "topic",
+            "excluded": removed.id,
+            "site": removed.host,
+            "sources_back": back,
+        },
+    )
+    return {"restored": catalog_source_view(removed), "sources_back": back, "catalog": _catalog(service, owner, slug)}
+
+
+@router.post("/api/moderation/discovery/catalog/{topic_slug}/rebuild")
+def discovery_catalog_rebuild(
+    topic_slug: str,
+    payload: CatalogRebuildRequest,
+    request: Request,
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """A rebuild at the price the window showed (R-D21): only after the brief's sources, geography, languages or breadth changed."""
+
+    owner, slug = _catalog_topic(service, scope, topic_slug)
+    try:
+        record = service.source_catalog.request_rebuild(
+            owner, slug, confirmed_micros=rub_micros(payload.price_rub), actor=scope.auth.audit_actor
+        )
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    _journal(
+        service,
+        request,
+        scope.auth,
+        EVENT_CATALOG_REBUILD_REQUESTED,
+        target=owner,
+        payload={
+            "topic": slug,
+            "build": record.build,
+            "brief_version": record.brief_version,
+            "price_rub": rub_text(record.price_micros),
+        },
+    )
+    return {"catalog": _catalog(service, owner, slug)}
 
 
 # --- the administrator: the queue and the decisions ---------------------------------------------
@@ -490,6 +690,7 @@ def admin_decide_brief(
         )
     except ValueError as exc:
         raise moderation_error(str(exc)) from exc
+    service.source_catalog.wake()
     _journal(
         service,
         request,
@@ -603,6 +804,7 @@ def admin_set_discovery_mode(
         )
         raise moderation_error(modes.LIVE_NOT_AVAILABLE_DETAIL)
     modes.store_mode(service, account_id, payload.mode, by=auth.audit_actor)
+    service.source_catalog.wake()
     _journal(
         service,
         request,
@@ -627,6 +829,7 @@ def admin_set_discovery_switch(
 
     previous = modes.switch_is_on(service)
     modes.store_switch(service, payload.enabled, by=auth.audit_actor)
+    service.source_catalog.wake()
     _journal(
         service,
         request,

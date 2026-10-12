@@ -19,6 +19,9 @@ from app.config import Settings
 from app.content_generation import digest_headline, generated_by_label
 from app.dedup import source_link_language
 from app.discovery.brief import STATE_ACTIVE, BriefVersion
+from app.discovery.catalog import MAX_EXCLUDED as CATALOG_MAX_EXCLUDED
+from app.discovery.catalog import MAX_SOURCES as CATALOG_MAX_SOURCES
+from app.discovery.catalog import CatalogSource, CatalogView
 from app.discovery.disputes import Dispute, overturn_allowed
 from app.discovery.policy import decisions as journal
 from app.discovery.policy.catalogue import CATALOGUE, TIER_RESTRICTED, Catalogue
@@ -908,4 +911,81 @@ def owner_label(service: AINewsService, account_id: str | None) -> dict[str, str
         "account_id": account_id,
         "login": str(row["login"]) if row is not None else None,
         "display_name": row["display_name"] if row is not None else None,
+    }
+
+
+def catalog_source_view(source: CatalogSource) -> dict[str, object]:
+    """A row of a topic's catalogue, or an excluded site, as the window reads it (step 2.10).
+
+    `title`, the feed's address and the source's own are strings of the open
+    web: the window prints them as text (`tests/test_frontend_gates.py`).
+    `why` -- why the source is there, a code and its numbers or the brief's
+    words -- is phrased by the window's dictionary.
+    """
+
+    feed = None
+    if source.feed_url or source.feed_status:
+        feed = {
+            "url": source.feed_url,
+            "kind": source.feed_kind,
+            "status": source.feed_status,
+            "last_entry_at": source.feed_last_entry_at,
+        }
+    return {
+        "id": source.id,
+        "url": source.url,
+        "host": source.host,
+        "scope": "niche" if source.niche else "topic",
+        "state": source.state,
+        "member": source.member,
+        "origin": source.origin,
+        "title": source.title,
+        "why": dict(source.why),
+        "tier": source.tier,
+        "language": source.language,
+        "feed": feed,
+        "error": source.error,
+        "checked_at": source.checked_at,
+        "next_check_at": source.next_check_at,
+        "added_at": source.added_at,
+        "added_by": source.added_by,
+    }
+
+
+def catalog_view(view: CatalogView) -> dict[str, object]:
+    """A topic's catalogue: how its build stands, its sources and excluded sites, the limits, the rebuild and its price."""
+
+    build = view.build
+    return {
+        "topic_slug": view.topic_slug,
+        "state": view.state,
+        "allowed": view.allowed,
+        "official_only": view.official_only,
+        "brief_version": view.brief_version,
+        "build": None
+        if build is None
+        else {
+            "number": build.build,
+            "reason": build.reason,
+            "brief_version": build.brief_version,
+            "requested_at": build.requested_at,
+            "search": build.search,
+            "note": build.note,
+            "searched_at": build.searched_at,
+            "found": build.found,
+            "done_at": build.done_at,
+        },
+        "sources": [catalog_source_view(source) for source in view.sources],
+        "excluded": [catalog_source_view(source) for source in view.excluded],
+        "limits": {
+            "sources": {"counted": view.counted, "limit": CATALOG_MAX_SOURCES},
+            "excluded": {"counted": len(view.excluded), "limit": CATALOG_MAX_EXCLUDED},
+            "additions": {"used": view.additions_used, "limit": view.additions_limit},
+            "rebuilds": {"used": view.rebuild.used, "limit": view.rebuild.limit},
+        },
+        "rebuild": {
+            "available": view.rebuild.available,
+            "reason": view.rebuild.reason,
+            "price_rub": view.rebuild.price_rub,
+        },
     }
