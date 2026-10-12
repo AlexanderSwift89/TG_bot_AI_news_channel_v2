@@ -182,6 +182,7 @@ context: |
   - discovery_runs (прогон дня Discovery v2: run_id UUID4 — единственный ключ пула в файле поиска, владелец и плательщик, зафиксированные при claim, версии брифа и политики, состояние, аренда, счётчики и причина кодами; UNIQUE(account_id, post_date, topic_slug, brief_version, attempt); 90 дней; схема S2)
   - discovery_operations (оплаченная отложенная операция Search API: строка в состоянии submitting пишется до отправки, operation_id — по ответу, без него после рестарта — unknown без повтора; владелец и плательщик, время отправки и готовности; 90 дней; схема S2)
   - discovery_quota_days (дневные счётчики лимитов владельца v2 по местным суткам: вид, режим, тема; резерв до отправки условным UPDATE, возврат — только для запроса, точно не дошедшего до провайдера; 30 дней; схема S2)
+  - файл поиска data/discovery.sqlite3 — второй файл SQLite вне бэкапа (ADR-D03, app/discovery/store.py): candidates (кандидаты прогона, лид ≤ 600 знаков, 14 дней), texts (полные тексты, решение по черновику + 72 ч, не дольше 7 суток), embeddings, stories, feed_cache, robots_cache, fetch_log; своё соединение и замок, свой user_version, при другой версии пересоздаётся; создаётся только при DISCOVERY_ENABLED=true; пул отдаётся только после сверки run_id и владельца с discovery_runs
 
 rules:
   proposal:

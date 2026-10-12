@@ -33,7 +33,10 @@ The guard reads a lock two ways. The decorators count their depth in
 takes the generator lock exactly that way (`_adapt_call`) -- so the lock
 objects are asked too. Both are re-entrant locks, and an `RLock` knows which
 thread holds it. Asking the objects takes the service; before any context is
-open, `submit_in_context` has none and reads the depths alone.
+open, `submit_in_context` has none and reads the depths alone. The search
+file's lock (ADR-D03) is a third lock the network never goes under, and it
+counts its own holds in `lock_state` however it was taken, so the guard sees
+it with or without a service.
 
 What no guard at the queue can see is a lock taken after the task was queued,
 and the wait for the task under it. For `db.lock` the price list ends it: a
@@ -111,7 +114,11 @@ def _held_by_this_thread(lock: object) -> bool:
 
 
 def _held_locks(service: AINewsService | None) -> list[str]:
-    """The service locks the calling thread holds, by name."""
+    """The service locks the calling thread holds, by name.
+
+    The search file's lock (`app/discovery/store.py`, ADR-D03) counts its own
+    holds per thread, whoever's store it is: no service is needed to see it.
+    """
 
     db_lock = getattr(getattr(service, "db", None), "lock", None)
     generator_lock = getattr(service, "generation_lock", None)
@@ -120,6 +127,8 @@ def _held_locks(service: AINewsService | None) -> list[str]:
         held.append("db.lock")
     if getattr(lock_state, "gen_depth", 0) > 0 or _held_by_this_thread(generator_lock):
         held.append("generation_lock")
+    if getattr(lock_state, "store_holds", 0) > 0:
+        held.append("the search file's lock")
     return held
 
 
@@ -128,7 +137,7 @@ def _refuse_under_locks(what: str, service: AINewsService | None) -> None:
     if held:
         raise RuntimeError(
             f"{what}: refused under {' or '.join(held)}; "
-            "the network of app/discovery goes outside both locks"
+            "the network of app/discovery goes outside every lock of the service"
         )
 
 

@@ -26,7 +26,9 @@ of the topic policy and the brief -- `topic_briefs`, `policy_denylist`,
 too: `user_version` still 4. `schema_v7.sql` is the shape before schema S2 of
 Discovery v2: the catalogue and the runs -- `owner_sources`, `discovery_runs`,
 `discovery_operations`, `discovery_quota_days` (`discovery-retrieval-v1`, step
-DS-2.1a). Additive as well: `user_version` still 4.
+DS-2.1a). Additive as well: `user_version` still 4. The search file of Discovery
+v2, `data/discovery.sqlite3`, is another file with a version of its own and a
+snapshot of its own, `discovery_v1.sql` (`tests/test_discovery_store.py`).
 
 `CURRENT` names the shape a fresh database has today. Raising it is part of the
 schema change, in the same commit.

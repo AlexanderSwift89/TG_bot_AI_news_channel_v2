@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -323,6 +324,11 @@ class Settings(BaseSettings):
     # frontend is a separate static host, so this is not the API's own origin.
     frontend_base_url: str = ""
     sqlite_path: str = "data/service.sqlite3"
+    # The search file of Discovery v2 (ADR-D03, `app/discovery/store.py`): the
+    # candidates, texts, vectors and caches of the runs, in a second SQLite
+    # file outside the backup. Made only while `discovery_enabled` is on,
+    # opened whenever it exists; `:memory:` in the tests.
+    discovery_sqlite_path: str = "data/discovery.sqlite3"
 
     # Publication surfaces -- Telegram, Dzen and MAX. Off by default: an
     # installation that has not configured a surface must behave exactly as it
@@ -510,6 +516,18 @@ class Settings(BaseSettings):
         for topic in self.daily_topics:
             if topic not in self.topic_keywords:
                 raise ValueError(f"topic_keywords must contain config for topic: {topic}")
+        return self
+
+    @model_validator(mode="after")
+    def validate_discovery_sqlite_path(self) -> "Settings":
+        # The search file is a second file with a connection, a lock and a
+        # version of its own, and it is made again whenever its version is not
+        # its code's (ADR-D03): pointed at the main database it would delete
+        # the service's data on the first start.
+        if self.discovery_sqlite_path != ":memory:" and (
+            Path(self.discovery_sqlite_path).absolute() == Path(self.sqlite_path).absolute()
+        ):
+            raise ValueError("discovery_sqlite_path must name another file than sqlite_path")
         return self
 
     @model_validator(mode="after")

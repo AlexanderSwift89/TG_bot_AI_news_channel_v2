@@ -1,0 +1,531 @@
+"""The search file of Discovery v2, `data/discovery.sqlite3`: one connection, its own lock, its own version.
+
+ADR-D03 and `docs/discovery/stage2/plan.md` §2.3. What a run finds -- its
+candidates and their leads, the full texts of the pages, the vectors, the
+stories, the caches of feeds and `robots.txt`, the details of every fetch --
+lives here and not in `data/service.sqlite3`. The main file is copied every
+night and before every deploy and the copies are kept for a month: a megabyte
+there is some thirty on the disk, and a text may not outlive decision R-D7 in
+any copy. This file is in no backup (`deploy/backup-backend.sh` copies the
+main one alone), and losing it costs the pools of the current days and the
+caches, never what a person wrote: the main database stays the truth.
+
+**One connection, one lock.** As `Database`: one `sqlite3` connection for
+every thread, the cache of statements off (`cached_statements=0`, the bug of
+`tests/test_session_concurrency.py`), WAL, a busy timeout. Every method takes
+the file's lock itself, and nothing outside this module touches the
+connection. The lock refuses to be taken under `db.lock`, and `db.lock`
+refuses to be taken under it (`app.db.StoreLock`); the network never runs
+under it -- the guard of the paid calls asks for it (`app/discovery/paid.py`).
+
+**The file's own properties.** `auto_vacuum=INCREMENTAL` is a property of the
+file: it is set the moment the file is made, before its first table.
+`secure_delete=ON` is a property of the connection: it is set at every
+opening, so a deleted text is overwritten in the file. After a retention pass
+that deleted anything, `incremental_vacuum` gives the free pages back and
+`wal_checkpoint(TRUNCATE)` empties the log: what was deleted stays neither in
+free pages nor in the WAL.
+
+**Its own version.** `PRAGMA user_version` of this file is `STORE_VERSION`,
+and the schema never migrates: a file of another version, or one made
+without `auto_vacuum`, is removed with its `-wal` and `-shm` and made again
+when v2 may make it. What is lost is caches and data of fourteen days at
+most; a day whose pool is gone goes by its owner's fallback.
+
+**When there is a file.** It is *made* only while `DISCOVERY_ENABLED=true`; a
+file that is already there is *opened* whatever the switch says, because the
+retention of its texts (R-D7) and the poll of the operations already paid for
+go on with v2 switched off (ADR-D01 item 3). No file and v2 off: there is no
+store (`open_store` returns `None`), the retention is an empty pass and a pool
+reads as absent. A file that cannot be opened is logged and left alone: the
+service starts without it, and the operator moves it aside
+(`docs/deployment/deployment-guide.ru.md` §11.4).
+
+**The rules of the two files** (ADR-D03 items 4-5) are the two functions at
+the end. `commit_pool` writes a run's pool here, commits, and only then marks
+the run `ready` or `partial` in the main database: a reader trusts the main
+database, so a run marked ready without its pool falls back, and a pool
+without its run is an orphan nobody reads and the retention drops.
+`read_pool` hands a pool out only once the run in the main database names the
+same owner. The two locks are taken one after the other, never one inside the
+other.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import sqlite3
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from app.db import Database, StoreLock
+from app.time_utils import utc_now_naive
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from app.config import Settings
+
+logger = logging.getLogger(__name__)
+
+STORE_VERSION = 1
+MEMORY = ":memory:"
+
+# How long each kind of row lives (plan §2.3). The texts' clock is the
+# decision on the last draft that refers to them plus 72 hours, which the
+# desk writes into `texts.keep_until`, and seven days from the fetch whatever
+# happens (R-D7); a vector's -- three days for a candidate's, thirty for a
+# selected one's -- is written by the step that stores it, into
+# `embeddings.keep_until`, as `robots.txt`'s day is into `expires_at`.
+CANDIDATE_DAYS = 14
+STORY_DAYS = 14
+FETCH_LOG_DAYS = 14
+TEXT_MAX_DAYS = 7
+FEED_CACHE_DAYS = 7
+# The lead a candidate keeps is the input of its vector and the pool's
+# promise of decision R-D29: at most 600 characters, for fourteen days.
+LEAD_MAX_CHARS = 600
+
+# The states of a run, in the main database, under which its pool may be read.
+POOL_STATES = ("ready", "partial")
+
+SCHEMA = """
+-- The candidates of a run (plan §2.3; `docs/discovery/05-ranking.md`): one
+-- row per page a run found, the lead the vector is made of -- at most 600
+-- characters, R-D29 -- its date and where the date came from, its story,
+-- its score and, once ranked, its place in the pool. `run_id` is the key of
+-- `discovery_runs` in the main database, and the only owner a row has:
+-- `account_id` is a copy, for the retention and for debugging, never the
+-- truth (ADR-D03 item 5). The pool is the rows of a run with a `rank`.
+-- Kept 14 days (decision C10 of `docs/discovery/99-conclusion.md`).
+CREATE TABLE IF NOT EXISTS candidates (
+  id INTEGER PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  candidate_id TEXT NOT NULL,
+  url TEXT NOT NULL,
+  url_sha256 TEXT NOT NULL,
+  host TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  title TEXT,
+  lead TEXT,
+  language TEXT,
+  published_at TEXT,
+  date_source TEXT,
+  story_id TEXT,
+  score REAL,
+  rank INTEGER,
+  text_status TEXT,
+  features_json TEXT NOT NULL DEFAULT '{}',
+  flags_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(run_id, candidate_id)
+);
+CREATE INDEX IF NOT EXISTS idx_candidates_created ON candidates(created_at);
+
+-- The full text of a page, compressed with zlib (plan §2.3, R-D7): shared by
+-- every owner whose run fetched the page that day, keyed by the hash of the
+-- address and the day of the fetch -- neither says whose brief asked.
+-- `chars` and `text_sha256` check what is read back (`99` §8). `keep_until` is
+-- the decision on the last draft that refers to the text plus 72 hours; the
+-- text goes then, and seven days after `fetched_at` in any case.
+CREATE TABLE IF NOT EXISTS texts (
+  url_sha256 TEXT NOT NULL,
+  fetched_on TEXT NOT NULL,
+  body BLOB NOT NULL,
+  chars INTEGER NOT NULL,
+  text_sha256 TEXT NOT NULL,
+  fetched_at TEXT NOT NULL,
+  keep_until TEXT,
+  PRIMARY KEY(url_sha256, fetched_on)
+);
+CREATE INDEX IF NOT EXISTS idx_texts_fetched ON texts(fetched_at);
+CREATE INDEX IF NOT EXISTS idx_texts_keep ON texts(keep_until);
+
+-- A vector of a text, shared: keyed by the model and the hash of what was
+-- embedded, never by an owner (ADR-D03 item 7). `model_version` is what the
+-- provider answered -- a value, not part of the key. `keep_until` -- three
+-- days for a candidate's vector, thirty for a selected one's.
+CREATE TABLE IF NOT EXISTS embeddings (
+  provider TEXT NOT NULL,
+  model TEXT NOT NULL,
+  dims INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  vector BLOB NOT NULL,
+  model_version TEXT,
+  created_at TEXT NOT NULL,
+  keep_until TEXT NOT NULL,
+  PRIMARY KEY(provider, model, dims, sha256)
+);
+CREATE INDEX IF NOT EXISTS idx_embeddings_keep ON embeddings(keep_until);
+
+-- The stories of a run: the candidates about one event, its head and its
+-- size -- what the desk shows as «ещё N о том же». Kept 14 days.
+CREATE TABLE IF NOT EXISTS stories (
+  run_id TEXT NOT NULL,
+  story_id TEXT NOT NULL,
+  head_candidate_id TEXT,
+  size INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(run_id, story_id)
+);
+CREATE INDEX IF NOT EXISTS idx_stories_created ON stories(created_at);
+
+-- The cache of a feed, shared by every catalogue that lists it, so a feed in
+-- two owners' catalogues is fetched once (plan §2.3, step 2.5): the validators
+-- of the conditional GET and the last body, keyed by the hash of the feed's
+-- address -- the address itself is in the catalogues, `owner_sources`. Kept
+-- seven days after the last poll.
+CREATE TABLE IF NOT EXISTS feed_cache (
+  url_sha256 TEXT PRIMARY KEY,
+  etag TEXT,
+  last_modified TEXT,
+  body BLOB,
+  body_sha256 TEXT,
+  http_status INTEGER,
+  entries INTEGER,
+  fetched_at TEXT NOT NULL,
+  changed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_feed_cache_fetched ON feed_cache(fetched_at);
+
+-- `robots.txt` of an origin (RFC 9309, step 2.3b): the rules as read and the
+-- status they came with, until `expires_at`, a day after the fetch.
+CREATE TABLE IF NOT EXISTS robots_cache (
+  origin TEXT PRIMARY KEY,
+  http_status INTEGER,
+  body TEXT,
+  fetched_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_robots_cache_expires ON robots_cache(expires_at);
+
+-- The details of every fetch and poll (plan §2.3, ADR-D03 item 8): the polls
+-- of feeds, `robots.txt` and the probes of a catalogue, which the journal of
+-- the main database (`discovery_queries`, the evidence of searches and page
+-- loads) does not take. A page a gate dropped (Q6) leaves its hash and the
+-- reason and no address. `reason` is a code. Kept 14 days.
+CREATE TABLE IF NOT EXISTS fetch_log (
+  id INTEGER PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  account_id TEXT,
+  run_id TEXT,
+  url_sha256 TEXT NOT NULL,
+  url TEXT,
+  outcome TEXT NOT NULL,
+  reason TEXT,
+  http_status INTEGER,
+  bytes INTEGER,
+  elapsed_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_fetch_log_created ON fetch_log(created_at);
+"""
+
+
+class StoreMissing(RuntimeError):
+    """A pool was to be written, and there is no search file."""
+
+
+@dataclass(frozen=True, slots=True)
+class PoolEntry:
+    """One candidate of a run, as the pool keeps it."""
+
+    candidate_id: str
+    url: str
+    host: str
+    channel: str
+    title: str | None = None
+    lead: str | None = None
+    language: str | None = None
+    published_at: str | None = None
+    date_source: str | None = None
+    story_id: str | None = None
+    score: float | None = None
+    rank: int | None = None
+    text_status: str | None = None
+    features: Mapping[str, Any] = field(default_factory=dict)
+    flags: Sequence[str] = ()
+
+    def __post_init__(self) -> None:
+        if self.lead is not None and len(self.lead) > LEAD_MAX_CHARS:
+            raise ValueError(f"a pool lead must be at most {LEAD_MAX_CHARS} characters")
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> PoolEntry:
+        return cls(
+            candidate_id=row["candidate_id"],
+            url=row["url"],
+            host=row["host"],
+            channel=row["channel"],
+            title=row["title"],
+            lead=row["lead"],
+            language=row["language"],
+            published_at=row["published_at"],
+            date_source=row["date_source"],
+            story_id=row["story_id"],
+            score=row["score"],
+            rank=row["rank"],
+            text_status=row["text_status"],
+            features=json.loads(row["features_json"] or "{}"),
+            flags=tuple(json.loads(row["flags_json"] or "[]")),
+        )
+
+
+def url_digest(url: str) -> str:
+    """sha256 of an address as fetched: the key of the shared caches."""
+
+    return hashlib.sha256(url.encode("utf-8")).hexdigest()
+
+
+def _connect(target: str, *, uri: bool = False) -> sqlite3.Connection:
+    conn = sqlite3.connect(target, uri=uri, check_same_thread=False, cached_statements=0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 5000")
+    return conn
+
+
+def _current(conn: sqlite3.Connection) -> bool:
+    """Whether the file is one this code made: its version, and the vacuum it was made with."""
+
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    vacuum = conn.execute("PRAGMA auto_vacuum").fetchone()[0]
+    return version == STORE_VERSION and vacuum == 2
+
+
+def _make(conn: sqlite3.Connection, *, memory: bool) -> None:
+    # The order matters: `auto_vacuum` can change only before the first table.
+    conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
+    if not memory:
+        conn.execute("PRAGMA journal_mode = WAL")
+    conn.executescript(SCHEMA)
+    conn.execute(f"PRAGMA user_version = {STORE_VERSION}")
+    conn.commit()
+
+
+def _remove(path: Path) -> None:
+    for name in (path.name, f"{path.name}-wal", f"{path.name}-shm"):
+        (path.parent / name).unlink(missing_ok=True)
+
+
+class DiscoveryStore:
+    """The one connection to the search file, behind its own lock."""
+
+    def __init__(self, conn: sqlite3.Connection, path: str) -> None:
+        self.path = path
+        self.lock = StoreLock()
+        self._conn = conn
+        # A property of the connection, not of the file: at every opening.
+        conn.execute("PRAGMA secure_delete = ON")
+        if path != MEMORY:
+            conn.execute("PRAGMA journal_mode = WAL")
+        conn.executescript(SCHEMA)
+
+    @classmethod
+    def open(cls, path: str, *, create: bool) -> DiscoveryStore | None:
+        """The store over `path`: opened if the file is there, made only if `create`, else `None`.
+
+        `:memory:` is a file that is never there before: made when `create`, else none.
+        """
+
+        if path == MEMORY:
+            if not create:
+                return None
+            conn = _connect(MEMORY)
+            _make(conn, memory=True)
+            return cls(conn, path)
+        file = Path(path)
+        conn: sqlite3.Connection | None = None
+        try:
+            if file.exists():
+                # `mode=rw`: opening never makes a file, even if this one went
+                # away between the check and the call.
+                conn = _connect(file.absolute().as_uri() + "?mode=rw", uri=True)
+                if _current(conn):
+                    return cls(conn, path)
+                conn.close()
+                conn = None
+                _remove(file)
+                logger.warning(
+                    "discovery store: %s was not of version %s with incremental vacuum; removed", file.name, STORE_VERSION
+                )
+            if not create:
+                return None
+            file.parent.mkdir(parents=True, exist_ok=True)
+            conn = _connect(str(file))
+            _make(conn, memory=False)
+            return cls(conn, path)
+        except sqlite3.DatabaseError as exc:
+            if conn is not None:
+                conn.close()
+            # Not a reason for the service not to start: the search file holds
+            # no data of a person, and v2 falls back without it.
+            logger.error(
+                "discovery store: %s cannot be opened (%s); the service goes on without it -- "
+                "move the file with its -wal and -shm aside (deployment guide §11.4)",
+                file.name,
+                type(exc).__name__,
+            )
+            return None
+
+    @property
+    def conn(self) -> sqlite3.Connection:
+        return self._conn
+
+    def close(self) -> None:
+        with self.lock:
+            self._conn.close()
+
+    def user_version(self) -> int:
+        with self.lock:
+            return int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+
+    # --- the pool ------------------------------------------------------------------------
+
+    def put_candidates(
+        self, run_id: str, account_id: str, entries: Iterable[PoolEntry], *, now: datetime | None = None
+    ) -> int:
+        """Write a run's candidates, a new one or a better-known one again; committed. How many."""
+
+        stamp = (now or utc_now_naive()).isoformat()
+        rows = [
+            (
+                run_id, account_id, entry.candidate_id, entry.url, url_digest(entry.url), entry.host, entry.channel,
+                entry.title, entry.lead, entry.language, entry.published_at, entry.date_source, entry.story_id,
+                entry.score, entry.rank, entry.text_status,
+                json.dumps(dict(entry.features), ensure_ascii=False, sort_keys=True),
+                json.dumps(list(entry.flags), ensure_ascii=False),
+                stamp, stamp,
+            )
+            for entry in entries
+        ]
+        with self.lock:
+            self._conn.executemany(
+                """
+                INSERT INTO candidates(
+                  run_id, account_id, candidate_id, url, url_sha256, host, channel, title, lead, language,
+                  published_at, date_source, story_id, score, rank, text_status, features_json, flags_json,
+                  created_at, updated_at
+                )
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(run_id, candidate_id) DO UPDATE SET
+                  url = excluded.url, url_sha256 = excluded.url_sha256, host = excluded.host,
+                  channel = excluded.channel, title = excluded.title, lead = excluded.lead,
+                  language = excluded.language, published_at = excluded.published_at,
+                  date_source = excluded.date_source, story_id = excluded.story_id, score = excluded.score,
+                  rank = excluded.rank, text_status = excluded.text_status,
+                  features_json = excluded.features_json, flags_json = excluded.flags_json,
+                  updated_at = excluded.updated_at
+                """,
+                rows,
+            )
+            self._conn.commit()
+        return len(rows)
+
+    def ranked(self, run_id: str, account_id: str) -> list[PoolEntry]:
+        """The pool of a run as written: its ranked candidates, in their order. No check of the run."""
+
+        with self.lock:
+            rows = self._conn.execute(
+                "SELECT * FROM candidates WHERE run_id = ? AND account_id = ? AND rank IS NOT NULL ORDER BY rank",
+                (run_id, account_id),
+            ).fetchall()
+        return [PoolEntry.from_row(row) for row in rows]
+
+    # --- retention -----------------------------------------------------------------------
+
+    def purge(self, now: datetime | None = None) -> dict[str, int]:
+        """Drop what is past its term (plan §2.3), then give the space back and empty the log. Rows by table."""
+
+        moment = now or utc_now_naive()
+        stamp = moment.isoformat()
+
+        def days_ago(days: int) -> str:
+            return (moment - timedelta(days=days)).isoformat()
+
+        statements = (
+            ("candidates", "DELETE FROM candidates WHERE created_at < ?", (days_ago(CANDIDATE_DAYS),)),
+            ("stories", "DELETE FROM stories WHERE created_at < ?", (days_ago(STORY_DAYS),)),
+            ("texts", "DELETE FROM texts WHERE fetched_at < ? OR keep_until < ?", (days_ago(TEXT_MAX_DAYS), stamp)),
+            ("embeddings", "DELETE FROM embeddings WHERE keep_until < ?", (stamp,)),
+            ("feed_cache", "DELETE FROM feed_cache WHERE fetched_at < ?", (days_ago(FEED_CACHE_DAYS),)),
+            ("robots_cache", "DELETE FROM robots_cache WHERE expires_at < ?", (stamp,)),
+            ("fetch_log", "DELETE FROM fetch_log WHERE created_at < ?", (days_ago(FETCH_LOG_DAYS),)),
+        )
+        with self.lock:
+            counts = {name: int(self._conn.execute(sql, params).rowcount or 0) for name, sql, params in statements}
+            self._conn.commit()
+            if any(counts.values()):
+                # Both run to completion only when their rows are read.
+                self._conn.execute("PRAGMA incremental_vacuum").fetchall()
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        return counts
+
+
+def open_store(settings: Settings) -> DiscoveryStore | None:
+    """The search file of this process: made only while v2 is enabled, opened whenever it is there."""
+
+    return DiscoveryStore.open(settings.discovery_sqlite_path, create=bool(settings.discovery_enabled))
+
+
+# --- the rules of the two files (ADR-D03 items 4-5) ---------------------------------------
+
+
+def commit_pool(
+    db: Database,
+    store: DiscoveryStore | None,
+    *,
+    run_id: str,
+    account_id: str,
+    entries: Iterable[PoolEntry],
+    state: str,
+    now: datetime | None = None,
+) -> int:
+    """Write a run's pool, commit it, and only then mark the run `state` in the main database.
+
+    The order is the rule: the main database is what a reader trusts, so it
+    says `ready` only of a pool that is already in the file. A failure in
+    between leaves an orphan -- a pool without its `ready` -- which nobody
+    reads and the retention drops. `LookupError` when the main database has
+    no such run of this owner; the pool written is then such an orphan.
+    """
+
+    if state not in POOL_STATES:
+        raise ValueError(f"a pool leaves its run in {' or '.join(POOL_STATES)}, not {state!r}")
+    if store is None:
+        raise StoreMissing("there is no search file to write the pool of a run to")
+    moment = now or utc_now_naive()
+    written = store.put_candidates(run_id, account_id, entries, now=moment)
+    # The search file's lock is released by now; the main one is taken after it.
+    stamp = moment.isoformat()
+    with db.lock:
+        cursor = db.conn.execute(
+            "UPDATE discovery_runs SET state = ?, updated_at = ?, finished_at = ? WHERE run_id = ? AND account_id = ?",
+            (state, stamp, stamp, run_id, account_id),
+        )
+        db.conn.commit()
+    if cursor.rowcount != 1:
+        raise LookupError("run not found")
+    return written
+
+
+def read_pool(db: Database, store: DiscoveryStore | None, *, run_id: str, account_id: str) -> list[PoolEntry] | None:
+    """A run's pool for its owner, or `None`: then the day goes by the owner's fallback.
+
+    `None` unless the main database has the run, under this owner, `ready` or
+    `partial` -- whatever the search file holds -- and unless the file holds
+    its pool: a ready run whose pool is gone (a file lost, made again, or a
+    copy of the main database put back) falls back rather than fails.
+    """
+
+    with db.lock:
+        row = db.conn.execute("SELECT account_id, state FROM discovery_runs WHERE run_id = ?", (run_id,)).fetchone()
+    if row is None or row["account_id"] != account_id or row["state"] not in POOL_STATES:
+        return None
+    if store is None:
+        return None
+    return store.ranked(run_id, account_id) or None

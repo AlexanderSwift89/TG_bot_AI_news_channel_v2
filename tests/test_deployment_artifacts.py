@@ -789,7 +789,8 @@ def test_the_disk_measurement_only_reads_and_runs_on_the_current_schema(tmp_path
     from app.db import Database
 
     guide = (ROOT / "docs" / "deployment" / "deployment-guide.ru.md").read_text(encoding="utf-8")
-    section = guide[guide.index("### 11.3 "):guide.index("## 12. ")]
+    # §11.3 alone: up to the next heading, §11.4 (the search file) has a block of its own.
+    section = guide[guide.index("### 11.3 "):guide.index("### 11.4 ")]
     (block,) = re.findall(r"```bash\n(.*?)```", section, re.S)
     shell, _, rest = block.partition(" <<'PY'\n")
     script, _, tail = rest.partition("\nPY\n")

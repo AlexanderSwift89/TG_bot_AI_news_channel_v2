@@ -51,6 +51,7 @@ from app.discovery.job import DiscoveryJob
 from app.discovery.policy.freshness import RegisterFreshness
 from app.discovery.policy.gnews import GnewsGuard
 from app.discovery.policy.topic_level import TOPIC_SUSPENDED_DETAIL, TopicLevel, suspended_detail
+from app.discovery.store import open_store
 from app.draft_desk import DraftDesk
 from app.draft_store import DraftStore
 from app.edition import AI_EDITION
@@ -254,6 +255,11 @@ class AINewsService:
         # policy's mandatory registers are, in memory for `/readyz` and the
         # gates (I-D11), and the fourth background job that keeps them.
         self.register_freshness = RegisterFreshness(db)
+        # The search file (ADR-D03): a second SQLite file with its own
+        # connection and lock, made only while v2 is enabled and opened
+        # whenever it exists -- the job's retention reaches the texts an
+        # earlier day of v2 left there. `None` without a file and with v2 off.
+        self.discovery_store = open_store(settings)
         self.discovery_job = DiscoveryJob(self)
         # The gates of the topic policy on the GNews query of a v1 day
         # (step DS-1.4, decision R-D19), in the mode the operator set.

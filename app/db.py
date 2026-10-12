@@ -21,7 +21,72 @@ LockedMethod = TypeVar("LockedMethod", bound=Callable[..., Any])
 # Per-thread depth of `db.lock` (here) and of the service's generator lock
 # (`app.service.generating`), so a generation *starting* under `db.lock` can be
 # told from a nested call and refused: the lock order is generator -> database.
+# The locks of the two database files count their holds here too (`_FileLock`).
 lock_state = threading.local()
+
+# The type of a re-entrant lock: what `threading.RLock()` returns.
+_RLock = type(threading.RLock())
+
+
+class _FileLock(_RLock):
+    """The re-entrant lock of one SQLite file, never taken under the other file's lock.
+
+    Two files, two connections, two locks (ADR-D03): `data/service.sqlite3`
+    behind `db.lock`, the search file of Discovery v2 behind its own
+    (`app/discovery/store.py`). Nested, they are the deadlock of two threads
+    that take them in opposite orders -- and a long write to the search file
+    would stop every reader of the main one. So neither is taken while the
+    thread holds the other: each counts its holds per thread in `lock_state`
+    and refuses while the other's count is not zero, after the pattern of
+    `generating`. Counted in the lock rather than in a decorator, so a plain
+    `with db.lock` is held to it as well. A subclass of the `RLock` type:
+    `with`, `acquire(timeout=...)` and `_is_owned` -- what the guard of
+    `app/discovery/paid.py` asks -- work as they did.
+    """
+
+    _holds = ""
+    _other_holds = ""
+    _name = ""
+    _other_name = ""
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if getattr(lock_state, self._other_holds, 0) > 0:
+            raise RuntimeError(
+                f"{self._name} must not be taken under {self._other_name}: "
+                "the locks of the two database files never nest (ADR-D03)"
+            )
+        acquired = super().acquire(blocking, timeout)
+        if acquired:
+            setattr(lock_state, self._holds, getattr(lock_state, self._holds, 0) + 1)
+        return acquired
+
+    def release(self) -> None:
+        super().release()
+        setattr(lock_state, self._holds, getattr(lock_state, self._holds, 0) - 1)
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.release()
+
+
+class DatabaseLock(_FileLock):
+    """`db.lock`: the main database's lock, refused under the search file's."""
+
+    _holds = "db_holds"
+    _other_holds = "store_holds"
+    _name = "db.lock"
+    _other_name = "the search file's lock"
+
+
+class StoreLock(_FileLock):
+    """The search file's lock (`app/discovery/store.py`), refused under `db.lock`."""
+
+    _holds = "store_holds"
+    _other_holds = "db_holds"
+    _name = "the search file's lock"
+    _other_name = "db.lock"
 
 
 def synchronized(method: LockedMethod) -> LockedMethod:
@@ -151,7 +216,7 @@ def generating(method: LockedMethod) -> LockedMethod:
 class Database:
     def __init__(self, path: str) -> None:
         self.path = path
-        self.lock = threading.RLock()
+        self.lock = DatabaseLock()
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         # One connection serves every worker thread, and not every reader holds
         # `lock` (most of the accounts module does not). The module's cache of

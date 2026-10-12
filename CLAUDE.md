@@ -64,7 +64,8 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   кабинету и в API.
   Прогресс длительных задач — `job_progress.py` (реестр в памяти, отчёт стадий из `_log_prompt`,
   `GET /api/moderation/jobs/*`); визуальные правила кабинета — `docs/design/material-guide.ru.md`.
-- Замки: `db.lock` — только база; `generation_lock` — каждый разговор общего генератора
+- Замки: `db.lock` — только основная база, у файла поиска свой замок `DiscoveryStore`;
+  `generation_lock` — каждый разговор общего генератора
   `ContentGenerator` (`@generating`, порядок «генератор → база», старт генерации под `db.lock` —
   `RuntimeError`); платные клиенты `app/discovery/*` его не берут (ADR-D02); фоновые задания —
   четыре потока `PeriodicJob` (`runtime_scheduler.py`; четвёртый — `discovery`, `app/discovery/job.py`,
@@ -94,10 +95,15 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   достаётся администратору; потоков в `app/discovery` нет (`tests/test_owner_billing.py`).
 - Чужой материал — `404 not_found`, никогда `403`: иначе ответ подтверждает, что материал есть
   (`tests/test_owner_isolation.py`).
-- Одно соединение SQLite на все потоки сервера. Метод `Database`, который зовут из HTTP-потока
-  без замка вызывающего, берёт `self.lock` сам (образцы — `insert_security_event`,
-  `load_active_session`); кэш выражений выключен (`cached_statements=0`) — иначе параллельный
-  поиск сессии отдавал строку чужой учётной записи (`tests/test_session_concurrency.py`).
+- Одно соединение SQLite на файл, общее для всех потоков: `Database` над `data/service.sqlite3` и
+  `DiscoveryStore` над `data/discovery.sqlite3` (ADR-D03), у каждого свой замок. Замки двух файлов
+  не вкладываются друг в друга (вход в один под другим — `RuntimeError`, `app/db.py`), сеть не идёт
+  ни под одним. Метод хранилища, который зовут из HTTP-потока или задания без замка вызывающего,
+  берёт замок своего файла сам (образцы — `insert_security_event`, `load_active_session`). Кэш
+  выражений выключен (`cached_statements=0`) на обоих соединениях — иначе параллельный поиск сессии
+  отдавал строку чужой учётной записи (`tests/test_session_concurrency.py`). Пул поиска отдаётся
+  только после сверки `run_id` и владельца с `discovery_runs` основной базы; файл поиска не входит
+  в бэкап (`deployment-guide.ru.md` §11.4).
 - Всплывающий слой кабинета (подсказка, меню) закрыт — значит `display: none`/`hidden`, а не
   прозрачность: прозрачный блок перехватывает наведение и клики элементов под ним. Подсказки
   живут в `<body>` и ставятся `chooseFloatingPlacement` (`tests/test_floating_ui.py`).

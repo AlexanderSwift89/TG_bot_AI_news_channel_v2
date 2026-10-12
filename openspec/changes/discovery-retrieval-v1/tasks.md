@@ -11,9 +11,14 @@
       (`topic_briefs` — `PRESERVED`, журналы — число строк в `LOWERED_BY_USE`, рост по `sqlite_sequence`
       в `PRESERVED`); у дневных счётчиков в ключе есть тема — для лимита пересборок каталога на тему
       (Р-Д21); `tests/test_schema_s2.py`, `tests/test_db_counters.py`.
-- [ ] DS-2.1b. `DiscoveryStore` и `data/discovery.sqlite3` (ADR-D03); правка правила `CLAUDE.md` — в
+- [x] DS-2.1b. `DiscoveryStore` и `data/discovery.sqlite3` (ADR-D03); правка правила `CLAUDE.md` — в
       этом коммите; `DISCOVERY_SQLITE_PATH=:memory:` в тестах. Роли 3, 6; M; после DS-2.1a. Проверка:
       `discovery_v1.sql`; замки двух баз не вкладываются.
+      Сделано: `app/discovery/store.py` (файл, его версия, пул по правилам двух баз — `commit_pool`,
+      `read_pool`), замки файлов в `app/db.py` (`DatabaseLock`, `StoreLock`: вход в один под другим —
+      `RuntimeError`; замок файла поиска — в страже `app/discovery/paid.py`), ретенция задания
+      `discovery` раз в час (`app/discovery/retention.py`: файл поиска, журналы S1 и S2), §11.4
+      руководства; `tests/test_discovery_store.py`.
 - [ ] DS-2.2. Дневные лимиты:
       - резерв под `db.lock` до отправки (`UPDATE … WHERE used + n <= cap`), возврат резерва без `id`;
       - `search_limit_reached` (409);

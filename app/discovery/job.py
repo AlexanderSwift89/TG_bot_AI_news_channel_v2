@@ -11,7 +11,8 @@ v2 say, because three of its duties do not depend on them:
 - the synchronisation of the policy registers, while `POLICY_SYNC_ENABLED` is
   on: every mandatory register of I-D11 once a day, a failed one again an hour
   later and then every six hours (`app.discovery.policy.registers`);
-- the retention of the search file and its texts -- wave 2 (steps 2.1b, 2.4).
+- the retention of the search file and of the journals v2 keeps in the main
+  database, once an hour (`app.discovery.retention`, step DS-2.1b).
 
 The work of v2 itself -- cutoffs, submissions, polls, fetches, the catalogue --
 comes first in a turn and only for owners whose effective mode is not `off`
@@ -42,7 +43,7 @@ from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from app.discovery import registries
+from app.discovery import registries, retention
 from app.discovery.policy import registers as register_store
 from app.email_sender import EmailDeliveryError, EmailSender, resolve_email_sender
 from app.security_audit import EVENT_EMAIL_SEND_FAILED, OUTCOME_FAILURE, record_event
@@ -106,6 +107,8 @@ class DiscoveryJob:
         # from an HTTP thread, read by the job's.
         self._requested: set[str] = set()
         self._requested_lock = threading.Lock()
+        # The retention's next pass, on the monotonic clock: the first turn's.
+        self._retention_due = 0.0
 
     def request_sync(self, register: str) -> None:
         """Read `register` at the next turn whatever its schedule says: the administrator accepted its shrink."""
@@ -167,11 +170,22 @@ class DiscoveryJob:
 
         return 0
 
-    def run_retention(self, deadline: float) -> int:
-        """The retention of the search file and its texts, whatever the switches (steps 2.1b, 2.4).
-        Wave 1 has no search file: nothing to keep or drop."""
+    def run_retention(self, deadline: float) -> dict[str, int] | None:
+        """The retention of the search file and of v2's journals, whatever the switches (step DS-2.1b).
 
-        return 0
+        `app/discovery/retention.py`: at most once an hour, and only while the
+        turn has time left -- it is the last of the turn's priorities, and a
+        pass that does not fit is the next turn's. Rows dropped by table, or
+        `None` when no pass was due.
+        """
+
+        now = self.monotonic()
+        if now < self._retention_due or now >= deadline:
+            return None
+        # Moved on before the pass: one that fails is tried again in an hour,
+        # not on every turn with its traceback.
+        self._retention_due = now + retention.RETENTION_INTERVAL_SECONDS
+        return retention.run_retention(self.service, self.clock())
 
     # --- the registers ---------------------------------------------------------------------
 

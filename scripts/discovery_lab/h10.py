@@ -396,7 +396,7 @@ class Replay:
 
 
 def lab_service(*, deepseek_key: str, yandex_key: str, folder: str) -> AINewsService:
-    """A service of the product on an in-memory database, the platform's shadow mode switched on.
+    """A service of the product on an in-memory database and search file, the platform's shadow mode switched on.
 
     Settings are built with `model_construct`, which reads neither `.env` nor
     the process environment: the production keys never reach the lab.
@@ -411,6 +411,9 @@ def lab_service(*, deepseek_key: str, yandex_key: str, folder: str) -> AINewsSer
 
     settings = Settings.model_construct(
         sqlite_path=":memory:",
+        # v2 is on here, and with it the search file would be made in the
+        # working directory (`app/discovery/store.py`): in memory, as the database.
+        discovery_sqlite_path=":memory:",
         app_env="test",
         content_provider="local",
         image_provider="local",
