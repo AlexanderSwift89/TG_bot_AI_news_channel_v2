@@ -187,7 +187,7 @@ STRUCTURED_CHAT_KINDS = frozenset(
         # policy answers `policy_verdict.v1` and must not think its way past
         # the schema or the 40 s (`docs/discovery/06-llm.md` §0).
         "policy_check",
-        # The brief of a topic, `topic_brief_draft.v1` (step DS-1.6).
+        # The brief of a topic, `topic_brief_draft.v2` (step DS-1.6).
         "topic_brief",
     }
 )

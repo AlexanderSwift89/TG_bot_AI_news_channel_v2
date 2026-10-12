@@ -11,7 +11,7 @@ nothing is sent (`DiscoveryOff`) -- and it names the payer (plan §2.6).
 2. An input that names a private person or announces a person's data never
    leaves for a model, the brief's included (decision З-15 of step 1.5): the
    card is the manual form, and level T decides by the dictionaries.
-3. Otherwise DeepSeek parses it (`topic_brief_draft.v1`, `json_object`), and
+3. Otherwise DeepSeek parses it (`topic_brief_draft.v2`, `json_object`), and
    the code checks the answer (`check_brief`, `06` L1.6): the person's words
    verbatim -- a `verbatim` that is not in the input is no quote, and the
    field becomes the model's; the limits of every field, a model's field cut
@@ -172,7 +172,7 @@ QUESTION_FOR_STATUS = {"needs_clarification": "homonym", "two_topics": "two_topi
 
 
 class BriefAnswerError(ValueError):
-    """The brief a model returned does not follow `topic_brief_draft.v1`; fit to show the model once."""
+    """The brief a model returned does not follow `topic_brief_draft.v2`; fit to show the model once."""
 
 
 class BriefFieldError(ValueError):
@@ -298,15 +298,25 @@ class _Check:
     def strings(self, value: Any, count: int, limit: int, where: str) -> list[str]:
         return [self.text(item, limit, where) or "" for item in self.items(value, count, where) or []]
 
+    def place(self, value: Any, where: str) -> dict[str, Any]:
+        """A place an option puts into the brief: both names and the level rule P-1 reads (`topic_brief_draft.v2`)."""
+
+        entry = self.obj(value, ("name_ru", "name_en", "level"), where)
+        return {
+            "name_ru": self.text(entry["name_ru"], 60, f"{where}.name_ru"),
+            "name_en": self.text(entry["name_en"], 60, f"{where}.name_en"),
+            "level": self.enum(entry["level"], GEO_LEVELS, f"{where}.level"),
+        }
+
     def option(self, value: Any, where: str) -> dict[str, Any]:
         entry = self.obj(value, ("id", "label_ru", "label_en", "apply"), where)
         apply = self.obj(
             entry["apply"],
-            ("scope_ru", "scope_en", "add_include_ru", "add_exclude_ru", "geography_ru", "languages"),
+            ("scope_ru", "scope_en", "add_include_ru", "add_exclude_ru", "geography", "languages"),
             f"{where}.apply",
         )
         languages = self.items(apply["languages"], 2, f"{where}.apply.languages", nullable=True)
-        geography = self.items(apply["geography_ru"], 3, f"{where}.apply.geography_ru", nullable=True)
+        geography = self.items(apply["geography"], 3, f"{where}.apply.geography", nullable=True)
         return {
             "id": self.enum(entry["id"], OPTION_IDS, f"{where}.id"),
             "label_ru": self.text(entry["label_ru"], 40, f"{where}.label_ru"),
@@ -316,8 +326,13 @@ class _Check:
                 "scope_en": self.text(apply["scope_en"], 200, f"{where}.apply.scope_en", nullable=True),
                 "add_include_ru": self.strings(apply["add_include_ru"], 5, 60, f"{where}.apply.add_include_ru"),
                 "add_exclude_ru": self.strings(apply["add_exclude_ru"], 5, 60, f"{where}.apply.add_exclude_ru"),
-                "geography_ru": (
-                    None if geography is None else [self.text(item, 60, f"{where}.apply.geography_ru") for item in geography]
+                "geography": (
+                    None
+                    if geography is None
+                    else [
+                        self.place(item, f"{where}.apply.geography[{position}]")
+                        for position, item in enumerate(geography)
+                    ]
                 ),
                 "languages": (
                     None
@@ -411,7 +426,7 @@ def check_brief(
     excluded: Callable[[str], str | None] | None = None,
     shuffle: Callable[[list[Any]], None] | None = None,
 ) -> tuple[dict[str, Any], tuple[str, ...]]:
-    """The brief `topic_brief_draft.v1` as the code accepts it, and what the code changed or warns about.
+    """The brief `topic_brief_draft.v2` as the code accepts it, and what the code changed or warns about.
 
     For a model's answer (`human=False`) an error is a `BriefAnswerError` the
     model is shown once; a field past its limit is cut at a word and noted.
@@ -701,7 +716,7 @@ class BriefDraft:
         """What `topic_briefs.brief_json` keeps: Б1 as written, the fields, the derived `channel_mix`, provenance."""
 
         return {
-            "schema": "topic_brief_draft.v1",
+            "schema": TOPIC_BRIEF.schema["$id"],
             "source_text": self.source_text,
             "level": self.level,
             **self.fields,

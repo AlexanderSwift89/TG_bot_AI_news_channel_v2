@@ -1,4 +1,4 @@
-"""The brief of a topic from the owner's words: `topic_brief_draft.v1` (`docs/discovery/06-llm.md` L1).
+"""The brief of a topic from the owner's words: `topic_brief_draft.v2` (`docs/discovery/06-llm.md` L1).
 
 Step DS-1.6 of `docs/discovery/stage2/plan.md` (change `topic-brief-v1`). The
 moderator describes the channel's niche or one of its rubrics in their own
@@ -6,6 +6,13 @@ words; DeepSeek parses the description into the fields Б1-Б24 of
 `docs/discovery/12-topic-intake-ux.md`, and the code checks the answer
 (`app/discovery/brief.py`): the words of the person verbatim, the limits of
 every field, questions only for a homonym or two topics.
+
+v2: the places an option of a question or an assumption puts into the brief
+(`apply.geography`) are objects with their level, as in `geography` itself.
+The card applies a chosen option without another call (step DS-1.8), and rule
+P-1 reads the level of a place to pick `channel_mix`: v1 gave the names alone
+(`apply.geography_ru`), so a city chosen on the card could never make a topic
+regional.
 
 What the model is never asked: whether the topic is allowed. The tier is the
 policy's -- the dictionaries and the two votes of level T, on the input and on
@@ -45,6 +52,15 @@ _ASPECT = {
     "required": ["text_ru", "text_en", "origin", "verbatim"],
     "properties": {"text_ru": _text(60), "text_en": _text(60), "origin": _ORIGIN, "verbatim": _VERBATIM},
 }
+_GEO_LEVEL = {"enum": ["world", "macro_region", "country", "region", "city"]}
+# A place an option puts into the brief: the names and the level of `geography`,
+# without the quote -- the person chooses the option on the card.
+_OPTION_PLACE = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["name_ru", "name_en", "level"],
+    "properties": {"name_ru": _text(60), "name_en": _text(60), "level": _GEO_LEVEL},
+}
 _OPTION = {
     "type": "object",
     "additionalProperties": False,
@@ -56,13 +72,13 @@ _OPTION = {
         "apply": {
             "type": "object",
             "additionalProperties": False,
-            "required": ["scope_ru", "scope_en", "add_include_ru", "add_exclude_ru", "geography_ru", "languages"],
+            "required": ["scope_ru", "scope_en", "add_include_ru", "add_exclude_ru", "geography", "languages"],
             "properties": {
                 "scope_ru": {"type": ["string", "null"], "maxLength": 200},
                 "scope_en": {"type": ["string", "null"], "maxLength": 200},
                 "add_include_ru": {"type": "array", "maxItems": 5, "items": _text(60)},
                 "add_exclude_ru": {"type": "array", "maxItems": 5, "items": _text(60)},
-                "geography_ru": {"type": ["array", "null"], "maxItems": 3, "items": _text(60)},
+                "geography": {"type": ["array", "null"], "maxItems": 3, "items": _OPTION_PLACE},
                 "languages": {"type": ["array", "null"], "maxItems": 2, "items": {"enum": ["ru", "en"]}},
             },
         },
@@ -76,7 +92,7 @@ ANSWER_KEYS = (
 )
 
 TOPIC_BRIEF_DRAFT_SCHEMA: dict[str, Any] = {
-    "$id": "topic_brief_draft.v1",
+    "$id": "topic_brief_draft.v2",
     "type": "object",
     "additionalProperties": False,
     "required": list(ANSWER_KEYS),
@@ -127,7 +143,7 @@ TOPIC_BRIEF_DRAFT_SCHEMA: dict[str, Any] = {
                 "properties": {
                     "name_ru": _text(60),
                     "name_en": _text(60),
-                    "level": {"enum": ["world", "macro_region", "country", "region", "city"]},
+                    "level": _GEO_LEVEL,
                     "origin": _ORIGIN,
                     "verbatim": _VERBATIM,
                 },
@@ -264,7 +280,7 @@ TOPIC_BRIEF_SYSTEM_PROMPT_TEXT = "\n".join(
         'машины или животные), и текст не подсказывает, какое верно, — "status": "needs_clarification"; (б) в '
         'описании две независимые темы («ипотека и киберспорт») — "status": "two_topics" и "split". Не больше трёх '
         'закрытых вопросов, у каждого 2–4 варианта; у каждого варианта — "apply": что поменять в брифе, если его '
-        "выберут. Ни один вариант не отмечай как выбранный.",
+        'выберут; места варианта — с уровнем, как в "geography". Ни один вариант не отмечай как выбранный.',
         "13. Во всех остальных случаях (не названы география, языки, свежесть, масштаб) не спрашивай: выбери самое "
         'вероятное толкование, заполни поля и запиши его в "assumptions" (не больше трёх) с 1–3 альтернативами.',
         "14. Если вопрос задан, всё равно заполни поля по самому вероятному толкованию.",
@@ -306,7 +322,7 @@ def build_topic_brief_user(
 
 TOPIC_BRIEF = PromptSpec(
     name="topic_brief_draft",
-    version=1,
+    version=2,
     system=fixed(TOPIC_BRIEF_SYSTEM_PROMPT_TEXT),
     build_user=build_topic_brief_user,
     schema=TOPIC_BRIEF_DRAFT_SCHEMA,

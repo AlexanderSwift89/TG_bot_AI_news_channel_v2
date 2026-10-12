@@ -75,7 +75,7 @@ EDITION_HINT = {
 }
 
 
-def _option(option_id: str, label: str) -> dict[str, Any]:
+def _option(option_id: str, label: str, *, geography: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     return {
         "id": option_id,
         "label_ru": label,
@@ -85,10 +85,13 @@ def _option(option_id: str, label: str) -> dict[str, Any]:
             "scope_en": None,
             "add_include_ru": [],
             "add_exclude_ru": [],
-            "geography_ru": None,
+            "geography": geography,
             "languages": None,
         },
     }
+
+
+KAZAN = {"name_ru": "Казань", "name_en": "Kazan", "level": "city"}
 
 
 def brief_answer(**changes: Any) -> dict[str, Any]:
@@ -328,6 +331,60 @@ def test_a_question_needs_two_options() -> None:
 
     with pytest.raises(BriefAnswerError, match="two to four options"):
         check_brief(brief_answer(status="needs_clarification", questions=[question]), HOUSING, level="topic")
+
+
+def test_an_options_places_carry_their_level() -> None:
+    """`topic_brief_draft.v2`: the card applies a chosen option without a call,
+    and rule P-1 reads the level of its places -- a name alone could never make
+    a topic regional."""
+
+    assumption = {
+        "field": "geography",
+        "text_ru": "Предположили: вся Россия",
+        "text_en": "Assumed: all of Russia",
+        "alternatives": [
+            _option("a", "только Казань", geography=[KAZAN]),
+            _option("b", "Татарстан", geography=[{"name_ru": "Татарстан", "name_en": "Tatarstan", "level": "region"}]),
+        ],
+    }
+
+    fields, _notes = check_brief(brief_answer(assumptions=[assumption]), HOUSING, level="topic")
+
+    places = [option["apply"]["geography"] for option in fields["assumptions"][0]["alternatives"]]
+    assert places == [[KAZAN], [{"name_ru": "Татарстан", "name_en": "Tatarstan", "level": "region"}]]
+    assert all(option["apply"]["languages"] is None for option in fields["assumptions"][0]["alternatives"])
+
+
+@pytest.mark.parametrize(
+    "place",
+    [
+        {"name_ru": "Казань", "name_en": "Kazan"},
+        {"name_ru": "Казань", "name_en": "Kazan", "level": "district"},
+        "Казань",
+    ],
+)
+def test_an_options_place_without_a_known_level_is_an_error_for_the_model(place: Any) -> None:
+    assumption = {
+        "field": "geography",
+        "text_ru": "Предположили: вся Россия",
+        "text_en": "Assumed: all of Russia",
+        "alternatives": [_option("a", "только Казань", geography=[place])],
+    }
+
+    with pytest.raises(BriefAnswerError, match="apply.geography"):
+        check_brief(brief_answer(assumptions=[assumption]), HOUSING, level="topic")
+
+
+def test_an_option_written_by_the_first_schema_is_an_error_for_the_model() -> None:
+    """The names alone of `topic_brief_draft.v1` are asked for once more, never guessed a level."""
+
+    old = _option("a", "только Казань")
+    old["apply"].pop("geography")
+    old["apply"]["geography_ru"] = ["Казань"]
+    assumption = {"field": "geography", "text_ru": "?", "text_en": "?", "alternatives": [old]}
+
+    with pytest.raises(BriefAnswerError, match="keys missing: geography"):
+        check_brief(brief_answer(assumptions=[assumption]), HOUSING, level="topic")
 
 
 def test_the_edition_hint_is_a_niches_only() -> None:
@@ -593,7 +650,26 @@ def test_every_save_is_a_new_version_and_an_allowed_one_takes_force(desk_service
     assert [(row["version"], row["state"]) for row in _rows(desk_service)] == [(1, "superseded"), (2, "active")]
     assert desk.query_basis(owner, "housing").version == 2
     stored = json.loads(_rows(desk_service)[1]["brief_json"])
-    assert (stored["source_text"], stored["channel_mix"], stored["schema"]) == (HOUSING, "both", "topic_brief_draft.v1")
+    assert (stored["source_text"], stored["channel_mix"], stored["schema"]) == (HOUSING, "both", "topic_brief_draft.v2")
+
+
+def test_a_city_chosen_on_the_card_makes_a_broad_topic_regional(desk_service) -> None:
+    """Rule P-1 on a saved brief whose place came from an option the person chose:
+    the card copies the option's places with their level (`topic_brief_draft.v2`)."""
+
+    owner = add_moderator(desk_service)
+    _shadow(desk_service, owner)
+    desk = _desk(desk_service, Voices())
+    option = _option("a", "только Казань", geography=[KAZAN])
+    broad = _fields(expected_breadth="broad", geography=None)
+    # What the card does with the chosen option: its places, as the person's own.
+    chosen = {**broad, "geography": [{**place, "origin": "user", "verbatim": ""} for place in option["apply"]["geography"]]}
+
+    before = desk.save(owner, level="topic", topic_slug="housing", source_text=HOUSING, fields=broad, actor="moderator:x")
+    after = desk.save(owner, level="topic", topic_slug="housing", source_text=HOUSING, fields=chosen, actor="moderator:x")
+
+    assert (before.brief["channel_mix"], after.brief["channel_mix"]) == ("search_on_shortfall", "both")
+    assert after.brief["geography"] == [{**KAZAN, "origin": "user", "verbatim": ""}]
 
 
 def test_a_restricted_edit_leaves_the_version_in_force_until_the_administrator_decides(desk_service) -> None:
