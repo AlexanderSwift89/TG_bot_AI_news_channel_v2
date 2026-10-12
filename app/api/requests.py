@@ -292,7 +292,7 @@ class DisputeDecisionRequest(BaseModel):
 
 
 class DiscoveryModeRequest(BaseModel):
-    """An owner's stored mode of Discovery v2; `live` is refused until step 4.4b (`live_not_available`)."""
+    """An owner's stored mode of Discovery v2; a client's `live` acts as the shadow until `DISCOVERY_LIVE_ENABLED`."""
 
     mode: str = Field(pattern=r"^(off|shadow|live)$")
 

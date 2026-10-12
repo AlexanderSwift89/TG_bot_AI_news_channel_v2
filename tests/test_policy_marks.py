@@ -421,17 +421,25 @@ def test_the_english_edition_carries_the_english_wording() -> None:
 
 
 def test_the_list_moves_together_with_its_version() -> None:
-    """A wording, a name or a domain changes only with a new
-    `POLICY_MARKS_VERSION`: the pair is pinned, so an edit of the list that
-    keeps the version fails here. Ju-3 is expected to change the wording."""
+    """A wording, a name, a domain or a kind changes only with a new
+    `POLICY_MARKS_VERSION`: the version and the digests of both lists are
+    pinned, so an edit that keeps the version fails here. Ju-3 is expected to
+    change the wording. Version 3 (step DS-4.4b) added the statuses by kind of
+    the registers' entries; the list of Meta and the LGBT movement is the one
+    of version 2, digest for digest."""
 
     from dataclasses import asdict
 
-    from app.policy_marks import MARKED_ORGANISATIONS, POLICY_MARKS_VERSION
+    from app.policy_marks import MARKED_ORGANISATIONS, POLICY_MARKS_VERSION, REGISTER_MARKS
 
-    data = json.dumps([asdict(entry) for entry in MARKED_ORGANISATIONS], ensure_ascii=False, sort_keys=True)
-    assert (POLICY_MARKS_VERSION, hashlib.sha256(data.encode("utf-8")).hexdigest()) == (
-        2, "158516676dbd6799e935e6177a1b15c1b4828d38c44e1fc695d0e2ab5ffa3488",
+    def digest(entries) -> str:
+        data = json.dumps([asdict(entry) for entry in entries], ensure_ascii=False, sort_keys=True)
+        return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+    assert (POLICY_MARKS_VERSION, digest(MARKED_ORGANISATIONS), digest(REGISTER_MARKS)) == (
+        3,
+        "158516676dbd6799e935e6177a1b15c1b4828d38c44e1fc695d0e2ab5ffa3488",
+        "9d73107593e4807e43cf4b0d42990266091ea418b9e04b247ba00f86a7ed4de5",
     )
     # The wording is the one every copy carries.
     assert [(entry.key, entry.mark_ru, entry.mark_en) for entry in MARKED_ORGANISATIONS] == [

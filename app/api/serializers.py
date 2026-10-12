@@ -117,20 +117,28 @@ class Serializers:
             links.append(link)
         return links
 
-    @staticmethod
-    def public_edition(text: str | None, source_links: list[dict[str, str]], language: str) -> str | None:
+    def public_edition(self, text: str | None, source_links: list[dict[str, str]], language: str) -> str | None:
         """One language edition of a material as a reader gets it.
 
         The footnote on an organisation from the registers follows the text
         (`app/policy_marks.py`, decision R-D46): put in here, at output, so the
         site in both languages and the channel showcase carry it however old
-        the stored text is, and nobody can edit it away. A text that names
-        nobody comes back as stored, byte for byte.
+        the stored text is, and nobody can edit it away. The registers are the
+        ones in force now (level P, step DS-4.4b, POL-07): an entry listed
+        after publication marks the post the next time it is shown. A text
+        that names nobody comes back as stored, byte for byte.
         """
 
         if not text:
             return text
-        return with_marks(text, material_marks(text, source_links, language=language))
+        level = self.service.post_level.current()
+        return with_marks(text, material_marks(text, source_links, language=language, register=level))
+
+    def level_p(self, source_links: list[dict[str, str]]) -> dict[str, object]:
+        """What level P says of «Одобрить» for a card (step DS-4.4b): allowed, or which sources hold it back."""
+
+        excluded = self.service.post_level.current().excluded_sources(source_links)
+        return {"approve_allowed": not excluded, "excluded_sources": [source.as_dict() for source in excluded]}
 
     def moderation_label(self, state: str) -> str:
         labels = {
@@ -290,12 +298,22 @@ class Serializers:
         owner_account_id = row["owner_account_id"] if "owner_account_id" in row_keys else None
         admin_account_id = self.service.admin_account_id
         site_allowed = (owner_account_id or admin_account_id) == admin_account_id
+        source_links = self.parse_source_links(row["source_links_json"])
+        # Level P of the topic policy (step DS-4.4b): a source on an address a
+        # register excludes takes «Одобрить» off the card, as `site_allowed`
+        # takes the site's actions (`app/state_machine.py::POLICY_ACTIONS`).
+        level_p = self.level_p(source_links)
         actions = self.service.actions_for_publication(
-            row["state"], visibility, scheduled=bool(scheduled_publish_at), site_allowed=site_allowed
+            row["state"],
+            visibility,
+            scheduled=bool(scheduled_publish_at),
+            site_allowed=site_allowed,
+            policy_allowed=bool(level_p["approve_allowed"]),
         )
         return {
             "owner": self._owner(row, row_keys),
             "site_allowed": site_allowed,
+            "level_p": level_p,
             "draft_id": row["draft_id"],
             "state": row["state"],
             "title": self.build_title(row["body_ru"]),
@@ -335,7 +353,7 @@ class Serializers:
             "manual_edit_by": metadata.get("manual_edit_by"),
             "manual_edit_count": metadata.get("manual_edit_count"),
             "manual_day_post": metadata.get("manual_day_post") == "true",
-            "source_links": self.parse_source_links(row["source_links_json"]),
+            "source_links": source_links,
             "allowed_actions": list(actions),
             "created_at": row["created_at"],
             "moderation_deadline_at": row["moderation_deadline_at"],
@@ -616,6 +634,9 @@ class Serializers:
         # the same rule a post's card follows (`app/state_machine.py::SITE_ACTIONS`).
         owner = (digest["owner_account_id"] if digest is not None else None) or owner_account_id
         site_allowed = (owner or self.service.admin_account_id) == self.service.admin_account_id
+        source_links = self.parse_source_links(digest["source_links_json"] if digest is not None else None)
+        # Level P (step DS-4.4b): the same rule as a post's card.
+        level_p = self.level_p(source_links)
         actions: list[str] = []
         if post_dates:
             actions.append("regenerate")
@@ -625,6 +646,7 @@ class Serializers:
                     digest["state"],
                     digest["visibility"],
                     site_allowed=site_allowed,
+                    policy_allowed=bool(level_p["approve_allowed"]),
                 )
             )
         return {
@@ -635,6 +657,7 @@ class Serializers:
             "digest_id": digest_id,
             "owner": self._account_owner(owner or self.service.admin_account_id),
             "site_allowed": site_allowed,
+            "level_p": level_p,
             "window_start": window[0],
             "window_end": week_key,
             "title": digest_headline(digest_body_ru),
@@ -665,9 +688,7 @@ class Serializers:
             "image_inherited_from": metadata.get("image_inherited_from"),
             "content_generation_error": metadata.get("content_generation_error"),
             "translation_error": metadata.get("translation_error"),
-            "source_links": self.parse_source_links(
-                digest["source_links_json"] if digest is not None else None
-            ),
+            "source_links": source_links,
             "prompt_logs": parse_prompt_logs(metadata),
             "editorial_review": parse_editorial_review(metadata),
             "state": digest["state"] if digest is not None else None,

@@ -9,8 +9,8 @@
   refusal names its category and number, never the input; a saved version is
   the owner's, another owner's is `404 not_found`.
 - **The administrator.** The queue, the decision with conditions, «Отказ
-  верен» and «Отказ ошибочен», the modes -- `live` refused to everybody until
-  step 4.4b --, the switch, the journals, the acceptance of a refused
+  верен» and «Отказ ошибочен», the modes -- `live` stored for anybody since
+  level P (step 4.4b) --, the switch, the journals, the acceptance of a refused
   synchronisation: a named administrator only, never a moderator and never the
   operations token. Every decision is in the security journal under keys
   `_sanitize_payload` keeps.
@@ -593,26 +593,16 @@ def test_the_monthly_limit_of_disputes_is_each_owners_own(desk) -> None:
 # --- the administrator: modes and the switch ----------------------------------------------------
 
 
-def test_live_is_refused_to_everybody_the_administrator_included(desk) -> None:
-    """Before level P (step 4.4b) -- the ordinary test of step 1.7, lifted by 4.4b (R-D27)."""
-
-    for owner in (desk.admin.account_id, desk.one.account_id):
-        response = desk.admin.client.put(f"/api/admin/discovery/modes/{owner}", json={"mode": "live"})
-        assert (response.status_code, response.json()["code"]) == (409, "live_not_available")
-        assert modes.read_stored_mode(desk.service, owner) == "off"
-    refused = _events(desk.service, "discovery_mode_set")
-    assert [(event["outcome"], event["payload"]["mode"]) for event in refused] == [("denied", "live"), ("denied", "live")]
-
-
-@pytest.mark.xfail(strict=True, reason="DS-4.4a: the route of the mode accepts live once level P stands (step DS-4.4b)")
 @pytest.mark.parametrize("live_enabled", [False, True])
 def test_after_level_p_the_route_stores_live_and_the_effective_mode_keeps_its_rules(
     settings, sign_in, live_enabled: bool
 ) -> None:
-    """The reverse of the test above (R-D27, I-D10): with level P in force the
-    administrator stores `live` for anybody, themselves included, and the
-    effective mode is what plan §2.4 says -- `live` for the administrator, and
-    for anybody else `shadow` until `DISCOVERY_LIVE_ENABLED`."""
+    """Until step 4.4b the route refused `live` to everybody, the
+    administrator included (R-D27; the ordinary test of step 1.7, its reverse
+    the expectation of 4.4a). With level P in force (I-D10) the administrator
+    stores `live` for anybody, themselves included, and the effective mode is
+    what plan §2.4 says -- `live` for the administrator, and for anybody else
+    `shadow` until `DISCOVERY_LIVE_ENABLED`."""
 
     desk = _desk(discovery_service(settings, discovery_live_enabled=live_enabled), sign_in, Voices())
     modes.store_switch(desk.service, True, by="test")

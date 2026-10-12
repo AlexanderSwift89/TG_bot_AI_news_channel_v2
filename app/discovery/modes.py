@@ -18,9 +18,13 @@ shadow the platform -- the administrator's account -- in `live` the owner; in
 `off` nothing paid starts at all, so there is no payer to name.
 
 Built in step DS-1.5 rather than 1.7, because the votes of level T are the
-first paid steps that need a payer; the route that writes the stored mode, and
-its refusal of `live` before step 4.4b (`LIVE_NOT_AVAILABLE_DETAIL`), are step
-1.7's (`app/api/discovery.py`). The administrator's switch is a row of
+first paid steps that need a payer; the route that writes the stored mode is
+step 1.7's (`app/api/discovery.py`). Until step 4.4b it refused `live` to
+everybody, the administrator included (decision R-D27): a post of v2 must not
+reach the one production channel before level P checks its marks. Level P
+stands now (`app/discovery/policy/post_level.py`), and the route stores `live`
+like any mode; rule 2 above still keeps a client's `live` in the shadow while
+`DISCOVERY_LIVE_ENABLED` is off. The administrator's switch is a row of
 `runtime_settings`, like the switch of the landing page (`app/landing.py`):
 flipped without a deploy, off by default.
 """
@@ -50,12 +54,6 @@ _OFF = "false"
 DISCOVERY_OFF_DETAIL = "discovery is off for this owner"
 # Every route of v2 while `DISCOVERY_ENABLED` is off (`app/api/discovery.py`).
 DISCOVERY_DISABLED_DETAIL = "discovery is disabled on this service"
-# The route of the stored mode refuses `live` to everybody, the administrator
-# included, until level P stands (step 4.4b, decision R-D27): a post of v2 must
-# not reach the one production channel before its marks are checked. The
-# function below keeps accepting it -- the tests of the payer need a stored
-# `live`, and step 4.4b lifts the route's refusal, not this module's.
-LIVE_NOT_AVAILABLE_DETAIL = "discovery mode live is not available before level P (step 4.4b)"
 
 
 class DiscoveryOff(ValueError):

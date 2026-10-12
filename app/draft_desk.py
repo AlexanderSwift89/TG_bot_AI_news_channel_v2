@@ -27,6 +27,7 @@ from app.config import Settings
 from app.content_generation import LLM_TEXT_PROVIDERS, ContentGenerator
 from app.covers import IMAGE_GUIDANCE_METADATA_KEY, IMAGE_OWNER_DRAFT, IMAGE_PROMPT_METADATA_KEY, CoverStore
 from app.db import Database, generating_for, synchronized
+from app.discovery.policy.post_level import PostLevel
 from app.draft_store import DraftStore
 from app.job_progress import (
     STAGE_COVER,
@@ -88,6 +89,12 @@ def _no_owner_context(owner_account_id: str | None, *, budget: bool = True):  # 
     return nullcontext()
 
 
+def _no_post_level() -> PostLevel | None:  # pragma: no cover - replaced by the facade
+    """Level P when nobody wired it: none, and «Одобрить» asks nothing of it."""
+
+    return None
+
+
 class DraftDesk:
     """The moderator's actions over a post."""
 
@@ -106,6 +113,7 @@ class DraftDesk:
         owner_generation: Callable[[str | None], AbstractContextManager[None]] = _no_owner_context,
         generation_lock: threading.RLock,
         jobs: JobRegistry | None = None,
+        post_level: Callable[[], PostLevel | None] = _no_post_level,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -113,6 +121,9 @@ class DraftDesk:
         self.surfaces = surfaces
         self.covers = covers
         self.draft_store = draft_store
+        # Level P of the topic policy over the registers in force
+        # (`AINewsService.post_level`): asked before «Одобрить» (I-D10).
+        self.post_level = post_level
         # The day's generation, the day's topic and the SLA floor: owned by the
         # scheduler side of the service, lent to the desk for a regeneration.
         self.ingest = ingest
@@ -903,6 +914,12 @@ class DraftDesk:
 
         effective_draft_id = draft_id
         if action == "approve":
+            # Level P first (step DS-4.4b, I-D10): a source on an address a
+            # register excludes keeps the draft where it is, before the cover
+            # an approval may still pay for.
+            level = self.post_level()
+            if level is not None:
+                level.ensure_approvable(row["source_links_json"])
             if self.settings.image_required:
                 self.ensure_image(draft_id)
             if current == "expired_sla":

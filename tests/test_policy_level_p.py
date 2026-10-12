@@ -31,13 +31,15 @@ test's own database by `app.discovery.policy.registers.apply_snapshot`. No
 name of a real register entry is in this file but Meta and the LGBT movement,
 whose footnotes step DS-0.11b already carries.
 
-Expectations written before the code (DS-4.4a, strict xfail until DS-4.4b):
-the footnotes of a message are decided in `app/surface_service.py` and printed
-by `app/surfaces/*`, which change only after a test (`CLAUDE.md`). Not
-expectations -- they pass before level P and must keep passing after it: a
-post that names nobody of the index reaches every copy unchanged; Meta and the
-LGBT movement keep their one footnote of DS-0.11b when a register lists them
-too; a page on a platform that no register names does not block a post.
+Most of these were written before the code (DS-4.4a, strict xfail until
+DS-4.4b, which lifted it): the footnotes of a message are decided in
+`app/surface_service.py` and printed by `app/surfaces/*`, which change only
+after a test (`CLAUDE.md`). Three passed before level P and keep passing
+after it: a post that names nobody of the index reaches every copy unchanged;
+Meta and the LGBT movement keep their one footnote of DS-0.11b when a register
+lists them too; a page on a platform that no register names does not block a
+post. The snapshot of level P itself (`app/discovery/policy/post_level.py`) is
+tested at the end, with the code.
 """
 
 from __future__ import annotations
@@ -46,12 +48,17 @@ import html
 import json
 from dataclasses import replace
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from xml.sax.saxutils import escape as xml_escape
 
 import pytest
 
+from app.db import Database
 from app.discovery import registries as reg
 from app.discovery.policy import registers as register_store
+from app.discovery.policy.catalogue import CATALOGUE
+from app.discovery.policy.index import load_index
+from app.discovery.policy.post_level import DISPATCH_SOURCE_EXCLUDED, ExcludedSource, PostLevel, PostLevelCache
 from app.moderation_api import build_app
 from app.service import AINewsService
 from app.surface_service import STATE_FAILED, STATE_PUBLISHED, publication_slug
@@ -81,8 +88,6 @@ from tests.test_policy_marks import (  # noqa: F401 -- local_publisher, moderato
     moderator_id,
     their_max,
 )
-
-EXPECTATION = "DS-4.4a: level P of the topic policy arrives with step DS-4.4b"
 
 MOMENT = datetime(2026, 10, 12, 3, 0)
 
@@ -310,7 +315,6 @@ def _excluded_source() -> list[dict[str, str]]:
 # --- the wording -------------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason=EXPECTATION)
 def test_the_wording_of_each_kind_is_data_of_the_marks_module_under_a_new_version() -> None:
     """The footnotes by kind live beside those of Meta and the LGBT movement,
     in `app/policy_marks.py`, and move its version: the lawyer's answer to
@@ -329,7 +333,6 @@ def test_the_wording_of_each_kind_is_data_of_the_marks_module_under_a_new_versio
 # --- МП-1: the site, its English edition, the pages, Dzen, the showcase -------------------------
 
 
-@pytest.mark.xfail(strict=True, reason=EXPECTATION)
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_site_marks_a_name_of_the_registers_by_its_kind_in_both_editions(
     registers: AINewsService, sample_raw_items, kind: str
@@ -347,7 +350,6 @@ def test_the_site_marks_a_name_of_the_registers_by_its_kind_in_both_editions(
     assert _stored(service, draft_id) == (body_ru, body_en, body_ru)
 
 
-@pytest.mark.xfail(strict=True, reason=EXPECTATION)
 def test_a_source_headline_naming_a_name_of_the_registers_marks_the_card(
     registers: AINewsService, sample_raw_items
 ) -> None:
@@ -364,7 +366,6 @@ def test_a_source_headline_naming_a_name_of_the_registers_marks_the_card(
     assert post["body_en"] == f"{PLAIN_POST_EN}\n\n{footnote(AGENT, 'foreign_agent', 'en')}"
 
 
-@pytest.mark.xfail(strict=True, reason=EXPECTATION)
 def test_one_footnote_per_entry_in_the_order_the_text_names_them(registers: AINewsService, sample_raw_items) -> None:
     """Two forms of one entry are one footnote; two entries are two, as the reader meets them."""
 
@@ -383,7 +384,6 @@ def test_one_footnote_per_entry_in_the_order_the_text_names_them(registers: AINe
     )
 
 
-@pytest.mark.xfail(strict=True, reason=EXPECTATION)
 def test_the_site_marks_a_digest_in_both_editions(registers: AINewsService, sample_raw_items) -> None:
     service = registers
     week_key = _published_digest(service, sample_raw_items)
@@ -401,7 +401,6 @@ def test_the_site_marks_a_digest_in_both_editions(registers: AINewsService, samp
         assert digest["body_en"] == f"{body_en}\n\n{footnote(name, 'terrorist', 'en')}"
 
 
-@pytest.mark.xfail(strict=True, reason=EXPECTATION)
 def test_the_material_and_digest_pages_carry_the_footnote_after_the_text(
     registers: AINewsService, sample_raw_items
 ) -> None:
@@ -424,7 +423,6 @@ def test_the_material_and_digest_pages_carry_the_footnote_after_the_text(
         assert page.index("Что это значит") < page.index(paragraph) < page.index("<h2>Источники</h2>"), path
 
 
-@pytest.mark.xfail(strict=True, reason=EXPECTATION)
 def test_the_dzen_item_carries_the_footnote_after_the_text(registers: AINewsService, approved_draft) -> None:
     service = registers
     dzen = _dzen_surface(service)
@@ -439,7 +437,6 @@ def test_the_dzen_item_carries_the_footnote_after_the_text(registers: AINewsServ
     assert content.index(paragraph) < content.index("<h2>Источники</h2>")
 
 
-@pytest.mark.xfail(strict=True, reason=EXPECTATION)
 def test_the_channel_showcase_marks_a_post_of_a_moderator(
     registers: AINewsService, sample_raw_items, moderator_id: str, their_max: str, local_publisher  # noqa: F811 -- the fixtures imported above
 ) -> None:
@@ -453,7 +450,6 @@ def test_the_channel_showcase_marks_a_post_of_a_moderator(
 # --- МП-1: the messages in MAX and Telegram ------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason=EXPECTATION)
 def test_max_and_telegram_carry_the_footnotes_after_the_text_as_service_lines(
     registers: AINewsService, telegram_surface: str, max_surface: str, approved_draft
 ) -> None:
@@ -472,7 +468,6 @@ def test_max_and_telegram_carry_the_footnotes_after_the_text_as_service_lines(
         assert rendered.visible_length == publisher.render(replace(payload, policy_marks=())).visible_length
 
 
-@pytest.mark.xfail(strict=True, reason=EXPECTATION)
 def test_an_adapted_max_version_at_its_full_budget_keeps_every_footnote_inside_4000(
     registers: AINewsService, max_surface: str, approved_draft
 ) -> None:
@@ -499,7 +494,6 @@ def test_an_adapted_max_version_at_its_full_budget_keeps_every_footnote_inside_4
 # --- МП-1: the current index (POL-07), and a mark nobody edits away --------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason=EXPECTATION)
 def test_a_name_listed_after_publication_is_marked_when_shown_and_unmarked_when_it_leaves(
     surface_service: AINewsService, sample_raw_items
 ) -> None:
@@ -524,7 +518,6 @@ def test_a_name_listed_after_publication_is_marked_when_shown_and_unmarked_when_
     assert _stored(service, draft_id) == (body_ru, body_en, body_ru)
 
 
-@pytest.mark.xfail(strict=True, reason=EXPECTATION)
 def test_an_edit_of_the_text_cannot_take_the_footnote_off(registers: AINewsService, sample_raw_items) -> None:
     """POL-10: the footnote is not in the text a moderator edits. Typed in by
     hand it is not doubled; deleted from the text, it comes back from the code."""
@@ -550,7 +543,6 @@ def test_an_edit_of_the_text_cannot_take_the_footnote_off(registers: AINewsServi
     assert _stored(service, draft.draft_id)[2] == body_ru
 
 
-@pytest.mark.xfail(strict=True, reason=EXPECTATION)
 def test_a_name_of_two_registers_is_marked_by_each_and_the_lgbt_footnote_stays(
     surface_service: AINewsService, sample_raw_items
 ) -> None:
@@ -571,7 +563,6 @@ def test_a_name_of_two_registers_is_marked_by_each_and_the_lgbt_footnote_stays(
 # --- МП-2: «Одобрить» is blocked on the server ---------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason=EXPECTATION)
 @pytest.mark.parametrize("origin", ["v1", "v2"])
 @pytest.mark.parametrize(
     "url",
@@ -604,7 +595,6 @@ def test_approve_is_refused_on_the_server_while_a_source_is_on_an_excluded_addre
     assert _state(service, draft.draft_id) == "awaiting_moderation"
 
 
-@pytest.mark.xfail(strict=True, reason=EXPECTATION)
 def test_approve_passes_once_the_source_is_admissible_and_the_card_says_so(
     registers: AINewsService, sample_raw_items, signed_client
 ) -> None:
@@ -619,7 +609,6 @@ def test_approve_passes_once_the_source_is_admissible_and_the_card_says_so(
     assert client.post(f"/api/moderation/{draft.draft_id}/approve", json={}).status_code == 200
 
 
-@pytest.mark.xfail(strict=True, reason=EXPECTATION)
 def test_a_digest_with_a_source_on_an_excluded_address_is_not_approved(
     registers: AINewsService, sample_raw_items, signed_client
 ) -> None:
@@ -645,7 +634,6 @@ def test_a_digest_with_a_source_on_an_excluded_address_is_not_approved(
 # --- the final check before a channel: `_prepare_dispatch` -------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason=EXPECTATION)
 def test_a_message_whose_source_became_excluded_after_approval_is_not_sent(
     surface_service: AINewsService, max_surface: str, approved_draft, max_sent: list[str]
 ) -> None:
@@ -666,7 +654,6 @@ def test_a_message_whose_source_became_excluded_after_approval_is_not_sent(
     assert result["last_error"].startswith("уровень P")
 
 
-@pytest.mark.xfail(strict=True, reason=EXPECTATION)
 @pytest.mark.parametrize(
     ("sentence", "mark"),
     [
@@ -759,3 +746,100 @@ def test_a_page_on_a_platform_no_register_names_does_not_block_a_post(
     _rewrite_sources(service, draft.draft_id, [{"title": "Канал", "url": "https://t.me/some_other_channel/7"}])
 
     assert service.moderate(draft.draft_id, request_id="level-p-platform", action="approve", actor="moderator") == "approved"
+
+
+# --- level P as a pure function of one snapshot (step DS-4.4b) -----------------------------------
+
+
+@pytest.fixture()
+def listed_db() -> Database:
+    """The synthetic registers in a database of their own, for the snapshot alone."""
+
+    db = Database(":memory:")
+    db.init_schema()
+    _list_everybody(SimpleNamespace(db=db))
+    return db
+
+
+def test_the_snapshot_footnotes_the_entries_and_excludes_the_sources_by_the_index(listed_db: Database) -> None:
+    level = PostLevel(load_index(listed_db))
+
+    # Six entries of five kinds; the forms of one entry -- the register's,
+    # the quoted, a person's «Имя Фамилия» -- make one footnote.
+    assert level.marked_entries == 6
+    assert level.footnotes(["Пётр Вымышленный и Вымышленный Пётр Петрович"], language="ru") == (
+        footnote(AGENT, "foreign_agent"),
+    )
+    assert level.footnotes([None, "", "Ничего из реестров"], language="en") == ()
+    # The order the copy names them in: the headline before the text.
+    assert level.footnotes(["«Вымышленный фронт»", "«Вымышленный союз»"], language="en") == (
+        footnote(FRONT, "terrorist", "en"),
+        footnote(UNION, "extremist", "en"),
+    )
+    # «МП-2»: a register's domain, its subdomain, its page on a platform -- as
+    # dicts, as bare addresses or as the stored JSON; a bare platform is not one.
+    links = [
+        {"title": "a", "url": f"https://{MEDIA_HOST}/x"},
+        f"https://www.{MEDIA_HOST}/y",
+        {"title": "c", "url": f"https://{MEDIA_PAGE}/1"},
+        {"title": "d", "url": "https://t.me/another_channel/2"},
+        {"title": "e", "url": "https://example.com/z"},
+        {"title": "f"},
+    ]
+    expected = (
+        ExcludedSource(f"https://{MEDIA_HOST}/x", "foreign_agents"),
+        ExcludedSource(f"https://www.{MEDIA_HOST}/y", "foreign_agents"),
+        ExcludedSource(f"https://{MEDIA_PAGE}/1", "foreign_agents"),
+    )
+    assert level.excluded_sources(links) == expected
+    assert level.excluded_sources(json.dumps(links)) == expected
+    assert level.excluded_sources("not json") == ()
+    with pytest.raises(ValueError, match="^level P: a source of the material"):
+        level.ensure_approvable(links)
+    level.ensure_approvable(links[3:])
+
+
+def test_every_kind_a_register_gives_has_its_wording() -> None:
+    """An entry whose kind had no wording would never be footnoted: the kinds
+    of the catalogue's registers and of the synchronisation's sources, the
+    liquidated organisations among them, are the kinds of `REGISTER_MARKS`."""
+
+    from app.policy_marks import REGISTER_MARK_KINDS
+
+    given = {register.mark_kind for register in CATALOGUE.registers if register.mark_kind}
+    given |= {source.mark_kind for source in reg.SOURCES if source.mark_kind}
+    given.add("liquidated")
+    assert given == set(REGISTER_MARK_KINDS)
+
+
+def test_the_snapshot_is_built_again_only_when_the_registers_move(listed_db: Database) -> None:
+    cache = PostLevelCache(listed_db)
+
+    first = cache.current()
+    assert cache.current() is first
+    register_store.record_failure(
+        listed_db, "undesirable", started_at=MOMENT, finished_at=MOMENT, code="fetch_failed", source_url=None
+    )
+    second = cache.current()
+
+    assert second is not first
+    assert cache.current() is second
+
+
+def test_a_message_refused_by_level_p_is_not_retried_and_says_why(
+    registers: AINewsService, max_surface: str, approved_draft, max_sent: list[str]
+) -> None:
+    service = registers
+    _rewrite_post(service, approved_draft.draft_id, PLAIN_POST_RU, PLAIN_POST_EN)
+    _rewrite_sources(service, approved_draft.draft_id, _excluded_source())
+
+    service.surfaces.publish_now(
+        surface_id=max_surface, entity_kind="post", entity_key=approved_draft.draft_id, actor="moderator",
+    )
+
+    with service.db.lock:
+        row = service.db.conn.execute(
+            "SELECT state, last_error, next_attempt_at FROM surface_publications WHERE surface_id = ?", (max_surface,)
+        ).fetchone()
+    assert (row["state"], row["last_error"], row["next_attempt_at"]) == (STATE_FAILED, DISPATCH_SOURCE_EXCLUDED, None)
+    assert max_sent == []

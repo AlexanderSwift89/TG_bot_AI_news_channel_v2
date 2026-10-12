@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from app.state_machine import (
+    POLICY_ACTIONS,
     SITE_ACTIONS,
     actions_for_publication,
     allowed_publication_actions,
@@ -56,3 +57,19 @@ def test_the_string_entry_point_forwards_site_allowed() -> None:
     assert "publish" not in actions_for_publication("approved", None, site_allowed=False)
     assert "approve" in actions_for_publication("awaiting_moderation", None, site_allowed=False)
     assert "edit" in actions_for_publication("published", "hidden", site_allowed=False)
+
+
+@pytest.mark.parametrize(
+    ("state", "visibility"),
+    [("awaiting_moderation", None), ("expired_sla", None), ("approved", None), ("published", "public")],
+)
+def test_level_p_takes_approve_alone_off_the_card(state, visibility) -> None:
+    """Level P of the topic policy (step DS-4.4b): a material with a source a
+    register excludes keeps every other action -- reject, regenerate, edit --
+    and loses «Одобрить», after the pattern of `site_allowed`."""
+
+    allowed = set(allowed_publication_actions(state, visibility))
+    held = set(actions_for_publication(state, visibility, policy_allowed=False))
+    assert POLICY_ACTIONS == frozenset({"approve"})
+    assert held == allowed - POLICY_ACTIONS
+    assert "approve" in actions_for_publication("awaiting_moderation", None)

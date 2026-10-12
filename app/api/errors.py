@@ -95,9 +95,11 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
     # well formed, and the answer changes with a switch, not with the request.
     (lambda d: d == "discovery is disabled on this service", status.HTTP_409_CONFLICT, "discovery_disabled"),
     (lambda d: d == "discovery is off for this owner", status.HTTP_409_CONFLICT, "discovery_off"),
-    # Nobody's mode is `live` before level P (step 4.4b), the administrator's
-    # included (decision R-D27).
-    (lambda d: d.startswith("discovery mode live is not available"), status.HTTP_409_CONFLICT, "live_not_available"),
+    # Level P of the topic policy (step DS-4.4b, `app/discovery/policy/
+    # post_level.py`): «Одобрить» of a material whose source is on an address a
+    # register excludes. A conflict: the request is fine, the material is not
+    # approvable while the source stays among its sources.
+    (lambda d: d.startswith("level P: a source of the material"), status.HTTP_409_CONFLICT, "source_excluded"),
     (lambda d: d.startswith("topic slug must be"), status.HTTP_422_UNPROCESSABLE_CONTENT, "topic_slug_invalid"),
     (lambda d: d == "brief is not awaiting a decision", status.HTTP_409_CONFLICT, "brief_not_pending"),
     (lambda d: d.startswith("brief must be classified under the policy in force"), status.HTTP_409_CONFLICT, "brief_stale"),

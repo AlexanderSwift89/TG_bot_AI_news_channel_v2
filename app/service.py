@@ -54,6 +54,7 @@ from app.discovery.planner import ClientWordstat, QueryPlanner
 from app.discovery.policy.freshness import RegisterFreshness
 from app.discovery.policy.gnews import GnewsGuard
 from app.discovery.policy.manual_sites import load_manual_sites
+from app.discovery.policy.post_level import PostLevelCache
 from app.discovery.policy.topic_level import TOPIC_SUSPENDED_DETAIL, TopicLevel, suspended_detail
 from app.discovery.runs import DayRuns
 from app.discovery.search_client import SearchClient
@@ -207,6 +208,12 @@ class AINewsService:
             default_owner=lambda: self.admin_account_id,
             origin=lambda: self.surfaces.reader_origin(),
         )
+        # Level P of the topic policy (step DS-4.4b, invariant I-D10): the
+        # registers in force as one compiled snapshot, built again when a
+        # synchronisation moved them. Every public copy takes its footnotes
+        # from it, the desks ask it before «Одобрить», the dispatcher before a
+        # channel. Database only, read on the first use.
+        self.post_level = PostLevelCache(db)
         # Publication to Telegram, Dzen and MAX. A collaborator rather than more
         # methods here: this class is already the largest in the service, and
         # surface publication shares nothing with draft generation but the
@@ -219,6 +226,7 @@ class AINewsService:
             default_owner=lambda: self.admin_account_id,
             owner_generation=self.owner_generation,
             showcase_link=self.channel_showcases.link_for,
+            post_level=self.post_level.current,
         )
         # One process, one TLS policy: every outbound call reads it from
         # `http_client`, and this constructor is the one place both `app.main`
@@ -314,6 +322,7 @@ class AINewsService:
             generation_lock=self.generation_lock, jobs=self.jobs,
             default_owner=lambda: self.admin_account_id,
             owner_generation=self.owner_generation,
+            post_level=self.post_level.current,
         )
         # The rows of `post_drafts`: saved, moved between states, looked up by day.
         self.draft_store = DraftStore(settings, db, self.surfaces)
@@ -328,6 +337,7 @@ class AINewsService:
             generation_lock=self.generation_lock,
             jobs=self.jobs,
             owner_generation=self.owner_generation,
+            post_level=self.post_level.current,
         )
         # Publication to the site: publish, schedule, unpublish, hide, restore.
         self.publisher = SitePublisher(

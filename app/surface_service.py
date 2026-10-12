@@ -43,6 +43,7 @@ from app.calendar_logic import week_key_for_date
 from app.config import Settings
 from app.content_generation import LLM_TEXT_PROVIDERS
 from app.db import Database, synchronized
+from app.discovery.policy.post_level import DISPATCH_MARK_MISSING, DISPATCH_SOURCE_EXCLUDED, PostLevel
 from app.job_progress import STAGES_SURFACE_ADAPT, JobRegistry, job_progress
 from app.material import (
     EDITORIAL_REVIEW_METADATA_KEYS,
@@ -293,6 +294,34 @@ def _no_showcase_link(row: Any, anchor: str, *, create: bool = False) -> str:  #
     return ""
 
 
+def _no_post_level() -> PostLevel | None:  # pragma: no cover - replaced by the facade
+    """Level P when nobody wired it: the hand list's footnotes alone, no source excluded."""
+
+    return None
+
+
+def copy_marks(
+    body: str,
+    source_links: list[dict[str, str]],
+    *,
+    title: str,
+    messenger: bool,
+    level: PostLevel | None,
+) -> tuple[str, ...]:
+    """The footnotes a copy on a surface must carry, by what the copy shows (`app/policy_marks.py`).
+
+    A messenger shows its own text -- the sources stay behind the reading
+    link; Dzen shows its headline, its text and its sources. `level` adds the
+    entries of the registers in force to the hand list (step DS-4.4b). One
+    function for building a payload and for checking it before a channel, so
+    the two read the same texts.
+    """
+
+    if messenger:
+        return material_marks(body, language="ru", register=level)
+    return material_marks(body, source_links, language="ru", title=title, register=level)
+
+
 class SurfaceService:
     """Everything about publishing to Telegram, Dzen and MAX.
 
@@ -311,6 +340,7 @@ class SurfaceService:
         default_owner: Callable[[], str | None] = lambda: None,
         owner_generation: Callable[..., AbstractContextManager[None]] = _no_owner_context,
         showcase_link: Callable[..., str] = _no_showcase_link,
+        post_level: Callable[[], PostLevel | None] = _no_post_level,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -326,6 +356,11 @@ class SurfaceService:
         # (`ChannelShowcaseDesk.link_for`, channel-showcase-v1). Database only,
         # under its own `db.lock`; `create=True` is passed by the send alone.
         self.showcase_link = showcase_link
+        # Level P of the topic policy over the registers in force
+        # (`AINewsService.post_level`, step DS-4.4b): the footnotes every copy
+        # carries, and the check of a payload before it becomes a message.
+        # Database only, under `db.lock`, briefly.
+        self.post_level = post_level
         # The console's progress registry (`app/job_progress.py`); a manual
         # "adapt" is one job in it, keyed by material and surface.
         self.jobs = jobs
@@ -1101,15 +1136,12 @@ class SurfaceService:
             public_url=public_url,
             link_label=link_label,
             # The footnotes on organisations from the registers, by what this
-            # copy shows (`app/policy_marks.py`, decision R-D46): a messenger
-            # its own text -- the sources stay behind the reading link -- and
-            # Dzen its headline, text and sources. Read from the text at hand
-            # on every build: whatever version names an organisation is marked.
-            policy_marks=(
-                material_marks(body, language="ru")
-                if for_messenger
-                else material_marks(body, links, language="ru", title=title)
-            ),
+            # copy shows (`copy_marks`, decision R-D46, step DS-4.4b): a
+            # messenger its own text -- the sources stay behind the reading
+            # link -- and Dzen its headline, text and sources. Read from the
+            # text at hand and the registers in force on every build: whatever
+            # version names an organisation is marked.
+            policy_marks=copy_marks(body, links, title=title, messenger=for_messenger, level=self.post_level()),
             topic=str(metadata.get("topic") or ""),
             topic_label=str(metadata.get("topic_label") or ""),
             # The last line of every copy says a model prepared it, never which
@@ -1784,7 +1816,32 @@ class SurfaceService:
         payload = self.build_payload(
             account, str(record["entity_kind"]), str(record["entity_key"]), sending=True
         )
+        self._ensure_level_p(account, payload)
         return account, publisher, payload
+
+    def _ensure_level_p(self, account: Any, payload: SurfacePayload) -> None:
+        """Level P on the payload that becomes the message (step DS-4.4b, invariant I-D10).
+
+        Checked again here, for a post of v1 as for one of v2, against the
+        registers as they are at the moment of sending -- not as they were at
+        «Одобрить», and not trusting whatever built the payload: a source a
+        register has excluded since, or a footnote the text calls for and the
+        payload lacks, and the message is not sent. A `SurfaceError`, so the
+        publication fails without a retry: a retry would meet the same rule.
+        """
+
+        level = self.post_level()
+        if level is not None and level.excluded_sources(payload.source_links):
+            raise SurfaceError(DISPATCH_SOURCE_EXCLUDED)
+        required = copy_marks(
+            payload.body,
+            payload.source_links,
+            title=payload.title,
+            messenger=str(account["kind"]) in MESSENGER_KINDS,
+            level=level,
+        )
+        if any(mark not in payload.policy_marks for mark in required):
+            raise SurfaceError(DISPATCH_MARK_MISSING)
 
     @synchronized
     def _record_success(self, record_id: int, receipt: PublicationReceipt, content_hash: str, actor: str) -> None:

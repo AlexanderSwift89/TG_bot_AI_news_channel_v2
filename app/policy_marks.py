@@ -17,6 +17,20 @@ extremist". The lawyer's answer changes these strings and nothing else, and
 `POLICY_MARKS_VERSION` moves with them (`tests/test_policy_marks.py` pins the
 pair).
 
+Every other entry of a register (step DS-4.4b, level P of the topic policy).
+The synchronised registers bring the rest: organisations and people whose
+entry calls for a mark of one of five kinds -- an extremist organisation, one
+liquidated as extremist, a terrorist organisation, a foreign agent, an
+undesirable organisation (`07` §6). Their footnote is the name as the
+register writes it, a dash and the status of its kind (`REGISTER_MARKS`,
+`register_mark`): the drafts of `07` §6, Russian and English («designated a
+foreign agent in Russia», «banned in Russia as extremist»), under the same
+version and waiting for the same answer to Ju-3. Who is named is level P's
+question, asked of the registers in force at the moment a copy is assembled
+(`app/discovery/policy/post_level.py`): this module takes its answer through
+`register`, an object with `footnotes(texts, language=...)`, and keeps the
+hand list's footnotes first.
+
 Where. `07` §6 puts a mark after the first mention in the text and a footnote
 under the links when a source's headline names the organisation. Step DS-0.11b
 takes the footnote for both: one paragraph per organisation right after the
@@ -50,10 +64,12 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Protocol
 from urllib.parse import urlsplit
 
-# Moves with any change of `MARKED_ORGANISATIONS`: a wording, a name, a domain.
-POLICY_MARKS_VERSION = 2
+# Moves with any change of `MARKED_ORGANISATIONS` or `REGISTER_MARKS`: a
+# wording, a name, a domain, a kind.
+POLICY_MARKS_VERSION = 3
 
 LANGUAGES = ("ru", "en")
 
@@ -126,6 +142,73 @@ MARKED_ORGANISATIONS: tuple[MarkedOrganisation, ...] = (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class RegisterMark:
+    """The status a footnote gives an entry of a register, by the kind its register names (`07` §6)."""
+
+    kind: str
+    status_ru: str
+    status_en: str
+
+
+# The kinds of `policy_names.mark_kind` (`app/discovery/registries.py`): the
+# list of extremist organisations names a liquidation apart from a ban, so a
+# liquidated organisation is not called banned. The Russian is `07` §6 word for
+# word but where a status opens with «организация», so that it agrees with any
+# name; the English is the equivalent `07` names for an English edition.
+REGISTER_MARKS: tuple[RegisterMark, ...] = (
+    RegisterMark(
+        kind="extremist",
+        status_ru="организация признана экстремистской, её деятельность в России запрещена",
+        status_en="banned in Russia as extremist",
+    ),
+    RegisterMark(
+        kind="liquidated",
+        status_ru="организация ликвидирована по решению суда как экстремистская",
+        status_en="liquidated by a Russian court as extremist",
+    ),
+    RegisterMark(
+        kind="terrorist",
+        status_ru="организация признана террористической, её деятельность в России запрещена",
+        status_en="banned in Russia as terrorist",
+    ),
+    RegisterMark(
+        kind="foreign_agent",
+        status_ru="внесён(а) Минюстом в реестр иностранных агентов",
+        status_en="designated a foreign agent in Russia",
+    ),
+    RegisterMark(
+        kind="undesirable",
+        status_ru="деятельность организации признана нежелательной в России",
+        status_en="declared undesirable in Russia",
+    ),
+)
+REGISTER_MARK_KINDS: tuple[str, ...] = tuple(mark.kind for mark in REGISTER_MARKS)
+_REGISTER_MARKS = {mark.kind: mark for mark in REGISTER_MARKS}
+
+
+def _language(language: str) -> str:
+    if language not in LANGUAGES:
+        raise ValueError(f"unknown language of a copy: {language!r}")
+    return language
+
+
+def register_mark(name: str, kind: str, *, language: str) -> str:
+    """The footnote of an entry of a register: its name as the register writes it, a dash, the status of its kind."""
+
+    mark = _REGISTER_MARKS.get(kind)
+    if mark is None:
+        raise ValueError(f"unknown kind of a footnote: {kind!r}")
+    status = mark.status_en if _language(language) == "en" else mark.status_ru
+    return f"{name} — {status}"
+
+
+class RegisterFootnotes(Protocol):
+    """What names the entries of the registers a copy's texts name: level P (`app/discovery/policy/post_level.py`)."""
+
+    def footnotes(self, texts: Sequence[str | None], *, language: str) -> tuple[str, ...]: ...
+
+
 def _whole_words(names: tuple[str, ...], flags: int) -> re.Pattern[str] | None:
     if not names:
         return None
@@ -154,29 +237,49 @@ def _on_domain(host: str, domains: tuple[str, ...]) -> bool:
     return any(host == domain or host.endswith(f".{domain}") for domain in domains)
 
 
+def _named(joined: str, cased: re.Pattern[str] | None, uncased: re.Pattern[str] | None) -> bool:
+    return any(pattern is not None and pattern.search(joined) for pattern in (cased, uncased))
+
+
+def named_organisations(texts: Iterable[str | None]) -> tuple[MarkedOrganisation, ...]:
+    """The organisations of the hand list the texts name -- by name, not by a link."""
+
+    joined = "\n".join(text for text in texts if text)
+    return tuple(organisation for organisation, cased, uncased in _MATCHERS if _named(joined, cased, uncased))
+
+
 def policy_marks(
-    texts: Iterable[str | None], *, language: str, urls: Iterable[object] = ()
+    texts: Iterable[str | None],
+    *,
+    language: str,
+    urls: Iterable[object] = (),
+    register: RegisterFootnotes | None = None,
 ) -> tuple[str, ...]:
     """The footnotes of a copy: one per organisation its texts or links name.
 
-    In the order of `MARKED_ORGANISATIONS`, worded for `language`, `"ru"` or
-    `"en"`. `urls` are the addresses the copy links to. A footnote the texts
-    already carry word for word -- typed in by hand, as the post of 2026-09-09
-    may be fixed -- is not added a second time.
+    The hand list's first, in the order of `MARKED_ORGANISATIONS`, then those
+    `register` -- level P over the registers in force -- finds in the texts;
+    worded for `language`, `"ru"` or `"en"`. `urls` are the addresses the copy
+    links to. A footnote the texts already carry word for word -- typed in by
+    hand, as the post of 2026-09-09 may be fixed -- is not added a second time.
     """
 
-    if language not in LANGUAGES:
-        raise ValueError(f"unknown language of a copy: {language!r}")
-    joined = "\n".join(text for text in texts if text)
+    _language(language)
+    present = [text for text in texts if text]
+    joined = "\n".join(present)
     hosts = [host for host in map(_host, urls) if host]
     marks: list[str] = []
     for organisation, cased, uncased in _MATCHERS:
         mark = organisation.mark_en if language == "en" else organisation.mark_ru
         if mark in joined:
             continue
-        named = any(pattern is not None and pattern.search(joined) for pattern in (cased, uncased))
-        if named or any(_on_domain(host, organisation.domains) for host in hosts):
+        if _named(joined, cased, uncased) or any(_on_domain(host, organisation.domains) for host in hosts):
             marks.append(mark)
+    if register is not None:
+        marks.extend(
+            mark for mark in dict.fromkeys(register.footnotes(present, language=language))
+            if mark not in joined and mark not in marks
+        )
     return tuple(marks)
 
 
@@ -186,12 +289,14 @@ def material_marks(
     *,
     language: str,
     title: str | None = None,
+    register: RegisterFootnotes | None = None,
 ) -> tuple[str, ...]:
     """The footnotes of a copy that shows `title`, `body` and `source_links`.
 
     A source counts by its headlines -- the original and the English one, as
     either edition may show them -- and by its address. A link stored as a
-    bare URL is its own headline.
+    bare URL is its own headline. `register` is level P over the registers in
+    force; without it, the hand list alone.
     """
 
     texts: list[str | None] = [title, body]
@@ -203,7 +308,7 @@ def material_marks(
         elif isinstance(link, str):
             texts.append(link)
             urls.append(link)
-    return policy_marks(texts, language=language, urls=urls)
+    return policy_marks(texts, language=language, urls=urls, register=register)
 
 
 def with_marks(text: str | None, marks: Sequence[str]) -> str | None:

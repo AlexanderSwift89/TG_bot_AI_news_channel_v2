@@ -114,6 +114,14 @@ SITE_ACTIONS: frozenset[str] = frozenset(
     {"publish", "unpublish", "hide", "restore", "schedule", "unschedule"}
 )
 
+# The actions level P of the topic policy holds back while the material breaks
+# one of its rules (step DS-4.4b, invariant I-D10): «Одобрить», while a source
+# is on an address a register excludes (rule «МП-2»,
+# `app/discovery/policy/post_level.py`). Listed like `SITE_ACTIONS`, for the
+# same reason: the console draws its buttons from this list, and the desks
+# refuse the action on the server with the reason.
+POLICY_ACTIONS: frozenset[str] = frozenset({"approve"})
+
 
 def allowed_publication_actions(
     state: DraftState,
@@ -121,6 +129,7 @@ def allowed_publication_actions(
     *,
     scheduled: bool = False,
     site_allowed: bool = True,
+    policy_allowed: bool = True,
 ) -> tuple[str, ...]:
     """Apply the visibility rules shared by daily posts and weekly digests.
 
@@ -133,6 +142,11 @@ def allowed_publication_actions(
     applied -- including `unschedule`, because such material is never armed for
     the site in the first place. The console draws its buttons from this list,
     so the rule lives here once instead of in every route and in the browser.
+
+    `policy_allowed` says whether level P of the topic policy lets the
+    material through; when it does not, `POLICY_ACTIONS` are removed the same
+    way. The material stays where it is -- a draft awaiting moderation stays
+    awaiting it.
     """
     actions = set(allowed_actions(state))
     if visibility == "hidden":
@@ -153,6 +167,8 @@ def allowed_publication_actions(
         actions.add("unschedule")
     if not site_allowed:
         actions -= SITE_ACTIONS
+    if not policy_allowed:
+        actions -= POLICY_ACTIONS
     return tuple(sorted(actions))
 
 
@@ -172,9 +188,14 @@ def actions_for_publication(
     *,
     scheduled: bool = False,
     site_allowed: bool = True,
+    policy_allowed: bool = True,
 ) -> tuple[str, ...]:
     return allowed_publication_actions(
-        normalize_state(state), visibility, scheduled=scheduled, site_allowed=site_allowed
+        normalize_state(state),
+        visibility,
+        scheduled=scheduled,
+        site_allowed=site_allowed,
+        policy_allowed=policy_allowed,
     )
 
 

@@ -138,7 +138,6 @@ from app.security_audit import (
     EVENT_TOPIC_BRIEF_DECIDED,
     EVENT_TOPIC_DISPUTE_DECIDED,
     EVENT_TOPIC_DISPUTED,
-    OUTCOME_DENIED,
     OUTCOME_SUCCESS,
     record_event,
 )
@@ -842,8 +841,10 @@ def _modes(service: AINewsService, settings: Settings) -> dict[str, object]:
     return {
         "discovery_enabled": bool(settings.discovery_enabled),
         "live_enabled": bool(settings.discovery_live_enabled),
-        # Until level P (step 4.4b) nobody's mode is set to `live` (R-D27).
-        "live_available": False,
+        # `live` may be stored for anybody since level P stands (step 4.4b,
+        # R-D27); for anybody but the administrator it acts as the shadow
+        # while `live_enabled` is off (`effective_mode`).
+        "live_available": True,
         "switch": modes.switch_state(service),
         "owners": [_mode_row(service, account) for account in service.db.list_accounts()],
     }
@@ -869,24 +870,17 @@ def admin_set_discovery_mode(
     service: AINewsService = Depends(get_service),
     settings: Settings = Depends(get_settings),
 ) -> dict[str, object]:
-    """An owner's stored mode; `live` is refused to everybody, the administrator included, until step 4.4b."""
+    """An owner's stored mode, `live` included since level P stands (step 4.4b, R-D27).
+
+    What acts is the effective mode (`app/discovery/modes.py`): a stored
+    `live` of anybody but the administrator is the shadow while
+    `DISCOVERY_LIVE_ENABLED` is off.
+    """
 
     account = service.db.find_account(account_id)
     if account is None:
         raise moderation_error("account not found")
     previous = modes.read_stored_mode(service, account_id)
-    if payload.mode == modes.MODE_LIVE:
-        _journal(
-            service,
-            request,
-            auth,
-            EVENT_DISCOVERY_MODE_SET,
-            outcome=OUTCOME_DENIED,
-            target=account_id,
-            reason=modes.LIVE_NOT_AVAILABLE_DETAIL,
-            payload={"mode": payload.mode, "previous": previous},
-        )
-        raise moderation_error(modes.LIVE_NOT_AVAILABLE_DETAIL)
     modes.store_mode(service, account_id, payload.mode, by=auth.audit_actor)
     service.source_catalog.wake()
     _journal(

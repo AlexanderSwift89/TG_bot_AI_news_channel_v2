@@ -33,7 +33,8 @@ from app.content_generation import (
 from app.covers import IMAGE_GUIDANCE_METADATA_KEY, IMAGE_OWNER_DIGEST, IMAGE_PROMPT_METADATA_KEY, CoverStore
 from app.db import Database, generating_for, synchronized
 from app.dedup import unique_source_links
-from app.draft_desk import _edit_stages
+from app.discovery.policy.post_level import PostLevel
+from app.draft_desk import _edit_stages, _no_post_level
 from app.job_progress import (
     STAGES_DIGEST_BUILD,
     STAGES_REGENERATE_IMAGE,
@@ -105,6 +106,7 @@ class DigestDesk:
         jobs: JobRegistry | None = None,
         default_owner: Callable[[], str | None] = lambda: None,
         owner_generation: Callable[[str | None], AbstractContextManager[None]] = _no_owner_context,
+        post_level: Callable[[], PostLevel | None] = _no_post_level,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -113,6 +115,9 @@ class DigestDesk:
         self.covers = covers
         self.generation_lock = generation_lock
         self.jobs = jobs
+        # Level P of the topic policy over the registers in force
+        # (`AINewsService.post_level`): asked before «Одобрить» (I-D10).
+        self.post_level = post_level
         # Enters the owner of the digest: their settings in the generator,
         # their account on the bill. Lent by the facade.
         self.owner_generation = owner_generation
@@ -448,7 +453,7 @@ class DigestDesk:
     def _digest_row(self, digest_id: str):
         row = self.db.conn.execute(
             """
-            SELECT state, visibility, body_ru, body_en, image_url, week_key, digest_id
+            SELECT state, visibility, body_ru, body_en, image_url, week_key, digest_id, source_links_json
             FROM weekly_summaries
             WHERE digest_id = ?
             """,
@@ -492,6 +497,11 @@ class DigestDesk:
         self._ensure_digest_action(digest_id, action)
         if action not in {"approve", "reject", "reopen"}:
             raise ValueError("unsupported action")
+        level = self.post_level() if action == "approve" else None
+        if level is not None:
+            # Level P (step DS-4.4b, I-D10): a source on an address a register
+            # excludes keeps the digest where it is.
+            level.ensure_approvable(row["source_links_json"])
         if current == "expired_sla":
             current = transition_state(current, "awaiting_moderation")
         target: DraftState

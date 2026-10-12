@@ -49,11 +49,12 @@ from tests import _frontend as fe
         (suspended_detail("dark_rubric", "\N{CYRILLIC CAPITAL LETTER ZE}-04"), 409, "topic_suspended"),
         ("source feeds: line 2 is not an http or https address", 422, "source_feeds_invalid"),
         ("source feeds: line 3 is longer than 500 characters", 422, "source_feeds_invalid"),
-        # Discovery v2 (step DS-1.7): the switches, `live` before level P, the
-        # decisions on a brief, the disputes, a refused synchronisation.
+        # Discovery v2 (step DS-1.7): the switches, the decisions on a brief,
+        # the disputes, a refused synchronisation.
         ("discovery is disabled on this service", 409, "discovery_disabled"),
         ("discovery is off for this owner", 409, "discovery_off"),
-        ("discovery mode live is not available before level P (step 4.4b)", 409, "live_not_available"),
+        # Level P (step DS-4.4b): «Одобрить» of a material with an excluded source.
+        ("level P: a source of the material is on the list of excluded addresses", 409, "source_excluded"),
         ("topic slug must be 2 to 40 Latin letters, digits or underscores", 422, "topic_slug_invalid"),
         ("brief not found", 404, "not_found"),
         ("brief is not awaiting a decision", 409, "brief_not_pending"),
