@@ -58,7 +58,7 @@ import json
 import logging
 import sqlite3
 import zlib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -650,6 +650,75 @@ class DiscoveryStore:
             if any(counts.values()):
                 self._give_back()
         return counts
+
+    def drop_site(self, matches: Callable[[str], bool]) -> dict[str, int]:
+        """A publisher's refusal (R-D7 item 8, `/bot`): nothing of its site is kept. Rows by table.
+
+        `matches` says whether an address is the site's
+        (`app/discovery/publishers.py`). A text is keyed by the hash of an
+        address, never by its site, so the site's are found by the addresses
+        this file knows: the candidates, the log, the entries of the cached
+        feeds and the texts they kept. The candidates of every run go; a cached
+        feed goes whole when an entry of it is the site's or when it is the
+        site's own (its polls are in the log) -- the next poll reads it again
+        through today's level S; the site's `robots.txt` goes. What stays is
+        what a page level S refused leaves: the hash in `fetch_log` (gate Q6).
+        The space is given back at once, the log included.
+        """
+
+        with self.lock:
+            candidates = [
+                (int(row["id"]), str(row["url_sha256"]))
+                for row in self._conn.execute("SELECT id, url, url_sha256 FROM candidates").fetchall()
+                if matches(str(row["url"]))
+            ]
+            logged = {
+                str(row["url_sha256"])
+                for row in self._conn.execute("SELECT DISTINCT url_sha256, url FROM fetch_log WHERE url IS NOT NULL").fetchall()
+                if matches(str(row["url"]))
+            }
+            texts = {digest for _id, digest in candidates} | logged
+            feeds: set[str] = set()
+            for row in self._conn.execute("SELECT url_sha256, body FROM feed_cache WHERE body IS NOT NULL").fetchall():
+                held = _inflate_json(bytes(row["body"]))
+                entries = held.get("entries") if isinstance(held, dict) else None
+                hits = [
+                    entry
+                    for entry in (entries if isinstance(entries, list) else [])
+                    if isinstance(entry, dict) and isinstance(entry.get("url"), str) and matches(entry["url"])
+                ]
+                if hits:
+                    feeds.add(str(row["url_sha256"]))
+                for entry in hits:
+                    texts.add(url_digest(entry["url"]))
+                    kept = entry.get("text")
+                    if isinstance(kept, list) and kept and isinstance(kept[0], str):
+                        texts.add(kept[0])
+            origins = [
+                str(row["origin"])
+                for row in self._conn.execute("SELECT origin FROM robots_cache").fetchall()
+                if matches(str(row["origin"]) + "/")
+            ]
+            counts = {
+                "texts": self._each("DELETE FROM texts WHERE url_sha256 IN ({})", sorted(texts)),
+                "candidates": self._each("DELETE FROM candidates WHERE id IN ({})", [row_id for row_id, _digest in candidates]),
+                "feed_cache": self._each("DELETE FROM feed_cache WHERE url_sha256 IN ({})", sorted(feeds | logged)),
+                "robots_cache": self._each("DELETE FROM robots_cache WHERE origin IN ({})", origins),
+                "fetch_log": self._each("UPDATE fetch_log SET url = NULL WHERE url IS NOT NULL AND url_sha256 IN ({})", sorted(logged)),
+            }
+            self._conn.commit()
+            if any(counts.values()):
+                self._give_back()
+        return counts
+
+    def _each(self, sql: str, values: Sequence[Any]) -> int:
+        """Under the lock: `sql` over `values`, a few hundred at a time (the limit of SQLite's parameters). Rows touched."""
+
+        touched = 0
+        for start in range(0, len(values), 500):
+            chunk = values[start : start + 500]
+            touched += int(self._conn.execute(sql.format(", ".join("?" for _ in chunk)), tuple(chunk)).rowcount or 0)
+        return touched
 
     # --- the feeds (step 2.5) ---------------------------------------------------------------
 

@@ -216,6 +216,15 @@
       `POST …/sources/{id}/reject`, `POST …/excluded`, `DELETE …/excluded/{id}`, `POST …/rebuild`
       (`SIGNED_SCOPE`); чужой каталог, источник, исключение — `404`. Проверка —
       `tests/discovery/test_catalog.py`.
+      Отказ издателя (обещан на `/bot`; второй коммит шага): `app/discovery/publishers.py` и маршрут
+      `POST /api/admin/discovery/publisher-refusals` (`admin_auth`, событие `publisher_refused`; работает и
+      при выключенном v2, как журналы политики). Сайт — домен с поддоменами или раздел (префикс адреса) —
+      входит в ручной реестр (`policy_denylist`, `manual`); сразу `DiscoveryStore.drop_site` (по образцу
+      `drop_material`): тексты, кандидаты всех прогонов, кэш лент с записями сайта и лента самого сайта,
+      `robots.txt`; в `fetch_log` от адресов сайта остаётся хеш. Источники сайта во всех каталогах —
+      `refused` (`excluded_address`). Уровень S не пускает сайт со следующего прохода; задание `discovery`
+      на следующем ходе чистит файл поиска ещё раз — для текста, который сохранил проход, начатый до
+      отказа. Проверка — `tests/discovery/test_publisher_refusal.py`.
 - [ ] DS-2.9. `runs.py` — claim с арендой и бюджетом, плательщик по `effective_mode` при claim, фазы по
       всем владельцам, ходы с бюджетом времени, потолки перед каждым платным шагом, срез, порядок
       записи двух баз, `late`, `site:` вне окна черновика, I-D4, ретенция. Роли 6, 3; L; после DS-2.3b,

@@ -164,6 +164,11 @@ EVENT_CATALOG_SOURCE_REJECTED = "catalog_source_rejected"
 EVENT_CATALOG_SITE_EXCLUDED = "catalog_site_excluded"
 EVENT_CATALOG_SITE_RESTORED = "catalog_site_restored"
 EVENT_CATALOG_REBUILD_REQUESTED = "catalog_rebuild_requested"
+# A publisher's refusal (step DS-2.8, `app/discovery/publishers.py`): the
+# administrator entered a site into the manual register of the policy, and the
+# service forgot what the search file kept of it. Out of `EVENT_TYPES` like the
+# catalogue's events; the payload is the site's address -- public -- and counts.
+EVENT_PUBLISHER_REFUSED = "publisher_refused"
 
 EVENT_TYPES: tuple[str, ...] = (
     EVENT_LOGIN_SUCCEEDED,

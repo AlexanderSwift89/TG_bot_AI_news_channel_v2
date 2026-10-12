@@ -415,7 +415,9 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # queries, the acceptance of a refused synchronisation. Each changes what
     # the policy lets out, or reads what a moderator may not -- a named
     # administrator, never the operations token `moderator_auth` would admit.
-    assert counts[frozenset({"account_auth", "admin_auth"})] == 42
+    # 43: a publisher's refusal (step DS-2.8) -- a site into the manual register
+    # of the policy and its texts out of the search file: the administrator's.
+    assert counts[frozenset({"account_auth", "admin_auth"})] == 43
     # The four spend reads (tiles, summary, chart series, rates) are the first
     # routes on the named-moderator gate: a moderator sees their own bill, the
     # ownerless operations token sees none. 26 = 10 plus the sixteen tier-2

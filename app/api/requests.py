@@ -325,3 +325,10 @@ class CatalogRebuildRequest(BaseModel):
     """A rebuild of the topic's catalogue at the price the window showed, in roubles (R-D21)."""
 
     price_rub: str = Field(pattern=r"^\d{1,6}(\.\d{1,6})?$")
+
+
+class PublisherRefusalRequest(BaseModel):
+    """A publisher's refusal (`/bot`): a site, or a section of it, and the administrator's note -- the letter it came by."""
+
+    address: str = Field(min_length=1, max_length=CATALOG_ADDRESS_MAX_CHARS)
+    note: str | None = Field(default=None, max_length=1000)

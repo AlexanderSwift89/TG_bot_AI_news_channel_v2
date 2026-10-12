@@ -23,16 +23,18 @@ Starlette matches in the order of registration.
   disputes awaiting them, the decision on a version (with the catalogue's
   conditions), the answer to a dispute («Отказ верен» or «Отказ ошибочен»), an
   owner's stored mode and the switch of new paid steps (plan §2.4), the
-  journals of decisions, synchronisations and queries, and the acceptance of a
-  refused synchronisation of a register as a real shrink.
+  journals of decisions, synchronisations and queries, the acceptance of a
+  refused synchronisation of a register as a real shrink, and a publisher's
+  refusal -- the site into the manual register, its texts out of the search file.
 
 **The switch.** While `DISCOVERY_ENABLED` is off -- the default -- every route
 of v2 answers `409 discovery_disabled` (`discovery_available`). The switch is
 read after the gate, so an anonymous caller still gets its `401` and a
 moderator without rights their `403`. The policy's own routes -- the three
-journals and the acceptance of a synchronisation -- stay open: the registers
-and the gates of GNews work in production from wave 1, before v2 does (plan
-§6). In the owner's effective mode `off` a parse or a save is refused with
+journals, the acceptance of a synchronisation and a publisher's refusal --
+stay open: the registers and the gates of GNews work in production from wave
+1, before v2 does (plan §6), and `/bot` promises the refusal already. In the
+owner's effective mode `off` a parse or a save is refused with
 `409 discovery_off` before any call (`app/discovery/modes.py`), and while the
 owner's input waits out the pause after five refusals in 24 hours (POL-08)
 with `409 topic_input_paused` and the moment it ends
@@ -77,6 +79,7 @@ from app.api.requests import (
     DiscoverySwitchRequest,
     DisputeDecisionRequest,
     DisputeRequest,
+    PublisherRefusalRequest,
 )
 from app.api.serializers import (
     brief_card,
@@ -91,7 +94,7 @@ from app.api.serializers import (
     owner_label,
 )
 from app.config import Settings
-from app.discovery import modes
+from app.discovery import modes, publishers
 from app.discovery.brief import (
     ANSWER_MAX_CHARS,
     LEVEL_NICHE,
@@ -119,6 +122,7 @@ from app.security_audit import (
     EVENT_DISCOVERY_MODE_SET,
     EVENT_DISCOVERY_SWITCH_SET,
     EVENT_POLICY_SYNC_ACCEPTED,
+    EVENT_PUBLISHER_REFUSED,
     EVENT_TOPIC_BRIEF_DECIDED,
     EVENT_TOPIC_DISPUTE_DECIDED,
     EVENT_TOPIC_DISPUTED,
@@ -922,6 +926,42 @@ def admin_accept_register_run(
         "accepted_at": accepted.accepted_at,
         "already": accepted.already,
         "sync_enabled": bool(service.settings.policy_sync_enabled),
+    }
+
+
+@router.post("/api/admin/discovery/publisher-refusals")
+def admin_refuse_publisher(
+    payload: PublisherRefusalRequest,
+    request: Request,
+    auth: AuthContext = Depends(admin_auth),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """A publisher's refusal (`/bot`): the site into the manual register, and at once out of the search file and the catalogues."""
+
+    try:
+        refusal = publishers.refuse_publisher(service, payload.address, actor=auth.audit_actor, note=payload.note)
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    _journal(
+        service,
+        request,
+        auth,
+        EVENT_PUBLISHER_REFUSED,
+        payload={
+            "address": refusal.address,
+            "kind": refusal.kind,
+            "already": refusal.already,
+            "texts": int(refusal.dropped.get("texts", 0)),
+            "candidates": int(refusal.dropped.get("candidates", 0)),
+            "sources": refusal.sources,
+        },
+    )
+    return {
+        "address": refusal.address,
+        "kind": refusal.kind,
+        "already": refusal.already,
+        "dropped": dict(refusal.dropped),
+        "sources_refused": refusal.sources,
     }
 
 

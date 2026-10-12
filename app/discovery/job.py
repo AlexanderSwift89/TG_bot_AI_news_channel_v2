@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING
 
 from app.discovery import registries, retention
 from app.discovery.policy import registers as register_store
+from app.discovery.publishers import site_matcher
 from app.email_sender import EmailDeliveryError, EmailSender, resolve_email_sender
 from app.security_audit import EVENT_EMAIL_SEND_FAILED, OUTCOME_FAILURE, record_event
 from app.time_utils import utc_now_naive
@@ -110,6 +111,12 @@ class DiscoveryJob:
         # from an HTTP thread, read by the job's.
         self._requested: set[str] = set()
         self._requested_lock = threading.Lock()
+        # Sites a publisher refused (`app/discovery/publishers.py`), to be
+        # dropped from the search file once more at the next turn: a pass that
+        # started before the refusal holds the index it started with, and may
+        # keep a text of the site after the first drop. Written from an HTTP
+        # thread, read by the job's; a restart forgets them and ends that pass.
+        self._sites_to_drop: set[str] = set()
         # The retention's next pass, on the monotonic clock: the first turn's.
         self._retention_due = 0.0
 
@@ -118,6 +125,33 @@ class DiscoveryJob:
 
         with self._requested_lock:
             self._requested.add(register)
+
+    def request_site_drop(self, address: str) -> None:
+        """Drop a refused publisher's site from the search file again at the next turn (a domain, or `host/path`)."""
+
+        with self._requested_lock:
+            self._sites_to_drop.add(address)
+
+    def _drop_refused_sites(self) -> int:
+        """The second drop of the sites refused since the last turn: the search file only, never `db.lock`. Rows dropped.
+
+        A site leaves the set once its drop is done: one that failed is tried
+        again at the next turn.
+        """
+
+        with self._requested_lock:
+            sites = sorted(self._sites_to_drop)
+        if not sites:
+            return 0
+        store = self.service.discovery_store
+        dropped = 0
+        for address in sites:
+            if store is not None:
+                _value, _kind, matches = site_matcher(address)
+                dropped += sum(store.drop_site(matches).values())
+            with self._requested_lock:
+                self._sites_to_drop.discard(address)
+        return dropped
 
     def _requests(self) -> frozenset[str]:
         with self._requested_lock:
@@ -189,8 +223,13 @@ class DiscoveryJob:
         sources due, one fetch a step while a whole fetch fits in the turn;
         nothing while a mandatory register is stale (I-D11). One owner's
         failure does not stop the others; the step reports how many failed.
+        First, whatever the switches, the sites a publisher refused since the
+        last turn leave the search file once more (`app/discovery/publishers.py`).
         """
 
+        dropped = self._drop_refused_sites()
+        if dropped:
+            logger.info("discovery: %d rows of refused publishers' sites dropped again", dropped)
         return self.service.source_catalog.run_due(deadline)
 
     def run_retention(self, deadline: float) -> dict[str, int] | None:
