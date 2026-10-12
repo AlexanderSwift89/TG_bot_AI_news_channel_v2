@@ -8,8 +8,8 @@ as the fallback, each restored at startup and after every save. Moved out of
 network, no material.
 
 This object holds the values; the generator is told them. `load()` reads
-every setting into a field and `apply_to()` pushes the four the generator
-needs -- providers, profile, topic catalogue, edition -- so the cards the
+every setting into a field and `apply_to()` pushes the five the generator
+needs -- providers, profile, topic catalogue, edition, AI top-up -- so the cards the
 console shows are computed from what is stored here and never from the
 generator's state. That distinction is invisible with one owner and decisive
 with several: the generator carries whichever owner's selection was applied
@@ -18,10 +18,11 @@ last (`docs/platform/adr/ADR-002-single-generator-owner-settings.md`).
 `load()` runs once at startup. Each `update_*` writes its row under `db.lock`
 and re-reads it, so the value in force is always the stored one.
 
-One more value is the administrator's to set for an owner rather than the
+Two more values are the administrator's to set for an owner rather than the
 owner's: the feeds their day reads (`app/source_feeds.py`, step DS-0b.1 of the
-Discovery v2 stage 2 plan). It is kept the same way, and only an
-administrator's route writes it (`app/api/settings.py`).
+Discovery v2 stage 2 plan) and whether a short day of theirs is topped up with
+other AI material (step DS-0b.2). They are kept the same way, and only an
+administrator's route writes them (`app/api/settings.py`).
 """
 
 from __future__ import annotations
@@ -137,6 +138,14 @@ DAILY_SCHEDULE_SETTING_KEY = "daily_schedule_enabled"
 # in `.env`, so an installation that has never been edited behaves exactly as before.
 LANGUAGE_QUOTA_SETTING_KEY = "language_quota"
 
+# `account_settings` key holding whether a short day of this owner is topped up
+# with other AI material (`ContentGenerator.expand_topic_pool`, step DS-0b.2 of
+# the Discovery v2 stage 2 plan). Absent means the owner's own default: on for
+# the administrator, whose niche the AI top-up was written for, off for
+# everybody else -- for a niche that is not AI it brought somebody else's news.
+# Only the administrator switches it.
+AI_TOP_UP_SETTING_KEY = "ai_top_up"
+
 
 class EditorialSettings:
     """The five moderator settings, each restored from the store or its `.env` seed."""
@@ -151,6 +160,7 @@ class EditorialSettings:
         seed_topics_from_config: bool = True,
         edition: Edition | None = AI_EDITION,
         plan_check: PlanCheck | None = None,
+        default_ai_top_up: bool = True,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -175,6 +185,10 @@ class EditorialSettings:
         # refuses the save (step DS-1.5, clarification U-4). The owner's
         # service gives it; a set built bare checks nothing.
         self._plan_check = plan_check
+        # Whether a short day borrows other AI material while the
+        # administrator has switched nothing for this owner (`AI_TOP_UP_SETTING_KEY`).
+        self._default_ai_top_up = default_ai_top_up
+        self._ai_top_up = default_ai_top_up
         self._topic_plan: TopicPlan
         self._topic_plan_error: str | None = None
         # The provider selection as stored: `None` is "auto", i.e. `.env` decides.
@@ -198,9 +212,10 @@ class EditorialSettings:
         self._apply_stored_daily_schedule()
         self._apply_stored_language_quota()
         self._apply_stored_source_feeds()
+        self._apply_stored_ai_top_up()
 
     def apply_to(self, generator: "ContentGenerator | None" = None) -> None:
-        """Tell the generator the four things it reads from here.
+        """Tell the generator the five things it reads from here.
 
         The one place this object reaches the generator. It runs at the start of
         every generation for this owner: the generator serves one owner at a
@@ -216,6 +231,7 @@ class EditorialSettings:
         generator.set_generation_profile(self._generation_profile)
         generator.set_topic_catalogue(self._topic_plan)
         generator.set_edition(self._edition)
+        generator.set_ai_top_up(self._ai_top_up)
 
     @property
     def edition(self) -> Edition | None:
@@ -831,7 +847,7 @@ class EditorialSettings:
         return list(self._source_feeds or self.settings.rss_urls)
 
     def source_feeds_card(self) -> dict[str, object]:
-        """The owner's feeds, whether they are the day's, and who listed them.
+        """What the owner's day is made of: their feeds, who listed them, and the top-up.
 
         `RSS_URLS` is the operator's configuration: the card says how many
         feeds it holds, never the addresses.
@@ -847,6 +863,10 @@ class EditorialSettings:
             "max_url_chars": MAX_FEED_URL_CHARS,
             # Why the stored list is not the one in force, or `None`.
             "feeds_error": self._source_feeds_error,
+            # Whether a short day borrows other AI material (step DS-0b.2), and
+            # whether that is the administrator's choice or the owner's default.
+            "ai_top_up": self._ai_top_up,
+            "ai_top_up_is_custom": self.store.row(AI_TOP_UP_SETTING_KEY) is not None,
         }
 
     @synchronized
@@ -864,4 +884,35 @@ class EditorialSettings:
         else:
             self.store.delete(SOURCE_FEEDS_SETTING_KEY)
         self._apply_stored_source_feeds()
+        return self.source_feeds_card()
+
+    # --- The top-up of a short day with AI material, switched by the administrator
+
+    def _apply_stored_ai_top_up(self) -> None:
+        """Restore whether a short day of this owner borrows other AI material.
+
+        Anything but the two words it writes reads as the owner's default, for
+        the reason an unreadable automation switch does: the day still has to
+        be prepared.
+        """
+        stored = self.store.read(AI_TOP_UP_SETTING_KEY)
+        if stored not in ("true", "false"):
+            self._ai_top_up = self._default_ai_top_up
+            return
+        self._ai_top_up = stored == "true"
+
+    @property
+    def ai_top_up(self) -> bool:
+        """Whether a short day of this owner is topped up with other AI material."""
+        return self._ai_top_up
+
+    @synchronized
+    def update_ai_top_up(self, enabled: bool, *, actor: str | None = None) -> dict[str, object]:
+        """Switch the top-up of this owner's short days on or off (step DS-0b.2).
+
+        Takes effect at the owner's next generation -- the day, «Собрать
+        черновик дня», a regeneration -- when `apply_to` tells the generator.
+        """
+        self.store.write(AI_TOP_UP_SETTING_KEY, "true" if enabled else "false", actor)
+        self._apply_stored_ai_top_up()
         return self.source_feeds_card()

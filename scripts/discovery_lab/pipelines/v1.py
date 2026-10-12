@@ -22,9 +22,10 @@ own plan validator; the clock is pinned to the recording moment.
 
 A topic with its own feed list (`Topic.v1_feeds`) is a client's day on v1.5
 (step DS-0b.1, decision R-D41): of the `rss_v1` exchanges it reads only its
-own feeds, as `EditorialSettings.day_feeds` does in the product, and its
-result is recorded as `v1.5` rather than `v1`, so a comparison never takes it
-for the baseline.
+own feeds, as `EditorialSettings.day_feeds` does in the product, a short day
+is not topped up with other AI material, as a client's is not by default
+(`ContentGenerator.ai_top_up`, step DS-0b.2), and its result is recorded as
+`v1.5` rather than `v1`, so a comparison never takes it for the baseline.
 """
 
 from __future__ import annotations
@@ -220,6 +221,8 @@ class V1Pipeline:
         )
         generator = _generator_class()(settings, answers=inputs.model_answers, pipeline=label)
         generator.set_topic_catalogue(rubric_plan(brief))
+        # A client's default; the bare generator is the administrator's, who tops up.
+        generator.set_ai_top_up(not feeds)
 
         with frozen_clock(as_of):
             # --- the orchestration of `AINewsService.ingest_and_prepare` ---

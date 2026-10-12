@@ -495,6 +495,11 @@ class AINewsService:
             plan_check=lambda plan, previous, actor: self.topic_level.check_plan(
                 owner_account_id, plan, previous, actor=actor
             ),
+            # And for the top-up of a short day with other AI material: the
+            # administrator's niche is AI, nobody else's is assumed to be --
+            # the administrator switches it on for an owner who wants it
+            # (step DS-0b.2, decision R-D41).
+            default_ai_top_up=owner_account_id in (None, self.admin_account_id),
         )
         editorial.load()
         return editorial

@@ -5,9 +5,10 @@ Extracted from `build_app()` as written. `settings` and `service` arrive through
 routes. Every setting here is stored in `runtime_settings` and survives a
 restart; the `.env` value is only the seed a reset returns to.
 
-The feeds of an owner's day are here too, but they are the administrator's to
-set, not the owner's (step DS-0b.1): both routes are `ADMIN_SCOPE`, a named
-administrator reaching the owner through `?owner=`.
+The sources of an owner's day are here too -- their feeds (step DS-0b.1) and
+the top-up of a short day with AI material (step DS-0b.2) -- but they are the
+administrator's to set, not the owner's: those routes are `ADMIN_SCOPE`, a
+named administrator reaching the owner through `?owner=`.
 """
 
 from __future__ import annotations
@@ -148,6 +149,12 @@ class SourceFeedsRequest(BaseModel):
     """
 
     feeds: list[Annotated[str, Field(max_length=4096)]] = Field(max_length=200)
+
+
+class AiTopUpRequest(BaseModel):
+    """Whether a short day of the owner is topped up with other AI material."""
+
+    enabled: bool
 
 
 
@@ -430,10 +437,10 @@ def moderation_topics_reset(
     return {"message": message, **result}
 
 
-# The feeds of an owner's day (step DS-0b.1, decision R-D41). The administrator
-# picks them for a client: a named one, never the operations token, and never
-# the owner -- `admin_auth` refuses a moderator with 403 before `?owner=` is
-# read, and an owner that does not exist is a 404 like any other.
+# The sources of an owner's day (steps DS-0b.1 and DS-0b.2, decision R-D41).
+# The administrator picks them for a client: a named one, never the operations
+# token, and never the owner -- `admin_auth` refuses a moderator with 403 before
+# `?owner=` is read, and an owner that does not exist is a 404 like any other.
 
 
 @router.get("/api/moderation/source-feeds")
@@ -456,4 +463,22 @@ def moderation_source_feeds_update(
     except ValueError as exc:
         raise moderation_error(str(exc)) from exc
     return {"message": "source feeds updated", **result}
+
+
+@router.post("/api/moderation/source-feeds/ai-top-up")
+def moderation_ai_top_up(
+    payload: AiTopUpRequest,
+    scope: OwnerScope = Depends(ADMIN_SCOPE),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """Whether a short day of the owner borrows other AI material (step DS-0b.2).
+
+    On for the administrator and off for everybody else until switched: a
+    niche that is not AI got somebody else's news from it. The answer is the
+    card of the owner's sources, which carries the switch.
+    """
+    result = service.editorial_for(owner_of(scope)).update_ai_top_up(
+        payload.enabled, actor=scope.auth.audit_actor
+    )
+    return {"message": "ai top-up updated", **result}
 

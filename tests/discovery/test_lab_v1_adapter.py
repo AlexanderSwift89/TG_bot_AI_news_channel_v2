@@ -324,6 +324,37 @@ def test_an_owner_with_their_own_feeds_is_recorded_as_v1_5(lab_root: Path) -> No
     assert len(shared.trace["failures"]) == 1
 
 
+def test_a_v1_5_day_is_not_topped_up_with_ai_material(lab_root: Path) -> None:
+    """A client's day by default (step DS-0b.2): two on-topic entries are a thin
+    day, not a day borrowed up to three from the AI entry of the owner's feed."""
+    store = LabStore(lab_root)
+    store.write_record(
+        raw(
+            "rss_v1",
+            OWN_FEED,
+            rss(
+                "<item><title>Ставки по ипотеке снизились</title><link>https://mortgage-news.example/1</link>"
+                "<pubDate>Mon, 05 Oct 2026 01:00:00 +0000</pubDate></item>"
+                "<item><title>Ипотека для семей: новые условия</title><link>https://mortgage-news.example/2</link>"
+                "<pubDate>Mon, 05 Oct 2026 00:30:00 +0000</pubDate></item>"
+                "<item><title>Нейросеть оценит квартиру за минуту</title><link>https://mortgage-news.example/3</link>"
+                "<pubDate>Mon, 05 Oct 2026 01:30:00 +0000</pubDate></item>"
+            ),
+        )
+    )
+    inputs = load_day_inputs(store, FIXTURE_DAY, "t1")
+    pipeline = V1Pipeline(channels=("rss_v1",), selection="keywords")
+
+    client = pipeline.run(inputs, Brief(topic=_mortgage_topic(feeds=[OWN_FEED]), day=FIXTURE_DAY))
+    baseline = pipeline.run(inputs, Brief(topic=_mortgage_topic(), day=FIXTURE_DAY))
+
+    ai_entry = "https://mortgage-news.example/3"
+    assert ai_entry not in selected_urls(client) and len(selected_urls(client)) == 2
+    assert "not topped up" in client.trace["reasons"]["expand"]
+    # v1 of the same feed is the administrator's day: topped up, as before.
+    assert ai_entry in selected_urls(baseline)
+
+
 def test_the_replay_writes_a_v1_5_day_under_its_own_name(lab_root: Path) -> None:
     store = _owner_and_shared_feeds(lab_root)
 

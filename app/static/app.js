@@ -6722,7 +6722,9 @@ async function resetLanguageQuota() {
 // asks for it. One address a line; the service checks the list as text, names
 // the line it refuses (`source_feeds_invalid`) and fetches nothing at the save.
 // The field is filled from the service only when a list arrives -- a load or a
-// save -- so a refusal leaves what the administrator typed in place.
+// save -- so a refusal leaves what the administrator typed in place. The same
+// card switches the top-up of a short day with AI material (step DS-0b.2): on
+// for the administrator, off for every other owner until switched here.
 
 let sourceFeeds = null;
 let sourceFeedsSaveInFlight = false;
@@ -6746,6 +6748,7 @@ function sourceFeedsHint(data) {
         })
       : t("sourceFeeds.hintShared", { shared: data.shared_feeds_count, max: data.max_feeds }),
   );
+  parts.push(t(data.ai_top_up ? "sourceFeeds.aiTopUpOn" : "sourceFeeds.aiTopUpOff"));
   return parts.join(" ");
 }
 
@@ -6753,16 +6756,18 @@ function renderSourceFeeds(data) {
   const feedsField = document.getElementById("sourceFeedsInput");
   const save = document.getElementById("saveSourceFeedsBtn");
   const reset = document.getElementById("resetSourceFeedsBtn");
+  const aiTopUp = document.getElementById("sourceFeedsAiTopUp");
   const hint = document.getElementById("sourceFeedsHint");
-  if (!feedsField || !save || !reset || !hint) return;
+  if (!feedsField || !save || !reset || !aiTopUp || !hint) return;
   // One owner's list, like the quota (see `renderProviderSettings`).
   const overview = ownerScopeIsAll();
   sourceFeeds = overview ? null : data || null;
   const editable = isAdmin && isModeratorAuthorized && !overview && !sourceFeedsSaveInFlight;
-  [feedsField, save, reset].forEach((node) => {
+  [feedsField, save, reset, aiTopUp].forEach((node) => {
     node.disabled = !editable;
     node.setAttribute("aria-disabled", String(!editable));
   });
+  aiTopUp.checked = Boolean(sourceFeeds && sourceFeeds.ai_top_up);
   if (!sourceFeeds) {
     // The previous owner's list must not stay on screen under another owner.
     feedsField.value = "";
@@ -6830,14 +6835,38 @@ async function saveSourceFeeds(feeds) {
   }
 }
 
+// The switch saves on change, like «Автовыпуск по расписанию»; the list being
+// typed beside it stays as it is.
+async function saveAiTopUp(enabled) {
+  if (sourceFeedsSaveInFlight || !sourceFeeds) return;
+  sourceFeedsSaveInFlight = true;
+  renderSourceFeeds(sourceFeeds);
+  try {
+    const data = await apiFetch("/api/moderation/source-feeds/ai-top-up", {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    });
+    sourceFeedsSaveInFlight = false;
+    renderSourceFeeds(data);
+    showToast(t(enabled ? "sourceFeeds.aiTopUpSaved" : "sourceFeeds.aiTopUpCleared"), "success");
+  } catch (error) {
+    sourceFeedsSaveInFlight = false;
+    // The switch goes back to where the service last said it was.
+    renderSourceFeeds(sourceFeeds);
+    showToast(t("sourceFeeds.saveFailed", { detail: error.message }), "error");
+  }
+}
+
 function bindSourceFeedsControls() {
   const feedsField = document.getElementById("sourceFeedsInput");
   const save = document.getElementById("saveSourceFeedsBtn");
   const reset = document.getElementById("resetSourceFeedsBtn");
-  if (!feedsField || !save || !reset) return;
+  const aiTopUp = document.getElementById("sourceFeedsAiTopUp");
+  if (!feedsField || !save || !reset || !aiTopUp) return;
   save.addEventListener("click", () => saveSourceFeeds(sourceFeedsLines(feedsField.value)));
   reset.addEventListener("click", () => saveSourceFeeds([]));
   feedsField.addEventListener("input", () => markFieldInvalid(feedsField, false));
+  aiTopUp.addEventListener("change", () => saveAiTopUp(aiTopUp.checked));
 }
 
 async function loadProviderSettings() {

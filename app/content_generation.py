@@ -240,6 +240,12 @@ AI_DOMAIN_TERMS: tuple[str, ...] = (
     "алгоритм", "чат-бот", "чатбот", "генеративн", "датасет", "языков модел",
 )
 
+# What a short day says when its owner takes no other material: the owner's
+# top-up with AI material is off (`ContentGenerator.ai_top_up`, step DS-0b.2),
+# and the day is an honest thin one. The desk shows it where it showed what a
+# top-up borrowed (`topic_selection_reason`, the day's summary).
+NO_TOP_UP_REASON = "not topped up: this owner's day takes on-topic material only"
+
 # A topic keyword is found as a whole word; this mark at the end of a word asks
 # for every word that begins with it (`нейросет*`). The rule and why --
 # `ContentGenerator.topic_relevance`.
@@ -1036,6 +1042,11 @@ class ContentGenerator:
         # settings; a bare generator -- scripts, the lab, the tests -- speaks for
         # the administrator, as it always has.
         self.edition: Edition | None = AI_EDITION
+        # Whether a short day borrows other AI material (`AI_DOMAIN_TERMS`,
+        # `expand_topic_pool`, `select_topic_pool`): the owner's setting of
+        # step DS-0b.2, told by `EditorialSettings.apply_to` like the edition.
+        # On for the administrator, whose niche is AI, and for a bare generator.
+        self.ai_top_up = True
         # Provider that actually produced the last text/cover, recorded in draft
         # metadata and shown in the public subtitle.
         self.last_content_provider: str | None = None
@@ -1089,6 +1100,10 @@ class ContentGenerator:
     def set_edition(self, edition: Edition | None) -> None:
         """Apply the owner's edition; `None` -- the prompts name the rubric instead."""
         self.edition = edition
+
+    def set_ai_top_up(self, enabled: bool) -> None:
+        """Apply the owner's switch: whether a short day borrows other AI material."""
+        self.ai_top_up = bool(enabled)
 
     def edition_for(self, label_ru: str = "", label_en: str = "") -> Edition:
         """The edition a prompt about material under this rubric speaks for.
@@ -1313,14 +1328,16 @@ class ContentGenerator:
         Semantic selection ranks; it does not close the pool. Remaining
         on-topic items fill the missing language first, then the length, up to
         `target_size`. A quiet day still stops at `minimum` and only borrows
-        other AI material -- never the raw feed.
+        other AI material -- never the raw feed -- and only when the owner's
+        top-up is on (`ai_top_up`, step DS-0b.2): otherwise it is a thin day,
+        and the reason says so (`NO_TOP_UP_REASON`).
         """
         pool = unique_news_items(selected, by_title=True)
         llm_count = len(pool)
         keywords = [word for word in self.topic_keywords(topic) if word.strip()]
         if keywords:
             remainder_source = self.filter_items_by_topic(items, topic)
-        else:
+        elif self.ai_top_up:
             # An empty vocabulary cannot judge the rubric. Treating the raw feed
             # as remainder would put off-subject items back under `Источники`.
             remainder_source = [
@@ -1328,6 +1345,10 @@ class ContentGenerator:
                 for item in unique_news_items(items, by_title=True)
                 if self.is_ai_related(item)
             ]
+        else:
+            # Nor can AI material stand in for it when the owner takes none:
+            # the cut is all there is.
+            remainder_source = []
         remainder = [
             item for item in remainder_source if not _item_in_pool(pool, item)
         ]
@@ -1349,7 +1370,13 @@ class ContentGenerator:
         pool = unique_news_items(pool + added, by_title=True)
 
         domain_reason: str | None = None
-        if len(pool) < minimum:
+        if len(pool) < minimum and not self.ai_top_up:
+            domain_reason = (
+                f"topic '{topic}': {len(pool)} on-topic of "
+                f"{len(unique_news_items(items, by_title=True))} fetched, "
+                f"below the minimum of {minimum}; {NO_TOP_UP_REASON}"
+            )
+        elif len(pool) < minimum:
             unique_feed = unique_news_items(items, by_title=True)
             spare = [
                 item
@@ -2938,12 +2965,18 @@ class ContentGenerator:
         is the pool topped up -- and then just to that floor, from other items of
         this publication's subject, never from the raw feed. That bound is the whole
         point: a quiet day used to hand the generator ten arbitrary articles, so the
-        post cited material it had never read.
+        post cited material it had never read. An owner whose top-up is off
+        (`ai_top_up`, step DS-0b.2) gets the on-topic material alone.
         """
         unique_items = unique_news_items(items, by_title=True)
         on_topic = self.filter_items_by_topic(unique_items, topic)
         if len(on_topic) >= minimum:
             return on_topic, None
+        if not self.ai_top_up:
+            return on_topic, (
+                f"topic '{topic}': {len(on_topic)} on-topic of {len(unique_items)} fetched, "
+                f"below the minimum of {minimum}; {NO_TOP_UP_REASON}"
+            )
 
         chosen = {id(item) for item in on_topic}
         spare = [

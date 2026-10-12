@@ -28,9 +28,14 @@
       `EditorialSettings.day_feeds`, маршруты `GET`/`POST /api/moderation/source-feeds` на
       `admin_auth`, карточка «Источники дня» в «Контроле выпуска», в лаборатории — `v1.feeds` темы и
       пометка `v1.5` (`design.md`, DS-0b.1). Строка в `CHANGELOG.md`.
-- [ ] DS-0b.2. Добор про ИИ (`expand_topic_pool`) — настройка владельца: включён у администратора,
+- [x] DS-0b.2. Добор про ИИ (`expand_topic_pool`) — настройка владельца: включён у администратора,
       выключен у остальных. Роль 5; S; после DS-0b.1. Проверка: у владельца не про ИИ добора нет —
       честный тонкий день.
+
+      Сделано: ключ `account_settings.ai_top_up`, `ContentGenerator.ai_top_up` через `apply_to`, оба
+      места добора (`expand_topic_pool`, `select_topic_pool`), маршрут `POST
+      /api/moderation/source-feeds/ai-top-up` на `admin_auth`, переключатель в карточке «Источники дня»;
+      день v1.5 в лаборатории — без добора (`design.md`, DS-0b.2). Строка в `CHANGELOG.md`.
 
 ## Выкладка
 

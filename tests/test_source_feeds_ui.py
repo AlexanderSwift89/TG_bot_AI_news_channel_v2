@@ -46,6 +46,11 @@ def test_the_card_is_the_administrators_and_belongs_to_one_owner() -> None:
     assert 'role="status"' in hint and 'data-i18n="sourceFeeds.loading"' in hint
     # The overview says why in the card's own status line, not in a static note.
     assert "owner-scope-note" not in body
+    # The top-up of a short day (step DS-0b.2) is the same card's switch.
+    switch = _tag(body, "sourceFeedsAiTopUp")
+    assert switch.startswith("<input") and 'type="checkbox"' in switch
+    assert '<label class="edit-toggle" for="sourceFeedsAiTopUp">' in body
+    assert 'data-i18n="sourceFeeds.aiTopUp"' in body
 
 
 def test_the_card_keys_exist_in_both_languages() -> None:
@@ -55,7 +60,8 @@ def test_the_card_keys_exist_in_both_languages() -> None:
         "sourceFeeds.title", "sourceFeeds.about", "sourceFeeds.field", "sourceFeeds.save",
         "sourceFeeds.reset", "sourceFeeds.loading", "sourceFeeds.loadFailed", "sourceFeeds.hintShared",
         "sourceFeeds.hintCustom", "sourceFeeds.storedError", "sourceFeeds.saved", "sourceFeeds.resetDone",
-        "sourceFeeds.saveFailed", "error.source_feeds_invalid",
+        "sourceFeeds.saveFailed", "error.source_feeds_invalid", "sourceFeeds.aiTopUp", "sourceFeeds.aiTopUpOn",
+        "sourceFeeds.aiTopUpOff", "sourceFeeds.aiTopUpSaved", "sourceFeeds.aiTopUpCleared",
     ):
         assert dictionary.count(f'"{key}"') == 2, key
 
@@ -107,7 +113,8 @@ def _harness(*, is_admin: bool, scope: str, fetch: str, body: str) -> str:
         + body
         + "\n  console.log(JSON.stringify({ ...seen, field: nodes.sourceFeedsInput.value,"
         " invalid: nodes.sourceFeedsInput.attrs['aria-invalid'] || null, hint: nodes.sourceFeedsHint.textContent,"
-        " saveDisabled: nodes.saveSourceFeedsBtn.disabled, resetDisabled: nodes.resetSourceFeedsBtn.disabled }));\n"
+        " saveDisabled: nodes.saveSourceFeedsBtn.disabled, resetDisabled: nodes.resetSourceFeedsBtn.disabled,"
+        " topUpChecked: Boolean(nodes.sourceFeedsAiTopUp.checked), topUpDisabled: nodes.sourceFeedsAiTopUp.disabled }));\n"
         "})();\n"
     )
 
@@ -121,6 +128,8 @@ CARD = {
     "max_feeds": 20,
     "max_url_chars": 500,
     "feeds_error": None,
+    "ai_top_up": False,
+    "ai_top_up_is_custom": False,
 }
 
 
@@ -132,7 +141,56 @@ def test_one_owner_gets_the_card_and_its_list() -> None:
     assert [request["url"] for request in seen["requests"]] == ["/api/moderation/source-feeds"]
     assert seen["field"] == "https://mortgage-news.example/rss"
     assert seen["hint"].startswith("sourceFeeds.hintCustom:")
+    assert seen["hint"].endswith(" sourceFeeds.aiTopUpOff")
     assert seen["saveDisabled"] is False and seen["resetDisabled"] is False
+    assert seen["topUpChecked"] is False and seen["topUpDisabled"] is False
+
+
+def test_the_switch_saves_on_change_and_keeps_the_list_being_typed() -> None:
+    switched = dict(CARD, ai_top_up=True, ai_top_up_is_custom=True)
+    seen = json.loads(
+        fe.run_node(
+            _harness(
+                is_admin=True,
+                scope="acc-42",
+                fetch=f"return options.method === 'POST' ? {json.dumps(switched)} : {json.dumps(CARD)};",
+                body=(
+                    "await loadSourceFeeds();\n"
+                    "bindSourceFeedsControls();\n"
+                    "nodes.sourceFeedsInput.value = 'https://typed.example/rss';\n"
+                    "nodes.sourceFeedsAiTopUp.checked = true;\n"
+                    "await nodes.sourceFeedsAiTopUp.listeners.change();"
+                ),
+            )
+        )
+    )
+
+    (post,) = [request for request in seen["requests"] if request["method"] == "POST"]
+    assert post == {"url": "/api/moderation/source-feeds/ai-top-up", "method": "POST", "body": {"enabled": True}}
+    assert seen["topUpChecked"] is True
+    assert seen["hint"].endswith(" sourceFeeds.aiTopUpOn")
+    assert seen["field"] == "https://typed.example/rss"
+    assert seen["toasts"] == [["success", "sourceFeeds.aiTopUpSaved"]]
+
+
+def test_a_refused_switch_goes_back_to_the_stored_state() -> None:
+    seen = json.loads(
+        fe.run_node(
+            _harness(
+                is_admin=True,
+                scope="acc-42",
+                fetch=f"if (options.method === 'POST') throw new Error('offline'); return {json.dumps(CARD)};",
+                body=(
+                    "await loadSourceFeeds();\n"
+                    "nodes.sourceFeedsAiTopUp.checked = true;\n"
+                    "await saveAiTopUp(true);"
+                ),
+            )
+        )
+    )
+
+    assert seen["topUpChecked"] is False
+    assert [kind for kind, _ in seen["toasts"]] == ["error"]
 
 
 def test_the_overview_and_a_moderator_ask_for_nothing() -> None:
@@ -146,6 +204,7 @@ def test_the_overview_and_a_moderator_ask_for_nothing() -> None:
     assert overview["requests"] == [] and moderator["requests"] == []
     assert overview["hint"] == "owner.singleOnly"
     assert overview["saveDisabled"] is True and moderator["saveDisabled"] is True
+    assert overview["topUpDisabled"] is True and overview["topUpChecked"] is False
     assert overview["field"] == "" and moderator["hint"] == ""
 
 

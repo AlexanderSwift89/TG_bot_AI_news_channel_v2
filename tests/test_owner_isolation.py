@@ -130,7 +130,7 @@ def classify(method: str, path: str) -> str:
 
 def test_every_route_is_classified() -> None:
     """A route with no kind is a route nobody decided about. The service has
-    173; a new one names its kind in the commit that adds it."""
+    174; a new one names its kind in the commit that adds it."""
 
     settings_free_app = _app()
     unclassified = sorted(
@@ -178,10 +178,11 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # 72 with the automation flag of a desk's day, 73 with its budget.
         # 76 with a channel's showcase: read, change, new link (`channel-showcase-v1`).
         # 78 with the feeds of an owner's day, read and replaced by the
-        # administrator through `?owner=` (step DS-0b.1).
-        OWNED: 78,
+        # administrator through `?owner=` (step DS-0b.1); 79 with the switch of
+        # its AI top-up (step DS-0b.2).
+        OWNED: 79,
     }
-    assert sum(counted.values()) == 173
+    assert sum(counted.values()) == 174
 
 
 def test_every_owned_route_carries_a_role_gate() -> None:
@@ -496,6 +497,26 @@ def test_only_the_administrator_lists_an_owners_feeds(owners) -> None:
     # The other moderator's day and the administrator's own are untouched.
     assert owners.service.editorial_for(owners.one.account_id).source_feeds == ()
     assert owners.service.editorial_for(owners.admin.account_id).source_feeds == ()
+
+
+def test_only_the_administrator_switches_an_owners_ai_top_up(owners) -> None:
+    """Step DS-0b.2: a moderator cannot give their own day, or anybody's, the
+    top-up with AI material; the administrator switches it for one owner."""
+
+    for params in ({}, {"owner": owners.one.account_id}, {"owner": owners.two.account_id}):
+        refused = owners.one.client.post(
+            "/api/moderation/source-feeds/ai-top-up", json={"enabled": True}, params=params
+        )
+        assert refused.status_code == 403, params
+    assert owners.service.editorial_for(owners.one.account_id).ai_top_up is False
+
+    switched = owners.admin.client.post(
+        "/api/moderation/source-feeds/ai-top-up", json={"enabled": True}, params={"owner": owners.two.account_id}
+    )
+
+    assert switched.status_code == 200
+    assert owners.service.editorial_for(owners.two.account_id).ai_top_up is True
+    assert owners.service.editorial_for(owners.one.account_id).ai_top_up is False
 
 
 def test_the_feeds_of_an_owner_who_does_not_exist_are_not_found(owners) -> None:

@@ -21,8 +21,9 @@ Whose edition is whose (clarification У-5 of the stage 2 registry):
   publication's (`NEWS_EDITION`).
 
 The domain gate (`AI_DOMAIN_TERMS`) and the top-up «другими материалами про
-ИИ» in `app/content_generation.py` are not phrases of a prompt and stay as
-they are; their switch is step 0b.2 of the plan.
+ИИ» in `app/content_generation.py` are not phrases of a prompt and are not the
+edition's: the top-up is the owner's own switch (`ContentGenerator.ai_top_up`,
+step 0b.2 of the plan), on for the administrator and off for everybody else.
 """
 
 from __future__ import annotations
