@@ -52,6 +52,7 @@ from app.discovery.planner import QueryPlanner
 from app.discovery.policy.freshness import RegisterFreshness
 from app.discovery.policy.gnews import GnewsGuard
 from app.discovery.policy.topic_level import TOPIC_SUSPENDED_DETAIL, TopicLevel, suspended_detail
+from app.discovery.search_client import SearchClient
 from app.discovery.store import open_store
 from app.draft_desk import DraftDesk
 from app.draft_store import DraftStore
@@ -261,6 +262,11 @@ class AINewsService:
         # whenever it exists -- the job's retention reaches the texts an
         # earlier day of v2 left there. `None` without a file and with v2 off.
         self.discovery_store = open_store(settings)
+        # The Search API (step DS-2.6): deferred and synchronous web search and
+        # Wordstat. One client a process, because the quotas are the cloud's:
+        # its limiters and breakers are the process's. The job polls through
+        # it what was paid for, whatever the switches of v2 say.
+        self.search_client = SearchClient(self)
         self.discovery_job = DiscoveryJob(self)
         # The gates of the topic policy on the GNews query of a v1 day
         # (step DS-1.4, decision R-D19), in the mode the operator set.

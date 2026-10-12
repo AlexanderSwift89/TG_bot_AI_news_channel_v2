@@ -166,6 +166,16 @@ class Settings(BaseSettings):
     discovery_yandex_folder_id: str = ""
     discovery_alice_url: str = "https://llm.api.cloud.yandex.net/v1/chat/completions"
     discovery_alice_model: str = "aliceai-llm-flash"
+    # Yandex Search API for Discovery v2 (step DS-2.6, `app/discovery/search_client.py`):
+    # web search, deferred and synchronous, and Wordstat, under the same key and
+    # folder of `signal-desk-discovery` -- one account with the role
+    # `search-api.webSearch.user` beside the AI one, one key with the scope
+    # `yc.search-api.execute` beside the AI ones (R-D37, plan §6). The hosts are
+    # the ones Yandex Cloud's registry of endpoints names for the services
+    # `searchapi` and `operation`; the paths are the proto's and live in the
+    # client. Without the key or the folder nothing is sent (`not_configured`).
+    discovery_search_url: str = "https://searchapi.api.cloud.yandex.net"
+    discovery_operation_url: str = "https://operation.api.cloud.yandex.net"
     gigachat_api_key: str = ""
     # Since 2026-07-17 Sber's target address for every client is api.giga.chat;
     # the old gigachat.devices.sberbank.ru keeps serving earlier connections

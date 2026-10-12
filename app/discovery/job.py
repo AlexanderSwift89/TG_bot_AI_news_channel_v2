@@ -6,8 +6,8 @@ surface dispatch: the network of a turn never waits for a generation, and a
 generation never waits for it. The job is registered whatever the switches of
 v2 say, because three of its duties do not depend on them:
 
-- the polling of operations already paid for -- wave 2 (step 2.6, U-9); a duty
-  the turn calls, which has nothing to do yet;
+- the polling of operations already paid for (step DS-2.6, U-9), through the
+  service's Search API client (`app/discovery/search_client.py`);
 - the synchronisation of the policy registers, while `POLICY_SYNC_ENABLED` is
   on: every mandatory register of I-D11 once a day, a failed one again an hour
   later and then every six hours (`app.discovery.policy.registers`);
@@ -164,11 +164,18 @@ class DiscoveryJob:
 
         return self.service.briefs.reclassify_stale(until=lambda: self.monotonic() >= deadline)
 
-    def poll_paid_operations(self, deadline: float) -> int:
-        """Close the deferred operations already paid for, whatever the switches (step 2.6, U-9).
-        Wave 1 sends none: nothing to poll."""
+    def poll_paid_operations(self, deadline: float) -> dict[str, int]:
+        """Poll the deferred operations already paid for, whatever the switches (step DS-2.6, U-9).
 
-        return 0
+        `AINewsService.search_client` (`app/discovery/search_client.py`): each
+        poll inside `discovery_billing(budget=False)` on the payer of its row;
+        an operation of a topic no longer allowed is closed with its results
+        unread (I-D4); a row a restart left without an id becomes `unknown`
+        and is never sent again (I-D9). While the turn has time, at least one;
+        a turn with nothing due reads no database. Counts by outcome.
+        """
+
+        return self.service.search_client.poll_due(until=lambda: self.monotonic() >= deadline)
 
     def run_retention(self, deadline: float) -> dict[str, int] | None:
         """The retention of the search file and of v2's journals, whatever the switches (step DS-2.1b).
