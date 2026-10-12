@@ -604,6 +604,38 @@ def test_live_is_refused_to_everybody_the_administrator_included(desk) -> None:
     assert [(event["outcome"], event["payload"]["mode"]) for event in refused] == [("denied", "live"), ("denied", "live")]
 
 
+@pytest.mark.xfail(strict=True, reason="DS-4.4a: the route of the mode accepts live once level P stands (step DS-4.4b)")
+@pytest.mark.parametrize("live_enabled", [False, True])
+def test_after_level_p_the_route_stores_live_and_the_effective_mode_keeps_its_rules(
+    settings, sign_in, live_enabled: bool
+) -> None:
+    """The reverse of the test above (R-D27, I-D10): with level P in force the
+    administrator stores `live` for anybody, themselves included, and the
+    effective mode is what plan §2.4 says -- `live` for the administrator, and
+    for anybody else `shadow` until `DISCOVERY_LIVE_ENABLED`."""
+
+    desk = _desk(discovery_service(settings, discovery_live_enabled=live_enabled), sign_in, Voices())
+    modes.store_switch(desk.service, True, by="test")
+
+    for owner in (desk.admin.account_id, desk.one.account_id):
+        response = desk.admin.client.put(f"/api/admin/discovery/modes/{owner}", json={"mode": "live"})
+        assert response.status_code == 200, response.text
+        assert response.json()["live_available"] is True
+        assert modes.read_stored_mode(desk.service, owner) == "live"
+    rows = {row["account_id"]: row for row in desk.admin.client.get("/api/admin/discovery/modes").json()["owners"]}
+
+    assert (rows[desk.admin.account_id]["stored_mode"], rows[desk.admin.account_id]["effective_mode"]) == ("live", "live")
+    assert (rows[desk.one.account_id]["stored_mode"], rows[desk.one.account_id]["effective_mode"]) == (
+        "live", "live" if live_enabled else "shadow",
+    )
+    assert rows[desk.two.account_id]["effective_mode"] == "off"
+    stored = _events(desk.service, "discovery_mode_set")
+    assert [(event["outcome"], event["payload"]) for event in stored] == [
+        ("success", {"mode": "live", "previous": "off"}),
+        ("success", {"mode": "live", "previous": "off"}),
+    ]
+
+
 def test_the_stored_mode_and_the_switch_are_the_administrators(desk) -> None:
     path = f"/api/admin/discovery/modes/{desk.one.account_id}"
     assert desk.one.client.put(path, json={"mode": "shadow"}).status_code == 403
