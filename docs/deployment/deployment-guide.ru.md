@@ -755,7 +755,7 @@ sudo tee /etc/systemd/system/signal-desk-backup.timer >/dev/null <<'UNIT'
 [Unit]
 Description=Run the AI News Desk backup nightly, outside PUBLISH_TIME
 [Timer]
-OnCalendar=*-*-* 02:30:00
+OnCalendar=*-*-* 21:30:00
 Persistent=true
 [Install]
 WantedBy=timers.target
@@ -764,7 +764,11 @@ sudo systemctl daemon-reload && sudo systemctl enable --now signal-desk-backup.t
 systemctl list-timers signal-desk-backup.timer
 ```
 
-Время 02:30 по часам ВМ (UTC → 05:30 МСК) — вне `PUBLISH_TIME` и окна подготовки черновика.
+Время 21:30 по часам ВМ (UTC → 00:30 МСК) — вне `PUBLISH_TIME`, окна подготовки черновика и окна
+прогонов поиска v2 `S…G` (Р-Д45: `VACUUM INTO` базы в 356+ МиБ на доле 0,4 vCPU в 05:30 МСК пришёлся бы
+на отправку и срез прогонов). Таймер, установленный раньше на 02:30, переставляется тем же блоком: два
+`tee` перезаписывают юниты, затем `sudo systemctl daemon-reload && sudo systemctl restart
+signal-desk-backup.timer` и `systemctl list-timers signal-desk-backup.timer` — следующий запуск в 21:30.
 Бэкапы лежат на том же диске, что и база: этого достаточно против ошибки оператора, но не против
 потери диска. Настройте также:
 
