@@ -1396,6 +1396,63 @@ class BriefDesk:
         assert updated is not None
         return updated
 
+    # --- the gates of a plan send a topic back (`07` §1.2) --------------------------------
+
+    def reviewed(self, found: BriefVersion) -> bool:
+        """Whether the administrator approved this version under the policy in force: their look stands for it."""
+
+        return found.approved_by is not None and found.approved_policy_version == self.policy_version
+
+    def hold_for_review(
+        self, owner: str | None, slug: str, number: int, *, actor: str, reasons: Sequence[str] = ()
+    ) -> bool:
+        """Level Q of `07` §1.2: three queries of the version's plan in a row stopped by the gates -- «тема на ручную проверку».
+
+        The version in force goes back to «на одобрении»: nothing goes out on
+        it (gate Q1, I-D4) until the administrator approves it, and their
+        approval under this policy stands -- the next plan of the version is
+        not sent back again (`reviewed`). `reasons` -- the gates' codes of the
+        queries stopped, for the journal; never a query. Whether this call
+        sent it back: a version no longer in force is left as it is.
+        """
+
+        account = self._account(owner)
+        found = self.version(account, slug, number)
+        if found is None or found.state != STATE_ACTIVE or self.reviewed(found):
+            return False
+        now = utc_now_naive().isoformat()
+        with self.db.lock:
+            cursor = self.db.conn.execute(
+                """
+                UPDATE topic_briefs SET state = ?, updated_at = ?, updated_by = ?
+                WHERE account_id = ? AND topic_slug = ? AND version = ? AND state = ?
+                """,
+                (STATE_PENDING, now, actor, account, slug, number, STATE_ACTIVE),
+            )
+            self.db.conn.commit()
+        if cursor.rowcount != 1:
+            return False
+        journal.record_decision(
+            self.db,
+            account_id=account,
+            kind=journal.KIND_QUERY_REVIEW,
+            trigger=journal.TRIGGER_QUERY_GATES,
+            outcome=journal.OUTCOME_HELD,
+            actor=actor,
+            topic_slug=slug,
+            brief_version=number,
+            tier=found.tier,
+            primary_code=found.primary_code,
+            codes=found.codes,
+            comment=", ".join(dict.fromkeys(reasons)) or None,
+            refers_to=journal.latest_verdict_id(self.db, account, slug, number),
+            policy_version=self.policy_version,
+        )
+        if found.level == LEVEL_NICHE:
+            self.service.editorial_by_owner.invalidate(account)
+        logger.warning("topic policy: a version of %s/%s went back to the administrator (query gates)", account, slug)
+        return True
+
     # --- a new policy version (POL-07) ----------------------------------------------------
 
     _STALE = "state IN (?, ?) AND (policy_version IS NULL OR policy_version != ?)"

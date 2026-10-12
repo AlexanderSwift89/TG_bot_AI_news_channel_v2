@@ -449,13 +449,14 @@ class DiscoveryStore:
 
     # --- the pool ------------------------------------------------------------------------
 
-    def put_candidates(
-        self, run_id: str, account_id: str, entries: Iterable[PoolEntry], *, now: datetime | None = None
-    ) -> int:
-        """Write a run's candidates, a new one or a better-known one again; committed. How many."""
+    _CANDIDATE_COLUMNS = (
+        "run_id, account_id, candidate_id, url, url_sha256, host, channel, title, lead, language, published_at, "
+        "date_source, story_id, score, rank, text_status, features_json, flags_json, created_at, updated_at"
+    )
 
-        stamp = (now or utc_now_naive()).isoformat()
-        rows = [
+    @staticmethod
+    def _candidate_rows(run_id: str, account_id: str, entries: Iterable[PoolEntry], stamp: str) -> list[tuple[Any, ...]]:
+        return [
             (
                 run_id, account_id, entry.candidate_id, entry.url, url_digest(entry.url), entry.host, entry.channel,
                 entry.title, entry.lead, entry.language, entry.published_at, entry.date_source, entry.story_id,
@@ -466,14 +467,17 @@ class DiscoveryStore:
             )
             for entry in entries
         ]
+
+    def put_candidates(
+        self, run_id: str, account_id: str, entries: Iterable[PoolEntry], *, now: datetime | None = None
+    ) -> int:
+        """Write a run's candidates, a new one or a better-known one again; committed. How many."""
+
+        rows = self._candidate_rows(run_id, account_id, entries, (now or utc_now_naive()).isoformat())
         with self.lock:
             self._conn.executemany(
-                """
-                INSERT INTO candidates(
-                  run_id, account_id, candidate_id, url, url_sha256, host, channel, title, lead, language,
-                  published_at, date_source, story_id, score, rank, text_status, features_json, flags_json,
-                  created_at, updated_at
-                )
+                f"""
+                INSERT INTO candidates({self._CANDIDATE_COLUMNS})
                 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(run_id, candidate_id) DO UPDATE SET
                   url = excluded.url, url_sha256 = excluded.url_sha256, host = excluded.host,
@@ -488,6 +492,78 @@ class DiscoveryStore:
             )
             self._conn.commit()
         return len(rows)
+
+    def add_candidates(
+        self, run_id: str, account_id: str, entries: Iterable[PoolEntry], *, now: datetime | None = None
+    ) -> int:
+        """Write the run's candidates it does not have yet, leaving the ones it has as they are; committed. How many new.
+
+        A run meets one address again and again -- the same entry of a feed
+        at every poll, a page in two searches -- and what a fetch has learnt of
+        it since must not go back to what it came with (step 2.9).
+        """
+
+        rows = self._candidate_rows(run_id, account_id, entries, (now or utc_now_naive()).isoformat())
+        with self.lock:
+            before = self._conn.total_changes
+            self._conn.executemany(
+                f"INSERT INTO candidates({self._CANDIDATE_COLUMNS}) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(run_id, candidate_id) DO NOTHING",
+                rows,
+            )
+            added = self._conn.total_changes - before
+            self._conn.commit()
+        return added
+
+    def candidates(
+        self,
+        run_id: str,
+        account_id: str,
+        *,
+        statuses: Sequence[str] | None = None,
+        channel: str | None = None,
+        limit: int | None = None,
+    ) -> list[PoolEntry]:
+        """A run's candidates as written, oldest first: those of `statuses` and `channel`, `limit` at most."""
+
+        query = "SELECT * FROM candidates WHERE run_id = ? AND account_id = ?"
+        params: list[Any] = [run_id, account_id]
+        if statuses is not None:
+            query += f" AND text_status IN ({', '.join('?' for _ in statuses)})"
+            params.extend(statuses)
+        if channel is not None:
+            query += " AND channel = ?"
+            params.append(channel)
+        query += " ORDER BY id"
+        if limit is not None:
+            query += " LIMIT ?"
+            params.append(limit)
+        with self.lock:
+            rows = self._conn.execute(query, tuple(params)).fetchall()
+        return [PoolEntry.from_row(row) for row in rows]
+
+    def candidate_count(self, run_id: str, account_id: str) -> int:
+        """How many candidates the run has."""
+
+        with self.lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM candidates WHERE run_id = ? AND account_id = ?", (run_id, account_id)
+            ).fetchone()
+        return int(row[0])
+
+    def drop_candidate(self, run_id: str, candidate_id: str) -> int:
+        """One candidate out of its run -- its page was refused by a gate of the policy on the way; committed. How many."""
+
+        with self.lock:
+            dropped = int(
+                self._conn.execute(
+                    "DELETE FROM candidates WHERE run_id = ? AND candidate_id = ?", (run_id, candidate_id)
+                ).rowcount
+                or 0
+            )
+            self._conn.commit()
+        return dropped
 
     def ranked(self, run_id: str, account_id: str) -> list[PoolEntry]:
         """The pool of a run as written: its ranked candidates, in their order. No check of the run."""

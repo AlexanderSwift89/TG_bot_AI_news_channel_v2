@@ -642,6 +642,54 @@ def test_a_query_a_gate_stops_goes_no_further_than_the_journal(plan_service, own
     assert plan.summary()["blocked"] == 1
 
 
+STOPPED_IN_A_ROW = (
+    "скачать книгу вымышленного союза",
+    "скачать статьи вымышленного союза",
+    "скачать обращение вымышленного союза",
+    "скачать листовку вымышленного союза",
+)
+
+
+def test_three_queries_in_a_row_stopped_send_the_topic_to_the_administrator(plan_service, owner) -> None:
+    """`07` §1.2: «три снятых подряд → тема на ручную проверку» -- in the order the queries are gated, a run's plan
+    and a catalogue's alike; the version goes back to «на одобрении», the plan is refused, the stopped queries
+    are journaled; the administrator's approval stands, and a query passing between two refusals breaks the row."""
+
+    _registered(plan_service)
+    in_force(plan_service, owner)
+    apart = plan_answer(
+        query(STOPPED_IN_A_ROW[0]), query(STOPPED_IN_A_ROW[1]), GOOD_QUERIES[0], query(STOPPED_IN_A_ROW[2]),
+        query(STOPPED_IN_A_ROW[3]), *GOOD_QUERIES[1:],
+    )
+    plan = planner(plan_service, answering(apart)).plan(owner, SLUG, actor="test")
+    assert (plan.blocked_in_a_row, len(plan.blocked), plan.summary()["blocked_in_a_row"]) == (2, 4, 2)
+    assert plan_service.briefs.version(owner, SLUG, 1).state == "active"
+
+    in_a_row = plan_answer(*(query(text) for text in STOPPED_IN_A_ROW[:3]), *GOOD_QUERIES)
+    with pytest.raises(PlanRefused) as held:
+        planner(plan_service, answering(in_a_row)).plan(owner, SLUG, actor="test", purpose=PURPOSE_CATALOG)
+
+    assert held.value.code == "held_for_review"
+    version = plan_service.briefs.version(owner, SLUG, 1)
+    assert version.state == "pending_approval" and plan_service.briefs.query_basis(owner, SLUG) is None
+    [decision] = [row for row in _journal_decisions(plan_service) if row["kind"] == "query_review"]
+    assert (decision["outcome"], decision["trigger"], decision["actor"], decision["brief_version"]) == (
+        "held_for_review", "query_gates", "test", 1,
+    )
+    assert decision["comment"] == "Q3a:material_near_name"
+    stopped = [row["query_text"] for row in _journal(plan_service, "search_deferred")]
+    assert stopped[-3:] == list(STOPPED_IN_A_ROW[:3])
+
+    plan_service.briefs.decide(owner, SLUG, 1, decision="approve", actor="admin:test")
+    again = planner(plan_service, answering(in_a_row)).plan(owner, SLUG, actor="test")
+    assert again.blocked_in_a_row == 3 and len(again.queries) == 12
+    assert plan_service.briefs.version(owner, SLUG, 1).state == "active"
+
+
+def _journal_decisions(service: AINewsService) -> list[dict[str, Any]]:
+    return [dict(row) for row in service.db.conn.execute("SELECT * FROM policy_decisions ORDER BY id").fetchall()]
+
+
 def test_a_site_a_register_or_the_platforms_exclude_is_stopped(plan_service, owner) -> None:
     """Q3(c): a register excluded the person's site after the brief was saved; a platform is never a source."""
 

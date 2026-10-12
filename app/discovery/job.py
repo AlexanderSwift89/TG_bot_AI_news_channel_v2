@@ -14,18 +14,21 @@ v2 say, because three of its duties do not depend on them:
 - the retention of the search file and of the journals v2 keeps in the main
   database, once an hour (`app.discovery.retention`, step DS-2.1b).
 
-The work of v2 itself -- cutoffs, submissions, polls, fetches, the catalogue --
-comes first in a turn and only for owners whose effective mode is not `off`
-(step 2.9). In wave 1 there is one piece of it: after a new policy version,
-the versions of briefs go through level T again (POL-07, step DS-1.6). The
-catalogue of the topics' sources (step DS-2.8) is a step of its own, after the
-poll of what was paid for and before the registers -- priority 5 of plan §2.4.
+The work of v2 itself goes only for owners whose effective mode is not `off`,
+in the priorities of plan §2.4: the cutoffs of the runs (1), their claims and
+batches of queries (2), the poll of what was paid for (3, a duty above), the
+fetches of the runs -- results, feeds, pages, owner after owner (4; the runs:
+`app/discovery/runs.py`, step DS-2.9), the reclassification of the briefs
+after a new policy version (POL-07, step DS-1.6), the catalogue of the topics'
+sources (5, step DS-2.8), the registers (6) and the retention (7).
 
 A turn has a time budget (`TURN_BUDGET_SECONDS`). What does not fit continues
-on the next turn: the registers are read one by one while the budget lasts, at
-least one per turn, so a slow source never delays the cutoff of a run in wave 2
-by more than one fetch (risk R15). A register that fails does not stop the
-others, and a step that fails does not stop the next.
+on the next turn: the fetches stop while a whole fetch no longer fits, the
+registers are read one by one while the budget lasts, at least one per turn,
+so a slow source delays the next turn by one fetch at most -- and the next
+turn begins with the cutoffs, so no owner's catalogue, fetches, registers or
+retention move another owner's cutoff (risk R15). A register that fails does
+not stop the others, and a step that fails does not stop the next.
 
 Failures of the outside -- a source that is down, a page that changed, a list
 the guard refused -- are expected: a `WARNING` in the log and a code in
@@ -62,8 +65,11 @@ logger = logging.getLogger(__name__)
 # registers stop being started once it is spent.
 TURN_BUDGET_SECONDS = 20.0
 
-STEP_V2 = "v2"
+STEP_CUTOFF = "cutoff"
+STEP_SUBMIT = "submit"
 STEP_PAID_POLL = "paid_poll"
+STEP_FETCH = "fetch"
+STEP_V2 = "v2"
 STEP_CATALOG = "catalog"
 STEP_REGISTERS = "registers"
 STEP_RETENTION = "retention"
@@ -176,8 +182,11 @@ class DiscoveryJob:
         self._defects = []
         report: dict[str, object] = {}
         steps = (
-            (STEP_V2, self.run_v2),
+            (STEP_CUTOFF, self.run_cutoffs),
+            (STEP_SUBMIT, self.run_submissions),
             (STEP_PAID_POLL, self.poll_paid_operations),
+            (STEP_FETCH, self.run_fetches),
+            (STEP_V2, self.run_v2),
             (STEP_CATALOG, self.run_catalog),
             (STEP_REGISTERS, self.sync_registers),
             (STEP_RETENTION, self.run_retention),
@@ -194,11 +203,25 @@ class DiscoveryJob:
 
     # --- the duties of wave 2 --------------------------------------------------------------
 
+    def run_cutoffs(self, deadline: float) -> dict[str, int]:
+        """Priority 1 (plan §2.4): every run whose cutoff has come, cut into its pool (`DayRuns.cutoffs`, step 2.9)."""
+
+        return self.service.runs.cutoffs(deadline)
+
+    def run_submissions(self, deadline: float) -> dict[str, int]:
+        """Priority 2: today's runs of the owners of v2 claimed, their batches of queries sent at their moments."""
+
+        return self.service.runs.submissions(deadline)
+
+    def run_fetches(self, deadline: float) -> dict[str, int]:
+        """Priority 4, after the poll of what was paid for: the runs' results, feeds and pages, owner after owner."""
+
+        return self.service.runs.fetches(deadline)
+
     def run_v2(self, deadline: float) -> int:
-        """Cutoffs, submissions, polls, fetches and the catalogue of the owners whose effective
-        mode is not `off` (step 2.9). Wave 1 has no runs; its one piece of v2 is POL-07: the
-        versions of briefs classified under an older policy go through level T again, the
-        platform paying, while the turn lasts (`BriefDesk.reclassify_stale`, step DS-1.6)."""
+        """POL-07: the versions of briefs classified under an older policy go through level T
+        again, the platform paying, while the turn lasts (`BriefDesk.reclassify_stale`, step
+        DS-1.6) -- after the runs' work of the turn, before the catalogue."""
 
         return self.service.briefs.reclassify_stale(until=lambda: self.monotonic() >= deadline)
 

@@ -56,6 +56,20 @@ client gates it again at its entry, as the plan's step 2.6 requires, and its
 row carries the plan's origin and kind beside the gates' answer. Its own
 `gates` stay in the plan as the trace of the planning.
 
+**Three in a row** (`07` §1.2, «три снятых подряд → тема на ручную
+проверку»; step DS-2.9). The rule lives here, where the queries are gated in
+the order they are offered -- the model's, then the templates', then the
+`site:` ones -- so «in a row» is exact: three gate refusals with no query
+passing between them (a query skipped for its language, an exclusion or its
+length is no gate's answer and neither breaks nor extends the run). Every plan
+goes through here -- a run's and a catalogue's alike --, which a run reading
+`QueryPlan.blocked` afterwards could not say: the codes there have lost their
+order among the queries that passed. The version in force then goes back to
+the administrator (`BriefDesk.hold_for_review`) and the plan is refused
+(`PlanRefused`, `held_for_review`): nothing of it goes out. A version the
+administrator approved under the policy in force is not sent back again: the
+stopped queries still never leave, and the rest of the plan goes.
+
 **The template path** (`06` L2.4) -- no model, nothing paid, the same every
 time: the labels, each aspect with the first place of the geography, the five
 main entities with the place (a place with the first aspect: a city alone is
@@ -229,6 +243,9 @@ _REMEMBERED_FAILURES = (REASON_INVALID_ANSWER, REASON_PROVIDER_REFUSED)
 # Why nothing was planned (`PlanRefused.code`).
 REFUSED_NOT_ALLOWED = "topic_not_allowed"
 REFUSED_STALE_VERSION = "stale_brief_version"
+REFUSED_HELD_FOR_REVIEW = "held_for_review"
+# `07` §1.2: this many queries of a plan in a row stopped by the gates send its topic to the administrator.
+REVIEW_AFTER_BLOCKED = 3
 
 # The kinds of a query that are capped inside a model's answer (`06` L2.3).
 _KIND_CAPS = {"headline": 4, "wordstat": 3}
@@ -1137,6 +1154,8 @@ class QueryPlan:
     wordstat_calls: int
     notes: tuple[str, ...]
     prompt: str | None
+    # The longest run of queries the gates stopped one after another (`07` §1.2).
+    blocked_in_a_row: int = 0
 
     def search_scope(self) -> SearchScope:
         """Whose search the plan is, for the search client: the owner, the topic at the plan's versions, the purpose, the run.
@@ -1178,6 +1197,7 @@ class QueryPlan:
             "site_queries": len(self.site_queries),
             "languages": languages,
             "blocked": len(self.blocked),
+            "blocked_in_a_row": self.blocked_in_a_row,
             "uncovered": len(self.uncovered),
             "wordstat_calls": self.wordstat_calls,
         }
@@ -1322,6 +1342,11 @@ class QueryPlanner:
             assembly.offer(candidate, limit=size, order=order)
         for candidate in site_candidates(view, model):
             assembly.offer(candidate, limit=view.site_max, site=True)
+        if assembly.longest_streak >= REVIEW_AFTER_BLOCKED and not self.service.briefs.reviewed(basis):
+            # `07` §1.2: the stopped queries are journaled already; nothing of
+            # the plan leaves, and the topic waits for the administrator.
+            self.service.briefs.hold_for_review(account, topic_slug, basis.version, actor=actor, reasons=assembly.blocked)
+            raise PlanRefused(REFUSED_HELD_FOR_REVIEW)
         queries = assembly.plain()
         notes = [*built.notes, *(built.answer.notes if built.answer is not None else ()), *assembly.notes]
         if len(queries) < MIN_SIZE:
@@ -1347,6 +1372,7 @@ class QueryPlanner:
             wordstat_calls=built.wordstat_calls,
             notes=tuple(dict.fromkeys(notes)),
             prompt=f"{QUERY_PLAN.name} v{QUERY_PLAN.version}" if built.answer is not None else None,
+            blocked_in_a_row=assembly.longest_streak,
         )
         # Codes and numbers only: the queries are the journal's, the brief nobody's.
         logger.info(
@@ -1552,6 +1578,10 @@ class _Assembly:
         self.blocked: list[str] = []
         self.notes: list[str] = []
         self._seen: set[tuple[str, str, str]] = set()
+        # The gates' refusals one after another, in the order the queries are
+        # offered, and the longest such run (`07` §1.2).
+        self._streak = 0
+        self.longest_streak = 0
 
     @property
     def count(self) -> int:
@@ -1589,11 +1619,14 @@ class _Assembly:
             # it was refused, as it would have gone (`07` §5.4) -- the way a
             # plan goes out, the deferred search; the client never sees it.
             self.blocked.append("+".join(f"{gate.gate}:{gate.reason}" for gate in decision.blocking))
+            self._streak += 1
+            self.longest_streak = max(self.longest_streak, self._streak)
             self.planner._journal(
                 self.view, purpose=self.purpose, run_id=self.run_id, channel=CHANNEL_SEARCH_DEFERRED,
                 query_text=query, params=params, gates=decision.journal(), outcome=OUTCOME_BLOCKED,
             )
             return False
+        self._streak = 0
         planned = PlannedQuery(
             id=f"s{len(self.site_queries) + 1:02d}" if site else "",
             text=candidate.text,

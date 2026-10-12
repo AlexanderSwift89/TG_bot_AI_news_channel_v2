@@ -352,50 +352,80 @@ def test_the_platforms_day_stops_at_its_ceiling(service: AINewsService) -> None:
             pass
 
 
-def _run(service: AINewsService, run_id: str, owner: str, payer: str) -> None:
+def _run(service: AINewsService, run_id: str, owner: str, payer: str, mode: str = "shadow") -> None:
+    """A run as its claim writes it: the mode and the payer of the owner's effective mode then (ADR-D02 item 4)."""
+
     service.db.conn.execute(
         "INSERT INTO discovery_runs(run_id, account_id, payer_account_id, mode, post_date, topic_slug, "
         "brief_version, policy_version, state, created_at, updated_at) "
-        "VALUES(?, ?, ?, 'live', '2026-10-13', ?, 1, 1, 'collecting', ?, ?)",
-        (run_id, owner, payer, run_id, NOW.isoformat(), NOW.isoformat()),
+        "VALUES(?, ?, ?, ?, '2026-10-13', ?, 1, 1, 'collecting', ?, ?)",
+        (run_id, owner, payer, mode, run_id, NOW.isoformat(), NOW.isoformat()),
     )
     service.db.conn.commit()
 
 
-def test_a_run_stops_at_its_ceiling_and_its_catalogue_is_counted_apart(service: AINewsService) -> None:
+def test_a_shadow_run_stops_at_its_ceiling_and_its_catalogue_is_counted_apart(service: AINewsService) -> None:
     _rate(service)
-    moderator = f"acct-{uuid.uuid4().hex[:8]}"
-    _run(service, "run-1", moderator, moderator)
+    admin = service.admin_account_id
+    _run(service, "run-1", "acct-moderator", admin)
     ceiling = limits.Limits(daily=dict(DEFAULT_DAILY), run_cap_rub_micros=1_000_000)
 
-    _ledger(service, account=moderator, owner_kind="discovery_run", owner_id="run-1", units=30)
+    _ledger(service, account=admin, owner_kind="discovery_run", owner_id="run-1", units=30)
     # A catalogue built the same day bills its own owner kind: not the run's cost (R-D26).
-    _ledger(service, account=moderator, owner_kind="discovery_catalog", owner_id="mortgage", units=500)
+    _ledger(service, account=admin, owner_kind="discovery_catalog", owner_id="mortgage", units=500)
     spent = _cost(service, "discovery_run", "run-1")
     assert spent < 1_000_000
-    assert limits.check_run_caps(service, run_id="run-1", payer=moderator, limits=ceiling) == spent
+    assert limits.check_run_caps(service, run_id="run-1", limits=ceiling) == spent
     snapshot = service.db.conn.execute("SELECT cost_rub_micros FROM discovery_runs WHERE run_id = 'run-1'")
     assert snapshot.fetchone()[0] == spent
 
     # Ten more: past 1 ₽ in either window.
-    _ledger(service, account=moderator, owner_kind="discovery_run", owner_id="run-1", units=10)
+    _ledger(service, account=admin, owner_kind="discovery_run", owner_id="run-1", units=10)
     with pytest.raises(RunCapReached) as reached:
-        limits.check_run_caps(service, run_id="run-1", payer=moderator, limits=ceiling)
+        limits.check_run_caps(service, run_id="run-1", limits=ceiling)
     assert reached.value.code == limits.CAP_RUN
+
+
+def test_a_live_run_has_no_ceiling_of_its_own_but_its_owners_month(service: AINewsService) -> None:
+    """Clarification U-14: the 15 ₽ of R-D26 bound the shadow, which the
+    platform pays for without a monthly limit; a run in `live` is bounded by
+    its owner's month, checked at its claim -- past the shadow's ceiling it
+    goes on, and its cost is still the run's snapshot."""
+
+    _rate(service)
+    moderator = f"acct-{uuid.uuid4().hex[:8]}"
+    _run(service, "run-live", moderator, moderator, mode="live")
+    ceiling = limits.Limits(daily=dict(DEFAULT_DAILY), run_cap_rub_micros=1_000_000)
+
+    _ledger(service, account=moderator, owner_kind="discovery_run", owner_id="run-live", units=200)
+    spent = _cost(service, "discovery_run", "run-live")
+    assert spent > 1_000_000
+
+    assert limits.check_run_caps(service, run_id="run-live", limits=ceiling) == spent
+    snapshot = service.db.conn.execute("SELECT cost_rub_micros FROM discovery_runs WHERE run_id = 'run-live'")
+    assert snapshot.fetchone()[0] == spent
+    # The same cost stops the same run in the shadow.
+    _run(service, "run-twin", moderator, service.admin_account_id)
+    _ledger(service, account=service.admin_account_id, owner_kind="discovery_run", owner_id="run-twin", units=200)
+    with pytest.raises(RunCapReached) as reached:
+        limits.check_run_caps(service, run_id="run-twin", limits=ceiling)
+    assert reached.value.code == limits.CAP_RUN
+    with pytest.raises(LookupError):
+        limits.check_run_caps(service, run_id="run-unknown")
 
 
 def test_a_shadow_run_also_stops_at_the_platforms_ceiling(service: AINewsService) -> None:
     admin = service.admin_account_id
     _run(service, "run-shadow", "acct-moderator", admin)
     with pytest.raises(RunCapReached) as reached:
-        limits.check_run_caps(service, run_id="run-shadow", payer=admin)
+        limits.check_run_caps(service, run_id="run-shadow")
     assert reached.value.code == limits.CAP_FX_MISSING
 
     _rate(service)
     limits.store_platform_cap(service.db, "0.5", by="test")
     _ledger(service, account=admin, owner_kind="discovery_run", owner_id="run-other", units=30)
     with pytest.raises(RunCapReached) as reached:
-        limits.check_run_caps(service, run_id="run-shadow", payer=admin)
+        limits.check_run_caps(service, run_id="run-shadow")
     assert reached.value.code == limits.CAP_PLATFORM
 
 

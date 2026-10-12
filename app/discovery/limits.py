@@ -24,12 +24,16 @@ reached the provider -- no connection was made, nothing was sent. A request
 the provider may have received keeps it, the `unknown` operation of a
 restart among them (I-D9): it may have been paid for.
 
-**Money ceilings** (R-D26, I-D3). A run may cost `run_cap_rub`, 15 ₽ by
-default -- its rows of owner kind `discovery_run` in the ledger, in roubles
--- and `check_run_caps` is asked before each paid step of a run, since the
-steps run with `budget=False` once the month was checked at the claim. The
-platform -- the administrator's account, which pays for the shadow and for
-the briefs of existing topics and has no monthly limit -- may spend
+**Money ceilings** (R-D26, I-D3). A run of the shadow may cost `run_cap_rub`,
+15 ₽ by default -- its rows of owner kind `discovery_run` in the ledger, in
+roubles -- and `check_run_caps` is asked before each paid step of a run, since
+the steps run with `budget=False` once the month was checked at the claim. The
+ceiling is the shadow's alone (clarification U-14): the platform pays for a
+shadow and has no monthly limit, so the ceiling is what bounds it; a run in
+`live` is bounded by its owner's monthly budget, checked at its claim, and
+overspends it by one run at most (ADR-003 §5). The mode is the one the run was
+claimed in, read from its row. The platform -- the administrator's account,
+which pays for the shadow and for the briefs of existing topics -- may spend
 `runtime_settings.discovery_platform_cap` a local day on v2, 300 ₽ by
 default: every paid context of `app/discovery/*` that checks the budget and
 bills the platform asks `ensure_platform_cap` first (`app/discovery/paid.py`),
@@ -55,6 +59,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.budget import BUDGET_FX_SETTING_KEY, BudgetExhausted, parse_fx, rub_micros_from_text, to_rub
 from app.db import Database
+from app.discovery.modes import MODE_LIVE
 from app.time_utils import local_date_from_utc, utc_now_naive
 from app.usage_pricing import format_micros
 
@@ -487,21 +492,32 @@ def check_run_caps(
     service: AINewsService,
     *,
     run_id: str,
-    payer: str | None,
     now: datetime | None = None,
     limits: Limits | None = None,
 ) -> int:
-    """Before each paid step of a run: its ceiling, and the platform's when the platform pays. Its cost so far.
+    """Before each paid step of a run: the shadow's ceiling, and the platform's when the platform pays. Its cost so far.
+
+    The mode and the payer are the run's own, fixed at its claim
+    (`discovery_runs`, ADR-D02 item 4): a run of the shadow stops at
+    `run_cap_rub`; a run in `live` has no ceiling of its own -- its owner's
+    month was checked at the claim (clarification U-14). The platform's
+    ceiling of the day is asked whenever the platform pays; until step 4.4b
+    no `live` run exists (`live_not_available`), and the platform pays for
+    the shadow alone (clarification U-15).
 
     `RunCapReached` with a code for the run's trace; the rest of the run's
     paid steps do not start and the pool is made of what there is. The cost,
     in micro-roubles, is also the run's snapshot `cost_rub_micros` (ADR-D02
     item 5). A cost in a currency without a rate cannot be measured against
-    a ceiling in roubles, and counts as the ceiling reached.
+    a ceiling in roubles, and counts as the ceiling reached in the shadow.
+    `LookupError` for a run the main database does not have.
     """
 
     db = service.db
-    ceiling = (limits if limits is not None else load_limits(db)).run_cap_rub_micros
+    with db.lock:
+        row = db.conn.execute("SELECT mode, payer_account_id FROM discovery_runs WHERE run_id = ?", (run_id,)).fetchone()
+    if row is None:
+        raise LookupError("run not found")
     spent, unconverted = to_rub(run_spend(db, run_id), _fx(db))
     if not unconverted:
         with db.lock:
@@ -510,12 +526,14 @@ def check_run_caps(
                 (spent, (now or utc_now_naive()).isoformat(), run_id),
             )
             db.conn.commit()
-    if unconverted or spent >= ceiling:
-        unmeasured = " and a cost in another currency without a rate" if unconverted else ""
-        raise RunCapReached(
-            CAP_RUN, f"run cap reached: {format_micros(spent)} of {format_micros(ceiling)} RUB{unmeasured}"
-        )
-    if payer is not None and payer == service.admin_account_id:
+    if row["mode"] != MODE_LIVE:
+        ceiling = (limits if limits is not None else load_limits(db)).run_cap_rub_micros
+        if unconverted or spent >= ceiling:
+            unmeasured = " and a cost in another currency without a rate" if unconverted else ""
+            raise RunCapReached(
+                CAP_RUN, f"run cap reached: {format_micros(spent)} of {format_micros(ceiling)} RUB{unmeasured}"
+            )
+    if row["payer_account_id"] == service.admin_account_id:
         refusal = _platform_refusal(service, now)
         if refusal is not None:
             raise RunCapReached(*refusal)

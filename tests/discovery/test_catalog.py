@@ -766,14 +766,21 @@ def test_the_view_tells_the_window_how_the_catalogue_stands(world: World) -> Non
 
 
 def test_the_job_runs_the_catalogue_after_what_was_paid_for_and_before_the_registers(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Plan §2.4: the runs' cutoffs, claims and batches, the poll of what was paid for, the runs' fetches
+    and POL-07 come first; the catalogue is priority 5, before the registers and the retention."""
+
     job = world.service.discovery_job
     calls: list[str] = []
-    for name in ("run_v2", "poll_paid_operations", "run_catalog", "sync_registers", "run_retention"):
+    steps = (
+        "run_cutoffs", "run_submissions", "poll_paid_operations", "run_fetches", "run_v2", "run_catalog",
+        "sync_registers", "run_retention",
+    )
+    for name in steps:
         monkeypatch.setattr(job, name, lambda deadline, name=name: calls.append(name))
 
     job.run_turn()
 
-    assert calls == ["run_v2", "poll_paid_operations", "run_catalog", "sync_registers", "run_retention"]
+    assert calls == list(steps)
 
 
 def test_one_owners_failure_does_not_stop_the_others(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

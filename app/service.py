@@ -53,6 +53,7 @@ from app.discovery.planner import ClientWordstat, QueryPlanner
 from app.discovery.policy.freshness import RegisterFreshness
 from app.discovery.policy.gnews import GnewsGuard
 from app.discovery.policy.topic_level import TOPIC_SUSPENDED_DETAIL, TopicLevel, suspended_detail
+from app.discovery.runs import DayRuns
 from app.discovery.search_client import SearchClient
 from app.discovery.store import open_store
 from app.draft_desk import DraftDesk
@@ -294,6 +295,11 @@ class AINewsService:
         # by the `discovery` job one fetch at a time, kept by their owners --
         # «Добавить свой», «Не подходит», «Исключить сайт», a rebuild at its price.
         self.source_catalog = CatalogDesk(self)
+        # The runs of the owners' days (step DS-2.9): claimed with their payer,
+        # their queries sent before the draft's window, what they find kept in
+        # the search file and cut into a pool ten minutes before the draft. The
+        # tick does not read the pool yet (step 3.6b).
+        self.runs = DayRuns(self)
         # Covers: the bytes, their binding to a draft or a digest, the history.
         self.covers = CoverStore(settings, db, generator, default_topic=self.resolve_topic_for_date)
         # The Sunday digest: built from the week's public posts, moderated, edited.
