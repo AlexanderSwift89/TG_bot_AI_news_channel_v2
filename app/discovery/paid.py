@@ -28,16 +28,22 @@ second), so the guard belongs to this way in alone.
   of its own, so its guard would pass while the thread that queued the task
   holds one and waits for the result: the network would go out under that
   lock, or wait for `db.lock` for ever.
+- `free_pool` and `submit_free` are the same queue for the free work of
+  `app/discovery` -- the extraction of pages, step DS-2.4, at most four
+  threads (decision R-D38). A free task spends nothing, so it carries no
+  context at all: it runs in an empty one, where a paid call finds no context
+  to bill and `require_billing` refuses it. The guard is the same, asked on
+  the thread that queues.
 
 The guard reads a lock two ways. The decorators count their depth in
-`app.db.lock_state`; a plain `with` counts nothing -- the surface adaptation
-takes the generator lock exactly that way (`_adapt_call`) -- so the lock
-objects are asked too. Both are re-entrant locks, and an `RLock` knows which
-thread holds it. Asking the objects takes the service; before any context is
-open, `submit_in_context` has none and reads the depths alone. The search
-file's lock (ADR-D03) is a third lock the network never goes under, and it
-counts its own holds in `lock_state` however it was taken, so the guard sees
-it with or without a service.
+`app.db.lock_state`, and so do the locks of the two database files, however
+they are taken (`app.db.DatabaseLock`, `StoreLock`, ADR-D03); a plain `with`
+of the generator's lock counts nothing -- the surface adaptation takes it
+exactly that way (`_adapt_call`) -- so the lock objects are asked too. Both
+service locks are re-entrant, and an `RLock` knows which thread holds it.
+Asking the objects takes the service; before any context is open,
+`submit_in_context` and `submit_free` have none and read the counts alone: a
+plain `with generation_lock` is the one hold they cannot see then.
 
 What no guard at the queue can see is a lock taken after the task was queued,
 and the wait for the task under it. For `db.lock` the price list ends it: a
@@ -46,14 +52,14 @@ paid call waits `PRICE_LIST_WAIT_SECONDS` for the lock and then refuses.
 `tests/test_owner_billing.py` holds the paid modules to the first statement,
 the free ones to importing no paid client, every module of `app/discovery`
 that reaches the network to one of the two lists, and every task there to
-`submit_in_context`.
+this module's queue.
 """
 
 from __future__ import annotations
 
 import contextvars
 from collections.abc import Callable, Iterator
-from concurrent.futures import Executor, Future
+from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -118,14 +124,16 @@ def _held_by_this_thread(lock: object) -> bool:
 def _held_locks(service: AINewsService | None) -> list[str]:
     """The service locks the calling thread holds, by name.
 
-    The search file's lock (`app/discovery/store.py`, ADR-D03) counts its own
-    holds per thread, whoever's store it is: no service is needed to see it.
+    The locks of the two files (`app.db.DatabaseLock`, the search file's
+    `StoreLock`, ADR-D03) count their own holds per thread, a plain `with`
+    included: no service is needed to see them.
     """
 
     db_lock = getattr(getattr(service, "db", None), "lock", None)
     generator_lock = getattr(service, "generation_lock", None)
     held = []
-    if getattr(lock_state, "db_depth", 0) > 0 or _held_by_this_thread(db_lock):
+    db_counted = getattr(lock_state, "db_depth", 0) > 0 or getattr(lock_state, "db_holds", 0) > 0
+    if db_counted or _held_by_this_thread(db_lock):
         held.append("db.lock")
     if getattr(lock_state, "gen_depth", 0) > 0 or _held_by_this_thread(generator_lock):
         held.append("generation_lock")
@@ -269,3 +277,30 @@ def submit_in_context(executor: Executor, fn: Callable[..., T], /, *args: Any, *
 
     _refuse_under_locks("submit_in_context", getattr(_open.get(), "service", None))
     return executor.submit(contextvars.copy_context().run, fn, *args, **kwargs)
+
+
+def free_pool(workers: int, *, name: str) -> ThreadPoolExecutor:
+    """A pool of at most `workers` threads for the free work of `app/discovery`: queue to it with `submit_free`.
+
+    Made here because a pool is made nowhere else in `app` (the inventory of
+    `tests/test_owner_billing.py`): a pool of a module of its own would be a
+    queue past the guard.
+    """
+
+    if workers < 1:
+        raise ValueError(f"a pool has at least one thread, got {workers}")
+    return ThreadPoolExecutor(max_workers=workers, thread_name_prefix=name)
+
+
+def submit_free(executor: Executor, fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> Future[T]:
+    """`executor.submit(fn, ...)` for a task that spends nothing: never from under a lock, and in an empty context.
+
+    The guard of `submit_in_context`, on this thread, for the same reason: the
+    pool thread holds no lock of its own while this one may hold one and wait.
+    No context goes with the task -- not the paid one, not the account on the
+    bill: a free task that reached a paid client by mistake would find no
+    context open, and `require_billing` refuses it before the request.
+    """
+
+    _refuse_under_locks("submit_free", getattr(_open.get(), "service", None))
+    return executor.submit(contextvars.Context().run, fn, *args, **kwargs)

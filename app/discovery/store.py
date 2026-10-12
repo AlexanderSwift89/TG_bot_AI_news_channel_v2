@@ -57,6 +57,7 @@ import hashlib
 import json
 import logging
 import sqlite3
+import zlib
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -76,18 +77,24 @@ MEMORY = ":memory:"
 
 # How long each kind of row lives (plan §2.3). The texts' clock is the
 # decision on the last draft that refers to them plus 72 hours, which the
-# desk writes into `texts.keep_until`, and seven days from the fetch whatever
-# happens (R-D7); a vector's -- three days for a candidate's, thirty for a
-# selected one's -- is written by the step that stores it, into
+# desk writes into `texts.keep_until` (`hold_texts`), and seven days from the
+# fetch whatever happens (R-D7); a vector's -- three days for a candidate's,
+# thirty for a selected one's -- is written by the step that stores it, into
 # `embeddings.keep_until`, as `robots.txt`'s day is into `expires_at`.
 CANDIDATE_DAYS = 14
 STORY_DAYS = 14
 FETCH_LOG_DAYS = 14
 TEXT_MAX_DAYS = 7
+TEXT_HOLD = timedelta(hours=72)
 FEED_CACHE_DAYS = 7
 # The lead a candidate keeps is the input of its vector and the pool's
 # promise of decision R-D29: at most 600 characters, for fourteen days.
 LEAD_MAX_CHARS = 600
+# The longest text kept. A news article is a few thousand characters; what
+# the extractor brings past this is a page of something else, and is cut.
+TEXT_MAX_CHARS = 200_000
+# UTF-8 spends at most four bytes on a character: the most a kept text inflates to.
+_UTF8_MAX = 4
 
 # The states of a run, in the main database, under which its pool may be read.
 POOL_STATES = ("ready", "partial")
@@ -285,10 +292,31 @@ class RobotsEntry:
     expires_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class TextRef:
+    """A kept text: its key in `texts` and the size and hash it is read back against (`99` §8).
+
+    What a candidate keeps of its text (step 2.9) and what a draft refers to:
+    `read_text` hands back exactly this text or nothing -- never another one
+    the same address answered later that day.
+    """
+
+    url_sha256: str
+    fetched_on: str
+    chars: int
+    text_sha256: str
+
+
 def url_digest(url: str) -> str:
     """sha256 of an address as fetched: the key of the shared caches."""
 
     return hashlib.sha256(url.encode("utf-8")).hexdigest()
+
+
+def text_digest(text: str) -> str:
+    """sha256 of a text as kept, its UTF-8."""
+
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _connect(target: str, *, uri: bool = False) -> sqlite3.Connection:
@@ -477,6 +505,125 @@ class DiscoveryStore:
             )
             self._conn.commit()
 
+    # --- the texts (step 2.4, R-D7) --------------------------------------------------------
+
+    def put_text(self, url_sha256: str, text: str, *, fetched_at: datetime) -> TextRef:
+        """Keep the full text of an address for the day of its fetch; committed. Its reference.
+
+        One row per address and day, shared by every owner whose run met the
+        address that day -- neither key says whose brief asked. The same text
+        again changes nothing, its seven days included; another text of the
+        same address that day takes the row, and a reference to the one
+        before then reads as gone.
+        """
+
+        if len(text) > TEXT_MAX_CHARS:
+            raise ValueError(f"a kept text is at most {TEXT_MAX_CHARS} characters")
+        data = text.encode("utf-8")
+        ref = TextRef(url_sha256, fetched_at.date().isoformat(), len(text), hashlib.sha256(data).hexdigest())
+        body = zlib.compress(data, 6)
+        with self.lock:
+            self._conn.execute(
+                """
+                INSERT INTO texts(url_sha256, fetched_on, body, chars, text_sha256, fetched_at, keep_until)
+                VALUES(?, ?, ?, ?, ?, ?, NULL)
+                ON CONFLICT(url_sha256, fetched_on) DO UPDATE SET
+                  body = excluded.body, chars = excluded.chars, text_sha256 = excluded.text_sha256,
+                  fetched_at = excluded.fetched_at
+                WHERE texts.text_sha256 != excluded.text_sha256
+                """,
+                (ref.url_sha256, ref.fetched_on, body, ref.chars, ref.text_sha256, fetched_at.isoformat()),
+            )
+            self._conn.commit()
+        return ref
+
+    def read_text(self, url_sha256: str, fetched_on: str, *, text_sha256: str | None = None) -> str | None:
+        """The text kept under the key, checked against its size and hash -- and against `text_sha256` if given.
+
+        `None` when there is none, when it is another text than the one
+        referred to, or when it does not read back as it was written: a row
+        that fails its own size or hash is not trusted and is dropped.
+        """
+
+        with self.lock:
+            row = self._conn.execute(
+                "SELECT body, chars, text_sha256 FROM texts WHERE url_sha256 = ? AND fetched_on = ?",
+                (url_sha256, fetched_on),
+            ).fetchone()
+        if row is None or (text_sha256 is not None and row["text_sha256"] != text_sha256):
+            return None
+        text = _inflate_text(bytes(row["body"]), int(row["chars"]))
+        if text is None or len(text) != row["chars"] or text_digest(text) != row["text_sha256"]:
+            logger.warning("discovery store: a kept text failed its size or hash and was dropped")
+            with self.lock:
+                self._conn.execute(
+                    "DELETE FROM texts WHERE url_sha256 = ? AND fetched_on = ? AND text_sha256 = ?",
+                    (url_sha256, fetched_on, row["text_sha256"]),
+                )
+                self._conn.commit()
+            return None
+        return text
+
+    def hold_texts(self, refs: Iterable[TextRef | tuple[str, str]], *, decided_at: datetime) -> int:
+        """The desk's decision on a draft that refers to these texts: each is kept until it plus 72 hours.
+
+        Never shortened: the clock of a text is the decision on the *last*
+        draft that refers to it (R-D7). Seven days from the fetch still end it
+        whatever is held (`purge`). How many rows moved.
+        """
+
+        until = (decided_at + TEXT_HOLD).isoformat()
+        keys = [(ref.url_sha256, ref.fetched_on) if isinstance(ref, TextRef) else tuple(ref) for ref in refs]
+        with self.lock:
+            moved = sum(
+                int(
+                    self._conn.execute(
+                        "UPDATE texts SET keep_until = ? WHERE url_sha256 = ? AND fetched_on = ? "
+                        "AND (keep_until IS NULL OR keep_until < ?)",
+                        (until, url_sha256, fetched_on, until),
+                    ).rowcount
+                    or 0
+                )
+                for url_sha256, fetched_on in keys
+            )
+            self._conn.commit()
+        return moved
+
+    def drop_texts(self, url_sha256: str) -> int:
+        """Drop every kept text of an address, whatever its day: its publisher refused it (R-D7, item 8). How many."""
+
+        with self.lock:
+            dropped = int(self._conn.execute("DELETE FROM texts WHERE url_sha256 = ?", (url_sha256,)).rowcount or 0)
+            self._conn.commit()
+            if dropped:
+                self._give_back()
+        return dropped
+
+    def drop_material(self, url_sha256: str) -> dict[str, int]:
+        """Gate Q8: nothing of a material is kept -- its texts, its candidates in every run, its address in the log.
+
+        What stays is what `07` §5.3 keeps: the hash of the address, in the
+        rows of `fetch_log` (and the category in the main journal, which its
+        caller writes). The space is given back at once, the log included.
+        """
+
+        with self.lock:
+            counts = {
+                "texts": int(self._conn.execute("DELETE FROM texts WHERE url_sha256 = ?", (url_sha256,)).rowcount or 0),
+                "candidates": int(
+                    self._conn.execute("DELETE FROM candidates WHERE url_sha256 = ?", (url_sha256,)).rowcount or 0
+                ),
+                "fetch_log": int(
+                    self._conn.execute(
+                        "UPDATE fetch_log SET url = NULL WHERE url_sha256 = ? AND url IS NOT NULL", (url_sha256,)
+                    ).rowcount
+                    or 0
+                ),
+            }
+            self._conn.commit()
+            self._give_back()
+        return counts
+
     # --- the fetch log (step 2.3a) -------------------------------------------------------
 
     def log_fetch(
@@ -539,10 +686,28 @@ class DiscoveryStore:
             counts = {name: int(self._conn.execute(sql, params).rowcount or 0) for name, sql, params in statements}
             self._conn.commit()
             if any(counts.values()):
-                # Both run to completion only when their rows are read.
-                self._conn.execute("PRAGMA incremental_vacuum").fetchall()
-                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+                self._give_back()
         return counts
+
+    def _give_back(self) -> None:
+        """The free pages to the disk and the log emptied: what was deleted stays in neither. Under the lock."""
+
+        # Both run to completion only when their rows are read.
+        self._conn.execute("PRAGMA incremental_vacuum").fetchall()
+        self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+
+
+def _inflate_text(body: bytes, chars: int) -> str | None:
+    """A kept text from its row, inflated no further than its size allows; `None` if it does not read."""
+
+    decompressor = zlib.decompressobj()
+    try:
+        data = decompressor.decompress(body, chars * _UTF8_MAX + 1)
+        if not decompressor.eof or decompressor.unconsumed_tail or len(data) > chars * _UTF8_MAX:
+            return None
+        return data.decode("utf-8")
+    except (zlib.error, UnicodeDecodeError):
+        return None
 
 
 def open_store(settings: Settings) -> DiscoveryStore | None:
