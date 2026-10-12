@@ -251,7 +251,7 @@ def test_the_name_is_resolved_once_and_its_checked_address_is_connected_to(net: 
     tls = fake.TLS()
     fetcher = Fetcher(
         index=EMPTY_INDEX, freshness=fake.Fresh(), db=fake.database(), resolver=rebinding, connector=net.connect,
-        tls=tls, pacer=HostPacer(), clock=net.clock, sleep=net.clock.sleep,
+        tls=tls, pacer=HostPacer(), clock=net.clock, sleep=net.clock.sleep, robots=fake.open_robots,
     )
 
     result = fetcher.fetch("https://news.example/article", kind="page", scope=SCOPE, permit=allow)
@@ -630,6 +630,7 @@ def _loopback_fetcher(port: int, **options) -> Fetcher:
         ports=frozenset({port}),
         pacer=HostPacer(),
         limits=FetchLimits(deadline=5.0),
+        robots=fake.open_robots,
         **options,
     )
 

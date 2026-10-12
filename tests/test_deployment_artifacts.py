@@ -373,6 +373,11 @@ def test_deploy_parameterizes_and_verifies_frontend_site_url() -> None:
         "put dist/frontend/en/privacy/index.html en/privacy/index.html",
         "put dist/frontend/privacy/index.html privacy/index.html",
         "put dist/frontend/business/index.html business/index.html",
+        # The page the crawler's User-Agent names (Discovery v2, step DS-2.3b).
+        "-mkdir en/bot",
+        "-mkdir bot",
+        "put dist/frontend/en/bot/index.html en/bot/index.html",
+        "put dist/frontend/bot/index.html bot/index.html",
     ):
         assert line in workflow, line
     # The form follows the service alone (`GET /api/public/landing`): no flag
@@ -384,6 +389,8 @@ def test_deploy_parameterizes_and_verifies_frontend_site_url() -> None:
         '"$FRONTEND_URL/en/business/"',
         '"$FRONTEND_URL/privacy/"',
         '"$FRONTEND_URL/en/privacy/"',
+        '"$FRONTEND_URL/bot/"',
+        '"$FRONTEND_URL/en/bot/"',
         '"$FRONTEND_URL/landing.js"',
         '"$FRONTEND_URL/og-business.png"',
         '"$FRONTEND_URL/llms.txt"',

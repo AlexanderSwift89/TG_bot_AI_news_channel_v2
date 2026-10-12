@@ -89,6 +89,11 @@ PUBLIC_PATHS = frozenset(
         # The showcase page of a channel and its script (`channel-showcase-v1`).
         "/c",
         "/channel-showcase.js",
+        # The page the crawler's User-Agent names (Discovery v2, step DS-2.3b).
+        "/bot",
+        "/bot/",
+        "/en/bot",
+        "/en/bot/",
     }
 )
 # Global by decision, not by omission: each is either the operations token's
@@ -130,7 +135,7 @@ def classify(method: str, path: str) -> str:
 
 def test_every_route_is_classified() -> None:
     """A route with no kind is a route nobody decided about. The service has
-    189; a new one names its kind in the commit that adds it."""
+    193; a new one names its kind in the commit that adds it."""
 
     settings_free_app = _app()
     unclassified = sorted(
@@ -164,7 +169,9 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # `GET /api/public/showcases/{token}` (`channel-showcase-v1`).
         # 55 with the showcase page for local development: `/c`, `/c/`,
         # `/c/{slug}/{token}` and `/channel-showcase.js`.
-        PUBLIC: 55,
+        # 59 with the crawler's page, `/bot` and `/en/bot`, each with and
+        # without the slash (Discovery v2, step DS-2.3b).
+        PUBLIC: 59,
         # `/api/security/*`: the asker's own sessions, password, 2FA, journal.
         ACCOUNT: 12,
         # `/api/admin/*`: accounts, roles, the service-wide session history,
@@ -187,7 +194,7 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # the versions of a brief, the parse, the save and the dispute.
         OWNED: 84,
     }
-    assert sum(counted.values()) == 189
+    assert sum(counted.values()) == 193
 
 
 def test_every_owned_route_carries_a_role_gate() -> None:

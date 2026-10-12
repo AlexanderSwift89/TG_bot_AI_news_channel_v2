@@ -442,6 +442,7 @@ def test_a_real_socket_that_trickles_its_headers_is_cut_at_the_deadline() -> Non
         ports=frozenset({port}),
         pacer=HostPacer(),
         limits=FetchLimits(deadline=0.5),
+        robots=fake.open_robots,
     )
     started = time.monotonic()
     try:

@@ -276,6 +276,15 @@ class PoolEntry:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class RobotsEntry:
+    """An origin's answer for `robots.txt` as kept: the status (`None` -- no answer came), the text, its term."""
+
+    http_status: int | None
+    body: str | None
+    expires_at: datetime
+
+
 def url_digest(url: str) -> str:
     """sha256 of an address as fetched: the key of the shared caches."""
 
@@ -435,6 +444,38 @@ class DiscoveryStore:
                 (run_id, account_id),
             ).fetchall()
         return [PoolEntry.from_row(row) for row in rows]
+
+    # --- robots.txt (step 2.3b) ------------------------------------------------------------
+
+    def robots_entry(self, origin: str, now: datetime | None = None) -> RobotsEntry | None:
+        """What an origin's `robots.txt` answered, while it still holds (`expires_at` is later than `now`)."""
+
+        stamp = (now or utc_now_naive()).isoformat()
+        with self.lock:
+            row = self._conn.execute(
+                "SELECT http_status, body, expires_at FROM robots_cache WHERE origin = ? AND expires_at > ?",
+                (origin, stamp),
+            ).fetchone()
+        if row is None:
+            return None
+        return RobotsEntry(row["http_status"], row["body"], datetime.fromisoformat(row["expires_at"]))
+
+    def put_robots(
+        self, origin: str, *, http_status: int | None, body: str | None, fetched_at: datetime, expires_at: datetime
+    ) -> None:
+        """Keep an origin's answer for `robots.txt` -- its status, its text -- until `expires_at`; committed."""
+
+        with self.lock:
+            self._conn.execute(
+                """
+                INSERT INTO robots_cache(origin, http_status, body, fetched_at, expires_at) VALUES(?, ?, ?, ?, ?)
+                ON CONFLICT(origin) DO UPDATE SET
+                  http_status = excluded.http_status, body = excluded.body,
+                  fetched_at = excluded.fetched_at, expires_at = excluded.expires_at
+                """,
+                (origin, http_status, body, fetched_at.isoformat(), expires_at.isoformat()),
+            )
+            self._conn.commit()
 
     # --- the fetch log (step 2.3a) -------------------------------------------------------
 

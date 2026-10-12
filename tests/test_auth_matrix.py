@@ -374,7 +374,10 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # `/channel-showcase.js`. The static host serves the same page; a reader
     # from a messenger has no session, and the token in the address is read
     # by the page, never by these routes.
-    assert counts[frozenset()] == 55
+    # 59: the page of the crawler of Discovery v2 on the API origin for local
+    # development (step DS-2.3b) -- `/bot` and `/en/bot`, each with and without
+    # the slash: the address its User-Agent names, read by whoever looks it up.
+    assert counts[frozenset()] == 59
     assert counts[frozenset({"account_auth"})] == 12
     # 16 = 9 plus the four surface-credential routes, plus the three that change
     # what the console reports as money: repricing the spend ledger, entering a

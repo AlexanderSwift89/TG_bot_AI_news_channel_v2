@@ -5,6 +5,11 @@ the resolver and the connector are the fetcher's seams, and these stand in for
 them. A connection plays a script -- chunks of bytes, each with the seconds it
 takes to arrive on the fake clock -- so a server that sends its headers a byte
 at a time is a list, and a deadline of ten seconds takes no time at all.
+
+A fetcher asks the `robots.txt` of an origin before its first page (step
+2.3b). The tests of the network's gates are not about that, so `fetcher()`
+gives them a check that allows everything (`open_robots`); the tests of
+`robots.txt` pass `robots=None` and get the fetcher's own.
 """
 
 from __future__ import annotations
@@ -16,6 +21,7 @@ from dataclasses import dataclass, field
 from app.db import Database
 from app.discovery.fetcher import Fetcher, FetchLimits, FetchScope, HostPacer
 from app.discovery.policy.index import EMPTY_INDEX, PolicyIndex
+from app.discovery.robots import ALLOWED, RobotsVerdict
 from app.discovery.store import DiscoveryStore
 
 SCOPE = FetchScope(
@@ -30,6 +36,12 @@ def allow() -> None:
     """The run's permit for a topic that may be fetched for."""
 
     return None
+
+
+def open_robots(*_args, **_kwargs) -> RobotsVerdict:
+    """A check of `robots.txt` that allows every path of every origin -- for the tests of other gates."""
+
+    return RobotsVerdict(True, ALLOWED)
 
 
 class Clock:
@@ -204,6 +216,7 @@ def fetcher(
     limits: FetchLimits | None = None,
     tls: TLS | None = None,
     pacer: HostPacer | None = None,
+    robots=open_robots,
     **options,
 ) -> Fetcher:
     return Fetcher(
@@ -218,6 +231,7 @@ def fetcher(
         pacer=pacer or HostPacer(),
         clock=net.clock,
         sleep=net.clock.sleep,
+        robots=robots,
         **options,
     )
 

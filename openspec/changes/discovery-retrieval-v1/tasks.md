@@ -46,10 +46,20 @@
       загрузку и строка `discovery_queries` на загрузку страницы (хеш адреса; у отказа политики и в
       `fetch_log` — только хеш и причина); `app.http_client.tls_context`. Агент
       `AINewsDeskBot/1.0 (+https://ainewsdesk.ru/bot)` — в заголовке каждого запроса с этого шага.
-- [ ] DS-2.3b. `robots.txt` (свой разбор RFC 9309), `noai` и `isAccessibleForFree=false`, агент
+- [x] DS-2.3b. `robots.txt` (свой разбор RFC 9309), `noai` и `isAccessibleForFree=false`, агент
       `AINewsDeskBot/<v> (+https://ainewsdesk.ru/bot)`; страница `/bot` — строка `PAGES`, английское
       издание, выкладка в `deploy.yml`, счётчик PUBLIC. Роли 6, 9; M; после DS-2.3a. Проверка:
       `test_robots.py`, `tests/test_deployment_artifacts.py`, `tests/test_owner_isolation.py`.
+      Сделано: `app/discovery/robots.py` (разбор: группы, самое длинное правило, `*` и `$`, одна
+      процентная кодировка, `/robots.txt` разрешён всегда; статусы §2.3.1 — `4xx` разрешает, `5xx`, `429`
+      и отсутствие ответа закрывают сайт; разбор не больше 512 КиБ; запреты другим ИИ-краулерам
+      записываются; `noai` в `X-Robots-Tag` и в meta, `isAccessibleForFree` false в JSON-LD и микроразметке
+      — линейный проход по странице); загрузчик спрашивает `robots.txt` источника перед каждым переходом
+      через те же гейты и в том же дедлайне, хранит ответ сутки в `robots_cache` и в памяти прохода,
+      недоступный — час; страница с `noai` в заголовке отдаётся без тела; `FetchResult.robots`,
+      `restrictions`, `text_allowed`; столбец `robots` журнала загрузок. Страница `/bot` и `/en/bot/`
+      (ключи `bot.*` в `landing.i18n.js`), `sitemap.xml`, `llms.txt`, маршруты API для локальной
+      разработки (PUBLIC 55 → 59), загрузка в `deploy.yml`, проверки в `deploy/smoke-test.sh`.
 - [ ] DS-2.4. Извлечение:
       - `trafilatura.extract` и htmldate получают строку;
       - `MAX_TREE_SIZE` ≈ 50 000; потоки ≤ 4 (Р-Д38); счётчик брошенных потоков;

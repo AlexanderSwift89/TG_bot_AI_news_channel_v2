@@ -5,6 +5,31 @@
 
 ## Не выпущено
 
+### Робот AINewsDeskBot: `robots.txt` по RFC 9309, `noai` и платный доступ, страница `/bot`
+
+Шаг DS-2.3b этапа 2 Discovery v2 (решение Р-Д7, вариант (б) `docs/discovery/07-topic-policy.md` §2.2;
+change `openspec/changes/discovery-retrieval-v1`). Тесты — `tests/discovery/test_robots.py`,
+`tests/test_landing_build.py`, `tests/test_deployment_artifacts.py`, `tests/test_owner_isolation.py`.
+
+- **Новая страница `/bot` на русском и английском** (`/en/bot/`): кто такой робот AINewsDeskBot, что он
+  загружает, как запретить ему сайт через `robots.txt` (`User-agent: AINewsDeskBot` и `Disallow: /`) и
+  адрес для связи. На неё ведёт строка User-Agent каждого запроса робота; страница есть в `sitemap.xml`
+  и `llms.txt`.
+- **Робот соблюдает `robots.txt` по RFC 9309.** Перед первой страницей сайта он читает его `robots.txt` —
+  через те же гейты загрузчика — и хранит ответ сутки. Решает самое длинное совпавшее правило: группа с
+  именем робота, а без неё — правила для всех роботов (`*`). Нет файла (`4xx`) — сайт открыт; сервер
+  не ответил, `5xx` или `429` — сайт закрыт, и `robots.txt` запрашивается снова через час. Каждый сайт,
+  на который ведёт редирект, проверяется по своему `robots.txt`.
+- **`noai` и платный доступ.** Страницу с `noai` в `X-Robots-Tag` робот получает без тела; `noai` в
+  метатеге `robots` и `isAccessibleForFree: false` в разметке schema.org помечают страницу. Текст
+  помеченной страницы не используется — только заголовок и сниппет выдачи поиска. Запреты другим
+  ИИ-краулерам в `robots.txt` (GPTBot, CCBot и др.) записываются в журнал загрузки, чтобы измерить их
+  долю; на нашего робота они не действуют.
+- **Оператору.** В артефакте фронтенда два новых файла — `bot/index.html` и `en/bot/index.html`; их
+  загружает шаг SFTP `deploy.yml`, а `deploy/smoke-test.sh` проверяет обе редакции. Обращения
+  владельцев сайтов приходят на ainewsdesk4u@gmail.com. Исключить сайт — строка ручного списка политики
+  (реестр `manual` в `policy_denylist`); отдельной команды для неё пока нет.
+
 ### Загрузчик страниц Discovery v2: гейты SSRF, пределы, журнал загрузок
 
 Шаг DS-2.3a этапа 2 Discovery v2 (`docs/discovery/08-threat-model.md` T2, `docs/discovery/stage2/plan.md`

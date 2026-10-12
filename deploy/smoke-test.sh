@@ -280,6 +280,12 @@ if [ -n "$FRONTEND_URL" ]; then
     grep --fixed-strings "hreflang=\"en\" href=\"$FRONTEND_URL/en/privacy/\"" >/dev/null
   curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/en/privacy/" |
     grep --fixed-strings '<html lang="en">' >/dev/null
+  # The page the crawler's User-Agent names (Discovery v2, step DS-2.3b): a
+  # site owner who looks it up must find it, in both languages.
+  curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/bot/" |
+    grep --fixed-strings 'User-agent: AINewsDeskBot' >/dev/null
+  curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/en/bot/" |
+    grep --fixed-strings '<html lang="en">' >/dev/null
   curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/landing.js" |
     grep --fixed-strings "leadForm" >/dev/null
   curl --fail --silent --show-error --max-time 20 --retry 3 "$FRONTEND_URL/landing.css" |

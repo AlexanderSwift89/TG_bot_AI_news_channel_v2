@@ -57,6 +57,17 @@ for 72 hours closes every load of v2). The run checks the same before it
 starts a step (plan §5); the fetcher asks again before every request,
 redirects included, so a topic stopped mid-step stops the step.
 
+**`robots.txt` and the publisher's answer** (step 2.3b, `app/discovery/robots.py`).
+Before the name of a page, a feed, a sitemap or a probe is resolved, the
+`robots.txt` of its origin must allow its path -- read through these same
+gates within the same deadline, kept a day in the search file and in the
+fetcher, an unreachable answer an hour -- and every origin a redirect leads to
+is asked its own. A page whose `X-Robots-Tag` says `noai` is answered without
+its body; one whose markup says `noai` or `isAccessibleForFree: false` with
+it. Either way `FetchResult.restrictions` names what the publisher said, and
+the caller keeps the title and the snippet of the search result alone
+(decision R-D7, variant (б)).
+
 **Locks and threads.** A free module (`app.discovery.paid.FREE_MODULES`): no
 paid client, no thread of its own (the rule of the pools). It refuses to
 start under `db.lock`, the search file's lock or the generator's (I-D2), and
@@ -88,7 +99,7 @@ import time
 import zlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import quote, urljoin, urlsplit
 
@@ -97,7 +108,18 @@ from app.discovery.policy.catalogue import POLICY_VERSION
 from app.discovery.policy.gates import BLOCK, PASS
 from app.discovery.policy.index import PolicyIndex, load_index
 from app.discovery.policy.source_level import S, admit_url
-from app.discovery.store import url_digest
+from app.discovery.robots import (
+    ROBOTS_BYTES,
+    UNREACHABLE,
+    RobotsTxt,
+    RobotsVerdict,
+    decode_robots,
+    header_restrictions,
+    page_restrictions,
+    robots_reachable,
+    robots_verdict,
+)
+from app.discovery.store import RobotsEntry, url_digest
 from app.http_client import tls_context
 from app.time_utils import utc_now_naive
 
@@ -124,7 +146,8 @@ KIND_PAGE = "page"  # an article: the journal of page loads, then the extractor 
 KIND_FEED = "feed"  # a feed of the catalogue (step 2.5)
 KIND_SITEMAP = "sitemap"  # a news sitemap of a site (step 2.8)
 KIND_PROBE = "probe"  # a page of a site the catalogue looks for a feed on (step 2.8)
-KINDS = (KIND_PAGE, KIND_FEED, KIND_SITEMAP, KIND_PROBE)
+KIND_ROBOTS = "robots"  # an origin's robots.txt, asked before any of the above (step 2.3b)
+KINDS = (KIND_PAGE, KIND_FEED, KIND_SITEMAP, KIND_PROBE, KIND_ROBOTS)
 
 MIB = 1024 * 1024
 
@@ -149,6 +172,8 @@ MAX_URL_CHARS = 4096
 WEB_PORTS = frozenset({80, 443, 8080, 8443})
 
 # What each kind may be: `08` T2, a type outside the list is refused.
+# `robots.txt` has no list: RFC 9309 reads whatever text comes as rules, and a
+# page that is not rules -- a soft 404 in HTML -- reads as none.
 MEDIA_TYPES: Mapping[str, tuple[str, ...]] = {
     KIND_PAGE: ("text/html", "application/xhtml+xml"),
     KIND_PROBE: ("text/html", "application/xhtml+xml"),
@@ -160,7 +185,13 @@ ACCEPT: Mapping[str, str] = {
     KIND_PROBE: "text/html,application/xhtml+xml;q=0.9",
     KIND_FEED: "application/rss+xml,application/atom+xml,application/rdf+xml;q=0.9,application/xml;q=0.8,text/xml;q=0.8",
     KIND_SITEMAP: "application/xml,text/xml;q=0.9",
+    KIND_ROBOTS: "text/plain",
 }
+# How long an answer for `robots.txt` holds: a day (RFC 9309 §2.4); one that
+# never came, a 5xx or a 429, an hour -- the site is closed until it is asked
+# again, and an hour is how long that lasts.
+ROBOTS_HOLDS = timedelta(hours=24)
+ROBOTS_RETRY = timedelta(hours=1)
 
 # What the journal says of the fetch -- the column `outcome` of both journals.
 OUTCOME_FETCHED = "fetched"
@@ -195,6 +226,8 @@ REASON_CONNECT = "connect_failed"
 REASON_TLS = "tls"
 REASON_PROTOCOL = "protocol"
 REASON_CONNECTION_LOST = "connection_lost"
+REASON_ROBOTS_DISALLOWED = "robots_disallowed"
+REASON_ROBOTS_UNREACHABLE = "robots_unreachable"
 
 ADDRESS_REASONS = frozenset(
     {REASON_LOOPBACK, REASON_PRIVATE, REASON_LINK_LOCAL, REASON_UNSPECIFIED, REASON_MULTICAST, REASON_RESERVED}
@@ -215,6 +248,11 @@ GATE_REGISTERS = "I-D11"
 GATE_ADDRESS = "address"
 GATE_NETWORK = "network"
 GATE_ANSWER = "answer"
+GATE_ROBOTS = "robots"
+GATE_PUBLISHER = "publisher"
+# The publisher's answer is not a gate: the page is fetched, and only its title
+# and snippet may be used.
+TITLE_ONLY = "title_only"
 
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _CHUNK = 64 * 1024
@@ -545,6 +583,8 @@ class FetchLimits:
             raise ValueError(f"redirects is 0..{MAX_REDIRECTS}, got {self.redirects}")
 
     def body_bytes(self, kind: str) -> int:
+        if kind == KIND_ROBOTS:
+            return ROBOTS_BYTES
         return self.feed_bytes if kind == KIND_FEED else self.page_bytes
 
 
@@ -593,6 +633,13 @@ class FetchResult:
     `body` is bytes as they came, decoded by nobody: the charset of the
     headers is given, and the extractor decodes it itself (step 2.4). A
     status other than 2xx carries no body: it is not read.
+
+    `robots` -- what the `robots.txt` of the last hop said (`allowed`, or
+    `unavailable` for a file that is not there). `restrictions` -- what the
+    publisher said of the page: `noai`, `paywalled`; while there is any, the
+    text is not the caller's to use, only the title and the snippet of the
+    search result (decision R-D7). A page refused by `X-Robots-Tag` comes
+    without its body. `truncated` -- a `robots.txt` cut at the parsing limit.
     """
 
     url: str
@@ -604,6 +651,9 @@ class FetchResult:
     charset: str | None
     redirects: int
     elapsed_ms: int
+    robots: str | None = None
+    restrictions: frozenset[str] = frozenset()
+    truncated: bool = False
 
     @property
     def ok(self) -> bool:
@@ -613,6 +663,12 @@ class FetchResult:
     def not_modified(self) -> bool:
         return self.status == 304
 
+    @property
+    def text_allowed(self) -> bool:
+        """Whether the page's text may be extracted and used, rather than the search result's title and snippet."""
+
+        return not self.restrictions
+
 
 @dataclass
 class _Trace:
@@ -620,6 +676,7 @@ class _Trace:
 
     gates: dict[str, dict[str, object]] = field(default_factory=dict)
     redirects: int = 0
+    robots: str | None = None
 
     def passed(self, gate: str) -> None:
         self.gates[gate] = {"outcome": PASS}
@@ -692,19 +749,28 @@ class _Inflater:
     instead of handing back whatever 8 KiB of zeros inflate to.
     """
 
-    def __init__(self, encoding: str, limit: int) -> None:
+    def __init__(self, encoding: str, limit: int, *, truncate: bool = False) -> None:
         self.encoding = encoding
         self.limit = limit
+        self.truncate = truncate
         self.size = 0
+        self.full = False
         self._decompressor: Any = None
         self._members = 0
         self._pending = b""
         self._done = False
 
-    def _grow(self, count: int) -> None:
-        self.size += count
-        if self.size > self.limit:
-            raise FetchError(REASON_TOO_LARGE, gate=GATE_ANSWER)
+    def _take(self, chunk: bytes) -> bytes:
+        """`chunk` within the limit: refused past it -- or, for a `robots.txt`, cut at it (RFC 9309 §2.5)."""
+
+        room = self.limit - self.size
+        if len(chunk) > room:
+            if not self.truncate:
+                raise FetchError(REASON_TOO_LARGE, gate=GATE_ANSWER)
+            chunk = chunk[:room]
+            self.full = True
+        self.size += len(chunk)
+        return chunk
 
     def _start(self, data: bytes) -> bytes | None:
         """A decompressor for the next stream; the data it starts with, or `None` to wait for more."""
@@ -731,12 +797,11 @@ class _Inflater:
 
     def feed(self, data: bytes) -> bytes:
         if self.encoding == "identity":
-            self._grow(len(data))
-            return data
+            return self._take(data)
         data = self._pending + data
         self._pending = b""
         out: list[bytes] = []
-        while data and not self._done:
+        while data and not self._done and not self.full:
             if self._decompressor is None:
                 started = self._start(data)
                 if started is None:
@@ -746,8 +811,9 @@ class _Inflater:
                 chunk = self._decompressor.decompress(data, self.limit - self.size + 1)
             except zlib.error:
                 raise FetchError(REASON_PROTOCOL, gate=GATE_ANSWER) from None
-            self._grow(len(chunk))
-            out.append(chunk)
+            out.append(self._take(chunk))
+            if self.full:
+                break
             if self._decompressor.eof:
                 data = self._decompressor.unused_data
                 self._decompressor = None
@@ -764,7 +830,7 @@ class _Inflater:
         return b"".join(out)
 
     def finish(self) -> None:
-        if self.encoding == "identity":
+        if self.encoding == "identity" or self.full:
             return
         if self._decompressor is not None or self._pending:
             # A stream cut before its end: not the body the server meant.
@@ -830,6 +896,21 @@ class _Answer:
     location: str | None = None
     media_type: str | None = None
     charset: str | None = None
+    restrictions: frozenset[str] = frozenset()
+    truncated: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class _Robots:
+    """An origin's answer for `robots.txt`, kept by the fetcher for its own pass: parsed once, read for every page."""
+
+    status: int | None
+    rules: RobotsTxt | None
+    expires_at: datetime
+
+    @classmethod
+    def of(cls, status: int | None, text: str | None, expires_at: datetime) -> _Robots:
+        return cls(status, RobotsTxt.parse(text) if text else None, expires_at)
 
 
 def _held_locks(locks: Sequence[object]) -> list[str]:
@@ -854,7 +935,10 @@ class Fetcher:
     it was made with (`for_service`). The resolver, the connector, the TLS
     context, the address gate and the clock are seams for the tests -- a test
     that serves a page on loopback lets its own address through and no other
-    (`tests/discovery/test_fetcher_ssrf.py`).
+    (`tests/discovery/test_fetcher_ssrf.py`). So is `robots`, the check of
+    `robots.txt` before a hop: `None`, outside the tests always, is the one
+    of RFC 9309 below; a test of the network gates puts one that allows
+    everything in its place.
     """
 
     def __init__(
@@ -875,6 +959,7 @@ class Fetcher:
         sleep: Callable[[float], None] = time.sleep,
         now: Callable[[], datetime] = utc_now_naive,
         locks: Sequence[object] = (),
+        robots: Callable[..., RobotsVerdict] | None = None,
     ) -> None:
         self.index = index
         self.freshness = freshness
@@ -891,6 +976,8 @@ class Fetcher:
         self.sleep = sleep
         self.now = now
         self.locks = tuple(locks)
+        self._robots = robots if robots is not None else self._robots_verdict
+        self._robots_memo: dict[str, _Robots] = {}
 
     @classmethod
     def for_service(cls, service: AINewsService, **overrides: Any) -> Fetcher:
@@ -923,18 +1010,24 @@ class Fetcher:
         request (I-D4); `validators` make it a conditional GET.
         """
 
-        if kind not in KINDS:
-            raise ValueError(f"a fetch is one of {KINDS}, got {kind!r}")
+        if kind not in KINDS or kind == KIND_ROBOTS:
+            raise ValueError(f"a fetch is one of {KINDS[:-1]}, got {kind!r}")
         held = _held_locks(self.locks)
         if held:
             raise RuntimeError(
                 f"fetch: refused under {' and '.join(held)}; the network of app/discovery goes outside every lock"
             )
+        return self._run(url, kind, scope, permit, validators, self.clock() + self.limits.deadline)
+
+    def _run(
+        self, url: str, kind: str, scope: FetchScope, permit: Permit, validators: Validators | None, deadline: float
+    ) -> FetchResult:
+        """One fetch with its redirects, within `deadline`, journaled -- a page's, or the `robots.txt` it asks first."""
+
         started = self.clock()
-        deadline = started + self.limits.deadline
         trace = _Trace()
         try:
-            answer, final_url = self._follow(url, kind, permit, validators, deadline, trace)
+            answer, final_url = self._follow(url, kind, scope, permit, validators, deadline, trace)
         except FetchError as error:
             self._record(url, kind, scope, trace, elapsed=self.clock() - started, error=error)
             raise
@@ -948,21 +1041,38 @@ class Fetcher:
             charset=answer.charset,
             redirects=trace.redirects,
             elapsed_ms=int((self.clock() - started) * 1000),
+            robots=trace.robots,
+            restrictions=answer.restrictions,
+            truncated=answer.truncated,
         )
         self._record(url, kind, scope, trace, elapsed=self.clock() - started, result=result)
         return result
 
     def _follow(
-        self, url: str, kind: str, permit: Permit, validators: Validators | None, deadline: float, trace: _Trace
+        self,
+        url: str,
+        kind: str,
+        scope: FetchScope,
+        permit: Permit,
+        validators: Validators | None,
+        deadline: float,
+        trace: _Trace,
     ) -> tuple[_Answer, str]:
         current = url
         for hop in range(self.limits.redirects + 1):
             self._permitted(permit, trace)
             target = self._target(current, trace)
+            if kind != KIND_ROBOTS:
+                self._obey_robots(target, scope, permit, deadline, trace)
             addresses = self._resolve(target, deadline, trace)
             self._pace(target, deadline)
             answer = self._exchange(target, addresses, kind, validators, deadline)
             if answer.location is None:
+                if kind == KIND_PAGE and answer.status < 300:
+                    if answer.restrictions:
+                        trace.gates[GATE_PUBLISHER] = {"outcome": TITLE_ONLY, "refs": sorted(answer.restrictions)}
+                    else:
+                        trace.passed(GATE_PUBLISHER)
                 return answer, target.url
             if hop == self.limits.redirects:
                 trace.blocked(GATE_NETWORK, REASON_REDIRECTS)
@@ -986,6 +1096,70 @@ class Fetcher:
             trace.blocked(GATE_REGISTERS, REASON_REGISTERS_STALE, stale)
             raise FetchError(REASON_REGISTERS_STALE, gate=GATE_REGISTERS, refs=stale)
         trace.passed(GATE_REGISTERS)
+
+    def _obey_robots(self, target: _Target, scope: FetchScope, permit: Permit, deadline: float, trace: _Trace) -> None:
+        """Step 2.3b: the `robots.txt` of the hop's origin allows its path, or nothing of it is requested."""
+
+        try:
+            verdict = self._robots(target, scope, permit, deadline)
+        except FetchError as error:
+            # A topic stopped or registers gone stale while `robots.txt` was
+            # asked stop the page for the same reason.
+            trace.blocked(error.gate or GATE_ROBOTS, error.reason, error.refs)
+            raise
+        trace.robots = verdict.reason
+        if verdict.allowed:
+            entry: dict[str, object] = {"outcome": PASS, "reason": verdict.reason}
+        else:
+            entry = {"outcome": BLOCK, "reason": verdict.reason}
+        if verdict.ai_refused:
+            # Variant (б): another AI crawler refused is recorded, never obeyed for ours.
+            entry["refs"] = list(verdict.ai_refused)
+        trace.gates[GATE_ROBOTS] = entry
+        if not verdict.allowed:
+            reason = REASON_ROBOTS_UNREACHABLE if verdict.reason == UNREACHABLE else REASON_ROBOTS_DISALLOWED
+            raise FetchError(reason, gate=GATE_ROBOTS)
+
+    def _robots_verdict(self, target: _Target, scope: FetchScope, permit: Permit, deadline: float) -> RobotsVerdict:
+        """RFC 9309 for one hop: the origin's answer -- kept, or asked now -- read for the hop's path."""
+
+        answer = self._robots_answer(target.origin, scope, permit, deadline)
+        return robots_verdict(answer.status, answer.rules, target.path, AGENT)
+
+    def _robots_answer(self, origin: str, scope: FetchScope, permit: Permit, deadline: float) -> _Robots:
+        now = self.now()
+        kept = self._robots_memo.get(origin)
+        if kept is not None and kept.expires_at > now:
+            return kept
+        stored: RobotsEntry | None = self.store.robots_entry(origin, now) if self.store is not None else None
+        if stored is not None:
+            kept = _Robots.of(stored.http_status, stored.body, stored.expires_at)
+        else:
+            status, text = self._read_robots(origin, scope, permit, deadline)
+            kept = _Robots.of(status, text, now + (ROBOTS_HOLDS if robots_reachable(status) else ROBOTS_RETRY))
+            if self.store is not None:
+                self.store.put_robots(
+                    origin, http_status=status, body=text, fetched_at=now, expires_at=kept.expires_at
+                )
+        self._robots_memo[origin] = kept
+        return kept
+
+    def _read_robots(
+        self, origin: str, scope: FetchScope, permit: Permit, deadline: float
+    ) -> tuple[int | None, str | None]:
+        """The status and the text of `<origin>/robots.txt`, through every gate; `(None, None)` when no answer came."""
+
+        try:
+            result = self._run(f"{origin}/robots.txt", KIND_ROBOTS, scope, permit, None, deadline)
+        except FetchError as error:
+            if error.gate in (GATE_TOPIC, GATE_REGISTERS):
+                raise
+            # A file that could not be read -- the deadline, a refused hop, a
+            # broken answer -- is an unreachable one (RFC 9309 §2.3.1.4).
+            return None, None
+        if not result.ok:
+            return result.status, None
+        return result.status, decode_robots(result.body, truncated=result.truncated)
 
     def _target(self, url: str, trace: _Trace) -> _Target:
         """The address read and checked before anything is resolved: items 1, 2, 3 for a spelled address, 6."""
@@ -1161,22 +1335,41 @@ class Fetcher:
         _check_transfer_encoding(response.msg)
         encoding = _content_encoding(response.msg)
         media_type, charset = _media_type(headers.get("content-type"))
-        if media_type not in MEDIA_TYPES[kind]:
+        if kind in MEDIA_TYPES and media_type not in MEDIA_TYPES[kind]:
             raise FetchError(REASON_MEDIA_TYPE, gate=GATE_ANSWER, status=status)
+        restrictions: frozenset[str] = frozenset()
+        if kind == KIND_PAGE:
+            restrictions = header_restrictions(response.msg.get_all("X-Robots-Tag"), AGENT)
+            if restrictions:
+                # Refused in the header: the text is not ours to use, so it is not read.
+                return _Answer(status, headers, media_type=media_type, charset=charset, restrictions=restrictions)
+        truncate = kind == KIND_ROBOTS
         limit = self.limits.body_bytes(kind)
         declared = response.length
-        if isinstance(declared, int) and declared > limit:
+        if not truncate and isinstance(declared, int) and declared > limit:
             raise FetchError(REASON_TOO_LARGE, gate=GATE_ANSWER, status=status)
-        return _Answer(status, headers, self._body(response, encoding, limit), media_type=media_type, charset=charset)
+        body, truncated = self._body(response, encoding, limit, truncate=truncate)
+        if kind == KIND_PAGE:
+            restrictions = page_restrictions(body, AGENT)
+        return _Answer(
+            status, headers, body, media_type=media_type, charset=charset, restrictions=restrictions, truncated=truncated
+        )
 
-    def _body(self, response: http.client.HTTPResponse, encoding: str, limit: int) -> bytes:
-        """Item 8: the body as it arrives, counted raw and inflated, its start checked for a hidden stream."""
+    def _body(
+        self, response: http.client.HTTPResponse, encoding: str, limit: int, *, truncate: bool = False
+    ) -> tuple[bytes, bool]:
+        """Item 8: the body as it arrives, counted raw and inflated, its start checked for a hidden stream.
 
-        inflater = _Inflater(encoding, limit)
+        `truncate` -- a `robots.txt`: read to the limit and no further, the
+        rest unread (RFC 9309 §2.5), instead of refused. Whether it was cut.
+        """
+
+        inflater = _Inflater(encoding, limit, truncate=truncate)
         parts: list[bytes] = []
         received = 0
         head = b""
         checked = False
+        cut = False
         while True:
             try:
                 chunk = response.read(_CHUNK)
@@ -1191,7 +1384,7 @@ class Fetcher:
                     raise FetchError(REASON_PROTOCOL, gate=GATE_ANSWER)
                 break
             received += len(chunk)
-            if received > limit:
+            if received > limit and not truncate:
                 raise FetchError(REASON_TOO_LARGE, gate=GATE_ANSWER)
             data = inflater.feed(chunk)
             parts.append(data)
@@ -1201,10 +1394,13 @@ class Fetcher:
                     checked = True
                     if _compressed(head):
                         raise FetchError(REASON_COMPRESSED, gate=GATE_ANSWER)
+            if inflater.full or received > limit:
+                cut = True
+                break
         inflater.finish()
         if not checked and _compressed(head):
             raise FetchError(REASON_COMPRESSED, gate=GATE_ANSWER)
-        return b"".join(parts)
+        return b"".join(parts), cut
 
     # --- the journals -------------------------------------------------------------------
 
@@ -1270,8 +1466,8 @@ class Fetcher:
                     """
                     INSERT INTO discovery_queries(
                       created_at, kind, channel, purpose, account_id, topic_slug, brief_version, policy_version,
-                      run_id, url_sha256, params_json, gate_mode, gates_json, outcome, http_status, error
-                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                      run_id, url_sha256, params_json, gate_mode, gates_json, outcome, http_status, robots, error
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         now.isoformat(),
@@ -1289,6 +1485,7 @@ class Fetcher:
                         json.dumps(trace.gates, ensure_ascii=False, sort_keys=True),
                         outcome,
                         status,
+                        trace.robots,
                         reason,
                     ),
                 )
