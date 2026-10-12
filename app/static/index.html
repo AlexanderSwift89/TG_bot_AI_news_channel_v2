@@ -789,6 +789,31 @@
 
           </div>
         </details>
+        <!-- Ленты дня владельца (шаг DS-0b.1): их задаёт администратор тому, кто
+             выбран вверху; без своего списка день читает общий RSS_URLS. -->
+        <details class="md-expansion admin-only hidden" id="opsSourceFeedsPanel" data-owner-single>
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="sourceFeeds.title">Источники дня</h3>
+            <p class="md-expansion__state" id="opsSourceFeedsState"></p>
+            <span class="md-expansion__info"><span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="sourceFeedsTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="sourceFeedsTip"><p class="md-tooltip__text" data-i18n="sourceFeeds.about">Какие RSS- и Atom-ленты читает день владельца, выбранного вверху. Без своего списка день читает общий список RSS_URLS из конфигурации. Адреса проверяются как текст: лента, которая не отвечает, станет предупреждением в сводке дня, а не отказом при сохранении.</p></div></span></span>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
+        <div class="publish-time-settings">
+          <div class="publish-time-field">
+            <label class="label" for="sourceFeedsInput" data-i18n="sourceFeeds.field">Ленты, по одной на строку</label>
+            <textarea id="sourceFeedsInput" rows="5" maxlength="10020" spellcheck="false" autocomplete="off"
+                      aria-describedby="sourceFeedsHint" placeholder="https://example.com/feed.xml"></textarea>
+          </div>
+          <div class="publish-time-actions">
+            <button class="btn approve" id="saveSourceFeedsBtn" type="button" data-i18n="sourceFeeds.save">Сохранить ленты</button>
+            <button class="btn" id="resetSourceFeedsBtn" type="button" data-i18n="sourceFeeds.reset">Вернуть общий список</button>
+          </div>
+          <p class="provider-hint" id="sourceFeedsHint" role="status" data-i18n="sourceFeeds.loading">Загружаем ленты…</p>
+        </div>
+
+          </div>
+        </details>
         <!-- Каналы принадлежат тому, кто их подключил (`owner-surfaces-v1`),
              поэтому панель открыта любому модератору: он видит свои и только их. -->
         <details class="md-expansion moderator-only hidden" id="opsSurfacesPanel">

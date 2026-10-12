@@ -8,7 +8,9 @@ if `app/sources.py` changes them, this parser follows, and
 
 The live side -- the production feed list (`RSS_URLS` on the VM, verified by
 role 11) and the fetch -- belongs to the search optimization stage (decision
-Р-Д9).
+Р-Д9). Its plan records a topic's own feeds when the topic lists them
+(`Topic.v1_feeds`, a v1.5 day of step DS-0b.1), `RSS_URLS` otherwise; the v1
+adapter reads only those of a v1.5 topic in any case.
 A record of this channel holds one feed: `request.url` is the feed URL and the
 response body is the feed as downloaded.
 """

@@ -19,6 +19,12 @@ asks `DayInputs.model_answers` -- a recorded answer on replay, the recorder at
 recording time -- and the transport methods refuse, so no request can leave.
 The rubric is the topic's v1 rubric (`Topic.v1_*`), validated by the product's
 own plan validator; the clock is pinned to the recording moment.
+
+A topic with its own feed list (`Topic.v1_feeds`) is a client's day on v1.5
+(step DS-0b.1, decision R-D41): of the `rss_v1` exchanges it reads only its
+own feeds, as `EditorialSettings.day_feeds` does in the product, and its
+result is recorded as `v1.5` rather than `v1`, so a comparison never takes it
+for the baseline.
 """
 
 from __future__ import annotations
@@ -39,6 +45,10 @@ SELECTION_MODES: tuple[str, ...] = ("recorded_llm", "keywords")
 PROVIDERS: tuple[str, ...] = ("deepseek", "gigachat")
 # The v1 baseline is today's sources: the instance's feeds and GNews (brief §2.1).
 DEFAULT_CHANNELS: tuple[str, ...] = ("rss_v1", "gnews")
+# What v1 is called when it runs a day of an owner with their own feeds.
+V1_5 = "v1.5"
+# The channel whose exchanges are feeds, one feed URL a record.
+FEED_CHANNEL = "rss_v1"
 
 
 @lru_cache(maxsize=1)
@@ -117,6 +127,18 @@ def rubric_plan(brief: Brief) -> Any:
         raise ContractError(f"topic {topic.topic_id}: v1 rubric", [str(exc)]) from exc
 
 
+def owner_feeds(brief: Brief) -> tuple[str, ...]:
+    """The topic's own feeds, through the product's validator; empty for a v1 topic."""
+    ensure_repo_app()
+    from app.source_feeds import validate_source_feeds
+
+    topic = brief.topic
+    try:
+        return tuple(validate_source_feeds(list(topic.v1_feeds)))
+    except ValueError as exc:
+        raise ContractError(f"topic {topic.topic_id}: v1 feeds", [str(exc)]) from exc
+
+
 class V1Pipeline:
     name = "v1"
 
@@ -151,8 +173,21 @@ class V1Pipeline:
         topic = brief.topic
         slug = topic.topic_id
         as_of = inputs.as_of or recording_moment(inputs.day)
-        documents = [document for document in inputs.documents if document.channel in self.channels]
-        records = [record for record in inputs.records if record.channel in self.channels]
+        feeds = owner_feeds(brief)
+        label = V1_5 if feeds else self.name
+        documents = [
+            document
+            for document in inputs.documents
+            if document.channel in self.channels and _read_by_the_day(document.channel, document.source_name, feeds)
+        ]
+        records = [
+            record
+            for record in inputs.records
+            if record.channel in self.channels and _read_by_the_day(record.channel, record.url, feeds)
+        ]
+        # The shared feeds of a v1.5 day were never asked: neither their time
+        # nor their failures are the day's.
+        unread = {record.path for record in inputs.records if not _read_by_the_day(record.channel, record.url, feeds)}
 
         raw_items = []
         by_url: dict[str, Document] = {}
@@ -183,7 +218,7 @@ class V1Pipeline:
             ru_ratio=brief.ru_ratio,
             en_ratio=round(1.0 - brief.ru_ratio, 6),
         )
-        generator = _generator_class()(settings, answers=inputs.model_answers, pipeline=self.name)
+        generator = _generator_class()(settings, answers=inputs.model_answers, pipeline=label)
         generator.set_topic_catalogue(rubric_plan(brief))
 
         with frozen_clock(as_of):
@@ -219,7 +254,7 @@ class V1Pipeline:
         answers = list(generator.lab_answers_used)
         latency = sum(record.elapsed_ms or 0 for record in records) + sum(answer.elapsed_ms or 0 for answer in answers)
         trace = {
-            "pipeline": self.name,
+            "pipeline": label,
             "options": self.options(),
             "as_of": iso_utc(as_of),
             "issue_at": iso_utc(brief.issue_at),
@@ -256,11 +291,25 @@ class V1Pipeline:
                 for answer in answers
             ],
             "records": [record.path for record in records],
-            "failures": [failure for failure in inputs.failures if any(f"/{channel}/" in failure for channel in self.channels)],
+            "failures": [
+                failure
+                for failure in inputs.failures
+                if any(f"/{channel}/" in failure for channel in self.channels)
+                and failure.split(": ", 1)[0] not in unread
+            ],
         }
+        if feeds:
+            trace["feeds"] = list(feeds)
         return PipelineResult(
             ranked=ranked,
             trace=trace,
             cost=cost_of(records, answers),
             latency_ms=latency if records or answers else None,
+            label=label,
         )
+
+
+def _read_by_the_day(channel: str, feed: str, feeds: tuple[str, ...]) -> bool:
+    """Whether the day reads this exchange: every one, unless the owner has
+    their own feeds -- then a feed of `rss_v1` only when it is one of them."""
+    return not feeds or channel != FEED_CHANNEL or feed in feeds

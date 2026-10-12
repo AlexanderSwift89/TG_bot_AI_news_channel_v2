@@ -1440,6 +1440,7 @@ function refreshExpansionStates() {
   }
   setExpansionState("opsPublishTimeState", firstSentence("publishTimeHint"));
   setExpansionState("opsQuotaState", firstSentence("quotaHint"));
+  setExpansionState("opsSourceFeedsState", firstSentence("sourceFeedsHint"));
   setExpansionState("usageChartState", textOf("usageChartSummary"));
   setExpansionState("usageRatesState", textOf("usageFreshness") || t("panel.ratesFresh"));
   setExpansionState("deskProvidersState", textOf("presetActive"));
@@ -4501,6 +4502,9 @@ function rerenderForLanguage() {
   if (typeof renderLanguageQuota === "function") {
     renderLanguageQuota(languageQuota);
   }
+  if (typeof renderSourceFeeds === "function") {
+    renderSourceFeeds(sourceFeeds);
+  }
   if (typeof renderPublishTime === "function") {
     // The hint is composed in JS, so `applyStaticTranslations()` would leave the
     // element showing its markup default until the next reload.
@@ -6708,6 +6712,132 @@ async function resetLanguageQuota() {
     await loadLanguageQuota();
     showToast(t("quota.saveFailed", { detail: error.message }), "error");
   }
+}
+
+// --- the feeds of an owner's day (step DS-0b.1) ----------------------------
+//
+// The administrator lists the feeds of the owner on the selector: that owner's
+// day reads them instead of `RSS_URLS`. The card is the administrator's alone
+// (`admin-only` here, `admin_auth` on the route), so a moderator's console never
+// asks for it. One address a line; the service checks the list as text, names
+// the line it refuses (`source_feeds_invalid`) and fetches nothing at the save.
+// The field is filled from the service only when a list arrives -- a load or a
+// save -- so a refusal leaves what the administrator typed in place.
+
+let sourceFeeds = null;
+let sourceFeedsSaveInFlight = false;
+
+function sourceFeedsLines(text) {
+  return String(text || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+function sourceFeedsHint(data) {
+  const parts = [];
+  if (data.feeds_error) parts.push(t("sourceFeeds.storedError", { detail: data.feeds_error }));
+  parts.push(
+    data.is_custom
+      ? t("sourceFeeds.hintCustom", {
+          count: data.feeds.length,
+          actor: data.updated_by || "n/a",
+          stamp: formatPlanStamp(data.updated_at) || "n/a",
+        })
+      : t("sourceFeeds.hintShared", { shared: data.shared_feeds_count, max: data.max_feeds }),
+  );
+  return parts.join(" ");
+}
+
+function renderSourceFeeds(data) {
+  const feedsField = document.getElementById("sourceFeedsInput");
+  const save = document.getElementById("saveSourceFeedsBtn");
+  const reset = document.getElementById("resetSourceFeedsBtn");
+  const hint = document.getElementById("sourceFeedsHint");
+  if (!feedsField || !save || !reset || !hint) return;
+  // One owner's list, like the quota (see `renderProviderSettings`).
+  const overview = ownerScopeIsAll();
+  sourceFeeds = overview ? null : data || null;
+  const editable = isAdmin && isModeratorAuthorized && !overview && !sourceFeedsSaveInFlight;
+  [feedsField, save, reset].forEach((node) => {
+    node.disabled = !editable;
+    node.setAttribute("aria-disabled", String(!editable));
+  });
+  if (!sourceFeeds) {
+    // The previous owner's list must not stay on screen under another owner.
+    feedsField.value = "";
+    markFieldInvalid(feedsField, false);
+    hint.textContent = !isAdmin || !isModeratorAuthorized
+      ? ""
+      : overview ? t("owner.singleOnly") : t("sourceFeeds.loadFailed");
+    return;
+  }
+  reset.disabled = !editable || !sourceFeeds.is_custom;
+  hint.textContent = sourceFeedsHint(sourceFeeds);
+}
+
+function fillSourceFeeds(data) {
+  const feedsField = document.getElementById("sourceFeedsInput");
+  if (feedsField && data) {
+    feedsField.value = (data.feeds || []).join("\n");
+    markFieldInvalid(feedsField, false);
+  }
+  renderSourceFeeds(data);
+}
+
+async function loadSourceFeeds() {
+  if (!isAdmin || !isModeratorAuthorized || ownerScopeIsAll()) {
+    renderSourceFeeds(null);
+    return;
+  }
+  try {
+    fillSourceFeeds(await apiFetch("/api/moderation/source-feeds"));
+  } catch (error) {
+    renderSourceFeeds(null);
+    reportLoadFailure(error);
+  }
+}
+
+// `[]` takes the owner back to `RSS_URLS`: the service removes the list.
+async function saveSourceFeeds(feeds) {
+  if (sourceFeedsSaveInFlight || !sourceFeeds) return;
+  const feedsField = document.getElementById("sourceFeedsInput");
+  const hint = document.getElementById("sourceFeedsHint");
+  sourceFeedsSaveInFlight = true;
+  renderSourceFeeds(sourceFeeds);
+  try {
+    const data = await apiFetch("/api/moderation/source-feeds", {
+      method: "POST",
+      body: JSON.stringify({ feeds }),
+    });
+    sourceFeedsSaveInFlight = false;
+    fillSourceFeeds(data);
+    showToast(
+      data.is_custom ? t("sourceFeeds.saved", { count: data.feeds.length }) : t("sourceFeeds.resetDone"),
+      "success",
+    );
+  } catch (error) {
+    sourceFeedsSaveInFlight = false;
+    if (error && error.code === "source_feeds_invalid") {
+      // The list stays as typed; the line under it says which address and why.
+      renderSourceFeeds(sourceFeeds);
+      markFieldInvalid(feedsField, true);
+      if (hint) hint.textContent = error.message;
+      return;
+    }
+    await loadSourceFeeds();
+    showToast(t("sourceFeeds.saveFailed", { detail: error.message }), "error");
+  }
+}
+
+function bindSourceFeedsControls() {
+  const feedsField = document.getElementById("sourceFeedsInput");
+  const save = document.getElementById("saveSourceFeedsBtn");
+  const reset = document.getElementById("resetSourceFeedsBtn");
+  if (!feedsField || !save || !reset) return;
+  save.addEventListener("click", () => saveSourceFeeds(sourceFeedsLines(feedsField.value)));
+  reset.addEventListener("click", () => saveSourceFeeds([]));
+  feedsField.addEventListener("input", () => markFieldInvalid(feedsField, false));
 }
 
 async function loadProviderSettings() {
@@ -12536,6 +12666,7 @@ async function bootstrap() {
   // `checkAuth` reveals the desk to a moderator who is already signed in.
   bindSurfaceControls();
   bindBudgetControls();
+  bindSourceFeedsControls();
   const automationToggle = document.getElementById("publishTimeAutomation");
   if (automationToggle) {
     automationToggle.addEventListener("change", () => {
@@ -12604,6 +12735,7 @@ async function reloadOwnedViews() {
   await loadTopicPlan();
   await loadPublishTime();
   await loadLanguageQuota();
+  await loadSourceFeeds();
   await loadPipeline();
   await loadUsage();
   await loadBudget();

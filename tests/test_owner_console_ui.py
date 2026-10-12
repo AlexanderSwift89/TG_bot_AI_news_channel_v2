@@ -1283,7 +1283,7 @@ DIGEST_PANEL_IDS = (
 
 RELOAD_LOADERS = (
     "loadDeskDates loadProviderSettings loadGenerationProfile loadTopicPlan "
-    "loadPublishTime loadLanguageQuota loadPipeline loadUsage loadBudget"
+    "loadPublishTime loadLanguageQuota loadSourceFeeds loadPipeline loadUsage loadBudget"
 ).split()
 
 
@@ -1760,7 +1760,7 @@ def test_the_owner_list_is_asked_again_with_the_next_reload() -> None:
     script = fe.script()
     loaders = (
         "loadDeskDates loadPendingDrafts loadDigests loadProviderSettings loadGenerationProfile loadTopicPlan "
-        "loadPublishTime loadLanguageQuota loadPipeline loadSurfaceAccounts loadUsage loadBudget"
+        "loadPublishTime loadLanguageQuota loadSourceFeeds loadPipeline loadSurfaceAccounts loadUsage loadBudget"
     ).split()
     seen = json.loads(fe.run_node(
         "let isAdmin = true;\nlet ownerAccountsLoaded = false;\n"

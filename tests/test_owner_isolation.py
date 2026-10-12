@@ -130,7 +130,7 @@ def classify(method: str, path: str) -> str:
 
 def test_every_route_is_classified() -> None:
     """A route with no kind is a route nobody decided about. The service has
-    171; a new one names its kind in the commit that adds it."""
+    173; a new one names its kind in the commit that adds it."""
 
     settings_free_app = _app()
     unclassified = sorted(
@@ -177,9 +177,11 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # The desk, digests, settings, surfaces, spend, jobs, pipeline status.
         # 72 with the automation flag of a desk's day, 73 with its budget.
         # 76 with a channel's showcase: read, change, new link (`channel-showcase-v1`).
-        OWNED: 76,
+        # 78 with the feeds of an owner's day, read and replaced by the
+        # administrator through `?owner=` (step DS-0b.1).
+        OWNED: 78,
     }
-    assert sum(counted.values()) == 171
+    assert sum(counted.values()) == 173
 
 
 def test_every_owned_route_carries_a_role_gate() -> None:
@@ -466,6 +468,44 @@ def test_the_automation_toggle_belongs_to_the_desk_it_is_sent_from(owners) -> No
     assert switched.json()["daily_schedule_enabled"] is True
     assert owners.one.client.get("/api/moderation/schedule").json()["daily_schedule_enabled"] is True
     assert owners.two.client.get("/api/moderation/schedule").json()["daily_schedule_enabled"] is False
+
+
+FEEDS = ["https://mortgage-news.example/rss"]
+
+
+def test_only_the_administrator_lists_an_owners_feeds(owners) -> None:
+    """The feeds of a day are the administrator's choice for an owner (step
+    DS-0b.1): a moderator is refused on their own desk and on anybody's, and
+    no list changes; the administrator reaches one owner through `?owner=`."""
+
+    for params in ({}, {"owner": owners.one.account_id}, {"owner": owners.two.account_id}):
+        read = owners.one.client.get("/api/moderation/source-feeds", params=params)
+        saved = owners.one.client.post("/api/moderation/source-feeds", json={"feeds": FEEDS}, params=params)
+        assert read.status_code == 403, params
+        assert saved.status_code == 403, params
+        assert saved.json()["detail"] == "administrator role is required"
+    for account_id in (owners.one.account_id, owners.two.account_id, owners.admin.account_id):
+        assert owners.service.editorial_for(account_id).source_feeds == ()
+
+    saved = owners.admin.client.post(
+        "/api/moderation/source-feeds", json={"feeds": FEEDS}, params={"owner": owners.two.account_id}
+    )
+
+    assert saved.status_code == 200
+    assert owners.service.editorial_for(owners.two.account_id).day_feeds == FEEDS
+    # The other moderator's day and the administrator's own are untouched.
+    assert owners.service.editorial_for(owners.one.account_id).source_feeds == ()
+    assert owners.service.editorial_for(owners.admin.account_id).source_feeds == ()
+
+
+def test_the_feeds_of_an_owner_who_does_not_exist_are_not_found(owners) -> None:
+    read = owners.admin.client.get("/api/moderation/source-feeds", params={"owner": "acc-nobody"})
+    saved = owners.admin.client.post(
+        "/api/moderation/source-feeds", json={"feeds": FEEDS}, params={"owner": "acc-nobody"}
+    )
+
+    for response in (read, saved):
+        assert (response.status_code, response.json()["code"]) == (404, "not_found")
 
 
 # --- The digest row of the matrix ----------------------------------------------

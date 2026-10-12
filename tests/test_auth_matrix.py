@@ -397,7 +397,10 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # subject may ask for.
     # 29: reading and flipping the switch of the «Для бизнеса» page. Whether
     # the offer is public is the administrator's decision, never the token's.
-    assert counts[frozenset({"account_auth", "admin_auth"})] == 29
+    # 31: reading and replacing the feeds of an owner's day (step DS-0b.1). The
+    # administrator picks a client's sources; the owner never does, and the
+    # token cannot -- the list decides what the service fetches every morning.
+    assert counts[frozenset({"account_auth", "admin_auth"})] == 31
     # The four spend reads (tiles, summary, chart series, rates) are the first
     # routes on the named-moderator gate: a moderator sees their own bill, the
     # ownerless operations token sees none. 26 = 10 plus the sixteen tier-2

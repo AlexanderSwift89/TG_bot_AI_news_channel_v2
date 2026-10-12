@@ -1013,7 +1013,7 @@ class AINewsService:
         self.topic_level.refuse_if_suspended(owner_account_id, topic)
         gnews_query = self._build_gnews_query_for_topic(topic, owner_account_id)
         report_stage(STAGE_SOURCES)
-        rss_items = self.sources.fetch_rss(self.settings.rss_urls)
+        rss_items = self.sources.fetch_rss(self.editorial_for(owner_account_id).day_feeds)
         source_warnings = list(self.sources.fetch_warnings)
         # Gates Q3(a)-(d) and Q6 of the topic policy (step DS-1.4, R-D19): in
         # `log` the query leaves as it always did and the decision is

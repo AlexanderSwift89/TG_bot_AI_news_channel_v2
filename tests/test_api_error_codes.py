@@ -47,6 +47,8 @@ from tests import _frontend as fe
         # The day of a rubric the topic policy suspended (step DS-1.5), as
         # `suspended_detail` writes it.
         (suspended_detail("dark_rubric", "\N{CYRILLIC CAPITAL LETTER ZE}-04"), 409, "topic_suspended"),
+        ("source feeds: line 2 is not an http or https address", 422, "source_feeds_invalid"),
+        ("source feeds: line 3 is longer than 500 characters", 422, "source_feeds_invalid"),
         (
             "window for yandexsearch web-async must be one of day, night: "
             "the pair is sold by window and has no price round the clock",

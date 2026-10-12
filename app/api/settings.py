@@ -4,9 +4,15 @@ Extracted from `build_app()` as written. `settings` and `service` arrive through
 `Depends` from `app.state`; the gates come from `app.api.auth` and stay on the
 routes. Every setting here is stored in `runtime_settings` and survives a
 restart; the `.env` value is only the seed a reset returns to.
+
+The feeds of an owner's day are here too, but they are the administrator's to
+set, not the owner's (step DS-0b.1): both routes are `ADMIN_SCOPE`, a named
+administrator reaching the owner through `?owner=`.
 """
 
 from __future__ import annotations
+
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import JSONResponse
@@ -15,7 +21,7 @@ from pydantic import BaseModel, Field
 from app.api.auth import moderator_auth
 from app.api.deps import get_service, get_settings
 from app.api.errors import moderation_error
-from app.api.owner_scope import MODERATOR_SCOPE, SIGNED_SCOPE, OwnerScope
+from app.api.owner_scope import ADMIN_SCOPE, MODERATOR_SCOPE, SIGNED_SCOPE, OwnerScope
 from app.config import Settings
 from app.content_generation import generated_by_label, provider_label
 from app.dedup import MAX_RU_PERCENT, MIN_RU_PERCENT
@@ -131,6 +137,17 @@ class TopicPlanRequest(BaseModel):
     topics: list[TopicDefinitionRequest] = Field(min_length=1)
     schedule: dict[str, str]
 
+
+class SourceFeedsRequest(BaseModel):
+    """An owner's own feeds, the whole list at once; an empty list -- back to `RSS_URLS`.
+
+    Required, so a body that forgot the key is a 422 rather than a reset. The
+    bounds only cap the request: what a feed address may be, and how many an
+    owner may have, is `validate_source_feeds`'s, whose refusal names the line
+    (`source_feeds_invalid`).
+    """
+
+    feeds: list[Annotated[str, Field(max_length=4096)]] = Field(max_length=200)
 
 
 
@@ -411,4 +428,32 @@ def moderation_topics_reset(
         else "topic plan reset to configuration defaults"
     )
     return {"message": message, **result}
+
+
+# The feeds of an owner's day (step DS-0b.1, decision R-D41). The administrator
+# picks them for a client: a named one, never the operations token, and never
+# the owner -- `admin_auth` refuses a moderator with 403 before `?owner=` is
+# read, and an owner that does not exist is a 404 like any other.
+
+
+@router.get("/api/moderation/source-feeds")
+def moderation_source_feeds(
+    scope: OwnerScope = Depends(ADMIN_SCOPE),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    return service.editorial_for(owner_of(scope)).source_feeds_card()
+
+
+@router.post("/api/moderation/source-feeds")
+def moderation_source_feeds_update(
+    payload: SourceFeedsRequest,
+    scope: OwnerScope = Depends(ADMIN_SCOPE),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    editorial = service.editorial_for(owner_of(scope))
+    try:
+        result = editorial.update_source_feeds(payload.feeds, actor=scope.auth.audit_actor)
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    return {"message": "source feeds updated", **result}
 

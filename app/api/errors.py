@@ -80,6 +80,9 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
     # is prepared for it. A conflict, like the empty plan: the request is fine,
     # and the answer changes once the rubric is edited or replaced.
     (lambda d: d.startswith("topic is suspended by the topic policy"), status.HTTP_409_CONFLICT, "topic_suspended"),
+    # An owner's feed list the administrator typed (step DS-0b.1): the detail
+    # names the line and the rule (`app/source_feeds.py`), the console shows it.
+    (lambda d: d.startswith("source feeds:"), status.HTTP_422_UNPROCESSABLE_CONTENT, "source_feeds_invalid"),
     # "Everybody" is a listing notion: a card, a save or an action belongs to one
     # owner, and `?owner=all` names none of them. Every such refusal ends the
     # same way, so one rule covers the settings, a budget and a surface.

@@ -17,6 +17,11 @@ last (`docs/platform/adr/ADR-002-single-generator-owner-settings.md`).
 
 `load()` runs once at startup. Each `update_*` writes its row under `db.lock`
 and re-reads it, so the value in force is always the stored one.
+
+One more value is the administrator's to set for an owner rather than the
+owner's: the feeds their day reads (`app/source_feeds.py`, step DS-0b.1 of the
+Discovery v2 stage 2 plan). It is kept the same way, and only an
+administrator's route writes it (`app/api/settings.py`).
 """
 
 from __future__ import annotations
@@ -59,6 +64,14 @@ from app.generation_profile import (
     validate_profile_payload,
 )
 from app.owner_settings import RuntimeSettingsStore, SettingsStore
+from app.source_feeds import (
+    MAX_FEED_URL_CHARS,
+    MAX_SOURCE_FEEDS,
+    SOURCE_FEEDS_SETTING_KEY,
+    read_stored_source_feeds,
+    serialize_source_feeds,
+    validate_source_feeds,
+)
 from app.topic_plan import (
     EMPTY_PLAN_DETAIL,
     TopicPlan,
@@ -167,6 +180,9 @@ class EditorialSettings:
         # The provider selection as stored: `None` is "auto", i.e. `.env` decides.
         self._content_provider: str | None = None
         self._image_provider: str | None = None
+        # The owner's own feeds; empty -- their day reads `RSS_URLS`.
+        self._source_feeds: tuple[str, ...] = ()
+        self._source_feeds_error: str | None = None
 
     def load(self) -> None:
         """Restore every setting after a restart, in the order they depend on each other.
@@ -181,6 +197,7 @@ class EditorialSettings:
         self._apply_stored_publish_time()
         self._apply_stored_daily_schedule()
         self._apply_stored_language_quota()
+        self._apply_stored_source_feeds()
 
     def apply_to(self, generator: "ContentGenerator | None" = None) -> None:
         """Tell the generator the four things it reads from here.
@@ -782,3 +799,69 @@ class EditorialSettings:
         self.store.delete(TOPIC_PLAN_SETTING_KEY)
         self._apply_stored_topic_plan()
         return self.topic_plan()
+
+    # --- The feeds of the owner's day, listed by the administrator ---------
+
+    def _apply_stored_source_feeds(self) -> None:
+        """Restore the owner's own feeds after a restart.
+
+        A row that cannot be read is no list, logged and shown on the card: the
+        day still has to be prepared, and it reads `RSS_URLS` meanwhile.
+        """
+        stored = read_stored_source_feeds(self.store.read(SOURCE_FEEDS_SETTING_KEY))
+        self._source_feeds = stored.feeds
+        self._source_feeds_error = stored.error
+        if stored.error:
+            logger.warning("stored source feeds not applied, RSS_URLS is in force: %s", stored.error)
+
+    @property
+    def source_feeds(self) -> tuple[str, ...]:
+        """The owner's own feeds, as the administrator listed them; empty when none."""
+        return self._source_feeds
+
+    @property
+    def day_feeds(self) -> list[str]:
+        """The feeds this owner's day reads: their own list, else `RSS_URLS`.
+
+        Read by `AINewsService.ingest_from_sources` for the owner of the
+        material -- the scheduler's day, «Собрать черновик дня» and
+        `/ops/ingest` alike -- so an owner with a list of their own never asks
+        the shared feeds (step DS-0b.1, decision R-D41).
+        """
+        return list(self._source_feeds or self.settings.rss_urls)
+
+    def source_feeds_card(self) -> dict[str, object]:
+        """The owner's feeds, whether they are the day's, and who listed them.
+
+        `RSS_URLS` is the operator's configuration: the card says how many
+        feeds it holds, never the addresses.
+        """
+        row = self.store.row(SOURCE_FEEDS_SETTING_KEY)
+        return {
+            "feeds": list(self._source_feeds),
+            "is_custom": bool(self._source_feeds),
+            "shared_feeds_count": len(self.settings.rss_urls),
+            "updated_at": str(row["updated_at"]) if row is not None else None,
+            "updated_by": (str(row["updated_by"]) if row is not None and row["updated_by"] else None),
+            "max_feeds": MAX_SOURCE_FEEDS,
+            "max_url_chars": MAX_FEED_URL_CHARS,
+            # Why the stored list is not the one in force, or `None`.
+            "feeds_error": self._source_feeds_error,
+        }
+
+    @synchronized
+    def update_source_feeds(self, feeds: object, *, actor: str | None = None) -> dict[str, object]:
+        """Replace the owner's feeds; an empty list takes them back to `RSS_URLS`.
+
+        Checked as text and stored, nothing fetched (`validate_source_feeds`).
+        An empty list removes the row rather than storing `[]`: no feeds at all
+        would read the offline demo corpus outside production, and a list of
+        none is not what anybody means by emptying the field.
+        """
+        cleaned = validate_source_feeds(feeds)
+        if cleaned:
+            self.store.write(SOURCE_FEEDS_SETTING_KEY, serialize_source_feeds(cleaned), actor)
+        else:
+            self.store.delete(SOURCE_FEEDS_SETTING_KEY)
+        self._apply_stored_source_feeds()
+        return self.source_feeds_card()

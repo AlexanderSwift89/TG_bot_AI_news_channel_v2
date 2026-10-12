@@ -58,6 +58,9 @@ class RecordInfo:
     elapsed_ms: int | None
     cost_rub: float
     cost_category: str
+    # What the exchange asked: a feed of `rss_v1` is one record per feed URL,
+    # which is how a v1.5 day leaves the feeds that are not its own.
+    url: str = ""
 
 
 @dataclass
@@ -123,6 +126,10 @@ class PipelineResult:
     latency_ms: int | None = None
     failed: bool = False
     error: str | None = None
+    # The name the result is recorded under, when it is not the pipeline's
+    # own: v1 run for an owner with their own feeds is "v1.5" (step DS-0b.1),
+    # and a comparison must not take it for the baseline.
+    label: str | None = None
 
 
 class Pipeline(Protocol):
