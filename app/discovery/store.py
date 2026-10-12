@@ -377,6 +377,15 @@ class KeptVector:
     created_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class StoryRow:
+    """A story of a run as `stories` keeps it: its id, its head candidate, how many candidates it has."""
+
+    story_id: str
+    head_candidate_id: str | None
+    size: int
+
+
 def url_digest(url: str) -> str:
     """sha256 of an address as fetched: the key of the shared caches."""
 
@@ -1156,6 +1165,47 @@ class DiscoveryStore:
                 )
             self._conn.commit()
         return moved
+
+    # --- the stories (step DS-3.2) ------------------------------------------------------------
+
+    def put_stories(
+        self, run_id: str, stories: Iterable[StoryRow], assignment: Mapping[str, str], *, now: datetime | None = None
+    ) -> int:
+        """A run's stories, the ones it had before replaced, and the story of each of its candidates kept here.
+
+        One transaction, committed: a later cut of the same run replaces the
+        earlier one whole. `assignment` -- candidate id to story id; a
+        candidate the file does not hold yet takes its story when its row is
+        written (`PoolEntry.story_id`). How many stories.
+        """
+
+        stamp = (now or utc_now_naive()).isoformat()
+        rows = [(run_id, story.story_id, story.head_candidate_id, int(story.size), stamp) for story in stories]
+        with self.lock:
+            try:
+                self._conn.execute("DELETE FROM stories WHERE run_id = ?", (run_id,))
+                self._conn.executemany(
+                    "INSERT INTO stories(run_id, story_id, head_candidate_id, size, created_at) VALUES(?, ?, ?, ?, ?)",
+                    rows,
+                )
+                self._conn.executemany(
+                    "UPDATE candidates SET story_id = ?, updated_at = ? WHERE run_id = ? AND candidate_id = ?",
+                    [(story_id, stamp, run_id, candidate_id) for candidate_id, story_id in assignment.items()],
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return len(rows)
+
+    def stories(self, run_id: str) -> list[StoryRow]:
+        """A run's stories as kept, by id. No check of the run: its caller has made it (`read_pool`)."""
+
+        with self.lock:
+            rows = self._conn.execute(
+                "SELECT story_id, head_candidate_id, size FROM stories WHERE run_id = ? ORDER BY story_id", (run_id,)
+            ).fetchall()
+        return [StoryRow(row["story_id"], row["head_candidate_id"], int(row["size"])) for row in rows]
 
     # --- the fetch log (step 2.3a) -------------------------------------------------------
 
