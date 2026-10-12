@@ -697,6 +697,20 @@ const FIELD_LIMITS = Object.freeze({
   // The name in a channel showcase's address (`SLUG_MAX_CHARS`,
   // `app/channel_showcase.py`).
   channelShowcaseSlug: 40,
+  // The brief of a topic (`app/discovery/brief.py`, `topic_brief_draft.v2`):
+  // the description, the scope, a chip of the included and excluded aspects
+  // and how many, a place and how many, an answer to a question; the comments
+  // of a dispute and of the administrator's decision (`app/api/requests.py`).
+  briefSourceMin: 2,
+  briefSourceMax: 2000,
+  briefScope: 200,
+  briefAspect: 60,
+  briefAspects: 15,
+  briefPlace: 60,
+  briefPlaces: 10,
+  briefAnswer: 200,
+  disputeComment: 500,
+  reviewComment: 1000,
 });
 
 // `auth_accounts.LOGIN_PATTERN`. The service trims and lowercases a login
@@ -4526,6 +4540,10 @@ function rerenderForLanguage() {
     renderSecurityEvents();
   }
   if (typeof renderAccessRequest === "function") renderAccessRequest();
+  // The cabinet «Тематики» of v2 and an open window of a brief are drawn by
+  // script (step DS-1.8).
+  if (typeof renderDiscovery === "function") renderDiscovery();
+  if (typeof renderBriefDialog === "function") renderBriefDialog();
   if (typeof renderAdminAccounts === "function") renderAdminAccounts();
   if (typeof refreshYandexSignInButton === "function") refreshYandexSignInButton();
   // The password meters and generators are composed in JS.
@@ -8093,6 +8111,19 @@ function renderTopicRows() {
     fields.appendChild(keywords);
 
     card.append(head, fields);
+    // A rubric the topic policy suspends (U-4): a decision, not a failure, so
+    // the line is the support colour, never red -- and last, so the row keeps
+    // its shape (step DS-1.8).
+    const suspension = typeof topicSuspension === "function" ? topicSuspension(row.saved_slug) : null;
+    if (suspension) {
+      const flag = document.createElement("p");
+      flag.className = "md-field__support topic-suspended-note";
+      flag.textContent = t("topics.suspendedNote", {
+        category: briefCategoryLabel(suspension),
+        reason: briefCategoryReason(suspension),
+      });
+      card.appendChild(flag);
+    }
     topicsRows.appendChild(card);
   });
 }
@@ -8208,6 +8239,10 @@ function renderTopicPlan() {
   renderTopicRows();
   renderTopicSchedule();
   renderTopicsHint();
+  // What the policy decided about the plan, and the cabinet of v2, which
+  // lists the rubrics of this plan (step DS-1.8).
+  if (typeof renderTopicsPolicyNote === "function") renderTopicsPolicyNote();
+  if (typeof renderDiscoveryCabinet === "function") renderDiscoveryCabinet();
 }
 
 function adoptTopicPlan(data) {
@@ -8374,12 +8409,22 @@ async function saveTopicPlan() {
       body: JSON.stringify(payload),
     });
     topicsSaveInFlight = false;
+    if (typeof topicsRefusal !== "undefined") topicsRefusal = null;
     adoptTopicPlan(data);
     showToast(t("topics.saved"), "success");
   } catch (error) {
     topicsSaveInFlight = false;
     // The edits stay on screen so the moderator can fix what the server named.
     renderTopicPlan();
+    // A rubric the topic policy refuses (`topic_refused`, step DS-1.5): a
+    // decision -- its category, reason and number in the reader's language,
+    // kept under the catalogue -- never the server's sentence in a red toast.
+    if (error.code === "topic_refused" && error.payload && error.payload.refusal && typeof topicsRefusalText === "function") {
+      topicsRefusal = { ...error.payload.refusal, disputed: "" };
+      renderTopicsPolicyNote();
+      showToast(topicsRefusalText(topicsRefusal));
+      return;
+    }
     showToast(t("topics.saveFailed", { detail: error.message }), "error");
   }
 }
@@ -8400,6 +8445,1520 @@ async function resetTopicPlan() {
     topicsSaveInFlight = false;
     renderTopicPlan();
     showToast(t("topics.resetFailed", { detail: error.message }), "error");
+  }
+}
+
+// --- Discovery v2: «Тематики» — topics in the owner's words (step DS-1.8) ---
+//
+// `docs/discovery/12-topic-intake-ux.md` U2-U3, `docs/design/material-guide.ru.md`.
+// The block is drawn only when the service says so. `GET /api/moderation/discovery`
+// answers `available` for an owner whose effective mode is not `off`, and
+// `409 discovery_disabled` while `DISCOVERY_ENABLED` is off: then nothing of it
+// shows, and the plan of v1 below works as it always did. The administrator's
+// queue shows whenever v2 is enabled, whatever their own mode; the registers of
+// the policy whatever `DISCOVERY_ENABLED` says -- the policy works from wave 1.
+//
+// Three rules hold for every node below:
+// - whatever came from a model, the open web or a moderator is text
+//   (`textContent`), never markup; a link is made of an `http`/`https` address
+//   alone (`safeExternalHref`), in a new tab, `noopener noreferrer`;
+// - red is for a failure: a refusal, a wait for approval and a suspension are
+//   decisions and states (guide §2.4);
+// - one filled button in each state of a window (guide §1).
+
+const DISCOVERY_NICHE_SLUG = "@niche";
+// Refusals that only say the cabinet is not for this view.
+const DISCOVERY_QUIET_CODES = new Set(["discovery_disabled", "owner_required"]);
+const BRIEF_GEO_LEVELS = ["world", "macro_region", "country", "region", "city"];
+const BRIEF_FRESHNESS_HOURS = [24, 48, 72];
+// The fields a version of a brief is saved with (`ANSWER_KEYS`, `app/prompts/brief.py`).
+const BRIEF_ANSWER_KEYS = [
+  "status", "input_language", "label_ru", "label_en", "scope_ru", "scope_en", "include", "exclude",
+  "entities", "languages", "geography", "freshness_hours", "expected_breadth", "source_examples", "keywords",
+  "assumptions", "questions", "split", "edition_hint", "instructions_ignored",
+];
+
+let discoveryState = null;
+let discoveryQueue = null;
+let policyRegisters = null;
+let briefContext = null;
+let briefReviewContext = null;
+// The last refusal of a save of the v1 plan, shown under the catalogue until the next save.
+let topicsRefusal = null;
+
+const discoveryCabinet = document.getElementById("discoveryCabinet");
+const discoveryRegistersNote = document.getElementById("discoveryRegistersNote");
+const discoveryQueueBlock = document.getElementById("discoveryQueueBlock");
+const discoveryQueueState = document.getElementById("discoveryQueueState");
+const discoveryQueueList = document.getElementById("discoveryQueue");
+const discoveryOwnBlock = document.getElementById("discoveryOwnBlock");
+const discoveryNiche = document.getElementById("discoveryNiche");
+const discoveryTopics = document.getElementById("discoveryTopics");
+const discoveryAddTopicBtn = document.getElementById("discoveryAddTopicBtn");
+const discoveryDisputesBlock = document.getElementById("discoveryDisputesBlock");
+const discoveryDisputes = document.getElementById("discoveryDisputes");
+const discoveryHint = document.getElementById("discoveryHint");
+const policyRegistersCard = document.getElementById("policyRegistersCard");
+const policyRegistersList = document.getElementById("policyRegistersList");
+const policyRegistersHint = document.getElementById("policyRegistersHint");
+const topicsPolicyNote = document.getElementById("topicsPolicyNote");
+const briefDialog = document.getElementById("briefDialog");
+const briefForm = document.getElementById("briefForm");
+const briefDialogTitle = document.getElementById("briefDialogTitle");
+const briefNicheLine = document.getElementById("briefNicheLine");
+const briefInputStep = document.getElementById("briefInputStep");
+const briefSourceLabel = document.getElementById("briefSourceLabel");
+const briefSourceText = document.getElementById("briefSourceText");
+const briefSourceSupport = document.getElementById("briefSourceSupport");
+const briefSourceCounter = document.getElementById("briefSourceCounter");
+const briefProgress = document.getElementById("briefProgress");
+const briefProgressLabel = document.getElementById("briefProgressLabel");
+const briefStep = document.getElementById("briefStep");
+const briefStatus = document.getElementById("briefStatus");
+const briefActions = document.getElementById("briefActions");
+const briefReviewDialog = document.getElementById("briefReviewDialog");
+const briefReviewTitle = document.getElementById("briefReviewTitle");
+const briefReviewBody = document.getElementById("briefReviewBody");
+const briefReviewComment = document.getElementById("briefReviewComment");
+const briefReviewCommentSupport = document.getElementById("briefReviewCommentSupport");
+const briefReviewStatus = document.getElementById("briefReviewStatus");
+const briefReviewActions = document.getElementById("briefReviewActions");
+
+// --- pure helpers ---
+
+// A link is made of an `http`/`https` address alone: `javascript:`, `data:` and
+// anything that does not parse are no link at all.
+function safeExternalHref(value) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  let parsed;
+  try {
+    parsed = new URL(text);
+  } catch (_) {
+    return "";
+  }
+  return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : "";
+}
+
+function localizedField(entry, ruKey, enKey) {
+  if (!entry) return "";
+  const own = currentLanguage === "en" ? entry[enKey] : entry[ruKey];
+  const other = currentLanguage === "en" ? entry[ruKey] : entry[enKey];
+  return String(own || other || "").trim();
+}
+
+function briefCategoryLabel(category) {
+  return category ? localizedField(category, "label_ru", "label_en") : "";
+}
+
+function briefCategoryReason(category) {
+  return category ? localizedField(category, "reason_ru", "reason_en") : "";
+}
+
+function briefTextKey(text) {
+  return String(text || "").trim().toLowerCase();
+}
+
+function cloneBriefFields(fields) {
+  const source = fields || {};
+  const copy = {};
+  BRIEF_ANSWER_KEYS.forEach((key) => {
+    copy[key] = source[key] === undefined ? null : JSON.parse(JSON.stringify(source[key]));
+  });
+  ["include", "exclude", "entities", "source_examples", "keywords", "assumptions", "questions", "split"].forEach((key) => {
+    if (!Array.isArray(copy[key])) copy[key] = [];
+  });
+  if (typeof copy.instructions_ignored !== "boolean") copy.instructions_ignored = false;
+  return copy;
+}
+
+// A chosen option of a question or an assumption, applied without a call
+// (`topic_brief_draft.v2`): its places come with their level, so rule P-1
+// reads a city chosen here as the server reads one the model wrote.
+function applyBriefOption(fields, option) {
+  const apply = (option && option.apply) || {};
+  const next = cloneBriefFields(fields);
+  if (apply.scope_ru) next.scope_ru = String(apply.scope_ru);
+  if (apply.scope_en) next.scope_en = String(apply.scope_en);
+  [["include", apply.add_include_ru], ["exclude", apply.add_exclude_ru]].forEach(([kind, added]) => {
+    (Array.isArray(added) ? added : []).forEach((text) => {
+      const value = String(text || "").trim();
+      if (!value || next[kind].length >= FIELD_LIMITS.briefAspects) return;
+      if (next[kind].some((entry) => briefTextKey(entry.text_ru) === briefTextKey(value))) return;
+      next[kind].push({ text_ru: value, text_en: "", origin: "user", verbatim: "" });
+    });
+  });
+  if (Array.isArray(apply.geography)) {
+    next.geography = apply.geography.slice(0, FIELD_LIMITS.briefPlaces).map((place) => ({
+      name_ru: String((place && place.name_ru) || ""),
+      name_en: String((place && place.name_en) || ""),
+      level: BRIEF_GEO_LEVELS.includes(place && place.level) ? place.level : "region",
+      origin: "user",
+      verbatim: "",
+    }));
+  }
+  if (Array.isArray(apply.languages) && apply.languages.length) {
+    const allowed = Array.from(new Set(apply.languages.filter((code) => code === "ru" || code === "en")));
+    if (allowed.length) next.languages = { allowed, ru_share_percent: null, origin: "user", verbatim: "" };
+  }
+  return next;
+}
+
+// What a status chip of a brief says and how it looks: never red (guide §2.4).
+function briefStatusChip(version) {
+  if (!version) return { key: "topics.statusNoBrief", tone: "" };
+  if (version.state === "pending_approval") return { key: "topics.statusPending", tone: "is-scheduled" };
+  if (version.state === "needs_changes") return { key: "topics.statusNeedsChanges", tone: "is-scheduled" };
+  if (version.state === "rejected") return { key: "topics.statusRejected", tone: "" };
+  if (version.state === "stopped") return { key: "topics.statusStopped", tone: "is-scheduled" };
+  if (version.state === "active" && !version.verdict_current) return { key: "topics.statusStale", tone: "is-scheduled" };
+  return { key: "topics.statusDescribed", tone: "is-published" };
+}
+
+// --- nodes ---
+
+function discoveryNode(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+
+// A repeated action names its item for a screen reader: «Рассмотреть — …».
+function discoveryActionFor(button, title) {
+  if (title) button.setAttribute("aria-label", t("discovery.actionFor", { action: button.textContent, title }));
+  return button;
+}
+
+function discoveryButton(label, className, onClick) {
+  const button = discoveryNode("button", className, label);
+  button.type = "button";
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+function discoveryChip(key, tone) {
+  return discoveryNode("span", `md-chip md-chip--assist${tone ? ` ${tone}` : ""}`, t(key));
+}
+
+// An address of a source example: a link only when it is `http`/`https`.
+function briefSourceLink(domain) {
+  const text = String(domain || "").trim();
+  const href = text ? safeExternalHref(`https://${text}`) : "";
+  if (!href) return discoveryNode("span", "brief-source__domain", text);
+  const link = discoveryNode("a", "brief-source__domain", text);
+  link.setAttribute("href", href);
+  link.setAttribute("target", "_blank");
+  link.setAttribute("rel", "noopener noreferrer");
+  return link;
+}
+
+// --- the cabinet ---
+
+function discoveryQuiet(error) {
+  return Boolean(error && (error.status === 401 || DISCOVERY_QUIET_CODES.has(error.code)));
+}
+
+async function loadDiscovery() {
+  discoveryState = null;
+  discoveryQueue = null;
+  policyRegisters = null;
+  if (isModeratorAuthorized && !ownerScopeIsAll()) {
+    try {
+      discoveryState = await apiFetch("/api/moderation/discovery");
+    } catch (error) {
+      if (!discoveryQuiet(error)) reportLoadFailure(error);
+    }
+  }
+  if (isAdmin) {
+    try {
+      discoveryQueue = await apiFetch("/api/admin/discovery/queue");
+    } catch (error) {
+      if (!discoveryQuiet(error)) reportLoadFailure(error);
+    }
+    try {
+      policyRegisters = await apiFetch("/api/admin/discovery/registers?limit=100");
+    } catch (error) {
+      if (!discoveryQuiet(error)) reportLoadFailure(error);
+    }
+  }
+  renderDiscovery();
+}
+
+function renderDiscovery() {
+  renderDiscoveryCabinet();
+  renderPolicyRegisters();
+  renderTopicsPolicyNote();
+}
+
+function renderDiscoveryCabinet() {
+  if (!discoveryCabinet) return;
+  const own = Boolean(discoveryState && discoveryState.available);
+  const queue = Boolean(isAdmin && discoveryQueue);
+  discoveryCabinet.classList.toggle("hidden", !own && !queue);
+  discoveryOwnBlock.classList.toggle("hidden", !own);
+  discoveryQueueBlock.classList.toggle("hidden", !queue);
+  // I-D11: while a mandatory register is stale no topic is «разрешено» -- every
+  // new one waits for the administrator, and that is a wait, not a refusal.
+  discoveryRegistersNote.classList.toggle("hidden", !own || Boolean(discoveryState.registers_fresh));
+  discoveryHint.textContent = "";
+  if (queue) renderDiscoveryQueue();
+  if (!own) return;
+  discoveryAddTopicBtn.disabled = ownerScopeIsAll();
+  renderDiscoveryNiche();
+  renderDiscoveryTopics();
+  renderDiscoveryDisputes();
+}
+
+function briefCardNode(version, fallbackLabel, actions, extraLines) {
+  const card = discoveryNode("div", "discovery-item");
+  const head = discoveryNode("div", "discovery-item__head");
+  const brief = version ? version.brief || {} : {};
+  const title = localizedField(brief, "label_ru", "label_en") || fallbackLabel || "";
+  head.appendChild(discoveryNode("p", "discovery-item__title", title));
+  const chip = briefStatusChip(version);
+  head.appendChild(discoveryChip(chip.key, chip.tone));
+  card.appendChild(head);
+  const scope = localizedField(brief, "scope_ru", "scope_en");
+  if (scope) card.appendChild(discoveryNode("p", "discovery-item__meta", scope));
+  if (version && version.state === "pending_approval") {
+    card.appendChild(discoveryNode("p", "discovery-item__meta", t("topics.statusPendingNote")));
+  }
+  if (version && version.state === "stopped") {
+    card.appendChild(discoveryNode("p", "discovery-item__meta", t("topics.stoppedNote")));
+  }
+  if (version && version.admin_comment && ["needs_changes", "rejected"].includes(version.state)) {
+    card.appendChild(discoveryNode("p", "discovery-item__meta", t("topics.adminComment", { note: version.admin_comment })));
+  }
+  (extraLines || []).forEach((line) => card.appendChild(discoveryNode("p", "discovery-item__meta", line)));
+  const row = discoveryNode("div", "discovery-item__actions");
+  actions.forEach((action) => row.appendChild(discoveryActionFor(action, title)));
+  card.appendChild(row);
+  return card;
+}
+
+function renderDiscoveryNiche() {
+  discoveryNiche.replaceChildren();
+  const card = discoveryState.niche;
+  if (!card) {
+    discoveryNiche.appendChild(discoveryNode("p", "topics-empty", t("niche.empty")));
+    const row = discoveryNode("div", "discovery-item__actions");
+    row.appendChild(discoveryButton(t("niche.describe"), "btn", () => openBriefDialog({ level: "niche" })));
+    discoveryNiche.appendChild(row);
+    return;
+  }
+  discoveryNiche.appendChild(
+    briefCardNode(card.newest, t("niche.title"), [
+      discoveryButton(t("topicIntake.change"), "btn", () => openBriefDialog({ level: "niche", existing: true })),
+    ]),
+  );
+}
+
+function planTopicsForDiscovery() {
+  return topicPlanMeta && Array.isArray(topicPlanMeta.topics) ? topicPlanMeta.topics : [];
+}
+
+function renderDiscoveryTopics() {
+  discoveryTopics.replaceChildren();
+  const briefs = new Map((discoveryState.topics || []).map((card) => [card.topic_slug, card]));
+  const plan = planTopicsForDiscovery();
+  const slugs = [...plan.map((topic) => topic.slug), ...Array.from(briefs.keys()).filter((slug) => !plan.some((topic) => topic.slug === slug))];
+  if (!slugs.length) {
+    discoveryTopics.appendChild(discoveryNode("p", "topics-empty", t("discovery.noTopics")));
+    return;
+  }
+  slugs.forEach((slug) => {
+    const card = briefs.get(slug) || null;
+    const rubric = plan.find((topic) => topic.slug === slug) || null;
+    const label = rubric ? topicRowLabel(rubric) : "";
+    const actions = [
+      discoveryButton(t(card ? "topicIntake.change" : "topics.describe"), "btn", () => openBriefDialog({
+        level: "topic", slug, existing: Boolean(card), rubric,
+      })),
+    ];
+    if (!rubric && card) {
+      actions.push(discoveryButton(t("discovery.addToPlan"), "btn", () => addBriefToPlan(card)));
+    }
+    const lines = [];
+    if (card && card.newest.state === "pending_approval" && card.in_force) lines.push(t("discovery.inForce", { n: card.in_force }));
+    if (!rubric && card) lines.push(t("discovery.notInPlan"));
+    const suspension = rubric ? topicSuspension(slug) : null;
+    if (suspension) {
+      lines.push(t("topics.suspendedNote", { category: briefCategoryLabel(suspension), reason: briefCategoryReason(suspension) }));
+    }
+    discoveryTopics.appendChild(briefCardNode(card ? card.newest : null, label || slug, actions, lines));
+  });
+}
+
+function renderDiscoveryDisputes() {
+  discoveryDisputes.replaceChildren();
+  const disputes = discoveryState.disputes || [];
+  const usage = discoveryState.dispute_usage || {};
+  discoveryDisputesBlock.classList.toggle("hidden", !disputes.length && !usage.next_from);
+  disputes.forEach((dispute) => {
+    const item = discoveryNode("div", "discovery-item");
+    item.appendChild(discoveryNode("p", "discovery-item__title", t("discovery.disputeRow", {
+      id: dispute.refusal_id, category: briefCategoryLabel(dispute.category),
+    })));
+    item.appendChild(discoveryNode("p", "discovery-item__meta", t(`discovery.disputeState.${dispute.state}`, {
+      date: formatPlanStamp(dispute.decided_at || dispute.created_at),
+    })));
+    if (dispute.answer) item.appendChild(discoveryNode("p", "discovery-item__meta", t("topics.adminComment", { note: dispute.answer })));
+    discoveryDisputes.appendChild(item);
+  });
+  if (usage.next_from) {
+    discoveryDisputes.appendChild(discoveryNode("p", "discovery-item__meta", t("topicIntake.appealMonthly", { date: usage.next_from })));
+  }
+}
+
+// A topic described here and missing from the catalogue goes into the form of
+// the plan, as the template does: the moderator saves it with «Сохранить план»,
+// and the save of v1 checks it like any rubric.
+function addBriefToPlan(card) {
+  if (!topicPlanDraft || !topicsEditable()) return;
+  const brief = card.newest.brief || {};
+  if (topicPlanDraft.topics.some((row) => row.slug === card.topic_slug)) return;
+  const row = {
+    slug: card.topic_slug,
+    label_ru: String(brief.label_ru || "").slice(0, FIELD_LIMITS.topicLabel),
+    label_en: String(brief.label_en || "").slice(0, FIELD_LIMITS.topicLabel),
+    keywords: (Array.isArray(brief.keywords) ? brief.keywords : []).slice(0, 30),
+    saved_slug: "",
+    saved_label_ru: "",
+  };
+  const wasEmpty = topicPlanDraft.topics.length === 0;
+  topicPlanDraft.topics.push(row);
+  if (wasEmpty) scheduledWeekdays().forEach((day) => { topicPlanDraft.schedule[day] = row.slug; });
+  renderTopicRows();
+  renderTopicSchedule();
+  showToast(t("discovery.addedToPlan", { label: row.label_ru }), "success");
+}
+
+// --- the administrator's queue ---
+
+function renderDiscoveryQueue() {
+  discoveryQueueList.replaceChildren();
+  const items = (discoveryQueue && discoveryQueue.items) || [];
+  discoveryQueueState.textContent = items.length ? t("adminTopics.state", { count: items.length }) : t("adminTopics.stateNone");
+  if (!items.length) {
+    discoveryQueueList.appendChild(discoveryNode("p", "topics-empty", t("adminTopics.empty")));
+    return;
+  }
+  items.forEach((item) => {
+    const row = discoveryNode("div", "discovery-item");
+    const owner = (item.owner && (item.owner.display_name || item.owner.login)) || "";
+    const head = discoveryNode("div", "discovery-item__head");
+    let title = "";
+    if (item.kind === "brief") {
+      const version = item.version;
+      title = t("adminTopics.row", {
+        owner, label: localizedField(version.brief, "label_ru", "label_en") || version.topic_slug, n: version.version,
+      });
+      head.appendChild(discoveryNode("p", "discovery-item__title", title));
+      const category = version.policy && version.policy.category;
+      row.append(head, discoveryNode("p", "discovery-item__meta", category ? briefCategoryLabel(category) : t("adminTopics.whyReview")));
+    } else {
+      const dispute = item.dispute;
+      title = t("adminTopics.disputeRow", { owner, id: dispute.refusal_id });
+      head.appendChild(discoveryNode("p", "discovery-item__title", title));
+      row.append(head, discoveryNode("p", "discovery-item__meta", briefCategoryLabel(dispute.category)));
+    }
+    const actions = discoveryNode("div", "discovery-item__actions");
+    actions.appendChild(discoveryActionFor(discoveryButton(t("adminTopics.review"), "btn", () => openBriefReview(item)), title));
+    row.appendChild(actions);
+    discoveryQueueList.appendChild(row);
+  });
+}
+
+// --- the registers of the policy ---
+
+function renderPolicyRegisters() {
+  if (!policyRegistersCard) return;
+  const data = policyRegisters;
+  policyRegistersCard.classList.toggle("hidden", !isAdmin || !data);
+  if (!data) return;
+  policyRegistersList.replaceChildren();
+  const runs = Array.isArray(data.runs) ? data.runs : [];
+  (data.registers || []).filter((register) => register.mandatory).forEach((register) => {
+    const item = discoveryNode("div", "discovery-item");
+    const head = discoveryNode("div", "discovery-item__head");
+    head.appendChild(discoveryNode("p", "discovery-item__title", localizedField(register, "title_ru", "title_en")));
+    const fresh = (data.freshness || {})[register.code] === "ok";
+    head.appendChild(discoveryChip(fresh ? "policyRegisters.fresh" : "policyRegisters.stale", fresh ? "is-published" : "is-warning"));
+    item.appendChild(head);
+    const success = (data.last_success || {})[register.code];
+    item.appendChild(discoveryNode("p", "discovery-item__meta", success
+      ? t("policyRegisters.lastSuccess", { date: formatPlanStamp(success) })
+      : t("policyRegisters.never")));
+    const last = runs.find((run) => run.register === register.code);
+    if (last && last.status === "refused") {
+      const diff = last.diff || {};
+      item.appendChild(discoveryNode("p", "discovery-item__meta", t(`policyRegisters.refused.${last.error === "empty" ? "empty" : "shrunk"}`, {
+        id: last.id, entries: last.entries_in_force, previous: diff.previous_in_force === undefined || diff.previous_in_force === null ? "—" : diff.previous_in_force,
+      })));
+      if (last.error !== "empty") {
+        const actions = discoveryNode("div", "discovery-item__actions");
+        if (diff.accepted) {
+          actions.appendChild(discoveryNode("p", "discovery-item__meta", t("policyRegisters.accepted", { date: formatPlanStamp(diff.accepted.at) })));
+        } else {
+          actions.appendChild(discoveryActionFor(
+            discoveryButton(t("policyRegisters.accept"), "btn", () => acceptRegisterShrink(register, last)),
+            localizedField(register, "title_ru", "title_en"),
+          ));
+        }
+        item.appendChild(actions);
+      }
+    }
+    policyRegistersList.appendChild(item);
+  });
+  policyRegistersHint.textContent = data.sync_enabled ? "" : t("policyRegisters.syncOff");
+}
+
+async function acceptRegisterShrink(register, run) {
+  const title = localizedField(register, "title_ru", "title_en");
+  if (!window.confirm(t("policyRegisters.confirmAccept", { title, entries: run.entries_in_force, id: run.id }))) return;
+  try {
+    await apiFetch(`/api/admin/discovery/registers/runs/${encodeURIComponent(run.id)}/accept`, { method: "POST", body: "{}" });
+    showToast(t("policyRegisters.acceptedNotice", { title }), "success");
+  } catch (error) {
+    showToast(t("policyRegisters.acceptFailed", { detail: error.message }), "error");
+  }
+  await loadDiscovery();
+}
+
+// --- the plan of v1: suspended and refused rubrics ---
+
+function topicSuspension(slug) {
+  const found = topicPlanMeta && Array.isArray(topicPlanMeta.suspended) ? topicPlanMeta.suspended : [];
+  return found.find((entry) => entry.slug === slug) || null;
+}
+
+function topicsRefusalText(refusal) {
+  const category = {
+    label_ru: refusal.category_label_ru, label_en: refusal.category_label_en,
+    reason_ru: refusal.reason_ru, reason_en: refusal.reason_en,
+  };
+  return t(refusal.topic_index ? "topics.refusedNotice" : "topics.refusedNoticeNoIndex", {
+    index: refusal.topic_index, category: briefCategoryLabel(category), reason: briefCategoryReason(category), id: refusal.decision_id,
+  });
+}
+
+function renderTopicsPolicyNote() {
+  if (!topicsPolicyNote) return;
+  topicsPolicyNote.replaceChildren();
+  const suspended = topicPlanMeta && Array.isArray(topicPlanMeta.suspended) ? topicPlanMeta.suspended : [];
+  const lines = [];
+  if (topicsRefusal) lines.push(topicsRefusalText(topicsRefusal));
+  suspended.forEach((entry) => {
+    const rubric = planTopicsForDiscovery().find((topic) => topic.slug === entry.slug);
+    lines.push(t("topics.suspendedNotice", { label: rubric ? topicRowLabel(rubric) : entry.slug, category: briefCategoryLabel(entry) }));
+  });
+  topicsPolicyNote.classList.toggle("hidden", !lines.length);
+  lines.forEach((line) => topicsPolicyNote.appendChild(discoveryNode("span", "topics-policy-line", line)));
+  if (!topicsRefusal) return;
+  if (discoveryState && discoveryState.available) {
+    if (topicsRefusal.disputed) {
+      topicsPolicyNote.appendChild(discoveryNode("span", "topics-policy-line", t("topicIntake.appealSent", { date: topicsRefusal.disputed })));
+    } else {
+      topicsPolicyNote.appendChild(discoveryButton(t("topicIntake.appeal"), "btn", () => disputeTopicsRefusal()));
+    }
+  } else {
+    topicsPolicyNote.appendChild(discoveryNode("span", "topics-policy-line", t("topics.refusedContact", { id: topicsRefusal.decision_id })));
+  }
+}
+
+async function disputeTopicsRefusal() {
+  const refusal = topicsRefusal;
+  if (!refusal || refusal.disputed) return;
+  try {
+    const data = await apiFetch("/api/moderation/discovery/disputes", {
+      method: "POST", body: JSON.stringify({ decision_id: refusal.decision_id }),
+    });
+    refusal.disputed = formatPlanStamp(data.dispute.created_at);
+    showToast(t("topicIntake.appealSent", { date: refusal.disputed }), "success");
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+  renderTopicsPolicyNote();
+}
+
+// --- the window of a niche or a topic ---
+
+function openBriefDialog(options) {
+  if (!briefDialog || ownerScopeIsAll()) return;
+  const level = options.level === "niche" ? "niche" : "topic";
+  const card = level === "niche"
+    ? discoveryState && discoveryState.niche
+    : (discoveryState && (discoveryState.topics || []).find((entry) => entry.topic_slug === options.slug)) || null;
+  briefContext = {
+    level,
+    slug: level === "niche" ? DISCOVERY_NICHE_SLUG : options.slug || "",
+    rubric: options.rubric || null,
+    existing: Boolean(card),
+    step: "input",
+    sourceText: "",
+    fields: null,
+    verdict: null,
+    notes: [],
+    parsedBy: "model",
+    refusal: null,
+    dispute: null,
+    answers: {},
+    chosen: {},
+    edited: false,
+    busy: false,
+    stage: "",
+    error: "",
+    inputNote: "",
+    opener: document.activeElement,
+  };
+  clearFieldError(briefSourceText);
+  briefSourceText.value = "";
+  if (card) {
+    // An existing brief opens on its card: no call (K5). The description comes
+    // back into the field for «Изменить описание».
+    const version = card.newest;
+    const brief = version.brief || {};
+    briefContext.sourceText = String(brief.source_text || "");
+    briefSourceText.value = briefContext.sourceText;
+    briefContext.fields = cloneBriefFields(brief);
+    briefContext.parsedBy = brief.parsed_by === "manual" ? "manual" : "model";
+    briefContext.notes = Array.isArray(brief.notes) ? brief.notes : [];
+    briefContext.verdict = version.verdict;
+    briefContext.step = "card";
+  }
+  renderBriefDialog();
+  if (!briefDialog.open) briefDialog.showModal();
+  focusBriefHeading();
+}
+
+function closeBriefDialog(force) {
+  const context = briefContext;
+  if (!context) {
+    if (briefDialog && briefDialog.open) briefDialog.close();
+    return;
+  }
+  if (!force && context.busy) return;
+  if (!force && context.step === "card" && context.edited && !window.confirm(t("topicIntake.closeConfirm"))) return;
+  briefContext = null;
+  if (briefDialog.open) briefDialog.close();
+  if (context.opener && typeof context.opener.focus === "function") context.opener.focus();
+}
+
+function focusBriefHeading() {
+  const heading = briefStep && briefStep.querySelector ? briefStep.querySelector("[data-brief-focus]") : null;
+  const target = heading || briefDialogTitle;
+  if (target && typeof target.focus === "function") target.focus();
+}
+
+function briefTitleText(context) {
+  if (context.level === "niche") return t("niche.title");
+  const label = context.fields && context.fields.label_ru
+    ? localizedField(context.fields, "label_ru", "label_en")
+    : context.rubric ? topicRowLabel(context.rubric) : "";
+  return context.existing || context.rubric ? t("topicIntake.titleEdit", { label }) : t("topicIntake.titleNew");
+}
+
+function renderBriefDialog() {
+  const context = briefContext;
+  if (!context) return;
+  briefDialogTitle.textContent = briefTitleText(context);
+  const niche = discoveryState && discoveryState.niche ? discoveryState.niche.newest : null;
+  const nicheLine = context.level === "topic" && niche ? localizedField(niche.brief || {}, "label_ru", "label_en") : "";
+  briefNicheLine.textContent = nicheLine ? t("topicIntake.nicheLine", { niche: nicheLine }) : "";
+  briefNicheLine.classList.toggle("hidden", !nicheLine);
+  briefSourceLabel.textContent = t(context.level === "niche" ? "niche.fieldLabel" : "topicIntake.fieldLabel");
+  briefInputStep.classList.toggle("hidden", context.step !== "input");
+  briefSourceText.readOnly = context.busy;
+  renderBriefCounter();
+  briefProgress.classList.toggle("hidden", !context.busy);
+  briefProgressLabel.textContent = context.busy ? t(`topicIntake.stage.${context.stage}`) : "";
+  if (briefForm) briefForm.setAttribute("aria-busy", String(context.busy));
+  briefStep.replaceChildren();
+  briefStep.classList.toggle("hidden", context.step === "input" || context.busy);
+  if (!context.busy) {
+    if (context.step === "questions") renderBriefQuestions(context);
+    else if (context.step === "card") renderBriefCard(context);
+    else if (context.step === "refusal") renderBriefRefusal(context);
+  }
+  briefStatus.textContent = context.error || (context.step === "input" ? context.inputNote : "");
+  briefStatus.classList.toggle("is-error", Boolean(context.error));
+  renderBriefActions(context);
+}
+
+function renderBriefCounter() {
+  const length = briefSourceText.value.length;
+  const near = length >= Math.floor(FIELD_LIMITS.briefSourceMax * 0.8);
+  briefSourceCounter.textContent = near ? t("topicIntake.counter", { count: length, max: FIELD_LIMITS.briefSourceMax }) : "";
+  briefSourceCounter.classList.toggle("hidden", !near);
+}
+
+function renderBriefActions(context) {
+  briefActions.replaceChildren();
+  if (context.busy) return;
+  const close = (key) => discoveryButton(t(key), "btn", () => closeBriefDialog(false));
+  if (context.step === "input") {
+    briefActions.append(
+      close("topicIntake.cancel"),
+      discoveryButton(t(context.level === "niche" ? "niche.parse" : "topicIntake.parse"), "btn approve", () => parseBrief([])),
+    );
+  } else if (context.step === "questions") {
+    briefActions.append(
+      discoveryButton(t("topicIntake.skip"), "btn", () => { context.step = "card"; renderBriefDialog(); focusBriefHeading(); }),
+      discoveryButton(t("topicIntake.continue"), "btn approve", () => answerBriefQuestions()),
+    );
+  } else if (context.step === "card") {
+    const pending = context.verdict && context.verdict.status === "pending";
+    const saveKey = pending ? "topicIntake.submit" : context.level === "niche" ? "niche.save" : "topicIntake.save";
+    briefActions.append(close("topicIntake.cancel"), discoveryButton(t(saveKey), "btn approve", () => saveBrief()));
+  } else if (context.step === "refusal") {
+    if (context.dispute && context.dispute.open) {
+      briefActions.append(
+        discoveryButton(t("topicIntake.cancel"), "btn", () => { context.dispute.open = false; renderBriefDialog(); }),
+        discoveryButton(t("topicIntake.appealSend"), "btn approve", () => sendBriefDispute()),
+      );
+    } else {
+      briefActions.append(
+        close("topicIntake.close"),
+        discoveryButton(t("topicIntake.another"), "btn approve", () => describeAnotherTopic()),
+      );
+    }
+  }
+}
+
+function briefFailure(error) {
+  if (error && error.code === "budget_exhausted") return t("topicIntake.budget", { detail: error.message });
+  if (error && error.status === 0) return t("topicIntake.failed");
+  return t("topicIntake.requestFailed", { detail: (error && error.message) || String(error) });
+}
+
+async function parseBrief(answers) {
+  const context = briefContext;
+  if (!context || context.busy) return;
+  const text = briefSourceText.value.trim();
+  clearFieldError(briefSourceText);
+  if (text.length < FIELD_LIMITS.briefSourceMin) {
+    setFieldError(briefSourceText, t("topicIntake.fieldEmpty"));
+    return;
+  }
+  if (text.length > FIELD_LIMITS.briefSourceMax) {
+    setFieldError(briefSourceText, t("topicIntake.fieldTooLong", { max: FIELD_LIMITS.briefSourceMax }));
+    return;
+  }
+  context.sourceText = text;
+  context.busy = true;
+  context.stage = answers.length ? "answers" : "brief";
+  context.error = "";
+  context.inputNote = "";
+  renderBriefDialog();
+  try {
+    const data = await apiFetch("/api/moderation/discovery/briefs/parse", {
+      method: "POST",
+      body: JSON.stringify({
+        level: context.level,
+        topic_slug: context.level === "topic" && context.slug ? context.slug : null,
+        source_text: text,
+        answers,
+      }),
+    });
+    if (briefContext !== context) return;
+    context.busy = false;
+    acceptParsedBrief(context, data, answers.length > 0);
+  } catch (error) {
+    if (briefContext !== context) return;
+    context.busy = false;
+    if (error.code === "topic_refused" && error.payload && error.payload.refusal) {
+      showBriefRefusal(context, error.payload.refusal);
+    } else {
+      context.error = briefFailure(error);
+    }
+  }
+  renderBriefDialog();
+  focusBriefHeading();
+}
+
+function acceptParsedBrief(context, data, answered) {
+  const draft = data.draft || {};
+  const fields = cloneBriefFields(draft.fields);
+  // A saved topic keeps its name: a new parse does not rename it (K6).
+  const keep = context.rubric || (context.existing && context.fields);
+  if (keep && context.level === "topic") {
+    fields.label_ru = keep.label_ru || fields.label_ru;
+    fields.label_en = keep.label_en || fields.label_en;
+  }
+  context.fields = fields;
+  context.verdict = data.verdict || null;
+  context.notes = Array.isArray(draft.notes) ? draft.notes : [];
+  context.parsedBy = draft.parsed_by === "manual" ? "manual" : "model";
+  context.edited = false;
+  context.answers = {};
+  context.chosen = {};
+  if (fields.status === "not_a_topic") {
+    context.step = "input";
+    context.inputNote = t("topicIntake.notUnderstood");
+  } else if (fields.questions.length && !answered) {
+    context.step = "questions";
+  } else {
+    context.step = "card";
+  }
+}
+
+function showBriefRefusal(context, refusal) {
+  context.step = "refusal";
+  context.refusal = refusal;
+  context.dispute = null;
+  // The refusal does not leave the words for another try (POL-02).
+  briefSourceText.value = "";
+  context.sourceText = "";
+  context.fields = null;
+}
+
+function describeAnotherTopic() {
+  const context = briefContext;
+  if (!context) return;
+  context.step = "input";
+  context.refusal = null;
+  context.dispute = null;
+  context.error = "";
+  context.inputNote = "";
+  context.existing = false;
+  if (!context.rubric && context.level === "topic") context.slug = "";
+  briefSourceText.value = "";
+  renderBriefDialog();
+  briefSourceText.focus();
+}
+
+function renderBriefQuestions(context) {
+  const heading = discoveryNode("h3", "brief-heading", t("topicIntake.questionsTitle"));
+  heading.setAttribute("tabindex", "-1");
+  heading.setAttribute("data-brief-focus", "true");
+  briefStep.appendChild(heading);
+  briefStep.appendChild(discoveryNode("p", "brief-quote", t("topicIntake.youWroteText", { text: context.sourceText })));
+  context.fields.questions.forEach((question, index) => {
+    const set = discoveryNode("fieldset", "brief-question");
+    set.appendChild(discoveryNode("legend", "brief-question__text", localizedField(question, "text_ru", "text_en")));
+    const name = `briefQuestion${index}`;
+    const choose = (value) => { context.answers[index] = value; };
+    (question.options || []).forEach((option) => {
+      set.appendChild(briefRadio(name, `${name}-${option.id}`, localizedField(option, "label_ru", "label_en"),
+        context.answers[index] === option.id, () => choose(option.id)));
+    });
+    const otherId = `${name}-other`;
+    const other = context.answers[index] && typeof context.answers[index] === "object" ? context.answers[index] : null;
+    const otherInput = document.createElement("input");
+    otherInput.className = "auth-input";
+    otherInput.type = "text";
+    otherInput.maxLength = FIELD_LIMITS.briefAnswer;
+    otherInput.id = `${otherId}-text`;
+    otherInput.value = other ? other.text : "";
+    otherInput.setAttribute("aria-label", t("topicIntake.otherAria"));
+    otherInput.addEventListener("input", () => { context.answers[index] = { text: otherInput.value }; });
+    set.appendChild(briefRadio(name, otherId, t("topicIntake.other"), Boolean(other), () => choose({ text: otherInput.value })));
+    set.appendChild(otherInput);
+    briefStep.appendChild(set);
+  });
+}
+
+function briefRadio(name, id, label, checked, onChange) {
+  const row = discoveryNode("div", "brief-radio");
+  const input = document.createElement("input");
+  input.type = "radio";
+  input.name = name;
+  input.id = id;
+  input.checked = checked;
+  input.addEventListener("change", onChange);
+  const text = discoveryNode("label", "", label);
+  text.setAttribute("for", id);
+  row.append(input, text);
+  return row;
+}
+
+function answerBriefQuestions() {
+  const context = briefContext;
+  if (!context) return;
+  const questions = context.fields.questions || [];
+  const missing = questions.findIndex((_, index) => {
+    const answer = context.answers[index];
+    return !answer || (typeof answer === "object" && !String(answer.text || "").trim());
+  });
+  if (missing >= 0) {
+    context.error = t("topicIntake.answerMissing");
+    renderBriefDialog();
+    return;
+  }
+  const typed = [];
+  let fields = context.fields;
+  questions.forEach((question, index) => {
+    const answer = context.answers[index];
+    if (typeof answer === "object") {
+      typed.push(String(answer.text).trim().slice(0, FIELD_LIMITS.briefAnswer));
+    } else {
+      const option = (question.options || []).find((entry) => entry.id === answer);
+      if (option) fields = applyBriefOption(fields, option);
+    }
+  });
+  context.error = "";
+  if (typed.length) {
+    // «Другое: …» is read by the model again, as data (`06` L1.4): a second, paid parse.
+    void parseBrief(typed);
+    return;
+  }
+  context.fields = fields;
+  context.edited = true;
+  context.step = "card";
+  renderBriefDialog();
+  focusBriefHeading();
+}
+
+function briefNoteKeys(context) {
+  const keys = [];
+  if (context.parsedBy === "manual") keys.push("topicIntake.manualForm");
+  if (context.notes.includes("exclusions_unconfirmed")) keys.push("topicIntake.checkExclusions");
+  if (context.notes.some((note) => String(note).startsWith("example_excluded"))) keys.push("topicIntake.exampleExcluded");
+  return keys;
+}
+
+function renderBriefVerdict(context) {
+  const verdict = context.verdict;
+  if (!verdict || verdict.status !== "pending") return null;
+  const box = discoveryNode("div", "notice brief-verdict");
+  if (verdict.wait === "category" && verdict.category) {
+    box.appendChild(discoveryNode("p", "brief-verdict__title", t("topicIntake.restrictedTitle")));
+    box.appendChild(discoveryNode("p", "", t("topicIntake.restrictedText", { category: briefCategoryLabel(verdict.category) })));
+  } else {
+    box.appendChild(discoveryNode("p", "brief-verdict__title", t("topicIntake.reviewTitle")));
+    box.appendChild(discoveryNode("p", "", t("topicIntake.reviewText")));
+  }
+  if (discoveryState && !discoveryState.registers_fresh) box.appendChild(discoveryNode("p", "", t("discovery.registersStale")));
+  if (Array.isArray(verdict.conditions) && verdict.conditions.length) {
+    box.appendChild(discoveryNode("p", "", t("topicIntake.conditions", {
+      list: verdict.conditions.map((entry) => localizedField(entry, "label_ru", "label_en")).join(", "),
+    })));
+  }
+  return box;
+}
+
+function renderBriefCard(context) {
+  const fields = context.fields;
+  const heading = discoveryNode("h3", "brief-heading", t(context.level === "niche" ? "niche.cardTitle" : "topicIntake.cardTitle"));
+  heading.setAttribute("tabindex", "-1");
+  heading.setAttribute("data-brief-focus", "true");
+  briefStep.appendChild(discoveryNode("p", "brief-quote", t("topicIntake.youWroteText", { text: context.sourceText })));
+  briefStep.appendChild(discoveryButton(t("topicIntake.editText"), "auth-link", () => {
+    if (context.edited && !window.confirm(t("topicIntake.reparseConfirm"))) return;
+    context.step = "input";
+    renderBriefDialog();
+    briefSourceText.focus();
+  }));
+  briefStep.appendChild(heading);
+  briefNoteKeys(context).forEach((key) => briefStep.appendChild(discoveryNode("p", "notice brief-note", t(key))));
+  const verdict = renderBriefVerdict(context);
+  if (verdict) briefStep.appendChild(verdict);
+  briefStep.appendChild(briefTextField(context, "label_ru", t("topicIntake.name"), FIELD_LIMITS.topicLabel));
+  briefStep.appendChild(briefTextField(context, "label_en", t("topicIntake.nameEn"), FIELD_LIMITS.topicLabel));
+  if (context.parsedBy === "manual") {
+    briefStep.appendChild(briefTextField(context, "scope_ru", t("topicIntake.scope"), FIELD_LIMITS.briefScope));
+  } else {
+    const scope = discoveryNode("div", "brief-section");
+    scope.append(discoveryNode("p", "label", t("topicIntake.scope")), discoveryNode("p", "brief-scope", localizedField(fields, "scope_ru", "scope_en") || "—"));
+    briefStep.appendChild(scope);
+  }
+  briefStep.appendChild(briefAspectSection(context, "include", "topicIntake.include"));
+  briefStep.appendChild(briefAspectSection(context, "exclude", "topicIntake.exclude"));
+  briefStep.appendChild(briefLanguageSection(context));
+  briefStep.appendChild(briefGeographySection(context));
+  const assumptions = briefAssumptionSection(context);
+  if (assumptions) briefStep.appendChild(assumptions);
+  briefStep.appendChild(briefSourcesSection(context));
+  briefStep.appendChild(briefAdvancedSection(context));
+}
+
+function briefTextField(context, key, label, maxLength) {
+  const field = discoveryNode("div", "auth-field");
+  const input = document.createElement("input");
+  input.className = "auth-input";
+  input.type = "text";
+  input.id = `briefField-${key}`;
+  input.maxLength = maxLength;
+  input.value = String(context.fields[key] || "");
+  input.addEventListener("input", () => {
+    context.fields[key] = input.value;
+    context.edited = true;
+  });
+  if (key === "label_ru") context.nameInput = input;
+  const caption = discoveryNode("label", "", label);
+  caption.setAttribute("for", input.id);
+  field.append(caption, input);
+  return field;
+}
+
+function briefChip(text, onRemove, suggested) {
+  const chip = discoveryNode("span", "md-chip brief-chip");
+  chip.appendChild(discoveryNode("span", "brief-chip__text", text));
+  if (suggested) chip.appendChild(discoveryNode("span", "brief-chip__note", t("topicIntake.suggested")));
+  if (onRemove) {
+    const remove = discoveryButton("×", "brief-chip__remove", onRemove);
+    remove.setAttribute("aria-label", t("topicIntake.removeAria", { term: text }));
+    chip.appendChild(remove);
+  }
+  return chip;
+}
+
+function briefAddRow(context, id, labelKey, maxLength, onAdd, extra) {
+  const row = discoveryNode("div", "brief-add");
+  const input = document.createElement("input");
+  input.className = "auth-input";
+  input.type = "text";
+  input.id = id;
+  input.maxLength = maxLength;
+  input.setAttribute("aria-label", t(labelKey));
+  row.appendChild(input);
+  if (extra) row.appendChild(extra);
+  row.appendChild(discoveryButton(t("topicIntake.add"), "btn", () => {
+    const value = input.value.trim();
+    if (!value) return;
+    onAdd(value);
+    context.edited = true;
+    renderBriefDialog();
+  }));
+  return row;
+}
+
+function briefAspectSection(context, kind, titleKey) {
+  const section = discoveryNode("div", "brief-section");
+  section.appendChild(discoveryNode("p", "label", t(titleKey)));
+  const chips = discoveryNode("div", "brief-chips");
+  const list = context.fields[kind];
+  if (!list.length) chips.appendChild(discoveryNode("span", "brief-empty", t("topicIntake.nothing")));
+  list.forEach((entry, index) => {
+    chips.appendChild(briefChip(localizedField(entry, "text_ru", "text_en"), () => {
+      list.splice(index, 1);
+      context.edited = true;
+      renderBriefDialog();
+    }, entry.origin === "model"));
+  });
+  section.appendChild(chips);
+  if (list.length < FIELD_LIMITS.briefAspects) {
+    section.appendChild(briefAddRow(context, `briefAdd-${kind}`, `topicIntake.add.${kind}`, FIELD_LIMITS.briefAspect, (value) => {
+      if (!list.some((entry) => briefTextKey(entry.text_ru) === briefTextKey(value))) {
+        list.push({ text_ru: value, text_en: "", origin: "user", verbatim: "" });
+      }
+    }));
+  }
+  return section;
+}
+
+function briefLanguageSection(context) {
+  const section = discoveryNode("div", "brief-section");
+  section.appendChild(discoveryNode("p", "label", t("topicIntake.languages")));
+  const chips = discoveryNode("div", "brief-chips");
+  const allowed = context.fields.languages && Array.isArray(context.fields.languages.allowed) ? context.fields.languages.allowed : [];
+  ["ru", "en"].forEach((code) => {
+    const pressed = allowed.includes(code);
+    const chip = discoveryButton(t(`topicIntake.language.${code}`), "md-chip md-chip--filter", () => {
+      const next = pressed ? allowed.filter((item) => item !== code) : [...allowed, code];
+      context.fields.languages = next.length ? { allowed: next, ru_share_percent: null, origin: "user", verbatim: "" } : null;
+      context.edited = true;
+      renderBriefDialog();
+    });
+    chip.setAttribute("aria-pressed", String(pressed));
+    chips.appendChild(chip);
+  });
+  section.appendChild(chips);
+  if (!allowed.length) {
+    section.appendChild(discoveryNode("p", "md-field__support", t(context.level === "topic" ? "topicIntake.fromNiche" : "topicIntake.anyLanguage")));
+  }
+  return section;
+}
+
+function briefGeographySection(context) {
+  const section = discoveryNode("div", "brief-section");
+  section.appendChild(discoveryNode("p", "label", t("topicIntake.geo")));
+  const chips = discoveryNode("div", "brief-chips");
+  const places = Array.isArray(context.fields.geography) ? context.fields.geography : [];
+  if (!places.length) chips.appendChild(discoveryNode("span", "brief-empty", t(context.level === "topic" ? "topicIntake.fromNiche" : "topicIntake.geoAny")));
+  places.forEach((place, index) => {
+    const name = localizedField(place, "name_ru", "name_en");
+    chips.appendChild(briefChip(`${name} · ${t(`topicIntake.level.${place.level}`)}`, () => {
+      places.splice(index, 1);
+      context.fields.geography = places.length ? places : null;
+      context.edited = true;
+      renderBriefDialog();
+    }, place.origin === "model"));
+  });
+  section.appendChild(chips);
+  if (places.length < FIELD_LIMITS.briefPlaces) {
+    const level = document.createElement("select");
+    level.className = "auth-input brief-level";
+    level.setAttribute("aria-label", t("topicIntake.levelAria"));
+    BRIEF_GEO_LEVELS.forEach((code) => {
+      const option = discoveryNode("option", "", t(`topicIntake.level.${code}`));
+      option.value = code;
+      option.selected = code === "region";
+      level.appendChild(option);
+    });
+    section.appendChild(briefAddRow(context, "briefAdd-geography", "topicIntake.add.geography", FIELD_LIMITS.briefPlace, (value) => {
+      places.push({ name_ru: value, name_en: "", level: level.value, origin: "user", verbatim: "" });
+      context.fields.geography = places;
+    }, level));
+  }
+  return section;
+}
+
+// The line of an assumption: «Предположили: {text}», unless the model already
+// began its text with those words -- the prompt does not fix the form.
+function briefAssumptionLine(assumption) {
+  const text = String(localizedField(assumption, "text_ru", "text_en") || "").trim();
+  const lead = t("topicIntake.assumed", { text: "" }).trim().replace(/[:\s]+$/, "").toLowerCase();
+  return lead && text.toLowerCase().startsWith(lead) ? text : t("topicIntake.assumed", { text });
+}
+
+function briefAssumptionSection(context) {
+  const assumptions = Array.isArray(context.fields.assumptions) ? context.fields.assumptions : [];
+  if (!assumptions.length) return null;
+  const section = discoveryNode("div", "brief-section");
+  assumptions.forEach((assumption, index) => {
+    section.appendChild(discoveryNode("p", "md-field__support", briefAssumptionLine(assumption)));
+    const chips = discoveryNode("div", "brief-chips");
+    (assumption.alternatives || []).forEach((option) => {
+      const chosen = context.chosen[index] === option.id;
+      const chip = discoveryButton(localizedField(option, "label_ru", "label_en"), "md-chip md-chip--filter", () => {
+        if (chosen) return;
+        context.fields = applyBriefOption(context.fields, option);
+        context.chosen[index] = option.id;
+        context.edited = true;
+        renderBriefDialog();
+      });
+      chip.setAttribute("aria-pressed", String(chosen));
+      chips.appendChild(chip);
+    });
+    section.appendChild(chips);
+  });
+  return section;
+}
+
+function briefSourcesSection(context) {
+  const section = discoveryNode("div", "brief-section");
+  section.appendChild(discoveryNode("p", "label", t("topicIntake.sources")));
+  const list = Array.isArray(context.fields.source_examples) ? context.fields.source_examples : [];
+  if (!list.length) section.appendChild(discoveryNode("p", "brief-empty", t("topicIntake.nothing")));
+  list.forEach((example, index) => {
+    const row = discoveryNode("div", "brief-source");
+    row.appendChild(discoveryNode("span", "brief-source__name", example.name || ""));
+    if (example.domain) row.appendChild(briefSourceLink(example.domain));
+    const why = localizedField(example, "why_ru", "why_en");
+    if (why) row.appendChild(discoveryNode("span", "brief-source__why", why));
+    const remove = discoveryButton(t("topicIntake.sourceNotFit"), "auth-link", () => {
+      list.splice(index, 1);
+      context.edited = true;
+      renderBriefDialog();
+    });
+    remove.setAttribute("aria-label", t("topicIntake.sourceNotFitAria", { name: example.name || example.domain || "" }));
+    row.appendChild(remove);
+    section.appendChild(row);
+  });
+  return section;
+}
+
+function briefAdvancedSection(context) {
+  const details = discoveryNode("details", "md-expansion brief-advanced");
+  const summary = discoveryNode("summary", "md-expansion__summary");
+  summary.appendChild(discoveryNode("span", "md-expansion__title", t("topicIntake.advanced")));
+  // The chevron is drawn by the stylesheet: the cabinet writes no markup.
+  const chevron = discoveryNode("span", "md-expansion__chevron brief-chevron");
+  chevron.setAttribute("aria-hidden", "true");
+  summary.appendChild(chevron);
+  details.appendChild(summary);
+  const body = discoveryNode("div", "md-expansion__body");
+  const keywords = discoveryNode("div", "auth-field");
+  const input = document.createElement("input");
+  input.className = "auth-input";
+  input.type = "text";
+  input.id = "briefField-keywords";
+  input.maxLength = FIELD_LIMITS.topicKeyword * 30;
+  input.value = (context.fields.keywords || []).join(", ");
+  input.addEventListener("input", () => {
+    context.fields.keywords = input.value.split(",").map((word) => word.trim()).filter(Boolean);
+    context.edited = true;
+  });
+  const caption = discoveryNode("label", "", t("topicIntake.keywords"));
+  caption.setAttribute("for", input.id);
+  keywords.append(caption, input, discoveryNode("p", "md-field__support", t("topicIntake.keywordsAuto")));
+  const freshness = discoveryNode("div", "auth-field");
+  const select = document.createElement("select");
+  select.className = "auth-input";
+  select.id = "briefField-freshness";
+  [null, ...BRIEF_FRESHNESS_HOURS].forEach((hours) => {
+    const option = discoveryNode("option", "", hours === null ? t("topicIntake.windowDefault") : t("topicIntake.windowHours", { hours }));
+    option.value = hours === null ? "" : String(hours);
+    option.selected = (context.fields.freshness_hours || null) === hours;
+    select.appendChild(option);
+  });
+  select.addEventListener("change", () => {
+    context.fields.freshness_hours = select.value ? Number(select.value) : null;
+    context.edited = true;
+  });
+  const freshnessCaption = discoveryNode("label", "", t("topicIntake.window"));
+  freshnessCaption.setAttribute("for", select.id);
+  freshness.append(freshnessCaption, select);
+  body.append(keywords, freshness);
+  details.appendChild(body);
+  return details;
+}
+
+function newBriefSlug(label) {
+  const taken = [
+    ...((discoveryState && discoveryState.topics) || []).map((card) => card.topic_slug),
+    ...planTopicsForDiscovery().map((topic) => topic.slug),
+  ];
+  return uniqueTopicSlug(slugifyTopic(label), null, taken);
+}
+
+async function saveBrief() {
+  const context = briefContext;
+  if (!context || context.busy || !context.fields) return;
+  const label = String(context.fields.label_ru || "").trim();
+  if (!label) {
+    const input = context.nameInput;
+    if (input) setFieldError(input, t("topicIntake.nameMissing"));
+    return;
+  }
+  if (context.level === "topic" && !context.slug) context.slug = newBriefSlug(label);
+  context.busy = true;
+  context.stage = "save";
+  context.error = "";
+  renderBriefDialog();
+  try {
+    const data = await apiFetch("/api/moderation/discovery/briefs", {
+      method: "POST",
+      body: JSON.stringify({
+        level: context.level,
+        topic_slug: context.level === "topic" ? context.slug : null,
+        source_text: context.sourceText,
+        fields: cloneBriefFields(context.fields),
+        parsed_by: context.parsedBy,
+        origin: context.existing ? "edit" : "parse",
+      }),
+    });
+    if (briefContext !== context) return;
+    context.busy = false;
+    const version = data.version || {};
+    const pending = version.state === "pending_approval";
+    closeBriefDialog(true);
+    showToast(t(pending ? "topicIntake.submitted" : "topicIntake.saved", { label }), "success");
+    await loadDiscovery();
+  } catch (error) {
+    if (briefContext !== context) return;
+    context.busy = false;
+    if (error.code === "topic_refused" && error.payload && error.payload.refusal) {
+      showBriefRefusal(context, error.payload.refusal);
+    } else {
+      context.error = briefFailure(error);
+    }
+    renderBriefDialog();
+    focusBriefHeading();
+  }
+}
+
+function renderBriefRefusal(context) {
+  const refusal = context.refusal || {};
+  const category = {
+    label_ru: refusal.category_label_ru, label_en: refusal.category_label_en,
+    reason_ru: refusal.reason_ru, reason_en: refusal.reason_en,
+  };
+  const box = discoveryNode("div", "brief-refusal");
+  const heading = discoveryNode("h3", "brief-heading", t("topicIntake.refusedTitle"));
+  heading.setAttribute("tabindex", "-1");
+  heading.setAttribute("data-brief-focus", "true");
+  box.appendChild(heading);
+  box.appendChild(discoveryNode("p", "", t("topicIntake.refusedText", { category: briefCategoryLabel(category) })));
+  const reason = briefCategoryReason(category);
+  if (reason) box.appendChild(discoveryNode("p", "", reason));
+  box.appendChild(discoveryNode("p", "md-field__support", t("topicIntake.refusalNumber", { id: refusal.decision_id || "" })));
+  const dispute = context.dispute;
+  if (dispute && dispute.sent) {
+    box.appendChild(discoveryNode("p", "", t("topicIntake.appealSent", { date: dispute.sent })));
+  } else if (dispute && dispute.open) {
+    box.appendChild(discoveryNode("p", "", t("topicIntake.appealLede")));
+    const field = discoveryNode("div", "auth-field");
+    const input = document.createElement("textarea");
+    input.id = "briefDisputeComment";
+    input.rows = 3;
+    input.maxLength = FIELD_LIMITS.disputeComment;
+    input.value = dispute.comment || "";
+    input.addEventListener("input", () => { dispute.comment = input.value; });
+    const caption = discoveryNode("label", "", t("topicIntake.appealField"));
+    caption.setAttribute("for", input.id);
+    field.append(caption, input);
+    box.appendChild(field);
+  } else if (refusal.decision_id) {
+    box.appendChild(discoveryNode("p", "md-field__support", t("topicIntake.disagree")));
+    box.appendChild(discoveryButton(t("topicIntake.appeal"), "btn", () => {
+      context.dispute = { open: true, comment: "" };
+      renderBriefDialog();
+      const comment = document.getElementById("briefDisputeComment");
+      if (comment) comment.focus();
+    }));
+  }
+  briefStep.appendChild(box);
+}
+
+async function sendBriefDispute() {
+  const context = briefContext;
+  if (!context || !context.refusal || !context.dispute || context.busy) return;
+  context.busy = true;
+  context.stage = "dispute";
+  context.error = "";
+  renderBriefDialog();
+  try {
+    const comment = String(context.dispute.comment || "").trim();
+    const data = await apiFetch("/api/moderation/discovery/disputes", {
+      method: "POST",
+      body: JSON.stringify({ decision_id: context.refusal.decision_id, comment: comment || null }),
+    });
+    if (briefContext !== context) return;
+    context.dispute = { sent: formatPlanStamp(data.dispute.created_at) };
+  } catch (error) {
+    if (briefContext !== context) return;
+    context.error = briefFailure(error);
+  }
+  context.busy = false;
+  renderBriefDialog();
+  focusBriefHeading();
+  void loadDiscovery();
+}
+
+// --- the administrator's review ---
+
+function reviewSection(titleKey, lines) {
+  const section = discoveryNode("div", "brief-section");
+  section.appendChild(discoveryNode("p", "label", t(titleKey)));
+  lines.filter(Boolean).forEach((line) => section.appendChild(discoveryNode("p", "brief-review-line", line)));
+  return section;
+}
+
+function voteLines(decision) {
+  const votes = decision && Array.isArray(decision.votes) ? decision.votes : [];
+  return votes.map((vote) => t("adminTopics.vote", {
+    voice: vote.voice,
+    tier: vote.tier || vote.status,
+    codes: (vote.codes || []).join(", ") || "—",
+    rationale: vote.rationale_admin || vote.error || "—",
+  }));
+}
+
+function dictionaryLines(decision) {
+  const found = decision && Array.isArray(decision.dictionary) ? decision.dictionary : [];
+  return found.map((entry) => t("adminTopics.dictionary", {
+    code: entry.code, strength: entry.strength, terms: (entry.terms || []).join(", "),
+  }));
+}
+
+function briefSummaryLines(brief) {
+  const join = (list, key) => (Array.isArray(list) ? list : []).map((entry) => entry[key]).filter(Boolean).join(", ");
+  return [
+    t("adminTopics.scopeLine", { text: brief.scope_ru || "—" }),
+    t("adminTopics.includeLine", { text: join(brief.include, "text_ru") || "—" }),
+    t("adminTopics.excludeLine", { text: join(brief.exclude, "text_ru") || "—" }),
+    t("adminTopics.languagesLine", {
+      text: (brief.languages && (brief.languages.allowed || []).map((code) => t(`topicIntake.language.${code}`)).join(", ")) || "—",
+    }),
+    t("adminTopics.geographyLine", { text: join(brief.geography, "name_ru") || "—" }),
+  ];
+}
+
+function changeLines(changes) {
+  return (Array.isArray(changes) ? changes : []).map((change) => {
+    if (Array.isArray(change.added) || Array.isArray(change.removed)) {
+      return t("adminTopics.changeList", {
+        field: t(`adminTopics.field.${change.field}`),
+        added: (change.added || []).join(", ") || "—",
+        removed: (change.removed || []).join(", ") || "—",
+      });
+    }
+    return t("adminTopics.changeValue", {
+      field: t(`adminTopics.field.${change.field}`),
+      after: Array.isArray(change.after) ? change.after.join(", ") : String(change.after || "—"),
+    });
+  });
+}
+
+function openBriefReview(item) {
+  if (!briefReviewDialog || !isAdmin) return;
+  briefReviewContext = { item, busy: false, opener: document.activeElement, conditions: new Set() };
+  briefReviewComment.value = "";
+  clearFieldError(briefReviewComment);
+  briefReviewStatus.textContent = "";
+  renderBriefReview();
+  if (!briefReviewDialog.open) briefReviewDialog.showModal();
+  if (briefReviewTitle && typeof briefReviewTitle.focus === "function") briefReviewTitle.focus();
+}
+
+function renderBriefReview() {
+  const context = briefReviewContext;
+  if (!context) return;
+  const item = context.item;
+  const owner = (item.owner && (item.owner.display_name || item.owner.login)) || "";
+  briefReviewBody.replaceChildren();
+  briefReviewActions.replaceChildren();
+  const close = discoveryButton(t("topicIntake.close"), "btn", () => closeBriefReview());
+  if (item.kind === "brief") {
+    const version = item.version;
+    const brief = version.brief || {};
+    const decision = version.decision || {};
+    const category = version.policy && version.policy.category;
+    briefReviewTitle.textContent = t("adminTopics.dialogTitle", { login: owner });
+    briefReviewBody.appendChild(discoveryNode("p", "md-field__support", t("adminTopics.sentAt", {
+      date: formatPlanStamp(version.created_at), n: version.version,
+    })));
+    briefReviewBody.appendChild(reviewSection("adminTopics.text", [brief.source_text || ""]));
+    briefReviewBody.appendChild(reviewSection("adminTopics.why", [
+      category ? `${briefCategoryLabel(category)}: ${briefCategoryReason(category)}` : t("adminTopics.whyReview"),
+      decision.comment || "",
+      ...voteLines(decision),
+      ...dictionaryLines(decision),
+    ]));
+    briefReviewBody.appendChild(reviewSection("adminTopics.understood", briefSummaryLines(brief)));
+    if (item.in_force) {
+      briefReviewBody.appendChild(reviewSection("adminTopics.diffTitle", [
+        t("adminTopics.diff", { n: item.in_force.version }), ...changeLines(item.changes),
+      ]));
+    }
+    if (!version.verdict_current) briefReviewBody.appendChild(discoveryNode("p", "notice", t("adminTopics.stale")));
+    const conditions = discoveryNode("fieldset", "brief-section");
+    conditions.appendChild(discoveryNode("legend", "label", t("adminTopics.conditions")));
+    const chosen = context.conditions;
+    if (!context.conditionsReady) {
+      ((version.policy && version.policy.conditions) || []).forEach((code) => chosen.add(code));
+      context.conditionsReady = true;
+    }
+    ((discoveryQueue && discoveryQueue.conditions) || []).forEach((condition) => {
+      const row = discoveryNode("div", "brief-radio");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.id = `briefCondition-${condition.code}`;
+      box.checked = chosen.has(condition.code);
+      box.addEventListener("change", () => { if (box.checked) chosen.add(condition.code); else chosen.delete(condition.code); });
+      const caption = discoveryNode("label", "", localizedField(condition, "label_ru", "label_en"));
+      caption.setAttribute("for", box.id);
+      row.append(box, caption);
+      conditions.appendChild(row);
+    });
+    briefReviewBody.appendChild(conditions);
+    briefReviewCommentSupport.textContent = t("adminTopics.commentSupport");
+    const decide = (decision) => () => decideBrief(decision);
+    const approve = discoveryButton(t("adminTopics.approve"), "btn approve", decide("approve"));
+    approve.disabled = !version.verdict_current;
+    briefReviewActions.append(
+      close,
+      discoveryButton(t("adminTopics.reject"), "btn reject", decide("reject")),
+      discoveryButton(t("adminTopics.requestChanges"), "btn", decide("needs_changes")),
+      approve,
+    );
+  } else {
+    const dispute = item.dispute;
+    const refusal = dispute.refusal || {};
+    briefReviewTitle.textContent = t("adminTopics.disputeTitle", { login: owner });
+    briefReviewBody.appendChild(discoveryNode("p", "md-field__support", t("adminTopics.disputeSent", {
+      id: dispute.refusal_id, date: formatPlanStamp(dispute.created_at),
+    })));
+    briefReviewBody.appendChild(reviewSection("adminTopics.text", [refusal.input_text || t("adminTopics.textPurged")]));
+    briefReviewBody.appendChild(reviewSection("adminTopics.whyRefused", [
+      dispute.category ? `${briefCategoryLabel(dispute.category)}: ${briefCategoryReason(dispute.category)}` : "",
+      refusal.comment || "",
+      ...voteLines(refusal),
+      ...dictionaryLines(refusal),
+    ]));
+    if (dispute.comment) briefReviewBody.appendChild(reviewSection("adminTopics.moderatorComment", [dispute.comment]));
+    if (!dispute.overturn_allowed) briefReviewBody.appendChild(discoveryNode("p", "md-field__support", t("adminTopics.finalNote")));
+    briefReviewCommentSupport.textContent = t("adminTopics.answerSupport");
+    briefReviewActions.appendChild(close);
+    if (dispute.overturn_allowed) {
+      briefReviewActions.appendChild(discoveryButton(t("adminTopics.overturn"), "btn", () => decideDispute("overturn")));
+    }
+    briefReviewActions.appendChild(discoveryButton(t("adminTopics.refusalStands"), "btn approve", () => decideDispute("uphold")));
+  }
+}
+
+function closeBriefReview() {
+  const context = briefReviewContext;
+  briefReviewContext = null;
+  if (briefReviewDialog && briefReviewDialog.open) briefReviewDialog.close();
+  if (context && context.opener && typeof context.opener.focus === "function") context.opener.focus();
+}
+
+async function submitBriefReview(path, payload, doneKey) {
+  const context = briefReviewContext;
+  if (!context || context.busy) return;
+  context.busy = true;
+  briefReviewStatus.textContent = t("adminTopics.saving");
+  briefReviewStatus.classList.remove("is-error");
+  try {
+    await apiFetch(path, { method: "POST", body: JSON.stringify(payload) });
+    if (briefReviewContext !== context) return;
+    closeBriefReview();
+    showToast(t(doneKey), "success");
+    await loadDiscovery();
+  } catch (error) {
+    if (briefReviewContext !== context) return;
+    context.busy = false;
+    briefReviewStatus.textContent = error.message;
+    briefReviewStatus.classList.add("is-error");
+  }
+}
+
+function decideBrief(decision) {
+  const context = briefReviewContext;
+  if (!context || context.item.kind !== "brief") return;
+  const comment = briefReviewComment.value.trim();
+  if (decision !== "approve" && !comment) {
+    setFieldError(briefReviewComment, t("error.comment_required"));
+    return;
+  }
+  const version = context.item.version;
+  const owner = context.item.owner ? context.item.owner.account_id : "";
+  const path = `/api/admin/discovery/briefs/${encodeURIComponent(owner)}/${encodeURIComponent(version.topic_slug)}/${encodeURIComponent(version.version)}/decision`;
+  const payload = { decision, comment: comment || null };
+  if (decision === "approve") payload.conditions = Array.from(context.conditions);
+  const done = { approve: "adminTopics.approved", reject: "adminTopics.rejected", needs_changes: "adminTopics.changesRequested" };
+  void submitBriefReview(path, payload, done[decision]);
+}
+
+function decideDispute(decision) {
+  const context = briefReviewContext;
+  if (!context || context.item.kind !== "dispute") return;
+  const comment = briefReviewComment.value.trim();
+  const path = `/api/admin/discovery/disputes/${encodeURIComponent(context.item.dispute.dispute_id)}/decision`;
+  void submitBriefReview(path, { decision, comment: comment || null }, decision === "uphold" ? "adminTopics.upheld" : "adminTopics.overturned");
+}
+
+function bindDiscoveryControls() {
+  if (discoveryAddTopicBtn) discoveryAddTopicBtn.addEventListener("click", () => openBriefDialog({ level: "topic" }));
+  if (briefDialog) {
+    document.getElementById("briefCloseBtn").addEventListener("click", () => closeBriefDialog(false));
+    // Escape closes the window; a busy parse keeps it open (the request runs on).
+    briefDialog.addEventListener("cancel", (event) => {
+      if (briefContext && briefContext.busy) event.preventDefault();
+    });
+    briefDialog.addEventListener("close", () => { briefContext = null; });
+    briefForm.addEventListener("submit", (event) => event.preventDefault());
+    briefSourceText.addEventListener("input", () => {
+      clearFieldError(briefSourceText);
+      renderBriefCounter();
+    });
+    // Ctrl+Enter is «Разобрать» (`12` А2).
+    briefSourceText.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        void parseBrief([]);
+      }
+    });
+  }
+  if (briefReviewDialog) {
+    document.getElementById("briefReviewCloseBtn").addEventListener("click", () => closeBriefReview());
+    briefReviewDialog.addEventListener("close", () => { briefReviewContext = null; });
+    document.getElementById("briefReviewForm").addEventListener("submit", (event) => event.preventDefault());
+    briefReviewComment.addEventListener("input", () => clearFieldError(briefReviewComment));
   }
 }
 
@@ -12414,6 +13973,7 @@ async function signOut() {
   await loadPipeline();
   await loadSecurity();
   await loadUsage();
+  await loadDiscovery();
   showToast(t("auth.signedOut"), "success");
 }
 
@@ -12702,6 +14262,7 @@ async function bootstrap() {
   bindSurfaceControls();
   bindBudgetControls();
   bindSourceFeedsControls();
+  bindDiscoveryControls();
   const automationToggle = document.getElementById("publishTimeAutomation");
   if (automationToggle) {
     automationToggle.addEventListener("change", () => {
@@ -12747,6 +14308,9 @@ async function reloadOwnedViews() {
   // A channel's showcase is one owner's: left open, its Save or «Новая ссылка»
   // would go out with the next owner's `?owner=` (channel-showcase-v1).
   closeChannelShowcaseDialog();
+  // So is the window of a brief and the administrator's review (step DS-1.8).
+  closeBriefDialog(true);
+  closeBriefReview();
   // An owner list that failed to load is asked for again, before the views:
   // the selector would otherwise hold a placeholder for the rest of the
   // session. Once it is in, the remembered owner is judged against it (and
@@ -12774,6 +14338,8 @@ async function reloadOwnedViews() {
   await loadPipeline();
   await loadUsage();
   await loadBudget();
+  // After the plan: the cabinet of v2 lists the rubrics of that plan.
+  await loadDiscovery();
 }
 
 bootstrap();

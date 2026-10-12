@@ -4247,6 +4247,115 @@ aside.card .buttons, aside.card .notice, aside.card .queue-datebar { background:
   .security-filters .publish-time-unit { flex-basis: 100%; }
 }
 
+/* Discovery v2: «Тематики» (step DS-1.8) ---------------------------------------------------
+   The cabinet of topics described in the owner's words spans both columns of
+   the tab, above the catalogue and the schedule. Its lists are outlined items
+   (guide §7.6), its chips the assist and filter chips of §7.4: a refusal, a
+   wait and a suspension are states, never red (§2.4); red is the error line of
+   a window alone. Long words, names and domains wrap inside their line at
+   320 px (§8). Closed parts carry the global `hidden` class. */
+.discovery-card { grid-column: 1 / -1; }
+.discovery-note { margin: 0 0 12px; }
+.discovery-section { display: grid; gap: 10px; margin-top: 14px; min-width: 0; }
+.discovery-section__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.discovery-list { display: grid; gap: 10px; min-width: 0; }
+.discovery-item {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-medium);
+  background: var(--md-sys-color-surface-container-lowest);
+}
+.discovery-item__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.discovery-item__title { margin: 0; min-width: 0; font-weight: 700; overflow-wrap: anywhere; }
+.discovery-item__meta { margin: 0; color: var(--ink-soft); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.discovery-item__actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.topics-policy-note { display: grid; gap: 8px; margin: 0 0 12px; justify-items: start; }
+.topic-suspended-note { margin: 0; }
+
+.brief-step { display: grid; gap: 12px; min-width: 0; }
+.brief-heading { margin: 0; font-size: 18px; line-height: 1.3; }
+.brief-quote { margin: 0; color: var(--ink-soft); overflow-wrap: anywhere; }
+.brief-note { margin: 0; }
+.brief-section { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.brief-section > .label { margin: 0; }
+.brief-scope { margin: 0; overflow-wrap: anywhere; }
+.brief-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.brief-chip { max-width: 100%; white-space: normal; cursor: default; }
+.brief-chip__text { overflow-wrap: anywhere; }
+.brief-chip__note { color: var(--md-sys-color-on-surface-variant); font-weight: 400; }
+.brief-chip__remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  min-height: 32px;
+  margin-right: -8px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--md-sys-shape-full);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.brief-chip__remove:focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: 2px; }
+.brief-empty { color: var(--ink-soft); font-size: 13px; }
+.brief-add { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.brief-add .auth-input { flex: 1 1 12rem; min-width: 0; }
+.brief-add .brief-level { flex: 0 1 10rem; }
+.brief-source { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; }
+.brief-source__name { font-weight: 700; overflow-wrap: anywhere; }
+.brief-source__domain,
+.brief-source__why { color: var(--ink-soft); font-size: 13px; overflow-wrap: anywhere; }
+.brief-verdict { display: grid; gap: 6px; }
+.brief-verdict p { margin: 0; }
+.brief-verdict__title { font-weight: 700; color: var(--md-sys-color-on-primary-container); }
+.brief-refusal {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border-radius: var(--md-sys-shape-medium);
+  background: var(--md-sys-color-surface-container-low);
+}
+.brief-refusal p { margin: 0; overflow-wrap: anywhere; }
+.brief-refusal .brief-heading { color: var(--md-sys-color-on-primary-container); }
+.brief-refusal .btn { justify-self: start; }
+.brief-question { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.brief-question__text { margin: 0 0 4px; padding: 0; font-weight: 700; overflow-wrap: anywhere; }
+.brief-radio { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.brief-radio label { overflow-wrap: anywhere; }
+.brief-input textarea { min-height: 120px; }
+/* The chevron of the advanced block, drawn here: the cabinet writes no markup. */
+.brief-chevron { display: grid; place-items: center; }
+.brief-chevron::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  margin-top: -4px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+}
+.brief-dialog .provider-hint.is-error,
+#briefReviewStatus.is-error { color: var(--md-sys-color-error); }
+.brief-review { display: grid; gap: 12px; min-width: 0; }
+.brief-review-line { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
 /* Fields at 16 px on a touch device and in a narrow window (guide §8).
    iOS Safari zooms into a focused field whose text is under 16 px and leaves
    the page zoomed. It decides on the device, not the width: an iPhone held
@@ -4285,6 +4394,9 @@ aside.card .buttons, aside.card .notice, aside.card .queue-datebar { background:
   .queue-datebar-row input.auth-input { min-height: 44px; }
   .queue-datebar-row .queue-date-today { min-height: 44px; }
   .queue-datebar-row .queue-date-step { min-height: 44px; min-width: 44px; width: 44px; flex-basis: 44px; }
+  /* The chips of a brief and their «убрать» (step DS-1.8). */
+  .brief-chips .md-chip, .brief-chip__remove { min-height: 44px; }
+  .brief-chip__remove { min-width: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
