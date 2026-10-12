@@ -19,9 +19,10 @@ shadow the platform -- the administrator's account -- in `live` the owner; in
 
 Built in step DS-1.5 rather than 1.7, because the votes of level T are the
 first paid steps that need a payer; the route that writes the stored mode, and
-its refusal of `live` before step 4.4b, are step 1.7's. The administrator's
-switch is a row of `runtime_settings`, like the switch of the landing page
-(`app/landing.py`): flipped without a deploy, off by default.
+its refusal of `live` before step 4.4b (`LIVE_NOT_AVAILABLE_DETAIL`), are step
+1.7's (`app/api/discovery.py`). The administrator's switch is a row of
+`runtime_settings`, like the switch of the landing page (`app/landing.py`):
+flipped without a deploy, off by default.
 """
 
 from __future__ import annotations
@@ -47,6 +48,14 @@ _OFF = "false"
 
 # The refusal of a paid step of v2 for an owner whose effective mode is `off`.
 DISCOVERY_OFF_DETAIL = "discovery is off for this owner"
+# Every route of v2 while `DISCOVERY_ENABLED` is off (`app/api/discovery.py`).
+DISCOVERY_DISABLED_DETAIL = "discovery is disabled on this service"
+# The route of the stored mode refuses `live` to everybody, the administrator
+# included, until level P stands (step 4.4b, decision R-D27): a post of v2 must
+# not reach the one production channel before its marks are checked. The
+# function below keeps accepting it -- the tests of the payer need a stored
+# `live`, and step 4.4b lifts the route's refusal, not this module's.
+LIVE_NOT_AVAILABLE_DETAIL = "discovery mode live is not available before level P (step 4.4b)"
 
 
 class DiscoveryOff(ValueError):
@@ -96,6 +105,16 @@ def read_stored_mode(service: AINewsService, owner: str | None) -> str:
 def switch_is_on(service: AINewsService) -> bool:
     with service.db.lock:
         return service.db.read_runtime_setting(SWITCH_SETTING_KEY) == _ON
+
+
+def switch_state(service: AINewsService) -> dict[str, object]:
+    """The administrator's switch as the console shows it: on or off, and who flipped it when."""
+
+    with service.db.lock:
+        row = service.db.read_runtime_setting_entry(SWITCH_SETTING_KEY)
+    if row is None:
+        return {"enabled": False, "updated_at": None, "updated_by": None}
+    return {"enabled": row["value"] == _ON, "updated_at": row["updated_at"], "updated_by": row["updated_by"]}
 
 
 def mode_for(service: AINewsService, owner: str | None) -> str:

@@ -71,7 +71,9 @@ import math
 import random
 import re
 import sqlite3
+import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -148,10 +150,14 @@ DOMAIN_UNVERIFIED = "unverified"
 DECISION_APPROVE = "approve"
 DECISION_REJECT = "reject"
 DECISION_NEEDS_CHANGES = "needs_changes"
-KIND_ADMIN_DECISION = "admin_decision"
+KIND_ADMIN_DECISION = journal.KIND_ADMIN_DECISION
 RECLASSIFY_ACTOR = "system:topic-policy"
 # A version whose reclassification met a failed vote waits this long before the next try.
 RECLASSIFY_RETRY_SECONDS = 3600.0
+# How long, and for how many inputs, a parse that found instructions to the model is remembered
+# for the save of the same input (`BriefDesk.save`): the card is filled and saved within minutes.
+INSTRUCTIONS_MEMORY_SECONDS = 24 * 3600.0
+INSTRUCTIONS_MEMORY_SIZE = 1024
 
 STATUSES = ("ok", "needs_clarification", "two_topics", "not_a_topic")
 SAVED_STATUSES = ("ok", "needs_clarification", "two_topics")
@@ -866,6 +872,12 @@ class BriefDesk:
         # (`app/discovery/job.py`). `request_scan` is for what writes an
         # unclassified version at run time (a backfill, R-D23).
         self._next_scan = 0.0 if self._has_stale() else math.inf
+        # (account, sha256 of the input) -> when a parse of it found instructions
+        # to the model. The card sends the fields back on save, `instructions_ignored`
+        # among them, and the person could clear it; the save reads it from here
+        # instead, so level T classifies the version as it did the parse (L7, D7).
+        self._instructed: OrderedDict[tuple[str, str], float] = OrderedDict()
+        self._instructed_lock = threading.Lock()
 
     @property
     def db(self):
@@ -941,6 +953,8 @@ class BriefDesk:
         verdict = self.topic_level.classify(account, draft.subject(), trigger=journal.TRIGGER_PARSE, actor=actor, topic_slug=slug)
         markers = instruction_markers(text, *extra)
         if markers or draft.instructions_ignored:
+            # The save of this input reads it back (`_instructions_remembered`).
+            self._remember_instructions(account, text)
             # `06` L1.5: an input that speaks to the model is the security
             # journal's (role 8), not a refusal; its words stay in the journal of
             # decisions, here only the kinds and the number.
@@ -965,6 +979,22 @@ class BriefDesk:
                 catalogue=self.topic_level.catalogue,
             )
         return ParsedBrief(draft=draft, verdict=verdict)
+
+    def _remember_instructions(self, account: str, text: str) -> None:
+        key = (account, journal.input_digest(text))
+        with self._instructed_lock:
+            self._instructed[key] = self._monotonic()
+            self._instructed.move_to_end(key)
+            while len(self._instructed) > INSTRUCTIONS_MEMORY_SIZE:
+                self._instructed.popitem(last=False)
+
+    def _instructions_remembered(self, account: str, text: str) -> bool:
+        """Whether a parse of this input of this owner found instructions to the model in the last day."""
+
+        key = (account, journal.input_digest(text))
+        with self._instructed_lock:
+            seen = self._instructed.get(key)
+        return seen is not None and self._monotonic() - seen <= INSTRUCTIONS_MEMORY_SECONDS
 
     def _parse_with_model(
         self,
@@ -1058,6 +1088,8 @@ class BriefDesk:
             raise ValueError("brief parsed_by must be model or manual")
         self._payer(account)
         text = source_text_checked(source_text)
+        if self._instructions_remembered(account, text):
+            fields = {**fields, "instructions_ignored": True}
         checked, notes = check_brief(fields, text, level=level, human=True, excluded=self._excluded())
         if checked["status"] not in SAVED_STATUSES:
             raise BriefFieldError("a description that is not a topic is not saved: describe the topic")
@@ -1169,6 +1201,29 @@ class BriefDesk:
                 (account, slug, number),
             ).fetchone()
         return BriefVersion.from_row(row) if row is not None else None
+
+    def all_versions(self, owner: str | None) -> dict[str, list[BriefVersion]]:
+        """Every version of every brief of one owner, by topic, oldest first: the cards of «Тематики» in one read."""
+
+        account = self._account(owner)
+        with self.db.lock:
+            rows = self.db.conn.execute(
+                "SELECT * FROM topic_briefs WHERE account_id = ? ORDER BY topic_slug, version", (account,)
+            ).fetchall()
+        found: dict[str, list[BriefVersion]] = {}
+        for row in rows:
+            version = BriefVersion.from_row(row)
+            found.setdefault(version.topic_slug, []).append(version)
+        return found
+
+    def awaiting_decision(self) -> list[BriefVersion]:
+        """Every owner's versions awaiting the administrator, the oldest first: the queue of step 1.8."""
+
+        with self.db.lock:
+            rows = self.db.conn.execute(
+                "SELECT * FROM topic_briefs WHERE state = ? ORDER BY created_at, id", (STATE_PENDING,)
+            ).fetchall()
+        return [BriefVersion.from_row(row) for row in rows]
 
     def in_force(self, owner: str | None, slug: str) -> BriefVersion | None:
         account = self._account(owner)

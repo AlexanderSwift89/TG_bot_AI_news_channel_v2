@@ -21,6 +21,15 @@ parser that lost its page, a truncated download or one page of three from the
 API loses most of a list at once. The same rule holds for the addresses of a
 register that has them -- level S stands on them.
 
+**A real shrink** is accepted by the administrator (`accept_refused`, the route
+of step DS-1.7): the refused run is marked accepted, and from then on the
+guard measures a list against the accepted one instead of the list in force,
+until a list is applied. Without that way the register would turn stale
+after 72 hours and close the policy (I-D11) for a change that was real. An
+empty list is never accepted -- no register empties overnight -- and a run a
+later success has superseded is not either. The mark lives in the run's
+`diff_json`, so a restart keeps it and no schema changes.
+
 **Applied.** A position in force becomes a row per form of its name in
 `policy_names` and a row per address in `policy_denylist`; a row that is no
 longer read turns `removed` with its moment, and comes back `active` if the
@@ -49,7 +58,7 @@ from app.discovery.policy.catalogue import CATALOGUE, Catalogue
 from app.discovery.policy.freshness import SUCCESS_STATUSES
 from app.discovery.policy.index import ENTITY_PERSON, ENTITY_TITLE, name_key
 from app.email_sender import OutgoingEmail
-from app.time_utils import as_utc_naive
+from app.time_utils import as_utc_naive, utc_now_naive
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from app.db import Database
@@ -350,6 +359,130 @@ def _shrunk(before: int, after: int) -> bool:
     return before >= SHRINK_FLOOR and after < before * (1 - SHRINK_LIMIT)
 
 
+def _diff(text: str | None) -> dict[str, object]:
+    try:
+        value = json.loads(text or "{}")
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+@dataclass(frozen=True, slots=True)
+class AcceptedShrink:
+    """A refused list the administrator accepted: what the guard measures the next list against."""
+
+    run_id: int
+    entries: int
+    addresses: int
+
+
+def _accepted_shrink(db: Database, register: str) -> AcceptedShrink | None:
+    """The newest refused run of `register` accepted since its last success; the caller holds `db.lock`."""
+
+    success = db.conn.execute(
+        "SELECT MAX(id) AS id FROM policy_sync_runs WHERE register = ? AND status IN (?, ?)",
+        (register, *SUCCESS_STATUSES),
+    ).fetchone()
+    rows = db.conn.execute(
+        "SELECT id, entries_in_force, diff_json FROM policy_sync_runs WHERE register = ? AND status = ? AND id > ?"
+        " ORDER BY id DESC",
+        (register, STATUS_REFUSED, int(success["id"] or 0)),
+    ).fetchall()
+    for row in rows:
+        diff = _diff(row["diff_json"])
+        if diff.get("accepted"):
+            return AcceptedShrink(int(row["id"]), int(row["entries_in_force"] or 0), int(diff.get("addresses_read") or 0))
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class AcceptedRun:
+    """A refused synchronisation the administrator accepted, as the route reports it."""
+
+    run_id: int
+    register: str
+    reason: str | None
+    entries_in_force: int | None
+    previous_in_force: int | None
+    accepted_at: str
+    already: bool
+
+
+def accept_refused(db: Database, run_id: int, *, at: datetime | None = None) -> AcceptedRun:
+    """Accept the shrink a refused run read: the next list of its register is measured against it.
+
+    Refused with a `ValueError` the transport codes (`app/api/errors.py`): an
+    unknown run, a run that was not refused, an empty list -- never accepted --
+    and a run a later success superseded. Accepting twice is no error: the
+    first moment stays.
+    """
+
+    moment = _iso(at or utc_now_naive())
+    with db.lock:
+        try:
+            row = db.conn.execute("SELECT * FROM policy_sync_runs WHERE id = ?", (run_id,)).fetchone()
+            if row is None:
+                raise ValueError("sync run not found")
+            if row["status"] != STATUS_REFUSED:
+                raise ValueError("sync run is not refused")
+            if row["error"] == REFUSED_EMPTY:
+                raise ValueError("an empty list is never accepted")
+            later = db.conn.execute(
+                "SELECT 1 FROM policy_sync_runs WHERE register = ? AND id > ? AND status IN (?, ?) LIMIT 1",
+                (row["register"], run_id, *SUCCESS_STATUSES),
+            ).fetchone()
+            if later is not None:
+                raise ValueError("sync run is superseded by a later synchronisation")
+            diff = _diff(row["diff_json"])
+            accepted = diff.get("accepted")
+            already = isinstance(accepted, dict)
+            if not already:
+                # The moment only: who accepted is the security journal's
+                # (`policy_sync_accepted`), and `diff_json` keeps counts.
+                accepted = {"at": moment}
+                diff["accepted"] = accepted
+                db.conn.execute(
+                    "UPDATE policy_sync_runs SET diff_json = ? WHERE id = ?",
+                    (json.dumps(diff, ensure_ascii=False, sort_keys=True), run_id),
+                )
+                db.conn.commit()
+        except Exception:
+            db.conn.rollback()
+            raise
+    return AcceptedRun(
+        run_id=run_id,
+        register=str(row["register"]),
+        reason=row["error"],
+        entries_in_force=row["entries_in_force"],
+        previous_in_force=diff.get("previous_in_force"),  # type: ignore[arg-type]
+        accepted_at=str(accepted["at"]),  # type: ignore[index]
+        already=already,
+    )
+
+
+def sync_runs(db: Database, *, register: str | None = None, before_id: int | None = None, limit: int = 50) -> list[dict[str, object]]:
+    """The synchronisations for the administrator, newest first: every column, `diff_json` read."""
+
+    query = "SELECT * FROM policy_sync_runs WHERE 1 = 1"
+    params: list[object] = []
+    if register is not None:
+        query += " AND register = ?"
+        params.append(register)
+    if before_id is not None:
+        query += " AND id < ?"
+        params.append(before_id)
+    query += " ORDER BY id DESC LIMIT ?"
+    params.append(limit)
+    with db.lock:
+        rows = db.conn.execute(query, tuple(params)).fetchall()
+    found = []
+    for row in rows:
+        entry = dict(row)
+        entry["diff"] = _diff(entry.pop("diff_json"))
+        found.append(entry)
+    return found
+
+
 def apply_snapshot(
     db: Database,
     snapshot: RegisterSnapshot,
@@ -371,6 +504,7 @@ def apply_snapshot(
         try:
             state = _state(db, register)
             previous = state.in_force
+            accepted = _accepted_shrink(db, register)
             active_names = db.conn.execute(
                 "SELECT id, entry_ref, normalized, name, entity_kind, form FROM policy_names WHERE register = ? AND status = 'active'",
                 (register,),
@@ -380,11 +514,15 @@ def apply_snapshot(
                 (register,),
             ).fetchall()
             refusal = None
+            # A shrink the administrator accepted is the new measure, until a
+            # list is applied (`accept_refused`).
+            baseline = accepted.entries if accepted is not None else (previous or 0)
+            address_baseline = accepted.addresses if accepted is not None else len(active_addresses)
             if in_force == 0:
                 refusal = REFUSED_EMPTY
-            elif _shrunk(previous or 0, in_force):
+            elif _shrunk(baseline, in_force):
                 refusal = REFUSED_SHRUNK
-            elif "domains" in feeds and _shrunk(len(active_addresses), len(addresses)):
+            elif "domains" in feeds and _shrunk(address_baseline, len(addresses)):
                 refusal = REFUSED_ADDRESSES_SHRUNK
             if refusal is not None:
                 diff = {
@@ -436,6 +574,7 @@ def apply_snapshot(
                 previous=previous,
                 failures_before=state.failures_in_a_row,
                 notes=notes,
+                accepted_run=accepted.run_id if accepted is not None else None,
             )
             db.conn.commit()
             return result
@@ -457,6 +596,7 @@ def _write(
     previous: int | None,
     failures_before: int,
     notes: Mapping[str, int],
+    accepted_run: int | None = None,
 ) -> SyncResult:
     register = snapshot.register
     db.conn.executemany(
@@ -543,6 +683,9 @@ def _write(
     status = STATUS_OK if added or removed else STATUS_UNCHANGED
     in_force = len(snapshot.in_force)
     diff = {**counts, "entries_in_force": in_force, "previous_in_force": previous, "notes": dict(notes)}
+    if accepted_run is not None:
+        # The list was measured against a shrink the administrator accepted.
+        diff["accepted_run"] = accepted_run
     run_id = _insert_run(
         db,
         register=register,
@@ -630,9 +773,18 @@ def letter(result: SyncResult, *, to: str, catalogue: Catalogue = CATALOGUE) -> 
             f"Позиций в силе в источнике: {result.entries_in_force}; в действующем списке: {result.previous_in_force or '—'}.",
             "Действует прежний список. Следующая попытка — через "
             f"{_hours(result.next_attempt_in())}; пока список не применён, письмо не повторяется.",
-            "Если сокращение настоящее, его подтверждает владелец политики (роль 12): без успешной "
-            "синхронизации за 72 ч поиск по темам закрывается (I-D11).",
         ]
+        if result.error == REFUSED_EMPTY:
+            lines.append(
+                "Пустой список не принимается: проверьте источник. Без успешной синхронизации за 72 ч поиск "
+                "по темам закрывается (I-D11)."
+            )
+        else:
+            lines.append(
+                "Если сокращение настоящее, примите его: кабинет администратора, вкладка «Тематики», раздел "
+                f"«Реестры политики», синхронизация № {result.run_id} — «Принять сокращение». Следующая попытка "
+                "применит список. Без успешной синхронизации за 72 ч поиск по темам закрывается (I-D11)."
+            )
         return OutgoingEmail(to=to, subject=LETTER_SUBJECT_REFUSED, body="\n".join(lines))
     counts = result.counts
     lines += [

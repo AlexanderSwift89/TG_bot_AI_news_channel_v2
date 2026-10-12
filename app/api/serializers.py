@@ -10,6 +10,7 @@ names. No shape changed: `tests/test_api_shapes.py` pins them.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 
 from app.ai_disclosure import ai_disclosure_kind
@@ -17,6 +18,10 @@ from app.calendar_logic import digest_window_dates, draft_generation_time
 from app.config import Settings
 from app.content_generation import digest_headline, generated_by_label
 from app.dedup import source_link_language
+from app.discovery.brief import STATE_ACTIVE, BriefVersion
+from app.discovery.disputes import Dispute, overturn_allowed
+from app.discovery.policy import decisions as journal
+from app.discovery.policy.catalogue import CATALOGUE, TIER_RESTRICTED, Catalogue
 from app.discovery.policy.topic_level import TOPIC_SUSPENDED_DETAIL
 from app.material import ENTITY_DIGEST, ENTITY_POST, parse_editorial_review, parse_metadata, parse_prompt_logs
 from app.policy_marks import material_marks, with_marks
@@ -677,3 +682,230 @@ class Serializers:
         for entry in self.service.cover_history(owner_kind, owner_id):
             items.append({**entry, "image_url": self.public_cover_url(str(entry["image_url"]))})
         return {"owner_kind": owner_kind, "owner_id": owner_id, "items": items}
+
+
+# --- Discovery v2: briefs, verdicts, disputes (step DS-1.7) ------------------------------------------
+#
+# What a moderator is told of a verdict: its state, the category a restricted
+# topic waits under or a refusal names, with the catalogue's reason, the
+# conditions of an approval, and the number of a refusal for a dispute -- never
+# the words the dictionaries matched, the votes or `rationale_admin` (change
+# `topic-brief-v1`, `docs/discovery/12-topic-intake-ux.md` (в1), (в2)). Nor is a
+# forbidden category named for a topic that only waits: it would tell the
+# moderator how close their words came to a refusal (POL-02). The
+# administrator's views below carry everything the journal holds.
+
+VERDICT_STATUSES = {"allowed": "allowed", "pending_approval": "pending", "refused": "refused"}
+# A wait the moderator is told about: under a restricted category, or for the
+# administrator to look at (disputed votes, a failed vote, a stale register...).
+WAIT_CATEGORY = "category"
+WAIT_REVIEW = "review"
+
+
+def category_card(code: str | None, catalogue: Catalogue = CATALOGUE) -> dict[str, str] | None:
+    """A category in plain words and its reason, both languages: what any refusal may name (POL-02)."""
+
+    if not code:
+        return None
+    try:
+        found = catalogue.category(code)
+    except KeyError:
+        return None
+    return {
+        "code": found.code,
+        "tier": found.tier,
+        "label_ru": found.label_ru,
+        "label_en": found.label_en,
+        "reason_ru": found.reason_ru,
+        "reason_en": found.reason_en,
+    }
+
+
+def condition_cards(codes: Sequence[str], catalogue: Catalogue = CATALOGUE) -> list[dict[str, str]]:
+    cards = []
+    for code in codes:
+        try:
+            found = catalogue.condition(code)
+        except KeyError:
+            continue
+        cards.append({"code": found.code, "label_ru": found.label_ru, "label_en": found.label_en})
+    return cards
+
+
+def moderator_verdict(
+    outcome: str | None,
+    primary: str | None,
+    conditions: Sequence[str],
+    *,
+    decision_id: str | None = None,
+    catalogue: Catalogue = CATALOGUE,
+) -> dict[str, object] | None:
+    """A verdict as its moderator may read it; `None` for a version never classified."""
+
+    if not outcome:
+        return None
+    status = VERDICT_STATUSES.get(outcome, "pending")
+    card = category_card(primary, catalogue)
+    if card is not None and status != "refused" and card["tier"] != TIER_RESTRICTED:
+        card = None
+    wait = None
+    if status == "pending":
+        wait = WAIT_CATEGORY if card is not None else WAIT_REVIEW
+    return {
+        "status": status,
+        "category": card,
+        "wait": wait,
+        "conditions": condition_cards(conditions, catalogue),
+        "decision_id": decision_id if status == "refused" else None,
+    }
+
+
+def journal_row(row: Mapping[str, object] | None) -> dict[str, object] | None:
+    """A row of the journal of decisions as the administrator reads it: everything, the votes included."""
+
+    return dict(row) if row is not None else None
+
+
+def brief_version_view(
+    version: BriefVersion,
+    *,
+    admin: bool = False,
+    admin_comment: str | None = None,
+    decision: Mapping[str, object] | None = None,
+    catalogue: Catalogue = CATALOGUE,
+) -> dict[str, object]:
+    """One version of a brief: the owner's words and fields, its state and its verdict for whoever reads it."""
+
+    payload: dict[str, object] = {
+        "topic_slug": version.topic_slug,
+        "level": version.level,
+        "version": version.version,
+        "state": version.state,
+        "origin": version.origin,
+        "created_at": version.created_at,
+        "created_by": version.created_by,
+        "approved_at": version.approved_at,
+        # Given under the policy in force: otherwise nothing goes out on it
+        # until level T classifies it again (POL-07, I-D4).
+        "verdict_current": version.verdict_holds(catalogue.version),
+        "verdict": moderator_verdict(version.verdict, version.primary_code, version.conditions, catalogue=catalogue),
+        "brief": dict(version.brief),
+        # The administrator's comment on a version returned or not approved: written for the moderator.
+        "admin_comment": admin_comment,
+    }
+    if admin:
+        payload["policy"] = {
+            "tier": version.tier,
+            "verdict": version.verdict,
+            "primary_code": version.primary_code,
+            "codes": list(version.codes),
+            "conditions": list(version.conditions),
+            "policy_version": version.policy_version,
+            "approved_by": version.approved_by,
+            "approved_policy_version": version.approved_policy_version,
+            "category": category_card(version.primary_code, catalogue),
+        }
+        payload["decision"] = journal_row(decision)
+    return payload
+
+
+def brief_card(
+    versions: Sequence[BriefVersion],
+    *,
+    admin_comments: Mapping[int, str | None] | None = None,
+    catalogue: Catalogue = CATALOGUE,
+) -> dict[str, object]:
+    """The card of one niche or topic in «Тематики»: its newest version and the one in force."""
+
+    newest = versions[-1]
+    in_force = next((version for version in reversed(versions) if version.state == STATE_ACTIVE), None)
+    comments = admin_comments or {}
+    return {
+        "topic_slug": newest.topic_slug,
+        "level": newest.level,
+        "newest": brief_version_view(newest, admin_comment=comments.get(newest.version), catalogue=catalogue),
+        "in_force": in_force.version if in_force is not None else None,
+        # Gate Q1: whether queries and the catalogue may be built from the version in force.
+        "goes_out": in_force is not None and in_force.may_go_out(catalogue.version),
+        "versions": len(versions),
+    }
+
+
+def _texts(entries: object, key: str) -> list[str]:
+    if not isinstance(entries, list):
+        return []
+    return [str(entry.get(key) or "") for entry in entries if isinstance(entry, Mapping)]
+
+
+def _allowed_languages(fields: Mapping[str, object]) -> object:
+    languages = fields.get("languages")
+    return languages.get("allowed") if isinstance(languages, Mapping) else None
+
+
+def brief_changes(before: Mapping[str, object], after: Mapping[str, object]) -> list[dict[str, object]]:
+    """What changed since the version in force, for the administrator (`12` (в4), POL-05): names, chips, places."""
+
+    changes: list[dict[str, object]] = []
+    for key in ("label_ru", "scope_ru"):
+        if str(before.get(key) or "") != str(after.get(key) or ""):
+            changes.append({"field": key, "before": before.get(key), "after": after.get(key)})
+    old_keywords = before.get("keywords")
+    new_keywords = after.get("keywords")
+    lists = {
+        "include": (_texts(before.get("include"), "text_ru"), _texts(after.get("include"), "text_ru")),
+        "exclude": (_texts(before.get("exclude"), "text_ru"), _texts(after.get("exclude"), "text_ru")),
+        "geography": (_texts(before.get("geography"), "name_ru"), _texts(after.get("geography"), "name_ru")),
+        "keywords": (
+            [str(word) for word in old_keywords] if isinstance(old_keywords, list) else [],
+            [str(word) for word in new_keywords] if isinstance(new_keywords, list) else [],
+        ),
+    }
+    for key, (old, new) in lists.items():
+        added = [item for item in new if item not in old]
+        removed = [item for item in old if item not in new]
+        if added or removed:
+            changes.append({"field": key, "added": added, "removed": removed})
+    if _allowed_languages(before) != _allowed_languages(after):
+        changes.append({"field": "languages", "before": _allowed_languages(before), "after": _allowed_languages(after)})
+    return changes
+
+
+def dispute_view(dispute: Dispute, *, admin: bool = False, catalogue: Catalogue = CATALOGUE) -> dict[str, object]:
+    """A dispute as its moderator reads it -- the refusal's category, the state, the answer -- and the administrator's more."""
+
+    refusal = dispute.refusal
+    review = dispute.review
+    payload: dict[str, object] = {
+        "dispute_id": dispute.dispute_id,
+        "created_at": dispute.created_at,
+        "refusal_id": dispute.refusal_id,
+        "refused_at": refusal.get("created_at"),
+        "topic_slug": refusal.get("topic_slug"),
+        "subject": "rubric" if refusal.get("kind") == journal.KIND_RUBRIC else "topic",
+        "category": category_card(dispute.category, catalogue),
+        "comment": dispute.comment,
+        "state": dispute.state,
+        "decided_at": review.get("created_at") if review else None,
+        # The administrator's answer is written for the moderator.
+        "answer": review.get("comment") if review else None,
+    }
+    if admin:
+        payload["actor"] = dispute.actor
+        payload["account_id"] = dispute.account_id
+        payload["refusal"] = journal_row(refusal)
+        payload["review"] = journal_row(review)
+        payload["overturn_allowed"] = overturn_allowed(refusal, catalogue)
+    return payload
+
+
+def owner_label(service: AINewsService, account_id: str | None) -> dict[str, str | None] | None:
+    """Whose a brief or a dispute is, as the administrator's queue labels it: the same three fields as a post's owner."""
+
+    if not account_id:
+        return None
+    row = service.db.find_account(account_id)
+    return {
+        "account_id": account_id,
+        "login": str(row["login"]) if row is not None else None,
+        "display_name": row["display_name"] if row is not None else None,
+    }

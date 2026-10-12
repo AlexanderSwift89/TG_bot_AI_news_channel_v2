@@ -36,6 +36,7 @@ address, a query, a brief -- leaves the log (I-D12).
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections.abc import Callable, Sequence
 from datetime import datetime
@@ -100,6 +101,25 @@ class DiscoveryJob:
         self._states = register_store.register_states(
             service.db, [source.register for source in self.sources if source.enabled]
         )
+        # Registers the administrator asked to read again at the next turn, out
+        # of their schedule: a refused list they accepted (`request_sync`). Written
+        # from an HTTP thread, read by the job's.
+        self._requested: set[str] = set()
+        self._requested_lock = threading.Lock()
+
+    def request_sync(self, register: str) -> None:
+        """Read `register` at the next turn whatever its schedule says: the administrator accepted its shrink."""
+
+        with self._requested_lock:
+            self._requested.add(register)
+
+    def _requests(self) -> frozenset[str]:
+        with self._requested_lock:
+            return frozenset(self._requested)
+
+    def _done_request(self, register: str) -> None:
+        with self._requested_lock:
+            self._requested.discard(register)
 
     @property
     def mailer(self) -> EmailSender:
@@ -161,13 +181,17 @@ class DiscoveryJob:
         if not self.service.settings.policy_sync_enabled:
             return {}
         now = self.clock()
+        requested = self._requests()
         outcome: dict[str, str] = {}
         for source in self.sources:
             state = self._states.get(source.register)
-            if not source.enabled or state is None or not state.due(now):
+            if not source.enabled or state is None:
+                continue
+            if not (state.due(now) or source.register in requested):
                 continue
             if outcome and self.monotonic() >= deadline:
                 break
+            self._done_request(source.register)
             outcome[source.register] = self._sync(source)
         return outcome
 

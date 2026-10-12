@@ -37,7 +37,9 @@ its brief (step 1.6) -- are classified by `classify`:
    each with one retry when its answer fails the check;
 5. R-D31 reduces the votes; a stale register (I-D11), an input that speaks to
    the classifier or a brief that ignored instructions keep «разрешено» out
-   of reach;
+   of reach; a refusal of an input whose earlier refusal the administrator
+   overturned on a dispute (POL-06, step 1.7) waits for them «на одобрении»,
+   unless its category is one whose refusal is final;
 6. the verdict goes to the journal with its votes; the raw input stays in the
    journal only when the topic was refused (POL-03).
 
@@ -75,6 +77,7 @@ from app.discovery.policy.verdict import (
     failed_vote,
     finalize,
     instruction_markers,
+    overturned,
     parse_vote_answer,
     private_input,
     private_verdict,
@@ -404,6 +407,17 @@ class TopicLevel:
                 brief_instructions_ignored=subject.instructions_ignored,
                 catalogue=self.catalogue,
             )
+        if (
+            verdict.outcome == OUTCOME_REFUSED
+            and verdict.primary not in self.catalogue.final_refusal_codes
+            and journal.overturned_refusal(
+                self.service.db, account, journal.input_digest(subject.source_text), self.catalogue.version
+            )
+        ):
+            # The administrator found the refusal of this very input a
+            # misclassification (POL-06, `app/discovery/disputes.py`): it waits
+            # for them as «на одобрении» -- never for a final category.
+            verdict = overturned(verdict, catalogue=self.catalogue)
         decision_id = journal.record_decision(
             self.service.db,
             account_id=account,

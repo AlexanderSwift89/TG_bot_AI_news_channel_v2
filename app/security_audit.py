@@ -133,6 +133,20 @@ EVENT_PASSWORD_RESET_BY_OPERATOR = "password_reset_by_operator"
 # `log` or `enforce` (`app/discovery/policy/gnews.py`, step DS-1.4): set by
 # the operator on the server, journaled like the other switches.
 EVENT_POLICY_GNEWS_MODE_SET = "policy_gnews_mode_set"
+# Discovery v2, step DS-1.7 (`app/api/discovery.py`): the administrator's
+# decision on a version of a brief awaiting one, a moderator's dispute of a
+# refusal and the administrator's answer to it (POL-06), the stored mode of an
+# owner and the switch of new paid steps (plan §2.4), and a refused
+# synchronisation of a register the administrator accepted as a real shrink.
+# Payloads name the owner's topic by its slug, the category, the decision's
+# number -- never the words of a topic -- under keys `_sanitize_payload` keeps:
+# no `code`, no `hash` in a key.
+EVENT_TOPIC_BRIEF_DECIDED = "topic_brief_decided"
+EVENT_TOPIC_DISPUTED = "topic_disputed"
+EVENT_TOPIC_DISPUTE_DECIDED = "topic_dispute_decided"
+EVENT_DISCOVERY_MODE_SET = "discovery_mode_set"
+EVENT_DISCOVERY_SWITCH_SET = "discovery_switch_set"
+EVENT_POLICY_SYNC_ACCEPTED = "policy_sync_accepted"
 
 EVENT_TYPES: tuple[str, ...] = (
     EVENT_LOGIN_SUCCEEDED,
@@ -182,6 +196,12 @@ EVENT_TYPES: tuple[str, ...] = (
     EVENT_PASSWORD_RESET_COMPLETED,
     EVENT_PASSWORD_RESET_BY_OPERATOR,
     EVENT_POLICY_GNEWS_MODE_SET,
+    EVENT_TOPIC_BRIEF_DECIDED,
+    EVENT_TOPIC_DISPUTED,
+    EVENT_TOPIC_DISPUTE_DECIDED,
+    EVENT_DISCOVERY_MODE_SET,
+    EVENT_DISCOVERY_SWITCH_SET,
+    EVENT_POLICY_SYNC_ACCEPTED,
 )
 
 # `runtime_settings` key holding the last purge moment, so retention runs at most

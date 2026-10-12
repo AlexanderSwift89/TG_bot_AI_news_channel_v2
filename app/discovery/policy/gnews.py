@@ -214,6 +214,48 @@ class GnewsGuard:
                 raise
 
 
+def query_journal(
+    db: Database,
+    *,
+    account_id: str | None = None,
+    channel: str | None = None,
+    outcome: str | None = None,
+    before_id: int | None = None,
+    limit: int = 50,
+) -> list[dict[str, object]]:
+    """The journal of the open web for the administrator, newest first: every column, the JSON read.
+
+    Every GNews query of v1 today, the searches and the page loads of v2 from
+    wave 2 (plan §2.3). The whole row -- the query as it was sent or held back
+    is the evidence (`07` §5.4) -- and so for the administrator's route alone
+    (`app/api/discovery.py`); nothing of it reaches `/readyz` (I-D12).
+    """
+
+    query = "SELECT * FROM discovery_queries WHERE 1 = 1"
+    params: list[object] = []
+    for column, value in (("account_id", account_id), ("channel", channel), ("outcome", outcome)):
+        if value is not None:
+            query += f" AND {column} = ?"
+            params.append(value)
+    if before_id is not None:
+        query += " AND id < ?"
+        params.append(before_id)
+    query += " ORDER BY id DESC LIMIT ?"
+    params.append(limit)
+    with db.lock:
+        rows = db.conn.execute(query, tuple(params)).fetchall()
+    found = []
+    for row in rows:
+        entry = dict(row)
+        for column in ("params_json", "gates_json"):
+            try:
+                entry[column.removesuffix("_json")] = json.loads(entry.pop(column) or "{}")
+            except ValueError:
+                entry[column.removesuffix("_json")] = {}
+        found.append(entry)
+    return found
+
+
 # --- the operator's command -------------------------------------------------------------------
 
 

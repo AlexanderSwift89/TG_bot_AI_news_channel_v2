@@ -36,6 +36,13 @@ from app.time_utils import utc_now_naive
 # What was decided on, and what set it off.
 KIND_TOPIC = "topic_verdict"
 KIND_RUBRIC = "rubric_check"
+# The administrator's decision on a version awaiting one (`BriefDesk.decide`).
+KIND_ADMIN_DECISION = "admin_decision"
+# A moderator's dispute of a refusal, and the administrator's answer to it
+# (POL-06, step DS-1.7, `app/discovery/disputes.py`): the dispute refers to the
+# refusal, the review to the dispute.
+KIND_DISPUTE = "dispute"
+KIND_DISPUTE_REVIEW = "dispute_review"
 TRIGGER_PARSE = "parse"
 TRIGGER_SAVE = "save"
 TRIGGER_RECLASSIFY = "reclassify"
@@ -48,6 +55,11 @@ TRIGGER_PLAN_PASS = "plan_pass"
 OUTCOME_SUSPENDED = "suspended"
 OUTCOME_FLAGGED = "flagged"
 OUTCOME_CLEAR = "clear"
+# A dispute is open until the administrator answers it: the refusal stands
+# («Отказ верен») or it was a misclassification.
+OUTCOME_OPEN = "open"
+OUTCOME_UPHELD = "upheld"
+OUTCOME_OVERTURNED = "overturned"
 
 INPUT_RETENTION_DAYS = 90
 JOURNAL_RETENTION_DAYS = 365
@@ -90,18 +102,21 @@ def record_decision(
     refers_to: str | None = None,
     input_text: str | None = None,
     keep_input: bool = False,
+    input_sha256: str | None = None,
     policy_version: int = POLICY_VERSION,
     now: datetime | None = None,
 ) -> str:
     """Append one decision and return its number.
 
     `input_text` is hashed always and kept only with `keep_input` -- the raw
-    input of a refused topic, the one place it lives (POL-03).
+    input of a refused topic, the one place it lives (POL-03). A decision about
+    another decision -- a dispute, a review -- carries the hash of the input it
+    is about (`input_sha256`) and never the text.
     """
 
     decision_id = new_decision_id()
     created_at = (now or utc_now_naive()).isoformat()
-    digest = input_digest(input_text) if input_text is not None else None
+    digest = input_digest(input_text) if input_text is not None else input_sha256
     with db.lock:
         db.conn.execute(
             """
@@ -161,6 +176,129 @@ def latest_verdict_id(db: Database, account_id: str, topic_slug: str, brief_vers
             "SELECT decision_id FROM policy_decisions WHERE account_id = ? AND topic_slug = ? AND brief_version = ?"
             " AND kind = ? ORDER BY id DESC LIMIT 1",
             (account_id, topic_slug, brief_version, KIND_TOPIC),
+        ).fetchone()
+    return str(row["decision_id"]) if row is not None else None
+
+
+def journal_rows(
+    db: Database,
+    *,
+    account_id: str | None = None,
+    topic_slug: str | None = None,
+    kind: str | None = None,
+    before_id: int | None = None,
+    limit: int = 50,
+) -> list[dict[str, Any]]:
+    """The journal for the administrator, newest first, a page at a time: everything a row holds."""
+
+    query = "SELECT * FROM policy_decisions WHERE 1 = 1"
+    params: list[Any] = []
+    for column, value in (("account_id", account_id), ("topic_slug", topic_slug), ("kind", kind)):
+        if value is not None:
+            query += f" AND {column} = ?"
+            params.append(value)
+    if before_id is not None:
+        query += " AND id < ?"
+        params.append(before_id)
+    query += " ORDER BY id DESC LIMIT ?"
+    params.append(limit)
+    with db.lock:
+        rows = db.conn.execute(query, tuple(params)).fetchall()
+    return [_row(row) for row in rows]
+
+
+def latest_admin_decisions(db: Database, account_id: str, topic_slug: str) -> dict[int, dict[str, Any]]:
+    """The administrator's newest decision on each version of one brief, by version: its outcome and comment."""
+
+    with db.lock:
+        rows = db.conn.execute(
+            "SELECT * FROM policy_decisions WHERE account_id = ? AND topic_slug = ? AND kind = ? ORDER BY id",
+            (account_id, topic_slug, KIND_ADMIN_DECISION),
+        ).fetchall()
+    found: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        if row["brief_version"] is not None:
+            found[int(row["brief_version"])] = _row(row)
+    return found
+
+
+def dispute_of(db: Database, refusal_id: str) -> dict[str, Any] | None:
+    """The dispute of one refusal, if it was disputed: one per refusal (POL-06)."""
+
+    with db.lock:
+        row = db.conn.execute(
+            "SELECT * FROM policy_decisions WHERE kind = ? AND refers_to = ? ORDER BY id LIMIT 1",
+            (KIND_DISPUTE, refusal_id),
+        ).fetchone()
+    return _row(row) if row is not None else None
+
+
+def review_of(db: Database, dispute_id: str) -> dict[str, Any] | None:
+    """The administrator's answer to one dispute, or `None` while it is open."""
+
+    with db.lock:
+        row = db.conn.execute(
+            "SELECT * FROM policy_decisions WHERE kind = ? AND refers_to = ? ORDER BY id LIMIT 1",
+            (KIND_DISPUTE_REVIEW, dispute_id),
+        ).fetchone()
+    return _row(row) if row is not None else None
+
+
+def disputes(db: Database, *, account_id: str | None = None, open_only: bool = False, limit: int = 50) -> list[dict[str, Any]]:
+    """Disputes, newest first -- one owner's or everybody's -- each with its review under `review` (or `None`)."""
+
+    query = "SELECT * FROM policy_decisions d WHERE d.kind = ?"
+    params: list[Any] = [KIND_DISPUTE]
+    if account_id is not None:
+        query += " AND d.account_id = ?"
+        params.append(account_id)
+    if open_only:
+        query += " AND NOT EXISTS (SELECT 1 FROM policy_decisions r WHERE r.kind = ? AND r.refers_to = d.decision_id)"
+        params.append(KIND_DISPUTE_REVIEW)
+    query += " ORDER BY d.id DESC LIMIT ?"
+    params.append(limit)
+    reviews: dict[str, dict[str, Any]] = {}
+    with db.lock:
+        rows = db.conn.execute(query, tuple(params)).fetchall()
+        numbers = [str(row["decision_id"]) for row in rows]
+        if numbers:
+            marks = ",".join("?" * len(numbers))
+            for row in db.conn.execute(
+                f"SELECT * FROM policy_decisions WHERE kind = ? AND refers_to IN ({marks})",
+                (KIND_DISPUTE_REVIEW, *numbers),
+            ).fetchall():
+                reviews[str(row["refers_to"])] = _row(row)
+    found = []
+    for row in rows:
+        entry = _row(row)
+        entry["review"] = reviews.get(str(entry["decision_id"]))
+        found.append(entry)
+    return found
+
+
+def disputes_since(db: Database, account_id: str, since: str) -> int:
+    """How many disputes one owner opened from `since` (naive UTC, ISO): the monthly limit of POL-06."""
+
+    with db.lock:
+        row = db.conn.execute(
+            "SELECT COUNT(*) AS opened FROM policy_decisions WHERE kind = ? AND account_id = ? AND created_at >= ?",
+            (KIND_DISPUTE, account_id, since),
+        ).fetchone()
+    return int(row["opened"] or 0)
+
+
+def overturned_refusal(db: Database, account_id: str, digest: str, policy_version: int) -> str | None:
+    """The administrator's «отказ ошибочен» on this owner's input under this policy version, by its number.
+
+    The review carries the hash of the refused input (`record_decision`,
+    `input_sha256`), so level T finds it by the input it is classifying.
+    """
+
+    with db.lock:
+        row = db.conn.execute(
+            "SELECT decision_id FROM policy_decisions WHERE kind = ? AND outcome = ? AND account_id = ?"
+            " AND input_sha256 = ? AND policy_version = ? ORDER BY id DESC LIMIT 1",
+            (KIND_DISPUTE_REVIEW, OUTCOME_OVERTURNED, account_id, digest, policy_version),
         ).fetchone()
     return str(row["decision_id"]) if row is not None else None
 

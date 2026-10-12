@@ -130,7 +130,7 @@ def classify(method: str, path: str) -> str:
 
 def test_every_route_is_classified() -> None:
     """A route with no kind is a route nobody decided about. The service has
-    174; a new one names its kind in the commit that adds it."""
+    189; a new one names its kind in the commit that adds it."""
 
     settings_free_app = _app()
     unclassified = sorted(
@@ -171,7 +171,10 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # and the two money settings (an account's ceiling, the exchange rate).
         # 14 with the three lead routes of `presale-landing-leads-v1`.
         # 16 with reading and flipping the switch of the «Для бизнеса» page.
-        PLATFORM: 16,
+        # 26 with the ten administrator routes of Discovery v2 (step DS-1.7):
+        # the queue, the decisions on a brief and a dispute, modes, the switch,
+        # three journals and the acceptance of a refused synchronisation.
+        PLATFORM: 26,
         # The price list, the provider catalogue, the ops token's paths, legacy.
         GLOBAL: 12,
         # The desk, digests, settings, surfaces, spend, jobs, pipeline status.
@@ -180,9 +183,11 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # 78 with the feeds of an owner's day, read and replaced by the
         # administrator through `?owner=` (step DS-0b.1); 79 with the switch of
         # its AI top-up (step DS-0b.2).
-        OWNED: 79,
+        # 84 with the owner's routes of Discovery v2 (step DS-1.7): the cabinet,
+        # the versions of a brief, the parse, the save and the dispute.
+        OWNED: 84,
     }
-    assert sum(counted.values()) == 174
+    assert sum(counted.values()) == 189
 
 
 def test_every_owned_route_carries_a_role_gate() -> None:
@@ -527,6 +532,37 @@ def test_the_feeds_of_an_owner_who_does_not_exist_are_not_found(owners) -> None:
 
     for response in (read, saved):
         assert (response.status_code, response.json()["code"]) == (404, "not_found")
+# --- The brief row of the matrix (Discovery v2, step DS-1.7) -------------------
+
+
+def _brief_of(service: AINewsService, owner_account_id: str, slug: str = "housing") -> None:
+    """A version of a brief of that owner, written as `BriefDesk.save` keeps one."""
+
+    with service.db.lock:
+        service.db.conn.execute(
+            "INSERT INTO topic_briefs(account_id, topic_slug, version, level, state, brief_json, origin, created_at,"
+            " created_by, updated_at) VALUES(?, ?, 1, 'topic', 'active', '{}', 'parse', '2026-10-12T00:00:00',"
+            " 'moderator:x', '2026-10-12T00:00:00')",
+            (owner_account_id, slug),
+        )
+        service.db.conn.commit()
+
+
+def test_a_foreign_brief_does_not_exist_and_the_administrator_reads_it_by_owner(owners, settings) -> None:
+    settings.discovery_enabled = True
+    _brief_of(owners.service, owners.one.account_id)
+    path = "/api/moderation/discovery/briefs/housing"
+
+    own = owners.one.client.get(path)
+    foreign = owners.two.client.get(path)
+    posing = owners.two.client.get(path, params={"owner": owners.one.account_id})
+    by_owner = owners.admin.client.get(path, params={"owner": owners.one.account_id})
+    not_own = owners.admin.client.get(path)
+
+    assert own.status_code == 200 and own.json()["topic_slug"] == "housing"
+    for response in (foreign, posing, not_own):
+        assert (response.status_code, response.json()["code"]) == (404, "not_found")
+    assert by_owner.status_code == 200 and by_owner.json()["history"][0]["version"] == 1
 
 
 # --- The digest row of the matrix ----------------------------------------------

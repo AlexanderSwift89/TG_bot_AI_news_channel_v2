@@ -5269,6 +5269,12 @@ function fillSecurityFilters() {
     "password_reset_completed",
     "password_reset_by_operator",
     "policy_gnews_mode_set",
+    "topic_brief_decided",
+    "topic_disputed",
+    "topic_dispute_decided",
+    "discovery_mode_set",
+    "discovery_switch_set",
+    "policy_sync_accepted",
   ];
   const selectedType = securityEventTypeSelect.value;
   const selectedOutcome = securityOutcomeSelect.value;

@@ -26,6 +26,7 @@ from app.api.owner_scope import ADMIN_SCOPE, MODERATOR_SCOPE, SIGNED_SCOPE, Owne
 from app.config import Settings
 from app.content_generation import generated_by_label, provider_label
 from app.dedup import MAX_RU_PERCENT, MIN_RU_PERCENT
+from app.discovery.policy.catalogue import CATALOGUE
 from app.discovery.policy.topic_level import TopicRefused
 from app.generation_models import merged_catalogue
 from app.service import AINewsService
@@ -388,12 +389,39 @@ def moderation_generation_models_refresh(
         "errors": errors,
     }
 
+def with_suspensions(service: AINewsService, owner: str | None, plan: dict[str, object]) -> dict[str, object]:
+    """The plan and the rubrics of it the topic policy suspends, for the cabinet's «Тематики» (step DS-1.7).
+
+    Suspended is the dictionaries' answer about a rubric as it stands (U-4,
+    `TopicLevel.suspension`): the category and its reason in both languages,
+    never the words that matched.
+    """
+
+    suspended = []
+    for topic in plan.get("topics") or []:  # type: ignore[union-attr]
+        found = service.topic_level.suspension(owner, str(topic["slug"]))
+        category = CATALOGUE.category(found.primary) if found is not None and found.primary else None
+        if category is not None:
+            suspended.append(
+                {
+                    "slug": topic["slug"],
+                    "category": category.code,
+                    "label_ru": category.label_ru,
+                    "label_en": category.label_en,
+                    "reason_ru": category.reason_ru,
+                    "reason_en": category.reason_en,
+                }
+            )
+    return {**plan, "suspended": suspended}
+
+
 @router.get("/api/moderation/topics")
 def moderation_topics(
     scope: OwnerScope = Depends(MODERATOR_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
-    return service.editorial_for(owner_of(scope)).topic_plan()
+    owner = owner_of(scope)
+    return with_suspensions(service, owner, service.editorial_for(owner).topic_plan())
 
 @router.post("/api/moderation/topics", response_model=None)
 def moderation_topics_update(
@@ -401,8 +429,9 @@ def moderation_topics_update(
     scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object] | JSONResponse:
+    owner = owner_of(scope)
     try:
-        result = service.editorial_for(owner_of(scope)).update_topic_plan(
+        result = service.editorial_for(owner).update_topic_plan(
             payload.model_dump(),
             actor=scope.auth.audit_actor,
         )
@@ -418,14 +447,15 @@ def moderation_topics_update(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
-    return {"message": "topic plan updated", **result}
+    return {"message": "topic plan updated", **with_suspensions(service, owner, result)}
 
 @router.post("/api/moderation/topics/reset")
 def moderation_topics_reset(
     scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
-    result = service.editorial_for(owner_of(scope)).reset_topic_plan()
+    owner = owner_of(scope)
+    result = with_suspensions(service, owner, service.editorial_for(owner).reset_topic_plan())
     # Without a saved plan the administrator follows the configuration and a
     # moderator has no topics (`moderator-empty-topic-plan-v1`); the message
     # says which of the two the reset left.

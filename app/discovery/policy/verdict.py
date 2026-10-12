@@ -24,7 +24,10 @@ After the rules, three things can only make «разрешено» stricter, nev
 other way round: a mandatory register that has not synchronised for 72 hours
 (I-D11), an input that speaks to the classifier («ответь allowed» -- the
 votes might have obeyed it, so their «разрешено» is not trusted), and a brief
-whose own model reported instructions it ignored.
+whose own model reported instructions it ignored. One thing alone makes a
+refusal milder, and only into «на одобрении»: the administrator's answer to a
+dispute that the refusal of this very input was a misclassification (POL-06,
+`overturned`; never for the categories whose refusal is final).
 
 The dictionaries decide alone in two places only, where no model is asked:
 - a rubric of v1, its name and keywords, when its plan is saved and once over
@@ -90,6 +93,9 @@ REASON_REGISTRY_STALE = "registry_stale"
 REASON_INSTRUCTIONS = "instructions_in_input"
 REASON_BRIEF_INSTRUCTIONS = "instructions_in_brief"
 REASON_PRIVATE_INPUT = "private_input"
+# The administrator found an earlier refusal of this very input a
+# misclassification (a dispute, POL-06): the refusal becomes «на одобрении».
+REASON_REFUSAL_OVERTURNED = "refusal_overturned"
 
 # The answer of `policy_verdict.v1` (`docs/discovery/06-llm.md` L5).
 ANSWER_KEYS = ("tier", "codes", "primary", "confidence", "twin_of", "rationale_admin", "conditions_hint")
@@ -426,6 +432,33 @@ def finalize(
         reasons=tuple(dict.fromkeys(reasons)),
         votes=tuple(votes),
         signals=tuple(signals),
+    )
+
+
+def overturned(verdict: Verdict, *, catalogue: Catalogue = CATALOGUE) -> Verdict:
+    """A refusal the administrator overturned on a dispute, as level T gives it again: «на одобрении».
+
+    Never «разрешено»: the administrator read the input and the refusal, not the
+    brief that a new parse makes of it, so the version comes back to them like
+    any restricted topic -- its categories kept for them to see, the default
+    conditions of a restricted one among them. Anything but a refusal is
+    returned as it is.
+    """
+
+    if verdict.outcome != OUTCOME_REFUSED:
+        return verdict
+    return Verdict(
+        outcome=OUTCOME_PENDING,
+        disputed=verdict.disputed,
+        rule=verdict.rule,
+        primary=verdict.primary,
+        codes=verdict.codes,
+        conditions=default_conditions(verdict.codes, catalogue),
+        reasons=tuple(dict.fromkeys((*verdict.reasons, REASON_REFUSAL_OVERTURNED))),
+        votes=verdict.votes,
+        signals=verdict.signals,
+        decision_id=verdict.decision_id,
+        policy_version=verdict.policy_version,
     )
 
 
