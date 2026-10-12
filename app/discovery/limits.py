@@ -126,9 +126,11 @@ PLATFORM_CAP_NAME = "platform_cap_rub"
 # The owner kinds every paid step of v2 bills under (`usage_owner`): the spend
 # the platform's ceiling counts. A step that bills under a new kind names it
 # here -- `tests/test_discovery_limits.py` reads every `usage_owner` of
-# `app/discovery` and fails on one this list does not have.
+# `app/discovery` and fails on one this list does not have. `query_plan` is a
+# version of a brief's plan and its Wordstat requests (step DS-2.7): a step of
+# the brief, outside a run's ceiling (plan §2.6).
 OWNER_KIND_RUN = "discovery_run"
-V2_OWNER_KINDS = ("topic_brief", "topic_policy", OWNER_KIND_RUN)
+V2_OWNER_KINDS = ("topic_brief", "topic_policy", OWNER_KIND_RUN, "query_plan")
 
 # Why a run's paid steps stop (`RunCapReached.code`): codes for its trace.
 CAP_RUN = "run_cap"

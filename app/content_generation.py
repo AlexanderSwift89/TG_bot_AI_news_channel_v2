@@ -189,6 +189,8 @@ STRUCTURED_CHAT_KINDS = frozenset(
         "policy_check",
         # The brief of a topic, `topic_brief_draft.v2` (step DS-1.6).
         "topic_brief",
+        # The plan of search queries, `query_plan.v1` (step DS-2.7).
+        "query_plan",
     }
 )
 CHAT_COMPLETION_TIMEOUT_SECONDS = 40
