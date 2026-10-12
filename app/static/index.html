@@ -1740,6 +1740,97 @@
     </form>
   </dialog>
 
+  <!-- The window of a topic's catalogue of sources (step DS-2.10): how its build stands, the
+       sources with why each is there and their feeds, «Не подходит», «Добавить свой», the sites
+       excluded from the topic or the whole niche with their cancellation, the rebuild at its
+       price. Built like `briefDialog`; the lists are drawn by `renderCatalogDialog`, every name,
+       «why» and address of the open web as text. The two address fields stand here, not drawn:
+       a refusal goes under its field, and a redraw keeps what was typed. The line of what an
+       action did and «Закрыть» stay in view at the bottom of a long list (`.catalog-footer`). -->
+  <dialog class="auth-dialog auth-dialog-wide catalog-dialog" id="catalogDialog" aria-labelledby="catalogDialogTitle">
+    <form class="auth-box" method="dialog" id="catalogForm" novalidate>
+      <div class="auth-dialog-head">
+        <h2 class="auth-dialog-title" id="catalogDialogTitle" tabindex="-1" data-i18n="sourceCatalog.title">Каталог источников</h2>
+        <button class="auth-close" id="catalogCloseBtn" type="button" data-i18n-aria="topicIntake.close" aria-label="Закрыть">&times;</button>
+      </div>
+      <p class="provider-hint" id="catalogLede" data-i18n="sourceCatalog.lede">Сайты, откуда сервис берёт новости темы: ленты читаются весь день, сайты без ленты ищутся поиском по сайту. Каталог собирается по карточке темы и поиску Яндекса — уберите лишнее и добавьте своё.</p>
+      <div class="md-progress hidden" id="catalogProgress">
+        <p class="md-progress__label" id="catalogProgressLabel" role="status" aria-live="polite"></p>
+        <progress class="md-progress-linear" aria-labelledby="catalogProgressLabel"></progress>
+      </div>
+      <div class="catalog-summary" id="catalogSummary"></div>
+      <div class="catalog-body hidden" id="catalogBody">
+        <section class="catalog-section" aria-labelledby="catalogSourcesTitle">
+          <div class="discovery-section__head">
+            <h3 class="md-expansion__title" id="catalogSourcesTitle" tabindex="-1" data-i18n="sourceCatalog.sourcesTitle">Источники</h3>
+            <span class="md-expansion__state" id="catalogSourcesState"></span>
+          </div>
+          <div class="discovery-list" id="catalogSources"></div>
+        </section>
+        <div class="auth-field" id="catalogAddField">
+          <label for="catalogAddInput" data-i18n="sourceCatalog.addLabel">Добавить свой источник</label>
+          <div class="catalog-row">
+            <input class="auth-input" id="catalogAddInput" type="text" maxlength="2048" autocomplete="off" spellcheck="false" autocapitalize="off" inputmode="url" aria-describedby="catalogAddSupport" />
+            <button class="btn approve" id="catalogAddBtn" type="button" data-i18n="sourceCatalog.add">Добавить</button>
+          </div>
+          <p class="md-field__support" id="catalogAddSupport"></p>
+        </div>
+        <details class="md-expansion catalog-panel hidden" id="catalogOutPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="sourceCatalog.outTitle">Не вошли в каталог</h3>
+            <p class="md-expansion__state" id="catalogOutState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
+            <p class="md-field__support" data-i18n="sourceCatalog.outLede">Источники, которые не прошли проверку, не отвечают, отмечены «Не подходит» или не найдены пересборкой. Не прошедшие проверку и не отвечающие проверяются снова через неделю.</p>
+            <div class="discovery-list" id="catalogOut"></div>
+          </div>
+        </details>
+        <details class="md-expansion catalog-panel" id="catalogExcludedPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="sourceCatalog.excludedTitle">Исключённые сайты</h3>
+            <p class="md-expansion__state" id="catalogExcludedState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
+            <p class="md-field__support" data-i18n="sourceCatalog.excludedLede">С исключённого сайта и его поддоменов для темы ничего не загружается, и его новости не попадают в выпуски. Исключение для ниши действует во всех её темах.</p>
+            <div class="discovery-list" id="catalogExcluded"></div>
+            <div class="auth-field" id="catalogExcludeField">
+              <label for="catalogExcludeInput" data-i18n="sourceCatalog.excludeLabel">Исключить сайт</label>
+              <input class="auth-input" id="catalogExcludeInput" type="text" maxlength="2048" autocomplete="off" spellcheck="false" autocapitalize="off" inputmode="url" aria-describedby="catalogExcludeSupport" />
+              <p class="md-field__support" id="catalogExcludeSupport" data-i18n="sourceCatalog.excludeSupport">Домен, например example.ru: исключается весь сайт с поддоменами.</p>
+            </div>
+            <fieldset class="brief-section" id="catalogExcludeScope">
+              <legend class="label" data-i18n="sourceCatalog.excludeScope">Где исключить</legend>
+              <div class="brief-radio">
+                <input type="radio" name="catalogExcludeScope" id="catalogExcludeTopic" value="topic" checked />
+                <label for="catalogExcludeTopic" data-i18n="sourceCatalog.scopeTopic">Только в этой теме</label>
+              </div>
+              <div class="brief-radio">
+                <input type="radio" name="catalogExcludeScope" id="catalogExcludeNiche" value="niche" />
+                <label for="catalogExcludeNiche" data-i18n="sourceCatalog.scopeNiche">Во всех темах ниши</label>
+              </div>
+            </fieldset>
+            <div class="topics-toolbar">
+              <button class="btn" id="catalogExcludeBtn" type="button" data-i18n="sourceCatalog.exclude">Исключить</button>
+            </div>
+          </div>
+        </details>
+        <section class="catalog-section" aria-labelledby="catalogRebuildTitle">
+          <h3 class="md-expansion__title" id="catalogRebuildTitle" data-i18n="sourceCatalog.rebuildTitle">Пересборка каталога</h3>
+          <p class="md-field__support" id="catalogRebuildText"></p>
+          <button class="btn tonal hidden" id="catalogRebuildBtn" type="button"></button>
+        </section>
+      </div>
+      <div class="catalog-footer">
+        <p class="provider-hint" id="catalogStatus" role="status"></p>
+        <div class="auth-actions" id="catalogActions">
+          <button class="btn" id="catalogDoneBtn" type="button" data-i18n="topicIntake.close">Закрыть</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
   <dialog class="auth-dialog" id="authDialog" aria-labelledby="authDialogTitle">
     <form class="auth-box" id="authForm" novalidate>
       <div class="auth-dialog-head">

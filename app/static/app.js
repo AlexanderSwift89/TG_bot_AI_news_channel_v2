@@ -4540,10 +4540,11 @@ function rerenderForLanguage() {
     renderSecurityEvents();
   }
   if (typeof renderAccessRequest === "function") renderAccessRequest();
-  // The cabinet «Тематики» of v2 and an open window of a brief are drawn by
-  // script (step DS-1.8).
+  // The cabinet «Тематики» of v2, an open window of a brief (step DS-1.8) and
+  // of a topic's catalogue (step DS-2.10) are drawn by script.
   if (typeof renderDiscovery === "function") renderDiscovery();
   if (typeof renderBriefDialog === "function") renderBriefDialog();
+  if (typeof renderCatalogDialog === "function") renderCatalogDialog();
   if (typeof renderAdminAccounts === "function") renderAdminAccounts();
   if (typeof refreshYandexSignInButton === "function") refreshYandexSignInButton();
   // The password meters and generators are composed in JS.
@@ -8726,6 +8727,8 @@ function renderDiscoveryCabinet() {
   discoveryRegistersNote.classList.toggle("hidden", !own || Boolean(discoveryState.registers_fresh));
   discoveryHint.textContent = "";
   if (queue) renderDiscoveryQueue();
+  // The window of a catalogue belongs to the cabinet: with the cabinet gone, it closes (step DS-2.10).
+  if (!own && catalogContext) closeCatalogDialog();
   if (!own) return;
   const pausedUntil = discoveryPausedUntil();
   if (pausedUntil) discoveryHint.textContent = discoveryPauseText(pausedUntil);
@@ -8775,6 +8778,7 @@ function renderDiscoveryNiche() {
   discoveryNiche.appendChild(
     briefCardNode(card.newest, t("niche.title"), [
       discoveryButton(t("topicIntake.change"), "btn", () => openBriefDialog({ level: "niche", existing: true })),
+      catalogButton(DISCOVERY_NICHE_SLUG, null),
     ]),
   );
 }
@@ -8801,6 +8805,8 @@ function renderDiscoveryTopics() {
         level: "topic", slug, existing: Boolean(card), rubric,
       })),
     ];
+    // The catalogue of sources of a described topic (step DS-2.10).
+    if (card) actions.push(catalogButton(slug, catalogLabels(card, label)));
     if (!rubric && card) {
       actions.push(discoveryButton(t("discovery.addToPlan"), "btn", () => addBriefToPlan(card)));
     }
@@ -9986,6 +9992,786 @@ function decideDispute(decision) {
   void submitBriefReview(path, { decision, comment: comment || null }, decision === "uphold" ? "adminTopics.upheld" : "adminTopics.overturned");
 }
 
+// --- the window of a topic's catalogue of sources (step DS-2.10) ---
+//
+// `docs/discovery/12-topic-intake-ux.md` (Б12, Б13, FB-04, FB-07); change
+// `discovery-retrieval-v1`. `GET /api/moderation/discovery/catalog/{slug}`
+// (step DS-2.8, `app/discovery/catalog.py`) answers how the build stands, the
+// sources with why each is there and its feed, the sites excluded from the
+// topic or from the whole niche, the limits of R-D21 and the rebuild with its
+// price; every action answers with the whole catalogue again, and the window
+// is drawn from that. A name, a «why», an address come from the open web or a
+// model: text, and a link only for an `http`/`https` address. While the
+// catalogue is being built the window asks again every half minute -- the
+// interval of the `discovery` job -- and stops once it is closed. The two
+// address fields stand in the markup, not drawn: a refusal goes under its
+// field (`setFieldError`), and a redraw keeps what was typed.
+
+const CATALOG_REFRESH_MS = 30000;
+// The machine of a source (`app/discovery/catalog.py`): in the catalogue, on
+// its way in, out of it.
+const CATALOG_MEMBER_STATES = ["active", "no_feed", "failing"];
+const CATALOG_PENDING_STATES = ["candidate", "probing"];
+const CATALOG_OUT_STATES = ["refused", "unreachable", "rejected", "superseded"];
+const CATALOG_STATES = [...CATALOG_MEMBER_STATES, ...CATALOG_PENDING_STATES, ...CATALOG_OUT_STATES];
+// The chip of a row says a state, never red (guide §2.4): a feed in order is
+// green, trouble is the warning tone, a check under way the primary one.
+const CATALOG_STATE_TONES = {
+  active: "is-published",
+  failing: "is-warning",
+  unreachable: "is-warning",
+  candidate: "is-scheduled",
+  probing: "is-scheduled",
+};
+// Why a source is out, by the codes of the fetcher and of the catalogue.
+const CATALOG_POLICY_ERRORS = new Set(["not_web", "not_a_domain", "excluded_address"]);
+const CATALOG_ADDRESS_ERRORS = new Set([
+  "loopback", "private", "link_local", "unspecified", "multicast", "reserved",
+  "scheme_not_allowed", "bad_url", "credentials_in_url", "port_not_allowed",
+]);
+// Why the search of a build waits (`BuildRecord.note`), in the window's words;
+// any other code is `other`.
+const CATALOG_WAIT_NOTES = {
+  budget: "budget",
+  search_limit: "search_limit",
+  build_limit: "build_limit",
+  not_configured: "not_configured",
+  registers_stale: "registers_stale",
+  topic_not_allowed: "topic",
+  stale_brief_version: "topic",
+  discovery_off: "off",
+};
+const CATALOG_REBUILD_REASONS = [
+  "brief_unchanged", "build_in_progress", "first_build_pending", "limit_reached", "price_unknown",
+  "topic_not_allowed", "discovery_off",
+];
+// A refused address is said under its field.
+const CATALOG_ADDRESS_CODES = new Set(["catalog_address_invalid", "source_excluded", "catalog_site_excluded"]);
+// Refusals that say the catalogue moved on -- a limit spent, a price changed, a
+// row gone: the line says so, and the catalogue is read again.
+const CATALOG_STALE_CODES = new Set([
+  "catalog_full", "catalog_price_changed", "catalog_rebuild_unavailable", "search_limit_reached", "not_found",
+  "discovery_off",
+]);
+
+let catalogContext = null;
+
+const catalogDialog = document.getElementById("catalogDialog");
+const catalogForm = document.getElementById("catalogForm");
+const catalogDialogTitle = document.getElementById("catalogDialogTitle");
+const catalogProgress = document.getElementById("catalogProgress");
+const catalogProgressLabel = document.getElementById("catalogProgressLabel");
+const catalogSummary = document.getElementById("catalogSummary");
+const catalogBody = document.getElementById("catalogBody");
+const catalogSourcesTitle = document.getElementById("catalogSourcesTitle");
+const catalogSourcesState = document.getElementById("catalogSourcesState");
+const catalogSources = document.getElementById("catalogSources");
+const catalogAddInput = document.getElementById("catalogAddInput");
+const catalogAddBtn = document.getElementById("catalogAddBtn");
+const catalogAddSupport = document.getElementById("catalogAddSupport");
+const catalogOutPanel = document.getElementById("catalogOutPanel");
+const catalogOutState = document.getElementById("catalogOutState");
+const catalogOut = document.getElementById("catalogOut");
+const catalogExcludedPanel = document.getElementById("catalogExcludedPanel");
+const catalogExcludedState = document.getElementById("catalogExcludedState");
+const catalogExcluded = document.getElementById("catalogExcluded");
+const catalogExcludeInput = document.getElementById("catalogExcludeInput");
+const catalogExcludeScope = document.getElementById("catalogExcludeScope");
+const catalogExcludeTopic = document.getElementById("catalogExcludeTopic");
+const catalogExcludeNiche = document.getElementById("catalogExcludeNiche");
+const catalogExcludeBtn = document.getElementById("catalogExcludeBtn");
+const catalogRebuildText = document.getElementById("catalogRebuildText");
+const catalogRebuildBtn = document.getElementById("catalogRebuildBtn");
+const catalogStatus = document.getElementById("catalogStatus");
+
+function catalogPath(slug) {
+  return `/api/moderation/discovery/catalog/${encodeURIComponent(slug)}`;
+}
+
+// «Источники» on the card of a niche or a topic the owner has described.
+function catalogButton(slug, labels) {
+  return discoveryButton(t("sourceCatalog.open"), "btn", () => openCatalogDialog({ slug, labels }));
+}
+
+// The names of a described topic, for the title of its window.
+function catalogLabels(card, fallback) {
+  const brief = (card && card.newest && card.newest.brief) || {};
+  return { label_ru: String(brief.label_ru || fallback || ""), label_en: String(brief.label_en || "") };
+}
+
+// --- pure helpers of the catalogue ---
+
+// "https://example.ru/auto/" reads "example.ru/auto/"; a site's root, its domain alone.
+function catalogAddressText(url) {
+  const bare = String(url || "").trim().replace(/^https?:\/\//i, "");
+  return bare.indexOf("/") === bare.length - 1 ? bare.slice(0, -1) : bare;
+}
+
+function catalogSourceName(source) {
+  const title = String((source && source.title) || "").trim();
+  return title || catalogAddressText(source && source.url) || String((source && source.host) || "");
+}
+
+function catalogCounts(catalog) {
+  const sources = (catalog && catalog.sources) || [];
+  const count = (states) => sources.filter((source) => states.includes(source.state)).length;
+  return {
+    members: count(CATALOG_MEMBER_STATES),
+    feeds: count(["active"]),
+    noFeed: count(["no_feed"]),
+    failing: count(["failing"]),
+    pending: count(CATALOG_PENDING_STATES),
+  };
+}
+
+// A price the service writes in roubles to the kopeck ("4.56"), as the reader's language writes a sum.
+function catalogRub(value) {
+  const amount = Number(value);
+  if (value === null || value === undefined || value === "" || !Number.isFinite(amount)) return String(value || "");
+  try {
+    return new Intl.NumberFormat(dateLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount);
+  } catch (_) {
+    return amount.toFixed(2);
+  }
+}
+
+function catalogFree(rebuild) {
+  return Boolean(rebuild) && rebuild.price_rub !== null && rebuild.price_rub !== undefined && Number(rebuild.price_rub) === 0;
+}
+
+// Why a source is in the catalogue: where it came from (`why.code`), its tier
+// and the words of the brief's example -- the factors, never a score (`12` U2 (г)).
+function catalogWhyText(source) {
+  const why = (source && source.why) || {};
+  const code = why.code || (source && source.origin);
+  const parts = [];
+  if (code === "search") {
+    const queries = Number(why.queries) || 0;
+    const documents = Number(why.documents) || 0;
+    parts.push(queries ? t("sourceCatalog.whySearch", { queries, documents }) : t("sourceCatalog.whySearchPlain"));
+  } else if (code === "brief") {
+    parts.push(t("sourceCatalog.whyBrief"));
+  } else if (code === "model") {
+    parts.push(t("sourceCatalog.whyModel"));
+  } else if (code === "owner") {
+    parts.push(t("sourceCatalog.whyOwner"));
+  }
+  if (source && source.tier === 1) parts.push(t("sourceCatalog.tier1"));
+  else if (source && source.tier === 2) parts.push(t("sourceCatalog.tier2"));
+  const words = localizedField(why, "ru", "en");
+  if (words) parts.push(words);
+  return parts.length ? t("sourceCatalog.why", { text: parts.join(" · ") }) : "";
+}
+
+// The line of a source in the catalogue or on its way in: its feed and the last entry.
+function catalogFeedText(source) {
+  const feed = source.feed || null;
+  if (source.state === "probing") return t("sourceCatalog.feedProbing");
+  if (source.state === "candidate") {
+    if (source.error === "feed_silent" || source.error === "feed_broken") return t("sourceCatalog.feedRediscover");
+    if (source.error && source.next_check_at) return t("sourceCatalog.feedRetry", { date: formatPlanStamp(source.next_check_at) });
+    return t("sourceCatalog.feedCandidate");
+  }
+  if (source.state === "no_feed") return t("sourceCatalog.feedNone");
+  if (!feed) return "";
+  if (source.state === "active") {
+    const key = feed.kind === "sitemap" ? "sourceCatalog.feedOkSitemap" : "sourceCatalog.feedOk";
+    return t(key, { date: formatPlanStamp(feed.last_entry_at) || "—" });
+  }
+  if (source.state === "failing") {
+    if (feed.status === "broken") return t("sourceCatalog.feedBroken");
+    return feed.last_entry_at
+      ? t("sourceCatalog.feedSilent", { date: formatPlanStamp(feed.last_entry_at) })
+      : t("sourceCatalog.feedSilentNoDate");
+  }
+  return "";
+}
+
+// Why a source is out of the catalogue, in the reader's words.
+function catalogOutText(source) {
+  if (source.state === "rejected") return t("sourceCatalog.outRejected");
+  if (source.state === "superseded") return t("sourceCatalog.outSuperseded");
+  if (source.state === "unreachable") return t("sourceCatalog.outUnreachable");
+  const error = String(source.error || "");
+  if (error === "site_excluded") return t("sourceCatalog.outSiteExcluded");
+  if (error === "not_official") return t("sourceCatalog.outNotOfficial");
+  if (error === "robots_disallowed") return t("sourceCatalog.outRobots");
+  if (CATALOG_POLICY_ERRORS.has(error)) return t("sourceCatalog.outPolicy");
+  if (CATALOG_ADDRESS_ERRORS.has(error)) return t("sourceCatalog.outAddress");
+  return t("sourceCatalog.outOther");
+}
+
+function catalogWaitText(note, limits) {
+  const key = CATALOG_WAIT_NOTES[note] || "other";
+  const builds = (limits && limits.rebuilds) || {};
+  return t(`sourceCatalog.wait.${key}`, { limit: builds.limit });
+}
+
+// How the catalogue stands, line by line: `[text, notice]` -- a notice is a
+// condition or a wait, said in the support tone, never red.
+function catalogSummaryLines(context) {
+  const catalog = context.catalog;
+  const build = catalog.build || null;
+  const limits = catalog.limits || {};
+  const counts = catalogCounts(catalog);
+  const lines = [];
+  if (catalog.state === "none") {
+    lines.push([t(catalog.allowed ? "sourceCatalog.noneOff" : "sourceCatalog.noneNotAllowed"), true]);
+  } else {
+    if (!catalog.allowed) lines.push([t("sourceCatalog.notAllowed"), true]);
+    if (catalog.state === "building") {
+      if (!build) lines.push([t("sourceCatalog.stageStarting"), false]);
+      else if (build.search === "due" && build.note) lines.push([catalogWaitText(build.note, limits), true]);
+      else if (build.search === "due") lines.push([t("sourceCatalog.stageSearchDue"), false]);
+      else if (build.search === "sent") {
+        lines.push([t("sourceCatalog.stageSearchSent", { date: formatPlanStamp(build.searched_at) }), false]);
+      }
+      if (counts.pending) {
+        lines.push([t("sourceCatalog.stageChecking", { pending: counts.pending, total: counts.pending + counts.members }), false]);
+      }
+    } else {
+      lines.push([
+        build && build.done_at ? t("sourceCatalog.ready", { date: formatPlanStamp(build.done_at) }) : t("sourceCatalog.readyNoDate"),
+        false,
+      ]);
+    }
+    if (counts.members) {
+      lines.push([t("sourceCatalog.counts", {
+        members: counts.members, feeds: counts.feeds, noFeed: counts.noFeed, failing: counts.failing,
+      }), false]);
+    }
+    if (build && build.search === "done" && build.found !== null && build.found !== undefined) {
+      lines.push([t("sourceCatalog.found", { found: build.found }), false]);
+    }
+    const places = limits.sources || {};
+    lines.push([t("sourceCatalog.capacity", { counted: places.counted, limit: places.limit }), false]);
+  }
+  if (catalog.official_only) lines.push([t("sourceCatalog.officialOnly"), true]);
+  if (!context.niche && discoveryState && discoveryState.niche) lines.push([t("sourceCatalog.nicheShared"), false]);
+  return lines;
+}
+
+// Whether «Добавить свой» and «Вернуть в каталог» can go: a place in the 40 and an addition of the day.
+function catalogCanAdd(catalog) {
+  const limits = (catalog && catalog.limits) || {};
+  const places = limits.sources || {};
+  const additions = limits.additions || {};
+  return !(Number(places.counted) >= Number(places.limit) || Number(additions.used) >= Number(additions.limit));
+}
+
+function catalogFailure(error) {
+  if (error && error.code === "not_found") return t("sourceCatalog.notFound");
+  if (error && error.code === "discovery_off") return t("sourceCatalog.off");
+  return (error && error.message) || String(error);
+}
+
+// --- nodes of the catalogue ---
+
+// An address of the open web: a link in a new tab only when it is `http`/`https`.
+function catalogLink(url) {
+  const text = catalogAddressText(url);
+  const href = safeExternalHref(url);
+  if (!href) return discoveryNode("span", "catalog-link", text);
+  const link = discoveryNode("a", "catalog-link", text);
+  link.setAttribute("href", href);
+  link.setAttribute("target", "_blank");
+  link.setAttribute("rel", "noopener noreferrer");
+  link.appendChild(discoveryNode("span", "catalog-new-tab", ` ${t("sourceCatalog.newTab")}`));
+  return link;
+}
+
+function catalogChip(state) {
+  const tone = CATALOG_STATE_TONES[state] || "";
+  return discoveryNode("span", `md-chip md-chip--assist${tone ? ` ${tone}` : ""}`, t(`sourceCatalog.state.${state}`));
+}
+
+// A text button of a row, named with its item for a screen reader; its key
+// brings the focus back to it after a redraw.
+function catalogRowAction(context, key, label, title, onClick) {
+  const button = discoveryActionFor(discoveryButton(label, "auth-link", onClick), title);
+  button.setAttribute("data-catalog-key", key);
+  context.focusNodes.set(key, button);
+  return button;
+}
+
+function catalogSourceRow(context, source, inCatalog) {
+  const name = catalogSourceName(source);
+  const row = discoveryNode("div", "discovery-item catalog-item");
+  const head = discoveryNode("div", "discovery-item__head");
+  head.appendChild(discoveryNode("p", "discovery-item__title", name));
+  if (CATALOG_STATES.includes(source.state)) head.appendChild(catalogChip(source.state));
+  row.appendChild(head);
+  const address = discoveryNode("p", "discovery-item__meta");
+  address.appendChild(catalogLink(source.url));
+  if (source.language) address.appendChild(discoveryNode("span", "", ` · ${String(source.language).toUpperCase()}`));
+  row.appendChild(address);
+  const why = catalogWhyText(source);
+  if (why) row.appendChild(discoveryNode("p", "discovery-item__meta", why));
+  const detail = inCatalog ? catalogFeedText(source) : catalogOutText(source);
+  if (detail) row.appendChild(discoveryNode("p", "discovery-item__meta", detail));
+  const feed = source.feed || null;
+  if (inCatalog && feed && feed.url && (source.state === "active" || source.state === "failing")) {
+    const line = discoveryNode("p", "discovery-item__meta");
+    line.appendChild(catalogLink(feed.url));
+    row.appendChild(line);
+  }
+  const actions = discoveryNode("div", "discovery-item__actions");
+  if (inCatalog) {
+    actions.appendChild(catalogRowAction(context, `reject:${source.id}`, t("sourceCatalog.reject"), name, () => rejectCatalogSource(source)));
+    actions.appendChild(catalogRowAction(context, `exclude:${source.id}`, t("sourceCatalog.excludeSite"), name, () => prefillCatalogExclusion(source)));
+  } else if (source.state === "rejected" || source.state === "superseded") {
+    const back = catalogRowAction(context, `return:${source.id}`, t("sourceCatalog.returnSource"), name, () => returnCatalogSource(source));
+    back.disabled = !catalogCanAdd(context.catalog);
+    actions.appendChild(back);
+  }
+  if (actions.children.length) row.appendChild(actions);
+  return row;
+}
+
+function catalogExcludedRow(context, entry) {
+  const host = String(entry.host || "") || catalogAddressText(entry.url);
+  const row = discoveryNode("div", "discovery-item catalog-item");
+  const head = discoveryNode("div", "discovery-item__head");
+  head.appendChild(discoveryNode("p", "discovery-item__title", host));
+  head.appendChild(discoveryNode("span", "md-chip md-chip--assist", t(entry.scope === "niche" ? "sourceCatalog.scope.niche" : "sourceCatalog.scope.topic")));
+  row.appendChild(head);
+  if (entry.added_at) row.appendChild(discoveryNode("p", "discovery-item__meta", t("sourceCatalog.excludedAt", { date: formatPlanStamp(entry.added_at) })));
+  const actions = discoveryNode("div", "discovery-item__actions");
+  actions.appendChild(catalogRowAction(context, `restore:${entry.id}`, t("sourceCatalog.restoreSite"), host, () => restoreCatalogSite(entry)));
+  row.appendChild(actions);
+  return row;
+}
+
+// --- the window ---
+
+function openCatalogDialog(options) {
+  if (!catalogDialog || ownerScopeIsAll() || !options || !options.slug) return;
+  const previous = catalogContext;
+  if (previous && previous.timer) window.clearTimeout(previous.timer);
+  catalogContext = {
+    slug: options.slug,
+    niche: options.slug === DISCOVERY_NICHE_SLUG,
+    labels: options.labels || {},
+    catalog: null,
+    mode: "",
+    loading: true,
+    loadError: "",
+    busy: false,
+    status: "",
+    statusTone: "",
+    refreshFailed: false,
+    ticket: 0,
+    timer: 0,
+    focusNodes: new Map(),
+    opener: previous ? previous.opener : document.activeElement,
+  };
+  catalogAddInput.value = "";
+  catalogExcludeInput.value = "";
+  clearFieldError(catalogAddInput);
+  clearFieldError(catalogExcludeInput);
+  catalogExcludeTopic.checked = true;
+  catalogExcludeNiche.checked = false;
+  renderCatalogDialog();
+  if (!catalogDialog.open) catalogDialog.showModal();
+  if (catalogDialogTitle && typeof catalogDialogTitle.focus === "function") catalogDialogTitle.focus();
+  void loadCatalog(catalogContext);
+}
+
+function closeCatalogDialog() {
+  const context = catalogContext;
+  catalogContext = null;
+  if (context && context.timer) window.clearTimeout(context.timer);
+  if (catalogDialog && catalogDialog.open) catalogDialog.close();
+  if (context && context.opener && typeof context.opener.focus === "function") context.opener.focus();
+}
+
+// Read the catalogue -- on opening, after an action the service refused as out
+// of date, and every half minute while it is being built. An answer that an
+// action or a later read has overtaken is dropped (`ticket`).
+async function loadCatalog(context, { quiet = false } = {}) {
+  context.ticket += 1;
+  const ticket = context.ticket;
+  try {
+    const data = await apiFetch(catalogPath(context.slug));
+    if (catalogContext !== context || context.ticket !== ticket) return;
+    const next = (data && data.catalog) || null;
+    const mode = (data && data.mode) || "";
+    const changed = context.loading || JSON.stringify(next) !== JSON.stringify(context.catalog) || mode !== context.mode;
+    context.catalog = next;
+    context.mode = mode;
+    context.loading = false;
+    context.loadError = "";
+    const recovered = context.refreshFailed;
+    if (recovered) {
+      context.status = "";
+      context.statusTone = "";
+      context.refreshFailed = false;
+    }
+    if (!quiet || changed || recovered) renderCatalogDialog();
+  } catch (error) {
+    if (catalogContext !== context || context.ticket !== ticket) return;
+    context.loading = false;
+    if (context.catalog) {
+      context.status = t("sourceCatalog.refreshFailed", { detail: catalogFailure(error) });
+      context.statusTone = "error";
+      context.refreshFailed = true;
+    } else {
+      context.loadError = error && error.code === "not_found"
+        ? t("sourceCatalog.notFound")
+        : t("sourceCatalog.loadFailed", { detail: catalogFailure(error) });
+    }
+    renderCatalogDialog();
+  }
+  scheduleCatalogRefresh(context);
+}
+
+function scheduleCatalogRefresh(context) {
+  if (!context) return;
+  if (context.timer) {
+    window.clearTimeout(context.timer);
+    context.timer = 0;
+  }
+  if (catalogContext !== context || !context.catalog || context.catalog.state !== "building") return;
+  context.timer = window.setTimeout(() => {
+    context.timer = 0;
+    if (catalogContext !== context) return;
+    if (context.busy) {
+      scheduleCatalogRefresh(context);
+      return;
+    }
+    void loadCatalog(context, { quiet: true });
+  }, CATALOG_REFRESH_MS);
+}
+
+function retryCatalog() {
+  const context = catalogContext;
+  if (!context || context.busy) return;
+  context.loading = true;
+  context.loadError = "";
+  renderCatalogDialog();
+  // The button that was pressed is gone with the line it stood in.
+  if (catalogDialogTitle && typeof catalogDialogTitle.focus === "function") catalogDialogTitle.focus();
+  void loadCatalog(context);
+}
+
+function catalogFocusKey() {
+  const active = document.activeElement;
+  return active && typeof active.getAttribute === "function" ? active.getAttribute("data-catalog-key") : null;
+}
+
+// A redraw replaces the rows: the focus that was on an action of a row goes
+// back to the same action, or -- when the row has left its list -- to the
+// heading of the sources, never to the page under the window.
+function renderCatalogDialog(focusKey) {
+  const context = catalogContext;
+  if (!context || !catalogDialog) return;
+  const key = focusKey === undefined ? catalogFocusKey() : focusKey;
+  context.focusNodes = new Map();
+  catalogDialogTitle.textContent = context.niche
+    ? t("sourceCatalog.titleNiche")
+    : t("sourceCatalog.titleTopic", { label: localizedField(context.labels, "label_ru", "label_en") || context.slug });
+  const catalog = context.catalog;
+  const building = Boolean(catalog && catalog.state === "building");
+  if (catalogForm) catalogForm.setAttribute("aria-busy", String(Boolean(context.loading || context.busy)));
+  catalogProgress.classList.toggle("hidden", !(context.loading || building));
+  catalogProgressLabel.textContent = context.loading ? t("sourceCatalog.loading") : building ? t("sourceCatalog.building") : "";
+  renderCatalogSummary(context);
+  catalogBody.classList.toggle("hidden", !catalog);
+  if (catalog) {
+    renderCatalogSources(context);
+    renderCatalogAdd(context);
+    renderCatalogOut(context);
+    renderCatalogExcluded(context);
+    renderCatalogRebuild(context);
+  }
+  renderCatalogStatus(context);
+  if (key) {
+    const target = context.focusNodes.get(key) || catalogSourcesTitle;
+    if (target && typeof target.focus === "function") target.focus();
+  }
+}
+
+function renderCatalogStatus(context) {
+  catalogStatus.textContent = context.status || "";
+  catalogStatus.classList.toggle("is-error", context.statusTone === "error");
+  if (catalogForm) catalogForm.setAttribute("aria-busy", String(Boolean(context.loading || context.busy)));
+}
+
+function renderCatalogSummary(context) {
+  catalogSummary.replaceChildren();
+  if (context.loadError) {
+    catalogSummary.appendChild(discoveryNode("p", "catalog-error", context.loadError));
+    catalogSummary.appendChild(discoveryButton(t("sourceCatalog.retry"), "btn", () => retryCatalog()));
+    return;
+  }
+  if (!context.catalog) return;
+  catalogSummaryLines(context).forEach(([text, notice]) => {
+    catalogSummary.appendChild(discoveryNode("p", notice ? "notice catalog-note" : "catalog-line", text));
+  });
+}
+
+function renderCatalogSources(context) {
+  catalogSources.replaceChildren();
+  const sources = context.catalog.sources || [];
+  const members = sources.filter((source) => CATALOG_MEMBER_STATES.includes(source.state));
+  const pending = sources.filter((source) => CATALOG_PENDING_STATES.includes(source.state));
+  catalogSourcesState.textContent = t("sourceCatalog.sourcesState", { members: members.length, pending: pending.length });
+  if (!members.length && !pending.length) {
+    const key = context.catalog.state === "building" ? "sourceCatalog.emptyBuilding" : "sourceCatalog.emptySources";
+    catalogSources.appendChild(discoveryNode("p", "topics-empty", t(key)));
+    return;
+  }
+  [[members, "sourceCatalog.groupMembers"], [pending, "sourceCatalog.groupPending"]].forEach(([list, key]) => {
+    if (!list.length) return;
+    catalogSources.appendChild(discoveryNode("p", "catalog-group-title", t(key, { count: list.length })));
+    list.forEach((source) => catalogSources.appendChild(catalogSourceRow(context, source, true)));
+  });
+}
+
+function renderCatalogAdd(context) {
+  const limits = context.catalog.limits || {};
+  const places = limits.sources || {};
+  const additions = limits.additions || {};
+  if (Number(places.counted) >= Number(places.limit)) {
+    catalogAddSupport.textContent = t("sourceCatalog.addFull", { limit: places.limit });
+  } else if (Number(additions.used) >= Number(additions.limit)) {
+    catalogAddSupport.textContent = t("sourceCatalog.addSpent", { limit: additions.limit });
+  } else {
+    catalogAddSupport.textContent = t("sourceCatalog.addSupport", {
+      left: Math.max(0, (Number(additions.limit) || 0) - (Number(additions.used) || 0)), limit: additions.limit,
+    });
+  }
+  catalogAddBtn.disabled = context.busy || !catalogCanAdd(context.catalog);
+}
+
+function renderCatalogOut(context) {
+  const out = (context.catalog.sources || []).filter((source) => CATALOG_OUT_STATES.includes(source.state));
+  catalogOutPanel.classList.toggle("hidden", !out.length);
+  catalogOutState.textContent = out.length ? String(out.length) : "";
+  catalogOut.replaceChildren();
+  out.forEach((source) => catalogOut.appendChild(catalogSourceRow(context, source, false)));
+}
+
+function renderCatalogExcluded(context) {
+  const excluded = context.catalog.excluded || [];
+  catalogExcludedState.textContent = excluded.length ? String(excluded.length) : "";
+  catalogExcluded.replaceChildren();
+  if (!excluded.length) catalogExcluded.appendChild(discoveryNode("p", "topics-empty", t("sourceCatalog.excludedEmpty")));
+  excluded.forEach((entry) => catalogExcluded.appendChild(catalogExcludedRow(context, entry)));
+  // The niche's own window excludes for the whole niche: nothing to choose.
+  catalogExcludeScope.classList.toggle("hidden", context.niche);
+  catalogExcludeBtn.disabled = context.busy;
+}
+
+function renderCatalogRebuild(context) {
+  const catalog = context.catalog;
+  const rebuild = catalog.rebuild || {};
+  const builds = (catalog.limits && catalog.limits.rebuilds) || {};
+  const free = catalogFree(rebuild);
+  const price = catalogRub(rebuild.price_rub);
+  const lines = [];
+  if (rebuild.available) {
+    lines.push(t(free ? "sourceCatalog.rebuildAvailableFree" : "sourceCatalog.rebuildAvailable", {
+      price, used: builds.used, limit: builds.limit,
+    }));
+    // Who pays is the owner's effective mode's (plan §2.6): the platform in the trial, the owner in `live`.
+    if (!free) lines.push(t(context.mode === "live" ? "sourceCatalog.rebuildPayerOwner" : "sourceCatalog.rebuildPayerPlatform"));
+  } else {
+    const reason = CATALOG_REBUILD_REASONS.includes(rebuild.reason) ? rebuild.reason : "other";
+    lines.push(t(`sourceCatalog.rebuildReason.${reason}`, { limit: builds.limit }));
+  }
+  catalogRebuildText.textContent = lines.join(" ");
+  catalogRebuildBtn.classList.toggle("hidden", !rebuild.available);
+  catalogRebuildBtn.textContent = free ? t("sourceCatalog.rebuildButtonFree") : t("sourceCatalog.rebuildButton", { price });
+  catalogRebuildBtn.disabled = context.busy;
+}
+
+// --- the owner's actions ---
+
+// One action at a time. The window says it is saving, the answer -- the whole
+// catalogue -- redraws it, and the line under the lists says what happened;
+// red only when something broke. `refused` takes a refusal its own field says.
+async function runCatalogAction(send, done, refused) {
+  const context = catalogContext;
+  if (!context || context.busy || !context.catalog) return;
+  const focusKey = catalogFocusKey();
+  context.busy = true;
+  // A read under way would answer with the catalogue before this action.
+  context.ticket += 1;
+  context.status = t("sourceCatalog.saving");
+  context.statusTone = "";
+  context.refreshFailed = false;
+  renderCatalogStatus(context);
+  let reload = false;
+  try {
+    const data = (await send(context)) || {};
+    if (catalogContext !== context) return;
+    if (data.catalog) context.catalog = data.catalog;
+    context.status = done(data);
+  } catch (error) {
+    if (catalogContext !== context) return;
+    if (refused && refused(error)) {
+      context.status = "";
+    } else if (CATALOG_STALE_CODES.has(error.code)) {
+      // A source or an exclusion gone meanwhile is the catalogue moving on, not a missing catalogue.
+      context.status = error.code === "not_found" ? t("sourceCatalog.changedMeanwhile") : catalogFailure(error);
+      reload = true;
+    } else {
+      context.status = catalogFailure(error);
+      context.statusTone = "error";
+    }
+  }
+  context.busy = false;
+  renderCatalogDialog(focusKey);
+  if (reload) void loadCatalog(context, { quiet: true });
+  else scheduleCatalogRefresh(context);
+}
+
+async function addCatalogSource() {
+  const context = catalogContext;
+  if (!context || context.busy || !context.catalog) return;
+  const address = catalogAddInput.value.trim();
+  clearFieldError(catalogAddInput);
+  if (!address) {
+    setFieldError(catalogAddInput, t("sourceCatalog.addressEmpty"));
+    return;
+  }
+  await runCatalogAction(
+    () => apiFetch(`${catalogPath(context.slug)}/sources`, { method: "POST", body: JSON.stringify({ address }) }),
+    (data) => {
+      catalogAddInput.value = "";
+      const host = (data.source && data.source.host) || address;
+      return t(data.added ? "sourceCatalog.added" : "sourceCatalog.alreadyThere", { host });
+    },
+    (error) => {
+      if (!CATALOG_ADDRESS_CODES.has(error.code)) return false;
+      setFieldError(catalogAddInput, error.message);
+      return true;
+    },
+  );
+}
+
+function rejectCatalogSource(source) {
+  const context = catalogContext;
+  if (!context) return;
+  const name = catalogSourceName(source);
+  void runCatalogAction(
+    () => apiFetch(`${catalogPath(context.slug)}/sources/${encodeURIComponent(source.id)}/reject`, { method: "POST", body: "{}" }),
+    () => t("sourceCatalog.rejectedNotice", { name }),
+  );
+}
+
+// «Вернуть в каталог»: a source marked «Не подходит», or one a rebuild did not
+// find again, comes back as the owner's own -- an addition of the day.
+function returnCatalogSource(source) {
+  const context = catalogContext;
+  if (!context) return;
+  const name = catalogSourceName(source);
+  void runCatalogAction(
+    () => apiFetch(`${catalogPath(context.slug)}/sources`, { method: "POST", body: JSON.stringify({ address: source.url }) }),
+    (data) => t(data.added ? "sourceCatalog.returned" : "sourceCatalog.alreadyThere", { name, host: source.host || name }),
+  );
+}
+
+// «Исключить сайт…» of a row: the site goes into the field of the exclusion,
+// where the owner chooses the topic or the whole niche.
+function prefillCatalogExclusion(source) {
+  if (!catalogContext) return;
+  catalogExcludeInput.value = String(source.host || "");
+  clearFieldError(catalogExcludeInput);
+  catalogExcludedPanel.open = true;
+  catalogExcludeInput.focus();
+}
+
+async function excludeCatalogSite() {
+  const context = catalogContext;
+  if (!context || context.busy || !context.catalog) return;
+  const address = catalogExcludeInput.value.trim();
+  clearFieldError(catalogExcludeInput);
+  if (!address) {
+    setFieldError(catalogExcludeInput, t("sourceCatalog.addressEmpty"));
+    return;
+  }
+  const scope = context.niche || catalogExcludeNiche.checked ? "niche" : "topic";
+  await runCatalogAction(
+    () => apiFetch(`${catalogPath(context.slug)}/excluded`, { method: "POST", body: JSON.stringify({ address, scope }) }),
+    (data) => {
+      catalogExcludeInput.value = "";
+      const host = (data.excluded && data.excluded.host) || address;
+      const key = scope === "niche" ? "sourceCatalog.excludedNiche" : "sourceCatalog.excludedTopic";
+      return t(key, { host, count: Number(data.sources_left) || 0 });
+    },
+    (error) => {
+      if (!CATALOG_ADDRESS_CODES.has(error.code)) return false;
+      setFieldError(catalogExcludeInput, error.message);
+      return true;
+    },
+  );
+}
+
+function restoreCatalogSite(entry) {
+  const context = catalogContext;
+  if (!context) return;
+  const host = String(entry.host || "");
+  void runCatalogAction(
+    () => apiFetch(`${catalogPath(context.slug)}/excluded/${encodeURIComponent(entry.id)}`, { method: "DELETE" }),
+    (data) => t(entry.scope === "niche" ? "sourceCatalog.restoredSiteNiche" : "sourceCatalog.restoredSite", {
+      host, count: Number(data.sources_back) || 0,
+    }),
+  );
+}
+
+// The rebuild goes at the price the window showed (R-D21): the service refuses
+// one confirmed below the price in force, and the window then shows the new one.
+async function rebuildCatalog() {
+  const context = catalogContext;
+  const rebuild = context && context.catalog && context.catalog.rebuild;
+  if (!context || context.busy || !rebuild || !rebuild.available || rebuild.price_rub === null || rebuild.price_rub === undefined) return;
+  const free = catalogFree(rebuild);
+  const confirmText = free
+    ? t("sourceCatalog.rebuildConfirmFree")
+    : t("sourceCatalog.rebuildConfirm", { price: catalogRub(rebuild.price_rub) });
+  if (!window.confirm(confirmText)) return;
+  await runCatalogAction(
+    () => apiFetch(`${catalogPath(context.slug)}/rebuild`, { method: "POST", body: JSON.stringify({ price_rub: String(rebuild.price_rub) }) }),
+    () => t(free ? "sourceCatalog.rebuildStartedFree" : "sourceCatalog.rebuildStarted"),
+  );
+}
+
+function bindCatalogControls() {
+  if (!catalogDialog) return;
+  document.getElementById("catalogCloseBtn").addEventListener("click", () => closeCatalogDialog());
+  document.getElementById("catalogDoneBtn").addEventListener("click", () => closeCatalogDialog());
+  // Escape closes the window like the cross; the reads of a closed window stop.
+  catalogDialog.addEventListener("close", () => {
+    const context = catalogContext;
+    catalogContext = null;
+    if (context && context.timer) window.clearTimeout(context.timer);
+  });
+  catalogForm.addEventListener("submit", (event) => event.preventDefault());
+  catalogAddBtn.addEventListener("click", () => {
+    void addCatalogSource();
+  });
+  catalogAddInput.addEventListener("input", () => clearFieldError(catalogAddInput));
+  catalogAddInput.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    void addCatalogSource();
+  });
+  catalogExcludeBtn.addEventListener("click", () => {
+    void excludeCatalogSite();
+  });
+  catalogExcludeInput.addEventListener("input", () => clearFieldError(catalogExcludeInput));
+  catalogExcludeInput.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    void excludeCatalogSite();
+  });
+  catalogRebuildBtn.addEventListener("click", () => {
+    void rebuildCatalog();
+  });
+}
+
 function bindDiscoveryControls() {
   if (discoveryAddTopicBtn) discoveryAddTopicBtn.addEventListener("click", () => openBriefDialog({ level: "topic" }));
   if (briefDialog) {
@@ -10014,6 +10800,7 @@ function bindDiscoveryControls() {
     document.getElementById("briefReviewForm").addEventListener("submit", (event) => event.preventDefault());
     briefReviewComment.addEventListener("input", () => clearFieldError(briefReviewComment));
   }
+  bindCatalogControls();
 }
 
 function setReviewStatus(text, isError = false) {
@@ -14362,9 +15149,12 @@ async function reloadOwnedViews() {
   // A channel's showcase is one owner's: left open, its Save or «Новая ссылка»
   // would go out with the next owner's `?owner=` (channel-showcase-v1).
   closeChannelShowcaseDialog();
-  // So is the window of a brief and the administrator's review (step DS-1.8).
+  // So are the window of a brief and the administrator's review (step DS-1.8),
+  // and the window of a topic's catalogue: its actions would go out with the
+  // next owner's `?owner=` (step DS-2.10).
   closeBriefDialog(true);
   closeBriefReview();
+  closeCatalogDialog();
   // An owner list that failed to load is asked for again, before the views:
   // the selector would otherwise hold a placeholder for the rest of the
   // session. Once it is in, the remembered owner is judged against it (and
