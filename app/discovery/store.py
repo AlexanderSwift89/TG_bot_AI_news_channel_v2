@@ -62,8 +62,11 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import sqlite3
+import sys
 import zlib
+from array import array
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -96,6 +99,15 @@ FETCH_LOG_DAYS = 14
 TEXT_MAX_DAYS = 7
 TEXT_HOLD = timedelta(hours=72)
 FEED_CACHE_DAYS = 7
+# A vector's terms (`docs/discovery/05-ranking.md` §5.3): a candidate's for
+# three days from its last use -- the link of a story from yesterday to today,
+# and a regeneration of the draft -- a selected one's for thirty, the memory of
+# novelty being the owner's posts of fourteen days with room to spare.
+VECTOR_DAYS = 3
+SELECTED_VECTOR_DAYS = 30
+# How many keys one statement names: SQLite's own limit of variables is 999 in
+# older builds.
+_KEYS_PER_STATEMENT = 500
 # The lead a candidate keeps is the input of its vector and the pool's
 # promise of decision R-D29: at most 600 characters, for fourteen days.
 LEAD_MAX_CHARS = 600
@@ -356,6 +368,15 @@ class TextRef:
     text_sha256: str
 
 
+@dataclass(frozen=True, slots=True)
+class KeptVector:
+    """A vector as `embeddings` keeps it: its values, the model's version it was made by, when."""
+
+    values: tuple[float, ...]
+    model_version: str | None
+    created_at: datetime
+
+
 def url_digest(url: str) -> str:
     """sha256 of an address as fetched: the key of the shared caches."""
 
@@ -366,6 +387,33 @@ def text_digest(text: str) -> str:
     """sha256 of a text as kept, its UTF-8."""
 
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def encode_vector(values: Sequence[float]) -> bytes:
+    """A vector as kept: float32, little-endian on any machine -- 1 KiB for 256 dimensions (`05` §1.5)."""
+
+    packed = array("f", values)
+    if sys.byteorder != "little":
+        packed.byteswap()
+    return packed.tobytes()
+
+
+def decode_vector(blob: bytes, dims: int) -> tuple[float, ...] | None:
+    """The values of a kept vector, or `None` for a row that is not `dims` finite float32 numbers."""
+
+    if dims < 1 or len(blob) != dims * 4:
+        return None
+    packed = array("f")
+    packed.frombytes(blob)
+    if sys.byteorder != "little":
+        packed.byteswap()
+    values = tuple(packed)
+    return values if all(math.isfinite(value) for value in values) else None
+
+
+def _chunks(keys: Sequence[str]) -> Iterable[Sequence[str]]:
+    for start in range(0, len(keys), _KEYS_PER_STATEMENT):
+        yield keys[start : start + _KEYS_PER_STATEMENT]
 
 
 def _connect(target: str, *, uri: bool = False) -> sqlite3.Connection:
@@ -995,6 +1043,119 @@ class DiscoveryStore:
                 (url_sha256, http_status, polled_at.isoformat()),
             )
             self._conn.commit()
+
+    # --- the vectors (step DS-3.1) ---------------------------------------------------------
+
+    def vectors(
+        self, provider: str, model: str, dims: int, digests: Iterable[str], *, now: datetime | None = None
+    ) -> dict[str, KeptVector]:
+        """The kept vectors of these texts in one series, by the hash of the text; only those within their term.
+
+        Shared by every owner (ADR-D03 item 7): the key is the model and the
+        hash of a public text, never an owner. A row that does not read back as
+        `dims` finite numbers is not trusted and is dropped.
+        """
+
+        keys = list(dict.fromkeys(digests))
+        stamp = (now or utc_now_naive()).isoformat()
+        rows: list[sqlite3.Row] = []
+        with self.lock:
+            for chunk in _chunks(keys):
+                marks = ", ".join("?" for _ in chunk)
+                rows.extend(
+                    self._conn.execute(
+                        "SELECT sha256, vector, model_version, created_at FROM embeddings "
+                        f"WHERE provider = ? AND model = ? AND dims = ? AND keep_until >= ? AND sha256 IN ({marks})",
+                        (provider, model, dims, stamp, *chunk),
+                    ).fetchall()
+                )
+        found: dict[str, KeptVector] = {}
+        broken: list[str] = []
+        for row in rows:
+            values = decode_vector(bytes(row["vector"]), dims)
+            if values is None:
+                broken.append(str(row["sha256"]))
+                continue
+            found[str(row["sha256"])] = KeptVector(values, row["model_version"], datetime.fromisoformat(row["created_at"]))
+        if broken:
+            logger.warning("discovery store: %s kept vectors did not read back and were dropped", len(broken))
+            with self.lock:
+                self._conn.executemany(
+                    "DELETE FROM embeddings WHERE provider = ? AND model = ? AND dims = ? AND sha256 = ?",
+                    [(provider, model, dims, digest) for digest in broken],
+                )
+                self._conn.commit()
+        return found
+
+    def put_vectors(
+        self,
+        provider: str,
+        model: str,
+        dims: int,
+        items: Iterable[tuple[str, Sequence[float], str | None]],
+        *,
+        now: datetime | None = None,
+        days: int = VECTOR_DAYS,
+    ) -> int:
+        """Keep vectors -- `(text hash, values, model version)` -- for `days` from now; committed. How many.
+
+        A vector made again takes the row with its version; its term is never
+        shortened: a selected one's thirty days outlive a candidate's three.
+        """
+
+        moment = now or utc_now_naive()
+        stamp = moment.isoformat()
+        until = (moment + timedelta(days=days)).isoformat()
+        rows = []
+        for digest, values, version in items:
+            if len(values) != dims:
+                raise ValueError(f"a vector of this series has {dims} values, not {len(values)}")
+            rows.append((provider, model, dims, digest, encode_vector(values), version, stamp, until))
+        with self.lock:
+            self._conn.executemany(
+                """
+                INSERT INTO embeddings(provider, model, dims, sha256, vector, model_version, created_at, keep_until)
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(provider, model, dims, sha256) DO UPDATE SET
+                  vector = excluded.vector, model_version = excluded.model_version, created_at = excluded.created_at,
+                  keep_until = MAX(embeddings.keep_until, excluded.keep_until)
+                """,
+                rows,
+            )
+            self._conn.commit()
+        return len(rows)
+
+    def keep_vectors(
+        self,
+        provider: str,
+        model: str,
+        dims: int,
+        digests: Iterable[str],
+        *,
+        now: datetime | None = None,
+        days: int = SELECTED_VECTOR_DAYS,
+    ) -> int:
+        """Keep these vectors at least `days` from now -- a selected one thirty, one used again three. How many moved.
+
+        Never shortened, like a text's term (`hold_texts`).
+        """
+
+        keys = list(dict.fromkeys(digests))
+        until = ((now or utc_now_naive()) + timedelta(days=days)).isoformat()
+        moved = 0
+        with self.lock:
+            for chunk in _chunks(keys):
+                marks = ", ".join("?" for _ in chunk)
+                moved += int(
+                    self._conn.execute(
+                        "UPDATE embeddings SET keep_until = ? WHERE provider = ? AND model = ? AND dims = ? "
+                        f"AND keep_until < ? AND sha256 IN ({marks})",
+                        (until, provider, model, dims, until, *chunk),
+                    ).rowcount
+                    or 0
+                )
+            self._conn.commit()
+        return moved
 
     # --- the fetch log (step 2.3a) -------------------------------------------------------
 

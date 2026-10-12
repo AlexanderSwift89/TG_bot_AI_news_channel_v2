@@ -83,6 +83,12 @@ PRICE_FORMS: tuple[tuple[str, str, str], ...] = (
     # AI Studio embeddings, both generations (`docs/discovery/05-ranking.md` §1.1).
     ("yandexai", "text-embeddings-", FORM_INPUT_TOKENS),
     ("yandexai", "text-search-", FORM_INPUT_TOKENS),
+    # GigaChat's embedding models -- `Embeddings`, `Embeddings-2`, `EmbeddingsGigaR`
+    # -- the reserve adapter of step DS-3.1: billed by the tokens of the input, one
+    # price for all three (developers.sber.ru, «Создать эмбеддинг», 2026-10-07).
+    # No built-in rate: until an administrator enters one, `require_billing`
+    # keeps the adapter off.
+    ("gigachat", "Embeddings", FORM_INPUT_TOKENS),
 )
 
 # The billing windows a rate of a pair may name: (provider, model prefix,

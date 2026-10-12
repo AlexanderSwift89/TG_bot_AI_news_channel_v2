@@ -5,9 +5,22 @@
 
 ## Волна 3
 
-- [ ] DS-3.1. Эмбеддинги: AI Studio `textEmbedding`, `-doc` и `-query`, 256 измерений; ограничитель
+- [x] DS-3.1. Эмбеддинги: AI Studio `textEmbedding`, `-doc` и `-query`, 256 измерений; ограничитель
       8 RPS, не больше 2 повторов, кэш; строка леджера — не реже чем каждые 50 запросов (Р-Д28);
       запасной адаптер — GigaChat. Роль 7; M; после DS-2.9. Проверка: кэш; строки; `copy_context`.
+      Сделано: `app/discovery/embeddings.py` — один клиент на процесс (`AINewsService.embeddings`),
+      вызывающих пока нет (их подключат прогон DS-2.9 и оценка DS-3.3). Сверено по proto
+      `yandex-cloud/cloudapi` (`5978476`): `POST /foundationModels/v1/textEmbedding`, поля `modelUri`,
+      `text`, `dim` и ответ `embedding`, `numTokens`, `modelVersion`; хост — по реестру эндпоинтов
+      (`llm.api.cloud.yandex.net`); авторизация — `Api-Key` сервисного аккаунта, каталог — только в
+      `emb://<каталог>/<модель>/latest`. 256 значений: модели v2 получают `dim`, ответ любой модели
+      проверяется на длину. Кэш — `embeddings` файла поиска (`vectors`, `put_vectors`, `keep_vectors`),
+      3 дня от последнего использования, 30 у выбранных (`keep_selected`), удаляет ретенция задания;
+      векторы граней брифа — только в памяти владельца. Ограничитель 8 в секунду, до 4 запросов сразу в
+      пуле `paid.paid_pool` через `submit_in_context`, предохранитель поиска. Модель — параметр платформы
+      `runtime_settings.discovery_embedding` (`python -m app.discovery.embeddings`); GigaChat
+      (`Embeddings`, токен — обменом v1) без ставки выключен (`require_billing`), форма цены — только
+      вход; в ограниченных темах не используется. `tests/discovery/test_embeddings.py`.
 - [ ] DS-3.2. Сюжеты: URL → SimHash-64 → косинус → серая зона; `rel=canonical` — только для склейки, не
       адрес ссылки; `canonicalize_url` не менять. Роль 7; M; после DS-3.1. Проверка: синтетика.
 - [ ] DS-3.3. Оценка L3 и ранжирование:

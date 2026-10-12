@@ -48,6 +48,7 @@ from app.dedup import (
 from app.digest_desk import DigestDesk
 from app.discovery.brief import BriefDesk
 from app.discovery.catalog import CatalogDesk
+from app.discovery.embeddings import EmbeddingClient
 from app.discovery.job import DiscoveryJob
 from app.discovery.planner import ClientWordstat, QueryPlanner
 from app.discovery.policy.freshness import RegisterFreshness
@@ -270,6 +271,10 @@ class AINewsService:
         # its limiters and breakers are the process's. The job polls through
         # it what was paid for, whatever the switches of v2 say.
         self.search_client = SearchClient(self)
+        # The vectors of the candidates and of the briefs' facets (step DS-3.1):
+        # AI Studio's quota is the cloud's, so the limiter is the process's, and
+        # the cache of the search file is shared by the owners.
+        self.embeddings = EmbeddingClient(self)
         self.discovery_job = DiscoveryJob(self)
         # The gates of the topic policy on the GNews query of a v1 day
         # (step DS-1.4, decision R-D19), in the mode the operator set.

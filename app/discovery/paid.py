@@ -29,7 +29,8 @@ second), so the guard belongs to this way in alone.
   hands it to the administrator (risk R2). And a pool thread holds no lock
   of its own, so its guard would pass while the thread that queued the task
   holds one and waits for the result: the network would go out under that
-  lock, or wait for `db.lock` for ever.
+  lock, or wait for `db.lock` for ever. Its pools are made by `paid_pool` --
+  the requests of the vectors, step DS-3.1.
 - `free_pool` and `submit_free` are the same queue for the free work of
   `app/discovery` -- the extraction of pages, step DS-2.4, at most four
   threads (decision R-D38). A free task spends nothing, so it carries no
@@ -324,6 +325,22 @@ def free_pool(workers: int, *, name: str) -> ThreadPoolExecutor:
     queue past the guard.
     """
 
+    return _pool(workers, name)
+
+
+def paid_pool(workers: int, *, name: str) -> ThreadPoolExecutor:
+    """A pool of at most `workers` threads for the paid work of `app/discovery`: queue to it with `submit_in_context`.
+
+    The vectors of a run (step DS-3.1): hundreds of short requests the cloud
+    takes ten a second, a few at a time. Made here for the reason `free_pool`
+    is. A task queued with `submit_free` instead would carry no context, and
+    `require_billing` would refuse it before its request.
+    """
+
+    return _pool(workers, name)
+
+
+def _pool(workers: int, name: str) -> ThreadPoolExecutor:
     if workers < 1:
         raise ValueError(f"a pool has at least one thread, got {workers}")
     return ThreadPoolExecutor(max_workers=workers, thread_name_prefix=name)

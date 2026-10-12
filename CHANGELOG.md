@@ -5,6 +5,26 @@
 
 ## Не выпущено
 
+### Эмбеддинги Discovery v2: векторы AI Studio с общим кэшем и строкой расходов на пакет
+
+Шаг DS-3.1 этапа 2 Discovery v2 (`docs/discovery/stage2/plan.md`, решение Р-Д28; change
+`openspec/changes/discovery-selection-v1`). Векторы пока никто не запрашивает — их подключат прогон дня
+(шаг 2.9) и оценка (шаг 3.3); пока поиск v2 выключен, читателям и модераторам ничего не видно. Тесты —
+`tests/discovery/test_embeddings.py`.
+
+- **Ключ** — прежний `DISCOVERY_YANDEX_API_KEY` сервисного аккаунта `signal-desk-discovery` (Р-Д37):
+  роль `ai.languageModels.user` на каталог, у ключа — область `yc.ai.foundationModels.execute`. По
+  документации IAM она покрывает специализированные API AI Studio, среди них Embeddings API;
+  `yc.ai.languageModels.execute` — только Text Generation API. Проверка при включении по §13 — запрос
+  `textEmbedding` с моделью `emb://<каталог>/text-embeddings-v2-doc/latest` и `"dim": "256"`.
+- **«Расходы»** — категория «Эмбеддинги»: строка на пакет не больше 50 запросов, в ней — число запросов
+  и неудачных. Пакет, в котором не ответил ни один запрос, — строка со статусом ошибки, без цены.
+- **Модель — параметр платформы:** `python -m app.discovery.embeddings show`, `… set doc_model=…
+  query_model=… dims=…` или `… set provider=gigachat`. Смена модели — новая серия векторов, старые с
+  ней не смешиваются. Встроенной ставки у GigaChat `Embeddings` нет: пока во вкладке «Расходы» не
+  задана ставка `gigachat` / `Embeddings` за 1 млн входных токенов, запрос не уходит. В ограниченных
+  темах GigaChat не используется.
+- **Журнал контейнера** — строки `discovery embeddings: …` с кодами, без текстов.
 
 ### Discovery v2, волна 2: исправления по красной команде G-S2 — продукт и кабинет
 
