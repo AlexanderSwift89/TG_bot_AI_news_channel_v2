@@ -321,3 +321,30 @@ def test_the_thread_waits_what_the_job_says() -> None:
     dispatch._stop_event = pausing  # type: ignore[assignment]
     dispatch._loop()
     assert pausing.waits == [30.0]
+
+
+# --- G-S2 F-8: a turn of `discovery` that failed is one line, not a third traceback ---------------------
+#
+# A defect of one step of the `discovery` job was logged with its traceback
+# where it happened (`app/discovery/runs.py`), again by the job for the step
+# (`app/discovery/job.py`), and a third time here for `DiscoveryTurnError`,
+# which only names the steps: three ERROR tracebacks every turn, some 6 500 a
+# day for one defect that persists, and the rotation of the log losing what is
+# worth reading in a day or two.
+
+
+@pytest.mark.xfail(strict=True, reason="G-S2 F-8: DiscoveryTurnError is logged with a traceback of its own")
+def test_a_failed_discovery_turn_is_one_line_without_a_traceback(caplog: pytest.LogCaptureFixture) -> None:
+    from app.discovery.job import DiscoveryTurnError
+
+    def fail() -> None:
+        raise DiscoveryTurnError("steps failed: fetch")
+
+    job = PeriodicJob("discovery", fail, interval_seconds=30)
+    with caplog.at_level(logging.ERROR, logger="app.runtime_scheduler"):
+        job.run_once()
+
+    assert job.marks()["last_error"] == "DiscoveryTurnError"
+    [record] = [record for record in caplog.records if record.name == "app.runtime_scheduler"]
+    assert record.levelno == logging.ERROR and record.exc_info is None
+    assert "steps failed: fetch" in record.getMessage()
