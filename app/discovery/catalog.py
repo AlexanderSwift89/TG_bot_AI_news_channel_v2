@@ -39,9 +39,10 @@ The price is an upper bound, as the window says «до N ₽» (`rebuild_price`)
 largest plan, its Wordstat and the model's two calls, each at the dearest of
 the rates in force from now on. A build never spends past its confirmed price
 -- a rise waits for a new confirmation --, and its plan's model is paid for
-once: a later process plans it by the templates. Every build that searches takes one of the two
-builds a topic has a day (`catalog_rebuild`, R-D21) -- the first one too: the
-limit is there because a build costs money, and the first one costs the same.
+once: a later process plans it by the templates. Every build that searches
+takes one of the two builds a topic has a day (`catalog_rebuild`, R-D21) -- the
+first one too: the limit is there because a build costs money, and the first
+one costs the same.
 A build searches through the owner's 150 requests a day (`search`, R-D21), and
 its payer is the owner's effective mode's when it is submitted (plan §2.6):
 the platform in the shadow, the owner in `live`; the month of the payer and,
@@ -1596,7 +1597,9 @@ class CatalogDesk:
         confirmed is below the one in force -- the rates moved: the window
         shows the new one. Every source is checked again; a source of the brief
         or of the model the brief no longer names is superseded now, one of the
-        search when the new search has answered.
+        search when the new search has answered. A build that waits for its
+        price -- the first one the owner pays for, or one whose price rose --
+        is confirmed instead, through the same call (`_confirm`, R-D48).
         """
 
         offer = self.rebuild_offer(owner, slug)
