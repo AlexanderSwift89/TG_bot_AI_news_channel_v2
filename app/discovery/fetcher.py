@@ -61,12 +61,14 @@ starts a step (plan §5); the fetcher asks again before every request,
 redirects included, so a topic stopped mid-step stops the step.
 
 **`robots.txt` and the publisher's answer** (step 2.3b, `app/discovery/robots.py`).
-Before the name of a page, a feed, a sitemap or a probe is resolved, the
-`robots.txt` of its origin must allow its path -- read through these same
-gates within the same deadline, kept a day in the search file and in the
-fetcher, an unreachable answer an hour -- and every origin a redirect leads to
-is asked its own. A page whose `X-Robots-Tag` says `noai` is answered without
-its body; one whose markup says `noai` or `isAccessibleForFree: false` with
+Before a page, a feed, a sitemap or a probe is requested, the `robots.txt` of
+its origin must allow its path -- asked once the hop's own name is resolved
+and every address of it checked, so a name that resolves inward is refused
+as such; read through these same gates within the same deadline, kept a day
+in the search file and in the fetcher, an unreachable answer an hour -- and
+every origin a redirect leads to is asked its own. A page whose
+`X-Robots-Tag` says `noai` is answered without its body; one whose markup
+says `noai` or `isAccessibleForFree: false` with
 it. Either way `FetchResult.restrictions` names what the publisher said, and
 the caller keeps the title and the snippet of the search result alone
 (decision R-D7, variant (б)). A feed's `X-Robots-Tag` is read the same way,
@@ -1112,9 +1114,12 @@ class Fetcher:
         for hop in range(self.limits.redirects + 1):
             self._permitted(permit, trace)
             target = self._target(current, trace)
+            # The hop's own name first: one that resolves inward is refused as
+            # what it is, not as a site whose `robots.txt` could not be read --
+            # that read would ask the same name and be refused the same way.
+            addresses = self._resolve(target, deadline, trace)
             if kind != KIND_ROBOTS:
                 self._obey_robots(target, scope, permit, deadline, trace)
-            addresses = self._resolve(target, deadline, trace)
             self._pace(target, deadline)
             answer = self._exchange(target, addresses, kind, validators, deadline)
             if answer.location is None:
