@@ -39,10 +39,12 @@ stop the others, and a step that fails does not stop the next.
 Failures of the outside -- a source that is down, a page that changed, a list
 the guard refused -- are expected: a `WARNING` in the log and a code in
 `policy_sync_runs`, never an `ERROR`. Anything else is a defect of the code: it
-is logged with its traceback, the other steps still run, and the turn ends
-with `DiscoveryTurnError`, which names the steps and nothing more. Its class is
-what the public `/readyz` shows (`PeriodicJob`); no text of an exception -- an
-address, a query, a brief -- leaves the log (I-D12).
+is logged with its traceback -- once while it repeats turn after turn, then a
+line without it (G-S2 F-8) --, the other steps still run, and the turn ends
+with `DiscoveryTurnError`, which names the steps and nothing more, a line of
+the scheduler's without a traceback. Its class is what the public `/readyz`
+shows (`PeriodicJob`); no text of an exception -- an address, a query, a brief
+-- leaves the log (I-D12).
 """
 
 from __future__ import annotations
@@ -120,6 +122,10 @@ class DiscoveryJob:
         self.monotonic = monotonic
         self.budget_seconds = budget_seconds
         self._defects: list[str] = []
+        # The last failure of each step that keeps failing, by step: the class
+        # and the text, kept here and never logged (I-D12). The same failure on
+        # the next turn is a line without its traceback again (G-S2 F-8).
+        self._failing: dict[str, str] = {}
         # When each register is due, read once here -- the service is built
         # before any thread runs -- and moved on by every attempt: the job is
         # the only writer of `policy_sync_runs`. A turn decides what to fetch
@@ -211,9 +217,16 @@ class DiscoveryJob:
         for name, step in steps:
             try:
                 report[name] = step(deadline)
-            except Exception:
-                logger.exception("discovery: the %s step failed", name)
+            except Exception as exc:
+                signature = f"{type(exc).__name__}: {exc}"
+                if self._failing.get(name) == signature:
+                    logger.error("discovery: the %s step failed again (%s)", name, type(exc).__name__)
+                else:
+                    logger.exception("discovery: the %s step failed", name)
+                self._failing[name] = signature
                 self._defects.append(name)
+            else:
+                self._failing.pop(name, None)
         if self._defects:
             raise DiscoveryTurnError("steps failed: " + ", ".join(dict.fromkeys(self._defects)))
         # Pages of a run wait before its cutoff and the fetches stopped on the

@@ -516,3 +516,49 @@ def test_a_letter_that_did_not_leave_is_journaled_and_the_run_stays_unmarked(
     assert event["outcome"] == "failure" and event["reason"] == "SMTPServerDisconnected"
     assert '"purpose": "policy_register_diff"' in event["payload_json"]
     assert notified is None
+
+
+
+def test_a_step_that_fails_the_same_way_turn_after_turn_logs_its_traceback_once(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """G-S2 F-8: one defect that persists is one traceback, then a line a turn naming the step and the class --
+    until the step succeeds or fails another way."""
+
+    from app.discovery.job import DiscoveryTurnError
+
+    service = _service(settings)
+    job = _job(service, _Clock())
+    outcome = {"fail": "runs: 1 fetch step(s) failed"}
+
+    def fetches(deadline):
+        if outcome["fail"]:
+            raise RuntimeError(outcome["fail"])
+        return {}
+
+    monkeypatch.setattr(job, "run_fetches", fetches)
+
+    def turn() -> list[logging.LogRecord]:
+        caplog.clear()
+        with caplog.at_level(logging.ERROR, logger="app.discovery.job"):
+            try:
+                job.run_turn()
+            except DiscoveryTurnError:
+                pass
+        return [record for record in caplog.records if record.name == "app.discovery.job"]
+
+    [first] = turn()
+    [second] = turn()
+    [third] = turn()
+    assert first.exc_info is not None
+    assert second.exc_info is None and third.exc_info is None
+    assert "fetch" in second.getMessage() and "RuntimeError" in second.getMessage()
+    assert "runs: 1" not in second.getMessage()
+    outcome["fail"] = "runs: 2 fetch step(s) failed"  # another failure: its traceback
+    [other] = turn()
+    assert other.exc_info is not None
+    outcome["fail"] = ""
+    assert turn() == []
+    outcome["fail"] = "runs: 2 fetch step(s) failed"  # after a success, the traceback again
+    [again] = turn()
+    assert again.exc_info is not None

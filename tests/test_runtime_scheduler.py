@@ -333,7 +333,6 @@ def test_the_thread_waits_what_the_job_says() -> None:
 # worth reading in a day or two.
 
 
-@pytest.mark.xfail(strict=True, reason="G-S2 F-8: DiscoveryTurnError is logged with a traceback of its own")
 def test_a_failed_discovery_turn_is_one_line_without_a_traceback(caplog: pytest.LogCaptureFixture) -> None:
     from app.discovery.job import DiscoveryTurnError
 

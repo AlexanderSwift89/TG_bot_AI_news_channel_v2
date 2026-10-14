@@ -23,7 +23,7 @@ import threading
 import time
 from collections.abc import Callable
 
-from app.discovery.job import turn_wants_another
+from app.discovery.job import DiscoveryTurnError, turn_wants_another
 from app.service import AINewsService
 from app.time_utils import utc_now_naive
 
@@ -37,9 +37,11 @@ class PeriodicJob:
     kept as `last_error` until a turn succeeds; it never ends the thread. Only
     the class: the marks are served by `/readyz`, which is public, and the text
     of an exception here carries provider error bodies, URLs, file paths and
-    account ids. Whoever needs the text reads the log. Marks are read from
-    other threads (the readiness probe), so they are copied out under a lock
-    as one consistent snapshot.
+    account ids. Whoever needs the text reads the log. A failed turn of
+    `discovery` (`DiscoveryTurnError`) is one line naming its steps, without a
+    traceback: each step's failure was logged with its own where it happened
+    (G-S2 F-8). Marks are read from other threads (the readiness probe), so
+    they are copied out under a lock as one consistent snapshot.
     """
 
     def __init__(
@@ -93,6 +95,10 @@ class PeriodicJob:
         result: object = None
         try:
             result = self.action()
+        except DiscoveryTurnError as exc:
+            # It names the steps, codes only (I-D12); their tracebacks are in the log already.
+            error = type(exc).__name__
+            logger.error("%s failed: %s", self.name, exc)
         except Exception as exc:  # a failed turn is recorded, never fatal
             error = type(exc).__name__
             logger.exception("%s failed", self.name)
