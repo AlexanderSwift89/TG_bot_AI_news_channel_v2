@@ -78,7 +78,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 logger = logging.getLogger(__name__)
 
-STORE_VERSION = 1
+STORE_VERSION = 2
 # The search file's mark, the 32-bit number at offset 68 of an SQLite header
 # (`PRAGMA application_id`): «AIND». A file without it is not this store's to remove.
 APPLICATION_ID = 0x41494E44
@@ -147,7 +147,10 @@ CREATE INDEX IF NOT EXISTS idx_candidates_created ON candidates(created_at);
 
 -- The full text of a page, compressed with zlib (plan §2.3, R-D7): shared by
 -- every owner whose run fetched the page that day, keyed by the hash of the
--- address and the day of the fetch -- neither says whose brief asked.
+-- address, the day of the fetch and the hash of the text -- none says whose
+-- brief asked. Another text of the same address that day -- a counter, an
+-- «updated» line -- is a row of its own: one owner's fetch never takes away
+-- the text another owner's candidate refers to (version 2, G-S2 I-6).
 -- `chars` and `text_sha256` check what is read back (`99` §8). `keep_until` is
 -- the decision on the last draft that refers to the text plus 72 hours; the
 -- text goes then, and seven days after `fetched_at` in any case.
@@ -159,7 +162,7 @@ CREATE TABLE IF NOT EXISTS texts (
   text_sha256 TEXT NOT NULL,
   fetched_at TEXT NOT NULL,
   keep_until TEXT,
-  PRIMARY KEY(url_sha256, fetched_on)
+  PRIMARY KEY(url_sha256, fetched_on, text_sha256)
 );
 CREATE INDEX IF NOT EXISTS idx_texts_fetched ON texts(fetched_at);
 CREATE INDEX IF NOT EXISTS idx_texts_keep ON texts(keep_until);
@@ -639,11 +642,11 @@ class DiscoveryStore:
     def put_text(self, url_sha256: str, text: str, *, fetched_at: datetime) -> TextRef:
         """Keep the full text of an address for the day of its fetch; committed. Its reference.
 
-        One row per address and day, shared by every owner whose run met the
-        address that day -- neither key says whose brief asked. The same text
-        again changes nothing, its seven days included; another text of the
-        same address that day takes the row, and a reference to the one
-        before then reads as gone.
+        One row per address, day and text, shared by every owner whose run
+        met the address that day -- no key says whose brief asked. The same
+        text again changes nothing, its seven days included; another text of
+        the same address that day is kept beside it, so a reference to either
+        reads back what it referred to.
         """
 
         if len(text) > TEXT_MAX_CHARS:
@@ -656,10 +659,7 @@ class DiscoveryStore:
                 """
                 INSERT INTO texts(url_sha256, fetched_on, body, chars, text_sha256, fetched_at, keep_until)
                 VALUES(?, ?, ?, ?, ?, ?, NULL)
-                ON CONFLICT(url_sha256, fetched_on) DO UPDATE SET
-                  body = excluded.body, chars = excluded.chars, text_sha256 = excluded.text_sha256,
-                  fetched_at = excluded.fetched_at
-                WHERE texts.text_sha256 != excluded.text_sha256
+                ON CONFLICT(url_sha256, fetched_on, text_sha256) DO NOTHING
                 """,
                 (ref.url_sha256, ref.fetched_on, body, ref.chars, ref.text_sha256, fetched_at.isoformat()),
             )
@@ -667,19 +667,21 @@ class DiscoveryStore:
         return ref
 
     def read_text(self, url_sha256: str, fetched_on: str, *, text_sha256: str | None = None) -> str | None:
-        """The text kept under the key, checked against its size and hash -- and against `text_sha256` if given.
+        """The text kept under the key -- the one of `text_sha256`, else the latest of the day -- checked.
 
-        `None` when there is none, when it is another text than the one
-        referred to, or when it does not read back as it was written: a row
-        that fails its own size or hash is not trusted and is dropped.
+        `None` when there is none, or when it does not read back as it was
+        written: a row that fails its own size or hash is not trusted and is
+        dropped.
         """
 
+        query = "SELECT body, chars, text_sha256 FROM texts WHERE url_sha256 = ? AND fetched_on = ?"
+        params: tuple[str, ...] = (url_sha256, fetched_on)
+        if text_sha256 is not None:
+            query += " AND text_sha256 = ?"
+            params += (text_sha256,)
         with self.lock:
-            row = self._conn.execute(
-                "SELECT body, chars, text_sha256 FROM texts WHERE url_sha256 = ? AND fetched_on = ?",
-                (url_sha256, fetched_on),
-            ).fetchone()
-        if row is None or (text_sha256 is not None and row["text_sha256"] != text_sha256):
+            row = self._conn.execute(query + " ORDER BY fetched_at DESC LIMIT 1", params).fetchone()
+        if row is None:
             return None
         text = _inflate_text(bytes(row["body"]), int(row["chars"]))
         if text is None or len(text) != row["chars"] or text_digest(text) != row["text_sha256"]:
@@ -696,25 +698,29 @@ class DiscoveryStore:
     def hold_texts(self, refs: Iterable[TextRef | tuple[str, str]], *, decided_at: datetime) -> int:
         """The desk's decision on a draft that refers to these texts: each is kept until it plus 72 hours.
 
-        Never shortened: the clock of a text is the decision on the *last*
-        draft that refers to it (R-D7). Seven days from the fetch still end it
-        whatever is held (`purge`). How many rows moved.
+        A `TextRef` holds the text it names; a pair of an address and a day,
+        every text of that address that day. Never shortened: the clock of a
+        text is the decision on the *last* draft that refers to it (R-D7).
+        Seven days from the fetch still end it whatever is held (`purge`). How
+        many rows moved.
         """
 
         until = (decided_at + TEXT_HOLD).isoformat()
-        keys = [(ref.url_sha256, ref.fetched_on) if isinstance(ref, TextRef) else tuple(ref) for ref in refs]
+        moved = 0
         with self.lock:
-            moved = sum(
-                int(
+            for ref in refs:
+                if isinstance(ref, TextRef):
+                    where = "url_sha256 = ? AND fetched_on = ? AND text_sha256 = ?"
+                    key: tuple[str, ...] = (ref.url_sha256, ref.fetched_on, ref.text_sha256)
+                else:
+                    where, key = "url_sha256 = ? AND fetched_on = ?", tuple(ref)
+                moved += int(
                     self._conn.execute(
-                        "UPDATE texts SET keep_until = ? WHERE url_sha256 = ? AND fetched_on = ? "
-                        "AND (keep_until IS NULL OR keep_until < ?)",
-                        (until, url_sha256, fetched_on, until),
+                        f"UPDATE texts SET keep_until = ? WHERE {where} AND (keep_until IS NULL OR keep_until < ?)",
+                        (until, *key, until),
                     ).rowcount
                     or 0
                 )
-                for url_sha256, fetched_on in keys
-            )
             self._conn.commit()
         return moved
 

@@ -149,3 +149,40 @@ def test_a_material_of_q8_and_a_refused_text_leave_nothing_in_the_file(tmp_path:
     with store.lock:
         assert [tuple(row) for row in store.conn.execute("SELECT url_sha256, url FROM fetch_log")] == [("q" * 64, None)]
     store.close()
+
+
+def test_another_owners_later_text_of_the_same_address_takes_nothing_away(tmp_path: Path) -> None:
+    """G-S2, finding I-6: `texts` is shared by the hash of an address and the day, and another text of the
+    address that day took the row -- one owner's fetch three hours later (a view counter, an «обновлено» line)
+    left another owner's candidate without its text. A text is a row of its own now, each read as referred to."""
+
+    store = DiscoveryStore.open(str(tmp_path / "discovery.sqlite3"), create=True)
+    assert store is not None
+    article = " ".join(f"Предложение {number} статьи о рынке жилья." for number in range(60))
+    digest = "u" * 64
+
+    # Owner A's run at 06:00: the text kept, the candidate refers to it.
+    first = store.put_text(digest, article + " Просмотров: 120.", fetched_at=NOW.replace(hour=6))
+    # Owner B's run at 09:00 meets the same address; the page counts its views.
+    second = store.put_text(digest, article + " Просмотров: 485.", fetched_at=NOW.replace(hour=9))
+
+    assert second.text_sha256 != first.text_sha256 and (second.url_sha256, second.fetched_on) == (first.url_sha256, first.fetched_on)
+    assert store.read_text(first.url_sha256, first.fetched_on, text_sha256=first.text_sha256) == article + " Просмотров: 120."
+    assert store.read_text(second.url_sha256, second.fetched_on, text_sha256=second.text_sha256) == article + " Просмотров: 485."
+    # Without a hash, the latest of the day.
+    assert store.read_text(digest, first.fetched_on) == article + " Просмотров: 485."
+    # The same text again is the same row, its first fetch kept.
+    assert store.put_text(digest, article + " Просмотров: 120.", fetched_at=NOW.replace(hour=11)) == first
+    with store.lock:
+        assert store.conn.execute("SELECT COUNT(*) FROM texts").fetchone()[0] == 2
+
+    # A draft's decision holds the text its reference names, and the other goes by its own term.
+    assert store.hold_texts([first], decided_at=NOW.replace(hour=12)) == 1
+    with store.lock:
+        held = {row[0]: row[1] for row in store.conn.execute("SELECT text_sha256, keep_until FROM texts")}
+    assert held == {first.text_sha256: (NOW.replace(hour=12) + timedelta(hours=72)).isoformat(), second.text_sha256: None}
+    # An address and a day without a hash hold every text of them.
+    assert store.hold_texts([(digest, first.fetched_on)], decided_at=NOW.replace(hour=13)) == 2
+    # A publisher's refusal or gate Q8 takes every text of the address.
+    assert store.drop_texts(digest) == 2
+    store.close()

@@ -248,11 +248,15 @@ def test_a_file_that_cannot_be_opened_is_left_and_the_service_starts(settings: S
 
 
 def test_a_fresh_search_file_has_the_recorded_shape() -> None:
+    """The shape of the file of this `STORE_VERSION`; the snapshots of the versions before stay as their record
+    (`discovery_v1.sql` -- a text keyed by its address and day; `discovery_v2.sql` -- and by its own hash, G-S2 I-6)."""
+
     store = DiscoveryStore.open(":memory:", create=True)
     assert store is not None
-    expected = (SNAPSHOTS / "discovery_v1.sql").read_text(encoding="utf-8")
+    snapshot = f"discovery_v{STORE_VERSION}.sql"
+    expected = (SNAPSHOTS / snapshot).read_text(encoding="utf-8")
     assert render_schema(store.conn) == expected, (
-        "the search file's shape differs from tests/snapshots/discovery_v1.sql; a change of it is a new "
+        f"the search file's shape differs from tests/snapshots/{snapshot}; a change of it is a new "
         "STORE_VERSION, with a new snapshot, in the same commit"
     )
 
