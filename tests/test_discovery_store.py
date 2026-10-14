@@ -10,6 +10,7 @@ and no paid call goes out under the search file's.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 from collections import Counter
@@ -25,6 +26,7 @@ from app.content_generation import ContentGenerator
 from app.db import Database, lock_state
 from app.discovery import paid, retention
 from app.discovery.store import (
+    APPLICATION_ID,
     STORE_VERSION,
     DiscoveryStore,
     PoolEntry,
@@ -129,10 +131,12 @@ def test_a_file_of_another_version_is_made_again(tmp_path: Path) -> None:
     path = tmp_path / "discovery.sqlite3"
 
     def foreign(version: int, vacuum: str = "INCREMENTAL") -> None:
+        # A search file of another version: made by this code once, so it carries its mark.
         conn = sqlite3.connect(path)
         conn.execute(f"PRAGMA auto_vacuum = {vacuum}")
         conn.execute("CREATE TABLE leftovers (x TEXT)")
         conn.execute(f"PRAGMA user_version = {version}")
+        conn.execute(f"PRAGMA application_id = {APPLICATION_ID}")
         conn.commit()
         conn.close()
 
@@ -154,7 +158,81 @@ def test_a_file_of_another_version_is_made_again(tmp_path: Path) -> None:
     foreign(STORE_VERSION, vacuum="NONE")
     store = DiscoveryStore.open(str(path), create=True)
     assert store is not None and _pragma(store.conn, "auto_vacuum") == 2
+    assert _pragma(store.conn, "application_id") == APPLICATION_ID
     store.close()
+
+    # An empty file -- a start that stopped before the first table -- holds nothing to lose: made again.
+    path.unlink()
+    path.write_bytes(b"")
+    store = DiscoveryStore.open(str(path), create=True)
+    assert store is not None and store.user_version() == STORE_VERSION
+    store.close()
+
+
+def _main_database(path: Path) -> None:
+    """A stand-in for `data/service.sqlite3`: a table of the service's and its `user_version`, 4."""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE moderator_accounts (account_id TEXT PRIMARY KEY)")
+    conn.execute("INSERT INTO moderator_accounts VALUES ('the-owners-account')")
+    conn.execute("PRAGMA user_version = 4")
+    conn.commit()
+    conn.close()
+
+
+def _accounts(path: Path) -> list[str]:
+    conn = sqlite3.connect(path)
+    try:
+        return [row[0] for row in conn.execute("SELECT account_id FROM moderator_accounts")]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("create", [True, False])
+def test_a_file_that_is_not_a_search_file_is_never_removed(tmp_path: Path, caplog, create: bool) -> None:
+    """G-S2, finding A-5: the store removed any SQLite file of another version at its path -- the main
+    database at a mistyped `DISCOVERY_SQLITE_PATH`, a backup copy, the lab's file. Only a file with the
+    search file's mark is its to make again; any other is left alone, and the service goes on without it."""
+
+    copy = tmp_path / "backups" / "service-20261013T0300.sqlite3"
+    _main_database(copy)
+
+    assert DiscoveryStore.open(str(copy), create=create) is None
+
+    assert _accounts(copy) == ["the-owners-account"]
+    assert "is not a search file" in caplog.text
+
+
+def test_the_search_file_never_deletes_the_main_database_however_its_path_is_spelt(tmp_path: Path) -> None:
+    """G-S2, finding A-5: the guard of the settings compared spellings (`Path.absolute()` folds no `..` and
+    follows no link), so `data/../data/service.sqlite3` passed, and the first start deleted the main database
+    while its own connection had it open."""
+
+    main = tmp_path / "data" / "service.sqlite3"
+    _main_database(main)
+    spellings = [str(tmp_path / "data" / ".." / "data" / "service.sqlite3"), str(tmp_path / "data" / "." / "service.sqlite3")]
+    link = tmp_path / "linked"
+    try:
+        link.symlink_to(tmp_path / "data", target_is_directory=True)
+    except OSError:
+        pass  # no symlinks for this user (Windows without the privilege): the spellings still say it
+    else:
+        spellings.append(str(link / "service.sqlite3"))
+    hard = tmp_path / "data" / "same-inode.sqlite3"
+    try:
+        os.link(main, hard)
+    except OSError:
+        pass
+    else:
+        spellings.append(str(hard))
+
+    for spelling in spellings:
+        with pytest.raises(ValidationError, match="discovery_sqlite_path"):
+            Settings(sqlite_path=str(main), discovery_sqlite_path=spelling, discovery_enabled=False)
+        # And were the settings ever fooled, the store would not take the file for its own.
+        assert DiscoveryStore.open(spelling, create=True) is None
+    assert _accounts(main) == ["the-owners-account"]
 
 
 def test_a_file_that_cannot_be_opened_is_left_and_the_service_starts(settings: Settings, tmp_path: Path, caplog) -> None:

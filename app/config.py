@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -13,6 +14,23 @@ from app.auth_passwords import describe_hash_problem
 from app.calendar_logic import normalize_publish_time
 from app.generation_profile import MODEL_ID_PATTERN
 from app.surface_secrets import KEY_BYTES as SURFACE_KEY_BYTES
+
+
+def _same_file(first: str, second: str) -> bool:
+    """Whether two paths name one file: resolved -- `..` folded, links followed -- and, when both are there, by inode."""
+
+    try:
+        one, two = Path(first).resolve(), Path(second).resolve()
+    except (OSError, RuntimeError):
+        # A path that cannot be resolved is no proof of two files.
+        return True
+    if os.path.normcase(one) == os.path.normcase(two):
+        return True
+    try:
+        return os.path.samefile(one, two)
+    except OSError:
+        # One of them is not there yet: the resolved names above decided.
+        return False
 
 
 class Settings(BaseSettings):
@@ -533,9 +551,15 @@ class Settings(BaseSettings):
         # The search file is a second file with a connection, a lock and a
         # version of its own, and it is made again whenever its version is not
         # its code's (ADR-D03): pointed at the main database it would delete
-        # the service's data on the first start.
-        if self.discovery_sqlite_path != ":memory:" and (
-            Path(self.discovery_sqlite_path).absolute() == Path(self.sqlite_path).absolute()
+        # the service's data on the first start. Compared as files, not as
+        # spellings: `data/../data/service.sqlite3`, a link to the directory, a
+        # hard link or another case on a disk that ignores it name the same
+        # file (G-S2, finding A-5; the store refuses a file without its mark too).
+        memory = ":memory:"
+        if (
+            self.discovery_sqlite_path != memory
+            and self.sqlite_path != memory
+            and _same_file(self.discovery_sqlite_path, self.sqlite_path)
         ):
             raise ValueError("discovery_sqlite_path must name another file than sqlite_path")
         return self

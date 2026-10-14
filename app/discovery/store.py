@@ -30,7 +30,13 @@ free pages nor in the WAL.
 and the schema never migrates: a file of another version, or one made
 without `auto_vacuum`, is removed with its `-wal` and `-shm` and made again
 when v2 may make it. What is lost is caches and data of fourteen days at
-most; a day whose pool is gone goes by its owner's fallback.
+most; a day whose pool is gone goes by its owner's fallback. Only a search
+file is ever removed: the file carries the store's mark,
+`PRAGMA application_id = APPLICATION_ID`, from its making, and a file at the
+path without it -- the main database at a mistyped `DISCOVERY_SQLITE_PATH`,
+a backup copy -- is left alone, logged, and the service goes on without a
+store (G-S2, finding A-5). An empty file, a start that stopped before the
+first table, holds nothing to lose and is made again.
 
 **When there is a file.** It is *made* only while `DISCOVERY_ENABLED=true`; a
 file that is already there is *opened* whatever the switch says, because the
@@ -73,6 +79,9 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 logger = logging.getLogger(__name__)
 
 STORE_VERSION = 1
+# The search file's mark, the 32-bit number at offset 68 of an SQLite header
+# (`PRAGMA application_id`): «AIND». A file without it is not this store's to remove.
+APPLICATION_ID = 0x41494E44
 MEMORY = ":memory:"
 
 # How long each kind of row lives (plan §2.3). The texts' clock is the
@@ -352,12 +361,21 @@ def _connect(target: str, *, uri: bool = False) -> sqlite3.Connection:
     return conn
 
 
-def _current(conn: sqlite3.Connection) -> bool:
-    """Whether the file is one this code made: its version, and the vacuum it was made with."""
+def _ours(conn: sqlite3.Connection) -> bool:
+    """Whether the file is a search file at all: its mark -- or no table in it, nothing to lose."""
 
+    if conn.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID:
+        return True
+    return conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()[0] == 0
+
+
+def _current(conn: sqlite3.Connection) -> bool:
+    """Whether the file is one this code made: its mark, its version, and the vacuum it was made with."""
+
+    mark = conn.execute("PRAGMA application_id").fetchone()[0]
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     vacuum = conn.execute("PRAGMA auto_vacuum").fetchone()[0]
-    return version == STORE_VERSION and vacuum == 2
+    return mark == APPLICATION_ID and version == STORE_VERSION and vacuum == 2
 
 
 def _make(conn: sqlite3.Connection, *, memory: bool) -> None:
@@ -366,6 +384,7 @@ def _make(conn: sqlite3.Connection, *, memory: bool) -> None:
     if not memory:
         conn.execute("PRAGMA journal_mode = WAL")
     conn.executescript(SCHEMA)
+    conn.execute(f"PRAGMA application_id = {APPLICATION_ID}")
     conn.execute(f"PRAGMA user_version = {STORE_VERSION}")
     conn.commit()
 
@@ -410,8 +429,16 @@ class DiscoveryStore:
                 conn = _connect(file.absolute().as_uri() + "?mode=rw", uri=True)
                 if _current(conn):
                     return cls(conn, path)
+                ours = _ours(conn)
                 conn.close()
                 conn = None
+                if not ours:
+                    logger.error(
+                        "discovery store: %s is not a search file (no mark of the store); it is left alone and the "
+                        "service goes on without it -- check DISCOVERY_SQLITE_PATH (deployment guide §11.4)",
+                        file.name,
+                    )
+                    return None
                 _remove(file)
                 logger.warning(
                     "discovery store: %s was not of version %s with incremental vacuum; removed", file.name, STORE_VERSION
