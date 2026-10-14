@@ -22,7 +22,11 @@ fetches of the runs -- results, feeds, pages, owner after owner (4; the runs:
 after a new policy version (POL-07, step DS-1.6), the catalogue of the topics'
 sources (5, step DS-2.8), the registers (6) and the retention (7).
 
-A turn has a time budget (`TURN_BUDGET_SECONDS`). What does not fit continues
+A turn has a time budget (`TURN_BUDGET_SECONDS`), and the next turn starts
+the scheduler's interval after this one started -- at once while the fetches
+stopped on the budget with pages of a run left before its cutoff
+(`REPORT_AGAIN`, G-S2 F-5): a day's pages are fetched between `S` and the
+cutoff only by a thread that keeps fetching. What does not fit continues
 on the next turn: the fetches stop while a whole fetch no longer fits, the
 registers are read one by one while the budget lasts, and no paid step or
 register read starts once it is spent -- not even one (G-S2 F-1); a call of a
@@ -46,7 +50,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -79,6 +83,17 @@ STEP_RETENTION = "retention"
 # `policy_sync_runs.error` for a failure that is ours, not the source's.
 CODE_INTERNAL = "internal_error"
 CODE_APPLY = "apply_failed"
+
+# What a turn's report says beside its steps: the fetches of a run stopped on
+# the turn's budget with pages left before its cutoff -- the next turn is
+# wanted at once (`app/runtime_scheduler.py`, G-S2 F-5).
+REPORT_AGAIN = "again"
+
+
+def turn_wants_another(report: object) -> bool:
+    """Whether a turn's report asks for the next turn at once: its fetches stopped on the budget, pages waiting."""
+
+    return isinstance(report, Mapping) and bool(report.get(REPORT_AGAIN))
 
 
 class DiscoveryTurnError(RuntimeError):
@@ -201,6 +216,9 @@ class DiscoveryJob:
                 self._defects.append(name)
         if self._defects:
             raise DiscoveryTurnError("steps failed: " + ", ".join(dict.fromkeys(self._defects)))
+        # Pages of a run wait before its cutoff and the fetches stopped on the
+        # budget: the scheduler starts the next turn at once (G-S2 F-5).
+        report[REPORT_AGAIN] = bool(getattr(self.service.runs, "behind", False))
         return report
 
     # --- the duties of wave 2 --------------------------------------------------------------

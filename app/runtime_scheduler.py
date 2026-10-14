@@ -23,6 +23,7 @@ import threading
 import time
 from collections.abc import Callable
 
+from app.discovery.job import turn_wants_another
 from app.service import AINewsService
 from app.time_utils import utc_now_naive
 
@@ -41,10 +42,24 @@ class PeriodicJob:
     as one consistent snapshot.
     """
 
-    def __init__(self, name: str, action: Callable[[], object], interval_seconds: float) -> None:
+    def __init__(
+        self,
+        name: str,
+        action: Callable[[], object],
+        interval_seconds: float,
+        *,
+        from_start: bool = False,
+        again: Callable[[object], bool] | None = None,
+    ) -> None:
         self.name = name
         self.action = action
         self.interval_seconds = interval_seconds
+        # How the job waits between turns (`pause_after`): its interval after
+        # the turn, as the three duties of v1 have always waited; or counted
+        # from the turn's start, and not at all while the turn's result says
+        # there is work that must not wait (G-S2 F-5).
+        self.from_start = from_start
+        self._again = again
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._marks_lock = threading.Lock()
@@ -69,14 +84,15 @@ class PeriodicJob:
     def is_alive(self) -> bool:
         return bool(self._thread and self._thread.is_alive())
 
-    def run_once(self) -> None:
-        """One turn: the action, timed, with its outcome written to the marks."""
+    def run_once(self) -> object:
+        """One turn: the action, timed, with its outcome written to the marks. What the action returned; `None` when it failed."""
         started = time.monotonic()
         with self._marks_lock:
             self._last_started_at = utc_now_naive().isoformat()
         error: str | None = None
+        result: object = None
         try:
-            self.action()
+            result = self.action()
         except Exception as exc:  # a failed turn is recorded, never fatal
             error = type(exc).__name__
             logger.exception("%s failed", self.name)
@@ -85,6 +101,25 @@ class PeriodicJob:
             self._last_duration_s = round(time.monotonic() - started, 3)
             self._last_error = error
             self._runs += 1
+        return result
+
+    def pause_after(self, duration: float, result: object) -> float:
+        """How long the thread waits after a turn that took `duration` seconds and returned `result`.
+
+        The whole interval, after the turn -- the surface dispatch, the price
+        check and the editorial tick, as they always have. A job paced
+        `from_start` waits what is left of its interval from the turn's start:
+        its turns start `interval_seconds` apart, the next at once after a
+        longer one. And a job whose `again` reads in the turn's result work
+        that must not wait -- the pages of a run before its cutoff -- starts
+        the next turn at once (G-S2 F-5).
+        """
+
+        if self._again is not None and self._again(result):
+            return 0.0
+        if self.from_start:
+            return max(self.interval_seconds - duration, 0.0)
+        return self.interval_seconds
 
     def marks(self) -> dict[str, object]:
         with self._marks_lock:
@@ -99,8 +134,9 @@ class PeriodicJob:
 
     def _loop(self) -> None:
         while not self._stop_event.is_set():
-            self.run_once()
-            self._stop_event.wait(timeout=self.interval_seconds)
+            started = time.monotonic()
+            result = self.run_once()
+            self._stop_event.wait(timeout=self.pause_after(time.monotonic() - started, result))
 
 
 class SchedulerRuntime:
@@ -116,7 +152,10 @@ class SchedulerRuntime:
 
     `discovery` is registered whatever the switches of Discovery v2 say: the
     registers, the retention and the polling of what was paid for are its
-    duties at every step of a rollback (ADR-D01 item 3; plan §2.4, §6).
+    duties at every step of a rollback (ADR-D01 item 3; plan §2.4, §6). Its
+    turns start an interval apart, counted from each turn's start, and one
+    after another while the pages of a run wait before its cutoff: the
+    fetches of a day fit between `S` and the cutoff only so (G-S2 F-5).
     """
 
     def __init__(self, service: AINewsService, interval_seconds: float) -> None:
@@ -126,7 +165,9 @@ class SchedulerRuntime:
             PeriodicJob("surface_dispatch", service.surfaces.dispatch_due, interval_seconds),
             PeriodicJob("price_check", service.sync_usage_rates_if_due, interval_seconds),
             PeriodicJob("editorial_tick", service.run_scheduler_tick, interval_seconds),
-            PeriodicJob("discovery", service.run_discovery_turn, interval_seconds),
+            PeriodicJob(
+                "discovery", service.run_discovery_turn, interval_seconds, from_start=True, again=turn_wants_another
+            ),
         )
 
     def start(self) -> None:

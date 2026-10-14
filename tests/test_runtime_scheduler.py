@@ -257,8 +257,6 @@ def test_start_is_idempotent() -> None:
 # a run before its cutoff is followed at once; the three other jobs wait their
 # interval after the turn, as they always have.
 
-F5 = "G-S2 F-5: the discovery job waits its whole interval after every turn"
-
 
 class _Pausing:
     """The stop event of a job's loop, recording the waits and stopping after `turns` of them."""
@@ -281,7 +279,6 @@ class _Pausing:
         return None
 
 
-@pytest.mark.xfail(strict=True, reason=F5)
 def test_the_discovery_job_counts_its_interval_from_the_start_of_a_turn() -> None:
     discovery = _runtime(_Service(), interval=30).jobs[-1]
 
@@ -290,7 +287,6 @@ def test_the_discovery_job_counts_its_interval_from_the_start_of_a_turn() -> Non
     assert discovery.pause_after(45.0, {}) == 0.0
 
 
-@pytest.mark.xfail(strict=True, reason=F5)
 def test_a_discovery_turn_that_left_pages_before_a_cutoff_is_followed_at_once() -> None:
     discovery = _runtime(_Service(), interval=30).jobs[-1]
 
@@ -300,7 +296,6 @@ def test_a_discovery_turn_that_left_pages_before_a_cutoff_is_followed_at_once() 
     assert discovery.pause_after(3.0, None) == 27.0
 
 
-@pytest.mark.xfail(strict=True, reason=F5)
 def test_the_other_jobs_still_wait_their_whole_interval_after_a_turn() -> None:
     """The surface dispatch, the price check and the editorial tick do not change."""
 
@@ -309,7 +304,6 @@ def test_the_other_jobs_still_wait_their_whole_interval_after_a_turn() -> None:
         assert job.pause_after(45.0, None) == 30.0, job.name
 
 
-@pytest.mark.xfail(strict=True, reason=F5)
 def test_the_thread_waits_what_the_job_says() -> None:
     results = iter([{"again": True}, {}, None])
     discovery = _runtime(_Service(), interval=30).jobs[-1]

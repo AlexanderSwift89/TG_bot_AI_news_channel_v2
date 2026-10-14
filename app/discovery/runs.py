@@ -542,6 +542,10 @@ class DayRuns:
         self._feeds_due: dict[str, datetime] = {}
         # Owners are taken from a moving start, so nobody's work always goes first.
         self._turn = 0
+        # Whether the last pass of the fetches stopped on the turn's budget
+        # with work of a run left before its cutoff: the job asks for the next
+        # turn at once (`app/discovery/job.py`, G-S2 F-5).
+        self.behind = False
         # When the next pass has something to do, on the monotonic clock. Read
         # once here -- the service is built before any thread runs -- and kept
         # by every pass of the fetches: a turn with no run to work on and no
@@ -1440,6 +1444,7 @@ class DayRuns:
         register is stale (I-D11) -- the runs note it and wait.
         """
 
+        self.behind = False
         if not self._open():
             return {}
         report: Counter[str] = Counter()
@@ -1470,6 +1475,8 @@ class DayRuns:
             while queue:
                 for run in list(queue):
                     if deadline - self.monotonic() < fetcher.limits.deadline:
+                        # Work of a run is left before its cutoff: the next turn at once.
+                        self.behind = True
                         return dict(report)
                     try:
                         worked = self._slice(run, fetcher, poller, extractor, deadline, report)
