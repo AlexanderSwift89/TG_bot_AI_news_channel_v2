@@ -982,10 +982,14 @@ def test_an_owner_in_off_keeps_their_stale_versions_and_costs_no_call(settings) 
 
 def test_the_turn_reclassifies_while_its_budget_lasts(settings) -> None:
     service, owner = _stale_service(settings, 3)
-    desk = _next(service, Voices())
-    ticks = iter([0.0, 100.0])
+    voices = Voices()
+    desk = _next(service, voices)
+    ticks = iter([0.0, 0.0, 100.0])
 
     assert desk.reclassify_stale(until=lambda: next(ticks) >= 50.0) == 2
+    # A turn already spent starts none, not even one: two votes are paid calls (G-S2 F-1).
+    asked = len(voices.requests)
+    assert desk.reclassify_stale(until=lambda: True) == 0 and len(voices.requests) == asked
     assert desk.reclassify_stale() == 1
 
 

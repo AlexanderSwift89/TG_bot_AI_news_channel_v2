@@ -24,11 +24,13 @@ sources (5, step DS-2.8), the registers (6) and the retention (7).
 
 A turn has a time budget (`TURN_BUDGET_SECONDS`). What does not fit continues
 on the next turn: the fetches stop while a whole fetch no longer fits, the
-registers are read one by one while the budget lasts, at least one per turn,
-so a slow source delays the next turn by one fetch at most -- and the next
-turn begins with the cutoffs, so no owner's catalogue, fetches, registers or
-retention move another owner's cutoff (risk R15). A register that fails does
-not stop the others, and a step that fails does not stop the next.
+registers are read one by one while the budget lasts, and no paid step or
+register read starts once it is spent -- not even one (G-S2 F-1); a call of a
+model that started ends at its own deadline, its timeout of the whole call
+(`app/discovery/llm_client.py`). The next turn begins with the cutoffs, so no
+owner's catalogue, fetches, registers or retention move another owner's
+cutoff by more than such a step (risk R15). A register that fails does not
+stop the others, and a step that fails does not stop the next.
 
 Failures of the outside -- a source that is down, a page that changed, a list
 the guard refused -- are expected: a `WARNING` in the log and a code in
@@ -220,8 +222,9 @@ class DiscoveryJob:
 
     def run_v2(self, deadline: float) -> int:
         """POL-07: the versions of briefs classified under an older policy go through level T
-        again, the platform paying, while the turn lasts (`BriefDesk.reclassify_stale`, step
-        DS-1.6) -- after the runs' work of the turn, before the catalogue."""
+        again, the platform paying, while the turn lasts -- none once it is spent
+        (`BriefDesk.reclassify_stale`, step DS-1.6) -- after the runs' work of the turn,
+        before the catalogue."""
 
         return self.service.briefs.reclassify_stale(until=lambda: self.monotonic() >= deadline)
 
@@ -288,7 +291,9 @@ class DiscoveryJob:
                 continue
             if not (state.due(now) or source.register in requested):
                 continue
-            if outcome and self.monotonic() >= deadline:
+            if self.monotonic() >= deadline:
+                # Not one past the turn's budget (G-S2 F-1): a read of a register
+                # may take its 30 seconds a read, and the next turn's cutoffs wait.
                 break
             self._done_request(source.register)
             outcome[source.register] = self._sync(source)

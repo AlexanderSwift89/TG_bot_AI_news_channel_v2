@@ -178,15 +178,18 @@ def test_a_provider_without_a_key_is_not_asked(settings) -> None:
 
 
 def test_the_default_transport_is_the_direct_one(settings) -> None:
-    """Gate Q5: no proxy from the environment, a verified certificate, https only -- `app.http_client.direct`."""
+    """Gate Q5: no proxy from the environment, a verified certificate, https only -- `app.http_client.DirectTransport`,
+    whose timeout bounds the whole call (G-S2 F-1)."""
 
+    from app.discovery import llm_client
     from app.discovery.policy.topic_level import TopicLevel
-    from app.http_client import direct
+    from app.http_client import DirectTransport
 
     service = discovery_service(settings)
 
-    assert DiscoveryChat(service.settings, record_usage=service._store_usage).post_bytes == direct.post_bytes
-    assert TopicLevel(service).chat().post_bytes == direct.post_bytes
+    assert isinstance(llm_client.TRANSPORT, DirectTransport) and llm_client.TRANSPORT.whole_call
+    assert DiscoveryChat(service.settings, record_usage=service._store_usage).post_bytes == llm_client.TRANSPORT.post_bytes
+    assert TopicLevel(service).chat().post_bytes == llm_client.TRANSPORT.post_bytes
 
 
 def test_a_plain_http_address_never_leaves_and_the_vote_fails(settings) -> None:

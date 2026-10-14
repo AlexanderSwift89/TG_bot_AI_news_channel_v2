@@ -1170,7 +1170,9 @@ class DayRuns:
             moment = run.submit_at if name == BATCH_SEARCH else run.site_at
             if run.batch(name) != BATCH_DUE or moment is None or now < moment or not run.retry_due(name, now):
                 continue
-            if self.monotonic() >= deadline and report:
+            if self.monotonic() >= deadline:
+                # No paid step starts past the turn's budget, not even one (G-S2 F-1): the
+                # next turn begins with the cutoffs, and nobody's cutoff waits for this batch.
                 return
             taken = self._take(run, now)
             if taken is None:
@@ -1235,6 +1237,13 @@ class DayRuns:
                     queries = self._unsent(run, plan.search_queries(site=name == BATCH_SITE))
                     if not queries:
                         outcome, code = (BATCH_SENT, None) if self._batch_ops(run, name) else (BATCH_NONE, CODE_NO_QUERIES)
+                    elif run.cutoff_at is not None and run.cutoff_at - self.clock() < MIN_SEARCH_WINDOW:
+                        # U-1 once more, right before the requests (G-S2 F-1): a plan
+                        # that took long leaves what would go now unread at the cutoff.
+                        if self._batch_ops(run, name) or retrying:
+                            outcome, code = BATCH_SKIPPED, self._batch_code(run, name) or CODE_EARLY_WINDOW
+                        else:
+                            outcome, code = BATCH_NONE, CODE_EARLY_WINDOW
                     else:
                         # Marked before the first request leaves (I-D9): a
                         # process that stops from here on leaves a batch the

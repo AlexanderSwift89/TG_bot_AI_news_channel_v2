@@ -386,9 +386,9 @@ def test_the_schedule_survives_a_restart(settings: Settings, monkeypatch: pytest
 def test_a_turn_stops_starting_registers_once_its_budget_is_spent(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """At least one register a turn, and none started past the budget: the
-    rest wait for the next turn, so a slow source never holds the job (risk
-    R15)."""
+    """None started past the budget -- not even one when the turn is already
+    spent (G-S2 F-1): the rest wait for the next turn, so a slow source never
+    holds the job (risk R15)."""
 
     from app.discovery import registries
 
@@ -404,6 +404,7 @@ def test_a_turn_stops_starting_registers_once_its_budget_is_spent(
     monkeypatch.setattr(registries, "fetch_register", slow)
     job = _job(service, clock, budget=20.0)
 
+    assert job.sync_registers(clock.monotonic()) == {} and asked == []
     job.run_turn()
     assert len(asked) == 2
     job.run_turn()
