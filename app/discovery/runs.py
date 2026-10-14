@@ -676,6 +676,24 @@ class DayRuns:
 
         return permit
 
+    def _niche_permit(self, run: DayRun) -> Callable[[], str | None]:
+        """The run's answer for a source of the niche: the run's own, and the niche's brief allowed out (I-D4, P-4).
+
+        `CatalogDesk.members` leaves a niche that may not go out outside the
+        run; asked again before every request, a niche stopped while a feed
+        is read gets no request either.
+        """
+
+        permit = self._permit(run)
+
+        def niche() -> str | None:
+            reason = permit()
+            if reason is None and not self.catalog.niche_allowed(run.account_id):
+                return CODE_TOPIC_NOT_ALLOWED
+            return reason
+
+        return niche
+
     def _stale(self) -> tuple[str, ...]:
         return tuple(self.service.register_freshness.stale())
 
@@ -1431,7 +1449,7 @@ class DayRuns:
                     account_id=run.account_id, purpose=PURPOSE_RUN, channel=CHANNEL_FEED, topic_slug=run.topic_slug,
                     brief_version=run.brief_version, run_id=run.run_id,
                 ),
-                permit=self._permit(run),
+                permit=self._niche_permit(run) if source.niche else self._permit(run),
             )
             for source in members
             if self._reads_feed(run, source, admits) and source.feed_url

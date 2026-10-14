@@ -31,6 +31,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.discovery import catalog as cat
 from app.discovery import limits, modes
+from app.discovery.brief import NICHE_SLUG
 from app.discovery.catalog import CatalogDesk, CatalogError, CatalogSource
 from app.discovery.fetcher import (
     GATE_TOPIC,
@@ -441,6 +442,43 @@ def test_a_topic_that_may_not_go_out_gets_no_request_i_d4(world: World) -> None:
     assert world.step(world.by_host(BUILDER)) == "waiting"
     assert world.turn() == {}
     assert world.fetcher.calls == [] and world.api.calls == []
+
+
+@pytest.mark.parametrize("state", ["stopped", "pending_approval"])
+def test_a_niche_that_may_not_go_out_feeds_no_topic_i_d4(world: World, state: str) -> None:
+    """G-S2, finding P-4: a topic's run reads `members` -- the topic's sources and the niche's -- and `members`
+    asked nothing of the niche's brief: a niche stopped by POL-07 or waiting for the administrator kept feeding
+    every topic with the sites it was built for. Its own machine stopped; the topics' runs did not."""
+
+    _quiet(world)
+    niche_site = "region-gov.example.test"
+    in_force(world.service, world.owner, housing_fields(), slug=NICHE_SLUG, level="niche")
+    stamp = NOW.isoformat()
+    with world.service.db.lock:
+        world.service.db.conn.execute(
+            "INSERT INTO owner_sources(account_id, topic_slug, url, host, kind, state, origin, feed_url, feed_kind, feed_status, "
+            "feed_last_entry_at, next_check_at, added_at, added_by, updated_at) "
+            "VALUES(?, ?, ?, ?, 'catalog', 'active', 'brief', ?, 'path', 'ok', ?, ?, ?, 'test', ?)",
+            (
+                world.owner, NICHE_SLUG, f"https://{niche_site}/", niche_site, f"https://{niche_site}/rss", stamp,
+                (NOW + timedelta(days=7)).isoformat(), stamp, stamp,
+            ),
+        )
+        world.service.db.conn.commit()
+    assert niche_site in {source.host for source in world.desk.members(world.owner, SLUG)}
+
+    with world.service.db.lock:
+        world.service.db.conn.execute(
+            "UPDATE topic_briefs SET state = ? WHERE account_id = ? AND topic_slug = ?", (state, world.owner, NICHE_SLUG)
+        )
+        world.service.db.conn.commit()
+
+    assert world.service.briefs.query_basis(world.owner, NICHE_SLUG) is None
+    assert niche_site not in {source.host for source in world.desk.members(world.owner, SLUG)}
+    # The niche's own window still lists it; and the niche's exclusions hold for the topics whatever its state.
+    assert niche_site in {source.host for source in world.desk.members(world.owner, NICHE_SLUG)}
+    world.desk.exclude_site(world.owner, SLUG, "junk.example.test", niche=True, actor="moderator:test")
+    assert "junk.example.test" in world.desk.excluded_hosts(world.owner, SLUG)
 
 
 def test_stale_registers_mean_no_search_and_no_fetch_i_d11(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

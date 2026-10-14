@@ -32,7 +32,7 @@ import pytest
 from app.config import Settings
 from app.discovery import limits, modes
 from app.discovery import runs as rn
-from app.discovery.brief import STATE_ACTIVE, STATE_PENDING
+from app.discovery.brief import NICHE_SLUG, STATE_ACTIVE, STATE_PENDING
 from app.discovery.catalog import CatalogDesk
 from app.discovery.extract import Extractor
 from app.discovery.fetcher import (
@@ -840,6 +840,54 @@ def test_a_topic_no_longer_allowed_ends_its_run_and_asks_nothing_more(world: Wor
     rows = world.operations(run_id=first.run_id)
     assert {(row["state"], row["reason"]) for row in rows} == {("closed", "topic_not_allowed")}
     assert site(1)["url"] not in {entry.url for entry in world.candidates(first)}
+
+
+NICHE_FEED_SITE = "region-gov.example.test"
+NICHE_QUIET_SITE = "region-news.example.test"
+
+
+def test_a_niche_that_may_not_go_out_feeds_no_topic_of_its_owner(world: World) -> None:
+    """I-D4 for the niche's sources (G-S2, finding P-4): a topic's run reads its catalogue and the niche's, and
+    asked only of its topic; a niche stopped by POL-07 or held for the administrator kept feeding every topic.
+    Its feed is not polled, its sites are not named in `site:`, and a niche stopped mid-pass gets no request."""
+
+    in_force(world.service, world.owner, housing_fields(), slug=NICHE_SLUG, level="niche")
+    niche_feed = f"https://{NICHE_FEED_SITE}/rss"
+    stamp = "2026-10-12T00:00:00"
+    for host, state, feed in ((NICHE_FEED_SITE, "active", niche_feed), (NICHE_QUIET_SITE, "no_feed", None)):
+        world.service.db.conn.execute(
+            "INSERT INTO owner_sources(account_id, topic_slug, url, host, kind, state, origin, feed_url, feed_kind, "
+            "feed_status, added_at, added_by, updated_at) VALUES(?, ?, ?, ?, 'catalog', ?, 'brief', ?, ?, ?, ?, 'test', ?)",
+            (world.owner, NICHE_SLUG, f"https://{host}/", host, state, feed, "path" if feed else None, "ok" if feed else None, stamp, stamp),
+        )
+    world.service.db.conn.commit()
+    world.web.pages[niche_feed] = answer(niche_feed, rss(timedelta(hours=1), base=f"https://{NICHE_FEED_SITE}/news/"), media="application/rss+xml")
+
+    # Allowed: the run reads the niche's feed and would name its quiet site.
+    world.turn()
+    run = world.run()
+    assert niche_feed in [url for url, _kind, _run in world.web.calls]
+    assert NICHE_QUIET_SITE in (world.runs._site_domains(run) or [])
+    assert world.runs._niche_permit(run)() is None
+
+    for state in ("stopped", "pending_approval"):
+        with world.service.db.lock:
+            world.service.db.conn.execute(
+                "UPDATE topic_briefs SET state = ? WHERE account_id = ? AND topic_slug = ?", (state, world.owner, NICHE_SLUG)
+            )
+            world.service.db.conn.commit()
+        assert world.service.briefs.query_basis(world.owner, NICHE_SLUG) is None
+        hosts = {source.host for source in world.catalog.members(world.owner, SLUG)}
+        assert NICHE_FEED_SITE not in hosts and NICHE_QUIET_SITE not in hosts
+        assert NICHE_QUIET_SITE not in (world.runs._site_domains(run) or [])
+        # Asked before every request: a niche stopped while its feed is read gets none.
+        assert world.runs._niche_permit(run)() == "topic_not_allowed"
+    # The topic's own work goes on: its run is not failed by the niche.
+    world.at(START + rn.FEED_POLL_EVERY + timedelta(minutes=1))
+    polled = [url for url, _kind, _run in world.web.calls].count(niche_feed)
+    world.turn()
+    assert [url for url, _kind, _run in world.web.calls].count(niche_feed) == polled
+    assert world.run().state == "collecting"
 
 
 def test_official_sources_only_leaves_the_officials_pages_alone(world: World) -> None:

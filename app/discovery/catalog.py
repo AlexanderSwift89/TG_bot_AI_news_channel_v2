@@ -1068,16 +1068,26 @@ class CatalogDesk:
         """The catalogue a topic's run reads (step 2.9): its own sources and the niche's, an excluded site never.
 
         A feed for those `active`, `site:` for the rest; one row an address,
-        the topic's before the niche's.
+        the topic's before the niche's. The niche's sources only while the
+        niche's own brief may go out (gate Q1): a niche stopped by POL-07 or
+        waiting for the administrator feeds no topic -- no feed of it is
+        polled, no `site:` names its sites (I-D4; G-S2, finding P-4). Its
+        exclusions hold whatever its state: they only take away.
         """
 
         excluded = self.excluded_hosts(owner, slug)
+        slugs = self._slugs(slug) if slug == NICHE_SLUG or self.niche_allowed(owner) else (slug,)
         found: dict[str, CatalogSource] = {}
-        for source in self.rows(owner, self._slugs(slug), kind=KIND_CATALOG):
+        for source in self.rows(owner, slugs, kind=KIND_CATALOG):
             if source.state in MEMBER_STATES and not host_matches(source.host, excluded):
                 if source.url not in found or found[source.url].niche:
                     found[source.url] = source
         return list(found.values())
+
+    def niche_allowed(self, owner: str) -> bool:
+        """Whether the owner's niche may go out now (gate Q1, I-D4): its sources feed its topics only then."""
+
+        return self.service.briefs.query_basis(owner, NICHE_SLUG) is not None
 
     def build_record(self, owner: str, slug: str) -> BuildRecord | None:
         with self.db.lock:
