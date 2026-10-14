@@ -1165,15 +1165,19 @@ class DayRuns:
     def _members(self, run: DayRun) -> list[CatalogSource]:
         return self.catalog.members(run.account_id, run.topic_slug)
 
-    @staticmethod
-    def _reads_feed(run: DayRun, source: CatalogSource) -> bool:
+    def _reads_feed(self, run: DayRun, source: CatalogSource, admits: Callable[[str], bool] | None = None) -> bool:
         """Whether the run reads the source by its feed: a feed of the catalogue, while the mix reads feeds.
 
         A news sitemap is not read so: the run reads the entries of feeds, and
-        a sitemap's are wave 3's -- until then its site is searched.
+        a sitemap's are wave 3's -- until then its site is searched. Nor is a
+        feed that lives on a site the owner excluded or, under
+        `official_sources_only`, on a site that is not official (G-S2,
+        finding N-10): its source is searched with `site:` instead.
         """
 
-        return run.feeds and source.state in (STATE_ACTIVE, STATE_FAILING) and bool(source.feed_url) and source.feed_kind != FEED_KIND_SITEMAP
+        if not (run.feeds and source.state in (STATE_ACTIVE, STATE_FAILING) and source.feed_url and source.feed_kind != FEED_KIND_SITEMAP):
+            return False
+        return (admits or self._admits(run))(_host(source.feed_url))
 
     def _site_domains(self, run: DayRun) -> list[str] | None:
         """The catalogue's sites a `site:` query may name -- those the run does not read by a feed; `None` before a catalogue."""
@@ -1181,9 +1185,10 @@ class DayRuns:
         members = self._members(run)
         if not members:
             return None
+        admits = self._admits(run)
         domains = []
         for source in members:
-            if self._reads_feed(run, source):
+            if self._reads_feed(run, source, admits):
                 continue
             domain = normalize_domain(source.host)
             if domain and domain not in domains:
@@ -1329,6 +1334,12 @@ class DayRuns:
         the niche, and -- under the approval condition `official_sources_only` -- an official site the brief names
         (`07` §1.4: the rest is dropped before its page is loaded)."""
 
+        admits = self._admits(run)
+        return [entry for entry in entries if admits(entry.host)]
+
+    def _admits(self, run: DayRun) -> Callable[[str], bool]:
+        """The question `_admitted` asks of a host, read once: for a candidate, a page a redirect reached, a feed's site."""
+
         excluded = self.catalog.excluded_hosts(run.account_id, run.topic_slug)
         basis = self.service.briefs.query_basis(run.account_id, run.topic_slug)
         official: frozenset[str] | None = None
@@ -1340,11 +1351,11 @@ class DayRuns:
                 for host in (normalize_domain(example.get("domain")),)
                 if host
             )
-        return [
-            entry
-            for entry in entries
-            if not host_matches(entry.host, excluded) and (official is None or host_matches(entry.host, official))
-        ]
+
+        def admits(host: str) -> bool:
+            return not host_matches(host, excluded) and (official is None or host_matches(host, official))
+
+        return admits
 
     def _kept(
         self, run: DayRun, store: DiscoveryStore, entries: Sequence[PoolEntry], *, index: PolicyIndex | None = None
@@ -1412,6 +1423,7 @@ class DayRuns:
         """The run's feeds through the shared cache: their entries of the last 72 hours as candidates."""
 
         members = self._members(run)
+        admits = self._admits(run)
         subscriptions = [
             FeedSubscription(
                 url=source.feed_url,
@@ -1422,7 +1434,7 @@ class DayRuns:
                 permit=self._permit(run),
             )
             for source in members
-            if self._reads_feed(run, source) and source.feed_url
+            if self._reads_feed(run, source, admits) and source.feed_url
         ]
         if not subscriptions:
             self._feeds_due[run.run_id] = now + FEED_POLL_EVERY
@@ -1430,6 +1442,9 @@ class DayRuns:
         polls = poller.poll(subscriptions, until=until)
         entries: list[PoolEntry] = []
         for order, poll in enumerate(polls):
+            if poll.final_url is not None and not admits(_host(poll.final_url)):
+                # The feed's request ended on a site the owner excluded, or an unofficial one (N-10).
+                continue
             for position, entry in enumerate(poll.entries):
                 candidate = self._from_feed(entry, order, position, now)
                 if candidate is not None:
@@ -1497,6 +1512,7 @@ class DayRuns:
             return True
         pending = admitted
         permit = self._permit(run)
+        admits = self._admits(run)
         jobs: list[tuple[PoolEntry, PageJob]] = []
         settled: list[PoolEntry] = []
         dropped: list[str] = []
@@ -1525,6 +1541,13 @@ class DayRuns:
                     settled.append(replace(entry, text_status=STATUS_NO_TEXT, features={**entry.features, "reason": error.reason}))
                 continue
             used[entry.channel] += 1
+            landed = result.final_url or result.url
+            if landed != entry.url and not admits(_host(landed)):
+                # A redirect took the page to a site the owner excluded, or an
+                # unofficial one under `official_sources_only`: refused as level
+                # S would refuse it, nothing of the page kept (G-S2, finding N-10).
+                dropped.append(entry.candidate_id)
+                continue
             jobs.append((entry, PageJob(result, scope, title=entry.title, snippet=entry.lead, feed_date=_feed_date(entry))))
         if jobs:
             extractions = extractor.extract([job for _entry, job in jobs], until=deadline)

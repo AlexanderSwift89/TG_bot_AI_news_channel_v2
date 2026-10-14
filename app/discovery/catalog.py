@@ -2050,6 +2050,15 @@ class CatalogDesk:
             return self._refuse(source, ERROR_SITE_EXCLUDED)
         if "official_sources_only" in basis.conditions and not _official(source.host, basis):
             return self._refuse(source, ERROR_NOT_OFFICIAL)
+        if source.feed_url and source.state in (STATE_PROBING, STATE_ACTIVE, STATE_FAILING):
+            feed_host = host_key(urlsplit(source.feed_url).hostname or "") or ""
+            if host_matches(feed_host, self.excluded_hosts(owner, slug)) or (
+                "official_sources_only" in basis.conditions and not _official(feed_host, basis)
+            ):
+                # The feed lives on a site the owner excluded, or an unofficial
+                # one: never asked; the source's own site is looked at for
+                # another (G-S2, finding N-10).
+                return self._next_guess(source)
         scope = FetchScope(
             account_id=owner,
             purpose=journal.PURPOSE_CATALOG,

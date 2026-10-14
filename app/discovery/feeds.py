@@ -523,7 +523,11 @@ class FeedSubscription:
 
 @dataclass(frozen=True, slots=True)
 class FeedPoll:
-    """What a pass gave a subscription: how the poll ended, why, the entries, the dropped, whether a request went out."""
+    """What a pass gave a subscription: how the poll ended, why, the entries, the dropped, whether a request went out.
+
+    `final_url` -- where the request of this pass ended, a redirect followed;
+    `None` when no answer was read now (the cache served it).
+    """
 
     url: str
     status: str
@@ -531,6 +535,7 @@ class FeedPoll:
     entries: tuple[FeedEntry, ...] = ()
     dropped: int = 0
     requested: bool = False
+    final_url: str | None = None
 
 
 def _shared_permit(subscriptions: Sequence[FeedSubscription]) -> Permit:
@@ -624,7 +629,7 @@ class FeedPoller:
         if result.not_modified and validators is not None and cache is not None:
             self._touch(digest, result.status, moment)
             entries, dropped = self._serve(cache)
-            return FeedPoll(url, POLL_NOT_MODIFIED, entries=entries, dropped=dropped, requested=True)
+            return FeedPoll(url, POLL_NOT_MODIFIED, entries=entries, dropped=dropped, requested=True, final_url=result.final_url or url)
         if not result.ok:
             return self._failed(digest, url, cache, REASON_HTTP_STATUS, status=result.status, moment=moment)
         try:
@@ -646,7 +651,7 @@ class FeedPoller:
                 http_status=result.status,
                 polled_at=moment,
             )
-        return FeedPoll(url, POLL_FETCHED, entries=entries, dropped=parsed.dropped, requested=True)
+        return FeedPoll(url, POLL_FETCHED, entries=entries, dropped=parsed.dropped, requested=True, final_url=result.final_url or url)
 
     def _keep_text(self, parsed: ParsedEntry, *, allowed: bool, moment: datetime) -> FeedEntry:
         """The entry with its full text kept by R-D7: the feed's own site's article of the last seven days, unrefused.

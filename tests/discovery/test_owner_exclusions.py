@@ -14,16 +14,27 @@ it only to what it was about to add, so the candidates it had kept their pages
 fetched and went into the pool at the cutoff. Now «Исключить сайт» takes the
 site's candidates out of the owner's runs under way at once, and a run asks
 again before a page is fetched and at its cutoff.
+
+And the same question is asked of where a fetch ends (finding N-10): the
+fetcher follows a redirect to any host level S admits -- it knows the
+registers, not the owner's exclusions or the approval condition -- so a feed
+entry that 302s to an excluded site, or an official page that moves to an
+unofficial one under `official_sources_only`, kept that page's text. A page a
+redirect took off the owner's admitted sites is refused as level S refuses one
+now, and a feed that lives on such a site -- or whose request ends there -- is
+not read.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
 from app.config import Settings
+from app.discovery import catalog as cat
 from app.discovery import runs as rn
 from app.discovery.catalog import KIND_EXCLUDED, STATE_EXCLUDED, host_matches, site_address
 from app.discovery.feeds import FeedEntry
@@ -32,7 +43,10 @@ from app.discovery.policy.index import address_key
 from app.discovery.runs import _host
 from app.discovery.store import PoolEntry
 from tests.discovery import _fetch as fake
-from tests.discovery.test_runs import CUTOFF, S, _owner, _world, page
+from tests.discovery import test_catalog as tc
+from tests.discovery._fetch import SCOPE, Clock, Net, allow, redirect, response
+from tests.discovery.test_planner import _source, housing_fields, in_force
+from tests.discovery.test_runs import CUTOFF, FEED_SITE, FEED_URL, QUIET_SITE, S, _catalogue, _owner, _world, answer, page, rss
 from tests.discovery.test_runs import SLUG as RUN_SLUG
 from tests.discovery.test_search_client import operation, results_xml, site
 
@@ -196,3 +210,124 @@ def test_a_run_asks_again_before_a_page_and_at_its_cutoff(settings: Settings, mo
     world.turn()
     pool = world.runs.pool_for(world.owner, "2026-10-13", RUN_SLUG) or []
     assert [entry.host for entry in pool] == ["news-1.example.ru"]
+
+
+# --- N-10: the page a redirect reached, and the site a feed lives on --------------------------------------
+
+REDIRECTED = "excluded.example.test"
+
+
+def test_the_fetcher_ends_on_the_host_a_redirect_names() -> None:
+    """What the run has to check: the fetcher follows a redirect to any host level S admits."""
+
+    net = Net(Clock())
+    net.name(FEED_SITE, "93.184.216.34")
+    net.name(REDIRECTED, "93.184.216.35")
+    net.serve("93.184.216.34", redirect(f"https://{REDIRECTED}/story/1"))
+    net.serve("93.184.216.35", response(), port=443)
+
+    result = fake.fetcher(net).fetch(f"http://{FEED_SITE}/news/1", kind="page", scope=SCOPE, permit=allow)
+
+    assert result.ok and result.final_url == f"https://{REDIRECTED}/story/1"
+
+
+def _texts(world) -> int:
+    store = world.service.discovery_store
+    with store.lock:
+        return int(store.conn.execute("SELECT COUNT(*) FROM texts").fetchone()[0])
+
+
+def test_a_site_the_owner_excluded_gives_no_text_through_a_redirect(settings: Settings) -> None:
+    world = _world(settings)
+    _catalogue(world)
+    world.catalog.exclude_site(world.owner, RUN_SLUG, REDIRECTED, niche=False, actor="test")
+    entry_url = f"https://{FEED_SITE}/news/1"
+    world.web.pages[entry_url] = replace(page(entry_url), final_url=f"https://{REDIRECTED}/story/1")
+    world.web.pages[f"https://{FEED_SITE}/news/2"] = page(f"https://{FEED_SITE}/news/2")
+
+    world.turn()
+
+    candidates = {entry.url: entry for entry in world.candidates(world.run())}
+    # Refused as level S refuses a page: no candidate, no text of the excluded site's page.
+    assert entry_url not in candidates
+    assert candidates[f"https://{FEED_SITE}/news/2"].text_status == "text"
+    assert _texts(world) == 1
+
+
+def test_official_sources_only_holds_for_the_page_a_redirect_reaches(settings: Settings) -> None:
+    world = _world(settings)
+    fields = housing_fields(
+        source_examples=[
+            _source("Министерство", "ministry.example.test", "primary_official"),
+            _source("Застройщик", FEED_SITE, "primary_company"),
+        ]
+    )
+    in_force(world.service, world.owner, fields, verdict="pending_approval", tier="restricted", conditions=("official_sources_only",), approved=True)
+    official = "https://www.ministry.example.test/news/7"
+    world.web.pages[official] = replace(page(official), final_url="https://unofficial.example.test/story/7")
+    world.at(S)
+    world.turn()
+    world.finish(site(1), {"url": official})
+    world.at(S + timedelta(minutes=6))
+    world.turn()
+
+    assert official not in {entry.url for entry in world.candidates(world.run())}
+    assert official in [url for url, _kind, _run in world.web.calls]
+    assert _texts(world) == 0
+
+
+def test_a_feed_on_a_site_the_owner_excluded_is_not_read_and_its_source_is_searched(settings: Settings) -> None:
+    """A source of the catalogue whose feed lives on another host (`feed_url`): that host excluded -- the feed is
+    never asked, and the source goes to `site:` like a source without a feed."""
+
+    world = _world(settings)
+    elsewhere = f"https://feeds.{REDIRECTED}/builder.xml"
+    world.source(world.owner, FEED_SITE, state="active", feed_url=elsewhere)
+    world.source(world.owner, QUIET_SITE, state="no_feed")
+    world.web.pages[elsewhere] = answer(elsewhere, rss(timedelta(hours=1)), media="application/rss+xml")
+    run_admits = world.runs._admits
+    world.catalog.exclude_site(world.owner, RUN_SLUG, REDIRECTED, niche=False, actor="test")
+
+    world.turn()
+    run = world.run()
+
+    assert elsewhere not in [url for url, _kind, _run in world.web.calls]
+    assert world.candidates(run) == []
+    assert set(world.runs._site_domains(run) or []) == {FEED_SITE, QUIET_SITE}
+    assert not run_admits(run)(REDIRECTED) and run_admits(run)(FEED_SITE)
+
+
+def test_a_feed_whose_request_ends_on_an_excluded_site_gives_this_owner_nothing(settings: Settings) -> None:
+    world = _world(settings)
+    _catalogue(world)
+    world.web.pages[FEED_URL] = replace(
+        answer(FEED_URL, rss(timedelta(hours=1), timedelta(hours=5)), media="application/rss+xml"),
+        final_url=f"https://{REDIRECTED}/rss.xml",
+    )
+    world.catalog.exclude_site(world.owner, RUN_SLUG, REDIRECTED, niche=False, actor="test")
+
+    world.turn()
+
+    assert FEED_URL in [url for url, _kind, _run in world.web.calls]
+    assert world.candidates(world.run()) == []
+
+
+def test_the_catalogue_never_asks_a_feed_on_an_excluded_site(settings: Settings) -> None:
+    world = tc._world(settings)
+    tc._quiet(world)
+    elsewhere = f"https://feeds.{REDIRECTED}/builder.xml"
+    stamp = tc.NOW.isoformat()
+    with world.service.db.lock:
+        world.service.db.conn.execute(
+            "INSERT INTO owner_sources(account_id, topic_slug, url, host, kind, state, origin, feed_url, feed_kind, feed_status, "
+            "next_check_at, added_at, added_by, updated_at) VALUES(?, ?, ?, ?, 'catalog', 'active', 'owner', ?, 'alternate', 'ok', ?, ?, 'test', ?)",
+            (world.owner, tc.SLUG, f"https://{tc.BUILDER}/", tc.BUILDER, elsewhere, stamp, stamp, stamp),
+        )
+        world.service.db.conn.commit()
+    world.desk.exclude_site(world.owner, tc.SLUG, REDIRECTED, niche=False, actor="moderator:test")
+
+    assert world.step(world.by_host(tc.BUILDER)) == cat.STATE_PROBING
+
+    assert elsewhere not in world.fetcher.urls()
+    # Its own site is looked at for another feed: the typical paths.
+    assert world.by_host(tc.BUILDER).feed_url == f"https://{tc.BUILDER}/rss"
