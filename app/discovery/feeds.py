@@ -9,9 +9,11 @@ with every DTD refused: a DOCTYPE -- and with it every entity, an external DTD,
 a billion laughs, a quadratic blowup -- refuses the feed before anything of it
 is read as an entry. Element by element: an entry is read when it ends and is
 then taken out of the tree, so a feed of ten megabytes is never ten megabytes
-of objects; at most `MAX_ELEMENTS` elements and `MAX_ENTRIES_READ` entries are
-read -- a feed of millions of empty tags is a memory bomb a byte limit does
-not see -- and of the entries read the `FEED_ENTRIES` (50) newest stay.
+of objects; at most `MAX_ELEMENTS` elements, `MAX_ATTRIBUTES` attributes and
+`MAX_ENTRIES_READ` entries are read -- a feed of millions of empty tags is a
+memory bomb a byte limit does not see -- a tag crowded with attributes is
+refused before the parse (`crowded_tag`), and of the entries read the
+`FEED_ENTRIES` (50) newest stay.
 
 **RSS 2.0, Atom 1.0, RDF (RSS 1.0)**, told by the root and read by local
 names, whatever the namespace prefixes. The address of an entry is its
@@ -65,6 +67,7 @@ import hashlib
 import heapq
 import html
 import io
+import re
 import string
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -111,6 +114,18 @@ FEED_ENTRIES = 50
 # a few thousand entries with their full texts; past these it is something else.
 MAX_ELEMENTS = 100_000
 MAX_ENTRIES_READ = 5_000
+# The attributes of one start tag. expat collects all of them, and the parser
+# builds a list and a dict of them -- keeping each name in a cache of its own
+# -- before the element is handed over: ten mebibytes of ` aN=""` on one
+# element are a quarter of a gigabyte (red team G-S2, N-6). A body with a tag
+# that could carry more is refused before it is parsed (`crowded_tag`); no
+# feed or sitemap puts a hundredth of that on an element.
+MAX_TAG_ATTRIBUTES = 4096
+# The attributes of a whole body: an entry's elements are kept until it ends,
+# and the parser's cache keeps every name it saw -- past this many it is read
+# no further, as past `MAX_ELEMENTS`. Fifty thousand is ten an entry of the
+# most entries a feed is read for.
+MAX_ATTRIBUTES = 50_000
 # How often a feed is asked (`04-retrieval.md`, «Параметры»: `feeds.poll_interval_minutes`).
 POLL_INTERVAL = timedelta(minutes=120)
 _TITLE_CHARS = 400
@@ -382,6 +397,26 @@ def _format(root: Element) -> str:
     raise FeedError(REASON_NOT_A_FEED)
 
 
+# An attribute takes five bytes at least (` a=""`), so a start tag that could
+# carry `MAX_TAG_ATTRIBUTES` is a run at least that long from its `<` to the
+# next one -- `<!` (a comment, CDATA), `<?` and `</` are no start tags.
+_CROWDED_RUN = re.compile(rb"<[^<!?/][^<]{%d,}" % (5 * MAX_TAG_ATTRIBUTES - 1))
+
+
+def crowded_tag(body: bytes) -> bool:
+    """Whether a start tag of `body` could carry `MAX_TAG_ATTRIBUTES` attributes -- one linear scan, before any parse.
+
+    No `<` is ever inside a tag (XML 1.0: a name, an attribute value), so a
+    tag lies between its `<` and the next one: only a run long enough to hold
+    that many attributes is looked at, and its `=` -- the one character every
+    attribute has -- are counted in C. A `>` inside a quoted value, which
+    walks around a scan that stops at the first `>`, changes nothing here; a
+    long text after a tag counts its own `=`, and no text has thousands.
+    """
+
+    return any(body.count(b"=", run.start(), run.end()) >= MAX_TAG_ATTRIBUTES for run in _CROWDED_RUN.finditer(body))
+
+
 _LEVEL_S = "S"
 _GATE_Q8 = "Q8"
 
@@ -407,9 +442,13 @@ def parse_feed(
 ) -> ParsedFeed:
     """The newest entries of a feed's body that level S and gate Q8 admit -- or `FeedError`.
 
-    `defusedxml` with every DTD refused; one entry in memory at a time.
+    `defusedxml` with every DTD refused; one entry in memory at a time; a tag
+    crowded with attributes refused before the parse, and the attributes of
+    the whole body counted as they come (`MAX_TAG_ATTRIBUTES`, `MAX_ATTRIBUTES`).
     """
 
+    if crowded_tag(body):
+        raise FeedError(REASON_XML_REFUSED)
     moment = now or utc_now_naive()
     kept: list[tuple[tuple[int, datetime, int], int, ParsedEntry]] = []
     seen: set[str] = set()
@@ -417,13 +456,14 @@ def parse_feed(
     stack: list[Element] = []
     kind: str | None = None
     title: str | None = None
-    elements = read = dropped = 0
+    elements = attributes = read = dropped = 0
     truncated = False
     try:
         for event, element in SafeElementTree.iterparse(io.BytesIO(body), events=("start", "end"), forbid_dtd=True):
             if event == "start":
                 elements += 1
-                if elements > MAX_ELEMENTS:
+                attributes += len(element.attrib)
+                if elements > MAX_ELEMENTS or attributes > MAX_ATTRIBUTES:
                     truncated = True
                     break
                 if kind is None:

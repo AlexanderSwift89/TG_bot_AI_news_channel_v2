@@ -125,7 +125,7 @@ from app.budget import BUDGET_FX_SETTING_KEY, BudgetExhausted, parse_fx, to_rub
 from app.discovery import journal, limits, modes
 from app.discovery.brief import NICHE_SLUG, BriefVersion, normalize_domain
 from app.discovery.extract import decode_page, parse_date
-from app.discovery.feeds import FeedError, parse_feed
+from app.discovery.feeds import MAX_ATTRIBUTES, FeedError, crowded_tag, parse_feed
 from app.discovery.fetcher import (
     ADDRESS_REASONS,
     KIND_FEED,
@@ -755,22 +755,27 @@ def read_sitemap(body: bytes, *, now: datetime) -> SitemapView:
     news one by a count of the `<news>` elements open around it, not by a look
     up the stack; an element is let go of by its parent when it ends, so
     nothing is ever looked for among siblings left behind; deeper than
-    `_SITEMAP_DEPTH` is no sitemap (`xml_malformed`).
+    `_SITEMAP_DEPTH` is no sitemap (`xml_malformed`). Attributes are bounded
+    as a feed's are (N-6): a tag crowded with them is refused before the
+    parse (`xml_refused`), and past `MAX_ATTRIBUTES` the body is read no further.
     """
 
+    if crowded_tag(body):
+        raise SitemapError("xml_refused")
     stack: list[Element] = []
     kind: str | None = None
     articles = 0
     newest: datetime | None = None
     children: list[str] = []
-    elements = 0
+    elements = attributes = 0
     news = 0
     try:
         for event, element in SafeElementTree.iterparse(io.BytesIO(body), events=("start", "end"), forbid_dtd=True):
             name = _local(element.tag)
             if event == "start":
                 elements += 1
-                if elements > _SITEMAP_ELEMENTS:
+                attributes += len(element.attrib)
+                if elements > _SITEMAP_ELEMENTS or attributes > MAX_ATTRIBUTES:
                     break
                 if kind is None:
                     kind = name
