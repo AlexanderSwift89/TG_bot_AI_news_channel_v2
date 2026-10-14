@@ -1318,7 +1318,10 @@ class QueryPlanner:
             raise PlanRefused(REFUSED_NOT_ALLOWED)
         if brief_version is not None and brief_version != basis.version:
             raise PlanRefused(REFUSED_STALE_VERSION)
-        niche = None if topic_slug == NICHE_SLUG else self.service.briefs.query_basis(account, NICHE_SLUG)
+        # A niche the gates of its own plan sent back to the administrator still
+        # gives a topic its places, languages and exclusions (`last_allowed`):
+        # the topic's search must not go national meanwhile.
+        niche = None if topic_slug == NICHE_SLUG else self.service.briefs.last_allowed(account, NICHE_SLUG)
         view = topic_view(basis, niche, site_domains=site_domains, policy_version=self.catalogue.version)
         gates = QueryGates(load_index(self.service.db, self.catalogue), self.catalogue)
         built = self._model_answer(
