@@ -64,7 +64,7 @@ import json
 import logging
 import sqlite3
 import zlib
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -106,6 +106,12 @@ TEXT_MAX_CHARS = 200_000
 _UTF8_MAX = 4
 # The most a cached feed inflates to: fifty entries are a few hundred kilobytes.
 _FEED_CACHE_BYTES = 8 * 1024 * 1024
+
+# How much of the file a scan reads under one hold of its lock (`drop_site`):
+# rows of the candidates, the log and `robots.txt` -- and cached feeds, each
+# up to `_FEED_CACHE_BYTES` once inflated, which is done with the lock free.
+SCAN_ROWS = 500
+SCAN_FEEDS = 16
 
 # The states of a run, in the main database, under which its pool may be read.
 POOL_STATES = ("ready", "partial")
@@ -760,7 +766,7 @@ class DiscoveryStore:
                 self._give_back()
         return counts
 
-    def drop_site(self, matches: Callable[[str], bool]) -> dict[str, int]:
+    def drop_site(self, matches: Callable[[str], bool], *, dry_run: bool = False) -> dict[str, int]:
         """A publisher's refusal (R-D7 item 8, `/bot`): nothing of its site is kept. Rows by table.
 
         `matches` says whether an address is the site's
@@ -773,22 +779,37 @@ class DiscoveryStore:
         through today's level S; the site's `robots.txt` goes. What stays is
         what a page level S refused leaves: the hash in `fetch_log` (gate Q6).
         The space is given back at once, the log included.
+
+        The file is read a portion at a time (`_portions`) and matched -- the
+        cached feeds inflated -- with the lock released, and only the deletes
+        hold it, in one transaction: a refusal never holds the file for the
+        whole scan while the job's fetches and the owners' reads wait (G-S2,
+        finding A-9). A row written between the scan and the deletes is the
+        job's second drop's (`DiscoveryJob.request_site_drop`). `dry_run`
+        counts what would go and changes nothing.
         """
 
-        with self.lock:
-            candidates = [
-                (int(row["id"]), str(row["url_sha256"]))
-                for row in self._conn.execute("SELECT id, url, url_sha256 FROM candidates").fetchall()
-                if matches(str(row["url"]))
-            ]
-            logged = {
-                str(row["url_sha256"])
-                for row in self._conn.execute("SELECT DISTINCT url_sha256, url FROM fetch_log WHERE url IS NOT NULL").fetchall()
-                if matches(str(row["url"]))
-            }
-            texts = {digest for _id, digest in candidates} | logged
-            feeds: set[str] = set()
-            for row in self._conn.execute("SELECT url_sha256, body FROM feed_cache WHERE body IS NOT NULL").fetchall():
+        candidates: list[int] = []
+        texts: set[str] = set()
+        for rows in self._portions("SELECT id, url, url_sha256 FROM candidates WHERE id > ? ORDER BY id LIMIT ?", -1, "id"):
+            for row in rows:
+                if matches(str(row["url"])):
+                    candidates.append(int(row["id"]))
+                    texts.add(str(row["url_sha256"]))
+        logged: set[str] = set()
+        for rows in self._portions(
+            "SELECT id, url_sha256, url FROM fetch_log WHERE url IS NOT NULL AND id > ? ORDER BY id LIMIT ?", -1, "id"
+        ):
+            logged.update(str(row["url_sha256"]) for row in rows if matches(str(row["url"])))
+        texts |= logged
+        feeds: set[str] = set()
+        for rows in self._portions(
+            "SELECT url_sha256, body FROM feed_cache WHERE body IS NOT NULL AND url_sha256 > ? ORDER BY url_sha256 LIMIT ?",
+            "",
+            "url_sha256",
+            size=SCAN_FEEDS,
+        ):
+            for row in rows:
                 held = _inflate_json(bytes(row["body"]))
                 entries = held.get("entries") if isinstance(held, dict) else None
                 hits = [
@@ -803,14 +824,24 @@ class DiscoveryStore:
                     kept = entry.get("text")
                     if isinstance(kept, list) and kept and isinstance(kept[0], str):
                         texts.add(kept[0])
-            origins = [
-                str(row["origin"])
-                for row in self._conn.execute("SELECT origin FROM robots_cache").fetchall()
-                if matches(str(row["origin"]) + "/")
-            ]
+        origins: list[str] = []
+        for rows in self._portions("SELECT origin FROM robots_cache WHERE origin > ? ORDER BY origin LIMIT ?", "", "origin"):
+            origins.extend(str(row["origin"]) for row in rows if matches(str(row["origin"]) + "/"))
+        if dry_run:
+            with self.lock:
+                return {
+                    "texts": self._tally("SELECT COUNT(*) FROM texts WHERE url_sha256 IN ({})", sorted(texts)),
+                    "candidates": self._tally("SELECT COUNT(*) FROM candidates WHERE id IN ({})", candidates),
+                    "feed_cache": self._tally("SELECT COUNT(*) FROM feed_cache WHERE url_sha256 IN ({})", sorted(feeds | logged)),
+                    "robots_cache": self._tally("SELECT COUNT(*) FROM robots_cache WHERE origin IN ({})", origins),
+                    "fetch_log": self._tally(
+                        "SELECT COUNT(*) FROM fetch_log WHERE url IS NOT NULL AND url_sha256 IN ({})", sorted(logged)
+                    ),
+                }
+        with self.lock:
             counts = {
                 "texts": self._each("DELETE FROM texts WHERE url_sha256 IN ({})", sorted(texts)),
-                "candidates": self._each("DELETE FROM candidates WHERE id IN ({})", [row_id for row_id, _digest in candidates]),
+                "candidates": self._each("DELETE FROM candidates WHERE id IN ({})", candidates),
                 "feed_cache": self._each("DELETE FROM feed_cache WHERE url_sha256 IN ({})", sorted(feeds | logged)),
                 "robots_cache": self._each("DELETE FROM robots_cache WHERE origin IN ({})", origins),
                 "fetch_log": self._each("UPDATE fetch_log SET url = NULL WHERE url IS NOT NULL AND url_sha256 IN ({})", sorted(logged)),
@@ -820,6 +851,24 @@ class DiscoveryStore:
                 self._give_back()
         return counts
 
+    def _portions(self, sql: str, start: Any, key: str, *, size: int | None = None) -> Iterator[list[sqlite3.Row]]:
+        """The rows of a keyset query (`... WHERE <key> > ? ORDER BY <key> LIMIT ?`), `size` at a time (`SCAN_ROWS`).
+
+        The lock is taken for each portion alone: what the caller does with a
+        portion -- match it, inflate it -- runs with the file free.
+        """
+
+        size = size or SCAN_ROWS
+        after = start
+        while True:
+            with self.lock:
+                rows = self._conn.execute(sql, (after, size)).fetchall()
+            if rows:
+                yield rows
+            if len(rows) < size:
+                return
+            after = rows[-1][key]
+
     def _each(self, sql: str, values: Sequence[Any]) -> int:
         """Under the lock: `sql` over `values`, a few hundred at a time (the limit of SQLite's parameters). Rows touched."""
 
@@ -828,6 +877,15 @@ class DiscoveryStore:
             chunk = values[start : start + 500]
             touched += int(self._conn.execute(sql.format(", ".join("?" for _ in chunk)), tuple(chunk)).rowcount or 0)
         return touched
+
+    def _tally(self, sql: str, values: Sequence[Any]) -> int:
+        """Under the lock: the count of a `SELECT COUNT(*)` over `values`, a few hundred at a time."""
+
+        counted = 0
+        for start in range(0, len(values), 500):
+            chunk = values[start : start + 500]
+            counted += int(self._conn.execute(sql.format(", ".join("?" for _ in chunk)), tuple(chunk)).fetchone()[0])
+        return counted
 
     # --- the feeds (step 2.5) ---------------------------------------------------------------
 

@@ -21,8 +21,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.config import Settings
+from app.db import lock_state
 from app.discovery import catalog as cat
 from app.discovery import publishers
+from app.discovery import store as store_module
 from app.discovery.policy.index import load_index
 from app.discovery.policy.source_level import admit_url
 from app.discovery.store import PoolEntry, url_digest
@@ -160,6 +162,52 @@ def test_every_catalogue_lets_the_site_go(service: AINewsService) -> None:
         (f"news.{SITE}", "refused", "excluded_address"),
         (OTHER, "no_feed", None),
     ] * 2
+
+
+def test_a_refusal_reads_the_file_a_portion_at_a_time_and_never_matches_under_its_lock(
+    service: AINewsService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """G-S2, finding A-9: the refusal held the search file's lock over a scan of every candidate, every row of
+    the log and every cached feed inflated -- the job's fetches and the owners' reads waited. The scan reads a
+    portion at a time; matching and inflating run with the lock free, and only the deletes hold it."""
+
+    store = _store(service)
+    monkeypatch.setattr(store_module, "SCAN_ROWS", 2)
+    monkeypatch.setattr(store_module, "SCAN_FEEDS", 1)
+    mine = [_keep(service, f"https://{SITE}/news/{number}", run=f"run-{number}") for number in range(5)]
+    theirs = [_keep(service, f"https://{OTHER}/news/{number}", run=f"other-{number}") for number in range(3)]
+    for number in range(3):
+        store.put_feed(
+            url_digest(f"https://feeds{number}.example.test/rss"), etag=None, last_modified=None, title="Лента",
+            entries=[{"url": f"https://{SITE if number == 1 else OTHER}/feed/{number}", "title": "Запись"}],
+            body_sha256=str(number) * 64, http_status=200, polled_at=NOW,
+        )
+    held: list[int] = []
+    _value, _kind, site = publishers.site_matcher(SITE)
+    inflate = store_module._inflate_json
+
+    def watched_match(url: str) -> bool:
+        held.append(getattr(lock_state, "store_holds", 0))
+        return site(url)
+
+    def watched_inflate(body: bytes):
+        held.append(getattr(lock_state, "store_holds", 0))
+        return inflate(body)
+
+    monkeypatch.setattr(store_module, "_inflate_json", watched_inflate)
+
+    # Asked first as a dry run: the counts, and nothing changes.
+    preview = store.drop_site(watched_match, dry_run=True)
+    assert preview == {"texts": 5, "candidates": 5, "feed_cache": 1, "robots_cache": 0, "fetch_log": 5}
+    assert _count(service, "SELECT COUNT(*) FROM candidates") == 8
+
+    dropped = store.drop_site(watched_match)
+
+    assert dropped == {"texts": 5, "candidates": 5, "feed_cache": 1, "robots_cache": 0, "fetch_log": 5}
+    assert held and set(held) == {0}
+    assert all(_count(service, "SELECT COUNT(*) FROM texts WHERE url_sha256 = ?", digest) == 0 for digest in mine)
+    assert all(_count(service, "SELECT COUNT(*) FROM texts WHERE url_sha256 = ?", digest) == 1 for digest in theirs)
+    assert _count(service, "SELECT COUNT(*) FROM candidates") == 3 and _count(service, "SELECT COUNT(*) FROM feed_cache") == 2
 
 
 def test_the_job_drops_the_site_again_at_its_next_turn(service: AINewsService) -> None:
