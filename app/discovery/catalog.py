@@ -716,6 +716,10 @@ def _absolute(text: str | None) -> str | None:
 
 # A sitemap holds at most 50 000 addresses (sitemaps.org); a few elements each.
 _SITEMAP_ELEMENTS = 250_000
+# How deep its elements nest: `urlset > url > news > publication > name` is
+# five. A body nested deeper is no sitemap, and each level is an element held
+# open until its end.
+_SITEMAP_DEPTH = 32
 
 
 class SitemapError(Exception):
@@ -746,6 +750,12 @@ def read_sitemap(body: bytes, *, now: datetime) -> SitemapView:
     A news sitemap is the articles with a `<news:publication_date>` and the
     newest of those dates; an index, the sitemaps it names that look like news
     ones (`news` in their address), five at most.
+
+    Linear in the body, whatever its shape (red team G-S2, N-1): a date is a
+    news one by a count of the `<news>` elements open around it, not by a look
+    up the stack; an element is let go of by its parent when it ends, so
+    nothing is ever looked for among siblings left behind; deeper than
+    `_SITEMAP_DEPTH` is no sitemap (`xml_malformed`).
     """
 
     stack: list[Element] = []
@@ -754,21 +764,28 @@ def read_sitemap(body: bytes, *, now: datetime) -> SitemapView:
     newest: datetime | None = None
     children: list[str] = []
     elements = 0
+    news = 0
     try:
         for event, element in SafeElementTree.iterparse(io.BytesIO(body), events=("start", "end"), forbid_dtd=True):
+            name = _local(element.tag)
             if event == "start":
                 elements += 1
                 if elements > _SITEMAP_ELEMENTS:
                     break
                 if kind is None:
-                    kind = _local(element.tag)
+                    kind = name
                     if kind not in ("urlset", "sitemapindex"):
                         raise SitemapError("not_a_sitemap")
+                if len(stack) >= _SITEMAP_DEPTH:
+                    raise SitemapError("xml_malformed")
+                if name == "news":
+                    news += 1
                 stack.append(element)
                 continue
             stack.pop()
-            name = _local(element.tag)
-            if name == "publication_date" and any(_local(parent.tag) == "news" for parent in stack):
+            if name == "news":
+                news -= 1
+            elif name == "publication_date" and news:
                 found = parse_date((element.text or "").strip(), "sitemap", now=now)
                 if found is not None:
                     articles += 1
@@ -777,12 +794,14 @@ def read_sitemap(body: bytes, *, now: datetime) -> SitemapView:
                 address = _absolute(element.text)
                 if address is not None and "news" in address.lower() and address not in children and len(children) < 5:
                     children.append(address)
-            if name in ("url", "sitemap") and stack:
-                # Read and done with: out of the tree, so a long sitemap is not a long tree.
-                try:
-                    stack[-1].remove(element)
-                except ValueError:
-                    pass
+            # Read and done with: its parent lets go of it -- and of whatever
+            # else it holds, the elements the parser built ahead of their events
+            # among them, which are read from the events and not from the tree --
+            # so a long or a wide sitemap is never a long tree, and nothing is
+            # looked for among siblings left behind. A parent's own text goes
+            # with them: an address and a date are leaves, read at their end.
+            if stack:
+                stack[-1].clear()
     except DefusedXmlException:
         raise SitemapError("xml_refused") from None
     except (ParseError, ValueError, UnicodeError):
