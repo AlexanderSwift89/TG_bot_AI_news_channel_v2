@@ -174,7 +174,7 @@ console.log(JSON.stringify({
         ANSWER=window_answer(data),
     )
     assert out["progress"] is False and out["label"] == ""
-    assert out["summary"][0] == 'sourceCatalog.wait.not_configured {"limit":2}'
+    assert out["summary"][:2] == ["sourceCatalog.testMode", 'sourceCatalog.wait.not_configured {"limit":2}']
     assert out["timers"] == 0
 
 
@@ -191,7 +191,7 @@ console.log(JSON.stringify({
         ANSWER=window_answer(data),
     )
     assert out["progress"] is False
-    assert out["summary"][0].startswith("sourceCatalog.ready")
+    assert out["summary"][1].startswith("sourceCatalog.ready")
     assert out["timers"] == [30000]
 
 

@@ -19,9 +19,10 @@ from app.config import Settings
 from app.content_generation import digest_headline, generated_by_label
 from app.dedup import source_link_language
 from app.discovery.brief import STATE_ACTIVE, BriefVersion, held_for_review
+from app.discovery.catalog import ERROR_SITE_EXCLUDED, CatalogSource, CatalogView
 from app.discovery.catalog import MAX_EXCLUDED as CATALOG_MAX_EXCLUDED
 from app.discovery.catalog import MAX_SOURCES as CATALOG_MAX_SOURCES
-from app.discovery.catalog import CatalogSource, CatalogView
+from app.discovery.catalog import STATE_REFUSED as CATALOG_STATE_REFUSED
 from app.discovery.disputes import Dispute, overturn_allowed
 from app.discovery.policy import decisions as journal
 from app.discovery.policy.catalogue import CATALOGUE, TIER_RESTRICTED, Catalogue
@@ -951,8 +952,12 @@ def owner_label(service: AINewsService, account_id: str | None) -> dict[str, str
     }
 
 
-def catalog_source_view(source: CatalogSource) -> dict[str, object]:
+def catalog_source_view(source: CatalogSource, *, publisher_refused: bool = False) -> dict[str, object]:
     """A row of a topic's catalogue, or an excluded site, as the window reads it (step 2.10).
+
+    `refusal` -- why a source is out beyond its `error`: `owner` for a site the
+    owner excluded, `publisher` for one whose publisher refused; the window
+    gives each its own chip, not «Не прошёл проверку».
 
     `title`, the feed's address and the source's own are strings of the open
     web: the window prints them as text (`tests/test_frontend_gates.py`).
@@ -968,6 +973,9 @@ def catalog_source_view(source: CatalogSource) -> dict[str, object]:
             "status": source.feed_status,
             "last_entry_at": source.feed_last_entry_at,
         }
+    refusal = None
+    if source.state == CATALOG_STATE_REFUSED:
+        refusal = "publisher" if publisher_refused else "owner" if source.error == ERROR_SITE_EXCLUDED else None
     return {
         "id": source.id,
         "url": source.url,
@@ -982,6 +990,7 @@ def catalog_source_view(source: CatalogSource) -> dict[str, object]:
         "language": source.language,
         "feed": feed,
         "error": source.error,
+        "refusal": refusal,
         "checked_at": source.checked_at,
         "next_check_at": source.next_check_at,
         "added_at": source.added_at,
@@ -1014,7 +1023,7 @@ def catalog_view(view: CatalogView) -> dict[str, object]:
             "found": build.found,
             "done_at": build.done_at,
         },
-        "sources": [catalog_source_view(source) for source in view.sources],
+        "sources": [catalog_source_view(source, publisher_refused=source.id in view.publisher_refused) for source in view.sources],
         "excluded": [catalog_source_view(source) for source in view.excluded],
         "limits": {
             "sources": {"counted": view.counted, "limit": CATALOG_MAX_SOURCES},

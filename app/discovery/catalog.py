@@ -153,6 +153,7 @@ from app.discovery.paid import discovery_billing
 from app.discovery.planner import MAX_SIZE as PLAN_MAX_QUERIES
 from app.discovery.planner import PLAN_MAX_TOKENS, WORDSTAT_PER_VERSION, PlanRefused, QueryPlanner
 from app.discovery.policy.index import PolicyIndex, host_key, load_index
+from app.discovery.policy.manual_sites import PUBLISHER_REFUSAL, load_manual_sites
 from app.discovery.policy.material_level import MaterialGate
 from app.discovery.policy.source_level import admit_url
 from app.discovery.search_client import (
@@ -508,6 +509,9 @@ class CatalogView:
     # in force back to the administrator (`07` §1.2): the window says that, not
     # «ждёт одобрения или проверки».
     held: bool = False
+    # The sources out of the catalogue because their publisher refused
+    # (`app/discovery/publishers.py`): «Издатель отказался», by their ids.
+    publisher_refused: frozenset[int] = frozenset()
 
     @property
     def counted(self) -> int:
@@ -1231,7 +1235,17 @@ class CatalogDesk:
             additions_limit=int(limits.load_limits(self.db).cap(limits.KIND_CATALOG_ADD, limits.MODE_ALL) or 0),
             rebuild=self.rebuild_offer(owner, slug),
             held=basis is None and self.service.briefs.held(owner, slug) is not None,
+            publisher_refused=self._publisher_refused(sources),
         )
+
+    def _publisher_refused(self, sources: Sequence[CatalogSource]) -> frozenset[int]:
+        """The sources level S refused that sit on a site its publisher asked to be left out of."""
+
+        refused = [source for source in sources if source.state == STATE_REFUSED and source.error == "excluded_address"]
+        if not refused:
+            return frozenset()
+        refusals = load_manual_sites(self.db, entry_name=PUBLISHER_REFUSAL)
+        return frozenset(source.id for source in refused if refusals.excludes(source.url))
 
     # --- the owner's actions -------------------------------------------------------------------
 

@@ -10049,9 +10049,15 @@ const CATALOG_ADDRESS_ERRORS = new Set([
   "scheme_not_allowed", "bad_url", "credentials_in_url", "port_not_allowed",
 ]);
 // Why the search of a build waits (`BuildRecord.note`), in the window's words;
-// any other code is `other`.
+// any other code is `other`. The payer's limits are told apart -- the
+// platform's day in test mode, the desk's month in live -- and a missing dollar
+// rate is no spent limit: «временно недоступно» (G-S2, decision 7). `budget`,
+// written before the notes told them apart, reads by the desk's mode.
 const CATALOG_WAIT_NOTES = {
   budget: "budget",
+  platform_limit: "platform_limit",
+  month_limit: "month_limit",
+  fx_missing: "fx_missing",
   search_limit: "search_limit",
   build_limit: "build_limit",
   not_configured: "not_configured",
@@ -10223,6 +10229,7 @@ function catalogOutText(source) {
   if (source.state === "rejected") return t("sourceCatalog.outRejected");
   if (source.state === "superseded") return t("sourceCatalog.outSuperseded");
   if (source.state === "unreachable") return t("sourceCatalog.outUnreachable");
+  if (source.refusal === "publisher") return t("sourceCatalog.outPublisher");
   const error = String(source.error || "");
   if (error === "site_excluded") return t("sourceCatalog.outSiteExcluded");
   if (error === "not_official") return t("sourceCatalog.outNotOfficial");
@@ -10232,8 +10239,9 @@ function catalogOutText(source) {
   return t("sourceCatalog.outOther");
 }
 
-function catalogWaitText(note, limits) {
-  const key = CATALOG_WAIT_NOTES[note] || "other";
+function catalogWaitText(note, limits, mode) {
+  let key = CATALOG_WAIT_NOTES[note] || "other";
+  if (key === "budget") key = mode === "live" ? "month_limit" : "platform_limit";
   const builds = (limits && limits.rebuilds) || {};
   return t(`sourceCatalog.wait.${key}`, { limit: builds.limit });
 }
@@ -10246,6 +10254,9 @@ function catalogSummaryLines(context) {
   const limits = catalog.limits || {};
   const counts = catalogCounts(catalog);
   const lines = [];
+  // Until `live` the issues are made as before: the catalogue and its exclusions
+  // act on the selection shown for comparison, never on an issue (G-S2 P-5).
+  if (context.mode === "shadow") lines.push([t("sourceCatalog.testMode"), true]);
   if (catalog.state === "none") {
     lines.push([t(catalog.allowed ? "sourceCatalog.noneOff" : "sourceCatalog.noneNotAllowed"), true]);
   } else {
@@ -10253,7 +10264,7 @@ function catalogSummaryLines(context) {
     else if (!catalog.allowed) lines.push([t("sourceCatalog.notAllowed"), true]);
     if (catalog.state === "building" || catalog.state === "waiting") {
       if (!build) lines.push([t("sourceCatalog.stageStarting"), false]);
-      else if (build.search === "due" && build.note) lines.push([catalogWaitText(build.note, limits), true]);
+      else if (build.search === "due" && build.note) lines.push([catalogWaitText(build.note, limits, context.mode), true]);
       else if (build.search === "due") lines.push([t("sourceCatalog.stageSearchDue"), false]);
       else if (build.search === "sent") {
         lines.push([t("sourceCatalog.stageSearchSent", { date: formatPlanStamp(build.searched_at) }), false]);
@@ -10313,9 +10324,14 @@ function catalogLink(url) {
   return link;
 }
 
-function catalogChip(state) {
-  const tone = CATALOG_STATE_TONES[state] || "";
-  return discoveryNode("span", `md-chip md-chip--assist${tone ? ` ${tone}` : ""}`, t(`sourceCatalog.state.${state}`));
+// A source the owner excluded or whose publisher refused is no failed check:
+// its own chip, its own line (G-S2, decision 6).
+const CATALOG_REFUSAL_CHIPS = { owner: "sourceCatalog.chip.ownerExcluded", publisher: "sourceCatalog.chip.publisherRefused" };
+
+function catalogChip(source) {
+  const tone = CATALOG_STATE_TONES[source.state] || "";
+  const key = CATALOG_REFUSAL_CHIPS[source.refusal] || `sourceCatalog.state.${source.state}`;
+  return discoveryNode("span", `md-chip md-chip--assist${tone ? ` ${tone}` : ""}`, t(key));
 }
 
 // A text button of a row, named with its item for a screen reader; its key
@@ -10332,7 +10348,7 @@ function catalogSourceRow(context, source, inCatalog) {
   const row = discoveryNode("div", "discovery-item catalog-item");
   const head = discoveryNode("div", "discovery-item__head");
   head.appendChild(discoveryNode("p", "discovery-item__title", name));
-  if (CATALOG_STATES.includes(source.state)) head.appendChild(catalogChip(source.state));
+  if (CATALOG_STATES.includes(source.state)) head.appendChild(catalogChip(source));
   row.appendChild(head);
   const address = discoveryNode("p", "discovery-item__meta");
   address.appendChild(catalogLink(source.url));

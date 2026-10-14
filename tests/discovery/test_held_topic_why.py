@@ -200,6 +200,6 @@ def test_the_catalogue_window_of_a_held_topic_waits_for_the_administrator_not_fo
         + "console.log(JSON.stringify({ summary: texts(catalogSummary) }));\n",
         ANSWER=answer(data),
     )
-    assert out["summary"][0] == "sourceCatalog.held"
+    assert out["summary"][:2] == ["sourceCatalog.testMode", "sourceCatalog.held"]
     assert any(line.startswith("sourceCatalog.wait.held") for line in out["summary"]), out["summary"]
     assert not any(line.startswith(("sourceCatalog.notAllowed", "sourceCatalog.wait.other")) for line in out["summary"])

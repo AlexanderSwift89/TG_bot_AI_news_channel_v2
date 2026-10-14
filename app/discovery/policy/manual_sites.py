@@ -34,8 +34,10 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from app.db import Database
 
 # The register of the administrator's own rows, a publisher's refusal among
-# them (`app/discovery/publishers.py`, `MANUAL`).
+# them (`app/discovery/publishers.py`, `MANUAL`), and the name a refusal's row
+# carries there: the catalogue window says «Издатель отказался» for its sources.
 MANUAL_REGISTER = "manual"
+PUBLISHER_REFUSAL = "publisher_refusal"
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,14 +65,16 @@ class ManualSites:
         return [item for item in items if not self.excludes(item.url)]
 
 
-def load_manual_sites(db: Database) -> ManualSites:
-    """The manual register's domains and URL prefixes in force, read under `db.lock` in one go."""
+def load_manual_sites(db: Database, *, entry_name: str | None = None) -> ManualSites:
+    """The manual register's domains and URL prefixes in force -- or only its rows of `entry_name` -- read under `db.lock`."""
 
+    query = "SELECT address, kind FROM policy_denylist WHERE status = 'active' AND register = ? AND kind IN (?, ?)"
+    params: list[str] = [MANUAL_REGISTER, DOMAIN, URL_PREFIX]
+    if entry_name is not None:
+        query += " AND entry_name = ?"
+        params.append(entry_name)
     with db.lock:
-        rows = db.conn.execute(
-            "SELECT address, kind FROM policy_denylist WHERE status = 'active' AND register = ? AND kind IN (?, ?)",
-            (MANUAL_REGISTER, DOMAIN, URL_PREFIX),
-        ).fetchall()
+        rows = db.conn.execute(query, tuple(params)).fetchall()
     domains = {str(row["address"]): MANUAL_REGISTER for row in rows if row["kind"] == DOMAIN}
     prefixes = tuple(sorted((str(row["address"]), MANUAL_REGISTER) for row in rows if row["kind"] == URL_PREFIX))
     return ManualSites(
