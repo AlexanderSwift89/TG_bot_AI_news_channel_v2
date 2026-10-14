@@ -1689,6 +1689,16 @@ class DayRuns:
         pending = pending[:PAGES_PER_SLICE]
         if not pending:
             return False
+        # A page is fetched only for a thread of extraction that is free: one
+        # fetched for none would wait deferred, its body thrown away, and be
+        # downloaded again at the next turn -- a row of the journal each time
+        # (G-S2 F-6). The threads an abandoned page holds keep their place
+        # until it finishes (R-D38).
+        idle = extractor.threads.idle()
+        if idle <= 0:
+            report["extraction_busy"] += 1
+            return False
+        pending = pending[:idle]
         permit = self._permit(run)
         jobs: list[tuple[PoolEntry, PageJob]] = []
         settled: list[PoolEntry] = []
