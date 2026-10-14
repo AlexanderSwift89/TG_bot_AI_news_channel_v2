@@ -762,14 +762,22 @@ class DayRuns:
         counts = dict(run.counters.get("batch_ops") or {})
         retries = dict(run.counters.get("batch_retry") or {})
         notes = dict(run.counters.get("batch_codes") or {})
+        units = dict(run.counters.get("batch_units") or {})
+        unsent = dict(run.counters.get("batch_unsent") or {})
         for name, value in list(batches.items()):
             if value != BATCH_SENDING:
                 continue
             left = self._batch_operations(run, name)
             notes[name] = CODE_RECOVERED
+            # The units of the requests never tried go back (A-7): each request
+            # that may leave has its row first, so a unit without a row is one
+            # whose request never left -- giving it back pays for nothing twice.
+            untried = self._give_back_untried(run, name, units.pop(name, None))
             if left:
                 batches[name] = BATCH_SENT
                 counts[name] = int(counts.get(name, 0) or 0) + left
+                if untried:
+                    unsent[name] = untried
                 continue
             retry_at = now if run.cutoff_at is None else min(now, run.cutoff_at - MIN_SEARCH_WINDOW)
             if run.cutoff_at is not None and retry_at < now:
@@ -778,8 +786,51 @@ class DayRuns:
                 batches[name] = BATCH_DUE
                 retries[name] = retry_at.isoformat()
         logger.warning("discovery run %s: a batch its last process was sending is settled by its operations (I-D9)", run.run_id)
-        counters = {**run.counters, "batches": batches, "batch_ops": counts, "batch_retry": retries, "batch_codes": notes}
+        counters = {
+            **run.counters, "batches": batches, "batch_ops": counts, "batch_retry": retries, "batch_codes": notes,
+            "batch_units": units, "batch_unsent": unsent,
+        }
         return self._write(run, now, state=STATE_COLLECTING, counters=counters, code=CODE_RECOVERED)
+
+    def _give_back_untried(self, run: DayRun, name: str, units: Any) -> int:
+        """The units of the day of a batch's requests a stopped process never tried, given back; how many (A-7).
+
+        `units` is what the batch's reservation took (`_note_units`); the rows
+        of the run after the batch's mark are the requests that were tried.
+        """
+
+        if not isinstance(units, Mapping) or not units.get("day"):
+            return 0
+        marks = run.counters.get("batch_from")
+        before = marks.get(name) if isinstance(marks, Mapping) else None
+        with self.db.lock:
+            tried = int(
+                self.db.conn.execute(
+                    "SELECT COUNT(*) FROM discovery_operations WHERE run_id = ? AND purpose = ? AND id > ?",
+                    (run.run_id, PURPOSE_RUN, int(before or 0)),
+                ).fetchone()[0]
+            )
+        untried = max(int(units.get("n") or 0) - tried, 0)
+        if untried:
+            limits.release(
+                self.db,
+                limits.Reservation(
+                    account_id=run.account_id, local_day=str(units["day"]), items=((limits.KIND_SEARCH, limits.MODE_ALL, "", untried),)
+                ),
+                now=self.clock(),
+            )
+        return untried
+
+    def _note_units(self, run_id: str, name: str, reservation: limits.Reservation) -> None:
+        """Kept with the batch's mark before its first request: the units of the day its requests took (A-7)."""
+
+        current = self.run(run_id)
+        if current is None:
+            return
+        taken = sum(n for kind, mode, _topic, n in reservation.items if kind == limits.KIND_SEARCH and mode == limits.MODE_ALL)
+        units = dict(current.counters.get("batch_units") or {})
+        units[name] = {"n": taken, "day": reservation.local_day}
+        self._write(current, self.clock(), counters={**current.counters, "batch_units": units})
 
     def _release(self, run_id: str) -> None:
         self._held.pop(run_id, None)
@@ -954,12 +1005,16 @@ class DayRuns:
         if operations.get("unknown") or operations.get("failed"):
             reasons.append(CODE_LOST_OPERATIONS)
         counted = run.counters.get("batch_ops")
+        unsent = run.counters.get("batch_unsent")
         for name in BATCHES:
             # A batch counted sent without one request of it is one that never went (A-8).
             empty = run.batch(name) == BATCH_SENT and isinstance(counted, Mapping) and not counted.get(name)
             if run.batch(name) in (BATCH_SKIPPED, BATCH_DUE, BATCH_SENDING) or empty:
                 code = self._batch_code(run, name)
                 reasons.append(code or f"{name}_not_sent")
+            elif isinstance(unsent, Mapping) and unsent.get(name):
+                # A restart cut the batch short: what its process never tried did not go (A-7).
+                reasons.append(CODE_RECOVERED)
         if CODE_REGISTERS_STALE in run.codes():
             reasons.append(CODE_REGISTERS_STALE)
         left = {entry.channel for entry in pending if run.pages(entry.channel) < PAGE_BUDGET.get(entry.channel, 0)}
@@ -1186,7 +1241,10 @@ class DayRuns:
                         # next one settles by its operations (`_take`).
                         run = self._mark_sending(run, name, self.clock())
                         marked = True
-                        submissions = self.search_client.submit_deferred(queries, plan.search_scope())
+                        submissions = self.search_client.submit_deferred(
+                            queries, plan.search_scope(),
+                            on_reserved=lambda reservation: self._note_units(run.run_id, name, reservation),
+                        )
                         sent = sum(1 for submission in submissions if submission.outcome == SUBMITTED)
                         operations = sum(1 for submission in submissions if submission.outcome in _LEFT)
                         again = [submission.code for submission in submissions if _again(submission)]

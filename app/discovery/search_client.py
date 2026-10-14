@@ -1504,7 +1504,14 @@ class SearchClient:
 
     # --- the deferred search --------------------------------------------------------------
 
-    def submit_deferred(self, queries: Sequence[SearchQuery], scope: SearchScope, *, gates: QueryGates | None = None) -> list[Submission]:
+    def submit_deferred(
+        self,
+        queries: Sequence[SearchQuery],
+        scope: SearchScope,
+        *,
+        gates: QueryGates | None = None,
+        on_reserved: Callable[[limits.Reservation], None] | None = None,
+    ) -> list[Submission]:
         """Submit a plan's queries in the deferred mode, inside the caller's paid context; what became of each.
 
         Refused as a whole, nothing sent (`SearchRefused` with its code,
@@ -1516,6 +1523,11 @@ class SearchClient:
         and its unit goes back. Every query handed here has one row of the
         journal, written here; a plan of `app/discovery/planner.py` comes as
         `QueryPlan.search_queries()` under `QueryPlan.search_scope()`.
+
+        `on_reserved` is told the reservation before the first request: the
+        caller keeps it with its mark, so that a process stopped half-way
+        leaves the units of the requests it never tried for the next one to
+        give back -- each request that may leave has its row first (A-7).
         """
 
         self._require_configured()
@@ -1549,6 +1561,12 @@ class SearchClient:
                 timezone=self.settings.timezone,
                 now=now,
             )
+            if on_reserved is not None:
+                try:
+                    on_reserved(reservation)
+                except Exception:
+                    limits.release(self.service.db, reservation, now=self.clock())
+                    raise
             stop: str | None = None
             pending = list(zip(passing, _units(reservation), strict=True))
             for position, ((index, query, decision), unit) in enumerate(pending):

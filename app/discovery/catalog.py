@@ -449,10 +449,13 @@ class BuildRecord:
     note: str | None = None
     searched_at: str | None = None
     # While `sending`: the last row of `discovery_operations` before the
-    # search began -- the build's are the topic's rows after it -- and the
-    # local day its unit of `catalog_rebuild` was taken on.
+    # search began -- the build's are the topic's rows after it -- the local
+    # day its unit of `catalog_rebuild` was taken on, and the units of the
+    # owner's 150 its requests took, with their day (A-7).
     sending_from: int | None = None
     unit_day: str | None = None
+    search_units: int | None = None
+    search_day: str | None = None
     # The ids of the build's rows of `discovery_operations`, and those read.
     operations: list[int] = field(default_factory=list)
     read: list[int] = field(default_factory=list)
@@ -1870,7 +1873,10 @@ class CatalogDesk:
             with discovery_billing(self.service, owner, payer=payer, budget=True):
                 with usage_scope(actor=ACTOR, trigger="catalog"), usage_owner("discovery_catalog", f"{owner}:{slug}"):
                     plan = self.planner.plan(owner, slug, actor=ACTOR, purpose=journal.PURPOSE_CATALOG, payer=payer, budget=False)
-                    submissions = self.search_client.submit_deferred(plan.search_queries(), plan.search_scope())
+                    submissions = self.search_client.submit_deferred(
+                        plan.search_queries(), plan.search_scope(),
+                        on_reserved=lambda reservation: self._note_units(owner, slug, marked, reservation),
+                    )
         except (BudgetExhausted, limits.SearchLimitReached) as exc:
             note = "budget" if isinstance(exc, BudgetExhausted) else "search_limit"
         except (SearchRefused, PlanRefused) as exc:
@@ -1919,6 +1925,18 @@ class CatalogDesk:
         paid = [operation for operation, state, reason in made if not (state == "failed" and reason == CODE_NOT_SENT)]
         logger.warning("catalogue: a build of %s/%s its last process was searching is recovered (I-D9)", owner, slug)
         report["searches_recovered"] += 1
+        # The units of the requests it never tried go back (A-7): each request
+        # that may leave has its row first, so a unit without a row is one
+        # whose request never left.
+        untried = max((record.search_units or 0) - len(made), 0)
+        if untried and record.search_day:
+            limits.release(
+                self.db,
+                limits.Reservation(
+                    account_id=owner, local_day=record.search_day, items=((limits.KIND_SEARCH, limits.MODE_ALL, "", untried),)
+                ),
+                now=self.clock(),
+            )
         if paid:
             after = replace(record, search=SEARCH_SENT, operations=paid, retry_at=None, note=NOTE_RECOVERED)
         else:
@@ -1932,10 +1950,17 @@ class CatalogDesk:
                     now=self.clock(),
                 )
             after = replace(record, search=SEARCH_DUE, retry_at=None, note=NOTE_RECOVERED)
-        after = replace(after, sending_from=None, unit_day=None)
+        after = replace(after, sending_from=None, unit_day=None, search_units=None, search_day=None)
         if not self._store_record(owner, slug, after, actor=ACTOR, expected=record.build):
             return self.build_record(owner, slug) or record
         return after
+
+    def _note_units(self, owner: str, slug: str, marked: BuildRecord, reservation: limits.Reservation) -> None:
+        """Kept with the build's mark before its first request: the units of the owner's day its requests took (A-7)."""
+
+        taken = sum(n for kind, mode, _topic, n in reservation.items if kind == limits.KIND_SEARCH and mode == limits.MODE_ALL)
+        noted = replace(marked, search_units=taken, search_day=reservation.local_day)
+        self._store_record(owner, slug, noted, actor=ACTOR, expected=marked.build)
 
     def _last_operation(self) -> int:
         with self.db.lock:
