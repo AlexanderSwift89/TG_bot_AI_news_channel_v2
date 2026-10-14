@@ -309,9 +309,12 @@ REBUILD_UNCHANGED = "brief_unchanged"
 REBUILD_LIMIT = "limit_reached"
 REBUILD_NO_PRICE = "price_unknown"
 
-# The state of a catalogue as the window shows it (step 2.10).
+# The state of a catalogue as the window shows it (step 2.10): `waiting` -- the
+# search of a build waits (`BuildRecord.note`: money, a limit, the topic, the
+# registers, no key) and nothing is being checked.
 CATALOG_NONE = "none"
 CATALOG_BUILDING = "building"
+CATALOG_WAITING = "waiting"
 CATALOG_READY = "ready"
 
 # Б12's tiers (`docs/discovery/12-topic-intake-ux.md`): first-hand sources,
@@ -1106,21 +1109,32 @@ class CatalogDesk:
         return True
 
     def state(self, owner: str, slug: str) -> str:
-        """`building` while a build is due or searches, or a source is checked; `ready` after; `none` while nothing can be built.
+        """How the catalogue stands for the window: `building`, `waiting`, `ready`, or `none`.
 
-        A topic whose brief may go out and that has no build yet is
-        `building`: the job's next turn starts its first one (R-D39: the
-        topic works by search meanwhile).
+        `building` only while a build is under way: about to start for a topic
+        allowed out with no build yet (R-D39: the topic works by search
+        meanwhile), its search about to go or out, or a source it brought not
+        checked even once. Nothing else is a build (G-S2 P-6): a site waiting
+        for its retry, a feed looked for anew, a source the owner added or
+        brought back are their rows' business, and the window says them there
+        -- a built catalogue stays `ready`. `waiting` -- the build's search
+        waits for what its note names, an hour or days, and nothing is
+        checked meanwhile. `none` while nothing can be built.
         """
 
         record = self.build_record(owner, slug)
-        sources = self.rows(owner, (slug,), kind=KIND_CATALOG)
-        if (record is not None and not record.finished) or any(source.state in PENDING_STATES for source in sources):
-            return CATALOG_BUILDING
         if record is None:
             allowed = self.service.briefs.query_basis(owner, slug) is not None
             return CATALOG_BUILDING if allowed and modes.mode_for(self.service, owner) != modes.MODE_OFF else CATALOG_NONE
-        return CATALOG_READY
+        first_check = any(
+            source.state in PENDING_STATES and source.checked_at is None and source.origin != ORIGIN_OWNER
+            for source in self.rows(owner, (slug,), kind=KIND_CATALOG)
+        )
+        if first_check:
+            return CATALOG_BUILDING
+        if record.finished:
+            return CATALOG_READY
+        return CATALOG_WAITING if record.search == SEARCH_DUE and record.note else CATALOG_BUILDING
 
     def view(self, owner: str, slug: str) -> CatalogView:
         """The window's catalogue of a topic the owner has (`require_topic` first)."""

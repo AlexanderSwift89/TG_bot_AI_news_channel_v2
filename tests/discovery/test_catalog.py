@@ -752,7 +752,8 @@ def test_the_view_tells_the_window_how_the_catalogue_stands(world: World) -> Non
 
     view = world.desk.view(world.owner, SLUG)
 
-    assert (view.state, view.allowed, view.official_only, view.brief_version) == (cat.CATALOG_BUILDING, True, False, 1)
+    # The owner's addition to a built catalogue is its row's business, not a build (G-S2 P-6).
+    assert (view.state, view.allowed, view.official_only, view.brief_version) == (cat.CATALOG_READY, True, False, 1)
     assert [source.host for source in view.sources] == [BUILDER]
     assert [(source.host, source.topic_slug) for source in view.excluded] == [(CITY, "@niche")]
     assert (view.additions_used, view.additions_limit, view.counted) == (1, 10, 1)

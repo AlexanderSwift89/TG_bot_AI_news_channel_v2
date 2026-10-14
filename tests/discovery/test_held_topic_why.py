@@ -193,7 +193,7 @@ console.log(JSON.stringify({{ meta, review: briefReviewBody.textContent }}));
 
 
 def test_the_catalogue_window_of_a_held_topic_waits_for_the_administrator_not_for_an_hour() -> None:
-    data = catalogue(state=cat.CATALOG_BUILDING, allowed=False, record=build(cat.SEARCH_DUE, note=REFUSED_HELD_FOR_REVIEW, found=None))
+    data = catalogue(state=cat.CATALOG_WAITING, allowed=False, record=build(cat.SEARCH_DUE, note=REFUSED_HELD_FOR_REVIEW, found=None))
     data["held"] = True
     out = run_catalog_window(
         OPEN.replace("openCatalogDialog", 'answers["GET " + PATH] = @@ANSWER@@;\nopenCatalogDialog', 1)

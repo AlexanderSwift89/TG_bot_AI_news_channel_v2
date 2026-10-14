@@ -10145,6 +10145,12 @@ function catalogCounts(catalog) {
   };
 }
 
+// A source on its way in that was never checked: the window reads the catalogue
+// again until it is, whatever the state of the catalogue (G-S2 P-6).
+function catalogUnchecked(catalog) {
+  return ((catalog && catalog.sources) || []).some((source) => CATALOG_PENDING_STATES.includes(source.state) && !source.checked_at);
+}
+
 // A price the service writes in roubles to the kopeck ("4.56"), as the reader's language writes a sum.
 function catalogRub(value) {
   const amount = Number(value);
@@ -10187,7 +10193,11 @@ function catalogWhyText(source) {
 // The line of a source in the catalogue or on its way in: its feed and the last entry.
 function catalogFeedText(source) {
   const feed = source.feed || null;
-  if (source.state === "probing") return t("sourceCatalog.feedProbing");
+  if (source.state === "probing") {
+    // A guess of its feed that did not answer is tried again later: the row says when.
+    if (source.error && source.next_check_at) return t("sourceCatalog.feedRetry", { date: formatPlanStamp(source.next_check_at) });
+    return t("sourceCatalog.feedProbing");
+  }
   if (source.state === "candidate") {
     if (source.error === "feed_silent" || source.error === "feed_broken") return t("sourceCatalog.feedRediscover");
     if (source.error && source.next_check_at) return t("sourceCatalog.feedRetry", { date: formatPlanStamp(source.next_check_at) });
@@ -10241,14 +10251,15 @@ function catalogSummaryLines(context) {
   } else {
     if (catalog.held) lines.push([t("sourceCatalog.held"), true]);
     else if (!catalog.allowed) lines.push([t("sourceCatalog.notAllowed"), true]);
-    if (catalog.state === "building") {
+    if (catalog.state === "building" || catalog.state === "waiting") {
       if (!build) lines.push([t("sourceCatalog.stageStarting"), false]);
       else if (build.search === "due" && build.note) lines.push([catalogWaitText(build.note, limits), true]);
       else if (build.search === "due") lines.push([t("sourceCatalog.stageSearchDue"), false]);
       else if (build.search === "sent") {
         lines.push([t("sourceCatalog.stageSearchSent", { date: formatPlanStamp(build.searched_at) }), false]);
       }
-      if (counts.pending) {
+      // The sources a build brought, on their first check; a retry is its row's.
+      if (counts.pending && catalog.state === "building") {
         lines.push([t("sourceCatalog.stageChecking", { pending: counts.pending, total: counts.pending + counts.members }), false]);
       }
     } else {
@@ -10453,7 +10464,11 @@ function scheduleCatalogRefresh(context) {
     window.clearTimeout(context.timer);
     context.timer = 0;
   }
-  if (catalogContext !== context || !context.catalog || context.catalog.state !== "building") return;
+  if (catalogContext !== context || !context.catalog) return;
+  // A build under way, or a new source waiting for its first check: read again
+  // in half a minute. A build that waits for money, a limit or a decision is
+  // no build -- the window is not refreshed for hours (G-S2 P-6).
+  if (context.catalog.state !== "building" && !catalogUnchecked(context.catalog)) return;
   context.timer = window.setTimeout(() => {
     context.timer = 0;
     if (catalogContext !== context) return;
@@ -10539,7 +10554,7 @@ function renderCatalogSources(context) {
   const pending = sources.filter((source) => CATALOG_PENDING_STATES.includes(source.state));
   catalogSourcesState.textContent = t("sourceCatalog.sourcesState", { members: members.length, pending: pending.length });
   if (!members.length && !pending.length) {
-    const key = context.catalog.state === "building" ? "sourceCatalog.emptyBuilding" : "sourceCatalog.emptySources";
+    const key = ["building", "waiting"].includes(context.catalog.state) ? "sourceCatalog.emptyBuilding" : "sourceCatalog.emptySources";
     catalogSources.appendChild(discoveryNode("p", "topics-empty", t(key)));
     return;
   }
