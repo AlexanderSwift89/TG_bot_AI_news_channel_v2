@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import socket
 import threading
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -101,6 +102,16 @@ def test_loopback_stays_open(no_network) -> None:
     assert socket.getaddrinfo(None, port, flags=socket.AI_PASSIVE)
 
     assert no_network.take() == []
+
+
+def test_no_proxy_carries_a_request_past_the_guard() -> None:
+    """A proxy on loopback passes the guard and forwards the request to the
+    internet, so a developer's run would pass where CI fails. The suite drops
+    the proxy variables, and urllib must not find one in the registry instead
+    (Windows) either."""
+
+    proxies = urllib.request.getproxies()
+    assert not {"http", "https", "all"} & set(proxies), proxies
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "127.8.9.10", "::1", "::ffff:127.0.0.1"])

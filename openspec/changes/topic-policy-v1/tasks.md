@@ -19,7 +19,7 @@
 ## Волна 1
 
 - [x] DS-1.1. Схема S1 — отдельным коммитом: `topic_briefs`, `policy_denylist`, `policy_names`,
-      `policy_sync_runs`, `policy_decisions`, `discovery_queries`. В коммите — снимок `schema_v7.sql` и
+      `policy_sync_runs`, `policy_decisions`, `discovery_queries`. В коммите — снимок `schema_v8.sql` и
       `CURRENT`, классификация счётчиков `plan.md` §4, абзац §11.2. Роли 9, 11; S; после G-S0.
       Проверка: `tests/test_schema_snapshot.py`; `tests/test_db_counters.py` — случай на каждую таблицу.
       Сделано: все шесть счётчиков — `CHANGING`; в силе не больше одной версии темы — частичный

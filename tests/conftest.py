@@ -44,6 +44,16 @@ def pytest_configure(config: pytest.Config) -> None:
     # And from the network, for the same reason: a module that reached out at
     # import would do it during collection, before any fixture exists.
     NETWORK_GUARD.install()
+    # A developer's proxy listens on loopback, which the guard lets through, and
+    # the proxy carries the request on to the internet: a test that reaches a
+    # provider passed locally and failed in CI, which has no proxy (2026-10-14,
+    # the MAX check in `test_owner_surfaces.py`). `NO_PROXY` stays set because
+    # urllib reads the environment only while some `*_proxy` variable is in it,
+    # and on Windows falls back to the system proxy in the registry otherwise.
+    for name in list(os.environ):
+        if name.lower() in ("http_proxy", "https_proxy", "all_proxy"):
+            del os.environ[name]
+    os.environ.setdefault("NO_PROXY", "localhost,127.0.0.1,::1")
 
 
 # --- No network -------------------------------------------------------------------

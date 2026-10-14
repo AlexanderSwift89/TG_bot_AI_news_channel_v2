@@ -10,18 +10,6 @@ CREATE INDEX idx_auth_challenges_lookup ON auth_challenges(account_id, purpose, 
 -- index sqlite_autoindex_auth_challenges_1 on auth_challenges
 (autoindex)
 
--- index idx_discovery_operations_created on discovery_operations
-CREATE INDEX idx_discovery_operations_created ON discovery_operations(created_at)
-
--- index idx_discovery_operations_due on discovery_operations
-CREATE INDEX idx_discovery_operations_due ON discovery_operations(state, next_poll_at)
-
--- index idx_discovery_operations_run on discovery_operations
-CREATE INDEX idx_discovery_operations_run ON discovery_operations(run_id)
-
--- index sqlite_autoindex_discovery_operations_1 on discovery_operations
-(autoindex)
-
 -- index idx_discovery_queries_created on discovery_queries
 CREATE INDEX idx_discovery_queries_created ON discovery_queries(created_at)
 
@@ -30,27 +18,6 @@ CREATE INDEX idx_discovery_queries_owner ON discovery_queries(account_id, topic_
 
 -- index idx_discovery_queries_run on discovery_queries
 CREATE INDEX idx_discovery_queries_run ON discovery_queries(run_id)
-
--- index idx_discovery_quota_days_day on discovery_quota_days
-CREATE INDEX idx_discovery_quota_days_day ON discovery_quota_days(local_day)
-
--- index sqlite_autoindex_discovery_quota_days_1 on discovery_quota_days
-(autoindex)
-
--- index idx_discovery_runs_created on discovery_runs
-CREATE INDEX idx_discovery_runs_created ON discovery_runs(created_at)
-
--- index idx_discovery_runs_cutoff on discovery_runs
-CREATE INDEX idx_discovery_runs_cutoff ON discovery_runs(state, cutoff_at)
-
--- index idx_discovery_runs_submit on discovery_runs
-CREATE INDEX idx_discovery_runs_submit ON discovery_runs(state, submit_at)
-
--- index sqlite_autoindex_discovery_runs_1 on discovery_runs
-(autoindex)
-
--- index sqlite_autoindex_discovery_runs_2 on discovery_runs
-(autoindex)
 
 -- index idx_generation_usage_account on generation_usage
 CREATE INDEX idx_generation_usage_account ON generation_usage(account_id, local_day)
@@ -113,21 +80,6 @@ CREATE INDEX idx_moderator_sessions_expiry ON moderator_sessions(expires_at)
 CREATE INDEX idx_oauth_states_expiry ON oauth_states(expires_at)
 
 -- index sqlite_autoindex_oauth_states_1 on oauth_states
-(autoindex)
-
--- index idx_owner_sources_due on owner_sources
-CREATE INDEX idx_owner_sources_due ON owner_sources(state, next_check_at)
-
--- index idx_owner_sources_feed on owner_sources
-CREATE INDEX idx_owner_sources_feed ON owner_sources(feed_url)
-
--- index idx_owner_sources_host on owner_sources
-CREATE INDEX idx_owner_sources_host ON owner_sources(account_id, host)
-
--- index idx_owner_sources_topic on owner_sources
-CREATE INDEX idx_owner_sources_topic ON owner_sources(account_id, topic_slug, kind, state)
-
--- index sqlite_autoindex_owner_sources_1 on owner_sources
 (autoindex)
 
 -- index idx_policy_decisions_created on policy_decisions
@@ -265,17 +217,8 @@ CREATE TABLE account_settings ( account_id TEXT NOT NULL, key TEXT NOT NULL, val
 -- table auth_challenges on auth_challenges
 CREATE TABLE auth_challenges ( challenge_id TEXT PRIMARY KEY, purpose TEXT NOT NULL, account_id TEXT NOT NULL, destination TEXT NOT NULL, code_hash TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, last_sent_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 5, resend_count INTEGER NOT NULL DEFAULT 0, consumed_at TEXT, consumed_reason TEXT, ip TEXT, payload_json TEXT NOT NULL DEFAULT '{}' )
 
--- table discovery_operations on discovery_operations
-CREATE TABLE discovery_operations ( id INTEGER PRIMARY KEY AUTOINCREMENT, operation_id TEXT UNIQUE, purpose TEXT NOT NULL, run_id TEXT, account_id TEXT NOT NULL, payer_account_id TEXT NOT NULL, topic_slug TEXT, brief_version INTEGER, policy_version INTEGER NOT NULL, query_id INTEGER, state TEXT NOT NULL DEFAULT 'submitting', created_at TEXT NOT NULL, submitted_at TEXT, next_poll_at TEXT, polls INTEGER NOT NULL DEFAULT 0, ready_at TEXT, closed_at TEXT, results INTEGER, reason TEXT, updated_at TEXT NOT NULL )
-
 -- table discovery_queries on discovery_queries
 CREATE TABLE discovery_queries ( id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, kind TEXT NOT NULL, channel TEXT NOT NULL, purpose TEXT NOT NULL, account_id TEXT NOT NULL, topic_slug TEXT, brief_version INTEGER, policy_version INTEGER NOT NULL, run_id TEXT, operation_id TEXT, query_text TEXT, params_json TEXT NOT NULL DEFAULT '{}', url_sha256 TEXT, gate_mode TEXT NOT NULL DEFAULT 'enforce', gates_json TEXT NOT NULL DEFAULT '{}', outcome TEXT NOT NULL, results INTEGER, dropped INTEGER, http_status INTEGER, robots TEXT, material TEXT, error TEXT )
-
--- table discovery_quota_days on discovery_quota_days
-CREATE TABLE discovery_quota_days ( account_id TEXT NOT NULL, local_day TEXT NOT NULL, mode TEXT NOT NULL, kind TEXT NOT NULL, topic_slug TEXT NOT NULL DEFAULT '', used INTEGER NOT NULL DEFAULT 0, returned INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL, PRIMARY KEY(account_id, local_day, mode, kind, topic_slug) )
-
--- table discovery_runs on discovery_runs
-CREATE TABLE discovery_runs ( id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL UNIQUE, account_id TEXT NOT NULL, payer_account_id TEXT NOT NULL, mode TEXT NOT NULL, post_date TEXT NOT NULL, topic_slug TEXT NOT NULL, brief_version INTEGER NOT NULL, policy_version INTEGER NOT NULL, attempt INTEGER NOT NULL DEFAULT 1, trigger TEXT NOT NULL DEFAULT 'schedule', state TEXT NOT NULL, submit_at TEXT, cutoff_at TEXT, generate_at TEXT, claimed_at TEXT, lease_until TEXT, params_json TEXT NOT NULL DEFAULT '{}', counters_json TEXT NOT NULL DEFAULT '{}', cost_rub_micros INTEGER, reason TEXT, trace_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, finished_at TEXT, UNIQUE(account_id, post_date, topic_slug, brief_version, attempt) )
 
 -- table generation_usage on generation_usage
 CREATE TABLE generation_usage ( id INTEGER PRIMARY KEY AUTOINCREMENT, call_id TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, local_day TEXT NOT NULL, actor TEXT NOT NULL, trigger TEXT NOT NULL DEFAULT '', owner_kind TEXT NOT NULL DEFAULT 'none', owner_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, category TEXT NOT NULL, round INTEGER NOT NULL DEFAULT 0, provider TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, input_tokens INTEGER, input_cached_tokens INTEGER, output_tokens INTEGER, reasoning_tokens INTEGER, units INTEGER NOT NULL DEFAULT 0, currency TEXT, cost_micros INTEGER, rate_ids_json TEXT NOT NULL DEFAULT '[]', raw_usage_json TEXT NOT NULL DEFAULT '{}', error TEXT , account_id TEXT)
@@ -287,7 +230,7 @@ CREATE TABLE leads ( id INTEGER PRIMARY KEY AUTOINCREMENT, lead_id TEXT NOT NULL
 CREATE TABLE moderation_events ( id INTEGER PRIMARY KEY AUTOINCREMENT, draft_id TEXT NOT NULL, request_id TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL, comment_text TEXT, created_at TEXT NOT NULL, UNIQUE(request_id) )
 
 -- table moderator_accounts on moderator_accounts
-CREATE TABLE moderator_accounts ( account_id TEXT PRIMARY KEY, login TEXT NOT NULL UNIQUE COLLATE NOCASE, role TEXT NOT NULL DEFAULT 'moderator', password_hash TEXT, email TEXT, email_verified_at TEXT, display_name TEXT, status TEXT NOT NULL DEFAULT 'active', login_2fa_enabled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, created_by TEXT, updated_at TEXT NOT NULL, password_changed_at TEXT, last_login_at TEXT , access_requested_at TEXT, access_request_note TEXT, monthly_budget_rub_micros INTEGER)
+CREATE TABLE moderator_accounts ( account_id TEXT PRIMARY KEY, login TEXT NOT NULL UNIQUE COLLATE NOCASE, role TEXT NOT NULL DEFAULT 'moderator', password_hash TEXT, email TEXT, email_verified_at TEXT, display_name TEXT, status TEXT NOT NULL DEFAULT 'active', login_2fa_enabled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, created_by TEXT, updated_at TEXT NOT NULL, password_changed_at TEXT, last_login_at TEXT , access_requested_at TEXT, access_request_note TEXT, monthly_budget_rub_micros INTEGER, privacy_consent_version TEXT, privacy_consent_at TEXT)
 
 -- table moderator_identities on moderator_identities
 CREATE TABLE moderator_identities ( id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL, provider TEXT NOT NULL, subject TEXT NOT NULL, login_hint TEXT, email_hint TEXT, linked_at TEXT NOT NULL, linked_by TEXT, last_login_at TEXT, UNIQUE(provider, subject) )
@@ -303,9 +246,6 @@ CREATE TABLE news_raw ( id INTEGER PRIMARY KEY AUTOINCREMENT, source_name TEXT N
 
 -- table oauth_states on oauth_states
 CREATE TABLE oauth_states ( state TEXT PRIMARY KEY, provider TEXT NOT NULL DEFAULT 'yandex', mode TEXT NOT NULL, code_verifier TEXT NOT NULL, account_id TEXT, redirect_to TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, ip TEXT )
-
--- table owner_sources on owner_sources
-CREATE TABLE owner_sources ( id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL, topic_slug TEXT NOT NULL, url TEXT NOT NULL, host TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'catalog', state TEXT NOT NULL, origin TEXT NOT NULL, title TEXT, why TEXT, tier INTEGER, language TEXT, feed_url TEXT, feed_kind TEXT, feed_status TEXT, feed_last_entry_at TEXT, brief_version INTEGER, checked_at TEXT, next_check_at TEXT, failures INTEGER NOT NULL DEFAULT 0, error TEXT, added_at TEXT NOT NULL, added_by TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT, UNIQUE(account_id, topic_slug, url) )
 
 -- table policy_decisions on policy_decisions
 CREATE TABLE policy_decisions ( id INTEGER PRIMARY KEY AUTOINCREMENT, decision_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, account_id TEXT NOT NULL, topic_slug TEXT, brief_version INTEGER, kind TEXT NOT NULL, trigger TEXT, policy_version INTEGER NOT NULL, tier TEXT, primary_code TEXT, codes_json TEXT NOT NULL DEFAULT '[]', outcome TEXT NOT NULL, votes_json TEXT NOT NULL DEFAULT '[]', dictionary_json TEXT NOT NULL DEFAULT '[]', conditions_json TEXT NOT NULL DEFAULT '[]', actor TEXT NOT NULL, comment TEXT, refers_to TEXT, input_sha256 TEXT, input_text TEXT )

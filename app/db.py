@@ -1180,6 +1180,16 @@ class Database:
         # `generation_usage.cost_micros`, so the budget and the ledger are
         # compared without a float in between.
         self._ensure_column("moderator_accounts", "monthly_budget_rub_micros", "INTEGER")
+        # The consent to the privacy policy an account was created with: the
+        # edition of `/privacy/` it was given to and the moment
+        # (`registration-consent-v1`). The operator has to be able to prove
+        # the consent the processing rests on for as long as the account lives;
+        # the security journal names the edition too, but the journal is
+        # purged after its retention. Columns rather than a table, like the
+        # access request: one consent in force per person. NULL on an account
+        # made before the console asked for it.
+        self._ensure_column("moderator_accounts", "privacy_consent_version", "TEXT")
+        self._ensure_column("moderator_accounts", "privacy_consent_at", "TEXT")
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_published_posts_date_visibility "
             "ON published_posts(post_date, visibility)"
@@ -1544,6 +1554,8 @@ class Database:
             "access_requested_at",
             "access_request_note",
             "monthly_budget_rub_micros",
+            "privacy_consent_version",
+            "privacy_consent_at",
         }
     )
 
@@ -1574,16 +1586,22 @@ class Database:
         display_name: str | None = None,
         status: str = "active",
         created_by: str | None = None,
+        privacy_consent_version: str | None = None,
+        privacy_consent_at: str | None = None,
     ) -> None:
+        # The consent travels in the same INSERT as the account: an account
+        # that exists without the consent it was created with is the gap
+        # `registration-consent-v1` closes.
         with self.lock:
             now = utc_now_naive().isoformat()
             self.conn.execute(
                 """
                 INSERT INTO moderator_accounts(
                   account_id, login, role, password_hash, email, email_verified_at,
-                  display_name, status, login_2fa_enabled, created_at, created_by, updated_at
+                  display_name, status, login_2fa_enabled, created_at, created_by, updated_at,
+                  privacy_consent_version, privacy_consent_at
                 )
-                VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
                 """,
                 (
                     account_id,
@@ -1597,6 +1615,8 @@ class Database:
                     now,
                     created_by,
                     now,
+                    privacy_consent_version,
+                    privacy_consent_at,
                 ),
             )
             self.conn.commit()

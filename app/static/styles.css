@@ -4058,6 +4058,32 @@ aside.card .buttons, aside.card .notice, aside.card .queue-datebar { background:
 .auth-link:hover:not(:disabled) { color: var(--md-sys-color-on-primary-container); }
 .auth-link:focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: 2px; }
 .auth-link:disabled { color: var(--md-sys-color-on-surface-variant); text-decoration: none; cursor: default; }
+/* The consent of the privacy policy at registration and on an invitation
+   (`registration-consent-v1`). The box and its `<label for>` side by side,
+   not the box inside the label: a refusal goes under the field, not into
+   its name (`tests/test_form_fields_ui.py`). The label is a sentence, not a
+   field's name -- so neither the uppercase nor the spacing of
+   `.auth-field label` -- and the row is 44 px tall for a finger. */
+.auth-consent-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 44px;
+}
+.auth-consent-row input[type="checkbox"] {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+.auth-field .auth-consent-label {
+  font: var(--md-sys-typescale-body-small);
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--md-sys-color-on-surface);
+  cursor: pointer;
+}
 .password-generator {
   display: grid;
   gap: 12px;

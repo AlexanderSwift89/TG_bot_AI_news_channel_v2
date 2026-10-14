@@ -392,6 +392,10 @@ const guestOnlyNodes = document.querySelectorAll(".guest-only");
 const moderatorOnlyNodes = document.querySelectorAll(".moderator-only");
 const authRegisterEmailField = document.getElementById("authRegisterEmailField");
 const authRegisterEmail = document.getElementById("authRegisterEmail");
+// The consent of the privacy policy, where an account is created
+// (`registration-consent-v1`); the box carries the policy's edition.
+const authConsentField = document.getElementById("authConsentField");
+const authConsent = document.getElementById("authConsent");
 const toggleRegisterBtn = document.getElementById("toggleRegisterBtn");
 const accessRequestNote = document.getElementById("accessRequestNote");
 const accessRequestBtn = document.getElementById("accessRequestBtn");
@@ -14126,6 +14130,13 @@ function checkAuthForm() {
       return false;
     }
   }
+  // Where an account is created, the consent is the last thing asked for: the
+  // service refuses the request without it, so the console does not send it.
+  const createsAccount = (registerMode && !pendingRegistration) || (!registerMode && pendingInvite);
+  if (createsAccount && !authConsent.checked) {
+    setFieldError(authConsent, t("auth.consentRequired"));
+    return false;
+  }
   return true;
 }
 
@@ -14168,6 +14179,9 @@ function setInviteStep(active) {
   passwordInput.required = !active;
   authInvitePassword.required = active;
   authCodeInput.required = active;
+  // Accepting the invitation creates the account, so the invitee consents here.
+  authConsentField.classList.toggle("hidden", !active);
+  authConsent.checked = false;
   if (active) {
     setI18nText(authDialogTitle, "auth.inviteTitle");
     authCodeHint.textContent = t("auth.inviteHint");
@@ -14186,7 +14200,13 @@ async function submitInvite() {
   }
   await apiFetch("/api/auth/invite/accept", {
     method: "POST",
-    body: JSON.stringify({ challenge_id: pendingInvite, code, password }),
+    body: JSON.stringify({
+      challenge_id: pendingInvite,
+      code,
+      password,
+      consent: true,
+      consent_version: authConsent.dataset.consentVersion,
+    }),
   });
   return true;
 }
@@ -14233,6 +14253,9 @@ function setRegisterMode(active) {
   pendingRegistration = null;
   authRegisterEmailField.classList.toggle("hidden", !active);
   authRegisterEmail.required = active;
+  // The first step creates the account: the consent is asked here, unticked.
+  authConsentField.classList.toggle("hidden", !active);
+  authConsent.checked = false;
   authCodeField.classList.add("hidden");
   authCodeHint.classList.toggle("hidden", !active);
   authCodeInput.required = false;
@@ -14299,12 +14322,16 @@ async function submitRegistration() {
       login: loginInput.value.trim(),
       email: authRegisterEmail.value.trim(),
       password: passwordInput.value,
+      consent: true,
+      consent_version: authConsent.dataset.consentVersion,
     }),
   });
   pendingRegistration = payload;
   // Второй шаг: адрес и пароль уже приняты, остаётся код.
   authRegisterEmailField.classList.add("hidden");
   authRegisterEmail.required = false;
+  // The consent went with the first step; the code step asks nothing more.
+  authConsentField.classList.add("hidden");
   passwordInput.closest(".auth-field").classList.add("hidden");
   passwordInput.required = false;
   passwordInput.value = "";
@@ -14429,6 +14456,7 @@ function setForgotMode(active) {
   passwordInput.required = !active;
   authRegisterEmailField.classList.add("hidden");
   authInviteField.classList.add("hidden");
+  authConsentField.classList.add("hidden");
   authCodeField.classList.add("hidden");
   authResetField.classList.add("hidden");
   loginInput.readOnly = false;
@@ -14454,6 +14482,7 @@ function setResetStep(active) {
   if (passwordField) passwordField.classList.toggle("hidden", active);
   authRegisterEmailField.classList.add("hidden");
   authInviteField.classList.add("hidden");
+  authConsentField.classList.add("hidden");
   authCodeField.classList.add("hidden");
   authResetField.classList.toggle("hidden", !active);
   loginInput.required = !active;
@@ -14718,6 +14747,10 @@ authBackBtn.addEventListener("click", () => {
   loginInput.focus();
 });
 toggleRegisterBtn.addEventListener("click", () => switchRegisterMode(!registerMode));
+// A ticked box takes its refusal away at once, not at the next submit.
+authConsent.addEventListener("change", () => {
+  if (authConsent.checked) clearFieldError(authConsent);
+});
 
 yandexSignInBtn.addEventListener("click", () => startYandexHandshake("login"));
 securityYandexLinkBtn.addEventListener("click", () => startYandexHandshake("link"));

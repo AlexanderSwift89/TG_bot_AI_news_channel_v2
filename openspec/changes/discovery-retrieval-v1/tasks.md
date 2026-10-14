@@ -7,7 +7,7 @@
 
 - [x] DS-2.1a. Схема S2 — отдельным коммитом: `owner_sources`, `discovery_runs`, `discovery_operations`,
       `discovery_quota_days`. Роли 9, 11; S; после G-S1. Проверка: снимок, счётчики.
-      Сделано: снимок `schema_v8.sql`; четыре счётчика S2 — `CHANGING`; S1 переведена по `plan.md` §4
+      Сделано: снимок `schema_v9.sql` (v8 — схема S1 после слияния с `main`); четыре счётчика S2 — `CHANGING`; S1 переведена по `plan.md` §4
       (`topic_briefs` — `PRESERVED`, журналы — число строк в `LOWERED_BY_USE`, рост по `sqlite_sequence`
       в `PRESERVED`); у дневных счётчиков в ключе есть тема — для лимита пересборок каталога на тему
       (Р-Д21); `tests/test_schema_s2.py`, `tests/test_db_counters.py`.
