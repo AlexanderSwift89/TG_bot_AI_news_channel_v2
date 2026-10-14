@@ -220,10 +220,13 @@ COUNTED_STATES = PENDING_STATES + MEMBER_STATES
 # Visited by the machine when due.
 CHECKED_STATES = COUNTED_STATES + (STATE_REFUSED, STATE_UNREACHABLE)
 
-# How a feed was found (`feed_kind`) and what its checks say (`feed_status`).
+# How a feed was found (`feed_kind`) and what its checks say (`feed_status`):
+# `owner` -- the address the owner gave «Добавить свой», the first guess of its
+# source (`owner_address`).
 FEED_KIND_ALTERNATE = "alternate"
 FEED_KIND_PATH = "path"
 FEED_KIND_SITEMAP = "sitemap"
+FEED_KIND_OWNER = "owner"
 FEED_STATUS_OK = "ok"
 FEED_STATUS_SILENT = "silent"
 FEED_STATUS_BROKEN = "broken"
@@ -565,6 +568,77 @@ def site_address(address: str) -> tuple[str, str] | None:
     if "//" in path or len(path) > 200:
         return None
     return f"{scheme}://{host}{path}", host
+
+
+# The last segment of a path that is a file: a feed, a script that may answer
+# with one, an article's page.
+_FILE = re.compile(r"[^/]*\.([a-z0-9]{1,8})")
+_PAGE_EXTENSIONS = frozenset({"html", "htm", "shtml", "xhtml"})
+# A path of an article rather than of a section: a year in it, a number of
+# five digits or more, or a slug of four words and more.
+_YEAR_SEGMENT = re.compile(r"(?:19|20)\d{2}")
+_LONG_NUMBER = re.compile(r"\d{5,}")
+_SLUG_WORDS = 4
+
+
+@dataclass(frozen=True, slots=True)
+class OwnerAddress:
+    """What «Добавить свой» was given: the source's address and host, and the feed to try first, if any."""
+
+    url: str
+    host: str
+    feed_url: str | None
+
+
+def owner_address(address: str) -> OwnerAddress | None:
+    """The source an owner's address stands for -- a site, a section, a feed, an article -- or `None` (G-S2 P-7).
+
+    `site_address` makes every path a section. A moderator who knows a feed
+    pastes its address, and `…/export/news.rss` became the section
+    `…/export/news.rss/`: its page was probed, then the typical paths, and the
+    feed itself never; an article became a section of one page. Here:
+
+    - a path whose last segment is a file -- `news.rss`, `rss.xml`,
+      `export.php` -- is the site's: the source is the site, and the address as
+      given (no slash added, its query kept) its first guess of a feed;
+    - an article -- a page `.html`, a year or a long number in the path, a
+      slug of four words -- is the site's, with no guess: a page is no feed;
+    - any other path is a section, as before, and given without its closing
+      slash it is its first guess as well: an address that answers with a
+      feed is the feed. Otherwise the section's own page is read as usual.
+    """
+
+    found = site_address(address)
+    if found is None:
+        return None
+    url, host = found
+    text = (address or "").strip()
+    if "://" not in text:
+        text = "https://" + text.lstrip("/")
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return None
+    path = parts.path or "/"
+    segments = [segment for segment in path.split("/") if segment]
+    root = f"{url.split('://', 1)[0]}://{host}/"
+    if not segments:
+        return OwnerAddress(url, host, None)
+    guess = f"{root}{path.lstrip('/')}" + (f"?{parts.query}" if parts.query else "")
+    last = segments[-1].lower()
+    file = _FILE.fullmatch(last)
+    if file is not None:
+        if file.group(1) in _PAGE_EXTENSIONS:
+            return OwnerAddress(root, host, None)
+        return OwnerAddress(root, host, guess)
+    article = (
+        any(_YEAR_SEGMENT.fullmatch(segment) for segment in segments)
+        or bool(_LONG_NUMBER.search(last))
+        or len([word for word in last.split("-") if word]) >= _SLUG_WORDS
+    )
+    if len(segments) > 1 and article:
+        return OwnerAddress(root, host, None)
+    return OwnerAddress(url, host, None if path.endswith("/") else guess)
 
 
 def _origin(url: str) -> str | None:
@@ -1198,10 +1272,10 @@ class CatalogDesk:
         """
 
         self._require_v2(owner)
-        found = site_address(address)
+        found = owner_address(address)
         if found is None:
             raise CatalogError(ADDRESS_INVALID)
-        url, host = found
+        url, host = found.url, found.host
         if admit_url(url, load_index(self.db)).blocks:
             raise CatalogError("source is excluded by the topic policy: its site cannot be a source")
         if host_matches(host, self.excluded_hosts(owner, slug)):
@@ -1221,6 +1295,15 @@ class CatalogDesk:
                     source = self._revive(existing, now=now, actor=actor, origin=ORIGIN_OWNER, why={"code": ORIGIN_OWNER})
                 else:
                     source = self._insert(owner, slug, url, host, origin=ORIGIN_OWNER, why={"code": ORIGIN_OWNER}, now=now, actor=actor)
+                if found.feed_url is not None:
+                    # The address the owner gave is the first guess of its feed.
+                    self.db.conn.execute(
+                        "UPDATE owner_sources SET state = ?, feed_url = ?, feed_kind = ? WHERE id = ?",
+                        (STATE_PROBING, found.feed_url, FEED_KIND_OWNER, source.id),
+                    )
+                    self.db.conn.commit()
+                    row = self.db.conn.execute("SELECT * FROM owner_sources WHERE id = ?", (source.id,)).fetchone()
+                    source = CatalogSource.from_row(row)
             except Exception:
                 limits.release(self.db, reservation, now=now)
                 raise
@@ -2126,8 +2209,18 @@ class CatalogDesk:
         return self._write(source, changes, STATE_PROBING)
 
     def _next_guess(self, source: CatalogSource) -> str:
-        """After a guess that failed: the next one -- the typical paths, then the news sitemaps -- or no feed at all."""
+        """After a guess that failed: the next one -- the typical paths, then the news sitemaps -- or no feed at all.
 
+        The owner's own address that is no feed sends the source to its page,
+        as any source starts: its announced feeds, then the typical paths.
+        """
+
+        if source.feed_kind == FEED_KIND_OWNER:
+            changes = {
+                "state": STATE_CANDIDATE, "feed_url": None, "feed_kind": None, "failures": 0, "error": None,
+                "next_check_at": self.clock().isoformat(),
+            }
+            return self._write(source, changes, STATE_CANDIDATE)
         current = source.feed_url or ""
         origin = _origin(source.url)
         if origin is None:
