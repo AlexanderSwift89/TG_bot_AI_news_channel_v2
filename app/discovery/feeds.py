@@ -50,10 +50,8 @@ a level S that can no longer be trusted.
 
 **One deadline for the pass.** Feeds are polled one after another, and a feed
 is asked only while the whole deadline of a fetch (ten seconds) still fits
-before the end of the pass: no fetch outlasts the pass, and none is cut short
-by it -- a `robots.txt` cut by somebody else's clock would read as an
-unreachable one and close its site for an hour. A feed not asked is the next
-turn's; the cache serves whatever the time.
+before the end of the pass: no fetch outlasts the pass. A feed not asked is
+the next turn's; the cache serves whatever the time.
 
 **What is written.** Every poll is a row of `fetch_log` (the fetcher's); a
 feed poll is not a page load and writes no row of `discovery_queries`
@@ -572,8 +570,7 @@ class FeedPoller:
             entries, dropped = self._serve(cache)
             return FeedPoll(url, POLL_CACHED, entries=entries, dropped=dropped)
         if until - self.clock() < self.fetcher.limits.deadline:
-            # A fetch is never cut short: a slow `robots.txt` cut by the pass
-            # would read as an unreachable one, and close the site for an hour.
+            # No fetch outlasts the pass: this feed is the next turn's.
             return FeedPoll(url, POLL_SKIPPED)
         validators = Validators(cache.etag, cache.last_modified) if cache is not None and cache.entries is not None else None
         scope = replace(subscriptions[0].scope, channel=CHANNEL_FEED)

@@ -36,8 +36,10 @@ address. Here the file comes through the fetcher, through every gate of step
 unavailable and everything is allowed; 5xx, 429, a refused or cut connection,
 a file that never arrived -- the site is unreachable and nothing is allowed
 (§2.3.1.4: «MUST assume complete disallow»). The fetcher keeps what it read
-for 24 hours (§2.4), an unreachable answer for an hour before it asks again,
-and parses at most `ROBOTS_BYTES` -- more than the 500 KiB of §2.5.
+for 24 hours (§2.4), an unreachable answer for an hour before it asks again
+-- but a read its own deadline, pacer or resolver ended is no answer of the
+site and is kept for nobody -- and parses at most `ROBOTS_BYTES`, more than
+the 500 KiB of §2.5.
 
 **The page's own answer.** Read from the bytes as they came, as Latin-1: the
 markup that says it is ASCII in every encoding a news site uses. The scan is

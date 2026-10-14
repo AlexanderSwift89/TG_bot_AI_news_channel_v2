@@ -258,7 +258,8 @@ def test_a_page_robots_txt_allows_is_requested_a_second_after_it(net: Net) -> No
         (response(403, b"", reason="Forbidden", headers=[]), True, "unavailable"),
         (response(503, b"", reason="Unavailable", headers=[]), False, "robots_unreachable"),
         (response(429, b"", reason="Too Many", headers=[]), False, "robots_unreachable"),
-        ([(11.0, b"HTTP/1.1 200 OK\r\n")], False, "robots_unreachable"),
+        # Cut by our own deadline: no answer of the site, kept for nobody (`test_robots_deadline.py`).
+        ([(11.0, b"HTTP/1.1 200 OK\r\n")], False, "timeout"),
         (b"", False, "robots_unreachable"),
     ],
 )

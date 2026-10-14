@@ -33,16 +33,19 @@ whatever the gates of `08` T2 and plan step 2.3a refuse:
 6. **No `user:pass@`** in an address (`credentials_in_url`).
 7. **One deadline of at most ten seconds for the whole fetch** -- the
    redirects, the connection, the TLS handshake, the headers and the body.
-   Every read of the socket is given what is left of it (`settimeout`), so a
-   server that sends its headers a byte at a time is cut at the deadline,
-   not at the tenth byte of a ten-second timeout per read.
+   It starts once the run's first question (below) is answered: that
+   question may wait for `db.lock`, and a wait of ours is not the other
+   side's time. Every read of the socket is given what is left of it
+   (`settimeout`), so a server that sends its headers a byte at a time is
+   cut at the deadline, not at the tenth byte of a ten-second timeout per
+   read.
 8. **Limits**: a page or a sitemap 2 MiB, a feed 10 MiB, counted as the body
    arrives and once inflated, and on the socket itself -- what `http.client`
    reads on its own, a chunk whose size it takes for `-1` among it, ends at
    the limit too; the head 64 KiB. A chunk's size is hex digits (RFC 9112),
-   anything else is a broken answer. A body is inflated only by
-   its `Content-Encoding` -- gzip or deflate, by `zlib` with a ceiling on
-   the output -- and a body that starts with the signature of a compressed
+   anything else is a broken answer. A body is inflated only by its
+   `Content-Encoding` -- gzip or deflate, by `zlib` with a ceiling on the
+   output -- and a body that starts with the signature of a compressed
    stream without one is refused, as are `br` and `zstd`: the extractor of
    step 2.4 inflates whatever starts like gzip or zstd without a limit of
    ours (`docs/discovery/04-retrieval.md` §3.4, decision R-D38).
@@ -64,16 +67,16 @@ redirects included, so a topic stopped mid-step stops the step.
 Before a page, a feed, a sitemap or a probe is requested, the `robots.txt` of
 its origin must allow its path -- asked once the hop's own name is resolved
 and every address of it checked, so a name that resolves inward is refused
-as such; read through these same gates within the same deadline, kept a day
-in the search file and in the fetcher, an unreachable answer an hour -- and
-every origin a redirect leads to is asked its own. A page whose
-`X-Robots-Tag` says `noai` is answered without its body; one whose markup
-says `noai` or `isAccessibleForFree: false` with
-it. Either way `FetchResult.restrictions` names what the publisher said, and
-the caller keeps the title and the snippet of the search result alone
-(decision R-D7, variant (б)). A feed's `X-Robots-Tag` is read the same way,
-its body kept: its titles and summaries are the caller's, its full texts are
-not (step 2.5).
+as such; read through these same gates within the same deadline, and only
+while three of its ten seconds are left; kept a day in the search file and
+in the fetcher, an answer of an unreachable site an hour, a read our own
+clock cut not at all -- and every origin a redirect leads to is asked its
+own. A page whose `X-Robots-Tag` says `noai` is answered without its body;
+one whose markup says `noai` or `isAccessibleForFree: false` with it. Either
+way `FetchResult.restrictions` names what the publisher said, and the caller
+keeps the title and the snippet of the search result alone (decision R-D7,
+variant (б)). A feed's `X-Robots-Tag` is read the same way, its body kept:
+its titles and summaries are the caller's, its full texts are not (step 2.5).
 
 **Locks and threads.** A free module (`app.discovery.paid.FREE_MODULES`): no
 paid client, no thread of its own (the rule of the pools). It refuses to
@@ -195,11 +198,16 @@ ACCEPT: Mapping[str, str] = {
     KIND_SITEMAP: "application/xml,text/xml;q=0.9",
     KIND_ROBOTS: "text/plain",
 }
-# How long an answer for `robots.txt` holds: a day (RFC 9309 §2.4); one that
-# never came, a 5xx or a 429, an hour -- the site is closed until it is asked
-# again, and an hour is how long that lasts.
+# How long an answer for `robots.txt` holds: a day (RFC 9309 §2.4); a 5xx, a
+# 429, a connection the site refused or broke, an hour -- the site is closed
+# until it is asked again, and an hour is how long that lasts. A read our own
+# clock cut is no answer, and is kept for nobody (`Fetcher._read_robots`).
 ROBOTS_HOLDS = timedelta(hours=24)
 ROBOTS_RETRY = timedelta(hours=1)
+# A `robots.txt` not yet kept is asked only while this share of a fetch's
+# deadline is left -- three seconds of ten: what could not be read in time
+# is not asked at all, and the page waits for a fetch of its own.
+ROBOTS_MIN_SHARE = 0.3
 
 # What the journal says of the fetch -- the column `outcome` of both journals.
 OUTCOME_FETCHED = "fetched"
@@ -240,6 +248,10 @@ REASON_ROBOTS_UNREACHABLE = "robots_unreachable"
 ADDRESS_REASONS = frozenset(
     {REASON_LOOPBACK, REASON_PRIVATE, REASON_LINK_LOCAL, REASON_UNSPECIFIED, REASON_MULTICAST, REASON_RESERVED}
 )
+# Why a read ended that says nothing of the site: our deadline -- the page's,
+# which the hops and the waits before the read spent part of -- the pacer of
+# a host, our resolver. A `robots.txt` read that ends so is no answer.
+_OUR_REASONS = frozenset({REASON_TIMEOUT, REASON_RATE, REASON_DNS})
 # Refused by a gate of the topic policy: of such an address only its hash and
 # the reason are kept (gate Q6) -- level S, a topic that may not be fetched
 # for (I-D4), stale registers (I-D11).
@@ -1059,7 +1071,10 @@ class Fetcher:
         """The answer at `url` -- after every gate -- or `FetchError`; journaled either way.
 
         `permit` is the run's question for the topic, asked before every
-        request (I-D4); `validators` make it a conditional GET.
+        request (I-D4); `validators` make it a conditional GET. The deadline
+        starts once the first question is answered: it is the network's, and
+        the question reads the owner's mode under `db.lock`, whose wait is
+        ours (red team G-S2, N-2).
         """
 
         if kind not in KINDS or kind == KIND_ROBOTS:
@@ -1069,12 +1084,21 @@ class Fetcher:
             raise RuntimeError(
                 f"fetch: refused under {' and '.join(held)}; the network of app/discovery goes outside every lock"
             )
-        return self._run(url, kind, scope, permit, validators, self.clock() + self.limits.deadline)
+        return self._run(url, kind, scope, permit, validators, None)
 
     def _run(
-        self, url: str, kind: str, scope: FetchScope, permit: Permit, validators: Validators | None, deadline: float
+        self,
+        url: str,
+        kind: str,
+        scope: FetchScope,
+        permit: Permit,
+        validators: Validators | None,
+        deadline: float | None,
     ) -> FetchResult:
-        """One fetch with its redirects, within `deadline`, journaled -- a page's, or the `robots.txt` it asks first."""
+        """One fetch with its redirects, within `deadline`, journaled -- a page's, or the `robots.txt` it asks first.
+
+        `None` -- a fetch of its own, whose deadline starts after the first question of the run.
+        """
 
         started = self.clock()
         trace = _Trace()
@@ -1107,12 +1131,14 @@ class Fetcher:
         scope: FetchScope,
         permit: Permit,
         validators: Validators | None,
-        deadline: float,
+        deadline: float | None,
         trace: _Trace,
     ) -> tuple[_Answer, str]:
         current = url
         for hop in range(self.limits.redirects + 1):
             self._permitted(permit, trace)
+            if deadline is None:
+                deadline = self.clock() + self.limits.deadline
             target = self._target(current, trace)
             # The hop's own name first: one that resolves inward is refused as
             # what it is, not as a site whose `robots.txt` could not be read --
@@ -1190,6 +1216,10 @@ class Fetcher:
         if stored is not None:
             kept = _Robots.of(stored.http_status, stored.body, stored.expires_at)
         else:
+            if deadline - self.clock() < self.limits.deadline * ROBOTS_MIN_SHARE:
+                # Too little of the deadline left to read it: no request, and
+                # nothing kept -- the page waits for a fetch of its own.
+                raise FetchError(REASON_TIMEOUT, gate=GATE_NETWORK)
             status, text = self._read_robots(origin, scope, permit, deadline)
             kept = _Robots.of(status, text, now + (ROBOTS_HOLDS if robots_reachable(status) else ROBOTS_RETRY))
             if self.store is not None:
@@ -1202,15 +1232,23 @@ class Fetcher:
     def _read_robots(
         self, origin: str, scope: FetchScope, permit: Permit, deadline: float
     ) -> tuple[int | None, str | None]:
-        """The status and the text of `<origin>/robots.txt`, through every gate; `(None, None)` when no answer came."""
+        """The status and the text of `<origin>/robots.txt`, through every gate; `(None, None)` when the site gave none.
+
+        A verdict is kept for every owner -- a day, an unreachable one an hour
+        -- so it is the site's answer or nothing (red team G-S2, N-2). A read
+        cut by our deadline -- the page's, which a redirect a second before it
+        or a wait for our own lock spent -- or by our pacer or resolver is no
+        answer: the page ends with that reason, and nothing is kept.
+        """
 
         try:
             result = self._run(f"{origin}/robots.txt", KIND_ROBOTS, scope, permit, None, deadline)
         except FetchError as error:
-            if error.gate in (GATE_TOPIC, GATE_REGISTERS):
+            if error.gate in (GATE_TOPIC, GATE_REGISTERS) or error.reason in _OUR_REASONS:
                 raise
-            # A file that could not be read -- the deadline, a refused hop, a
-            # broken answer -- is an unreachable one (RFC 9309 §2.3.1.4).
+            # The site's own: a connection it refused or broke, a broken
+            # answer, a redirect where no fetch goes -- an unreachable file
+            # (RFC 9309 §2.3.1.4).
             return None, None
         if not result.ok:
             return result.status, None
