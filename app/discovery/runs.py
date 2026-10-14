@@ -1383,7 +1383,9 @@ class DayRuns:
         lead = entry.summary
         status = TEXT_PENDING
         features: dict[str, Any] = {"feed": feed, "position": position}
-        if entry.text is not None:
+        if entry.text is not None and entry.own:
+            # Only a feed's own site's full text stands for its page; another
+            # site's page is fetched (G-S2, finding I-8).
             store = self.service.discovery_store
             text = store.read_text(entry.text.url_sha256, entry.text.fetched_on, text_sha256=entry.text.text_sha256) if store else None
             if text:

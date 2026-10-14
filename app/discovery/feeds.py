@@ -37,6 +37,10 @@ Q8 refuses takes with it whatever was kept of that address before, in every
 owner's runs (`DiscoveryStore.drop_materials`), at most `MAX_MATERIALS` of
 them a parse. An entry of another site that Q8 refuses is dropped from this
 feed and nothing else: were it so, the page says it itself when it is fetched.
+And only an entry of the feed's own site keeps the full text the feed carried
+as its page's text: another site's «full text» would stand in the pool under
+that site's address, its page never fetched -- the entry keeps its summary
+and the run fetches the page.
 
 **One download for every owner** (`FeedPoller`). The subscriptions of a pass
 are grouped by the hash of the feed's address. A feed polled within
@@ -46,11 +50,12 @@ cached entries, not parsed again; `200` -- the body parsed once, and its
 entries cached for everyone. The cache keeps the entries (at most 50, their
 summaries at most 600 characters), never the body; a full text the feed
 carried goes to `texts` under the hash of its address and the day (R-D7),
-for an entry of the last seven days, and the entry keeps a reference to it --
-unless the feed's answer refused AI processing (`X-Robots-Tag: noai`, R-D7
-variant (б)). The feed is fetched for the first subscriber whose topic may
-still be fetched for, and the run's question (I-D4) is asked of all of them
-before every request: a topic that may not gets no request and no entry.
+for an entry of its own site of the last seven days, and the entry keeps a
+reference to it -- unless the feed's answer refused AI processing
+(`X-Robots-Tag: noai`, R-D7 variant (б)). The feed is fetched for the first
+subscriber whose topic may still be fetched for, and the run's question
+(I-D4) is asked of all of them before every request: a topic that may not
+gets no request and no entry.
 
 **Fail closed.** Mandatory registers without a synchronisation for 72 hours:
 no poll and no entry (I-D11) -- not even from the cache, whose entries passed
@@ -644,11 +649,17 @@ class FeedPoller:
         return FeedPoll(url, POLL_FETCHED, entries=entries, dropped=parsed.dropped, requested=True)
 
     def _keep_text(self, parsed: ParsedEntry, *, allowed: bool, moment: datetime) -> FeedEntry:
-        """The entry with its full text kept by R-D7: an article of the last seven days, a feed that did not refuse it."""
+        """The entry with its full text kept by R-D7: the feed's own site's article of the last seven days, unrefused.
+
+        A «full text» of another site's page is the feed's word, not that
+        site's: kept under the page's address it would stand in the pool as
+        the page's own, and no page would be fetched (G-S2, finding I-8). The
+        entry keeps its summary as the lead, and the run fetches the page.
+        """
 
         entry = parsed.entry
         text = parsed.full_text
-        if self.store is None or not allowed or not text or len(text) < MIN_TEXT_CHARS:
+        if self.store is None or not entry.own or not allowed or not text or len(text) < MIN_TEXT_CHARS:
             return entry
         if entry.published is not None and entry.published.at < moment - timedelta(days=TEXT_MAX_DAYS):
             return entry

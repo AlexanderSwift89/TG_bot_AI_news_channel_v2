@@ -11,23 +11,37 @@ run of every owner (I-7).
 Now only an entry of the feed's own site (`same_site`) acts beyond the feed;
 an entry of another site that gate Q8 refuses is dropped from this feed and
 nothing else, and the page says what it is itself when it is fetched.
+
+The same word put a reputable site's name under the feed's text (I-8): an
+aggregator's entry linking to a bank's press page carried «Банк объявил о
+приостановке выплат…» in `content:encoded`, kept as the page's full text --
+status `text`, the lead cut from it, no page fetched. Now a full text is kept
+for an entry of the feed's own site alone; another site's entry keeps its
+summary, and the run fetches its page.
 """
 
 from __future__ import annotations
 
-from datetime import timedelta
+from dataclasses import replace
+from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 from app.config import Settings
 from app.discovery import catalog as cat
 from app.discovery import modes
 from app.discovery import registries as reg
-from app.discovery.feeds import MAX_MATERIALS, parse_feed
+from app.discovery.extract import STATUS_TEXT
+from app.discovery.feeds import MAX_MATERIALS, POLL_FETCHED, FeedPoller, FeedSubscription, parse_feed
+from app.discovery.fetcher import FetchScope
 from app.discovery.policy import registers as register_store
 from app.discovery.policy.index import EMPTY_INDEX, ENTITY_TITLE, same_site
 from app.discovery.policy.material_level import MaterialGate
+from app.discovery.runs import TEXT_PENDING, DayRuns
 from app.discovery.store import PoolEntry, commit_pool, read_pool, url_digest
 from tests._topic_policy import add_moderator
+from tests.discovery import _fetch as fake
 from tests.discovery import test_catalog as tc
+from tests.discovery._fetch import PUBLIC_V4, Clock, Net, allow, response
 from tests.discovery.test_feeds import _index
 from tests.discovery.test_planner import housing_fields, in_force
 
@@ -133,3 +147,76 @@ def test_one_site_is_its_host_its_subdomains_and_the_site_a_subdomain_serves() -
         "https://example.test/news/1": True,
         "https://other.test/news/2": False,
     }
+
+
+# --- I-8: a feed's «full text» of another site's page -----------------------------------------------
+
+SPOOF_NOW = datetime(2026, 10, 12, 9, 0, 0)
+AGGREGATOR_FEED = "http://attacker.example/rss.xml"
+BANK = "http://victim-bank.example/press/2026/10/12/statement"
+GENUINE = " ".join(f"Подлинное предложение {n} пресс-релиза банка о ставках." for n in range(20))
+FABRICATED = " ".join(f"Банк объявил о приостановке выплат по вкладам, предложение {n}." for n in range(20))
+OWN = "http://attacker.example/2026/10/12/own-story"
+OWN_TEXT = " ".join(f"Собственное предложение {n} агрегатора о новостях дня." for n in range(20))
+SPOOF_FEED = f"""<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+<channel><title>Агрегатор новостей</title><link>http://attacker.example/</link>
+  <item>
+    <title>Заявление банка</title>
+    <link>{BANK}</link>
+    <pubDate>Mon, 12 Oct 2026 08:30:00 +0300</pubDate>
+    <description>Краткая сводка агрегатора о заявлении банка.</description>
+    <content:encoded><![CDATA[<p>{FABRICATED}</p>]]></content:encoded>
+  </item>
+  <item>
+    <title>Своя новость</title>
+    <link>{OWN}</link>
+    <pubDate>Mon, 12 Oct 2026 08:00:00 +0300</pubDate>
+    <content:encoded><![CDATA[<p>{OWN_TEXT}</p>]]></content:encoded>
+  </item>
+</channel></rss>
+"""
+
+
+class _Moment:
+    def __call__(self) -> datetime:
+        return SPOOF_NOW
+
+
+def test_a_feed_keeps_no_text_under_another_sites_address_and_the_run_fetches_that_page() -> None:
+    net = Net(Clock())
+    net.name("attacker.example", PUBLIC_V4)
+    net.serve(PUBLIC_V4, response(200, SPOOF_FEED.encode("utf-8"), headers=[("Content-Type", "application/rss+xml; charset=utf-8")]))
+    store = fake.store()
+    # Owner A's run fetched the bank's real page this morning: its text is kept, A's candidate refers to it.
+    genuine = store.put_text(url_digest(BANK), GENUINE, fetched_at=SPOOF_NOW.replace(hour=7))
+
+    poller = FeedPoller(fake.fetcher(net, search_file=store, index=EMPTY_INDEX), store=store, now=_Moment())
+    scope = FetchScope(account_id="owner-b", purpose="run", channel="feed", topic_slug="finance", brief_version=1, run_id="run-b")
+    [poll] = poller.poll([FeedSubscription(url=AGGREGATOR_FEED, scope=scope, permit=allow)], until=net.clock() + 60)
+
+    assert poll.status == POLL_FETCHED
+    entries = {entry.url: entry for entry in poll.entries}
+    # The bank's entry: no text of the feed under the bank's address, the genuine one untouched.
+    assert entries[BANK].own is False and entries[BANK].text is None
+    assert store.read_text(url_digest(BANK), genuine.fetched_on) == GENUINE
+    with store.lock:
+        kept = [row[0] for row in store.conn.execute("SELECT text_sha256 FROM texts WHERE url_sha256 = ?", (url_digest(BANK),))]
+    assert kept == [genuine.text_sha256]
+    # The feed's own story keeps its full text.
+    assert entries[OWN].own is True and entries[OWN].text is not None
+    assert store.read_text(entries[OWN].text.url_sha256, entries[OWN].text.fetched_on, text_sha256=entries[OWN].text.text_sha256) == OWN_TEXT
+
+    # A run takes the bank's entry as a page to fetch, the feed's summary its lead until then.
+    runs = SimpleNamespace(service=SimpleNamespace(discovery_store=store))
+    candidate = DayRuns._from_feed(runs, entries[BANK], 0, 0, SPOOF_NOW)
+    assert candidate is not None
+    assert (candidate.host, candidate.text_status) == ("victim-bank.example", TEXT_PENDING)
+    assert "text" not in candidate.features and "приостановке выплат" not in (candidate.lead or "")
+    own = DayRuns._from_feed(runs, entries[OWN], 0, 1, SPOOF_NOW)
+    assert own is not None and own.text_status == STATUS_TEXT
+
+    # An entry cached before the fix -- a text of another site, no mark of its own -- is not trusted either.
+    forged = replace(entries[BANK], text=entries[OWN].text, own=False)
+    taken = DayRuns._from_feed(runs, forged, 0, 2, SPOOF_NOW)
+    assert taken is not None and taken.text_status == TEXT_PENDING and "text" not in taken.features
