@@ -188,6 +188,9 @@ KIND_PLAN = "query_plan"
 # `06` L8.4: some 800 tokens of output; sixteen queries, the noise words and
 # three headlines of 300 characters in Russian fit with room.
 PLAN_MAX_TOKENS = 2000
+# The calls of the model a plan makes at most: an answer and one retry with
+# its error (`06` L2) -- each billed, so a price of a plan counts both (G-S2 F-2).
+PLAN_ATTEMPTS = 2
 
 # What a plan is for -- the journal's words, `app/discovery/journal.py` -- and
 # the window its queries search in (R-D30, R-D39).
@@ -1434,7 +1437,7 @@ class QueryPlanner:
         system = QUERY_PLAN.system()
         brief = model_brief(view)
         note = ""
-        for _attempt in (1, 2):
+        for _attempt in range(PLAN_ATTEMPTS):
             user = QUERY_PLAN.build_user(brief=brief, mark=mark, size=size, demand=demand, retry_note=note)
             answer = chat.ask_deepseek(kind=KIND_PLAN, system=system, user=user, max_tokens=PLAN_MAX_TOKENS, owner=view.account_id)
             if answer.blocked:

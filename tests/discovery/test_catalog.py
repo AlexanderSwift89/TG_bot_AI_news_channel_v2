@@ -604,7 +604,8 @@ def test_a_build_the_payer_cannot_pay_waits_and_gives_its_unit_back(world: World
 
     assert report["builds_waiting"] == 1 and world.api.calls == []
     record = world.desk.build_record(world.owner, SLUG)
-    assert (record.search, record.note, record.retry_at) == (cat.SEARCH_DUE, "budget", (NOW + cat.BUDGET_RETRY).isoformat())
+    # The note says why for the window: no dollar rate (G-S2 F-2; `platform_limit`, `month_limit` beside it).
+    assert (record.search, record.note, record.retry_at) == (cat.SEARCH_DUE, cat.NOTE_FX_MISSING, (NOW + cat.BUDGET_RETRY).isoformat())
     used = limits.used_today(world.service.db, world.owner, timezone=world.service.settings.timezone, now=NOW)
     assert used.get("catalog_rebuild:housing", 0) == 0
     # The brief's own examples do not wait for the money.

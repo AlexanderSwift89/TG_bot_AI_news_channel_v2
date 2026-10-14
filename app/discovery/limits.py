@@ -156,7 +156,13 @@ class PlatformLimitReached(BudgetExhausted):
 
     A `BudgetExhausted`, so whatever stops on a spent month stops on it too --
     the job's reclassification among them; its text starts otherwise, so the
-    transport answers `platform_limit_reached` (409)."""
+    transport answers `platform_limit_reached` (409). `code` says which:
+    `platform_cap`, or `fx_missing` without the administrator's dollar rate --
+    a waiting build names it (`app/discovery/catalog.py`)."""
+
+    def __init__(self, detail: str, code: str = CAP_PLATFORM) -> None:
+        super().__init__(detail)
+        self.code = code
 
 
 class RunCapReached(RuntimeError):
@@ -485,7 +491,7 @@ def ensure_platform_cap(service: AINewsService, *, now: datetime | None = None) 
     refusal = _platform_refusal(service, now)
     if refusal is not None:
         logger.warning("discovery: a step the platform pays for did not start (%s)", refusal[0])
-        raise PlatformLimitReached(refusal[1])
+        raise PlatformLimitReached(refusal[1], refusal[0])
 
 
 def check_run_caps(
