@@ -124,18 +124,20 @@ def test_a_cross_site_request_never_acts_and_the_token_never_acts(world: SimpleN
         one.post(f"{BASE}/{SLUG}/excluded", json={"address": "x.example.test"}, headers=evil),
         one.delete(f"{BASE}/{SLUG}/excluded/{excluded}", headers=evil),
         one.post(f"{BASE}/{SLUG}/rebuild", json={"price_rub": "1.00"}, headers=evil),
-        world.admin.post("/api/admin/discovery/publisher-refusals", json={"address": "agency.example.test"}, headers=evil),
+        world.admin.post("/api/admin/discovery/publisher-refusals", json={"address": "agency.example.test", "note": "Письмо"}, headers=evil),
     ):
         assert response.status_code == 403 and response.json()["detail"] == "origin is not allowed", response.request.url
     anonymous = TestClient(world.app)
     for response in (
         anonymous.post(f"{BASE}/{SLUG}/sources/{source}/reject?owner={world.one_id}", headers=world.token),
         anonymous.delete(f"{BASE}/{SLUG}/excluded/{excluded}?owner={world.one_id}", headers=world.token),
-        anonymous.post("/api/admin/discovery/publisher-refusals", json={"address": "agency.example.test"}, headers=world.token),
+        anonymous.post(
+            "/api/admin/discovery/publisher-refusals", json={"address": "agency.example.test", "note": "Письмо"}, headers=world.token
+        ),
     ):
         assert response.status_code in (401, 403), response.request.url
     # A moderator never reaches a publisher's refusal.
-    refused = one.post("/api/admin/discovery/publisher-refusals", json={"address": "agency.example.test"})
+    refused = one.post("/api/admin/discovery/publisher-refusals", json={"address": "agency.example.test", "note": "Письмо"})
     assert refused.status_code == 403
     assert world.service.db.conn.execute("SELECT COUNT(*) FROM policy_denylist WHERE register = 'manual'").fetchone()[0] == 0
 
@@ -145,7 +147,8 @@ def test_readyz_says_nothing_of_owners_topics_or_sites(world: SimpleNamespace) -
 
     world.one.post(f"{BASE}/{SLUG}/sources", json={"address": "agency.example.test/realty"})
     world.one.post(f"{BASE}/{SLUG}/excluded", json={"address": "spam.example.test", "scope": "niche"})
-    assert world.admin.post("/api/admin/discovery/publisher-refusals", json={"address": "refusing.example.test"}).status_code == 200
+    refusal = {"address": "refusing.example.test", "note": "Письмо издателя от 12.10.2026"}
+    assert world.admin.post("/api/admin/discovery/publisher-refusals", json=refusal).status_code == 200
 
     body = TestClient(world.app).get("/readyz").text
 

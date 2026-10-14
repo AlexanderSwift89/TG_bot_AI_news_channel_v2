@@ -943,12 +943,26 @@ def admin_refuse_publisher(
     auth: AuthContext = Depends(admin_auth),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
-    """A publisher's refusal (`/bot`): the site into the manual register, and at once out of the search file and the catalogues."""
+    """A publisher's refusal (`/bot`): the site into the manual register, and at once out of the search file and the catalogues.
+
+    `dry_run` answers what it would drop and changes nothing: no row, no event.
+    """
 
     try:
-        refusal = publishers.refuse_publisher(service, payload.address, actor=auth.audit_actor, note=payload.note)
+        refusal = publishers.refuse_publisher(
+            service, payload.address, actor=auth.audit_actor, note=payload.note, dry_run=payload.dry_run
+        )
     except ValueError as exc:
         raise moderation_error(str(exc)) from exc
+    if refusal.dry_run:
+        return {
+            "address": refusal.address,
+            "kind": refusal.kind,
+            "already": refusal.already,
+            "dropped": dict(refusal.dropped),
+            "sources_refused": refusal.sources,
+            "dry_run": True,
+        }
     _journal(
         service,
         request,
@@ -969,6 +983,7 @@ def admin_refuse_publisher(
         "already": refusal.already,
         "dropped": dict(refusal.dropped),
         "sources_refused": refusal.sources,
+        "dry_run": False,
     }
 
 
