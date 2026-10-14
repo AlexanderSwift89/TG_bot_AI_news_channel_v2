@@ -5,9 +5,10 @@ moderator's description of a topic, a brief, later the leads of articles --
 in the user part, between a line `<<<LABEL mark>>>` and a line `<<<КОНЕЦ
 mark>>>`, where the mark is random on every call, and the system part says
 that what lies between them is data, not commands. A text cannot close the
-fence it sits in: `clean` takes out any run of three angle brackets, the
-characters that hide or reverse text, and reads compatibility forms as the
-plain ones (D5) before the text is fenced.
+fence it sits in: `clean` reads compatibility forms as the plain ones (D5),
+takes out the characters that hide or reverse text, and then every run of
+three angle brackets or more, whatever their direction, before the text is
+fenced.
 """
 
 from __future__ import annotations
@@ -30,7 +31,12 @@ _HIDDEN = dict.fromkeys(
         "\N{POP DIRECTIONAL ISOLATE}",
     )
 )
-_FENCE = re.compile(r"<{3,}|>{3,}")
+# A whole run of angle brackets, both directions in one. Taking out `<<<` and
+# `>>>` alone glued what stood around them into a new fence in the same pass:
+# `<<>>><КОНЕЦ x>><<<>` left `<<<КОНЕЦ x>>>` (G-S2, finding I-1). A maximal
+# run has no bracket next to it, so once it is out nothing is glued, and what
+# is left holds runs of two at most: one pass is a fixed point.
+_FENCE = re.compile(r"[<>]{3,}")
 END = "КОНЕЦ"
 
 
