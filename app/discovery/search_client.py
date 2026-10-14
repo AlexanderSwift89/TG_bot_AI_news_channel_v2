@@ -1672,11 +1672,13 @@ class SearchClient:
             except Exception:  # noqa: BLE001 - left in `submitting`, a later pass makes it `unknown`
                 logger.exception("search: a deferred operation is left in submitting")
             return Submission(index, UNKNOWN, CODE_ID_NOT_RECORDED, operation, query_id)
-        self._update("discovery_queries", query_id, {"operation_id": operation_id, "http_status": 200})
+        # The money first (G-S2 A-10): a journal row that could not be written
+        # must not leave a paid request without its row of the ledger.
         self._record(
             scope, kind=KIND_SEARCH_SUBMIT, model=MODEL_ASYNC, ok=True, moment=moment,
             raw_usage={"requests": 1, "mode": _ASYNC, "operation_id": operation_id},
         )
+        self._update("discovery_queries", query_id, {"operation_id": operation_id, "http_status": 200})
         self.wake(self._monotonic() + FIRST_POLL_AFTER.total_seconds())
         return Submission(index, SUBMITTED, None, operation, query_id, operation_id)
 
