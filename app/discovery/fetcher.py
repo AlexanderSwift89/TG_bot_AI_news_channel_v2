@@ -85,8 +85,9 @@ writes its journals after the network, one lock at a time.
 
 **What is written** (plan §2.3, ADR-D03 item 8): every fetch leaves a row of
 `fetch_log` in the search file -- the hash of the address and, unless a gate
-of the policy refused it (Q6), the address, how it ended and why, the status,
-the bytes, the time. A page load leaves one row of `discovery_queries` in
+of the policy refused it (Q6) or it is no web address, the address without its
+`user:pass@` (`redact_url`), how it ended and why, the status, the bytes, the
+time. A page load leaves one row of `discovery_queries` in
 the main database as well, the evidence of `docs/discovery/07-topic-policy.md`
 §5.4: its owner and versions, the gates it passed or failed, the status --
 the hash of the address, never the address (R-D42).
@@ -131,7 +132,7 @@ from app.discovery.robots import (
     robots_verdict,
 )
 from app.discovery.store import RobotsEntry, url_digest
-from app.http_client import tls_context
+from app.http_client import redact_url, tls_context
 from app.time_utils import utc_now_naive
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -1025,6 +1026,27 @@ def _held_locks(locks: Sequence[object]) -> list[str]:
     return sorted(set(held))
 
 
+def _log_address(url: str) -> str | None:
+    """The address as `fetch_log` keeps it: never its `user:pass@` or a key of its query (`08` T2-KEY).
+
+    An address refused as `credentials_in_url` was written as it came, the
+    credentials with it (red team G-S2, N-7): it is kept as `redact_url`
+    writes it, `***@` for the userinfo. What is no web address -- another
+    scheme, a control character, an address past `MAX_URL_CHARS`, one that
+    does not parse -- keeps its hash alone, as a page level S refused does.
+    """
+
+    text = url or ""
+    if len(text) > MAX_URL_CHARS or _CONTROL.search(text):
+        return None
+    try:
+        parts = urlsplit(text)
+        web = parts.scheme.lower() in ("http", "https") and parts.port != 0
+        return redact_url(text) if web else None
+    except ValueError:  # an address that does not parse, a port past 65535
+        return None
+
+
 class Fetcher:
     """Opens one address of the open web through every gate, and journals the fetch.
 
@@ -1566,7 +1588,7 @@ class Fetcher:
             self.store.log_fetch(
                 kind=kind,
                 url_sha256=digest,
-                url=None if hidden else url,
+                url=None if hidden else _log_address(url),
                 outcome=outcome,
                 account_id=scope.account_id,
                 run_id=scope.run_id,

@@ -1,5 +1,10 @@
 """What the fetcher's journals say of a refused address (step DS-2.3a; red team G-S2, N-7 and N-8).
 
+N-7. `08` T2-KEY: an address with `user:secret@` is refused (`credentials_in_url`)
+and its userinfo never reaches a log. `fetch_log.url` kept every address but a
+policy gate's, so the refused one was written as it came. It is written as
+`redact_url` writes it now, and what is no web address keeps its hash alone.
+
 N-8. A name that resolves inward is refused by the address gate -- and it was
 refused as a site whose `robots.txt` could not be read: the `robots.txt` of its
 origin was asked first, that read was refused inward, and its failure read as
@@ -27,6 +32,63 @@ from tests.discovery.test_catalog import BUILDER, NOW, World, _quiet, _world
 @pytest.fixture()
 def world(settings: Settings) -> World:
     return _world(settings)
+
+
+# --- N-7: what the fetch log keeps of an address --------------------------------------------------
+
+
+def _logged(search_file) -> list[str | None]:
+    return [row["url"] for row in search_file.conn.execute("SELECT url FROM fetch_log ORDER BY id")]
+
+
+def test_the_fetch_log_keeps_no_userinfo_of_a_refused_address() -> None:
+    net = Net(Clock())
+    net.name("news.example", fake.PUBLIC_V4)
+    search_file = fake.store()
+
+    with pytest.raises(FetchError) as caught:
+        fake.fetcher(net, search_file=search_file).fetch(
+            "https://editor:s3cret-token@news.example/a", kind="page", scope=SCOPE, permit=allow
+        )
+
+    assert caught.value.reason == "credentials_in_url"
+    assert _logged(search_file) == ["https://***@news.example/a"]
+    assert net.resolved == [] and net.connected == []
+
+
+@pytest.mark.parametrize(
+    ("url", "reason"),
+    [
+        ("ftp://editor:s3cret-token@news.example/a", "scheme_not_allowed"),
+        ("https://editor:s3cret-token@news.example/a\r\nX-Injected: 1", "bad_url"),
+        ("https://editor:s3cret-token@news.example:99999/a", "bad_url"),
+        ("javascript:alert('s3cret-token')", "scheme_not_allowed"),
+    ],
+)
+def test_what_is_no_web_address_keeps_its_hash_alone(url: str, reason: str) -> None:
+    search_file = fake.store()
+
+    with pytest.raises(FetchError) as caught:
+        fake.fetcher(Net(Clock()), search_file=search_file).fetch(url, kind="page", scope=SCOPE, permit=allow)
+    row = search_file.conn.execute("SELECT url, url_sha256, reason FROM fetch_log").fetchone()
+
+    assert caught.value.reason == reason
+    assert (row["url"], row["reason"]) == (None, reason) and len(row["url_sha256"]) == 64
+
+
+def test_a_key_in_the_query_of_a_fetched_page_is_not_logged() -> None:
+    net = Net(Clock())
+    net.name("news.example", fake.PUBLIC_V4)
+    net.serve(fake.PUBLIC_V4, fake.response(), port=443)
+    search_file = fake.store()
+
+    fake.fetcher(net, search_file=search_file).fetch(
+        "https://news.example/a?apikey=s3cret-token&id=7", kind="page", scope=SCOPE, permit=allow
+    )
+
+    [logged] = _logged(search_file)
+    assert logged is not None and "s3cret-token" not in logged and logged.startswith("https://news.example/a?")
+    assert "id=7" in logged
 
 
 # --- N-8: a name that resolves inward --------------------------------------------------------------
