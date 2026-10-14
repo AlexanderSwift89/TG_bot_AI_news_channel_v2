@@ -1569,8 +1569,8 @@ class DayRuns:
             jobs.append((entry, PageJob(result, scope, title=entry.title, snippet=entry.lead, feed_date=_feed_date(entry))))
         if jobs:
             extractions = extractor.extract([job for _entry, job in jobs], until=deadline)
-            for (entry, _job), extraction in zip(jobs, extractions, strict=True):
-                updated = self._extracted(entry, extraction)
+            for (entry, job), extraction in zip(jobs, extractions, strict=True):
+                updated = self._extracted(entry, extraction, landed=job.result.final_url)
                 if updated is None:
                     report["dropped"] += 1
                 elif extraction.status == STATUS_DEFERRED:
@@ -1591,14 +1591,21 @@ class DayRuns:
         report["pages"] += fetched
         return fetched > 0 and not stop
 
-    def _extracted(self, entry: PoolEntry, extraction: Extraction) -> PoolEntry | None:
-        """The candidate after its page: `None` when gate Q8 dropped it -- the extractor took it from the file already."""
+    def _extracted(self, entry: PoolEntry, extraction: Extraction, *, landed: str | None = None) -> PoolEntry | None:
+        """The candidate after its page: `None` when gate Q8 dropped it -- the extractor took it from the file already.
+
+        `landed` -- where the fetch ended: kept as `final_url` when a redirect
+        took the page elsewhere, beside its canonical, so a publisher's
+        refusal and the cutoff find the page by them (G-S2, findings I-2, A-3).
+        """
 
         if extraction.status == STATUS_DROPPED:
             return None
         if extraction.status == STATUS_DEFERRED:
             return entry
         features = dict(entry.features)
+        if landed and landed != entry.url:
+            features["final_url"] = landed
         if extraction.text_ref is not None:
             features["text"] = _ref_json(extraction.text_ref)
         if extraction.reason:

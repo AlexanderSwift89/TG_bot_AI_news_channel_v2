@@ -78,7 +78,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 logger = logging.getLogger(__name__)
 
-STORE_VERSION = 2
+STORE_VERSION = 3
 # The search file's mark, the 32-bit number at offset 68 of an SQLite header
 # (`PRAGMA application_id`): «AIND». A file without it is not this store's to remove.
 APPLICATION_ID = 0x41494E44
@@ -240,7 +240,10 @@ CREATE INDEX IF NOT EXISTS idx_robots_cache_expires ON robots_cache(expires_at);
 -- of feeds, `robots.txt` and the probes of a catalogue, which the journal of
 -- the main database (`discovery_queries`, the evidence of searches and page
 -- loads) does not take. A page a gate dropped (Q6) leaves its hash and the
--- reason and no address. `reason` is a code. Kept 14 days.
+-- reason and no address. `reason` is a code. `final_url` -- where a page's
+-- fetch ended when a redirect took it elsewhere, `canonical` -- the address
+-- the page names as its own: a publisher's refusal finds by them the text of
+-- a page asked by another address (version 3, G-S2 I-2). Kept 14 days.
 CREATE TABLE IF NOT EXISTS fetch_log (
   id INTEGER PRIMARY KEY,
   created_at TEXT NOT NULL,
@@ -253,7 +256,9 @@ CREATE TABLE IF NOT EXISTS fetch_log (
   reason TEXT,
   http_status INTEGER,
   bytes INTEGER,
-  elapsed_ms INTEGER
+  elapsed_ms INTEGER,
+  final_url TEXT,
+  canonical TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_fetch_log_created ON fetch_log(created_at);
 """
@@ -769,7 +774,7 @@ class DiscoveryStore:
             counts = {
                 "texts": self._each("DELETE FROM texts WHERE url_sha256 IN ({})", values),
                 "candidates": self._each("DELETE FROM candidates WHERE url_sha256 IN ({})", values),
-                "fetch_log": self._each("UPDATE fetch_log SET url = NULL WHERE url IS NOT NULL AND url_sha256 IN ({})", values),
+                "fetch_log": self._each(_FORGET_ADDRESSES, values),
             }
             self._conn.commit()
             if any(counts.values()):
@@ -783,7 +788,12 @@ class DiscoveryStore:
         (`app/discovery/publishers.py`). A text is keyed by the hash of an
         address, never by its site, so the site's are found by the addresses
         this file knows: the candidates, the log, the entries of the cached
-        feeds and the texts they kept. The candidates of every run go; a cached
+        feeds and the texts they kept. A page is the site's by the address it
+        was asked by, by where its fetch ended -- a tracker's or a shortener's
+        redirect -- or by the canonical address it names, in the log and in
+        its candidate's features alike; a candidate whose address the log saw
+        land on the site goes with it (G-S2, finding I-2). The candidates of
+        every run go; a cached
         feed goes whole when an entry of it is the site's or when it is the
         site's own (its polls are in the log) -- the next poll reads it again
         through today's level S; the site's `robots.txt` goes. What stays is
@@ -799,19 +809,31 @@ class DiscoveryStore:
         counts what would go and changes nothing.
         """
 
-        candidates: list[int] = []
-        texts: set[str] = set()
-        for rows in self._portions("SELECT id, url, url_sha256 FROM candidates WHERE id > ? ORDER BY id LIMIT ?", -1, "id"):
-            for row in rows:
-                if matches(str(row["url"])):
-                    candidates.append(int(row["id"]))
-                    texts.add(str(row["url_sha256"]))
         logged: set[str] = set()
         for rows in self._portions(
-            "SELECT id, url_sha256, url FROM fetch_log WHERE url IS NOT NULL AND id > ? ORDER BY id LIMIT ?", -1, "id"
+            "SELECT id, url_sha256, url, final_url, canonical FROM fetch_log WHERE url IS NOT NULL AND id > ? ORDER BY id LIMIT ?",
+            -1,
+            "id",
         ):
-            logged.update(str(row["url_sha256"]) for row in rows if matches(str(row["url"])))
-        texts |= logged
+            logged.update(
+                str(row["url_sha256"])
+                for row in rows
+                if any(isinstance(address, str) and matches(address) for address in (row["url"], row["final_url"], row["canonical"]))
+            )
+        candidates: list[int] = []
+        texts: set[str] = set(logged)
+        for rows in self._portions(
+            "SELECT id, url, url_sha256, features_json FROM candidates WHERE id > ? ORDER BY id LIMIT ?", -1, "id"
+        ):
+            for row in rows:
+                features = _features(row["features_json"])
+                addresses = (row["url"], features.get("final_url"), features.get("canonical"))
+                if str(row["url_sha256"]) in logged or any(isinstance(address, str) and matches(address) for address in addresses):
+                    candidates.append(int(row["id"]))
+                    texts.add(str(row["url_sha256"]))
+                    kept = features.get("text")
+                    if isinstance(kept, list) and kept and isinstance(kept[0], str):
+                        texts.add(kept[0])
         feeds: set[str] = set()
         for rows in self._portions(
             "SELECT url_sha256, body FROM feed_cache WHERE body IS NOT NULL AND url_sha256 > ? ORDER BY url_sha256 LIMIT ?",
@@ -844,9 +866,7 @@ class DiscoveryStore:
                     "candidates": self._tally("SELECT COUNT(*) FROM candidates WHERE id IN ({})", candidates),
                     "feed_cache": self._tally("SELECT COUNT(*) FROM feed_cache WHERE url_sha256 IN ({})", sorted(feeds | logged)),
                     "robots_cache": self._tally("SELECT COUNT(*) FROM robots_cache WHERE origin IN ({})", origins),
-                    "fetch_log": self._tally(
-                        "SELECT COUNT(*) FROM fetch_log WHERE url IS NOT NULL AND url_sha256 IN ({})", sorted(logged)
-                    ),
+                    "fetch_log": self._tally(_COUNT_ADDRESSES, sorted(logged)),
                 }
         with self.lock:
             counts = {
@@ -854,7 +874,7 @@ class DiscoveryStore:
                 "candidates": self._each("DELETE FROM candidates WHERE id IN ({})", candidates),
                 "feed_cache": self._each("DELETE FROM feed_cache WHERE url_sha256 IN ({})", sorted(feeds | logged)),
                 "robots_cache": self._each("DELETE FROM robots_cache WHERE origin IN ({})", origins),
-                "fetch_log": self._each("UPDATE fetch_log SET url = NULL WHERE url IS NOT NULL AND url_sha256 IN ({})", sorted(logged)),
+                "fetch_log": self._each(_FORGET_ADDRESSES, sorted(logged)),
             }
             self._conn.commit()
             if any(counts.values()):
@@ -1014,6 +1034,27 @@ class DiscoveryStore:
             )
             self._conn.commit()
 
+    def note_page(
+        self, url_sha256: str, run_id: str | None, *, final_url: str | None = None, canonical: str | None = None
+    ) -> None:
+        """Where a page's fetch ended and the address it names as its own, in its rows of the log; committed.
+
+        Beside the address it was asked by: a publisher's refusal finds the
+        text of a page reached through a redirect, or a copy of its article
+        under another address, by them (`drop_site`; G-S2, finding I-2). Rows
+        that keep no address -- a page a gate refused -- get none.
+        """
+
+        if not final_url and not canonical:
+            return
+        with self.lock:
+            self._conn.execute(
+                "UPDATE fetch_log SET final_url = COALESCE(?, final_url), canonical = COALESCE(?, canonical) "
+                "WHERE kind = 'page' AND url_sha256 = ? AND run_id IS ? AND url IS NOT NULL",
+                (final_url, canonical, url_sha256, run_id),
+            )
+            self._conn.commit()
+
     # --- retention -----------------------------------------------------------------------
 
     def purge(self, now: datetime | None = None) -> dict[str, int]:
@@ -1047,6 +1088,24 @@ class DiscoveryStore:
         # Both run to completion only when their rows are read.
         self._conn.execute("PRAGMA incremental_vacuum").fetchall()
         self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+
+
+# A row of the log forgets every address it holds and keeps the hash of the
+# one it was asked by: what a page level S refused leaves (gate Q6).
+_FORGET_ADDRESSES = (
+    "UPDATE fetch_log SET url = NULL, final_url = NULL, canonical = NULL WHERE url IS NOT NULL AND url_sha256 IN ({})"
+)
+_COUNT_ADDRESSES = "SELECT COUNT(*) FROM fetch_log WHERE url IS NOT NULL AND url_sha256 IN ({})"
+
+
+def _features(text: Any) -> dict[str, Any]:
+    """A candidate's features as stored; `{}` for what does not read."""
+
+    try:
+        value = json.loads(text or "{}")
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 def _inflate_json(body: bytes) -> Any:
