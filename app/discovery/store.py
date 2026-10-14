@@ -748,18 +748,17 @@ class DiscoveryStore:
         caller writes). The space is given back at once, the log included.
         """
 
+        return self.drop_materials((url_sha256,))
+
+    def drop_materials(self, digests: Sequence[str]) -> dict[str, int]:
+        """`drop_material` for several addresses in one transaction -- a feed's, one hold of the lock. Rows by table."""
+
+        values = sorted(set(digests))
         with self.lock:
             counts = {
-                "texts": int(self._conn.execute("DELETE FROM texts WHERE url_sha256 = ?", (url_sha256,)).rowcount or 0),
-                "candidates": int(
-                    self._conn.execute("DELETE FROM candidates WHERE url_sha256 = ?", (url_sha256,)).rowcount or 0
-                ),
-                "fetch_log": int(
-                    self._conn.execute(
-                        "UPDATE fetch_log SET url = NULL WHERE url_sha256 = ? AND url IS NOT NULL", (url_sha256,)
-                    ).rowcount
-                    or 0
-                ),
+                "texts": self._each("DELETE FROM texts WHERE url_sha256 IN ({})", values),
+                "candidates": self._each("DELETE FROM candidates WHERE url_sha256 IN ({})", values),
+                "fetch_log": self._each("UPDATE fetch_log SET url = NULL WHERE url IS NOT NULL AND url_sha256 IN ({})", values),
             }
             self._conn.commit()
             if any(counts.values()):

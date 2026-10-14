@@ -2189,10 +2189,10 @@ class CatalogDesk:
         except FeedError:
             return None
         store = self.service.discovery_store
-        if store is not None:
-            # Gate Q8 at once (`07` §5.3), as the poller does: what was kept of such a material goes.
-            for digest in parsed.materials:
-                store.drop_material(digest)
+        if store is not None and parsed.materials:
+            # Gate Q8 at once (`07` §5.3), as the poller does: what was kept of
+            # such a material of the feed's own site goes (G-S2 I-7).
+            store.drop_materials(parsed.materials)
         dates = [item.entry.published.at for item in parsed.entries if item.entry.published is not None]
         return max(dates) if dates else None
 

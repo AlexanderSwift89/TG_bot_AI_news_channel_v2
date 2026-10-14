@@ -111,6 +111,81 @@ def address_key(url: str) -> tuple[str, str] | None:
     return host, unquote(parts.path).rstrip("/").lower()
 
 
+# Names that no one publisher owns whole (G-S2, findings I-4 and I-7): the
+# public suffixes under which unrelated publishers register their sites --
+# those of the Russian and the old Soviet zones, and a few common elsewhere --
+# and the platforms that host many publishers, each under a subdomain or a
+# path of its own. A publisher's refusal never takes one of them whole
+# (`app/discovery/publishers.py`), and a feed on a subdomain of one never
+# speaks for the platform's own pages (`same_site`). Not the whole public
+# suffix list: what a news service of this market meets. A name missing here
+# only goes without the guard; a name here that is somebody's site would keep
+# its publisher from refusing it whole, so nothing doubtful is listed.
+PUBLIC_SUFFIXES = frozenset(
+    {
+        # .ru: the zone's own and the registries' second levels, generic and geographic.
+        "ac.ru", "edu.ru", "gov.ru", "int.ru", "mil.ru", "test.ru",
+        "com.ru", "net.ru", "org.ru", "pp.ru",
+        "adygeya.ru", "bashkiria.ru", "bir.ru", "cbg.ru", "dagestan.ru", "grozny.ru", "kalmykia.ru",
+        "kustanai.ru", "marine.ru", "mordovia.ru", "msk.ru", "mytis.ru", "nalchik.ru", "nov.ru",
+        "pyatigorsk.ru", "spb.ru", "vladikavkaz.ru", "vladimir.ru",
+        # .su: the second levels of the old Soviet zone.
+        "abkhazia.su", "adygeya.su", "aktyubinsk.su", "arkhangelsk.su", "armenia.su", "ashgabad.su",
+        "azerbaijan.su", "balashov.su", "bashkiria.su", "bryansk.su", "bukhara.su", "chimkent.su",
+        "dagestan.su", "east-kazakhstan.su", "exnet.su", "georgia.su", "grozny.su", "ivanovo.su",
+        "jambyl.su", "kalmykia.su", "kaluga.su", "karacol.su", "karaganda.su", "karelia.su",
+        "khakassia.su", "krasnodar.su", "kurgan.su", "kustanai.su", "lenug.su", "mangyshlak.su",
+        "mordovia.su", "msk.su", "murmansk.su", "nalchik.su", "navoi.su", "north-kazakhstan.su",
+        "nov.su", "obninsk.su", "penza.su", "pokrovsk.su", "sochi.su", "spb.su", "tashkent.su",
+        "termez.su", "togliatti.su", "troitsk.su", "tselinograd.su", "tula.su", "tuva.su",
+        "vladikavkaz.su", "vladimir.su", "vologda.su",
+        # Neighbours and the usual second levels elsewhere.
+        "com.ua", "net.ua", "org.ua", "in.ua", "kiev.ua", "com.by", "net.by", "org.by",
+        "com.kz", "org.kz", "gov.kz", "edu.kz", "co.uk", "org.uk", "me.uk", "ac.uk", "gov.uk",
+        "co.il", "com.tr", "com.cn", "com.au", "co.jp", "co.kr", "com.br", "co.in",
+        "ru.com", "ru.net", "eu.com", "uk.com", "us.com",
+    }
+)
+SHARED_PLATFORMS = frozenset(
+    {
+        # Blogs and site builders: a publisher at a subdomain or a path of the platform.
+        "blogspot.com", "blogger.com", "wordpress.com", "tumblr.com", "medium.com", "substack.com",
+        "ghost.io", "teletype.in", "telegra.ph", "narod.ru", "ucoz.ru", "ucoz.net", "ucoz.com",
+        "ucoz.ua", "ucoz.org", "tilda.ws", "wixsite.com", "nethouse.ru", "ukit.me", "turbo.site",
+        "diary.ru", "liveinternet.ru", "jimdofree.com", "weebly.com", "webflow.io", "sites.google.com",
+        # Hosting under the provider's name.
+        "github.io", "gitlab.io", "netlify.app", "vercel.app", "pages.dev", "web.app",
+        "firebaseapp.com", "herokuapp.com", "appspot.com",
+    }
+)
+
+
+def broad_name(host: str, catalogue: Catalogue = CATALOGUE) -> bool:
+    """Whether a host (`host_key` form) is no one publisher's site: a public suffix or a shared platform.
+
+    The platforms of the catalogue (`07` §7.4) are among them: a social
+    network is many publishers too.
+    """
+
+    return host in PUBLIC_SUFFIXES or host in SHARED_PLATFORMS or host in catalogue.excluded_platforms
+
+
+def same_site(host: str | None, other: str | None) -> bool:
+    """Whether two hosts (`host_key` forms) are one publisher's site: the same, or one a subdomain of the other.
+
+    The shorter of the two must not be a broad name (`broad_name`): two blogs
+    of one platform, or two sites under `msk.ru`, are two publishers, and a
+    blog does not speak for its platform.
+    """
+
+    if not host or not other:
+        return False
+    if host == other:
+        return True
+    shorter, longer = sorted((host, other), key=len)
+    return longer.endswith("." + shorter) and not broad_name(shorter)
+
+
 @dataclass(frozen=True, slots=True)
 class IndexedName:
     """One form of a name in force: what it is, whose it is, what mark it calls for."""

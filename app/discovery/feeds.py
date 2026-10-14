@@ -26,9 +26,17 @@ Atom's `content` -- is made plain text by a scanner that moves only forward.
 **Every entry through the policy.** Level S (`admit_url`) and gate Q8 on its
 title and the feed's (`app.discovery.policy.material_level`), when it is
 parsed and again when it is served from the cache, by the index of the day:
-an entry that fails is not a candidate, and nothing of it is kept but a count
--- a material of Q8 takes with it whatever was kept of its address before, a
-text or a candidate (`DiscoveryStore.drop_material`).
+an entry that fails is not a candidate, and nothing of it is kept but a count.
+
+**A feed speaks for its own site alone** (G-S2, findings I-7 and I-8). An
+entry's `<link>` may name any host, and what the feed says of it is the
+feed's word, not the page's. Only an entry of the feed's own site
+(`same_site` of `app.discovery.policy.index`: the feed's host, a subdomain of
+it, or the site a feed's subdomain serves) acts beyond the feed: a title gate
+Q8 refuses takes with it whatever was kept of that address before, in every
+owner's runs (`DiscoveryStore.drop_materials`), at most `MAX_MATERIALS` of
+them a parse. An entry of another site that Q8 refuses is dropped from this
+feed and nothing else: were it so, the page says it itself when it is fetched.
 
 **One download for every owner** (`FeedPoller`). The subscriptions of a pass
 are grouped by the hash of the feed's address. A feed polled within
@@ -73,7 +81,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 from xml.etree.ElementTree import Element, ParseError
 
 from defusedxml import DefusedXmlException
@@ -94,6 +102,7 @@ from app.discovery.fetcher import (
     Permit,
     Validators,
 )
+from app.discovery.policy.index import host_key, same_site
 from app.discovery.policy.material_level import MaterialGate
 from app.discovery.policy.source_level import admit_url
 from app.discovery.store import TEXT_MAX_DAYS, TextRef, url_digest
@@ -115,6 +124,10 @@ MAX_ELEMENTS = 100_000
 MAX_ENTRIES_READ = 5_000
 # How often a feed is asked (`04-retrieval.md`, «Параметры»: `feeds.poll_interval_minutes`).
 POLL_INTERVAL = timedelta(minutes=120)
+# The addresses of its own site one parse of a feed may have dropped from the
+# whole search file by gate Q8: as many as it keeps entries. A feed that names
+# more is not a feed of news, and each drop is a transaction of the file.
+MAX_MATERIALS = FEED_ENTRIES
 _TITLE_CHARS = 400
 
 FORMAT_RSS = "rss"
@@ -148,13 +161,18 @@ class FeedError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class FeedEntry:
-    """One entry of a feed as a candidate takes it: its address, title, summary, date and kept text."""
+    """One entry of a feed as a candidate takes it: its address, title, summary, date and kept text.
+
+    `own` -- the entry is of the feed's own site (`same_site`): only then does
+    what the feed says of it act beyond the feed.
+    """
 
     url: str
     title: str | None = None
     summary: str | None = None
     published: PageDate | None = None
     text: TextRef | None = None
+    own: bool = False
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -164,6 +182,7 @@ class FeedEntry:
             "published": self.published.at.isoformat() if self.published else None,
             "precise": bool(self.published and self.published.precise),
             "text": [self.text.url_sha256, self.text.fetched_on, self.text.chars, self.text.text_sha256] if self.text else None,
+            "own": self.own,
         }
 
     @classmethod
@@ -190,6 +209,7 @@ class FeedEntry:
             summary=data.get("summary") if isinstance(data.get("summary"), str) else None,
             published=published,
             text=ref,
+            own=data.get("own") is True,
         )
 
 
@@ -205,8 +225,9 @@ class ParsedEntry:
 class ParsedFeed:
     """What a feed's body gave: its format and title, the entries kept, and the counts of the rest.
 
-    `materials` -- the hashes of the addresses gate Q8 dropped: what was kept
-    of them before, a text or a candidate, goes at once (`07` §5.3).
+    `materials` -- the hashes of the addresses of the feed's own site gate Q8
+    dropped, `MAX_MATERIALS` at most: what was kept of them before, a text or
+    a candidate, goes at once (`07` §5.3).
     """
 
     format: str
@@ -300,6 +321,15 @@ def _clip(value: str | None, limit: int) -> str | None:
     return text or None
 
 
+def host_of(url: str | None) -> str | None:
+    """The host of an address as level S compares it (`host_key`), or `None`."""
+
+    try:
+        return host_key(urlsplit(url or "").hostname or "")
+    except ValueError:
+        return None
+
+
 def _address(value: str | None, base_url: str) -> str | None:
     if not value:
         return None
@@ -347,7 +377,7 @@ def _full_text(element: Element) -> str | None:
     return None
 
 
-def _parse_entry(element: Element, kind: str, base_url: str, *, now: datetime) -> ParsedEntry | None:
+def _parse_entry(element: Element, kind: str, base_url: str, *, now: datetime, feed_host: str | None) -> ParsedEntry | None:
     url = _entry_url(element, kind, base_url)
     if url is None:
         return None
@@ -360,6 +390,7 @@ def _parse_entry(element: Element, kind: str, base_url: str, *, now: datetime) -
             title=_clip(html_to_text(raw_title), _TITLE_CHARS) if raw_title else None,
             summary=pool_lead(html_to_text(summary)) if summary else None,
             published=parse_date(raw_date, DATE_FEED, now=now),
+            own=same_site(host_of(url), feed_host),
         ),
         _full_text(element),
     )
@@ -413,9 +444,10 @@ def parse_feed(
     """
 
     moment = now or utc_now_naive()
+    feed_host = host_of(base_url)
     kept: list[tuple[tuple[int, datetime, int], int, ParsedEntry]] = []
     seen: set[str] = set()
-    materials: list[str] = []
+    materials: dict[str, None] = {}
     stack: list[Element] = []
     kind: str | None = None
     title: str | None = None
@@ -437,12 +469,12 @@ def parse_feed(
             parent = stack[-1] if stack else None
             if name in ("item", "entry") and parent is not None and _local(parent.tag) in ("channel", "rss", "feed", "rdf"):
                 read += 1
-                parsed = _parse_entry(element, kind or FORMAT_RSS, base_url, now=moment)
+                parsed = _parse_entry(element, kind or FORMAT_RSS, base_url, now=moment, feed_host=feed_host)
                 refusal = _refusal(parsed.entry, index, gate, title) if parsed is not None else _LEVEL_S
                 if refusal is not None:
                     dropped += 1
-                    if refusal == _GATE_Q8 and parsed is not None:
-                        materials.append(url_digest(parsed.entry.url))
+                    if refusal == _GATE_Q8 and parsed is not None and parsed.entry.own and len(materials) < MAX_MATERIALS:
+                        materials.setdefault(url_digest(parsed.entry.url))
                 elif parsed is not None and parsed.entry.url not in seen:
                     # The same address twice is one entry: the first, as the feed put it.
                     seen.add(parsed.entry.url)
@@ -469,7 +501,7 @@ def parse_feed(
     if kind is None:
         raise FeedError(REASON_NOT_A_FEED)
     entries = tuple(parsed for _, _, parsed in sorted(kept, key=lambda item: item[0], reverse=True))
-    return ParsedFeed(kind, title, entries, read, dropped, truncated, tuple(dict.fromkeys(materials)))
+    return ParsedFeed(kind, title, entries, read, dropped, truncated, tuple(materials))
 
 
 # --- the poller ------------------------------------------------------------------------------
@@ -626,7 +658,7 @@ class FeedPoller:
         """The cached entries level S and gate Q8 still admit, by today's index of the registers."""
 
         entries: list[FeedEntry] = []
-        materials: list[str] = []
+        materials: dict[str, None] = {}
         dropped = 0
         for data in (cache.entries or []) if cache is not None else []:
             entry = FeedEntry.from_json(data)
@@ -635,17 +667,16 @@ class FeedPoller:
                 entries.append(entry)
                 continue
             dropped += 1
-            if refusal == _GATE_Q8 and entry is not None:
-                materials.append(url_digest(entry.url))
-        self._drop_materials(materials)
+            if refusal == _GATE_Q8 and entry is not None and entry.own and len(materials) < MAX_MATERIALS:
+                materials.setdefault(url_digest(entry.url))
+        self._drop_materials(tuple(materials))
         return tuple(entries), dropped
 
     def _drop_materials(self, digests: Sequence[str]) -> None:
-        """Gate Q8 at once (`07` §5.3): what was kept of a material -- its text, a candidate -- goes."""
+        """Gate Q8 at once (`07` §5.3): what was kept of a material of the feed's own site -- its text, a candidate -- goes."""
 
-        if self.store is not None:
-            for digest in digests:
-                self.store.drop_material(digest)
+        if self.store is not None and digests:
+            self.store.drop_materials(digests)
 
     def _touch(self, digest: str, status: int | None, moment: datetime) -> None:
         if self.store is not None:
