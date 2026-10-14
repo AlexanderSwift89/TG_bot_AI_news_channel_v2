@@ -11,7 +11,8 @@ list; this module is how the rest of the policy reads them:
 - `host_key` and `address_key` -- a domain and a URL as level S compares them:
   lower case, no `www.`, no port, no `user:pass@`, an internationalised name in
   its ASCII form; a URL prefix is the host and the path, without the query and
-  the trailing slash (`docs/discovery/07-topic-policy.md` §7.2).
+  the trailing slash, its dot segments resolved and its empty ones dropped
+  (`docs/discovery/07-topic-policy.md` §7.2).
 - `PolicyIndex` -- one snapshot of the rows in force: which address is
   excluded, by which register, and which names and titles there are.
   `load_index` reads it under `db.lock`; the gates of step 1.4 and level P of
@@ -91,7 +92,9 @@ def address_key(url: str) -> tuple[str, str] | None:
     percent-escapes are decoded -- a register writes a Cyrillic path as it
     reads, a search result escapes it -- and it is compared in lower case: the
     handles of the platforms a register names (`youtube.com/@...`, `vk.com/...`)
-    do not depend on case, and a deny list errs on the side of matching.
+    do not depend on case, and a deny list errs on the side of matching. Its
+    dot segments are resolved and its empty ones dropped (`normal_path`): the
+    path compared is the one a server serves.
     """
 
     text = (url or "").strip()
@@ -108,7 +111,31 @@ def address_key(url: str) -> tuple[str, str] | None:
     host = host_key(parts.netloc)
     if host is None:
         return None
-    return host, unquote(parts.path).rstrip("/").lower()
+    return host, normal_path(unquote(parts.path)).lower()
+
+
+def normal_path(path: str) -> str:
+    """A decoded path as a web server resolves it: `.` and `..` gone, empty segments dropped, no trailing slash.
+
+    `/x/../news/1`, `/./news/1` and `//news/1` are all `/news/1` to the
+    server that answers them -- RFC 3986 §5.2.4 resolves the dot segments,
+    nginx merges the slashes by default, IIS reads a backslash as one -- so
+    a URL prefix of a register or of a publisher's refusal compared with the
+    path as written was a prefix any of them walked around (red team G-S2,
+    N-4). A `..` above the root stays at the root, as RFC 3986 has it.
+    Ordinary paths are unchanged, but for the trailing slash, as before.
+    """
+
+    segments: list[str] = []
+    for segment in path.replace("\\", "/").split("/"):
+        if segment in ("", "."):
+            continue
+        if segment == "..":
+            if segments:
+                segments.pop()
+            continue
+        segments.append(segment)
+    return "/" + "/".join(segments) if segments else ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,7 +196,10 @@ def _index(denylist: list[tuple[str, str, str]], names: list[IndexedName], catal
         if kind == DOMAIN:
             domains.setdefault(address, register)
         elif kind == URL_PREFIX:
-            prefixes.add((address, register))
+            # A row written before the paths were resolved (`normal_path`) is
+            # read as it is written now: decoded already, so only resolved.
+            host, _slash, path = address.partition("/")
+            prefixes.add((host + normal_path("/" + path) if path else address, register))
     return PolicyIndex(
         domains=MappingProxyType(domains),
         prefixes=tuple(sorted(prefixes)),

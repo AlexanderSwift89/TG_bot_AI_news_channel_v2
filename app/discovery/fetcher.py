@@ -484,8 +484,41 @@ def _ascii_name(host: str) -> str:
     return name
 
 
+# A segment of a path that is `.` or `..` however it is written: `%2e` is a
+# dot to a browser (the URL standard) and to a server that decodes before it
+# resolves (RFC 3986 §5.2.4).
+_DOT_SEGMENTS = frozenset({".", "%2e"})
+_DOUBLE_DOT_SEGMENTS = frozenset({"..", ".%2e", "%2e.", "%2e%2e"})
+
+
+def _without_dot_segments(path: str) -> str:
+    """`path` with its dot segments resolved, as a browser sends it -- the path level S and `robots.txt` judged.
+
+    `/x/../news/1` is `/news/1` to the server that answers it: sent as
+    written, the page behind a refused prefix or a `Disallow` was served
+    while the gates read another path (red team G-S2, N-4). Empty segments
+    stay: a browser keeps them, and level S reads them its own way.
+    """
+
+    if "." not in path and "%2e" not in path.lower():
+        return path
+    segments = path.split("/")
+    resolved: list[str] = []
+    for position, segment in enumerate(segments):
+        last = position == len(segments) - 1
+        word = segment.lower()
+        if word in _DOT_SEGMENTS or word in _DOUBLE_DOT_SEGMENTS:
+            if word in _DOUBLE_DOT_SEGMENTS and len(resolved) > 1:
+                resolved.pop()
+            if last:
+                resolved.append("")
+            continue
+        resolved.append(segment)
+    return "/".join(resolved)
+
+
 def _request_target(path: str, query: str) -> str:
-    target = quote(path or "/", safe=_PATH_SAFE)
+    target = quote(_without_dot_segments(path) or "/", safe=_PATH_SAFE)
     if not target.startswith("/"):
         target = "/" + target
     if query:
