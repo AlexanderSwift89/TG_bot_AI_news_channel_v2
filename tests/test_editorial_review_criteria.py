@@ -5,8 +5,6 @@ from app.editorial_review import (
     ReviewCandidate,
     ReviewIssue,
     ReviewVerdict,
-    build_editor_prompt,
-    build_revision_prompt,
     criteria_for,
     deterministic_checks,
     is_ready,
@@ -14,6 +12,7 @@ from app.editorial_review import (
     parse_review,
     pick_best,
 )
+from app.prompts.review import build_editor_prompt, build_revision_prompt
 
 
 def _verdict(verdict: str = "approve", **kwargs: object) -> ReviewVerdict:

@@ -54,6 +54,7 @@ from app.material import (
     parse_editorial_review,
     row_metadata,
 )
+from app.policy_marks import material_marks
 from app.security_audit import (
     EVENT_SURFACE_CHECKED,
     EVENT_SURFACE_DELETED,
@@ -1088,6 +1089,7 @@ class SurfaceService:
                 public_url = showcase or self.public_post_url(post_date, entity_key)
 
         image_absolute_url = self.absolute_image_url(image_url)
+        links = source_links if isinstance(source_links, list) else []
         return SurfacePayload(
             entity_kind=entity_kind,
             entity_key=entity_key,
@@ -1095,9 +1097,19 @@ class SurfaceService:
             body=body or "",
             image_url=image_url,
             image_absolute_url=image_absolute_url,
-            source_links=source_links if isinstance(source_links, list) else [],
+            source_links=links,
             public_url=public_url,
             link_label=link_label,
+            # The footnotes on organisations from the registers, by what this
+            # copy shows (`app/policy_marks.py`, decision R-D46): a messenger
+            # its own text -- the sources stay behind the reading link -- and
+            # Dzen its headline, text and sources. Read from the text at hand
+            # on every build: whatever version names an organisation is marked.
+            policy_marks=(
+                material_marks(body, language="ru")
+                if for_messenger
+                else material_marks(body, links, language="ru", title=title)
+            ),
             topic=str(metadata.get("topic") or ""),
             topic_label=str(metadata.get("topic_label") or ""),
             # The last line of every copy says a model prepared it, never which
@@ -1836,9 +1848,13 @@ class SurfaceService:
             # the old message cannot be removed by the bot; the new one still
             # goes out -- that is what the moderator asked for -- and the
             # publication says so, so someone removes the old one by hand.
+            # Not for a text over the surface's limit: `publish` refuses it
+            # before the network, and taking the old message down first left
+            # the channel with neither version and the row without its
+            # message. The old one stays; the refusal is the surface's own.
             warning = ""
             previous = self._previous_receipt(record)
-            if previous is not None:
+            if previous is not None and not rendered.over_budget:
                 try:
                     publisher.retract(previous)
                 except SurfaceError as exc:

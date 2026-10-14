@@ -72,11 +72,12 @@ def secret_env(tmp_path: Path):
     return load_lab_env(path, environ={})
 
 
-def test_the_network_is_closed_in_lab_tests() -> None:
+def test_the_network_is_closed_in_lab_tests(no_network) -> None:
     with pytest.raises(RuntimeError, match="network access"):
         socket.create_connection(("example.com", 443), timeout=1)
     with pytest.raises(RuntimeError, match="network access"):
         socket.getaddrinfo("example.com", 443)
+    assert no_network.take() == ["getaddrinfo('example.com', 443)"] * 2
 
 
 def test_dry_run_records_replays_and_measures_offline(lab_root: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

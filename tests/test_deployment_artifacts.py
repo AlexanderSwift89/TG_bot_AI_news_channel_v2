@@ -868,6 +868,17 @@ def test_the_image_and_ci_install_from_the_hashed_lock() -> None:
         assert name in pinned, f"{name} declared in pyproject but absent from requirements.lock"
 
 
+def test_the_image_smoke_checks_the_extraction_stack() -> None:
+    """Discovery v2 parses XML and HTML from the open web. CI prints the expat
+    the image really carries -- defusedxml refuses entity expansion, not
+    expat's own bugs (docs/discovery/stage2/plan.md, R13) -- and the
+    extraction stack must import in the image, not only in a developer's venv."""
+
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "pyexpat.EXPAT_VERSION" in workflow
+    assert "import pyexpat, resource, trafilatura, defusedxml.ElementTree" in workflow
+
+
 def test_the_operator_cli_ships_in_the_image() -> None:
     """The break-glass CLI must be part of what the image installs.
 

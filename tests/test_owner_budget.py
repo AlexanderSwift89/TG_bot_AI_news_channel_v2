@@ -124,6 +124,40 @@ def _limit(service: AINewsService, account_id: str, roubles: str | None) -> None
     )
 
 
+def _count(service: AINewsService, table: str) -> int:
+    return service.db.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+
+def _trap_the_sources(monkeypatch: pytest.MonkeyPatch, service: AINewsService) -> None:
+    """The feeds and GNews as traps rather than watched calls.
+
+    Free today, but the ceiling is checked before any network call (ADR-003
+    §3): a paid search standing where a feed stands now would otherwise be
+    bought for a month that is already spent.
+    """
+
+    def trap(*args, **kwargs):
+        raise AssertionError("the sources were asked after the budget ran out")
+
+    monkeypatch.setattr(service.sources, "fetch_rss", trap)
+    monkeypatch.setattr(service.sources, "fetch_gnews", trap)
+
+
+# A plan of their own, so that a refusal is the budget's alone: a moderator
+# registered today starts with no topics (`moderator-empty-topic-plan-v1`).
+TOPIC_PLAN = {
+    "topics": [
+        {
+            "slug": "pharma_rules",
+            "label_ru": "Регуляторика фармрынка",
+            "label_en": "Pharma regulation",
+            "keywords": ["фарма", "регистрация"],
+        }
+    ],
+    "schedule": {str(weekday): "pharma_rules" for weekday in range(5)},
+}
+
+
 # --- The arithmetic ---------------------------------------------------------------
 
 
@@ -424,6 +458,26 @@ def test_a_spent_month_is_refused_before_the_generator_is_touched(
     assert service.db.conn.execute("SELECT COUNT(*) FROM post_drafts").fetchone()[0] == 0
 
 
+def test_a_spent_month_is_refused_before_the_sources_are_asked(
+    service: AINewsService, moderator_id: str, monkeypatch
+) -> None:
+    """`ingest_from_sources` used to fetch RSS and GNews first and meet the
+    ceiling only on the way into the models, in `ingest_and_prepare`."""
+
+    service.editorial_for(moderator_id).update_topic_plan(TOPIC_PLAN, actor="moderator:editor.two")
+    _limit(service, moderator_id, "10")
+    _spend(service, moderator_id, 12)
+    lines_before = _count(service, "generation_usage")
+    _trap_the_sources(monkeypatch, service)
+
+    with pytest.raises(BudgetExhausted, match="budget exhausted"):
+        service.ingest_from_sources(scheduled_post_date="2026-09-14", owner_account_id=moderator_id)
+
+    assert _count(service, "generation_usage") == lines_before
+    assert _count(service, "news_raw") == 0
+    assert _count(service, "post_drafts") == 0
+
+
 def test_the_administrators_desk_is_not_stopped_by_a_moderators_month(
     service: AINewsService, sample_raw_items, moderator_id: str
 ) -> None:
@@ -495,6 +549,29 @@ def _clients(budget_app, settings, service, sign_in, moderator_id: str):
     theirs = TestClient(budget_app)
     sign_in(theirs, "editor.two", "owner-budget-pass")
     return admin, theirs
+
+
+def test_ops_ingest_answers_budget_exhausted_before_the_sources(
+    budget_app, settings, service: AINewsService, monkeypatch
+) -> None:
+    """The operations token has no account: `/ops/ingest` prepares the
+    administrator's day, so it is the administrator's month that refuses it."""
+
+    from fastapi.testclient import TestClient
+
+    admin = str(service.admin_account_id)
+    _limit(service, admin, "1")
+    _spend(service, admin, 5)
+    lines_before = _count(service, "generation_usage")
+    _trap_the_sources(monkeypatch, service)
+
+    response = TestClient(budget_app).post("/ops/ingest", headers={"X-Moderator-Token": settings.moderator_token})
+
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "budget_exhausted"
+    assert _count(service, "generation_usage") == lines_before
+    assert _count(service, "news_raw") == 0
+    assert _count(service, "post_drafts") == 0
 
 
 def test_the_card_is_the_owners_own(budget_app, settings, service, sign_in, moderator_id) -> None:
@@ -667,3 +744,45 @@ def test_a_broken_stored_rate_is_no_rate_for_the_card_and_for_a_new_ceiling(
 
     refused = admin.put(f"/api/admin/accounts/{moderator_id}/budget", json={"monthly_budget_rub": "300"})
     assert refused.status_code == 422 and refused.json()["code"] == "budget_fx_required"
+
+
+# --- Discovery v2: every paid call of the stage has a price (DS-0.5) ---------------
+
+# One call of each pair stage 2 pays for, with the built-in price it must carry
+# (`docs/discovery/11-cost-and-ops.md` O3.1, roubles with VAT). The calls are made
+# at 15:00 Moscow time, so a search pays the day price.
+STAGE_CALLS = [
+    pytest.param("search_submit", "yandexsearch", "web-async", {"units": 1}, 30_500, id="web-async"),
+    pytest.param("search_sync", "yandexsearch", "web-sync", {"units": 1}, 488_000, id="web-sync"),
+    pytest.param("wordstat", "yandexsearch", "wordstat-top", {"units": 1}, 20_000, id="wordstat-top"),
+    pytest.param("wordstat", "yandexsearch", "wordstat-dynamics", {"units": 1}, 20_000, id="wordstat-dynamics"),
+    pytest.param("wordstat", "yandexsearch", "wordstat-regions", {"units": 1}, 50_000, id="wordstat-regions"),
+    pytest.param("embedding", "yandexai", "text-embeddings-v2-doc", {"input_tokens": 10_000}, 101_000, id="embeddings-doc"),
+    pytest.param("embedding", "yandexai", "text-embeddings-v2-query", {"input_tokens": 1_000}, 10_100, id="embeddings-query"),
+    pytest.param(
+        "query_plan", "yandexai", "aliceai-llm-flash",
+        {"input_tokens": 10_000, "input_cached_tokens": 4_000, "output_tokens": 2_000}, 1_100_000,
+        id="alice-ai-llm-flash",
+    ),
+]
+
+
+@pytest.mark.parametrize(("kind", "provider", "model", "counts", "micros"), STAGE_CALLS)
+def test_every_paid_call_of_the_stage_is_priced_and_counted_in_the_month(
+    service: AINewsService, moderator_id: str, kind: str, provider: str, model: str, counts: dict, micros: int
+) -> None:
+    """I-D8 of the stage 2 plan: no row of v2 without a price. An unpriced row
+    stays out of the month (`month_spend`), and the ceiling would let the next
+    run through on a total that is too low."""
+
+    from app.usage_tracking import UsageRecord
+
+    service.db.insert_usage(UsageRecord(
+        call_id=f"stage-{model}", kind=kind, provider=provider, model=model, status=STATUS_OK,
+        account_id=moderator_id, created_at=f"{_today(service).isoformat()}T12:00:00", **counts,
+    ))
+
+    state = service.budget_state(moderator_id)
+
+    assert state.unpriced_calls == 0
+    assert state.spent_micros == micros

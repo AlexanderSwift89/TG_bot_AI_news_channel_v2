@@ -28,12 +28,17 @@ from zoneinfo import ZoneInfo
 from app.calendar_logic import week_key_for_date
 from app.db import Database
 from app.usage_pricing import (
+    FORM_IMAGE,
+    FORM_INPUT_TOKENS,
+    FORM_REQUESTS,
     UNIT_IMAGE,
     UNIT_INPUT,
     UNIT_OUTPUT,
+    UNIT_REQUEST,
     Rate,
     billing_window,
     format_micros,
+    price_form,
     select_rates,
 )
 from app.usage_tracking import STATUS_EMPTY, STATUS_FAILED, STATUS_NO_USAGE, STATUS_OK
@@ -386,10 +391,18 @@ def unpriced_reasons(
         in_force = select_rates(rates, provider, model, created)
         reason = ""
         rate_from = ""
-        if int(row["units"] or 0) > 0:
-            needed = [UNIT_IMAGE]
-        elif row["input_tokens"] is None and row["output_tokens"] is None:
+        # What is missing follows what the pair is priced in (`price_form`),
+        # as `cost_for` does: a search row lacks a price per request, not per image.
+        form = price_form(provider, model)
+        if form in (FORM_IMAGE, FORM_REQUESTS):
+            if int(row["units"] or 0) > 0:
+                needed = [UNIT_IMAGE if form == FORM_IMAGE else UNIT_REQUEST]
+            else:
+                needed, reason = [], REASON_NO_TOKENS
+        elif row["input_tokens"] is None and (form == FORM_INPUT_TOKENS or row["output_tokens"] is None):
             needed, reason = [], REASON_NO_TOKENS
+        elif form == FORM_INPUT_TOKENS:
+            needed = [UNIT_INPUT]
         else:
             # Cached input never blocks a price: a provider without a cache
             # price is not charging for those tokens.
@@ -468,6 +481,7 @@ def summary(
                 "input_cached_tokens": 0,
                 "output_tokens": 0,
                 "images": 0,
+                "requests": 0,
                 STATUS_NO_USAGE: 0,
                 STATUS_FAILED: 0,
                 "unpriced": 0,
@@ -479,7 +493,13 @@ def summary(
         target["input_tokens"] += int(row["input_tokens"] or 0)
         target["input_cached_tokens"] += int(row["input_cached_tokens"] or 0)
         target["output_tokens"] += int(row["output_tokens"] or 0)
-        target["images"] += int(row["images"] or 0)
+        # `units` counts covers for one pair and searches for another; the
+        # rows come grouped by provider and model, so each group says which.
+        form = price_form(str(row["provider"]), str(row["model"]))
+        if form == FORM_IMAGE:
+            target["images"] += int(row["units"] or 0)
+        elif form == FORM_REQUESTS:
+            target["requests"] += int(row["units"] or 0)
         target["unpriced"] += int(row["unpriced"] or 0)
         if row["status"] == STATUS_NO_USAGE:
             target[STATUS_NO_USAGE] += int(row["calls"])

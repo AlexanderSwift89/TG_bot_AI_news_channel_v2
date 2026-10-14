@@ -14,33 +14,16 @@ from typing import TYPE_CHECKING, Any
 
 from app.config import Settings
 from app.dedup import source_link_language, unique_news_items, unique_source_links
+from app.edition import AI_EDITION, NEWS_EDITION, Edition, rubric_edition
 from app.editorial_review import (
-    CONCLUSION_HEADING,
-    CONCLUSION_HEADING_EN,
-    EDITOR_SYSTEM_PROMPT,
-    FACT_CHECK_SYSTEM_PROMPT,
     HEADLINE_MAX_CHARS,
-    MAX_SEMANTIC_BLOCKS,
-    MESSENGER_EDITOR_SYSTEM_PROMPT,
-    MESSENGER_QUALITY_CRITERIA,
-    MESSENGER_REVISION_SYSTEM_PROMPT,
-    MIN_SEMANTIC_BLOCKS,
-    MODERATOR_REVISION_SYSTEM_PROMPT,
-    PARAGRAPH_MAX_CHARS,
-    REVISION_SYSTEM_PROMPT,
-    SUBHEADING_MAX_CHARS,
     ReviewCandidate,
     ReviewVerdict,
-    build_editor_prompt,
-    build_fact_check_prompt,
-    build_messenger_editor_prompt,
-    build_messenger_revision_prompt,
-    build_moderator_revision_prompt,
-    build_revision_prompt,
     criteria_for,
     deterministic_checks,
     is_ready,
     messenger_blockers,
+    messenger_criteria,
     messenger_deterministic_checks,
     normalize_messenger_layout,
     normalize_moderator_notes,
@@ -48,8 +31,6 @@ from app.editorial_review import (
     parse_fact_check,
     parse_review,
     pick_best,
-    render_messenger_structure_template,
-    render_structure_template,
     trim_messenger_to_limit,
 )
 from app.generation_profile import (
@@ -73,6 +54,25 @@ from app.http_client import (
 )
 from app.job_progress import report_prompt
 from app.models import NormalizedNewsItem, SourceLink
+from app.prompts import (
+    DZEN_ADAPT,
+    EDITORIAL_REVIEW,
+    EDITORIAL_REVISION,
+    FACT_CHECK,
+    IMAGE_PROMPT,
+    LOCAL_COVER,
+    MESSENGER_ADAPT,
+    MESSENGER_REVIEW,
+    MESSENGER_REVISION,
+    MODERATOR_REVISION,
+    POST_SUMMARY,
+    POST_SUMMARY_EMPTY,
+    SOURCE_TITLES,
+    TOPIC_SELECTION,
+    TOPIC_SELECTION_LOCAL,
+    TRANSLATION,
+    WEEKLY_DIGEST,
+)
 from app.time_utils import utc_now_naive
 from app.usage_tracking import (
     UsageRecord,
@@ -199,6 +199,15 @@ PROVIDER_LABELS = {
 }
 
 
+# The plural a Latin word takes: `agent` finds `agents` and nothing longer --
+# not `agency`, not `promptly`. Shared by the domain gate and topic keywords.
+LATIN_PLURAL_SUFFIX = r"(?:e?s)?"
+
+
+def _has_cyrillic(text: str) -> bool:
+    return any("Ѐ" <= char <= "ӿ" for char in text)
+
+
 # Vocabulary of this publication's subject, used to keep material that is not
 # about AI at all out of a post's `Источники`. Deliberately broad and stemmed
 # (`нейросет` covers `нейросети`/`нейросетей`, `agent` covers `agents`): it is a
@@ -212,9 +221,9 @@ def _domain_term_pattern(term: str) -> re.Pattern[str]:
     so `ai` does not fire inside `Airlines` and `agent` still matches `agents`.
     """
     body = re.escape(term)
-    if any("Ѐ" <= char <= "ӿ" for char in term):
+    if _has_cyrillic(term):
         return re.compile(rf"(?<!\w){body}\w*")
-    return re.compile(rf"(?<!\w){body}(?:e?s)?(?!\w)")
+    return re.compile(rf"(?<!\w){body}{LATIN_PLURAL_SUFFIX}(?!\w)")
 
 
 AI_DOMAIN_TERMS: tuple[str, ...] = (
@@ -224,6 +233,75 @@ AI_DOMAIN_TERMS: tuple[str, ...] = (
     "ии", "искусственн", "интеллект", "нейросет", "нейронн", "машинное обучени",
     "алгоритм", "чат-бот", "чатбот", "генеративн", "датасет", "языков модел",
 )
+
+# A topic keyword is found as a whole word; this mark at the end of a word asks
+# for every word that begins with it (`нейросет*`). The rule and why --
+# `ContentGenerator.topic_relevance`.
+KEYWORD_FORMS_MARKER = "*"
+
+# Fewer letters than this before the mark, and the mark is ignored: the word is
+# found whole. A stem that short runs on into words of other families -- `ai*`
+# would find `airlines`, `чип*` `чипсы`, `рос*` `Россия` -- and the forms of
+# such a word are few enough to list (чипы, чипов).
+MIN_FORMS_STEM_LETTERS = 4
+
+# A keyword with no word in it; the callers drop blank keywords before asking.
+_NEVER_MATCHES = re.compile(r"(?!)")
+# The forms marks that end a word with something else in it.
+_MARK = re.escape(KEYWORD_FORMS_MARKER)
+_FORMS_MARKS = re.compile(rf"(?<=[^\s{_MARK}]){_MARK}+(?=\s|$)")
+
+
+def _forms_stem(word: str) -> str | None:
+    """The part of `word` before its forms mark, if the mark counts; else `None`."""
+
+    stem = word.rstrip(KEYWORD_FORMS_MARKER)
+    if stem == word or sum(char.isalpha() for char in stem) < MIN_FORMS_STEM_LETTERS:
+        return None
+    return stem
+
+
+def query_keyword(keyword: str) -> str:
+    """`keyword` as a search query takes it: the forms mark of each word dropped.
+
+    GNews reads special characters only inside quotes
+    (`docs/discovery/04-retrieval.md` §2), so `нейросет*` goes out as `нейросет`,
+    the query this keyword made before the mark existed. A keyword without the
+    mark goes out exactly as written.
+    """
+
+    return _FORMS_MARKS.sub("", keyword)
+
+
+@lru_cache(maxsize=4096)
+def _topic_keyword_pattern(keyword: str) -> re.Pattern[str]:
+    """Matcher for one lower-cased topic keyword, by the rule of `topic_relevance`.
+
+    Each word of the keyword is found whole, unless it ends with the forms mark
+    and keeps `MIN_FORMS_STEM_LETTERS` letters before it: then the words that
+    begin with that stem (`языков* модел*` finds `языковых моделей`). A mark
+    anywhere else is the character itself, and so is a word of marks alone. A
+    Latin last word found whole also finds its plural. Bounded cache: keywords
+    come from every owner's plan, not from a fixed list.
+    """
+    words = keyword.split()
+    if not words:
+        return _NEVER_MATCHES
+    parts: list[str] = []
+    open_end = False
+    for word in words:
+        stem = _forms_stem(word)
+        open_end = stem is not None
+        if stem is not None:
+            parts.append(re.escape(stem) + r"\w*")
+        else:
+            parts.append(re.escape(word.rstrip(KEYWORD_FORMS_MARKER) or word))
+    body = r"\s+".join(parts)
+    if open_end:
+        return re.compile(rf"(?<!\w){body}")
+    last = words[-1].rstrip(KEYWORD_FORMS_MARKER) or words[-1]
+    plural = "" if _has_cyrillic(last) else LATIN_PLURAL_SUFFIX
+    return re.compile(rf"(?<!\w){body}{plural}(?!\w)")
 
 
 def coerce_selection_index(value: object) -> int | None:
@@ -915,131 +993,6 @@ class PromptLogEntry:
 class ContentGenerator:
     """Content/image generator with real-provider and local fallback modes."""
 
-    # The layout is spelled out as a skeleton rather than described, and the
-    # separators are named literally ("пустая строка", "отдельная строка"):
-    # a weaker model reads "структурированно" as an adjective and answers with
-    # one paragraph, but it does copy a shape it can see. The same contract is
-    # rendered into the user prompt by `render_structure_template()`, checked by
-    # the editor agent and repaired by `normalize_structure()`.
-    POST_SYSTEM_PROMPT = (
-        "Ты аналитический редактор AI-издания. Пиши самостоятельный аналитический материал "
-        "на русском языке. Без мета-описаний процесса («тема дня», «ниже обзор», "
-        "«собрано из источников»). "
-        "Первая строка — заголовок вида «<название рубрики>: <факт или вопрос>»: "
-        "название рубрики копируй дословно из задания, не пиши слова «Тема дня» и "
-        "«Заголовок». Название рубрики встречается в заголовке ровно один раз: "
-        "после двоеточия стоит новый факт или вопрос, а не повтор рубрики и не "
-        "другая рубрика перед ней. "
-        "Материал верстается блоками, и разметка так же обязательна, как содержание:\n"
-        f"1) заголовок — первая строка «рубрика: название», до {HEADLINE_MAX_CHARS} "
-        "символов, без точки в конце;\n"
-        "2) вводный абзац — 2–3 предложения сразу с главного факта или вопроса;\n"
-        f"3) {MIN_SEMANTIC_BLOCKS}–{MAX_SEMANTIC_BLOCKS} смысловых блока: у каждого "
-        f"подзаголовок ОТДЕЛЬНОЙ строкой до {SUBHEADING_MAX_CHARS} символов с двоеточием "
-        "в конце, а текст блока — со следующего абзаца;\n"
-        f"4) финальный блок открывается строкой «{CONCLUSION_HEADING}», вывод — "
-        "следующим абзацем.\n"
-        "Между всеми блоками — пустая строка. Никогда не ставь подзаголовок в одну строку "
-        "с текстом абзаца и не выдавай материал сплошным полотном. "
-        f"Абзац — 2–4 предложения, не длиннее {PARAGRAPH_MAX_CHARS} символов. "
-        "Не перечисляй URL и не используй маркированные или нумерованные списки. "
-        "Используй обычный текст без Markdown-разметки: "
-        "не добавляй **, __, #, обратные кавычки и другие служебные маркеры. "
-        "Объём текста: строго от 900 до 1400 символов включая пробелы и знаки препинания."
-    )
-
-    DIGEST_SYSTEM_PROMPT = (
-        "Ты выпускающий редактор AI-издания и готовишь недельный дайджест. "
-        "На вход даны опубликованные посты недели. Собери из них один связный "
-        "обзор на русском языке: что было главным на неделе, какие сюжеты "
-        "повторялись, какие выводы можно сделать. Не пересказывай посты по "
-        "очереди и не нумеруй дни. Без мета-описаний процесса сборки и без URL. "
-        "Первая строка — «Недельный дайджест: <название>», где название выведено "
-        "из текстов постов; не копируй слово «Заголовок». "
-        "Разметка обязательна и совпадает с разметкой дневного поста:\n"
-        f"1) заголовок — первая строка «Недельный дайджест: <название>», "
-        f"до {HEADLINE_MAX_CHARS} символов, без точки в конце;\n"
-        "2) вводный абзац — сквозной тезис недели;\n"
-        f"3) {MIN_SEMANTIC_BLOCKS}–{MAX_SEMANTIC_BLOCKS} блока с повторяющимися сюжетами "
-        f"недели: подзаголовок ОТДЕЛЬНОЙ строкой до {SUBHEADING_MAX_CHARS} символов "
-        "с двоеточием, текст блока — со следующего абзаца;\n"
-        f"4) финальный блок открывается строкой «{CONCLUSION_HEADING}».\n"
-        "Между всеми блоками — пустая строка; подзаголовок никогда не стоит в одной "
-        f"строке с текстом абзаца. Абзац — не длиннее {PARAGRAPH_MAX_CHARS} символов. "
-        "Никаких маркированных и нумерованных списков. "
-        "Используй обычный текст без Markdown-разметки: не добавляй **, __, #, "
-        "обратные кавычки и другие служебные маркеры. "
-        "Объём текста: строго от 900 до 1400 символов включая пробелы и знаки препинания."
-    )
-
-    TRANSLATION_SYSTEM_PROMPT = (
-        "You are the English-language editor of an AI publication. You receive a "
-        "finished Russian editorial piece and produce its English edition. This is "
-        "editorial localisation, not a word-for-word transcription: keep every fact, "
-        "figure, product name and conclusion of the original, but write natural "
-        "English prose. The layout is part of the translation and must survive it "
-        "block for block: the headline stays a single first line, every subheading "
-        "stays on a line of its own ending with a colon, every paragraph stays a "
-        "paragraph, and blocks stay separated by a blank line. Never merge a "
-        "subheading into the paragraph that follows it. Render the closing block "
-        f"heading as «{CONCLUSION_HEADING_EN}». "
-        "Do not add commentary, notes about the translation, or URLs. "
-        "Use plain text without Markdown markup: no **, __, #, backticks or other "
-        "service markers, and no bulleted or numbered lists. "
-        "Answer with the English text only."
-    )
-
-    # Adaptation for a publication surface. Not a translation and not a rewrite:
-    # the facts, the conclusion and the voice stay, the shape changes to fit
-    # somewhere the canonical post does not. The messengers -- Telegram and MAX
-    # -- share one prompt because they share one post: a headline, a few
-    # emoji-led theses and a link to the site, inside 700 characters. The
-    # source list is not the model's concern; the service adds only the site
-    # link, and the titles stay on the site.
-    MESSENGER_ADAPT_SYSTEM_PROMPT = (
-        "Ты — автор короткой версии поста для канала об искусственном интеллекте "
-        "(Telegram и MAX получают один и тот же пост). Тебе дают готовый пост "
-        "с сайта, и ты делаешь из него короткую версию для канала. "
-        "Первой строкой оставь заголовок. Дальше — от трёх до пяти главных "
-        "тезисов: каждый с новой строки, каждый начинается с одного уместного "
-        "по смыслу эмодзи и пробела, затем одно-два предложения; между тезисами "
-        "ровно одна пустая строка. Сохрани факты, цифры, названия продуктов и "
-        "итоговый вывод; убери подводки и повторы: в канале читают с телефона "
-        "и по диагонали. "
-        "Весь ответ должен уместиться в {limit} знаков, включая пробелы и "
-        "переводы строк; это жёсткий предел, а не пожелание. "
-        "Пиши обычным текстом: без Markdown, без **, __, #, обратных кавычек, "
-        "без маркеров и нумерации, без ссылок и без списка источников — "
-        "ссылку на сайт добавит сервис. Ответь только текстом поста."
-    )
-
-    # Dzen is the opposite pressure: the reader arrived to read, the format
-    # rewards length, and the block structure the editorial pipeline already
-    # produces maps directly onto Dzen's headings.
-    DZEN_ADAPT_SYSTEM_PROMPT = (
-        "Ты — редактор канала в Дзене об искусственном интеллекте. Тебе дают "
-        "готовый пост с сайта, и ты делаешь из него версию для Дзена. "
-        "Сохрани заголовок первой строкой, все факты, цифры и итоговый вывод. "
-        "Формат Дзена вознаграждает развёрнутый текст: раскрой контекст и "
-        "последствия там, где на сайте была сжатая формулировка. "
-        "Держи структуру блоками: подзаголовок на отдельной строке с двоеточием "
-        "на конце, затем абзацы, блоки разделены пустой строкой. "
-        "Ориентир объёма — около {limit} знаков. "
-        "Пиши обычным текстом: без Markdown, без **, __, #, обратных кавычек и "
-        "без списков. Ответь только текстом статьи."
-    )
-
-
-
-    SOURCE_TITLES_SYSTEM_PROMPT = (
-        "You translate news headlines into English for the English edition of an "
-        "AI publication. Translate the meaning, not the words: the result must "
-        "read like an English headline written by an editor. Keep proper nouns, "
-        "product names, company names and figures exactly as they appear. Never "
-        "add, drop, merge or reorder entries, and never add commentary. Answer "
-        "with JSON only."
-    )
-
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self._gigachat_token: str | None = None
@@ -1070,6 +1023,13 @@ class ContentGenerator:
         # built-in label tables. Injected by `AINewsService`, never read from disk here.
         self.topic_catalogue: "TopicPlan | None" = None
         self.generation_profile: GenerationProfile | None = None
+        # The owner's edition: the niche every prompt speaks for
+        # (`app/edition.py`). `None` is a moderator, who has no niche of their
+        # own before a brief: each prompt then names the rubric of its material.
+        # Told by `EditorialSettings.apply_to` with the rest of the owner's
+        # settings; a bare generator -- scripts, the lab, the tests -- speaks for
+        # the administrator, as it always has.
+        self.edition: Edition | None = AI_EDITION
         # Provider that actually produced the last text/cover, recorded in draft
         # metadata and shown in the public subtitle.
         self.last_content_provider: str | None = None
@@ -1119,6 +1079,40 @@ class ContentGenerator:
     def set_topic_catalogue(self, plan: "TopicPlan | None") -> None:
         """Apply the moderator's topic catalogue to labels and keyword selection."""
         self.topic_catalogue = plan
+
+    def set_edition(self, edition: Edition | None) -> None:
+        """Apply the owner's edition; `None` -- the prompts name the rubric instead."""
+        self.edition = edition
+
+    def edition_for(self, label_ru: str = "", label_en: str = "") -> Edition:
+        """The edition a prompt about material under this rubric speaks for.
+
+        The owner's own, when they have one. Otherwise the rubric's --
+        «издание новостей на тему «…»» -- and, for material without a rubric
+        (the weekly digest, the source headlines), a news publication's.
+        """
+        if self.edition is not None:
+            return self.edition
+        if label_ru:
+            return rubric_edition(label_ru, label_en)
+        return NEWS_EDITION
+
+    def _topic_edition(self, topic: str) -> Edition:
+        """`edition_for` the rubric `topic` names; the digest has none."""
+        if topic == WEEKLY_DIGEST_TOPIC:
+            return self.edition_for()
+        return self.edition_for(self.topic_label(topic), self.topic_label(topic, "en"))
+
+    def _prompt_label(self, topic: str, edition: Edition) -> str:
+        """The rubric's name as a prompt quotes it; the digest's is the edition's.
+
+        The weekly digest is not a rubric of any plan: its name in the review and
+        cover prompts belongs to the edition -- «недельный AI-дайджест» for the
+        AI edition, the same line the label table holds for it.
+        """
+        if topic == WEEKLY_DIGEST_TOPIC:
+            return edition.digest_ru
+        return self.topic_label(topic)
 
     @contextmanager
     def pinned_topic(self, snapshot: "TopicSnapshot | None") -> Iterator["TopicDefinition | None"]:
@@ -1288,10 +1282,9 @@ class ContentGenerator:
         self._log_prompt(
             kind="topic_selection",
             provider="local_keywords",
-            system_prompt="Локальный отбор по ключевым словам темы.",
-            user_prompt=(
-                f"topic={topic}; limit={limit}; keywords="
-                f"{', '.join(self.topic_keywords(topic))}"
+            system_prompt=TOPIC_SELECTION_LOCAL.system(),
+            user_prompt=TOPIC_SELECTION_LOCAL.build_user(
+                topic=topic, limit=limit, keywords=self.topic_keywords(topic)
             ),
         )
         return (
@@ -1397,8 +1390,8 @@ class ContentGenerator:
             self._log_prompt(
                 kind="post_summary",
                 provider="local_empty",
-                system_prompt=self.POST_SYSTEM_PROMPT,
-                user_prompt=f"Нет источников для темы: {self.topic_label(topic)}",
+                system_prompt=POST_SUMMARY_EMPTY.system(self._topic_edition(topic)),
+                user_prompt=POST_SUMMARY_EMPTY.build_user(topic_label=self.topic_label(topic)),
             )
             return self.enforce_body_length(body), []
         provider = self.resolve_content_provider()
@@ -1505,11 +1498,12 @@ class ContentGenerator:
         record["enabled"] = True
         record["provider"] = provider
 
-        criteria = criteria_for(digest=digest)
+        edition = self._topic_edition(topic)
+        criteria = criteria_for(digest=digest, edition=edition)
         min_chars = self.settings.post_body_min_chars
         max_chars = self.settings.post_body_max_chars
         min_score = self.settings.editorial_review_min_score
-        label = self.topic_label(topic)
+        label = self._prompt_label(topic, edition)
         notes = normalize_moderator_notes(moderator_notes)
         record["moderator_notes"] = notes
         candidates: list[ReviewCandidate] = []
@@ -1520,8 +1514,8 @@ class ContentGenerator:
                 provider=author_provider,
                 kind="moderator_revision",
                 round=0,
-                system_prompt=MODERATOR_REVISION_SYSTEM_PROMPT,
-                user_prompt=build_moderator_revision_prompt(
+                system_prompt=MODERATOR_REVISION.system(edition),
+                user_prompt=MODERATOR_REVISION.build_user(
                     current,
                     topic_label=label,
                     sources=sources,
@@ -1530,6 +1524,7 @@ class ContentGenerator:
                     min_chars=min_chars,
                     max_chars=max_chars,
                     digest=digest,
+                    edition=edition,
                 ),
             )
             improved_text = self.clean_editorial_text(improved or "")
@@ -1547,13 +1542,18 @@ class ContentGenerator:
                 )
 
         for round_no in range(1, max_rounds + 1):
-            checks = deterministic_checks(current, min_chars=min_chars, max_chars=max_chars)
+            checks = deterministic_checks(
+                current,
+                min_chars=min_chars,
+                max_chars=max_chars,
+                conclusion_heading=edition.conclusion_ru,
+            )
             answer = self._complete_text(
                 provider=provider,
                 kind="editorial_review",
                 round=round_no,
-                system_prompt=EDITOR_SYSTEM_PROMPT,
-                user_prompt=build_editor_prompt(
+                system_prompt=EDITORIAL_REVIEW.system(edition),
+                user_prompt=EDITORIAL_REVIEW.build_user(
                     current,
                     topic_label=label,
                     sources=sources,
@@ -1564,6 +1564,7 @@ class ContentGenerator:
                     min_score=min_score,
                     digest=digest,
                     moderator_notes=notes,
+                    edition=edition,
                 ),
             )
             verdict = parse_review(answer or "", criteria=criteria)
@@ -1585,6 +1586,7 @@ class ContentGenerator:
                     sources=sources,
                     provider=provider,
                     round_no=round_no,
+                    edition=edition,
                 )
                 record["fact_check_ran"] = True
 
@@ -1600,8 +1602,8 @@ class ContentGenerator:
                 provider=author_provider,
                 kind="editorial_revision",
                 round=round_no,
-                system_prompt=REVISION_SYSTEM_PROMPT,
-                user_prompt=build_revision_prompt(
+                system_prompt=EDITORIAL_REVISION.system(edition),
+                user_prompt=EDITORIAL_REVISION.build_user(
                     current,
                     topic_label=label,
                     sources=sources,
@@ -1611,6 +1613,7 @@ class ContentGenerator:
                     max_chars=max_chars,
                     digest=digest,
                     moderator_notes=notes,
+                    edition=edition,
                 ),
             )
             revised_text = self.clean_editorial_text(revised or "")
@@ -1647,6 +1650,7 @@ class ContentGenerator:
         provider: str,
         round_no: int,
         kind: str = "editorial_fact_check",
+        edition: Edition = AI_EDITION,
     ) -> None:
         """Focused grounding pass, run only when the editor doubts the sourcing.
 
@@ -1659,8 +1663,8 @@ class ContentGenerator:
             provider=provider,
             kind=kind,
             round=round_no,
-            system_prompt=FACT_CHECK_SYSTEM_PROMPT,
-            user_prompt=build_fact_check_prompt(body, sources=sources),
+            system_prompt=FACT_CHECK.system(edition),
+            user_prompt=FACT_CHECK.build_user(body, sources=sources),
         )
         issues, notes = parse_fact_check(answer or "")
         verdict.issues.extend(issues)
@@ -1717,7 +1721,7 @@ class ContentGenerator:
             text = self._complete_text(
                 provider=provider,
                 kind="weekly_digest",
-                system_prompt=self.DIGEST_SYSTEM_PROMPT,
+                system_prompt=WEEKLY_DIGEST.system(self._topic_edition(WEEKLY_DIGEST_TOPIC)),
                 user_prompt=self._build_digest_prompt(bodies=bodies, week_key=week_key),
             )
             if text:
@@ -1743,7 +1747,7 @@ class ContentGenerator:
         self._log_prompt(
             kind="weekly_digest",
             provider="local",
-            system_prompt=self.DIGEST_SYSTEM_PROMPT,
+            system_prompt=WEEKLY_DIGEST.system(self._topic_edition(WEEKLY_DIGEST_TOPIC)),
             user_prompt=self._build_digest_prompt(bodies=bodies, week_key=week_key),
         )
         headline = ensure_prefixed_headline(
@@ -1754,26 +1758,13 @@ class ContentGenerator:
         return "\n\n".join([headline, *bodies])
 
     def _build_digest_prompt(self, bodies: list[str], week_key: str) -> str:
-        min_chars = self.settings.post_body_min_chars
-        max_chars = self.settings.post_body_max_chars
-        lines = [
-            f"Подготовь недельный AI-дайджест за неделю, завершающуюся {week_key}.",
-            "",
-            *render_structure_template(digest=True),
-            "",
-            "Содержательные требования:",
-            "- собери связный обзор недели, а не пересказ постов по очереди;",
-            "- первая строка строго «Недельный дайджест: » + название, выведенное "
-            "из текстов постов ниже; не копируй слово «Заголовок»;",
-            "- конкретно и по делу, без воды;",
-            f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
-            "- опирайся только на приведённые публикации, не выдумывай факты.",
-            "",
-            "Опубликованные посты недели:",
-        ]
-        for idx, body in enumerate(bodies, start=1):
-            lines.append(f"{idx}. {body}")
-        return "\n".join(lines)
+        return WEEKLY_DIGEST.build_user(
+            bodies=bodies,
+            week_key=week_key,
+            min_chars=self.settings.post_body_min_chars,
+            max_chars=self.settings.post_body_max_chars,
+            edition=self._topic_edition(WEEKLY_DIGEST_TOPIC),
+        )
 
     def adapt_for_surface(
         self,
@@ -1800,14 +1791,15 @@ class ContentGenerator:
         if not source:
             raise ValueError("нечего адаптировать: исходный текст пуст")
 
-        prompts = {
-            "telegram": self.MESSENGER_ADAPT_SYSTEM_PROMPT,
-            "max": self.MESSENGER_ADAPT_SYSTEM_PROMPT,
-            "dzen": self.DZEN_ADAPT_SYSTEM_PROMPT,
+        specs = {
+            "telegram": MESSENGER_ADAPT,
+            "max": MESSENGER_ADAPT,
+            "dzen": DZEN_ADAPT,
         }
-        if surface_kind not in prompts:
+        if surface_kind not in specs:
             raise ValueError(f"нет правил адаптации для поверхности '{surface_kind}'")
-        system_prompt = prompts[surface_kind].format(limit=limit_chars)
+        spec = specs[surface_kind]
+        system_prompt = spec.system(limit=limit_chars, edition=self.edition_for(topic_label))
         messenger = surface_kind in {"telegram", "max"}
 
         provider = self.resolve_content_provider()
@@ -1819,14 +1811,7 @@ class ContentGenerator:
                 return trim_messenger_to_limit(self.clean_messenger_text(source), limit_chars)
             return self._trim_to_limit(self.clean_editorial_text(source), limit_chars)
 
-        rubric_line = f"Рубрика: {topic_label}\n\n" if topic_label else ""
-        # The author sees the same skeleton the editor will hold the text to,
-        # so the first draft already has the layout and the loop spends its
-        # rounds on substance rather than on blank lines and emoji.
-        layout = (
-            "\n".join(render_messenger_structure_template()) + "\n\n" if messenger else ""
-        )
-        user_prompt = f"{rubric_line}{layout}Исходный пост:\n\n{source}"
+        user_prompt = spec.build_user(source=source, topic_label=topic_label)
         text = ""
         cleaned = ""
 
@@ -1849,9 +1834,11 @@ class ContentGenerator:
             )
             if len(cleaned) <= limit_chars:
                 break
-            user_prompt = (
-                f"{user_prompt}\n\nПредыдущий вариант был длиннее {limit_chars} знаков "
-                f"({len(cleaned)}). Сократи его, сохранив факты и вывод."
+            user_prompt = spec.build_user(
+                source=source,
+                topic_label=topic_label,
+                limit=limit_chars,
+                previous_length=len(cleaned),
             )
         if not cleaned:
             # Both attempts came back empty. The docstring promises to raise here,
@@ -1936,6 +1923,8 @@ class ContentGenerator:
         min_score = self.settings.editorial_review_min_score
         label = topic_label or ""
         canon = (canonical or "").strip()
+        edition = self.edition_for(label)
+        criteria = messenger_criteria(edition)
         candidates: list[ReviewCandidate] = []
         pending_revision = False
 
@@ -1945,17 +1934,18 @@ class ContentGenerator:
                 provider=provider,
                 kind="messenger_editorial_review",
                 round=round_no,
-                system_prompt=MESSENGER_EDITOR_SYSTEM_PROMPT,
-                user_prompt=build_messenger_editor_prompt(
+                system_prompt=MESSENGER_REVIEW.system(edition),
+                user_prompt=MESSENGER_REVIEW.build_user(
                     current,
                     topic_label=label,
                     canonical=canon,
                     checks=checks,
                     limit_chars=limit_chars,
                     min_score=min_score,
+                    criteria=criteria,
                 ),
             )
-            verdict = parse_review(answer or "", criteria=MESSENGER_QUALITY_CRITERIA)
+            verdict = parse_review(answer or "", criteria=criteria)
             if verdict is None:
                 record["error"] = (
                     self._last_request_error or "editor returned no readable verdict"
@@ -1980,6 +1970,7 @@ class ContentGenerator:
                     provider=provider,
                     round_no=round_no,
                     kind="messenger_editorial_fact_check",
+                    edition=edition,
                 )
                 record["fact_check_ran"] = True
 
@@ -1995,13 +1986,14 @@ class ContentGenerator:
                 provider=author_provider,
                 kind="messenger_editorial_revision",
                 round=round_no,
-                system_prompt=MESSENGER_REVISION_SYSTEM_PROMPT,
-                user_prompt=build_messenger_revision_prompt(
+                system_prompt=MESSENGER_REVISION.system(edition),
+                user_prompt=MESSENGER_REVISION.build_user(
                     current,
                     topic_label=label,
                     canonical=canon,
                     issues=verdict.issues,
                     limit_chars=limit_chars,
+                    criteria=criteria,
                 ),
             )
             revised_text = self.clean_messenger_text(revised or "")
@@ -2090,14 +2082,15 @@ class ContentGenerator:
                 ru_prefix=topic_label,
                 en_prefix=topic_label_en or topic_label,
             )
-        prompt = self._build_translation_prompt(source)
+        edition = self.edition_for() if digest else self.edition_for(topic_label, topic_label_en)
+        prompt = self._build_translation_prompt(source, edition)
         provider = self.resolve_content_provider()
         if provider in LLM_TEXT_PROVIDERS:
             for _ in range(2):
                 text = self._complete_text(
                     provider=provider,
                     kind=kind,
-                    system_prompt=self.TRANSLATION_SYSTEM_PROMPT,
+                    system_prompt=TRANSLATION.system(edition),
                     user_prompt=prompt,
                 )
                 if text and not _looks_russian(text):
@@ -2127,7 +2120,7 @@ class ContentGenerator:
         self._log_prompt(
             kind=kind,
             provider="local",
-            system_prompt=self.TRANSLATION_SYSTEM_PROMPT,
+            system_prompt=TRANSLATION.system(edition),
             user_prompt=prompt,
         )
         self.last_translation_provider = "local"
@@ -2170,28 +2163,12 @@ class ContentGenerator:
             return prefix.rstrip(":")
         return ensure_prefixed_headline(text, prefix, fallback_title=prefix.rstrip(":"))
 
-    def _build_translation_prompt(self, body_ru: str) -> str:
-        min_chars = self.settings.post_body_min_chars
-        max_chars = self.settings.post_body_max_chars
-        return "\n".join(
-            [
-                "Produce the English edition of the finished Russian piece below.",
-                "Requirements:",
-                "- keep every fact, figure, product name and conclusion of the original;",
-                "- keep the layout block for block: the headline stays the single first",
-                "  line, every subheading stays on its own line ending with a colon, and",
-                "  blocks stay separated by a blank line;",
-                "- never merge a subheading into the paragraph that follows it;",
-                f"- render the closing block heading as \"{CONCLUSION_HEADING_EN}\";",
-                "- write natural editorial English, not a word-for-word transcription;",
-                "- plain text only: no **, __, # or backticks, no lists, and no URLs;",
-                f"- length of the finished text: {min_chars} to {max_chars} characters",
-                "  including spaces;",
-                "- answer with the English text only, without notes about the translation.",
-                "",
-                "Russian original:",
-                body_ru,
-            ]
+    def _build_translation_prompt(self, body_ru: str, edition: Edition | None = None) -> str:
+        return TRANSLATION.build_user(
+            body_ru=body_ru,
+            min_chars=self.settings.post_body_min_chars,
+            max_chars=self.settings.post_body_max_chars,
+            edition=edition or self.edition_for(),
         )
 
     def _translate_local(self, body_ru: str) -> str:
@@ -2272,7 +2249,7 @@ class ContentGenerator:
             self._log_prompt(
                 kind="source_titles_translation",
                 provider="local",
-                system_prompt=self.SOURCE_TITLES_SYSTEM_PROMPT,
+                system_prompt=SOURCE_TITLES.system(self.edition_for()),
                 user_prompt=self._build_source_titles_prompt(
                     [links[index]["title"] for index in pending]
                 ),
@@ -2299,7 +2276,7 @@ class ContentGenerator:
         answer = self._complete_text(
             provider=provider,
             kind="source_titles_translation",
-            system_prompt=self.SOURCE_TITLES_SYSTEM_PROMPT,
+            system_prompt=SOURCE_TITLES.system(self.edition_for()),
             user_prompt=self._build_source_titles_prompt(titles),
         )
         if not answer:
@@ -2328,19 +2305,7 @@ class ContentGenerator:
         return translations
 
     def _build_source_titles_prompt(self, titles: list[str]) -> str:
-        lines = [
-            "Translate each source headline below into English.",
-            "Requirements:",
-            "- keep proper nouns, product names and figures exactly as they are;",
-            "- keep each headline a headline: no trailing period, no added commentary;",
-            "- do not merge, split, reorder or omit entries;",
-            '- answer with JSON only: {"titles": {"1": "...", "2": "..."}}',
-            "",
-            "Headlines:",
-        ]
-        for index, title in enumerate(titles, start=1):
-            lines.append(f"{index}. {title}")
-        return "\n".join(lines)
+        return SOURCE_TITLES.build_user(titles=titles)
 
     @staticmethod
     def _parse_json_object(answer: str) -> dict[str, object]:
@@ -2436,7 +2401,7 @@ class ContentGenerator:
         self._log_prompt(
             kind="image_generation",
             provider="local",
-            system_prompt="Локальная SVG-обложка без внешнего генератора.",
+            system_prompt=LOCAL_COVER.system(),
             user_prompt=image_prompt,
         )
         self.last_image_prompt = image_prompt
@@ -2447,6 +2412,7 @@ class ContentGenerator:
         facts = [self._as_sentence(self._article_fact(item)) for item in items]
         source_links = self._source_links_from_items(items)
         label = self.topic_label(topic)
+        edition = self._topic_edition(topic)
         headline = self._local_headline(facts[0], label)
         opening = (
             f"{facts[0]} Это один из сигналов, которые сейчас задают повестку в теме «{label}»."
@@ -2473,7 +2439,7 @@ class ContentGenerator:
                 self._as_sentence(fact) for fact in more_facts
             )
         conclusion = (
-            f"{CONCLUSION_HEADING}\n\n"
+            f"{edition.conclusion_ru}\n\n"
             f"Тема «{label}» перестаёт быть набором разрозненных новостей и складывается "
             "в набор рабочих практик. Команды, которые раньше других собирают такие сигналы "
             "в систему решений, получают преимущество в скорости и доверии пользователей. "
@@ -2488,7 +2454,7 @@ class ContentGenerator:
         self._log_prompt(
             kind="post_summary",
             provider="local",
-            system_prompt=self.POST_SYSTEM_PROMPT,
+            system_prompt=POST_SUMMARY.system(edition),
             user_prompt=prompt,
         )
         return body, source_links
@@ -2661,7 +2627,7 @@ class ContentGenerator:
         return self._complete_text(
             provider=provider,
             kind="post_summary",
-            system_prompt=self.POST_SYSTEM_PROMPT,
+            system_prompt=POST_SUMMARY.system(self._topic_edition(topic)),
             user_prompt=prompt,
         )
 
@@ -2675,31 +2641,15 @@ class ContentGenerator:
         provider = self.resolve_content_provider()
         if provider not in LLM_TEXT_PROVIDERS:
             return None
-        note = " ".join((guidance or "").split())
-        # Stated after the article and marked as binding: a recommendation buried
-        # above several thousand characters of body is one the model reads first
-        # and forgets last.
-        guidance_block = (
-            f"\n\nОбязательные требования модератора к обложке:\n{note}" if note else ""
-        )
+        edition = self._topic_edition(topic)
         return self._complete_text(
             provider=provider,
             kind="image_prompt",
-            system_prompt=(
-                "Ты арт-директор AI-издания. По готовому тексту статьи создай один "
-                "самодостаточный промпт для генератора изображения. Опиши сюжет, "
-                "композицию, настроение и визуальный стиль. Не добавляй текст, "
-                "буквы, логотипы или пояснения вне промпта. Если модератор передал "
-                "требования к обложке, они важнее твоих предпочтений. Ответ должен "
-                "быть короче 450 символов с пробелами."
-            ),
-            # The rubric's name, not its identifier: `ai_ethics` or a transliterated
-            # slug tells an art director nothing about the picture to draw.
-            user_prompt=(
-                f"Тема статьи: {self.topic_label(topic)}\n\n"
-                "Полный текст статьи:\n"
-                f"{post_text}"
-                f"{guidance_block}"
+            system_prompt=IMAGE_PROMPT.system(edition),
+            user_prompt=IMAGE_PROMPT.build_user(
+                topic_label=self._prompt_label(topic, edition),
+                post_text=post_text,
+                guidance=guidance,
             ),
         )
 
@@ -2896,58 +2846,46 @@ class ContentGenerator:
         provider: str,
         limit: int,
     ) -> list[int]:
-        # The model is given the topic's name, not its slug: a moderator-defined
-        # rubric can be called anything, and `custom_topic_2` says nothing to a
-        # model being asked to judge relevance. The vocabulary goes with it for
-        # the same reason -- it is the only place the moderator states what the
-        # rubric actually covers.
-        keywords = self.topic_keywords(topic)
-        prompt_lines = [
-            f"Тема: {self.topic_label(topic)}",
-        ]
-        if keywords:
-            prompt_lines.append(f"Ключевые слова темы: {', '.join(keywords)}")
-        prompt_lines += [
-            f"Выбери как можно ближе к {limit} самых релевантных новостей по теме — "
-            f"не меньше, чем есть среди кандидатов, и не больше {limit}.",
-            "Не отбрасывай англоязычные карточки: если среди кандидатов есть оба "
-            "языка, выборка должна содержать оба.",
-            "Верни строго JSON: {\"selected_indices\":[...]}",
-            "Используй целые индексы в диапазоне 1..N, без кавычек вокруг чисел.",
-            "",
-            "Кандидаты:",
-        ]
-        for idx, item in enumerate(items, start=1):
-            prompt_lines.append(f"{idx}. [{item.language}] {item.title}")
         answer = self._complete_text(
             provider=provider,
             kind="topic_selection",
-            system_prompt=(
-                "Ты отбираешь релевантные новости по теме. "
-                "Набирай широкий двуязычный пул, а не три-четыре лучших. "
-                "Ответ только JSON без пояснений."
+            system_prompt=TOPIC_SELECTION.system(),
+            user_prompt=TOPIC_SELECTION.build_user(
+                topic_label=self.topic_label(topic),
+                keywords=self.topic_keywords(topic),
+                limit=limit,
+                items=items,
             ),
-            user_prompt="\n".join(prompt_lines),
         )
         return parse_selected_indices(answer, item_count=len(items), limit=limit)
 
     def topic_relevance(self, item: NormalizedNewsItem, topic: str) -> int:
         """How many of `topic`'s keywords the item mentions.
 
-        Matching is word-bounded rather than a bare substring test: the score now
+        A keyword is found as a whole word, a Latin one with its plural: `agent`
+        finds `agents`, never `agency`, and `prompt` never `promptly`. Every form
+        of a word is asked for, with `KEYWORD_FORMS_MARKER` at its end:
+        `нейросет*` finds `нейросети` and `нейросетей` (`_topic_keyword_pattern`).
+        That is the rule the console states (`topics.catalogueLede`).
+
+        Why not a prefix for every keyword (step DS-0.10 tried it): a match here
+        widens the model's cut (`expand_topic_pool`), and the quota then ranks
+        by quality alone, so a stem that ran on into another family put
+        «…сообщает агентство Moody's» under «LLM и агенты» (`агент`) and a new
+        species of spider («открытии») first under «ИИ в разработке» (`открыт`).
+        A stem written before the mark existed keeps finding what it always
+        found -- itself, as a whole word.
+
+        The start stays word-bounded rather than a bare substring test: the score
         *excludes* material from a post, so `api` must not be found inside
-        `capital`. Multi-word keywords (`open source`, `edge ai`) keep working --
-        the boundary is applied to the phrase, not to each word of it.
+        `capital`. A multi-word keyword (`open source`, `языков* модел*`) is
+        matched word by word, with any whitespace between.
         """
         keywords = [word.lower() for word in self.topic_keywords(topic) if word.strip()]
         if not keywords:
             return 0
         haystack = f"{item.title or ''} {item.summary or ''}".lower()
-        return sum(
-            1
-            for word in keywords
-            if re.search(rf"(?<!\w){re.escape(word)}(?!\w)", haystack)
-        )
+        return sum(1 for word in keywords if _topic_keyword_pattern(word).search(haystack))
 
     def is_ai_related(self, item: NormalizedNewsItem) -> bool:
         """Whether the item belongs to this publication's subject at all.
@@ -3032,36 +2970,13 @@ class ContentGenerator:
         return pool[:limit]
 
     def _build_summary_prompt(self, items: list[NormalizedNewsItem], topic: str) -> str:
-        min_chars = self.settings.post_body_min_chars
-        max_chars = self.settings.post_body_max_chars
-        lines = [
-            f"Подготовь русскоязычный аналитический пост по теме: {self.topic_label(topic)}.",
-            "",
-            *render_structure_template(),
-            "",
-            "Содержательные требования:",
-            "- пиши как самостоятельный аналитический материал, а не техническую сводку;",
-            f"- первая строка строго «{self.topic_label(topic)}: » + заголовок-факт "
-            "или вопрос; название рубрики копируй дословно, не пиши «Тема дня» и "
-            "«Заголовок»;",
-            f"- название рубрики в заголовке ровно один раз: «{self.topic_label(topic)}» "
-            "после двоеточия не повторяй и не ставь перед ним другую рубрику "
-            f"(«Технологии: {self.topic_label(topic)}» — ошибка);",
-            "- каждый блок сообщает то, чего читатель не знал: компании, продукты, цифры, практики;",
-            "- конкретно и по делу, без воды;",
-            f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
-            f"- опирайся на все {len(items)} перечисленных ниже источников: только их "
-            "заголовки и краткие описания, не выдумывай факты.",
-            "",
-            "Новости:",
-        ]
-        for idx, item in enumerate(items, start=1):
-            snippet = " ".join((item.summary or "").split())
-            if len(snippet) > 400:
-                snippet = f"{snippet[:397]}..."
-            extra = f" Кратко: {snippet}" if snippet else ""
-            lines.append(f"{idx}. [{item.language}] {item.title}.{extra}")
-        return "\n".join(lines)
+        return POST_SUMMARY.build_user(
+            items=items,
+            topic_label=self.topic_label(topic),
+            min_chars=self.settings.post_body_min_chars,
+            max_chars=self.settings.post_body_max_chars,
+            edition=self._topic_edition(topic),
+        )
 
     def _complete_text(
         self,
@@ -3161,17 +3076,12 @@ class ContentGenerator:
         *,
         guidance: str | None = None,
     ) -> str:
-        trimmed = post_text.strip()
-        if len(trimmed) > 900:
-            trimmed = f"{trimmed[:900]}..."
-        note = " ".join((guidance or "").split())
-        requirements = f"Требования модератора: {note}. " if note else ""
-        return (
-            f"Обложка для AI-новостей. Тема: {self.topic_label(topic)}. "
-            "Стиль: современная editorial-иллюстрация, "
-            "без текста и логотипов. "
-            f"{requirements}"
-            f"Сюжет по сводке: {trimmed}"
+        edition = self._topic_edition(topic)
+        return LOCAL_COVER.build_user(
+            topic_label=self._prompt_label(topic, edition),
+            post_text=post_text,
+            guidance=guidance,
+            edition=edition,
         )
 
     @staticmethod

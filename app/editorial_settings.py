@@ -8,12 +8,12 @@ as the fallback, each restored at startup and after every save. Moved out of
 network, no material.
 
 This object holds the values; the generator is told them. `load()` reads
-every setting into a field and `apply_to()` pushes the three the generator
-needs -- providers, profile, topic catalogue -- so the cards the console
-shows are computed from what is stored here and never from the generator's
-state. That distinction is invisible with one owner and decisive with
-several: the generator carries whichever owner's selection was applied last
-(`docs/platform/adr/ADR-002-single-generator-owner-settings.md`).
+every setting into a field and `apply_to()` pushes the four the generator
+needs -- providers, profile, topic catalogue, edition -- so the cards the
+console shows are computed from what is stored here and never from the
+generator's state. That distinction is invisible with one owner and decisive
+with several: the generator carries whichever owner's selection was applied
+last (`docs/platform/adr/ADR-002-single-generator-owner-settings.md`).
 
 `load()` runs once at startup. Each `update_*` writes its row under `db.lock`
 and re-reads it, so the value in force is always the stored one.
@@ -38,6 +38,7 @@ from app.content_generation import (
 )
 from app.db import Database, synchronized
 from app.dedup import MAX_RU_PERCENT, MIN_RU_PERCENT, normalize_ru_percent, ru_percent_from_ratio
+from app.edition import AI_EDITION, Edition
 from app.generation_profile import (
     DEFAULT_PRESET_ID,
     MAX_NAME_CHARS,
@@ -130,6 +131,7 @@ class EditorialSettings:
         store: SettingsStore | None = None,
         default_daily_schedule: bool = True,
         seed_topics_from_config: bool = True,
+        edition: Edition | None = AI_EDITION,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -143,6 +145,12 @@ class EditorialSettings:
         # is the configuration, a moderator's is empty -- for them the
         # configuration is a template (`moderator-empty-topic-plan-v1`).
         self._seed_topics_from_config = seed_topics_from_config
+        # The niche the owner's prompts speak for (`app/edition.py`). The
+        # administrator's is AI; a moderator has none until a brief brings one,
+        # and `None` makes every prompt name the rubric of its material instead
+        # (step DS-0.7b, clarification У-5). Not stored: the owner decides it,
+        # not a setting a moderator edits.
+        self._edition = edition
         self._topic_plan: TopicPlan
         self._topic_plan_error: str | None = None
         # The provider selection as stored: `None` is "auto", i.e. `.env` decides.
@@ -164,7 +172,7 @@ class EditorialSettings:
         self._apply_stored_language_quota()
 
     def apply_to(self, generator: "ContentGenerator | None" = None) -> None:
-        """Tell the generator the three things it reads from here.
+        """Tell the generator the four things it reads from here.
 
         The one place this object reaches the generator. It runs at the start of
         every generation for this owner: the generator serves one owner at a
@@ -179,6 +187,12 @@ class EditorialSettings:
         )
         generator.set_generation_profile(self._generation_profile)
         generator.set_topic_catalogue(self._topic_plan)
+        generator.set_edition(self._edition)
+
+    @property
+    def edition(self) -> Edition | None:
+        """The owner's edition; `None` -- their prompts name the rubric of the day."""
+        return self._edition
 
     @property
     def plan(self) -> TopicPlan:

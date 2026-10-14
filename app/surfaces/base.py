@@ -55,7 +55,8 @@ class SurfaceKindSpec:
     # How many *visible* characters the rendered body may occupy on this surface.
     body_limit: int
     # What the adaptation prompt is asked to hit. Below `body_limit` because the
-    # reading link and the AI disclosure line are added after the model is done.
+    # reading link, the footnotes on organisations from the registers and the AI
+    # disclosure line are added after the model is done.
     adapt_budget: int
     title_limit: int
     secret_fields: tuple[SurfaceField, ...]
@@ -249,6 +250,12 @@ class SurfacePayload:
     # means the site wording. The service decides the label by the material's
     # owner; renderers only print.
     link_label: str = ""
+    # The footnotes on organisations from the registers this copy names
+    # (`app/policy_marks.py`, decision R-D46), worded already. The service
+    # decides them by what the copy shows; renderers print them right after
+    # the text, as the service's lines: outside the editor's budget, like the
+    # link and the AI disclosure. Empty when the copy names nobody.
+    policy_marks: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)

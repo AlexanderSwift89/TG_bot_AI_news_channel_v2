@@ -21,15 +21,16 @@ from app.editorial_review import (
     QUALITY_CRITERIA,
     ReviewIssue,
     analyze_structure,
-    build_editor_prompt,
-    build_revision_prompt,
     deterministic_checks,
     normalize_structure,
-    render_structure_template,
     structure_checks,
 )
 from app.ingestion import normalize_items
 from app.models import RawNewsItem
+from app.prompts.author import DIGEST_SYSTEM_PROMPT, POST_SYSTEM_PROMPT
+from app.prompts.layout import render_structure_template
+from app.prompts.review import build_editor_prompt, build_revision_prompt
+from app.prompts.translation import TRANSLATION_SYSTEM_PROMPT
 from app.sources import SourceClient
 from tests import _frontend as fe
 
@@ -264,17 +265,13 @@ def test_the_digest_skeleton_asks_for_week_wide_blocks_and_the_same_closing_line
     assert CONCLUSION_HEADING in digest_prompt
 
 
-def test_the_system_prompts_state_the_layout_the_template_repeats(
-    settings: Settings,
-) -> None:
-    generator = ContentGenerator(settings=settings)
-
-    for prompt in (generator.POST_SYSTEM_PROMPT, generator.DIGEST_SYSTEM_PROMPT):
+def test_the_system_prompts_state_the_layout_the_template_repeats() -> None:
+    for prompt in (POST_SYSTEM_PROMPT, DIGEST_SYSTEM_PROMPT):
         assert CONCLUSION_HEADING in prompt
         assert "ОТДЕЛЬНОЙ строкой" in prompt
         assert "пустая строка" in prompt
-    assert CONCLUSION_HEADING_EN in generator.TRANSLATION_SYSTEM_PROMPT
-    assert str(MAX_SEMANTIC_BLOCKS) in generator.POST_SYSTEM_PROMPT
+    assert CONCLUSION_HEADING_EN in TRANSLATION_SYSTEM_PROMPT
+    assert str(MAX_SEMANTIC_BLOCKS) in POST_SYSTEM_PROMPT
 
 
 def test_the_translation_prompt_asks_for_the_layout_to_survive(

@@ -10,6 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.auth_passwords import describe_hash_problem
 from app.calendar_logic import normalize_publish_time
+from app.generation_profile import MODEL_ID_PATTERN
 from app.surface_secrets import KEY_BYTES as SURFACE_KEY_BYTES
 
 
@@ -74,27 +75,36 @@ class Settings(BaseSettings):
             "ai_regulation_and_security",
         ]
     )
+    # A keyword is found as a whole word, a Latin one with its plural; `*` at the
+    # end of a word finds every word that begins with it
+    # (`ContentGenerator.topic_relevance`). A stem whose family is one word goes
+    # with the star (`нейросет*`); one that runs on into another family is
+    # spelled out in forms: `агенты`, not `агент*` (`агентство`), `разработчик*`,
+    # not `разработк*` (`разработка месторождения`), `этика`, not `этик*`
+    # (`этикетка`). `tests/test_source_relevance.py` holds each rubric to both.
     topic_keywords: dict[str, list[str]] = Field(
         default_factory=lambda: {
             "llm_and_agents": [
                 "llm", "agent", "copilot", "gpt", "claude", "prompt",
-                "агент", "промпт", "нейросет", "языков",
+                "агент", "агенты", "агентов", "ии-агент*", "ai-агент*", "агентн*",
+                "промпт*", "нейросет*", "языков* модел*",
             ],
             "ai_in_business": [
-                "startup", "funding", "enterprise", "рынок", "бизнес", "productivity",
-                "стартап", "внедрен", "корпоратив",
+                "startup", "funding", "enterprise", "productivity",
+                "рынок", "рынк*", "бизнес", "бизнеса", "бизнесу", "бизнесе",
+                "стартап*", "внедрен*", "корпоративн*",
             ],
             "ai_in_development": [
-                "open source", "framework", "model release", "api", "benchmark", "sdk",
-                "фреймворк", "релиз", "открыт", "разработк",
+                "open source", "open-source", "framework", "model release", "api", "benchmark", "sdk",
+                "фреймворк*", "релиз*", "открытый код", "открытым кодом", "открытого кода", "разработчик*",
             ],
             "robotics_and_hardware": [
-                "robot", "drone", "chip", "npu", "gpu", "edge ai",
-                "робот", "роботов", "дрон", "чип", "железо", "нейроморф",
+                "robot*", "drone", "chip", "npu", "gpu", "edge ai",
+                "робот*", "дрон", "дроны", "дронов", "чип", "чипы", "чипов", "железо", "нейроморф*",
             ],
             "ai_regulation_and_security": [
                 "safety", "regulation", "compliance", "ethics", "privacy", "risk",
-                "регулирован", "этик", "безопасност", "конфиденциальн", "риск",
+                "регулирован*", "этика", "этики", "этике", "безопасност*", "конфиденциальн*", "риск*",
             ],
         }
     )
@@ -118,10 +128,26 @@ class Settings(BaseSettings):
     # so raising the cover budget silently raised this one too -- and this one
     # is held under `db.lock` whenever the scheduler tick generates.
     llm_thinking_timeout_seconds: int = Field(default=120, ge=10, le=600)
+    # The DeepSeek model of the Discovery v2 tasks (topic brief, query plan,
+    # grading, policy vote), apart from `deepseek_model`, which writes the
+    # posts: the two move separately (decision R-D36 of
+    # docs/discovery/stage2/plan.md). The default is the id production pins.
+    # Since 2026-09-10 DeepSeek routes it "temporarily" to V4.1-Flash, whose own
+    # id is `deepseek-flash` (docs/discovery/06-llm.md L9.4); the switch waits
+    # until `raw_usage.model` on a backup copy shows what serves the old id.
+    discovery_llm_model: str = "deepseek-v4-flash"
     gigachat_api_key: str = ""
-    gigachat_base_url: str = "https://gigachat.devices.sberbank.ru/api/v1/chat/completions"
+    # Since 2026-07-17 Sber's target address for every client is api.giga.chat;
+    # the old gigachat.devices.sberbank.ru keeps serving earlier connections
+    # and is to be retired, and structured output is documented for the new
+    # one only. The token is still issued by ngw.devices.sberbank.ru. Both
+    # hosts chain to the Russian Trusted Root CA of app/certs/ (step DS-0.10
+    # of docs/discovery/stage2/plan.md; developers.sber.ru, GigaChat API,
+    # "URL для подключения", checked 2026-10-11). An `.env` that names the old
+    # address overrides these defaults until it is edited.
+    gigachat_base_url: str = "https://api.giga.chat/v1/chat/completions"
     gigachat_oauth_url: str = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
-    gigachat_models_url: str = "https://gigachat.devices.sberbank.ru/api/v1/models"
+    gigachat_models_url: str = "https://api.giga.chat/v1/models"
     gigachat_scope: str = "GIGACHAT_API_PERS"
     gigachat_model: str = "GigaChat-2-Max"
     # Price sources for the spend ledger. DeepSeek publishes a server-rendered
@@ -398,6 +424,22 @@ class Settings(BaseSettings):
             normalized_keywords = [word.strip() for word in keywords if word and word.strip()]
             cleaned[topic_key] = normalized_keywords
         return cleaned
+
+    @field_validator("discovery_llm_model")
+    @classmethod
+    def validate_discovery_llm_model(cls, value: str) -> str:
+        # The shape a preset's model id is held to, read from the same pattern so
+        # the two cannot drift. Shape only: whether the id can be paid for is the
+        # ledger's answer (`require_billing`), and a list of ids would go stale.
+        # Empty is refused rather than defaulted -- leaving the variable out is
+        # what gives the default.
+        model = value.strip()
+        if not MODEL_ID_PATTERN.match(model):
+            raise ValueError(
+                "discovery_llm_model must be a model id: Latin letters, digits, '.', '_', ':' "
+                "or '-', 1 to 64 characters"
+            )
+        return model
 
     @field_validator("moderator_password_hash")
     @classmethod

@@ -64,8 +64,9 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   кабинету и в API.
   Прогресс длительных задач — `job_progress.py` (реестр в памяти, отчёт стадий из `_log_prompt`,
   `GET /api/moderation/jobs/*`); визуальные правила кабинета — `docs/design/material-guide.ru.md`.
-- Замки: `db.lock` — только база; `generation_lock` — каждый разговор с моделями (`@generating`,
-  порядок «генератор → база», старт генерации под `db.lock` — `RuntimeError`); фоновые задания —
+- Замки: `db.lock` — только база; `generation_lock` — каждый разговор общего генератора
+  `ContentGenerator` (`@generating`, порядок «генератор → база», старт генерации под `db.lock` —
+  `RuntimeError`); платные клиенты `app/discovery/*` его не берут (ADR-D02); фоновые задания —
   три потока `PeriodicJob` (`runtime_scheduler.py`), метки — в `/readyz`.
 - Фронтенд: `app/static/index.html` — разметка; `styles.css`, `i18n.js`, `app.js` — рядом, со штампом
   `?v=<hash>` в сборке. Тесты читают документ через `tests/_frontend.document()` (склеивает скрипты обратно).
@@ -79,9 +80,16 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   рабочий код; `httpx2` — правильная зависимость. Гейт роутера — только `Depends(...)` на маршруте
   или `APIRouter(dependencies=…)`, никогда `include_router(dependencies=…)`.
 - DeepSeek: `deepseek-chat` мёртв с 2026-07-24; идентификаторы моделей — `app/generation_models.py`.
-- Платный вызов начинается только внутри `owner_generation(owner)` (настройки владельца применены,
-  бюджет проверен, `usage_account` установлен). Поэтому в `app/` нет голого `@generating` — только
-  `@generating_for(...)` или запись в allow-list инвентарного теста (`tests/test_owner_settings.py`).
+- Платный вызов начинается только в контексте оплаты: бюджет плательщика проверен, `usage_account`
+  установлен. Контекстов два, оба на общем ядре `owner_billing` (ADR-D02):
+  `owner_generation(owner)` — общий генератор, вход под `generation_lock`, настройки владельца
+  применены; `discovery_billing(service, owner, payer=…)` — клиенты `app/discovery/*` без
+  `generation_lock`, вход под `db.lock` или `generation_lock` — `RuntimeError`. Поэтому в `app/**`
+  нет голого `@generating` — только `@generating_for(...)` или запись в allow-list инвентарного
+  теста (`tests/test_owner_settings.py`). Функция с транспортом в `PAID_MODULES` первой строкой
+  зовёт `require_billing(provider=…, model=…)`: без контекста, под замком или без ставки — отказ до
+  сети. Задача в пуле потоков — только через `submit_in_context`, иначе строка леджера теряет
+  плательщика и при старте достаётся администратору (`tests/test_owner_billing.py`).
 - Чужой материал — `404 not_found`, никогда `403`: иначе ответ подтверждает, что материал есть
   (`tests/test_owner_isolation.py`).
 - Одно соединение SQLite на все потоки сервера. Метод `Database`, который зовут из HTTP-потока
@@ -100,11 +108,12 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
 
 - Сообщение в канал MAX не откатывается деплоем. Правка `app/surface_service.py`, `app/surfaces/*`,
   `app/runtime_scheduler.py` — только с тестом-ожиданием, написанным до правки.
-- Сеть никогда не под `db.lock`: вызовы моделей идут под `generation_lock` (`@generating`, порядок
-  блокировок «генератор → база», старт генерации под `db.lock` — RuntimeError), `dispatch_due()` и
-  `sync_usage_rates_if_due()` — вне обеих, каждое на своём потоке (`PeriodicJob` в
-  `runtime_scheduler.py`; метки заданий — в `/readyz`). Защищают
-  `tests/test_lock_contention.py` и `tests/test_surface_lock_contention.py`. Сетевой вызов под
+- Сеть никогда не под `db.lock`: вызовы общего генератора идут под `generation_lock` (`@generating`,
+  порядок блокировок «генератор → база», старт генерации под `db.lock` — RuntimeError); платные
+  вызовы `app/discovery/*` — вне обоих замков, в `discovery_billing`; `dispatch_due()` и
+  `sync_usage_rates_if_due()` — вне обоих, каждое на своём потоке (`PeriodicJob` в
+  `runtime_scheduler.py`; метки заданий — в `/readyz`). Защищают `tests/test_lock_contention.py`,
+  `tests/test_surface_lock_contention.py` и `tests/test_owner_billing.py`. Сетевой вызов под
   `@synchronized` — регрессия.
 - Учётные данные поверхностей — AES-GCM под `SURFACE_SECRET_KEY` из `.env` на ВМ; потеря ключа = ввод заново.
 - Токен витрины канала (`surface_showcases`) печатается в отправленных сообщениях MAX: смена
