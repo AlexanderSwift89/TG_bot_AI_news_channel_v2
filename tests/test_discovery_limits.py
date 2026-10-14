@@ -347,8 +347,12 @@ def test_the_platforms_day_stops_at_its_ceiling(service: AINewsService) -> None:
     with paid.discovery_billing(service, "acct-moderator", payer=admin):
         pass
     _ledger(service, account=admin, owner_kind="topic_policy", owner_id="acct-moderator:mortgage", units=10)
-    with pytest.raises(PlatformLimitReached, match="of 1.000000 RUB"):
+    # A moderator's step is told the ceiling, not the platform's sums (G-S2 I-3); the administrator is told them.
+    with pytest.raises(PlatformLimitReached, match="^platform limit reached: the platform's day of search is spent$"):
         with paid.discovery_billing(service, "acct-moderator", payer=admin):
+            pass
+    with pytest.raises(PlatformLimitReached, match="of 1.000000 RUB"):
+        with paid.discovery_billing(service, admin, payer=admin):
             pass
 
 

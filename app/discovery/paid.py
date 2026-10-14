@@ -12,7 +12,9 @@ second), so the guard belongs to this way in alone.
   or `generation_lock`, then bills through `owner_billing`, then -- when it
   checks the budget and the platform pays -- asks the platform's ceiling of
   the day (`app/discovery/limits.py`), then opens the context: one object
-  naming the service and the payer, closed when the block ends.
+  naming the service and the payer, closed when the block ends. A refusal of
+  a bill that is not the asker's own -- the platform's month or its day --
+  names no sum: the sums go to the log.
 - `require_billing` is the first statement of every function of
   `PAID_MODULES` that reaches a transport, naming the pair it is about to
   bill. It refuses before the request when the calling thread holds either
@@ -58,12 +60,14 @@ this module's queue.
 from __future__ import annotations
 
 import contextvars
+import logging
 from collections.abc import Callable, Iterator
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from app.budget import BudgetExhausted
 from app.db import lock_state
 from app.discovery.limits import ensure_platform_cap
 from app.time_utils import utc_now_naive
@@ -74,6 +78,15 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from app.service import AINewsService
 
 T = TypeVar("T")
+
+logger = logging.getLogger(__name__)
+
+# What a spent month says when the bill is not the asker's own. The platform
+# pays for a moderator's shadow and briefs, and its month is the
+# administrator's -- v1 included: the sums of it are nobody else's to read
+# (G-S2, finding I-3). They go to the log; an owner who pays for their own
+# step is told their own month, as v1 tells them (`app/budget.py`).
+PAYER_BUDGET_DETAIL = "budget exhausted: the monthly limit of the account that pays for this step is spent"
 
 # The clients that spend money, and the ones that must not reach them
 # (docs/discovery/stage2/plan.md §2.2, I-D3). Lists rather than a naming rule: a
@@ -168,12 +181,21 @@ def discovery_billing(
     """
 
     _refuse_under_locks("discovery_billing", service)
-    with service.owner_billing(owner, payer=payer, budget=budget) as account:
+    billed = payer or owner or service.admin_account_id
+    with ExitStack() as stack:
+        try:
+            account = stack.enter_context(service.owner_billing(owner, payer=payer, budget=budget))
+        except BudgetExhausted as exc:
+            if billed == owner:
+                raise
+            # Somebody else's month: its sums to the log, a fixed answer to the asker (I-3).
+            logger.warning("discovery: a step billed to another account did not start: %s", exc)
+            raise BudgetExhausted(PAYER_BUDGET_DETAIL) from None
         if budget and account is not None and account == service.admin_account_id:
             # The platform pays (plan §2.6) -- the shadow, a brief of an
             # existing topic: its ceiling of the day before the first request,
             # as the month's just above (R-D26, U-2).
-            ensure_platform_cap(service)
+            ensure_platform_cap(service, asker=owner)
         context = _Context(service, account)
         token = _open.set(context)
         try:

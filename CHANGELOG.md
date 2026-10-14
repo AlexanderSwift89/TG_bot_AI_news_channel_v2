@@ -5,6 +5,18 @@
 
 ## Не выпущено
 
+### Discovery v2: исправления красной команды G-S2 — целостность данных и изоляция владельцев
+
+Шлюз G-S2 волны 2 этапа 2 Discovery v2 (change `openspec/changes/discovery-retrieval-v1`). Пока
+`DISCOVERY_ENABLED=false` — по умолчанию и в проде — всё это не работает и никому не видно.
+
+- **Отказ за чужой счёт — без сумм.** Если шаг оплачивает не владелец материала — разбор или сохранение
+  брифа модератора в тени за счёт платформы, — отказ `409` (`platform_limit_reached`, `budget_exhausted`)
+  больше не называет расход платформы за сутки, её предел и месячный лимит администратора. Суммы — в
+  журнале контейнера: `discovery: a step the platform pays for did not start (platform_cap): …` и
+  `discovery: a step billed to another account did not start: …`. Владелец, который платит за свой шаг
+  сам, видит свой месяц, как раньше; администратор — расход платформы.
+
 ### Кабинет: окно «Каталог источников» темы
 
 Шаг DS-2.10 этапа 2 Discovery v2 (change `openspec/changes/discovery-retrieval-v1`). Пока
