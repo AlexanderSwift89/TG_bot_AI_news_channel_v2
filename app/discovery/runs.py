@@ -159,7 +159,8 @@ from app.discovery.planner import (
     PlanRefused,
     QueryPlanner,
 )
-from app.discovery.policy.index import host_key
+from app.discovery.policy.index import PolicyIndex, host_key, load_index
+from app.discovery.policy.source_level import admit_url
 from app.discovery.search_client import (
     CODE_LATE,
     CODE_TOPIC_NOT_ALLOWED,
@@ -405,6 +406,17 @@ def _host(url: str) -> str:
     """
 
     return host_of(url) or ""
+
+
+def _addresses(entry: PoolEntry) -> list[str]:
+    """Every address a candidate stands for: its own, and where its fetch ended -- a redirect -- or its page's canonical."""
+
+    found = [entry.url]
+    for name in ("final_url", "canonical"):
+        value = entry.features.get(name)
+        if isinstance(value, str) and value and value not in found:
+            found.append(value)
+    return found
 
 
 def _feed_date(entry: PoolEntry) -> PageDate | None:
@@ -846,8 +858,10 @@ class DayRuns:
                 unread += 1
         operations = self._operations(run)
         # What the owner excluded meanwhile -- or what the approval condition
-        # does not admit -- is not cut into the pool (G-S2, finding A-4).
-        entries = self._kept(run, store, store.candidates(run.run_id, run.account_id))
+        # does not admit (G-S2, finding A-4) -- and what level S refuses by
+        # today's registers, a publisher refused mid-run among it (A-3), is not
+        # cut into the pool.
+        entries = self._kept(run, store, store.candidates(run.run_id, run.account_id), index=load_index(self.db))
         pending = [entry for entry in entries if entry.text_status == TEXT_PENDING]
         settled = [replace(entry, text_status=TEXT_NOT_FETCHED) if entry.text_status == TEXT_PENDING else entry for entry in entries]
         pool = provisional_rank(settled)
@@ -1332,15 +1346,22 @@ class DayRuns:
             if not host_matches(entry.host, excluded) and (official is None or host_matches(entry.host, official))
         ]
 
-    def _kept(self, run: DayRun, store: DiscoveryStore, entries: Sequence[PoolEntry]) -> list[PoolEntry]:
-        """The run's candidates it may still keep (`_admitted`); the others leave the search file now.
+    def _kept(
+        self, run: DayRun, store: DiscoveryStore, entries: Sequence[PoolEntry], *, index: PolicyIndex | None = None
+    ) -> list[PoolEntry]:
+        """The run's candidates it may still keep (`_admitted`, and level S by `index`); the others leave the search file now.
 
         An exclusion of the owner's or the approval condition is asked again
         of what the run already has: before a page is fetched and at the cutoff,
-        not only of what it is about to add (G-S2, finding A-4).
+        not only of what it is about to add (G-S2, finding A-4). At the cutoff
+        level S is asked too, by the registers read then, of the address and
+        of where its fetch ended: a candidate a gate of a minute before let in
+        does not reach the pool (A-3).
         """
 
         admitted = self._admitted(run, entries)
+        if index is not None:
+            admitted = [entry for entry in admitted if not any(admit_url(url, index).blocks for url in _addresses(entry))]
         keep = {entry.candidate_id for entry in admitted}
         store.drop_candidates(run.run_id, [entry.candidate_id for entry in entries if entry.candidate_id not in keep])
         return admitted

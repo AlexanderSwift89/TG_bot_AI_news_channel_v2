@@ -25,6 +25,7 @@ page on a platform is a URL prefix, and only that page is excluded.
 from __future__ import annotations
 
 import re
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -255,6 +256,29 @@ def _index(denylist: list[tuple[str, str, str]], names: list[IndexedName], catal
 
 
 EMPTY_INDEX = _index([], [], CATALOGUE)
+
+
+# The rows in force changed in this process: a register applied, a publisher
+# refused. Whatever keeps an index for a while -- the search client keeps its
+# gates five minutes -- reads it again at once, so a site refused or newly
+# listed is not let through by an index of before (G-S2, finding A-3).
+_changes = threading.Lock()
+_epoch = 0
+
+
+def index_changed() -> None:
+    """Say the rows in force have changed: the next reader of a kept index reads them again."""
+
+    global _epoch
+    with _changes:
+        _epoch += 1
+
+
+def index_epoch() -> int:
+    """How many times the rows in force have changed in this process -- the mark a kept index is read under."""
+
+    with _changes:
+        return _epoch
 
 
 def load_index(db: Database, catalogue: Catalogue = CATALOGUE) -> PolicyIndex:

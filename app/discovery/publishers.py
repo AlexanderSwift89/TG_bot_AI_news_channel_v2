@@ -10,9 +10,10 @@ event in the security journal, `app/api/discovery.py`), and at once:
 - **level S refuses it** from the next pass on: a pass of the fetcher reads the
   registers' index when it starts (`Fetcher.for_service`), the cached entries
   of a feed are served through today's index (`app/discovery/feeds.py`), the
-  search client reads its gates again within five minutes and drops results
-  on the site at gate Q6 -- and the fetcher refuses a page of it whatever
-  brought the address;
+  search client reads its gates again at once (`index_changed`) and drops
+  results on the site at gate Q6, a run's cutoff asks level S of every
+  candidate -- and the fetcher refuses a page of it whatever brought the
+  address;
 - **the search file forgets the site** (`DiscoveryStore.drop_site`, after the
   pattern of `drop_material`): its texts, its candidates in every run, the
   cached feeds that carried its entries, its `robots.txt`; its addresses in
@@ -41,7 +42,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from app.discovery.catalog import ADDRESS_INVALID, CHECKED_STATES, KIND_CATALOG, RECHECK, STATE_REFUSED, CatalogError
-from app.discovery.policy.index import DOMAIN, URL_PREFIX, address_key
+from app.discovery.policy.index import DOMAIN, URL_PREFIX, address_key, index_changed
 from app.time_utils import utc_now_naive
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -124,6 +125,9 @@ def refuse_publisher(
         except Exception:
             db.conn.rollback()
             raise
+    # The search client's gates read the register again at once: for up to
+    # five minutes gate Q6 would let the site's results back into a run (G-S2 A-3).
+    index_changed()
     store = service.discovery_store
     dropped = store.drop_site(matches) if store is not None else {}
     sources = _refuse_sources(service, matches, at, actor)
