@@ -53,6 +53,11 @@ ADDRESS = "reader.one@example.com"
 LINK = re.compile(r"http://testserver/#reset=([0-9a-f]{32})\.([A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])")
 
 
+# Registration and an accepted invitation carry the consent of the privacy
+# policy (`registration-consent-v1`); `tests/test_registration_consent.py` covers it.
+CONSENT = {"consent": True, "consent_version": "2026-10-01"}
+
+
 def _account(
     service,
     login: str = LOGIN,
@@ -478,7 +483,7 @@ def test_codes_of_other_purposes_are_not_reset_links(app, client, service, setti
     assert _reset(client, invited["challenge_id"], invite_digits).status_code == 401
 
     registered = client.post(
-        "/api/auth/register", json={"login": "new.person", "email": "new@example.com", "password": NEW_PASSWORD}
+        "/api/auth/register", json={**CONSENT, "login": "new.person", "email": "new@example.com", "password": NEW_PASSWORD}
     ).json()
     register_digits = re.search(r"\b(\d{6})\b", email_outbox.sent[-1].body).group(1)
     assert _reset(client, registered["challenge_id"], register_digits).status_code == 401
@@ -494,7 +499,7 @@ def test_a_reset_link_opens_no_other_door(client, service, email_outbox) -> None
     for path, body in (
         ("/api/auth/login/verify", {"challenge_id": challenge_id, "code": token}),
         ("/api/auth/register/verify", {"challenge_id": challenge_id, "code": token}),
-        ("/api/auth/invite/accept", {"challenge_id": challenge_id, "code": token, "password": NEW_PASSWORD}),
+        ("/api/auth/invite/accept", {**CONSENT, "challenge_id": challenge_id, "code": token, "password": NEW_PASSWORD}),
     ):
         response = client.post(path, json=body)
         assert response.status_code in {401, 422}, path

@@ -248,6 +248,7 @@ const passwordInput = node("passwordInput"); passwordInput.field = node("passwor
 const loginLabel = node("loginLabel");
 const authRegisterEmailField = node("authRegisterEmailField", true);
 const authInviteField = node("authInviteField", true);
+const authConsentField = node("authConsentField", true);
 const authCodeField = node("authCodeField", true);
 const authResetField = node("authResetField", true);
 const authResetPassword = node("authResetPassword");

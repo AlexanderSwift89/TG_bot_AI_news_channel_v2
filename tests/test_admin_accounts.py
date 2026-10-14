@@ -12,6 +12,10 @@ from app.security_audit import EVENT_ACCOUNT_CREATED, EVENT_INVITE_ACCEPTED
 INVITEE = {"login": "editor.one", "email": "editor.one@ainewsdesk.ru", "role": ROLE_MODERATOR}
 CHOSEN_PASSWORD = "a-password-the-admin-never-sees"
 
+# Registration and an accepted invitation carry the consent of the privacy
+# policy (`registration-consent-v1`); `tests/test_registration_consent.py` covers it.
+CONSENT = {"consent": True, "consent_version": "2026-10-01"}
+
 
 def _code(outbox) -> str:
     return re.search(r"\b(\d{6})\b", outbox.sent[-1].body).group(1)
@@ -72,7 +76,7 @@ def test_accepting_an_invitation_sets_the_password_and_signs_in(
 
     response = invitee.post(
         "/api/auth/invite/accept",
-        json={
+        json={**CONSENT,
             "challenge_id": created["challenge_id"],
             "code": _code(email_outbox),
             "password": CHOSEN_PASSWORD,
@@ -100,7 +104,7 @@ def test_a_weak_password_is_refused_at_acceptance(admin, app, email_outbox) -> N
 
     response = invitee.post(
         "/api/auth/invite/accept",
-        json={"challenge_id": created["challenge_id"], "code": _code(email_outbox), "password": "short"},
+        json={**CONSENT, "challenge_id": created["challenge_id"], "code": _code(email_outbox), "password": "short"},
     )
 
     assert response.status_code == 422
@@ -113,7 +117,7 @@ def test_the_link_alone_is_not_enough(admin, app) -> None:
 
     response = invitee.post(
         "/api/auth/invite/accept",
-        json={"challenge_id": created["challenge_id"], "code": "000000", "password": CHOSEN_PASSWORD},
+        json={**CONSENT, "challenge_id": created["challenge_id"], "code": "000000", "password": CHOSEN_PASSWORD},
     )
 
     # Both halves of the message are needed; a forwarded link cannot be redeemed.
@@ -199,7 +203,7 @@ def test_disabling_an_account_ends_its_sessions(admin, app, service, email_outbo
     invitee = TestClient(app)
     invitee.post(
         "/api/auth/invite/accept",
-        json={
+        json={**CONSENT,
             "challenge_id": created["challenge_id"],
             "code": _code(email_outbox),
             "password": CHOSEN_PASSWORD,
@@ -223,7 +227,7 @@ def test_an_admin_can_end_someone_elses_sessions(admin, app, service, email_outb
     invitee = TestClient(app)
     invitee.post(
         "/api/auth/invite/accept",
-        json={
+        json={**CONSENT,
             "challenge_id": created["challenge_id"],
             "code": _code(email_outbox),
             "password": CHOSEN_PASSWORD,
@@ -265,7 +269,7 @@ def test_an_invitation_is_not_resent_to_an_account_with_a_password(
     created = _invite(admin)
     TestClient(app).post(
         "/api/auth/invite/accept",
-        json={
+        json={**CONSENT,
             "challenge_id": created["challenge_id"],
             "code": _code(email_outbox),
             "password": CHOSEN_PASSWORD,
@@ -315,7 +319,7 @@ def test_an_invitation_code_cannot_replace_an_existing_password(
 
     response = TestClient(app).post(
         "/api/auth/invite/accept",
-        json={
+        json={**CONSENT,
             "challenge_id": issued.challenge_id,
             "code": _code(email_outbox),
             "password": "a-replacement-nobody-agreed-to",
@@ -332,7 +336,7 @@ def test_administration_is_closed_to_moderators(admin, app, service, email_outbo
     invitee = TestClient(app)
     invitee.post(
         "/api/auth/invite/accept",
-        json={
+        json={**CONSENT,
             "challenge_id": created["challenge_id"],
             "code": _code(email_outbox),
             "password": CHOSEN_PASSWORD,

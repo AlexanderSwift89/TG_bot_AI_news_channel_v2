@@ -1705,6 +1705,18 @@
         <p class="md-field__support password-rule" id="authResetPasswordRule" data-i18n="password.rule">От 12 до 256 символов. Лучше всего — фраза из 3–4 несвязанных слов. Не используйте логин, почту и пароли с других сайтов.</p>
         <div class="password-assist" id="authResetPasswordAssist"></div>
       </div>
+      <!-- The consent of section 4 of the privacy policy (`registration-consent-v1`):
+           shown where an account is created -- the first step of a registration and
+           an invitation -- and sent with the edition of the policy it is given to.
+           `data-consent-version` equals `data-policy-version` of `/privacy/`; a test
+           keeps the two the same, as for the lead form on `/business/`. -->
+      <div class="auth-field hidden" id="authConsentField">
+        <div class="auth-consent-row">
+          <input type="checkbox" id="authConsent" data-consent-version="2026-10-01" />
+          <label class="auth-consent-label" for="authConsent" data-i18n="auth.consent">Даю согласие на обработку персональных данных (логин, электронная почта, IP-адрес и сведения о браузере) для доступа к кабинету редакции и защиты учётной записи.</label>
+        </div>
+        <a class="auth-link" href="/privacy/" data-localized-href target="_blank" rel="noopener" data-i18n="auth.consentLink">Политика обработки персональных данных</a>
+      </div>
       <div class="auth-field hidden" id="authCodeField">
         <label for="authCodeInput" data-i18n="auth.code">Код из письма</label>
         <input class="auth-input" id="authCodeInput" type="text" inputmode="numeric"
