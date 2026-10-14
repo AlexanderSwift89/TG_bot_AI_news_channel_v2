@@ -673,6 +673,35 @@ console.log(JSON.stringify({ first, second, pending, cleared, reads: seen.reques
     assert out["reads"] == 3
 
 
+def test_a_failed_read_of_a_built_catalogue_is_tried_again_in_half_a_minute() -> None:
+    """«Попробуем снова через полминуты» holds after any failed read, not only during a build (G-S2 P-10)."""
+
+    ready = answer(catalogue(sources=(BUILDER,)))
+    out = _run(
+        """
+answers["GET " + PATH] = @@READY@@;
+answers["POST " + PATH + "/rebuild"] = refusal("catalog_price_changed", "price changed");
+"""
+        + OPEN
+        + """
+const idle = timers.length;
+answers["GET " + PATH] = refusal("bad_request", "down", 500);
+await loadCatalog(catalogContext, { quiet: true });
+const failed = { status: catalogStatus.textContent, timers: timers.map((timer) => timer.ms).slice(idle) };
+answers["GET " + PATH] = @@READY@@;
+timers[timers.length - 1].fn();
+await tick();
+console.log(JSON.stringify({ idle, failed, status: catalogStatus.textContent, after: timers.length }));
+""",
+        READY=ready,
+    )
+    assert out["idle"] == 0
+    assert out["failed"]["status"] == 'sourceCatalog.refreshFailed {"detail":"down"}'
+    assert out["failed"]["timers"] == [30000]
+    # Read again, it is the catalogue as it stands; nothing more is asked of a built one.
+    assert out["status"] == "" and out["after"] == 1
+
+
 def test_a_failed_read_offers_another_try_and_a_failed_refresh_keeps_the_catalogue() -> None:
     out = _run(
         """
@@ -854,7 +883,8 @@ catalogExcludeTopic.checked = false;
 catalogExcludeBtn.click();
 await tick();
 const excludedState = { status: catalogStatus.textContent, field: catalogExcludeInput.value,
-  out: rows(catalogOut).map((row) => row.children[3].textContent) };
+  out: rows(catalogOut).map((row) => row.children[3].textContent),
+  scope: [catalogExcludeTopic.checked, catalogExcludeNiche.checked] };
 press(rows(catalogExcluded)[0], "sourceCatalog.restoreSite");
 await tick();
 const restoredState = catalogStatus.textContent;
@@ -880,6 +910,8 @@ console.log(JSON.stringify({ prefilled, excludedState, restoredState, empty,
     state = out["excludedState"]
     assert state["status"] == 'sourceCatalog.excludedNiche {"host":"city-news.example.test","count":1}'
     assert state["field"] == "" and state["out"] == ["sourceCatalog.outSiteExcluded"]
+    # After an exclusion the choice is back on «Только в этой теме» (G-S2 P-10).
+    assert state["scope"] == [True, False]
     assert out["restoredState"] == 'sourceCatalog.restoredSite {"host":"spam.example.test","count":0}'
     assert out["empty"] == [["catalogExcludeInput", "sourceCatalog.addressEmpty"]]
     assert out["sent"] == [

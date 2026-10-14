@@ -10483,8 +10483,10 @@ function scheduleCatalogRefresh(context) {
   if (catalogContext !== context || !context.catalog) return;
   // A build under way, or a new source waiting for its first check: read again
   // in half a minute. A build that waits for money, a limit or a decision is
-  // no build -- the window is not refreshed for hours (G-S2 P-6).
-  if (context.catalog.state !== "building" && !catalogUnchecked(context.catalog)) return;
+  // no build -- the window is not refreshed for hours (G-S2 P-6). A read that
+  // failed is tried again in half a minute whatever the catalogue, as its line
+  // promises (G-S2 P-10).
+  if (context.catalog.state !== "building" && !catalogUnchecked(context.catalog) && !context.refreshFailed) return;
   context.timer = window.setTimeout(() => {
     context.timer = 0;
     if (catalogContext !== context) return;
@@ -10750,6 +10752,9 @@ async function excludeCatalogSite() {
     () => apiFetch(`${catalogPath(context.slug)}/excluded`, { method: "POST", body: JSON.stringify({ address, scope }) }),
     (data) => {
       catalogExcludeInput.value = "";
+      // The next exclusion starts from this topic again: a niche-wide one is chosen each time (G-S2 P-10).
+      catalogExcludeTopic.checked = true;
+      catalogExcludeNiche.checked = false;
       const host = (data.excluded && data.excluded.host) || address;
       const key = scope === "niche" ? "sourceCatalog.excludedNiche" : "sourceCatalog.excludedTopic";
       return t(key, { host, count: Number(data.sources_left) || 0 });
