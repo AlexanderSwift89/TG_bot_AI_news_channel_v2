@@ -1475,10 +1475,14 @@ class CatalogDesk:
         self._seed(owner, slug, basis, now=now, rebuild=True)
         with self.db.lock:
             marks = ", ".join("?" for _ in CHECKED_STATES)
+            # The row's moment moves with it, as every owner's action moves it:
+            # a step that read the row before has its write refused
+            # (`_write`) instead of putting its own next check over this
+            # «now» (G-S2, finding A-6).
             self.db.conn.execute(
-                f"UPDATE owner_sources SET next_check_at = ?, brief_version = ? WHERE account_id = ? AND topic_slug = ? "
-                f"AND kind = ? AND state IN ({marks})",
-                (now.isoformat(), basis.version, owner, slug, KIND_CATALOG, *CHECKED_STATES),
+                f"UPDATE owner_sources SET next_check_at = ?, brief_version = ?, updated_at = ?, updated_by = ? "
+                f"WHERE account_id = ? AND topic_slug = ? AND kind = ? AND state IN ({marks})",
+                (now.isoformat(), basis.version, now.isoformat(), actor, owner, slug, KIND_CATALOG, *CHECKED_STATES),
             )
             self.db.conn.commit()
         if official:

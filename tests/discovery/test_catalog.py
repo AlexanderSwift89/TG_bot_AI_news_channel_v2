@@ -467,6 +467,38 @@ def test_an_owners_action_taken_while_a_fetch_is_out_wins(world: World) -> None:
     assert world.by_host(BUILDER).state == cat.STATE_REJECTED
 
 
+def test_a_rebuild_asked_while_a_check_is_out_keeps_its_check_now(world: World) -> None:
+    """G-S2, finding A-6: the rebuild's «check every source now» is an owner's action like the others -- it
+    moves the row's moment, so the step that read the row before it does not write its week over it."""
+
+    _quiet(world)
+    feed = f"https://{BUILDER}/rss.xml"
+    with world.service.db.lock:
+        world.service.db.conn.execute(
+            "INSERT INTO owner_sources(account_id, topic_slug, url, host, kind, state, origin, feed_url, feed_kind, feed_status, "
+            "next_check_at, added_at, added_by, updated_at) VALUES(?, ?, ?, ?, 'catalog', 'active', 'owner', ?, 'path', 'ok', ?, ?, 'test', ?)",
+            (world.owner, SLUG, f"https://{BUILDER}/", BUILDER, feed, NOW.isoformat(), NOW.isoformat(), NOW.isoformat()),
+        )
+        world.service.db.conn.commit()
+    source = world.by_host(BUILDER)
+    # A new version of the card: its sources changed, so a rebuild is offered.
+    in_force(world.service, world.owner, housing_fields(source_examples=[_source("Агентство", "agency.example.test", "general_media")]))
+    offer = world.desk.rebuild_offer(world.owner, SLUG)
+    assert offer.available
+
+    def feed_while_rebuilt(url: str, kind: str) -> FetchResult:
+        world.later(seconds=1)
+        world.desk.request_rebuild(world.owner, SLUG, confirmed_micros=offer.price_micros, actor="moderator:test")
+        return answer(url, rss(timedelta(hours=2)), media=RSS_TYPE)
+
+    world.fetcher.serve(feed, feed_while_rebuilt)
+
+    assert world.step(source) == "changed_meanwhile"
+    row = world.by_host(BUILDER)
+    # «Check now» stands: the step's week did not overwrite it.
+    assert (row.next_check_at, row.brief_version, row.updated_by) == (world.clock().isoformat(), 2, "moderator:test")
+
+
 def test_official_sources_only_keeps_the_persons_official_examples_and_searches_nothing(settings: Settings) -> None:
     fields = housing_fields(
         source_examples=[
