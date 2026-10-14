@@ -91,6 +91,20 @@ FREE_MODULES = ("app.discovery.fetcher", "app.discovery.feeds", "app.discovery.r
 PRICE_LIST_WAIT_SECONDS = 10.0
 
 
+class BillingRefused(RuntimeError):
+    """A paid request `require_billing` stopped before it was built: nothing of it left.
+
+    Every refusal of the check is one -- under a service lock, without an
+    open context or with a closed one, on another bill, without a pair or a
+    price for it, the price list not readable in time. A `RuntimeError`, as
+    before, so whatever stops on a defect stops on it; its own class, so the
+    clients read it as a request that certainly never reached the provider
+    (G-S2 A-2): its unit of the day goes back, its journal row says
+    `not_sent`, the breaker counts no failure of the provider -- not as a
+    failure of the outside that may have been paid for.
+    """
+
+
 @dataclass(eq=False)
 class _Context:
     """An open paid context: the service it was opened on, which also knows the
@@ -142,10 +156,10 @@ def _held_locks(service: AINewsService | None) -> list[str]:
     return held
 
 
-def _refuse_under_locks(what: str, service: AINewsService | None) -> None:
+def _refuse_under_locks(what: str, service: AINewsService | None, refusal: type[RuntimeError] = RuntimeError) -> None:
     held = _held_locks(service)
     if held:
-        raise RuntimeError(
+        raise refusal(
             f"{what}: refused under {' or '.join(held)}; "
             "the network of app/discovery goes outside every lock of the service"
         )
@@ -191,38 +205,39 @@ def require_billing(
     The first statement of every function of `PAID_MODULES` that reaches a
     transport, naming the pair it is about to bill
     (`tests/test_owner_billing.py`); `service` defaults to the open context's.
-    Refused, in this order: under a service lock; with no context open, or
-    with the one the call was queued from closed; when the account on the
-    bill is not the context's payer -- a billing block opened inside it,
-    `owner_billing`, `owner_generation` or a bare `usage_account`, would put
-    the spend on another bill; without a pair; without a price for it.
+    Refused with `BillingRefused`, in this order: under a service lock; with
+    no context open, or with the one the call was queued from closed; when the
+    account on the bill is not the context's payer -- a billing block opened
+    inside it, `owner_billing`, `owner_generation` or a bare `usage_account`,
+    would put the spend on another bill; without a pair; without a price for
+    it, or with the price list not readable in time.
     """
 
     context = _open.get()
     if service is None and context is not None:
         service = context.service
-    _refuse_under_locks("require_billing", service)
+    _refuse_under_locks("require_billing", service, BillingRefused)
     if context is None:
-        raise RuntimeError(
+        raise BillingRefused(
             "require_billing: no paid context is open; a paid call of app/discovery runs inside discovery_billing"
         )
     if context.closed:
-        raise RuntimeError(
+        raise BillingRefused(
             "require_billing: the paid context this call was queued from has closed; "
             "a task queued with submit_in_context is waited for inside its block"
         )
     if current_account() != context.payer:
-        raise RuntimeError(
+        raise BillingRefused(
             "require_billing: the account on the bill is not the payer of the open paid context; "
             "a billing block opened inside discovery_billing must not move its spend to another bill"
         )
     if not provider or not model:
-        raise RuntimeError(
+        raise BillingRefused(
             "require_billing: a paid call names the pair it bills, a provider and a model; "
             "without the pair there is no rate to check"
         )
     if not _priced_now(service, provider, model):
-        raise RuntimeError(
+        raise BillingRefused(
             f"require_billing: the rates in force do not price {provider}/{model}; "
             "a ledger row without a price is spend the budget does not see"
         )
@@ -247,7 +262,7 @@ def _priced_now(service: AINewsService, provider: str, model: str) -> bool:
 
     lock = service.db.lock
     if not lock.acquire(timeout=PRICE_LIST_WAIT_SECONDS):
-        raise RuntimeError(
+        raise BillingRefused(
             f"require_billing: db.lock was not free for {PRICE_LIST_WAIT_SECONDS:g} s to read the price list; "
             "a thread that holds it may be waiting for this call"
         )

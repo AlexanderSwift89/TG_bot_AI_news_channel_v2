@@ -90,6 +90,7 @@ never read.
     submitting --(id in the answer)--> submitted --(done)--> ready --(read, step 2.9)--> closed
     submitting --(no answer, or no id in it; a restart)--> unknown        never sent again
     submitting --(connection never opened)--> failed                     the unit of the day goes back
+    submitting --(`require_billing` refused it)--> failed                the same; the rest of the batch stays
     submitted --(the cutoff, step 2.9)--> late --(done)--> closed
     submitted --(error, 12 hours without results)--> failed
     submitted | late | ready --(topic no longer allowed)--> closed       results counted, never read
@@ -198,7 +199,7 @@ from app.discovery.journal import (
     PURPOSE_PREVIEW,
     PURPOSE_RUN,
 )
-from app.discovery.paid import discovery_billing, require_billing
+from app.discovery.paid import BillingRefused, discovery_billing, require_billing
 from app.discovery.policy.catalogue import TIER_FORBIDDEN, verdict_staleness
 from app.discovery.policy.gates import (
     BLOCK,
@@ -283,6 +284,10 @@ CODE_BREAKER_OPEN = "breaker_open"
 CODE_HOURLY_LIMIT = "hourly_limit"
 CODE_WORDSTAT_PER_BRIEF = "wordstat_per_brief"
 CODE_NOT_SENT = "not_sent"
+# `require_billing` stopped a request at its transport, before it was built
+# (`paid.BillingRefused`): nothing left, and the next request would be refused
+# the same way.
+CODE_BILLING_REFUSED = "billing_refused"
 CODE_NO_ANSWER = "no_answer"
 CODE_NO_OPERATION_ID = "no_operation_id"
 CODE_ID_NOT_RECORDED = "id_not_recorded"
@@ -1560,6 +1565,9 @@ class SearchClient:
                     for _rest, rest in pending[position + 1 :]:
                         limits.release(self.service.db, rest, now=self.clock())
                     raise
+                if outcomes[index].code == CODE_BILLING_REFUSED:
+                    # The next request would be refused the same way: the rest stay, their units go back.
+                    stop = CODE_BILLING_REFUSED
             if stop is not None:
                 logger.warning("search: deferred queries of %s were not sent (%s)", scope.purpose, stop)
         return [outcomes[index] for index in sorted(outcomes)]
@@ -1587,6 +1595,19 @@ class SearchClient:
             raise
         try:
             raw = self._post_deferred(data)
+        except BillingRefused:
+            # `require_billing` stopped it before it was built (G-S2 A-2): it
+            # certainly never left -- its unit, its hour and its try go back,
+            # its row says `not_sent`, and no failure of the provider is
+            # counted. No ledger row: nothing was asked of anybody.
+            moment = self.clock()
+            limits.release(self.service.db, unit, now=moment)
+            self._unsend(_ASYNC, _WEB)
+            self._close_submission(
+                operation, query_id, STATE_FAILED, CODE_NOT_SENT, CODE_BILLING_REFUSED, None, moment, outcome=OUTCOME_NOT_SENT
+            )
+            logger.warning("search: a deferred request was refused before it was built (%s); its unit of the day went back", CODE_BILLING_REFUSED)
+            return Submission(index, NOT_SENT, CODE_BILLING_REFUSED, operation, query_id)
         except Exception as exc:  # noqa: BLE001 - every failure of the outside is an outcome of the request
             moment = self.clock()
             code = _failure_code(exc)
@@ -2048,6 +2069,12 @@ class SearchClient:
             raise
         try:
             raw = self._post_sync(data)
+        except BillingRefused:
+            # Stopped before it was built: it never left (G-S2 A-2).
+            limits.release(self.service.db, reservation, now=self.clock())
+            self._unsend(_SYNC, _WEB)
+            self._update("discovery_queries", query_id, {"error": CODE_BILLING_REFUSED, "outcome": OUTCOME_NOT_SENT})
+            raise
         except Exception as exc:  # noqa: BLE001 - a failure of the outside is the caller's answer
             moment = self.clock()
             code = _failure_code(exc)
@@ -2165,6 +2192,12 @@ class SearchClient:
             raise SearchRefused(CODE_WORDSTAT_PER_BRIEF)
         try:
             raw = self._post_wordstat(json.dumps(body, ensure_ascii=False).encode("utf-8"))
+        except BillingRefused:
+            # Stopped before it was built: it never left, and it is none of the version's three (G-S2 A-2).
+            limits.release(self.service.db, reservation, now=self.clock())
+            self._unsend(_WORDSTAT, _WORDSTAT)
+            self._update("discovery_queries", query_id, {"error": CODE_BILLING_REFUSED, "outcome": OUTCOME_NOT_SENT})
+            raise
         except Exception as exc:  # noqa: BLE001 - a failure of the outside is the caller's answer
             moment = self.clock()
             code = _failure_code(exc)

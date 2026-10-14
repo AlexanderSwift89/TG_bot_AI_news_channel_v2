@@ -138,11 +138,12 @@ from app.discovery.journal import (
     PURPOSE_RUN,
 )
 from app.discovery.llm_client import ERROR_EMPTY, ERROR_NOT_CONFIGURED, ERROR_NOT_JSON, DiscoveryChat, PostBytes
-from app.discovery.paid import discovery_billing
+from app.discovery.paid import BillingRefused, discovery_billing
 from app.discovery.policy.catalogue import CATALOGUE, Catalogue
 from app.discovery.policy.gates import PASS, Q1, GateDecision, QueryDecision, QueryGates
 from app.discovery.policy.index import load_index
 from app.discovery.search_client import (
+    CODE_BILLING_REFUSED,
     CODE_NOT_SENT,
     CODE_QUERY_BLOCKED,
     CODE_WORDSTAT_PER_BRIEF,
@@ -320,6 +321,9 @@ class ClientWordstat:
             raise WordstatNotSent(WORDSTAT_DAY_LIMIT) from exc
         except modes.DiscoveryOff as exc:
             raise WordstatNotSent(WORDSTAT_OFF) from exc
+        except BillingRefused as exc:
+            # `require_billing` stopped it before it was built; the next seed would be stopped the same way.
+            raise WordstatNotSent(CODE_BILLING_REFUSED) from exc
         except SearchFailed as exc:
             if exc.code == CODE_NOT_SENT:
                 raise WordstatNotSent(CODE_NOT_SENT) from exc

@@ -47,11 +47,17 @@ no row and is asked again ten minutes later.
 minutes, `lease_until`, renewed by every step; a run another process leased
 waits until the lease runs out and is then taken over. Each of the run's two
 batches of queries -- the `site:` ones and the plan's -- is marked `sending`
-in the run (state `submitting`) before its first request leaves: a process
-that finds a batch so marked, its sender gone, takes it as sent and sends
-nothing of it again (I-D9 at the level of the run; the client's rows left
-without an id become `unknown`). Nothing of a run is paid for twice across a
-restart: the operations it has go on being polled and read.
+in the run (state `submitting`), with the last operation before it, right
+before its queries are handed to the client: a process that finds a batch so
+marked, its sender gone, settles it by the operations written after the mark
+-- sent, and nothing of it sent again (I-D9 at the level of the run; the
+client's rows left without an id become `unknown`) -- or, with none, as a
+batch nothing of which left. Nothing of a run is paid for twice across a
+restart: the operations it has go on being polled and read. A batch nothing
+of which left -- its plan's model refused by `require_billing`, a defect
+before the first request, a restart before it -- is due again five minutes
+later while U-1 leaves room (`batch_retry`), and a batch is never counted
+sent without a request (`batch_ops`).
 
 **Before each step** (I-D4) the topic is asked again: its version in force must
 still be the run's, under the run's policy. A topic that may no longer go out
@@ -163,7 +169,9 @@ from app.discovery.planner import (
 from app.discovery.search_client import (
     CODE_LATE,
     CODE_TOPIC_NOT_ALLOWED,
+    FAILED,
     SUBMITTED,
+    UNKNOWN,
     SearchClient,
     SearchDocument,
     SearchFailed,
@@ -210,6 +218,12 @@ BATCH_DUE = "due"
 BATCH_SENDING = "sending"
 BATCH_SENT = "sent"
 BATCH_SKIPPED = "skipped"
+# A batch nothing of which left goes back to `due` and is tried again this
+# much later, while U-1 leaves room (`counters_json["batch_retry"]`).
+BATCH_RETRY = timedelta(minutes=5)
+# What became of a request that may have reached the provider: its operation
+# is the batch's request (`Submission.outcome`).
+_LEFT = (SUBMITTED, UNKNOWN, FAILED)
 
 # The day (R-D40, U-1, `99` C4).
 SUBMIT_LEAD = timedelta(minutes=60)
@@ -350,6 +364,14 @@ class DayRun:
         batches = self.counters.get("batches")
         value = batches.get(name) if isinstance(batches, Mapping) else None
         return str(value) if value else BATCH_NONE
+
+    def retry_due(self, name: str, now: datetime) -> bool:
+        """Whether a batch that went back to `due` may be tried again: its `retry_at` has come, or it has none."""
+
+        retries = self.counters.get("batch_retry")
+        value = retries.get(name) if isinstance(retries, Mapping) else None
+        moment = _moment(value) if isinstance(value, str) else None
+        return moment is None or moment <= now
 
     @property
     def site_at(self) -> datetime | None:
@@ -696,15 +718,41 @@ class DayRuns:
         if taken is None:
             return None
         if taken.state == STATE_SUBMITTING and taken.run_id not in self._sending:
-            batches = dict(taken.counters.get("batches") or {})
-            for name, value in list(batches.items()):
-                if value == BATCH_SENDING:
-                    batches[name] = BATCH_SENT
-            logger.warning("discovery run %s: a batch its last process was sending counts as sent (I-D9)", taken.run_id)
-            taken = self._write(
-                taken, now, state=STATE_COLLECTING, counters={**taken.counters, "batches": batches}, code=CODE_RECOVERED
-            )
+            taken = self._recover(taken, now)
         return taken
+
+    def _recover(self, run: DayRun, now: datetime) -> DayRun:
+        """A batch its last process was sending (I-D9): sent with the operations it left, never sent again.
+
+        Its requests are the run's operations written after the mark -- the
+        client writes each before its request leaves; a row the restart left
+        without an id becomes `unknown` at the poll. With none at all nothing
+        left, and the batch is due again while U-1 leaves room (A-8: a batch
+        is never counted sent without a request).
+        """
+
+        batches = dict(run.counters.get("batches") or {})
+        counts = dict(run.counters.get("batch_ops") or {})
+        retries = dict(run.counters.get("batch_retry") or {})
+        notes = dict(run.counters.get("batch_codes") or {})
+        for name, value in list(batches.items()):
+            if value != BATCH_SENDING:
+                continue
+            left = self._batch_operations(run, name)
+            notes[name] = CODE_RECOVERED
+            if left:
+                batches[name] = BATCH_SENT
+                counts[name] = int(counts.get(name, 0) or 0) + left
+                continue
+            retry_at = now if run.cutoff_at is None else min(now, run.cutoff_at - MIN_SEARCH_WINDOW)
+            if run.cutoff_at is not None and retry_at < now:
+                batches[name] = BATCH_SKIPPED
+            else:
+                batches[name] = BATCH_DUE
+                retries[name] = retry_at.isoformat()
+        logger.warning("discovery run %s: a batch its last process was sending is settled by its operations (I-D9)", run.run_id)
+        counters = {**run.counters, "batches": batches, "batch_ops": counts, "batch_retry": retries, "batch_codes": notes}
+        return self._write(run, now, state=STATE_COLLECTING, counters=counters, code=CODE_RECOVERED)
 
     def _release(self, run_id: str) -> None:
         self._held.pop(run_id, None)
@@ -878,8 +926,11 @@ class DayRuns:
             reasons.append(CODE_LATE_OPERATIONS)
         if operations.get("unknown") or operations.get("failed"):
             reasons.append(CODE_LOST_OPERATIONS)
+        counted = run.counters.get("batch_ops")
         for name in BATCHES:
-            if run.batch(name) in (BATCH_SKIPPED, BATCH_DUE, BATCH_SENDING):
+            # A batch counted sent without one request of it is one that never went (A-8).
+            empty = run.batch(name) == BATCH_SENT and isinstance(counted, Mapping) and not counted.get(name)
+            if run.batch(name) in (BATCH_SKIPPED, BATCH_DUE, BATCH_SENDING) or empty:
                 code = self._batch_code(run, name)
                 reasons.append(code or f"{name}_not_sent")
         if CODE_REGISTERS_STALE in run.codes():
@@ -1035,7 +1086,7 @@ class DayRuns:
 
         for name in BATCHES:
             moment = run.submit_at if name == BATCH_SEARCH else run.site_at
-            if run.batch(name) != BATCH_DUE or moment is None or now < moment:
+            if run.batch(name) != BATCH_DUE or moment is None or now < moment or not run.retry_due(name, now):
                 continue
             if self.monotonic() >= deadline and report:
                 return
@@ -1044,7 +1095,7 @@ class DayRuns:
                 report["leased"] += 1
                 return
             run = taken
-            if run.batch(name) != BATCH_DUE:
+            if run.batch(name) != BATCH_DUE or not run.retry_due(name, now):
                 continue
             if self._paused(run):
                 report["paused"] += 1
@@ -1059,10 +1110,22 @@ class DayRuns:
                 return
 
     def _send(self, run: DayRun, name: str, now: datetime, report: Counter[str]) -> DayRun:
-        """One batch: the run's ceilings, the plan, the queries of the batch to the deferred search. The run after."""
+        """One batch: the run's ceilings, the plan, the queries of the batch to the deferred search. The run after.
 
+        The batch is marked `sending` right before its queries are handed to
+        the client, not before the plan: what fails before that point -- the
+        model's call refused by `require_billing`, a defect of the planner --
+        has sent nothing, and the batch is due again while U-1 leaves room
+        (`_retry_batch`); only what fails once the requests may be leaving
+        counts as sent (I-D9).
+        """
+
+        retrying = self._batch_code(run, name) is not None
         if run.cutoff_at is not None and run.cutoff_at - now < MIN_SEARCH_WINDOW:
-            # U-1: what is sent now would not be read before the cutoff.
+            # U-1: what is sent now would not be read before the cutoff. A
+            # batch that tried before keeps the code of why it did not go.
+            if retrying:
+                return self._settle_batch(run, name, BATCH_SKIPPED, self._batch_code(run, name), now, report)
             return self._settle_batch(run, name, BATCH_NONE, CODE_EARLY_WINDOW, now, report)
         if self._stale():
             return self._settle_batch(run, name, BATCH_SKIPPED, CODE_REGISTERS_STALE, now, report)
@@ -1073,11 +1136,8 @@ class DayRuns:
         sites = self._site_domains(run)
         if name == BATCH_SITE and sites == []:
             return self._settle_batch(run, name, BATCH_NONE, CODE_NO_SITES, now, report)
-        # Marked before the first request leaves (I-D9): a process that stops
-        # from here on leaves a batch that is never sent again.
-        run = self._set_batch(run, name, BATCH_SENDING, now, state=STATE_SUBMITTING)
-        self._sending.add(run.run_id)
-        outcome, code, sent, summary = BATCH_SENT, None, 0, None
+        outcome, code, sent, summary, operations = BATCH_SENT, None, 0, None, 0
+        marked = False
         try:
             with discovery_billing(self.service, run.account_id, payer=run.payer, budget=False):
                 with usage_scope(actor=ACTOR, trigger=TRIGGER), usage_owner("discovery_run", run.run_id):
@@ -1092,9 +1152,15 @@ class DayRuns:
                     if not queries:
                         outcome, code = BATCH_NONE, CODE_NO_QUERIES
                     else:
+                        # Marked before the first request leaves (I-D9): a
+                        # process that stops from here on leaves a batch the
+                        # next one settles by its operations (`_take`).
+                        run = self._mark_sending(run, name, self.clock())
+                        marked = True
                         submissions = self.search_client.submit_deferred(queries, plan.search_scope())
                         sent = sum(1 for submission in submissions if submission.outcome == SUBMITTED)
-                        if not sent:
+                        operations = sum(1 for submission in submissions if submission.outcome in _LEFT)
+                        if not operations:
                             codes = [submission.code for submission in submissions if submission.code]
                             outcome, code = BATCH_SKIPPED, (codes[0] if codes else CODE_NOT_SENT)
         except PlanRefused as exc:
@@ -1108,24 +1174,78 @@ class DayRuns:
         except modes.DiscoveryOff:
             outcome, code = BATCH_SKIPPED, CODE_DISCOVERY_OFF
         except Exception:
-            # A defect half-way: what left may have been paid for -- the batch
-            # counts as sent and is never sent again (I-D9).
             self._sending.discard(run.run_id)
-            self._set_batch(run, name, BATCH_SENT, self.clock(), state=STATE_COLLECTING, code=f"{name}_defect")
+            moment = self.clock()
+            left = self._batch_operations(run, name) if marked else 0
+            if left:
+                # A defect half-way through the requests: what left may have
+                # been paid for -- the batch counts as sent and is never sent
+                # again (I-D9).
+                self._settle_batch(run, name, BATCH_SENT, f"{name}_defect", moment, report, operations=left)
+            else:
+                # Nothing of the batch left: it is due again while U-1 leaves room.
+                self._retry_batch(run, name, f"{name}_defect", moment, report)
             raise
         self._sending.discard(run.run_id)
         moment = self.clock()
         if summary is not None:
             run = self._write(run, moment, counters={**run.counters, f"plan_{name}": summary})
-        run = self._settle_batch(run, name, outcome, code, moment, report, sent=sent)
+        run = self._settle_batch(run, name, outcome, code, moment, report, sent=sent, operations=operations)
         if code in TOPIC_CODES:
             # I-D4: the topic may no longer go out -- its plan said so, or the client did.
             self._fail(run, code, moment)
             return self.run(run.run_id) or run
         return run
 
+    def _mark_sending(self, run: DayRun, name: str, now: datetime) -> DayRun:
+        """The batch `sending` and the run `submitting`, with the last operation before the batch: its own are after it."""
+
+        with self.db.lock:
+            before = int(self.db.conn.execute("SELECT COALESCE(MAX(id), 0) FROM discovery_operations").fetchone()[0])
+        batches = dict(run.counters.get("batches") or {})
+        batches[name] = BATCH_SENDING
+        marks = dict(run.counters.get("batch_from") or {})
+        marks[name] = before
+        self._sending.add(run.run_id)
+        return self._write(run, now, state=STATE_SUBMITTING, counters={**run.counters, "batches": batches, "batch_from": marks})
+
+    def _batch_operations(self, run: DayRun, name: str) -> int:
+        """The run's operations written since the batch was marked: the requests of the batch that may have left."""
+
+        marks = run.counters.get("batch_from")
+        before = marks.get(name) if isinstance(marks, Mapping) else None
+        with self.db.lock:
+            row = self.db.conn.execute(
+                "SELECT COUNT(*) FROM discovery_operations WHERE run_id = ? AND purpose = ? AND id > ? "
+                "AND NOT (state = 'failed' AND reason = ?)",
+                (run.run_id, PURPOSE_RUN, int(before or 0), CODE_NOT_SENT),
+            ).fetchone()
+        return int(row[0])
+
+    def _retry_batch(self, run: DayRun, name: str, code: str, now: datetime, report: Counter[str]) -> DayRun:
+        """A batch nothing of which left: due again in `BATCH_RETRY`, while U-1 leaves room before the cutoff; else skipped."""
+
+        retry_at = now + BATCH_RETRY
+        if run.cutoff_at is not None:
+            retry_at = min(retry_at, run.cutoff_at - MIN_SEARCH_WINDOW)
+        if retry_at <= now:
+            return self._settle_batch(run, name, BATCH_SKIPPED, code, now, report)
+        retries = dict(run.counters.get("batch_retry") or {})
+        retries[name] = retry_at.isoformat()
+        counters = {**run.counters, "batch_retry": retries}
+        return self._settle_batch(replace(run, counters=counters), name, BATCH_DUE, code, now, report)
+
     def _settle_batch(
-        self, run: DayRun, name: str, outcome: str, code: str | None, now: datetime, report: Counter[str], *, sent: int = 0
+        self,
+        run: DayRun,
+        name: str,
+        outcome: str,
+        code: str | None,
+        now: datetime,
+        report: Counter[str],
+        *,
+        sent: int = 0,
+        operations: int = 0,
     ) -> DayRun:
         batches = dict(run.counters.get("batches") or {})
         batches[name] = outcome
@@ -1135,6 +1255,11 @@ class DayRuns:
         counters = {**run.counters, "batches": batches, "batch_codes": notes}
         if sent:
             counters["sent"] = int(counters.get("sent", 0) or 0) + sent
+        if outcome == BATCH_SENT:
+            # What `_partial_reasons` reads: a batch counted sent has requests that left.
+            counts = dict(run.counters.get("batch_ops") or {})
+            counts[name] = int(counts.get(name, 0) or 0) + operations
+            counters["batch_ops"] = counts
         report[f"{name}_{outcome}"] += 1
         if code is not None and outcome != BATCH_SENT:
             logger.warning("discovery run %s: the %s batch is %s (%s)", run.run_id, name, outcome, code)
