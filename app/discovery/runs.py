@@ -175,6 +175,7 @@ from app.usage_tracking import usage_owner, usage_scope
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from app.discovery.catalog import CatalogDesk
+    from app.discovery.store import DiscoveryStore
     from app.service import AINewsService
 
 logger = logging.getLogger(__name__)
@@ -844,7 +845,9 @@ class DayRuns:
             if self.search_client.close(operation, reason=CODE_LATE):
                 unread += 1
         operations = self._operations(run)
-        entries = store.candidates(run.run_id, run.account_id)
+        # What the owner excluded meanwhile -- or what the approval condition
+        # does not admit -- is not cut into the pool (G-S2, finding A-4).
+        entries = self._kept(run, store, store.candidates(run.run_id, run.account_id))
         pending = [entry for entry in entries if entry.text_status == TEXT_PENDING]
         settled = [replace(entry, text_status=TEXT_NOT_FETCHED) if entry.text_status == TEXT_PENDING else entry for entry in entries]
         pool = provisional_rank(settled)
@@ -1329,6 +1332,47 @@ class DayRuns:
             if not host_matches(entry.host, excluded) and (official is None or host_matches(entry.host, official))
         ]
 
+    def _kept(self, run: DayRun, store: DiscoveryStore, entries: Sequence[PoolEntry]) -> list[PoolEntry]:
+        """The run's candidates it may still keep (`_admitted`); the others leave the search file now.
+
+        An exclusion of the owner's or the approval condition is asked again
+        of what the run already has: before a page is fetched and at the cutoff,
+        not only of what it is about to add (G-S2, finding A-4).
+        """
+
+        admitted = self._admitted(run, entries)
+        keep = {entry.candidate_id for entry in admitted}
+        store.drop_candidates(run.run_id, [entry.candidate_id for entry in entries if entry.candidate_id not in keep])
+        return admitted
+
+    def drop_excluded_site(self, owner: str, topic_slug: str | None, host: str) -> int:
+        """«Исключить сайт» reaches the runs under way: their candidates of the site leave now. How many.
+
+        The owner's active runs of the topic -- of every topic when the site
+        was excluded from the niche (`topic_slug` None) -- lose the site's
+        candidates at once, their leads with them: nothing of the site is
+        fetched or kept for the topic from the moment it is excluded (Б13; G-S2,
+        finding A-4). The main database is read first and released, then the
+        search file.
+        """
+
+        states = ", ".join("?" for _ in ACTIVE_STATES)
+        query = f"SELECT run_id FROM discovery_runs WHERE account_id = ? AND state IN ({states})"
+        params: list[Any] = [owner, *ACTIVE_STATES]
+        if topic_slug is not None:
+            query += " AND topic_slug = ?"
+            params.append(topic_slug)
+        with self.db.lock:
+            run_ids = [str(row["run_id"]) for row in self.db.conn.execute(query, tuple(params)).fetchall()]
+        store = self.service.discovery_store
+        if store is None:
+            return 0
+        dropped = 0
+        for run_id in run_ids:
+            doomed = [entry.candidate_id for entry in store.candidates(run_id, owner) if host_matches(entry.host, (host,))]
+            dropped += store.drop_candidates(run_id, doomed)
+        return dropped
+
     def _add(self, run: DayRun, entries: Sequence[PoolEntry], now: datetime) -> int:
         """New candidates of the run, up to `MAX_CANDIDATES`; the ones it has stay as they are. How many new."""
 
@@ -1426,6 +1470,11 @@ class DayRuns:
         pending = pending[:PAGES_PER_SLICE]
         if not pending:
             return False
+        admitted = self._kept(run, store, pending)
+        if not admitted:
+            # Only candidates the run may no longer keep, gone now: the next slice takes the next ones.
+            return True
+        pending = admitted
         permit = self._permit(run)
         jobs: list[tuple[PoolEntry, PageJob]] = []
         settled: list[PoolEntry] = []

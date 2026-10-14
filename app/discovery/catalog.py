@@ -1296,6 +1296,10 @@ class CatalogDesk:
             except Exception:
                 self.db.conn.rollback()
                 raise
+        # The runs under way lose the site's candidates now, not at their next
+        # step: a page of it is never fetched and never cut into a pool after
+        # the owner excluded it (G-S2, finding A-4).
+        self.service.runs.drop_excluded_site(owner, None if niche else slug, host)
         return CatalogSource.from_row(row), left
 
     def _leave_for_exclusion(self, owner: str, scope: str, host: str, stamp: str, actor: str) -> int:

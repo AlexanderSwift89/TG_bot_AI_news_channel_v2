@@ -591,13 +591,24 @@ class DiscoveryStore:
     def drop_candidate(self, run_id: str, candidate_id: str) -> int:
         """One candidate out of its run -- its page was refused by a gate of the policy on the way; committed. How many."""
 
+        return self.drop_candidates(run_id, (candidate_id,))
+
+    def drop_candidates(self, run_id: str, candidate_ids: Sequence[str]) -> int:
+        """Candidates out of their run in one transaction -- a site the owner excluded, a page refused. How many."""
+
+        if not candidate_ids:
+            return 0
         with self.lock:
-            dropped = int(
-                self._conn.execute(
-                    "DELETE FROM candidates WHERE run_id = ? AND candidate_id = ?", (run_id, candidate_id)
-                ).rowcount
-                or 0
-            )
+            dropped = 0
+            for start in range(0, len(candidate_ids), 500):
+                chunk = list(candidate_ids[start : start + 500])
+                marks = ", ".join("?" for _ in chunk)
+                dropped += int(
+                    self._conn.execute(
+                        f"DELETE FROM candidates WHERE run_id = ? AND candidate_id IN ({marks})", (run_id, *chunk)
+                    ).rowcount
+                    or 0
+                )
             self._conn.commit()
         return dropped
 
