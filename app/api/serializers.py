@@ -19,9 +19,10 @@ from app.config import Settings
 from app.content_generation import digest_headline, generated_by_label
 from app.dedup import source_link_language
 from app.discovery.brief import STATE_ACTIVE, BriefVersion, held_for_review
-from app.discovery.catalog import ERROR_SITE_EXCLUDED, CatalogSource, CatalogView
+from app.discovery.catalog import ERROR_SITE_EXCLUDED, CatalogSource, CatalogView, rub_text
 from app.discovery.catalog import MAX_EXCLUDED as CATALOG_MAX_EXCLUDED
 from app.discovery.catalog import MAX_SOURCES as CATALOG_MAX_SOURCES
+from app.discovery.catalog import SEARCH_AWAITING as CATALOG_SEARCH_AWAITING
 from app.discovery.catalog import STATE_REFUSED as CATALOG_STATE_REFUSED
 from app.discovery.disputes import Dispute, overturn_allowed
 from app.discovery.policy import decisions as journal
@@ -999,7 +1000,16 @@ def catalog_source_view(source: CatalogSource, *, publisher_refused: bool = Fals
 
 
 def catalog_view(view: CatalogView) -> dict[str, object]:
-    """A topic's catalogue: how its build stands, its sources and excluded sites, the limits, the rebuild and its price."""
+    """A topic's catalogue: how its build stands, its sources and excluded sites, the limits, the rebuild and its price.
+
+    The price of a build, by the contract of its bookkeeping (G-S2, R-D48):
+    `build.price_rub` -- the most the build may spend, the price its owner
+    confirmed or the one in force when the platform started it;
+    `build.awaiting_confirmation` -- the build waits for its owner to confirm
+    a price (the first one in `live`, or one whose price rose); `rebuild.kind`
+    -- what a confirmation of `rebuild.price_rub` starts, the first build
+    (`initial`) or a rebuild.
+    """
 
     build = view.build
     return {
@@ -1022,6 +1032,8 @@ def catalog_view(view: CatalogView) -> dict[str, object]:
             "searched_at": build.searched_at,
             "found": build.found,
             "done_at": build.done_at,
+            "awaiting_confirmation": build.search == CATALOG_SEARCH_AWAITING,
+            "price_rub": rub_text(build.price_micros),
         },
         "sources": [catalog_source_view(source, publisher_refused=source.id in view.publisher_refused) for source in view.sources],
         "excluded": [catalog_source_view(source) for source in view.excluded],
@@ -1035,5 +1047,8 @@ def catalog_view(view: CatalogView) -> dict[str, object]:
             "available": view.rebuild.available,
             "reason": view.rebuild.reason,
             "price_rub": view.rebuild.price_rub,
+            # The offer's kind is the bookkeeping's (`RebuildOffer.kind`, G-S2
+            # F-2): read so until its branch joins this one.
+            "kind": getattr(view.rebuild, "kind", None),
         },
     }

@@ -51,6 +51,7 @@ DYNAMIC_KEYS = (
         "topic", "held", "off", "other",
     )),
     *(f"sourceCatalog.chip.{key}" for key in ("ownerExcluded", "publisherRefused")),
+    "sourceCatalog.wait.price_unknown",
     *(f"sourceCatalog.rebuildReason.{reason}" for reason in (
         cat.REBUILD_UNCHANGED, cat.REBUILD_IN_PROGRESS, cat.REBUILD_FIRST_PENDING, cat.REBUILD_LIMIT, cat.REBUILD_NO_PRICE,
         cat.REBUILD_TOPIC_NOT_ALLOWED, cat.REBUILD_OFF, "other",
@@ -960,8 +961,10 @@ console.log(JSON.stringify({ shown, declined, changed, started, confirms: seen.c
         ),
     )
     shown = out["shown"]
+    # The price is an upper bound, said with its payer and its parts (R-D48).
     assert shown["text"] == (
-        'sourceCatalog.rebuildAvailable {"price":"4,56","used":0,"limit":2} sourceCatalog.rebuildPayerPlatform'
+        'sourceCatalog.rebuildAvailable {"price":"4,56","used":0,"limit":2} sourceCatalog.rebuildPayerPlatform '
+        "sourceCatalog.priceParts"
     )
     assert shown["button"] == 'sourceCatalog.rebuildButton {"price":"4,56"}'
     assert shown["hidden"] is False
@@ -997,7 +1000,7 @@ console.log(JSON.stringify(shown));
             "unknown": [catalogue(rebuild=RebuildOffer(False, "something_new", None, 0, 2)), "shadow"],
         },
     )
-    assert out["live"][0].endswith("sourceCatalog.rebuildPayerOwner") and out["live"][2] is False
+    assert out["live"][0].endswith("sourceCatalog.rebuildPayerOwner sourceCatalog.priceParts") and out["live"][2] is False
     # Without a search a rebuild costs nothing, and nobody is said to pay.
     assert out["free"] == ['sourceCatalog.rebuildAvailableFree {"price":"0,00","used":0,"limit":2}', "sourceCatalog.rebuildButtonFree", False]
     assert out["unchanged"][0] == 'sourceCatalog.rebuildReason.brief_unchanged {"limit":2}' and out["unchanged"][2] is True

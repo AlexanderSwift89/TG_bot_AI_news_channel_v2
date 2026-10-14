@@ -10062,6 +10062,8 @@ const CATALOG_WAIT_NOTES = {
   build_limit: "build_limit",
   not_configured: "not_configured",
   registers_stale: "registers_stale",
+  // No rate of the search or the model, or no dollar rate: the price is not known.
+  price_unknown: "price_unknown",
   topic_not_allowed: "topic",
   stale_brief_version: "topic",
   // The gates of the plan sent the topic to the administrator: no retry before their decision.
@@ -10172,6 +10174,11 @@ function catalogFree(rebuild) {
   return Boolean(rebuild) && rebuild.price_rub !== null && rebuild.price_rub !== undefined && Number(rebuild.price_rub) === 0;
 }
 
+// A price above nothing: the window says it with its parts and its payer.
+function catalogPaid(price) {
+  return price !== null && price !== undefined && price !== "" && Number(price) > 0;
+}
+
 // Why a source is in the catalogue: where it came from (`why.code`), its tier
 // and the words of the brief's example -- the factors, never a score (`12` U2 (г)).
 function catalogWhyText(source) {
@@ -10262,12 +10269,24 @@ function catalogSummaryLines(context) {
   } else {
     if (catalog.held) lines.push([t("sourceCatalog.held"), true]);
     else if (!catalog.allowed) lines.push([t("sourceCatalog.notAllowed"), true]);
-    if (catalog.state === "building" || catalog.state === "waiting") {
+    if (catalog.state === "awaiting") {
+      // The owner pays, and sees the price before the search goes (R-D48): the
+      // price and the button are at the bottom, in the rebuild's section.
+      lines.push([t("sourceCatalog.awaiting"), true]);
+      if (counts.pending) {
+        lines.push([t("sourceCatalog.stageChecking", { pending: counts.pending, total: counts.pending + counts.members }), false]);
+      }
+    } else if (catalog.state === "building" || catalog.state === "waiting") {
       if (!build) lines.push([t("sourceCatalog.stageStarting"), false]);
       else if (build.search === "due" && build.note) lines.push([catalogWaitText(build.note, limits, context.mode), true]);
       else if (build.search === "due") lines.push([t("sourceCatalog.stageSearchDue"), false]);
+      else if (build.search === "sending") lines.push([t("sourceCatalog.stageSearchSending"), false]);
       else if (build.search === "sent") {
         lines.push([t("sourceCatalog.stageSearchSent", { date: formatPlanStamp(build.searched_at) }), false]);
+      }
+      // The most the build may spend: the price its owner confirmed, or the one in force when it started.
+      if (build && ["due", "sending", "sent"].includes(build.search) && catalogPaid(build.price_rub)) {
+        lines.push([t("sourceCatalog.buildPrice", { price: catalogRub(build.price_rub) }), false]);
       }
       // The sources a build brought, on their first check; a retry is its row's.
       if (counts.pending && catalog.state === "building") {
@@ -10618,26 +10637,44 @@ function renderCatalogExcluded(context) {
   catalogExcludeBtn.disabled = context.busy;
 }
 
+// The price a confirmation starts (R-D48): the first build's in `live` -- the
+// owner pays and confirms it before the search -- or a rebuild's; the price of
+// the first build in the test mode too, which the platform starts by itself.
+// A price is an upper bound, said with its parts and its payer.
 function renderCatalogRebuild(context) {
   const catalog = context.catalog;
   const rebuild = catalog.rebuild || {};
   const builds = (catalog.limits && catalog.limits.rebuilds) || {};
+  const build = catalog.build || null;
   const free = catalogFree(rebuild);
   const price = catalogRub(rebuild.price_rub);
+  const initial = rebuild.kind === "initial";
+  // Who pays is the owner's effective mode's (plan §2.6): the platform in the test mode, the owner in `live`.
+  const payer = t(context.mode === "live" ? "sourceCatalog.rebuildPayerOwner" : "sourceCatalog.rebuildPayerPlatform");
   const lines = [];
   if (rebuild.available) {
-    lines.push(t(free ? "sourceCatalog.rebuildAvailableFree" : "sourceCatalog.rebuildAvailable", {
-      price, used: builds.used, limit: builds.limit,
-    }));
-    // Who pays is the owner's effective mode's (plan §2.6): the platform in the trial, the owner in `live`.
-    if (!free) lines.push(t(context.mode === "live" ? "sourceCatalog.rebuildPayerOwner" : "sourceCatalog.rebuildPayerPlatform"));
+    if (build && build.awaiting_confirmation && build.note === "price_changed") {
+      lines.push(t("sourceCatalog.priceChanged", { price }));
+    } else if (initial) {
+      lines.push(t("sourceCatalog.firstBuildAvailable", { price }));
+    } else {
+      lines.push(t(free ? "sourceCatalog.rebuildAvailableFree" : "sourceCatalog.rebuildAvailable", {
+        price, used: builds.used, limit: builds.limit,
+      }));
+    }
+    if (!free) lines.push(payer, t("sourceCatalog.priceParts"));
+  } else if (rebuild.reason === "first_build_pending" && catalogPaid(rebuild.price_rub)) {
+    lines.push(t("sourceCatalog.firstBuildPendingPrice", { price }), payer, t("sourceCatalog.priceParts"));
   } else {
     const reason = CATALOG_REBUILD_REASONS.includes(rebuild.reason) ? rebuild.reason : "other";
     lines.push(t(`sourceCatalog.rebuildReason.${reason}`, { limit: builds.limit }));
   }
   catalogRebuildText.textContent = lines.join(" ");
   catalogRebuildBtn.classList.toggle("hidden", !rebuild.available);
-  catalogRebuildBtn.textContent = free ? t("sourceCatalog.rebuildButtonFree") : t("sourceCatalog.rebuildButton", { price });
+  let label = t("sourceCatalog.rebuildButton", { price });
+  if (free) label = t("sourceCatalog.rebuildButtonFree");
+  else if (initial) label = t("sourceCatalog.firstBuildButton", { price });
+  catalogRebuildBtn.textContent = label;
   catalogRebuildBtn.disabled = context.busy;
 }
 
@@ -10786,13 +10823,19 @@ async function rebuildCatalog() {
   const rebuild = context && context.catalog && context.catalog.rebuild;
   if (!context || context.busy || !rebuild || !rebuild.available || rebuild.price_rub === null || rebuild.price_rub === undefined) return;
   const free = catalogFree(rebuild);
-  const confirmText = free
-    ? t("sourceCatalog.rebuildConfirmFree")
-    : t("sourceCatalog.rebuildConfirm", { price: catalogRub(rebuild.price_rub) });
+  // The first build in `live` goes the same way at its own price (`rebuild.kind`).
+  const initial = rebuild.kind === "initial";
+  const price = catalogRub(rebuild.price_rub);
+  let confirmText = t("sourceCatalog.rebuildConfirm", { price });
+  if (free) confirmText = t("sourceCatalog.rebuildConfirmFree");
+  else if (initial) confirmText = t("sourceCatalog.firstBuildConfirm", { price });
   if (!window.confirm(confirmText)) return;
+  let started = t("sourceCatalog.rebuildStarted");
+  if (free) started = t("sourceCatalog.rebuildStartedFree");
+  else if (initial) started = t("sourceCatalog.firstBuildStarted");
   await runCatalogAction(
     () => apiFetch(`${catalogPath(context.slug)}/rebuild`, { method: "POST", body: JSON.stringify({ price_rub: String(rebuild.price_rub) }) }),
-    () => t(free ? "sourceCatalog.rebuildStartedFree" : "sourceCatalog.rebuildStarted"),
+    () => started,
   );
 }
 

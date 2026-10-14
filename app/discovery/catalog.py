@@ -303,6 +303,9 @@ SEARCH_DUE = "due"
 SEARCH_SENT = "sent"
 SEARCH_DONE = "done"
 SEARCH_SKIPPED = "skipped"
+# A build that waits for its owner to confirm its price: written by the
+# bookkeeping of the builds (G-S2 F-2), read here for the window's state.
+SEARCH_AWAITING = "awaiting_confirmation"
 
 # Why a rebuild is not offered (`RebuildOffer.reason`).
 REBUILD_TOPIC_NOT_ALLOWED = "topic_not_allowed"
@@ -315,10 +318,13 @@ REBUILD_NO_PRICE = "price_unknown"
 
 # The state of a catalogue as the window shows it (step 2.10): `waiting` -- the
 # search of a build waits (`BuildRecord.note`: money, a limit, the topic, the
-# registers, no key) and nothing is being checked.
+# registers, no key) and nothing is being checked; `awaiting` -- a build waits
+# for its owner to confirm its price (`live` pays its own builds, the first one
+# too; plan §2.6, R-D48).
 CATALOG_NONE = "none"
 CATALOG_BUILDING = "building"
 CATALOG_WAITING = "waiting"
+CATALOG_AWAITING = "awaiting"
 CATALOG_READY = "ready"
 
 # Б12's tiers (`docs/discovery/12-topic-intake-ux.md`): first-hand sources,
@@ -1187,7 +1193,7 @@ class CatalogDesk:
         return True
 
     def state(self, owner: str, slug: str) -> str:
-        """How the catalogue stands for the window: `building`, `waiting`, `ready`, or `none`.
+        """How the catalogue stands for the window: `building`, `waiting`, `awaiting`, `ready`, or `none`.
 
         `building` only while a build is under way: about to start for a topic
         allowed out with no build yet (R-D39: the topic works by search
@@ -1197,13 +1203,22 @@ class CatalogDesk:
         brought back are their rows' business, and the window says them there
         -- a built catalogue stays `ready`. `waiting` -- the build's search
         waits for what its note names, an hour or days, and nothing is
-        checked meanwhile. `none` while nothing can be built.
+        checked meanwhile. `awaiting` -- the build waits for its owner to
+        confirm its price, as the first one does in `live` before it has a
+        record at all (R-D48: the owner sees the price before paying it).
+        `none` while nothing can be built.
         """
 
         record = self.build_record(owner, slug)
+        if record is not None and record.search == SEARCH_AWAITING:
+            return CATALOG_AWAITING
         if record is None:
-            allowed = self.service.briefs.query_basis(owner, slug) is not None
-            return CATALOG_BUILDING if allowed and modes.mode_for(self.service, owner) != modes.MODE_OFF else CATALOG_NONE
+            if self.service.briefs.query_basis(owner, slug) is None:
+                return CATALOG_NONE
+            mode = modes.mode_for(self.service, owner)
+            if mode == modes.MODE_OFF:
+                return CATALOG_NONE
+            return CATALOG_AWAITING if mode == modes.MODE_LIVE else CATALOG_BUILDING
         first_check = any(
             source.state in PENDING_STATES and source.checked_at is None and source.origin != ORIGIN_OWNER
             for source in self.rows(owner, (slug,), kind=KIND_CATALOG)
