@@ -39,7 +39,11 @@ its payer is the owner's effective mode's when it is submitted (plan §2.6):
 the platform in the shadow, the owner in `live`; the month of the payer and,
 for the platform, its ceiling of the day are checked first (`discovery_billing`
 with the budget). The cost of a build is not a run's: its own owner kind,
-outside a run's ceiling, inside the platform's (R-D26, `V2_OWNER_KINDS`).
+outside a run's ceiling, inside the platform's (R-D26, `V2_OWNER_KINDS`). A
+build's search is marked `sending` in its record before anything of it is
+paid for, as a run marks its batch (I-D9): a process stopped in the middle
+leaves a build the next one takes as sent with the operations it finds, and
+nothing of it leaves again.
 
 **The path of a candidate** -- one fetch a step, its progress kept in the row
 (`state`, `feed_url`, `feed_kind`, `failures`, `next_check_at`), so a turn of
@@ -292,13 +296,20 @@ PLAN_INPUT_TOKENS = 8000
 ACTOR = "system:catalog"
 SETTING_PREFIX = "discovery_catalog:"
 
-# How a build came to be, and how its search stands.
+# How a build came to be, and how its search stands. `sending` is written
+# before anything of the search is paid for -- the plan's model, the requests
+# (I-D9, as a run marks its batch): a process that stops from there on leaves
+# a build the next one recovers from its rows of `discovery_operations`, and
+# never searches again.
 BUILD_INITIAL = "initial"
 BUILD_REBUILD = "rebuild"
 SEARCH_DUE = "due"
+SEARCH_SENDING = "sending"
 SEARCH_SENT = "sent"
 SEARCH_DONE = "done"
 SEARCH_SKIPPED = "skipped"
+# What the trace of a build says of a search a stopped process left.
+NOTE_RECOVERED = "submission_recovered"
 
 # Why a rebuild is not offered (`RebuildOffer.reason`).
 REBUILD_TOPIC_NOT_ALLOWED = "topic_not_allowed"
@@ -437,6 +448,11 @@ class BuildRecord:
     # Why the search waits or was skipped: a code.
     note: str | None = None
     searched_at: str | None = None
+    # While `sending`: the last row of `discovery_operations` before the
+    # search began -- the build's are the topic's rows after it -- and the
+    # local day its unit of `catalog_rebuild` was taken on.
+    sending_from: int | None = None
+    unit_day: str | None = None
     # The ids of the build's rows of `discovery_operations`, and those read.
     operations: list[int] = field(default_factory=list)
     read: list[int] = field(default_factory=list)
@@ -1713,6 +1729,9 @@ class CatalogDesk:
                         moments.append(now)
                 elif record.search == SEARCH_DUE:
                     moments.append(datetime.fromisoformat(record.retry_at) if record.retry_at else now)
+                elif record.search == SEARCH_SENDING:
+                    # A search a stopped process left: recovered at once.
+                    moments.append(now)
                 elif record.search == SEARCH_SENT:
                     moments.append(now + SENT_RECHECK)
             marks = ", ".join("?" for _ in CHECKED_STATES)
@@ -1765,6 +1784,10 @@ class CatalogDesk:
                     continue
             if record.finished:
                 continue
+            if record.search == SEARCH_SENDING:
+                # `_search` runs to its end on this thread: a build still
+                # `sending` is one a stopped process left (I-D9).
+                record = self._recover(owner, slug, record, report)
             now = self.clock()
             if record.search == SEARCH_DUE:
                 if basis is None or (record.retry_at and record.retry_at > now.isoformat()):
@@ -1799,16 +1822,23 @@ class CatalogDesk:
         return record
 
     def _wait(self, owner: str, slug: str, record: BuildRecord, note: str, delay: timedelta) -> None:
+        """The build's search due again `delay` from now, `note` saying why it waits."""
+
         moment = self.clock() + delay
-        self._store_record(owner, slug, replace(record, retry_at=moment.isoformat(), note=note), actor=ACTOR, expected=record.build)
+        waiting = replace(record, search=SEARCH_DUE, retry_at=moment.isoformat(), note=note, sending_from=None, unit_day=None)
+        self._store_record(owner, slug, waiting, actor=ACTOR, expected=record.build)
 
     def _search(self, owner: str, slug: str, basis: BriefVersion, record: BuildRecord, report: Counter[str]) -> None:
         """The build's paid search: a unit of the topic's builds, the payer's month, the plan, its submission.
 
-        What the build sent is read back from `discovery_operations` -- the rows
-        the client writes before a request leaves (I-D9) -- whatever came of the
-        call, so a build is never sent twice: a defect half-way through a plan
-        keeps the operations it made, and the step reports it.
+        The build is marked `sending` before anything is paid for (I-D9): a
+        process that stops from there on -- a deploy's stop does not wait for
+        the job's thread -- leaves a build the next process recovers from its
+        operations (`_recover`) and never searches again. What the build sent
+        is read back from `discovery_operations` -- the rows the client writes
+        before a request leaves -- whatever came of the call, so a build is
+        never sent twice: a defect half-way through a plan keeps the operations
+        it made, and the step reports it.
         """
 
         mode = modes.mode_for(self.service, owner)
@@ -1825,6 +1855,14 @@ class CatalogDesk:
             report["builds_waiting"] += 1
             return
         before = self._last_operation()
+        marked = replace(
+            record, search=SEARCH_SENDING, searched_at=now.isoformat(), sending_from=before, unit_day=reservation.local_day,
+            retry_at=None, note=None,
+        )
+        if not self._store_record(owner, slug, marked, actor=ACTOR, expected=record.build):
+            # Another build took the topic's record meanwhile: nothing was sent.
+            limits.release(self.db, reservation, now=self.clock())
+            return
         submissions: list[Any] = []
         note: str | None = None
         defect: Exception | None = None
@@ -1849,14 +1887,14 @@ class CatalogDesk:
             # Nothing of the build left: its unit of the day goes back, and it waits.
             limits.release(self.db, reservation, now=self.clock())
             reason = note or ("defect" if defect is not None else CODE_NOT_SENT)
-            self._wait(owner, slug, record, reason, BUDGET_RETRY if reason in ("budget", "search_limit") else BUILD_RETRY)
+            self._wait(owner, slug, marked, reason, BUDGET_RETRY if reason in ("budget", "search_limit") else BUILD_RETRY)
             if defect is not None:
                 raise defect
             logger.warning("catalogue: a build of %s/%s waits (%s)", owner, slug, reason)
             report["builds_waiting"] += 1
             return
         searched = replace(
-            record, search=SEARCH_SENT, searched_at=now.isoformat(), operations=paid, retry_at=None, note=note
+            marked, search=SEARCH_SENT, operations=paid, retry_at=None, note=note, sending_from=None, unit_day=None
         )
         self._store_record(owner, slug, searched, actor=ACTOR, expected=record.build)
         report["searches_sent"] += 1
@@ -1866,6 +1904,38 @@ class CatalogDesk:
         if not paid:
             # Every query of the plan stopped at a gate: the build has what the brief gave.
             self._finish_build(owner, slug, searched, now=self.clock())
+
+    def _recover(self, owner: str, slug: str, record: BuildRecord, report: Counter[str]) -> BuildRecord:
+        """A build a stopped process left `sending`: what it sent is the build's search, and nothing leaves again (I-D9).
+
+        Its operations are the topic's rows of `discovery_operations` after the
+        mark -- the client writes each before its request leaves; a row the
+        restart left without an id becomes `unknown` at the poll and is billed
+        as sent. With none at all nothing left: the unit of the day goes back,
+        and the search is due again. The record as it stands after.
+        """
+
+        made = self._operations_since(record.sending_from or 0, owner, slug)
+        paid = [operation for operation, state, reason in made if not (state == "failed" and reason == CODE_NOT_SENT)]
+        logger.warning("catalogue: a build of %s/%s its last process was searching is recovered (I-D9)", owner, slug)
+        report["searches_recovered"] += 1
+        if paid:
+            after = replace(record, search=SEARCH_SENT, operations=paid, retry_at=None, note=NOTE_RECOVERED)
+        else:
+            if record.unit_day:
+                limits.release(
+                    self.db,
+                    limits.Reservation(
+                        account_id=owner, local_day=record.unit_day,
+                        items=((limits.KIND_CATALOG_REBUILD, limits.MODE_ALL, slug, 1),),
+                    ),
+                    now=self.clock(),
+                )
+            after = replace(record, search=SEARCH_DUE, retry_at=None, note=NOTE_RECOVERED)
+        after = replace(after, sending_from=None, unit_day=None)
+        if not self._store_record(owner, slug, after, actor=ACTOR, expected=record.build):
+            return self.build_record(owner, slug) or record
+        return after
 
     def _last_operation(self) -> int:
         with self.db.lock:
