@@ -19,11 +19,11 @@ one setting. A currency with no rate is *not* silently counted as zero: it is
 reported separately (`BudgetState.unconverted`), so a console can say "this
 much is not in the total" instead of showing a total that is wrong.
 
-The check happens once per generation, on the way in
-(`AINewsService.owner_generation`). A run that started under the limit is never
-interrupted, so an owner can overspend by at most the cost of one run -- the
-alternative is a half-written post, and a partial post costs the same as a
-whole one. That limit is recorded in the deployment guide.
+The check happens once per run, on the way in (`AINewsService.owner_billing`,
+the core of `owner_generation` and of `discovery_billing`). A run that started
+under the limit is never interrupted, so an owner can overspend by at most the
+cost of one run -- the alternative is a half-written post, and a partial post
+costs the same as a whole one. That limit is recorded in the deployment guide.
 """
 
 from __future__ import annotations
@@ -243,7 +243,7 @@ def budget_state(
 def ensure_budget(state: BudgetState) -> None:
     """Refuse the generation this state belongs to, if the month is spent.
 
-    Called on the way into `owner_generation`, before the first paid call, so a
+    Called on the way into `owner_billing`, before the first paid call, so a
     refusal costs nothing and leaves no half-written material behind.
     """
 

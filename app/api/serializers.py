@@ -18,6 +18,7 @@ from app.config import Settings
 from app.content_generation import digest_headline, generated_by_label
 from app.dedup import source_link_language
 from app.material import ENTITY_DIGEST, ENTITY_POST, parse_editorial_review, parse_metadata, parse_prompt_logs
+from app.policy_marks import material_marks, with_marks
 from app.service import AINewsService
 from app.time_utils import format_local_datetime
 from app.topic_plan import EMPTY_PLAN_DETAIL
@@ -100,6 +101,21 @@ class Serializers:
                 link["title_en"] = title_en
             links.append(link)
         return links
+
+    @staticmethod
+    def public_edition(text: str | None, source_links: list[dict[str, str]], language: str) -> str | None:
+        """One language edition of a material as a reader gets it.
+
+        The footnote on an organisation from the registers follows the text
+        (`app/policy_marks.py`, decision R-D46): put in here, at output, so the
+        site in both languages and the channel showcase carry it however old
+        the stored text is, and nobody can edit it away. A text that names
+        nobody comes back as stored, byte for byte.
+        """
+
+        if not text:
+            return text
+        return with_marks(text, material_marks(text, source_links, language=language))
 
     def moderation_label(self, state: str) -> str:
         labels = {
@@ -187,16 +203,17 @@ class Serializers:
         content_provider = metadata.get("content_provider")
         image_provider = metadata.get("image_provider")
         image_url = self.public_cover_url(row["image_url"])
+        source_links = self.parse_source_links(row["source_links_json"])
         return {
             "id": post_id,
             "draft_id": row["draft_id"],
             "title": self.build_title(row["body_ru"]),
             "title_ru": self.build_title(row["body_ru"]),
             "title_en": self.build_title(body_en, "en") if body_en else None,
-            "body_ru": row["body_ru"],
-            "body_en": body_en,
+            "body_ru": self.public_edition(row["body_ru"], source_links, "ru"),
+            "body_en": self.public_edition(body_en, source_links, "en"),
             "image_url": image_url,
-            "source_links": self.parse_source_links(row["source_links_json"]),
+            "source_links": source_links,
             "post_date": post_date,
             "published_at": row["created_at"],
             "public_url": f"/news/{post_id}",
@@ -497,14 +514,15 @@ class Serializers:
         # subtitle without reloading the week it belongs to.
         window_start, window_end = digest_window_bounds(row["week_key"])
         image_url = self.public_cover_url(row["image_url"])
+        source_links = self.parse_source_links(row["source_links_json"])
         return {
             "week_key": row["week_key"],
             "window_start": window_start,
             "window_end": window_end,
-            "body_ru": row["body_ru"],
-            "body_en": body_en,
+            "body_ru": self.public_edition(row["body_ru"], source_links, "ru"),
+            "body_en": self.public_edition(body_en, source_links, "en"),
             "image_url": image_url,
-            "source_links": self.parse_source_links(row["source_links_json"]),
+            "source_links": source_links,
             "published_at": row["created_at"],
             "title": digest_headline(row["body_ru"]),
             "title_ru": digest_headline(row["body_ru"]),
@@ -531,13 +549,14 @@ class Serializers:
         is_digest = row["entity_kind"] == ENTITY_DIGEST
         window_start, window_end = digest_window_bounds(row["week_key"]) if is_digest else (None, None)
         image_url = self.public_cover_url(row["image_url"])
+        source_links = self.parse_source_links(row["source_links_json"])
         return {
             "kind": ENTITY_DIGEST if is_digest else ENTITY_POST,
             "anchor": row["anchor"],
             "title": digest_headline(row["body_ru"]) if is_digest else self.build_title(row["body_ru"]),
-            "body_ru": row["body_ru"],
+            "body_ru": self.public_edition(row["body_ru"], source_links, "ru"),
             "image_url": image_url,
-            "source_links": self.parse_source_links(row["source_links_json"]),
+            "source_links": source_links,
             "post_date": None if is_digest else row["post_date"],
             "week_key": row["week_key"] if is_digest else None,
             "window_start": window_start,

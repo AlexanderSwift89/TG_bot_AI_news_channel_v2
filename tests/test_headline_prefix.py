@@ -14,9 +14,10 @@ from app.content_generation import (
 from app.editorial_review import (
     HEADLINE_MAX_CHARS,
     QUALITY_CRITERIA,
-    render_structure_template,
 )
 from app.models import NormalizedNewsItem
+from app.prompts.author import POST_SYSTEM_PROMPT
+from app.prompts.layout import render_structure_template
 from app.topic_plan import TopicDefinition, TopicPlan
 
 # The rubric a moderator added through «Тематики» in the console; it is the one
@@ -187,7 +188,7 @@ def test_every_prompt_layer_forbids_repeating_the_rubric(settings) -> None:
 
     structure = next(item for item in QUALITY_CRITERIA if item.key == "structure")
 
-    assert "ровно один раз" in generator.POST_SYSTEM_PROMPT
+    assert "ровно один раз" in POST_SYSTEM_PROMPT
     assert "ровно один раз" in user_prompt
     assert "ровно один раз" in skeleton
     assert "повторяет название рубрики" in structure.blocker

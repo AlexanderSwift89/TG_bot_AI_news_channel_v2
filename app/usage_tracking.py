@@ -39,15 +39,35 @@ STATUS_FAILED = "failed"
 
 CATEGORY_TEXT = "text"
 CATEGORY_IMAGE = "image"
+CATEGORY_SEARCH = "search"
+CATEGORY_EMBEDDING = "embedding"
+
+# The kinds of call Discovery v2 pays for besides language models
+# (`docs/discovery/11-cost-and-ops.md` O5-6): a deferred Search API request, a
+# synchronous one, a Wordstat request, and a batch of embeddings. Its language
+# model tasks -- the brief, the query plan, grading, the policy votes -- are
+# text, whoever sells the model.
+KIND_SEARCH_SUBMIT = "search_submit"
+KIND_SEARCH_SYNC = "search_sync"
+KIND_WORDSTAT = "wordstat"
+KIND_EMBEDDING = "embedding"
 
 # The art-director call is a text LLM by mechanism and a cover by meaning: the
 # owner asked for "the cost of the image", and a cover without its prompt is
 # systematically undercounted.
 _IMAGE_KINDS = frozenset({"image_prompt", "image_generation"})
+_SEARCH_KINDS = frozenset({KIND_SEARCH_SUBMIT, KIND_SEARCH_SYNC, KIND_WORDSTAT})
+_EMBEDDING_KINDS = frozenset({KIND_EMBEDDING})
 
 
 def category_for_kind(kind: str) -> str:
-    return CATEGORY_IMAGE if kind in _IMAGE_KINDS else CATEGORY_TEXT
+    if kind in _IMAGE_KINDS:
+        return CATEGORY_IMAGE
+    if kind in _SEARCH_KINDS:
+        return CATEGORY_SEARCH
+    if kind in _EMBEDDING_KINDS:
+        return CATEGORY_EMBEDDING
+    return CATEGORY_TEXT
 
 
 @dataclass(slots=True)
@@ -65,6 +85,9 @@ class UsageRecord:
     input_cached_tokens: int | None = None
     output_tokens: int | None = None
     reasoning_tokens: int | None = None
+    # Things counted rather than tokens: images for a cover, requests for
+    # Search API. Which of the two is read from the pair (provider, model),
+    # `price_form` in `app/usage_pricing.py`, never from the number itself.
     units: int = 0
     raw_usage: dict[str, Any] = field(default_factory=dict)
     error: str | None = None

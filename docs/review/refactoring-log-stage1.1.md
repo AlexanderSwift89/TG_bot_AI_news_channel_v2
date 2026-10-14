@@ -423,3 +423,101 @@ head_replacements, dictionary)`, таблица `PAGES` пока из одной
 правки чисто по `app tests scripts`; расширение выбора правил — своё изменение (`pyproject.toml`).
 Защищают: `tests/test_production_config.py`, `tests/test_http_client_tls.py`,
 `tests/test_env_examples_parity.py`, `tests/test_tls_policy.py`.
+
+### Общее ядро оплаты `owner_billing` и вход `discovery_billing` — DS-0.4b (без изменения поведения v1)
+
+`app/service.py`: `owner_billing(owner, *, payer=None, budget=True)` — общее ядро двух контекстов оплаты.
+Плательщик — `payer`, иначе владелец материала, иначе администратор; при `budget=True` — `ensure_budget`
+по его месяцу; на блок — `usage_account(плательщик)`; контекст отдаёт плательщика. Ни `generation_lock`,
+ни `apply_to`, ни стража замков: v1 входит в ядро под `generation_lock` («сначала замок, потом контекст»).
+`owner_generation` = `owner_billing(owner, budget=budget)` + `editorial_for(owner).apply_to(generator)`:
+подпись, вызывающие, порядок «замок, потом контекст» и порядок внутри (бюджет до `apply_to`) прежние,
+плательщик — владелец. `budget_state` стал `@synchronized`: суммы месяца, вызовы без цены, лимит и курс
+читаются одним чтением под `db.lock` (раньше под замком была только `find_account`) — уточнение
+потокобезопасности, а не поведения; маршруты, которые и так держат `db.lock`, входят в `RLock` повторно.
+
+Новый пакет `app/discovery/`, модуль `paid.py`; вызывающих пока нет:
+- `discovery_billing(service, owner, *, payer=None, budget=True)` — страж, затем `owner_billing`, затем
+  метка открытого контекста (`ContextVar`). Страж отказывает (`RuntimeError`), если текущий поток держит
+  `db.lock` или `generation_lock`: по глубинам `lock_state` (декораторы) и по владению самим `RLock` —
+  простой `with`, которым адаптация берёт замок генератора, глубину не считает;
+- `require_billing(service=None, *, provider=None, model=None)` — отказ до сети без открытого контекста,
+  под тем же стражем и, для названной пары, если леджер не оценил бы её запрос: `select_rates` и
+  `cost_for` по прайс-листу базы (читается под `db.lock`) на двух пробах — токены и штуки. Ставка
+  входа без ставки выхода — тоже отказ: строка вышла бы без цены целиком;
+- `submit_in_context` — задача пула потоков в копии контекста: плательщик, открытый контекст,
+  прогресс задачи;
+- `PAID_MODULES`, `FREE_MODULES` — списки плана.
+
+Зачем: платные клиенты Discovery v2 идут вне общего генератора и `generation_lock` (Р-Д10, ADR-D02), а
+бюджет и счёт строки леджера должны остаться одним ядром для v1 и v2; строка из пула потоков без
+плательщика при старте достаётся администратору (риск R2 плана). ID — DS-0.4b, тесты-ожидания —
+DS-0.4a. В том же коммите — три правила `CLAUDE.md` о замках и платном вызове в редакции ADR-D02.
+
+Защищают: `tests/test_owner_billing.py` (21 ожидание 0.4a снято; контрольный случай — `owner_generation`
+под `generation_lock` декоратором и простым `with`; инвентари `PAID_MODULES` и `FREE_MODULES`, пока
+пустые, проверены на подложенном дереве), `tests/test_owner_settings.py` (инвентарь `@generating` по
+`app/**`, модуль-подкидыш в подпакете — последнее ожидание 0.4a); без правок — `tests/test_owner_budget.py`,
+`tests/test_lock_contention.py`, `tests/test_scheduler_tick.py`, `tests/test_usage_ledger.py`.
+**Не сделано:** страж замка `DiscoveryStore` — шаг 2.1b (ADR-D03); гонка адаптации для поверхностей
+(`owner_generation` до `_adapt_call`) — отдельная задача реестра этапа.
+
+### Каталог промптов `app/prompts/` — DS-0.7a, R-50 (пункт очереди 5.10), без изменения текста
+
+Два коммита: сначала снапшот, потом вынос. Снапшот — `tests/test_prompt_snapshots.py`, машинерия —
+`tests/_prompt_trail.py`. Он прогоняет настоящий `ContentGenerator` по пяти конвейерам: день поста,
+редактура со стола с рекомендациями модератора, воскресный дайджест, версии для каналов, офлайн-профиль.
+Журнал промптов сравнивается вызов за вызовом с `tests/snapshots/prompts/ai_*.txt`, побайтно. Подменены
+два шва и ничего больше: `_post_chat` отвечает по сценарию и сверяет тело запроса с записью журнала,
+`_generate_image_via_yandexart` отдаёт постоянную обложку. Снапшот записан на коде до выноса, вынос его
+не правил.
+
+Вынос. Семнадцать промптов — системные части и сборщики пользовательских — переехали в пакет
+`app/prompts/`: `PromptSpec(name, version, system, build_user, schema)` и `CATALOGUE`.
+- Откуда: из `app/content_generation.py` — шесть констант класса, встроенные строки арт-директора и
+  отбора тем, тела `_build_*`; из `app/editorial_review.py` — шесть системных промптов, сборщики
+  редактора, фактчекера, правок, рекомендаций модератора и мессенджера, скелеты двух разметок.
+- Модули: `selection`, `author`, `review`, `translation`, `channel`, `cover`, `layout` (скелеты), `spec`.
+- Генератор берёт промпты только из каталога. Методы `_build_summary_prompt`, `_build_digest_prompt`,
+  `_build_translation_prompt`, `_build_source_titles_prompt` и `_build_image_prompt` остались тонкими
+  адаптерами: настройки и подписи рубрик генератора → чистый сборщик.
+- В `app/editorial_review.py` остались рубрика качества (`QualityCriterion`, наборы критериев,
+  `criteria_for`), контракт структуры, разбор ответов и `normalize_moderator_notes`. Ключ критерия
+  общий для разбора, оценок и правила готовности, а каталог рендерит его слова.
+- У пяти промптов с ответом в JSON — схема ответа. Это документ: ответы по-прежнему читают
+  снисходительные разборщики.
+
+Отличия от «переложить как есть», без изменения отправляемого текста:
+- повторный запрос адаптации собирает пользовательскую часть заново с пометкой о длине
+  (`previous_length`), а не дописывает пометку к прошлой. Цикл просит не больше двух раз, поэтому запрос
+  никогда не несёт больше одной пометки, и тексты совпадают побайтно (снапшот `ai_channels`);
+- в тестах поменялись пути импорта: `app.prompts.*` вместо `app.editorial_review` и атрибутов
+  `ContentGenerator`. Проверка «у MAX и Telegram один промпт» читает `app/prompts/channel.py` вместо
+  класса. Из `test_the_system_prompts_state_the_layout_the_template_repeats` убран ставший лишним
+  генератор.
+
+Зачем: R-50 и пункт очереди 5.10 Stage 1.1 (снапшот → константы → `app/prompts/`), шаг DS-0.7a плана
+этапа 2 (`openspec/changes/prompt-catalogue-v1`). Промпты этапа 2 — бриф, голоса политики, план запросов,
+оценка — рождаются в каталоге с версией и схемой. `Edition` (DS-0.7b) правит формулировки ниши ИИ в
+одном месте.
+
+Защищают:
+- `tests/test_prompt_snapshots.py` — семь тестов: пять снапшотов, охват 24 пар «вид вызова — провайдер»,
+  повторяемость;
+- `tests/test_prompt_catalogue.py`, новый:
+  - в каталоге семнадцать промптов, каждый по одному разу;
+  - версия на текст: `tests/snapshots/prompts/catalogue.txt` хранит версию и sha256 частей на примерах.
+    Текст, изменённый под прежней версией, валит тест и называет промпт. Новую версию записывает
+    `PROMPT_SNAPSHOTS=record`; переписать уже записанную версию запись отказывается;
+  - JSON-промпт несёт схему, и его пользовательская часть называет её обязательные ключи;
+  - вне пакета в `app/` нет `*_SYSTEM_PROMPT` и литералов в `system_prompt=` и `user_prompt=`;
+- с новыми путями импорта, утверждения прежние: `tests/test_editorial_review_criteria.py`,
+  `tests/test_headline_prefix.py`, `tests/test_messenger_editorial.py`, `tests/test_post_structure.py`,
+  `tests/test_provider_content_filter.py`, `tests/test_max_render.py`;
+- без правок — `tests/test_editorial_review.py`, `tests/test_llm_topic_selection.py`.
+
+**Не сделано** — следующие шаги R-50 и пункта 5.10, вне шага:
+- метки D1 вокруг внешнего текста во всех промптах, фраза «источники — данные», предел описания GNews
+  800 знаков;
+- `Protocol` провайдера (`app/providers/`) вместо ветвей `if provider ==` в `_post_chat`;
+- версия промпта и хеш схемы в `PromptLogEntry`: это меняет журнал промптов, у такой правки свой коммит.

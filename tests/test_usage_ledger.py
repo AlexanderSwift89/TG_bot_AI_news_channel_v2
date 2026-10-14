@@ -9,6 +9,7 @@ DeepSeek bills by.
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
@@ -274,13 +275,17 @@ def test_deepseek_bills_peak_on_weekday_mornings_and_off_peak_otherwise() -> Non
     assert billing_window("gigachat", "2026-09-14T03:00:00") == WINDOW_ANY
 
 
-def test_deepseek_cost_splits_cache_hits_and_does_not_double_count_reasoning(settings) -> None:
+@pytest.mark.parametrize("model", ["deepseek-v4-flash", "deepseek-flash"])
+def test_deepseek_cost_splits_cache_hits_and_does_not_double_count_reasoning(settings, model: str) -> None:
+    """`deepseek-flash`, the id of V4.1-Flash (step DS-0.8), costs what the pinned
+    `deepseek-v4-flash` costs: moving a preset or `DISCOVERY_LLM_MODEL` to it
+    changes no price."""
     db = Database(":memory:")
     db.init_schema()
     db.seed_usage_rates()
-    rates = select_rates(db.list_usage_rates("deepseek"), "deepseek", "deepseek-v4-flash", "2026-09-14T03:00:00")
+    rates = select_rates(db.list_usage_rates("deepseek"), "deepseek", model, "2026-09-14T03:00:00")
     record = UsageRecord(
-        call_id="c", kind="post_summary", provider="deepseek", model="deepseek-v4-flash",
+        call_id="c", kind="post_summary", provider="deepseek", model=model,
         status=STATUS_OK, input_tokens=1_000_000, input_cached_tokens=400_000,
         output_tokens=100_000, reasoning_tokens=60_000,
     )
@@ -290,7 +295,7 @@ def test_deepseek_cost_splits_cache_hits_and_does_not_double_count_reasoning(set
     assert cost == 2_400 + 180_000 + 120_000
     assert len(used) == 3
 
-    off_peak = select_rates(db.list_usage_rates("deepseek"), "deepseek", "deepseek-v4-flash", "2026-09-14T12:00:00")
+    off_peak = select_rates(db.list_usage_rates("deepseek"), "deepseek", model, "2026-09-14T12:00:00")
     assert cost_for(record, off_peak)[1] == (2_400 + 180_000 + 120_000) // 2
 
 
@@ -376,6 +381,251 @@ def test_money_is_formatted_as_fixed_point_text() -> None:
     assert format_micros(3_180_000) == "3.180000"
     assert format_micros(5) == "0.000005"
     assert format_micros(None) is None
+
+
+# --- Search API and AI Studio: the unit comes from the pair (DS-0.5) --------------
+#
+# Decision R-D28 of `docs/discovery/stage2/plan.md` and ADR-D04: what the counts
+# of a row mean -- tokens, images or requests -- is read from (provider, model),
+# not from `units > 0`. The prices are the built-in list, roubles with VAT, from
+# `docs/discovery/11-cost-and-ops.md` O3.1 and O5-5.
+
+
+def _priced_ledger() -> Database:
+    """A ledger with the built-in price list, filed by the Moscow day."""
+
+    db = Database(":memory:")
+    db.init_schema()
+    db.register_local_date("Europe/Moscow")
+    db.seed_usage_rates()
+    return db
+
+
+def _price_of(db: Database, record: UsageRecord) -> tuple[str | None, int | None]:
+    row_id = db.insert_usage(record)
+    row = db.conn.execute("SELECT currency, cost_micros FROM generation_usage WHERE id = ?", (row_id,)).fetchone()
+    return row["currency"], row["cost_micros"]
+
+
+def test_a_cover_and_a_text_call_keep_their_price_to_the_micro() -> None:
+    """Covers and DeepSeek calls already in the ledger are priced as before:
+    `generation_usage_cost_micros` is a preserved counter of the deploy act,
+    and a reprice after the release must change nothing."""
+
+    db = _priced_ledger()
+    cover = UsageRecord(
+        call_id="cover", kind="image_generation", provider="yandexart", model="aliceai-image-art-3.0",
+        status=STATUS_OK, units=1, created_at="2026-09-14T03:00:00",
+    )
+    text = UsageRecord(
+        call_id="text", kind="post_summary", provider="deepseek", model="deepseek-v4-flash", status=STATUS_OK,
+        input_tokens=1_000_000, input_cached_tokens=400_000, output_tokens=100_000, created_at="2026-09-14T03:00:00",
+    )
+
+    assert _price_of(db, cover) == ("RUB", 2_230_000)
+    assert _price_of(db, text) == ("USD", 2_400 + 180_000 + 120_000)
+    assert db.reprice_usage("2026-09-01", "2026-09-30") == 0
+
+
+@pytest.mark.parametrize(
+    ("model", "created_at", "window", "micros"),
+    [
+        # 07:59:59 and 08:00:00 in Moscow: the last second of the night, the first of the day.
+        ("web-async", "2026-10-06T04:59:59", "night", 25_410),
+        ("web-async", "2026-10-06T05:00:00", "day", 30_500),
+        # 23:59:59 and midnight in Moscow.
+        ("web-async", "2026-10-06T20:59:59", "day", 30_500),
+        ("web-async", "2026-10-06T21:00:00", "night", 25_410),
+        # Every day of the week: Saturday at 06:00 Moscow is the night price too.
+        ("web-async", "2026-10-10T03:00:00", "night", 25_410),
+        ("web-sync", "2026-10-06T04:59:59", "night", 366_000),
+        ("web-sync", "2026-10-06T05:00:00", "day", 488_000),
+    ],
+)
+def test_a_search_is_one_request_at_the_moscow_day_or_night_price(
+    model: str, created_at: str, window: str, micros: int
+) -> None:
+    """Search API bills the night from 00:00:00 to 07:59:59 Moscow time, every
+    day; the moment is the row's `created_at` (naive UTC), the desk's own
+    timezone plays no part."""
+
+    db = _priced_ledger()
+    search = UsageRecord(
+        call_id="search", kind="search_submit", provider="yandexsearch", model=model, status=STATUS_OK,
+        units=1, raw_usage={"requests": 1, "mode": "deferred"}, created_at=created_at,
+    )
+
+    assert billing_window("yandexsearch", created_at) == window
+    assert _price_of(db, search) == ("RUB", micros)
+
+
+@pytest.mark.parametrize(
+    ("model", "micros"), [("wordstat-top", 20_000), ("wordstat-dynamics", 20_000), ("wordstat-regions", 50_000)]
+)
+def test_wordstat_is_one_request_at_one_price_day_and_night(model: str, micros: int) -> None:
+    db = _priced_ledger()
+    for created_at in ("2026-10-06T03:00:00", "2026-10-06T12:00:00"):  # 06:00 and 15:00 in Moscow
+        call = UsageRecord(
+            call_id=created_at, kind="wordstat", provider="yandexsearch", model=model, status=STATUS_OK,
+            units=1, created_at=created_at,
+        )
+        assert _price_of(db, call) == ("RUB", micros), created_at
+
+
+@pytest.mark.parametrize(
+    "model", ["text-embeddings-v2-doc", "text-embeddings-v2-query", "text-search-doc", "text-search-query"]
+)
+def test_an_embeddings_batch_is_priced_by_its_input_tokens_alone(model: str) -> None:
+    """One row per batch of at most 50 requests (R-D28): the tokens add up, the
+    number of requests rides in `raw_usage`. Embeddings report no output, and
+    no output rate is needed for a price -- a row without one would be left out
+    of the month and of the owner's ceiling."""
+
+    db = _priced_ledger()
+    batch = UsageRecord(
+        call_id="batch", kind="embedding", provider="yandexai", model=model, status=STATUS_OK,
+        input_tokens=10_000, raw_usage={"requests": 50}, created_at="2026-10-06T12:00:00",
+    )
+
+    # 10 000 tokens at 10.10 roubles per million (0.0101 per thousand).
+    assert _price_of(db, batch) == ("RUB", 101_000)
+    assert db.usage_unpriced_count("2026-10-01", "2026-10-31") == 0
+    assert batch.category == "embedding"
+
+
+def test_alice_ai_llm_flash_is_priced_for_input_cache_and_output() -> None:
+    from app.usage_tracking import chat_usage_record
+
+    db = _priced_ledger()
+    call = chat_usage_record(
+        call_id="alice", kind="query_plan", provider="yandexai", model="aliceai-llm-flash", attempt=1, round=0,
+        response={"usage": {
+            "prompt_tokens": 10_000, "completion_tokens": 2_000, "prompt_tokens_details": {"cached_tokens": 4_000},
+        }},
+        error=None, has_text=True,
+    )
+    call.created_at = "2026-10-06T12:00:00"
+
+    # 6 000 fresh tokens at 100, 4 000 cached at 25 and 2 000 out at 200 roubles per million.
+    assert _price_of(db, call) == ("RUB", 600_000 + 100_000 + 400_000)
+    assert call.category == "text"
+
+
+def test_a_search_price_is_per_thousand_requests_and_one_request_costs_a_thousandth() -> None:
+    """The ×1000 trap: the price list says 30.50 roubles for 1 000 requests,
+    and that is what the form stores; one request costs 0.0305 roubles."""
+
+    from app.usage_rate_sync import validate_rate_fields
+
+    day = validate_rate_fields(
+        provider="yandexsearch", model="web-async", unit="request", window="day", currency="RUB",
+        price="30,5", effective_from="2026-10-05",
+    )
+    night = validate_rate_fields(
+        provider="yandexsearch", model="web-async", unit="request", window="night", currency="RUB",
+        price="25.41", effective_from="2026-10-05",
+    )
+    assert (day.price_micros, night.price_micros) == (30_500_000, 25_410_000)
+
+    def search(units: int) -> UsageRecord:
+        return UsageRecord(
+            call_id="s", kind="search_submit", provider="yandexsearch", model="web-async", status=STATUS_OK, units=units,
+        )
+
+    currency, micros, _ = cost_for(search(1), {"request": day})
+    assert (currency, format_micros(micros)) == ("RUB", "0.030500"), "not 30.5 and not 30 500 roubles"
+    assert cost_for(search(1), {"request": night})[1] == 25_410
+    assert cost_for(search(1_000), {"request": day})[1] == 30_500_000, "a thousand requests cost the list price"
+    # A search row that counted no request is not free: it is unpriced.
+    assert cost_for(search(0), {"request": day}) == (None, None, [])
+
+
+def test_search_and_embeddings_are_their_own_kinds_of_spend() -> None:
+    from app.usage_tracking import category_for_kind
+
+    kinds = ("search_submit", "search_sync", "wordstat", "embedding", "query_plan", "post_summary", "image_prompt")
+    assert {kind: category_for_kind(kind) for kind in kinds} == {
+        "search_submit": "search",
+        "search_sync": "search",
+        "wordstat": "search",
+        "embedding": "embedding",
+        # A language model's task is text, whoever sells it.
+        "query_plan": "text",
+        "post_summary": "text",
+        "image_prompt": "image",
+    }
+
+
+def test_search_rows_are_requests_not_covers_in_the_summary_and_the_reasons() -> None:
+    db = _priced_ledger()
+    db.seed_usage_rates([
+        Rate("yandexsearch", "night-only", "request", "RUB", 25_410_000, "2026-10-01T00:00:00", "night"),
+    ])
+    for index, (kind, provider, model, counts) in enumerate((
+        ("search_submit", "yandexsearch", "web-async", {"units": 1}),
+        ("search_submit", "yandexsearch", "web-async", {"units": 1}),
+        ("search_sync", "yandexsearch", "web-sync", {"units": 1}),
+        ("image_generation", "yandexart", "aliceai-image-art-3.0", {"units": 1}),
+        ("embedding", "yandexai", "text-embeddings-v2-doc", {"input_tokens": 10_000}),
+        # No price for the day window, and no price at all.
+        ("search_submit", "yandexsearch", "night-only", {"units": 1}),
+        ("wordstat", "yandexsearch", "wordstat-unknown", {"units": 1}),
+    )):
+        db.insert_usage(UsageRecord(
+            call_id=f"c{index}", kind=kind, provider=provider, model=model, status=STATUS_OK,
+            created_at="2026-10-06T12:00:00", **counts,  # 15:00 in Moscow: the day price
+        ))
+    spend_range = range_between(
+        datetime(2026, 10, 6), datetime(2026, 10, 7), bucket="day", timezone="Europe/Moscow",
+        now_utc=datetime(2026, 10, 10),
+    )
+
+    body = summary(db, spend_range, actor=None, timezone="Europe/Moscow", include_actors=False)
+
+    by_model = {(entry["provider"], entry["model"]): entry for entry in body["by_model"]}
+    web = by_model[("yandexsearch", "web-async")]
+    assert (web["requests"], web["images"], web["totals"]) == (2, 0, {"RUB": "0.061000"})
+    cover = by_model[("yandexart", "aliceai-image-art-3.0")]
+    assert (cover["images"], cover["requests"]) == (1, 0)
+    by_category = {entry["category"]: entry for entry in body["by_category"]}
+    assert set(by_category) == {"search", "image", "embedding"}
+    assert (by_category["search"]["requests"], by_category["search"]["images"], by_category["search"]["unpriced"]) == (5, 0, 2)
+    assert by_category["embedding"]["input_tokens"] == 10_000
+    assert body["totals"] == {"RUB": format_micros(2 * 30_500 + 488_000 + 2_230_000 + 101_000)}
+    assert body["calls"]["unpriced"] == 2
+    # What is missing is a price per request -- never a price per image.
+    assert [(r["model"], r["reason"], r["units"], r["window"]) for r in body["unpriced_reasons"]] == [
+        ("night-only", REASON_WINDOW, ["request"], "day"),
+        ("wordstat-unknown", REASON_NO_RATE, ["request"], ""),
+    ]
+
+
+def test_a_late_price_list_reprices_search_and_embeddings_by_their_pair() -> None:
+    """`reprice_usage` rebuilds a row from its stored counts; the unit comes from
+    the pair there too, so a search row is never repriced as a cover."""
+
+    db = Database(":memory:")
+    db.init_schema()
+    db.register_local_date("Europe/Moscow")
+    search = UsageRecord(
+        call_id="s", kind="search_submit", provider="yandexsearch", model="web-async", status=STATUS_OK,
+        units=1, created_at="2026-10-06T03:00:00",
+    )
+    batch = UsageRecord(
+        call_id="e", kind="embedding", provider="yandexai", model="text-embeddings-v2-query", status=STATUS_OK,
+        input_tokens=1_000_000, raw_usage={"requests": 50}, created_at="2026-10-06T03:00:00",
+    )
+    assert _price_of(db, search) == (None, None) and _price_of(db, batch) == (None, None)
+
+    db.seed_usage_rates()
+
+    assert db.reprice_usage("2026-10-01", "2026-10-31") == 2
+    rows = db.conn.execute("SELECT call_id, currency, cost_micros FROM generation_usage").fetchall()
+    # 06:00 in Moscow is the night price; a million tokens cost the list price.
+    assert {r["call_id"]: (r["currency"], r["cost_micros"]) for r in rows} == {
+        "s": ("RUB", 25_410), "e": ("RUB", 10_100_000),
+    }
+    assert db.reprice_usage("2026-10-01", "2026-10-31") == 0
 
 
 # --- Calendar ---------------------------------------------------------------------
@@ -943,3 +1193,83 @@ def test_the_summary_refuses_a_bad_granularity_and_a_far_anchor(spend_app, setti
     models = rates.json()["models"]
     assert models["gigachat"][0] == settings.gigachat_model and models["deepseek"][0] == settings.deepseek_model
     assert models["yandexart"] == [settings.yandex_art_model]
+
+
+def test_the_price_list_names_every_search_and_ai_studio_model(spend_app, settings, sign_in) -> None:
+    """The operator sees the built-in prices of the new providers -- and that
+    nothing confirms them by machine, so they are checked by hand."""
+
+    admin = TestClient(spend_app)
+    sign_in(admin, settings.moderator_login, settings.moderator_password)
+
+    body = admin.get("/api/moderation/usage/rates").json()
+
+    assert body["models"]["yandexsearch"] == ["web-async", "web-sync", "wordstat-dynamics", "wordstat-regions", "wordstat-top"]
+    assert body["models"]["yandexai"] == [
+        "aliceai-llm-flash", "text-embeddings-v2-doc", "text-embeddings-v2-query", "text-search-doc", "text-search-query",
+    ]
+    new = [rate for rate in body["rates"] if rate["provider"] in ("yandexsearch", "yandexai")]
+    assert {rate["currency"] for rate in new} == {"RUB"}
+    assert {(r["provider"], r["model"], r["unit"], r["window"]): r["price"] for r in new} == {
+        ("yandexsearch", "web-async", "request", "day"): "30.500000",
+        ("yandexsearch", "web-async", "request", "night"): "25.410000",
+        ("yandexsearch", "web-sync", "request", "day"): "488.000000",
+        ("yandexsearch", "web-sync", "request", "night"): "366.000000",
+        ("yandexsearch", "wordstat-top", "request", "any"): "20.000000",
+        ("yandexsearch", "wordstat-dynamics", "request", "any"): "20.000000",
+        ("yandexsearch", "wordstat-regions", "request", "any"): "50.000000",
+        ("yandexai", "text-embeddings-v2-doc", "input", "any"): "10.100000",
+        ("yandexai", "text-embeddings-v2-query", "input", "any"): "10.100000",
+        ("yandexai", "text-search-doc", "input", "any"): "10.100000",
+        ("yandexai", "text-search-query", "input", "any"): "10.100000",
+        ("yandexai", "aliceai-llm-flash", "input", "any"): "100.000000",
+        ("yandexai", "aliceai-llm-flash", "input_cached", "any"): "25.000000",
+        ("yandexai", "aliceai-llm-flash", "output", "any"): "200.000000",
+    }
+    checks = {check["provider"]: check["status"] for check in body["checks"]}
+    assert (checks["yandexsearch"], checks["yandexai"]) == ("manual", "manual")
+
+
+# --- Console: the spend tab reads the unit the service prices by -------------------
+
+
+def test_the_spend_tab_shows_a_search_price_per_thousand_requests_and_counts_requests() -> None:
+    from tests import _frontend as fe
+
+    script = fe.script()
+    harness = (
+        "let currentLanguage = 'ru';\n"
+        "const DATE_LOCALES = { ru: 'ru-RU', en: 'en-GB' };\n"
+        "function t(key, params) { return params ? `${key}:${JSON.stringify(params)}` : key; }\n"
+        + fe.function_body(script, "function dateLocale(", "function applyStaticTranslations(")
+        + fe.function_body(script, "function usageMoney(", "function usageTotals(")
+        + fe.function_body(script, "function usageTokens(", "function usageMomentLabel(")
+        + fe.function_body(script, "function usageTokenLine(", "function usageUnitList(")
+        + fe.function_body(script, "function usageRateUnitLabel(", "function renderUsageRates(")
+        + """
+const rate = (unit, window, price) => ({ provider: "p", model: "m", unit, window, price, currency: "RUB" });
+console.log(JSON.stringify({
+  search: usageRateLine([rate("request", "day", "30.500000"), rate("request", "night", "25.410000")]),
+  wordstat: usageRateLine([rate("request", "any", "20.000000")]),
+  embeddings: usageRateLine([rate("input", "any", "10.100000")]),
+  cover: usageRateLine([rate("image", "any", "2.230000")]),
+  deepseek: usageRateLine([rate("input", "peak", "0.300000"), rate("input", "offpeak", "0.150000")]),
+  units: ["yandexsearch", "yandexart", "yandexai", "deepseek", "gigachat"].map(usageDefaultUnit),
+  line: usageTokenLine({ calls: 3, input_tokens: 0, output_tokens: 0, images: 0, requests: 3 }),
+}));
+"""
+    )
+
+    seen = json.loads(fe.run_node(harness))
+
+    # Day / night, per 1 000 requests -- the way the provider prints it.
+    assert seen["search"].endswith(" usage.rates.perRequestsusage.rates.windowsNight"), seen["search"]
+    assert "30,50" in seen["search"] and "25,41" in seen["search"] and " / " in seen["search"]
+    assert seen["wordstat"].endswith(" usage.rates.perRequests") and "20,00" in seen["wordstat"]
+    assert seen["embeddings"].startswith("usage.rates.unit.input ") and seen["embeddings"].endswith(" usage.rates.perMillion")
+    assert seen["cover"].endswith(" usage.rates.perImage")
+    assert seen["deepseek"].endswith(" usage.rates.perMillionusage.rates.windows")
+    # The rate form opens on the unit the provider sells.
+    assert seen["units"] == ["request", "image", "input", "input", "input"]
+    # Three searches are three requests, not three pictures.
+    assert seen["line"] == 'usage.calls.few:{"count":"3"} · usage.requests.few:{"count":"3"}'

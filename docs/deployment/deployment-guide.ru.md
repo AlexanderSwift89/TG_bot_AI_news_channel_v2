@@ -379,7 +379,7 @@ Caddy получает и обновляет TLS-сертификат автом
 
 ### 6.1 Исходящий TLS: корень НУЦ Минцифры
 
-`platform-api2.max.ru` (MAX) и `gigachat.devices.sberbank.ru` (Сбер) отдают цепочки, подписанные
+`platform-api2.max.ru` (MAX), `api.giga.chat` и прежний `gigachat.devices.sberbank.ru` (Сбер) отдают цепочки, подписанные
 НУЦ Минцифры; в образе `python:3.11-slim` этого корня нет. Пока его нет, адаптеры MAX и GigaChat
 повторяют запрос без проверки сертификата (`TLS_INSECURE_RETRY=true`, лог старта предупреждает).
 

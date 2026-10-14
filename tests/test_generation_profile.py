@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from app.config import Settings
 from app.content_generation import (
@@ -217,15 +218,59 @@ def test_a_custom_model_id_is_accepted_and_a_malformed_one_is_not() -> None:
         )
 
 
-def test_the_seeded_catalogue_carries_the_v4_ids_and_not_the_retired_aliases() -> None:
-    """`deepseek-chat` stopped resolving on 2026-07-24 and must not be offered."""
+def test_the_seeded_catalogue_offers_v4_1_flash_beside_the_v4_ids_and_not_the_retired_aliases() -> None:
+    """`deepseek-chat` stopped resolving on 2026-07-24 and must not be offered.
+
+    `deepseek-flash` is the id DeepSeek gave V4.1-Flash on 2026-09-10 (step
+    DS-0.8, `docs/discovery/06-llm.md` L9.4). `deepseek-v4-flash` stays: `.env`
+    pins it, and it moves only after the check of decision R-D36.
+    """
     offered = {model["id"] for model in builtin_models("deepseek")}
 
     assert offered == {
+        "deepseek-flash",
         "deepseek-v4-flash",
         "deepseek-v4-pro",
         "deepseek-v4-flash-vision-exp",
     }
+
+
+def test_the_two_flash_entries_do_not_read_alike() -> None:
+    """The dropdown shows labels, not ids: V4.1-Flash says its version."""
+    labels = {model["id"]: model["label"] for model in builtin_models("deepseek")}
+
+    assert "V4.1" in labels["deepseek-flash"]
+    assert len(set(labels.values())) == len(labels)
+
+
+# --- The model of the Discovery tasks (DS-0.8, decision R-D36) -------------
+
+
+def test_the_discovery_tasks_have_a_model_of_their_own_pinned_to_v4_flash(monkeypatch) -> None:
+    """`DISCOVERY_LLM_MODEL` names the DeepSeek model of the Discovery v2 tasks.
+
+    The default is the id production pins today. The move to `deepseek-flash`
+    waits until `raw_usage.model` on a backup copy shows what serves the old id
+    (R-D36). Setting it moves those tasks alone: the posts keep `DEEPSEEK_MODEL`.
+    """
+    monkeypatch.delenv("DISCOVERY_LLM_MODEL", raising=False)
+    monkeypatch.delenv("DEEPSEEK_MODEL", raising=False)
+    assert Settings().discovery_llm_model == "deepseek-v4-flash"
+
+    monkeypatch.setenv("DISCOVERY_LLM_MODEL", " deepseek-flash ")
+    moved = Settings()
+    assert moved.discovery_llm_model == "deepseek-flash"
+    assert moved.deepseek_model == "deepseek-v4-flash"
+
+
+@pytest.mark.parametrize("value", ["", "   ", "https://evil/\nmodel", "deepseek flash", "m" * 65])
+def test_a_discovery_model_that_is_not_a_model_id_stops_the_start(value: str) -> None:
+    """Checked by shape, as a preset's model id is: a list would go stale, and
+    whether the id can be paid for is the ledger's answer (`require_billing`).
+    An empty value has nothing to fall back to -- not setting the variable is
+    what gives the default -- so it is refused rather than sent."""
+    with pytest.raises(ValidationError, match="must be a model id"):
+        Settings(discovery_llm_model=value)
 
 
 # --- Validation the moderator sees ----------------------------------------

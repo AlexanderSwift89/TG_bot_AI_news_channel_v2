@@ -61,7 +61,7 @@ MODERATOR_TOKEN=change-me-token
 SCHEDULER_ENABLED=false
 SOURCE_PROVIDER=local
 DAILY_TOPICS=["llm_and_agents","ai_in_business","ai_in_development","robotics_and_hardware","ai_regulation_and_security"]
-TOPIC_KEYWORDS={"llm_and_agents":["llm","agent","copilot","gpt","claude","prompt","агент","промпт","нейросет","языков"],"ai_in_business":["startup","funding","enterprise","рынок","бизнес","productivity","стартап","внедрен","корпоратив"],"ai_in_development":["open source","framework","model release","api","benchmark","sdk","фреймворк","релиз","открыт","разработк"],"robotics_and_hardware":["robot","drone","chip","npu","gpu","edge ai","робот","роботов","дрон","чип","железо","нейроморф"],"ai_regulation_and_security":["safety","regulation","compliance","ethics","privacy","risk","регулирован","этик","безопасност","конфиденциальн","риск"]}
+TOPIC_KEYWORDS={"llm_and_agents":["llm","agent","copilot","gpt","claude","prompt","агент","агенты","агентов","ии-агент*","ai-агент*","агентн*","промпт*","нейросет*","языков* модел*"],"ai_in_business":["startup","funding","enterprise","productivity","рынок","рынк*","бизнес","бизнеса","бизнесу","бизнесе","стартап*","внедрен*","корпоративн*"],"ai_in_development":["open source","open-source","framework","model release","api","benchmark","sdk","фреймворк*","релиз*","открытый код","открытым кодом","открытого кода","разработчик*"],"robotics_and_hardware":["robot*","drone","chip","npu","gpu","edge ai","робот*","дрон","дроны","дронов","чип","чипы","чипов","железо","нейроморф*"],"ai_regulation_and_security":["safety","regulation","compliance","ethics","privacy","risk","регулирован*","этика","этики","этике","безопасност*","конфиденциальн*","риск*"]}
 RSS_URLS=[]
 GNEWS_API_KEY=
 SQLITE_PATH=data/service.sqlite3
@@ -131,7 +131,7 @@ and chat retry without verification when Python lacks Минцифры НУЦ. P
 `python -m scripts.check_sources` for a check that matches the app.
 
 ```bash
-curl -sS https://gigachat.devices.sberbank.ru/api/v1/chat/completions \
+curl -sS https://api.giga.chat/v1/chat/completions \
   -H "Authorization: Bearer <GIGACHAT_ACCESS_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{"model":"GigaChat-2-Max","messages":[{"role":"user","content":"Return exactly: OK-GIGACHAT"}],"temperature":0}'

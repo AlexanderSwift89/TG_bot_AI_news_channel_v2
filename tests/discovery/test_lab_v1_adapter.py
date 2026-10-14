@@ -64,8 +64,9 @@ def selected_urls(result) -> list[str]:
 def test_keyword_mode_selects_what_todays_code_selects(store: LabStore) -> None:
     result = run_v1(store, selection="keywords")
     assert selected_urls(result) == KEYWORD_SELECTION
-    # "Нейросети меняют рынок труда" carries the stem `нейросет` of the rubric, but
-    # `topic_relevance` matches whole words, so the keyword path does not see it.
+    # "Нейросети меняют рынок труда" carries the stem `нейросет` of the rubric,
+    # written as production's plan has it -- without the forms mark `*`. A
+    # keyword is a whole word (step DS-0.10), so the keyword path does not see it.
     assert NEURAL_JOBS not in selected_urls(result)
     assert result.trace["reasons"]["topic_selection"] == "llm topic selection unavailable; used keyword fallback"
     assert result.trace["reasons"]["quota"] == "quota fallback: requested ru=7, en=3, available ru=3, en=5"

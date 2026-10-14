@@ -176,12 +176,10 @@ APP_DIR = Path(__file__).resolve().parents[1] / "app"
 
 # `@generating` without an owner context, and why it is allowed. The value is
 # the method that opens the context instead, asserted below: an entry that stops
-# delegating stops being justified.
-DELEGATED_GENERATIONS = {
-    # Fetches the feeds -- no model call of its own -- then hands the owner to
-    # `ingest_and_prepare`, which wraps every model call in their context.
-    "AINewsService.ingest_from_sources": "ingest_and_prepare",
-}
+# delegating stops being justified. Empty: delegating is not enough for a method
+# that reaches the network first -- `ingest_from_sources`, the last entry,
+# fetched every feed before the budget was checked (`tests/test_owner_budget.py`).
+DELEGATED_GENERATIONS: dict[str, str] = {}
 
 
 def _decorator_name(node: ast.expr) -> str:
@@ -194,10 +192,10 @@ def _decorator_name(node: ast.expr) -> str:
     return ""
 
 
-def _generations() -> list[tuple[str, str, ast.FunctionDef]]:
-    """Every method of `app/` decorated as a generation, with which decorator."""
+def _generations(root: Path = APP_DIR) -> list[tuple[str, str, ast.FunctionDef]]:
+    """Every method under `root`, subpackages included, decorated as a generation, with which decorator."""
     found: list[tuple[str, str, ast.FunctionDef]] = []
-    for path in sorted(APP_DIR.glob("*.py")):
+    for path in sorted(root.rglob("*.py")):
         tree = ast.parse(path.read_bytes().decode("utf-8"))
         for holder in ast.walk(tree):
             if not isinstance(holder, ast.ClassDef):
@@ -221,6 +219,17 @@ def _calls(node: ast.AST, attribute: str) -> bool:
     )
 
 
+def _ownerless(generations: list[tuple[str, str, ast.FunctionDef]]) -> list[str]:
+    """The generations that enter no owner and are not on the allow-list."""
+    return [
+        name
+        for name, decorator, node in generations
+        if decorator != "generating_for"
+        and not _calls(node, "owner_generation")
+        and name not in DELEGATED_GENERATIONS
+    ]
+
+
 def test_every_generation_enters_the_owner_of_the_material() -> None:
     """The inventory, not a sample: a new `@generating` has to declare an owner.
 
@@ -237,18 +246,40 @@ def test_every_generation_enters_the_owner_of_the_material() -> None:
     # renamed and this test stopped looking.
     assert len(generations) >= 20, [name for name, _, _ in generations]
 
-    ownerless = [
-        name
-        for name, decorator, node in generations
-        if decorator != "generating_for"
-        and not _calls(node, "owner_generation")
-        and name not in DELEGATED_GENERATIONS
-    ]
-    assert ownerless == []
+    assert _ownerless(generations) == []
 
     for name, delegate in DELEGATED_GENERATIONS.items():
         node = next(node for found, _, node in generations if found == name)
         assert _calls(node, delegate), f"{name} no longer delegates to {delegate}"
+
+
+def test_a_bare_generation_in_a_subpackage_fails_the_inventory(tmp_path: Path) -> None:
+    """Discovery v2 lives in a package of its own, `app/discovery/` (ADR-D02):
+    an inventory that reads only the top of `app/` would pass over a bare
+    `@generating` there without a word.
+
+    Planted in a temporary tree rather than written into `app/`: one class at
+    the top of the tree, the same class one package below. The top one shows
+    the planted source is one the inventory reads at all, so the test cannot
+    pass by construction; the one below is the case under test.
+    """
+
+    planted = (
+        "from app.db import generating\n"
+        "\n"
+        "\n"
+        "class {name}:\n"
+        "    @generating\n"
+        "    def spend(self) -> None:\n"
+        "        return None\n"
+    )
+    root = tmp_path / "app"
+    (root / "discovery").mkdir(parents=True)
+    (root / "planted.py").write_text(planted.format(name="Planted"), encoding="utf-8")
+    (root / "discovery" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "discovery" / "client.py").write_text(planted.format(name="PlantedBelow"), encoding="utf-8")
+
+    assert sorted(_ownerless(_generations(root))) == ["Planted.spend", "PlantedBelow.spend"]
 
 
 def test_two_owners_generate_under_their_own_preset(
