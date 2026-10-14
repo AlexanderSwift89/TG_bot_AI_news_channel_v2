@@ -151,6 +151,13 @@ EVENT_POLICY_SYNC_ACCEPTED = "policy_sync_accepted"
 # for 24 hours (POL-08, decision R-D21; `app/discovery/refusal_pause.py`): the
 # administrator's notice. In the filter list: the administrator looks for it.
 EVENT_TOPIC_INPUT_PAUSED = "topic_input_paused"
+# Three queries of a topic's plan in a row stopped by the gates sent its
+# version in force back to the administrator (`07` §1.2, step DS-2.9;
+# `BriefDesk.hold_for_review`): the administrator's notice beside the queue,
+# under the owner's account. The payload names the topic by its slug and its
+# version -- never a query nor a gate (POL-02). In the filter list, as the
+# paused input is.
+EVENT_TOPIC_HELD_FOR_REVIEW = "topic_held_for_review"
 # The catalogue of a topic's sources (Discovery v2, step DS-2.8;
 # `app/discovery/catalog.py`): the owner's «Добавить свой», «Не подходит»,
 # «Исключить сайт» and its cancellation, a rebuild at its confirmed price. They
@@ -225,6 +232,7 @@ EVENT_TYPES: tuple[str, ...] = (
     EVENT_DISCOVERY_SWITCH_SET,
     EVENT_POLICY_SYNC_ACCEPTED,
     EVENT_TOPIC_INPUT_PAUSED,
+    EVENT_TOPIC_HELD_FOR_REVIEW,
 )
 
 # `runtime_settings` key holding the last purge moment, so retention runs at most

@@ -498,6 +498,10 @@ class CatalogView:
     additions_used: int
     additions_limit: int
     rebuild: RebuildOffer
+    # The topic does not go out because the gates of its plan sent its version
+    # in force back to the administrator (`07` §1.2): the window says that, not
+    # «ждёт одобрения или проверки».
+    held: bool = False
 
     @property
     def counted(self) -> int:
@@ -1138,6 +1142,7 @@ class CatalogDesk:
             additions_used=int(used.get(f"catalog_add:{slug}", 0)),
             additions_limit=int(limits.load_limits(self.db).cap(limits.KIND_CATALOG_ADD, limits.MODE_ALL) or 0),
             rebuild=self.rebuild_offer(owner, slug),
+            held=basis is None and self.service.briefs.held(owner, slug) is not None,
         )
 
     # --- the owner's actions -------------------------------------------------------------------

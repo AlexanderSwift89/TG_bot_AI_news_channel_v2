@@ -107,7 +107,13 @@ from app.edition import Edition, niche_edition
 from app.editorial_review import parse_json_object
 from app.prompts.brief import ANSWER_KEYS, TOPIC_BRIEF
 from app.prompts.data import clean, new_mark
-from app.security_audit import EVENT_TOPIC_INPUT_PAUSED, EVENT_TOPIC_INSTRUCTIONS, OUTCOME_DENIED, record_event
+from app.security_audit import (
+    EVENT_TOPIC_HELD_FOR_REVIEW,
+    EVENT_TOPIC_INPUT_PAUSED,
+    EVENT_TOPIC_INSTRUCTIONS,
+    OUTCOME_DENIED,
+    record_event,
+)
 from app.time_utils import utc_now_naive
 from app.topic_plan import MAX_KEYWORD_CHARS, MAX_KEYWORDS_PER_TOPIC, MAX_LABEL_CHARS, SLUG_PATTERN
 from app.usage_tracking import usage_owner, usage_scope
@@ -841,6 +847,24 @@ class BriefVersion:
         )
 
 
+def verdict_allows(version: BriefVersion, policy_version: int = CATALOGUE.version) -> bool:
+    """Whether the version's own verdict lets it go out -- level T's «разрешено», or an approval -- whatever its state."""
+
+    return replace(version, state=STATE_ACTIVE).may_go_out(policy_version)
+
+
+def held_for_review(version: BriefVersion, policy_version: int = CATALOGUE.version) -> bool:
+    """Whether the version waits for the administrator only because the gates of its plan sent it back (`07` §1.2).
+
+    On the queue while its own verdict still lets it go out: nothing else
+    leaves a version level T allowed awaiting a decision -- a save or a
+    reclassification that allows a version puts it in force, and an approved
+    one is never sent back (`BriefDesk.hold_for_review`).
+    """
+
+    return version.state == STATE_PENDING and verdict_allows(version, policy_version)
+
+
 def source_text_checked(source_text: str) -> str:
     text = str(source_text or "").strip()
     if not SOURCE_MIN_CHARS <= len(text) <= SOURCE_MAX_CHARS:
@@ -1304,7 +1328,14 @@ class BriefDesk:
     def allowed(self, found: BriefVersion) -> bool:
         """Whether the version's own verdict lets it go out -- level T's «разрешено», or an approval -- whatever its state."""
 
-        return replace(found, state=STATE_ACTIVE).may_go_out(self.policy_version)
+        return verdict_allows(found, self.policy_version)
+
+    def held(self, owner: str | None, slug: str) -> BriefVersion | None:
+        """The topic's newest version when the gates of its plan sent it back and it still waits for the administrator."""
+
+        versions = self.versions(owner, slug)
+        newest = versions[-1] if versions else None
+        return newest if newest is not None and held_for_review(newest, self.policy_version) else None
 
     def last_allowed(self, owner: str | None, slug: str) -> BriefVersion | None:
         """The version in force that may go out, else the last one allowed that the gates of a plan sent back.
@@ -1448,8 +1479,11 @@ class BriefDesk:
         it (gate Q1, I-D4) until the administrator approves it, and their
         approval under this policy stands -- the next plan of the version is
         not sent back again (`reviewed`). `reasons` -- the gates' codes of the
-        queries stopped, for the journal; never a query. Whether this call
-        sent it back: a version no longer in force is left as it is.
+        queries stopped, for the journal of decisions and the administrator's
+        queue; never a query. The moderator is told that the automatic check
+        of the search sent the topic to the administrator, and nothing of the
+        gates (`held_for_review`, the serializers). Whether this call sent it
+        back: a version no longer in force is left as it is.
         """
 
         account = self._account(owner)
@@ -1483,6 +1517,17 @@ class BriefDesk:
             comment=", ".join(dict.fromkeys(reasons)) or None,
             refers_to=journal.latest_verdict_id(self.db, account, slug, number),
             policy_version=self.policy_version,
+        )
+        # The administrator's notice beside the queue, as for a paused input:
+        # the topic by its slug, never a query nor a gate -- the owner reads
+        # their own journal, and a gate's code would tell them how near their
+        # words came to a refusal (POL-02). The codes are the queue's.
+        record_event(
+            self.db,
+            EVENT_TOPIC_HELD_FOR_REVIEW,
+            OUTCOME_DENIED,
+            account_id=account,
+            payload={"topic_slug": slug, "version": number, "level": found.level},
         )
         if found.level == LEVEL_NICHE:
             self.service.editorial_by_owner.invalidate(account)

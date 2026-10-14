@@ -214,6 +214,18 @@ def journal_rows(
     return [_row(row) for row in rows]
 
 
+def latest_hold(db: Database, account_id: str, topic_slug: str, brief_version: int) -> dict[str, Any] | None:
+    """The newest «на ручную проверку» of one version of a brief (`KIND_QUERY_REVIEW`): when, and the gates' codes in `comment`."""
+
+    with db.lock:
+        row = db.conn.execute(
+            "SELECT * FROM policy_decisions WHERE account_id = ? AND topic_slug = ? AND brief_version = ? AND kind = ?"
+            " AND outcome = ? ORDER BY id DESC LIMIT 1",
+            (account_id, topic_slug, brief_version, KIND_QUERY_REVIEW, OUTCOME_HELD),
+        ).fetchone()
+    return _row(row) if row is not None else None
+
+
 def latest_admin_decisions(db: Database, account_id: str, topic_slug: str) -> dict[int, dict[str, Any]]:
     """The administrator's newest decision on each version of one brief, by version: its outcome and comment."""
 

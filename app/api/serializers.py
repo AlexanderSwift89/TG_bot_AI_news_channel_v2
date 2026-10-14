@@ -18,7 +18,7 @@ from app.calendar_logic import digest_window_dates, draft_generation_time
 from app.config import Settings
 from app.content_generation import digest_headline, generated_by_label
 from app.dedup import source_link_language
-from app.discovery.brief import STATE_ACTIVE, BriefVersion
+from app.discovery.brief import STATE_ACTIVE, BriefVersion, held_for_review
 from app.discovery.catalog import MAX_EXCLUDED as CATALOG_MAX_EXCLUDED
 from app.discovery.catalog import MAX_SOURCES as CATALOG_MAX_SOURCES
 from app.discovery.catalog import CatalogSource, CatalogView
@@ -700,9 +700,14 @@ class Serializers:
 
 VERDICT_STATUSES = {"allowed": "allowed", "pending_approval": "pending", "refused": "refused"}
 # A wait the moderator is told about: under a restricted category, or for the
-# administrator to look at (disputed votes, a failed vote, a stale register...).
+# administrator to look at (disputed votes, a failed vote, a stale register...),
+# or a version in force the gates of its plan sent back (`07` §1.2): the
+# verdict of level T still allows it, and neither its queries nor the gates
+# that stopped them are named -- they would tell how near the words came to a
+# refusal (POL-02). The administrator reads the gates in the queue (`hold`).
 WAIT_CATEGORY = "category"
 WAIT_REVIEW = "review"
+WAIT_HELD = "held"
 
 
 def category_card(code: str | None, catalogue: Catalogue = CATALOGUE) -> dict[str, str] | None:
@@ -741,9 +746,14 @@ def moderator_verdict(
     conditions: Sequence[str],
     *,
     decision_id: str | None = None,
+    held: bool = False,
     catalogue: Catalogue = CATALOGUE,
 ) -> dict[str, object] | None:
-    """A verdict as its moderator may read it; `None` for a version never classified."""
+    """A verdict as its moderator may read it; `None` for a version never classified.
+
+    `held` -- the version in force waits for the administrator because the
+    gates of its plan sent it back: its status stays level T's, its wait says why.
+    """
 
     if not outcome:
         return None
@@ -754,6 +764,9 @@ def moderator_verdict(
     wait = None
     if status == "pending":
         wait = WAIT_CATEGORY if card is not None else WAIT_REVIEW
+    elif held and status == "allowed":
+        wait = WAIT_HELD
+        card = None
     return {
         "status": status,
         "category": card,
@@ -769,16 +782,37 @@ def journal_row(row: Mapping[str, object] | None) -> dict[str, object] | None:
     return dict(row) if row is not None else None
 
 
+def hold_view(row: Mapping[str, object] | None) -> dict[str, object] | None:
+    """Why a version in force is back on the administrator's queue (`query_review`): when, and the gates that stopped its queries."""
+
+    if row is None:
+        return None
+    comment = str(row.get("comment") or "")
+    return {
+        "kind": row.get("kind"),
+        "decision_id": row.get("decision_id"),
+        "held_at": row.get("created_at"),
+        "actor": row.get("actor"),
+        "gates": [part.strip() for part in comment.split(",") if part.strip()],
+    }
+
+
 def brief_version_view(
     version: BriefVersion,
     *,
     admin: bool = False,
     admin_comment: str | None = None,
     decision: Mapping[str, object] | None = None,
+    hold: Mapping[str, object] | None = None,
     catalogue: Catalogue = CATALOGUE,
 ) -> dict[str, object]:
-    """One version of a brief: the owner's words and fields, its state and its verdict for whoever reads it."""
+    """One version of a brief: the owner's words and fields, its state and its verdict for whoever reads it.
 
+    `hold` -- the administrator's: the journal's row of the version's return by
+    the gates of its plan (`query_review`), shown while the version waits.
+    """
+
+    held = held_for_review(version, catalogue.version)
     payload: dict[str, object] = {
         "topic_slug": version.topic_slug,
         "level": version.level,
@@ -791,7 +825,9 @@ def brief_version_view(
         # Given under the policy in force: otherwise nothing goes out on it
         # until level T classifies it again (POL-07, I-D4).
         "verdict_current": version.verdict_holds(catalogue.version),
-        "verdict": moderator_verdict(version.verdict, version.primary_code, version.conditions, catalogue=catalogue),
+        "verdict": moderator_verdict(
+            version.verdict, version.primary_code, version.conditions, held=held, catalogue=catalogue
+        ),
         "brief": dict(version.brief),
         # The administrator's comment on a version returned or not approved: written for the moderator.
         "admin_comment": admin_comment,
@@ -809,6 +845,7 @@ def brief_version_view(
             "category": category_card(version.primary_code, catalogue),
         }
         payload["decision"] = journal_row(decision)
+        payload["hold"] = hold_view(hold) if held else None
     return payload
 
 
@@ -960,6 +997,8 @@ def catalog_view(view: CatalogView) -> dict[str, object]:
         "topic_slug": view.topic_slug,
         "state": view.state,
         "allowed": view.allowed,
+        # Not allowed because the gates of its plan sent it to the administrator.
+        "held": view.held,
         "official_only": view.official_only,
         "brief_version": view.brief_version,
         "build": None

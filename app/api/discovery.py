@@ -640,6 +640,9 @@ def admin_discovery_queue(
                     version,
                     admin=True,
                     decision=journal.find_decision(service.db, verdict_id) if verdict_id else None,
+                    # A version in force the gates of its plan sent back (`07` §1.2):
+                    # why it is here, the gates' codes and when -- the administrator's alone.
+                    hold=journal.latest_hold(service.db, version.account_id, version.topic_slug, version.version),
                     catalogue=CATALOGUE,
                 ),
                 "in_force": brief_version_view(in_force, admin=True, catalogue=CATALOGUE) if in_force else None,

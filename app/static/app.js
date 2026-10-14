@@ -5295,6 +5295,7 @@ function fillSecurityFilters() {
     "discovery_switch_set",
     "policy_sync_accepted",
     "topic_input_paused",
+    "topic_held_for_review",
   ];
   const selectedType = securityEventTypeSelect.value;
   const selectedOutcome = securityOutcomeSelect.value;
@@ -8750,7 +8751,9 @@ function briefCardNode(version, fallbackLabel, actions, extraLines) {
   const scope = localizedField(brief, "scope_ru", "scope_en");
   if (scope) card.appendChild(discoveryNode("p", "discovery-item__meta", scope));
   if (version && version.state === "pending_approval") {
-    card.appendChild(discoveryNode("p", "discovery-item__meta", t("topics.statusPendingNote")));
+    // A version in force the gates of its plan sent back (`07` §1.2): why, without the queries or the gates.
+    const held = Boolean(version.verdict && version.verdict.wait === "held");
+    card.appendChild(discoveryNode("p", "discovery-item__meta", t(held ? "topics.heldNote" : "topics.statusPendingNote")));
   }
   if (version && version.state === "stopped") {
     card.appendChild(discoveryNode("p", "discovery-item__meta", t("topics.stoppedNote")));
@@ -8887,7 +8890,8 @@ function renderDiscoveryQueue() {
       });
       head.appendChild(discoveryNode("p", "discovery-item__title", title));
       const category = version.policy && version.policy.category;
-      row.append(head, discoveryNode("p", "discovery-item__meta", category ? briefCategoryLabel(category) : t("adminTopics.whyReview")));
+      const why = version.hold ? t("adminTopics.whyHeld") : category ? briefCategoryLabel(category) : t("adminTopics.whyReview");
+      row.append(head, discoveryNode("p", "discovery-item__meta", why));
     } else {
       const dispute = item.dispute;
       title = t("adminTopics.disputeRow", { owner, id: dispute.refusal_id });
@@ -9365,6 +9369,13 @@ function briefNoteKeys(context) {
 
 function renderBriefVerdict(context) {
   const verdict = context.verdict;
+  if (verdict && verdict.wait === "held") {
+    // Level T allowed the version; the gates of its plan sent it to the administrator.
+    const held = discoveryNode("div", "notice brief-verdict");
+    held.appendChild(discoveryNode("p", "brief-verdict__title", t("topicIntake.reviewTitle")));
+    held.appendChild(discoveryNode("p", "", t("topicIntake.heldText")));
+    return held;
+  }
   if (!verdict || verdict.status !== "pending") return null;
   const box = discoveryNode("div", "notice brief-verdict");
   if (verdict.wait === "category" && verdict.category) {
@@ -9872,8 +9883,16 @@ function renderBriefReview() {
       date: formatPlanStamp(version.created_at), n: version.version,
     })));
     briefReviewBody.appendChild(reviewSection("adminTopics.text", [brief.source_text || ""]));
+    // Sent back by the gates of its plan (`07` §1.2): which gates and when -- the queries are the search journal's.
+    const hold = version.hold || null;
+    const held = hold
+      ? [t("adminTopics.whyHeld"), t("adminTopics.heldGates", {
+        gates: (hold.gates || []).join(", ") || "—", date: formatPlanStamp(hold.held_at),
+      })]
+      : [];
     briefReviewBody.appendChild(reviewSection("adminTopics.why", [
-      category ? `${briefCategoryLabel(category)}: ${briefCategoryReason(category)}` : t("adminTopics.whyReview"),
+      ...held,
+      category ? `${briefCategoryLabel(category)}: ${briefCategoryReason(category)}` : hold ? "" : t("adminTopics.whyReview"),
       decision.comment || "",
       ...voteLines(decision),
       ...dictionaryLines(decision),
@@ -10039,6 +10058,8 @@ const CATALOG_WAIT_NOTES = {
   registers_stale: "registers_stale",
   topic_not_allowed: "topic",
   stale_brief_version: "topic",
+  // The gates of the plan sent the topic to the administrator: no retry before their decision.
+  held_for_review: "held",
   discovery_off: "off",
 };
 const CATALOG_REBUILD_REASONS = [
@@ -10218,7 +10239,8 @@ function catalogSummaryLines(context) {
   if (catalog.state === "none") {
     lines.push([t(catalog.allowed ? "sourceCatalog.noneOff" : "sourceCatalog.noneNotAllowed"), true]);
   } else {
-    if (!catalog.allowed) lines.push([t("sourceCatalog.notAllowed"), true]);
+    if (catalog.held) lines.push([t("sourceCatalog.held"), true]);
+    else if (!catalog.allowed) lines.push([t("sourceCatalog.notAllowed"), true]);
     if (catalog.state === "building") {
       if (!build) lines.push([t("sourceCatalog.stageStarting"), false]);
       else if (build.search === "due" && build.note) lines.push([catalogWaitText(build.note, limits), true]);

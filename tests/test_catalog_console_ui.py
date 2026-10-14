@@ -46,7 +46,9 @@ SECTION_START = "// --- the window of a topic's catalogue of sources (step DS-2.
 
 DYNAMIC_KEYS = (
     *(f"sourceCatalog.state.{state}" for state in (*cat.MEMBER_STATES, *cat.PENDING_STATES, "refused", "unreachable", "rejected", "superseded")),
-    *(f"sourceCatalog.wait.{key}" for key in ("budget", "search_limit", "build_limit", "not_configured", "registers_stale", "topic", "off", "other")),
+    *(f"sourceCatalog.wait.{key}" for key in (
+        "budget", "search_limit", "build_limit", "not_configured", "registers_stale", "topic", "held", "off", "other",
+    )),
     *(f"sourceCatalog.rebuildReason.{reason}" for reason in (
         cat.REBUILD_UNCHANGED, cat.REBUILD_IN_PROGRESS, cat.REBUILD_FIRST_PENDING, cat.REBUILD_LIMIT, cat.REBUILD_NO_PRICE,
         cat.REBUILD_TOPIC_NOT_ALLOWED, cat.REBUILD_OFF, "other",
@@ -333,6 +335,7 @@ def test_the_window_reads_the_words_of_the_catalogue() -> None:
     for note in (
         "budget", "search_limit", "build_limit", "discovery_off", search_client.CODE_NOT_CONFIGURED,
         search_client.CODE_REGISTERS_STALE, search_client.CODE_TOPIC_NOT_ALLOWED, planner.REFUSED_STALE_VERSION,
+        planner.REFUSED_HELD_FOR_REVIEW,
     ):
         assert note in notes, note
     assert _js_set("CATALOG_POLICY_ERRORS") == fetcher.POLICY_REASONS - {fetcher.REASON_TOPIC, fetcher.REASON_REGISTERS_STALE}
