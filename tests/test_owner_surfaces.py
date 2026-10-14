@@ -31,7 +31,7 @@ from app.auth_passwords import hash_password
 from app.moderation_api import build_app
 from app.service import AINewsService
 from app.surface_service import STATE_FAILED, STATE_IDLE, STATE_PUBLISHED, STATE_SCHEDULED
-from app.surfaces.base import PublicationReceipt, RenderedPost
+from app.surfaces.base import CredentialCheck, PublicationReceipt, RenderedPost
 from app.time_utils import utc_now_naive
 
 MODERATOR_PASSWORD = "an-owner-surface-password"
@@ -69,6 +69,33 @@ def publisher(monkeypatch) -> _CountingPublisher:
         lambda kind, *, secrets, config: counting,
     )
     return counting
+
+
+@pytest.fixture()
+def checked_chats(monkeypatch) -> list[str]:
+    """The chats whose credentials were checked: a stand-in answers instead of the provider.
+
+    The real check asks MAX for `/me`; the socket guard refuses that, and a
+    developer's loopback proxy lets it through, so the outcome would differ
+    between CI and the developer's machine.
+    """
+
+    checked: list[str] = []
+
+    class _Answering(_CountingPublisher):
+        def __init__(self, chat_id: str) -> None:
+            super().__init__()
+            self._chat_id = chat_id
+
+        def check(self) -> CredentialCheck:
+            checked.append(self._chat_id)
+            return CredentialCheck(ok=True, detail="ok")
+
+    monkeypatch.setattr(
+        "app.surface_service.build_publisher",
+        lambda kind, *, secrets, config: _Answering(config["chat_id"]),
+    )
+    return checked
 
 
 @pytest.fixture()
@@ -614,7 +641,8 @@ def test_the_tick_arms_the_moderators_channels_once(
 
 
 def test_a_surface_belongs_to_whoever_created_it(
-    surface_settings, surface_service: AINewsService, surfaces, moderator_id: str, sign_in
+    surface_settings, surface_service: AINewsService, surfaces, moderator_id: str, sign_in,
+    checked_chats: list[str],
 ) -> None:
     """A moderator manages their own channels and cannot see anybody else's; the
     shared operations token manages none."""
@@ -657,7 +685,9 @@ def test_a_surface_belongs_to_whoever_created_it(
     assert {item["surface_id"] for item in admin.get("/api/surfaces").json()["surfaces"]} == {
         surfaces["admin_telegram"], surfaces["admin_max"],
     }
-    assert admin.post(f"/api/surfaces/{foreign}/check").status_code in (200, 400, 409)
+    assert admin.post(f"/api/surfaces/{foreign}/check").status_code == 200
+    # Only the owner's check reached the channel; the moderator's 404 asked nobody.
+    assert checked_chats == ["-70123456789012"]
     # A channel carries a credential, so the shared operations token manages none.
     token = TestClient(app)
     assert token.post(

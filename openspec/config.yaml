@@ -155,7 +155,7 @@ context: |
   - moderation_events
   - published_posts
   - weekly_summaries
-  - moderator_accounts
+  - moderator_accounts (учётные записи кабинета; согласие на обработку данных — редакция политики и момент, privacy_consent_version и privacy_consent_at, NULL у созданных до change registration-consent-v1)
   - moderator_sessions
   - moderator_identities
   - security_events

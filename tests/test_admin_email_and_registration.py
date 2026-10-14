@@ -29,6 +29,9 @@ NEW_USER = {
     "login": "new.person",
     "email": "new.person@example.com",
     "password": "a-password-of-their-own",
+    # The consent of the privacy policy (`registration-consent-v1`).
+    "consent": True,
+    "consent_version": "2026-10-01",
 }
 
 

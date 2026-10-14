@@ -18,6 +18,7 @@ from datetime import (
     datetime,
     timedelta,
 )
+from typing import Literal
 
 from fastapi import (
     APIRouter,
@@ -162,6 +163,11 @@ from app.yandex_oauth import (
 # because PBKDF2 is CPU to burn on whatever arrives.
 NEW_PASSWORD_FIELD_LIMIT = 1024
 
+# The edition of `/privacy/` a consent was given to: the date the page carries
+# (`data-consent-version` of the console's box, `data-policy-version` of the
+# policy), as the application form on `/business/` sends it.
+CONSENT_VERSION_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
+
 
 class LoginRequest(BaseModel):
     # `max_length` matters here more than on the other models: this endpoint is
@@ -224,6 +230,12 @@ class RegisterRequest(BaseModel):
     login: str = Field(min_length=3, max_length=64)
     email: str = Field(min_length=3, max_length=320)
     password: str = Field(min_length=1, max_length=NEW_PASSWORD_FIELD_LIMIT)
+    # Section 4 of the privacy policy: consent to processing an account's data
+    # is given when registering (`registration-consent-v1`). Literally true --
+    # an unticked box is a refused registration, not a default -- and refused
+    # by the model, before the throttle, the row and the mail.
+    consent: Literal[True]
+    consent_version: str = Field(pattern=CONSENT_VERSION_PATTERN)
 
 
 class AccessRequest(BaseModel):
@@ -242,6 +254,11 @@ class InviteAcceptRequest(BaseModel):
     challenge_id: str = Field(min_length=1, max_length=64)
     code: str = Field(min_length=1, max_length=16)
     password: str = Field(min_length=1, max_length=NEW_PASSWORD_FIELD_LIMIT)
+    # The administrator typed the invitee's login and address; the invitee
+    # consents on accepting, as a self-registration does. Refused by the
+    # model, so a missing consent spends no attempt of the code.
+    consent: Literal[True]
+    consent_version: str = Field(pattern=CONSENT_VERSION_PATTERN)
 
 
 class UnlinkIdentityRequest(BaseModel):
@@ -1617,6 +1634,13 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             account_id = str(existing["account_id"])
             code_payload: dict[str, object] = {"email": email, "register": True}
             registered_reason: str | None = "restarted"
+            # The restart carries a consent of its own, perhaps to a newer
+            # edition of the policy: the account keeps the latest.
+            service.db.update_account(
+                account_id,
+                privacy_consent_version=payload.consent_version,
+                privacy_consent_at=utc_now_naive().isoformat(),
+            )
         else:
             account_id = new_account_id()
             service.db.insert_account(
@@ -1630,11 +1654,14 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
                 # позволял бы занимать логины и рассылать письма от имени сервиса.
                 status=STATUS_PENDING,
                 created_by="self-registration",
+                privacy_consent_version=payload.consent_version,
+                privacy_consent_at=utc_now_naive().isoformat(),
             )
             code_payload = {"email": email, "register": True}
             registered_reason = None
         # A restart is journaled as a registration too, so it counts toward the
-        # per-address and per-login ceilings above.
+        # per-address and per-login ceilings above. The edition consented to
+        # rides along: the journal keeps the history, the account the latest.
         record_event(
             service.db,
             EVENT_ACCOUNT_REGISTERED,
@@ -1644,6 +1671,7 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             ip=ip,
             user_agent=user_agent,
             reason=registered_reason,
+            payload={"consent_version": payload.consent_version},
         )
         issued = _issue_code(account_id, PURPOSE_EMAIL_VERIFY, email, code_payload, request)
         response.status_code = status.HTTP_202_ACCEPTED
@@ -1807,6 +1835,10 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             # Accepting the invitation proves the address receives mail, which is
             # exactly what verifying it means.
             email_verified_at=utc_now_naive().isoformat(),
+            # And it is where the invitee consents: the same update, so the
+            # account never becomes active without the consent it rests on.
+            privacy_consent_version=payload.consent_version,
+            privacy_consent_at=utc_now_naive().isoformat(),
         )
         ip = _client_ip(request)
         user_agent = _user_agent(request)
@@ -1828,6 +1860,7 @@ def accounts_router(settings: Settings, service: AINewsService, email_sender) ->
             session_id=session_id,
             ip=ip,
             user_agent=user_agent,
+            payload={"consent_version": payload.consent_version},
         )
         _set_session_cookie(response, cookie_value)
         refreshed = service.db.find_account(verified.account_id)
