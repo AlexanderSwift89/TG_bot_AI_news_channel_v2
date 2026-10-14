@@ -576,9 +576,19 @@ def _origin(url: str) -> str | None:
 
 
 def host_matches(host: str, excluded: Iterable[str]) -> bool:
-    """Whether `host` is one of `excluded` or a subdomain of one, as level S compares domains."""
+    """Whether `host` is one of `excluded` or a subdomain of one, as level S compares domains.
 
-    return any(host == other or host.endswith("." + other) for other in excluded)
+    Both read as level S writes them (`host_key`): an internationalised name,
+    a final dot, `www.` or capitals are one site whichever way an address
+    spells them (G-S2, finding N-3).
+    """
+
+    key = host_key(host) or (host or "").strip().strip(".").lower()
+    for other in excluded:
+        site = host_key(other) or (other or "").strip().strip(".").lower()
+        if site and (key == site or key.endswith("." + site)):
+            return True
+    return False
 
 
 def _clip(text: Any, limit: int) -> str | None:

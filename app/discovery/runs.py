@@ -116,7 +116,6 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as day_time
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from app.budget import BudgetExhausted
@@ -140,7 +139,7 @@ from app.discovery.extract import (
     text_language,
     url_date,
 )
-from app.discovery.feeds import POLL_SKIPPED, FeedEntry, FeedPoller, FeedSubscription
+from app.discovery.feeds import POLL_SKIPPED, FeedEntry, FeedPoller, FeedSubscription, host_of
 from app.discovery.fetcher import (
     KIND_PAGE,
     POLICY_REASONS,
@@ -160,6 +159,7 @@ from app.discovery.planner import (
     PlanRefused,
     QueryPlanner,
 )
+from app.discovery.policy.index import host_key
 from app.discovery.search_client import (
     CODE_LATE,
     CODE_TOPIC_NOT_ALLOWED,
@@ -395,10 +395,15 @@ def candidate_id(url: str) -> str:
 
 
 def _host(url: str) -> str:
-    try:
-        return (urlsplit(url).hostname or "").lower()
-    except ValueError:
-        return ""
+    """A candidate's host as level S and the owner's exclusions read it (`host_key`): ASCII, no `www.`, no final dot.
+
+    Raw, `пример.рф` and `excluded.example.` missed an exclusion stored as
+    `xn--e1afmkfd.xn--p1ai` and `excluded.example`, while the fetcher opened
+    the same site (G-S2, finding N-3). `""` for what is no domain -- an IP
+    address, which level S refuses anyway.
+    """
+
+    return host_of(url) or ""
 
 
 def _feed_date(entry: PoolEntry) -> PageDate | None:
@@ -1277,7 +1282,7 @@ class DayRuns:
         return True
 
     def _from_search(self, document: SearchDocument, operation: int, now: datetime) -> PoolEntry | None:
-        host = _host(document.url) or (document.domain or "").lower()
+        host = _host(document.url) or host_key(document.domain or "") or ""
         if not host:
             return None
         snippet = " ".join(document.passages) or document.headline or ""
