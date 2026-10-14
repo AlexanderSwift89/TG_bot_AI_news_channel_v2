@@ -37,7 +37,10 @@ whatever the gates of `08` T2 and plan step 2.3a refuse:
    server that sends its headers a byte at a time is cut at the deadline,
    not at the tenth byte of a ten-second timeout per read.
 8. **Limits**: a page or a sitemap 2 MiB, a feed 10 MiB, counted as the body
-   arrives and once inflated; the head 64 KiB. A body is inflated only by
+   arrives and once inflated, and on the socket itself -- what `http.client`
+   reads on its own, a chunk whose size it takes for `-1` among it, ends at
+   the limit too; the head 64 KiB. A chunk's size is hex digits (RFC 9112),
+   anything else is a broken answer. A body is inflated only by
    its `Content-Encoding` -- gzip or deflate, by `zlib` with a ceiling on
    the output -- and a body that starts with the signature of a compressed
    stream without one is refused, as are `br` and `zstd`: the extractor of
@@ -260,6 +263,17 @@ TITLE_ONLY = "title_only"
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _CHUNK = 64 * 1024
 _BUFFER = 16 * 1024
+# What the body of an answer may take on the wire beyond its limit -- a
+# sixteenth of the limit and this: the framing of a chunked body (a size line
+# and a CRLF a chunk, under a sixteenth of the body while its chunks are 128
+# bytes or more) and what `http.client` reads ahead of the fetcher. The body
+# is counted as it is handed over (`Fetcher._body`); this counts the socket
+# (`_Wire.body_budget`).
+_WIRE_SLACK = 128 * 1024
+# The longest line `http.client` reads (its `_MAXLINE`), a chunk's size line among them.
+_MAX_LINE = 64 * 1024
+# A chunk's size as RFC 9112 §7.1 writes it: hex digits and nothing else.
+_CHUNK_SIZE = re.compile(rb"[0-9A-Fa-f]+")
 # How many gzip members a body may hold: an HTTP body holds one, and each
 # member costs a decompressor of its own (`app.http_client`, the same ceiling).
 _MAX_GZIP_MEMBERS = 16
@@ -698,11 +712,14 @@ class _Trace:
 
 
 class _Wire(io.RawIOBase):
-    """The socket as `http.client` reads it: each read given what is left of the deadline.
+    """The socket as `http.client` reads it: each read given what is left of the deadline and of the bytes.
 
-    While the head is read, `head_budget` counts what it may still take; the
-    reader is told no more than that, so a head past it is refused at its
-    limit, not after.
+    While the head is read, `head_budget` counts what it may still take; then
+    `body_budget` counts what the body may (its limit and `_WIRE_SLACK`). The
+    reader is told no more than that, so an answer past it is refused at its
+    limit, not after -- whatever `http.client` reads on its own: a chunk of
+    `-1` bytes is `fp.read(-1)`, the stream to its end in one call, held in
+    memory before the fetcher counts a byte of it (red team G-S2, N-5).
     """
 
     def __init__(self, sock: Any, clock: Callable[[], float], deadline: float, head_budget: int) -> None:
@@ -711,6 +728,7 @@ class _Wire(io.RawIOBase):
         self._clock = clock
         self._deadline = deadline
         self.head_budget: int | None = head_budget
+        self.body_budget: int | None = None
 
     def readable(self) -> bool:
         return True
@@ -720,10 +738,11 @@ class _Wire(io.RawIOBase):
         if remaining <= 0:
             raise FetchError(REASON_TIMEOUT, gate=GATE_NETWORK)
         view = memoryview(buffer).cast("B")
-        if self.head_budget is not None:
-            if self.head_budget <= 0:
+        budget = self.head_budget if self.head_budget is not None else self.body_budget
+        if budget is not None:
+            if budget <= 0:
                 raise FetchError(REASON_TOO_LARGE, gate=GATE_ANSWER)
-            view = view[: self.head_budget]
+            view = view[:budget]
         self._sock.settimeout(remaining)
         try:
             count = self._sock.recv_into(view)
@@ -735,7 +754,32 @@ class _Wire(io.RawIOBase):
             raise FetchError(REASON_CONNECTION_LOST, gate=GATE_NETWORK) from None
         if self.head_budget is not None:
             self.head_budget -= count
+        elif self.body_budget is not None:
+            self.body_budget -= count
         return count
+
+
+class _Response(http.client.HTTPResponse):
+    """`http.client`'s answer with a chunk's size read as RFC 9112 §7.1 writes it, or a protocol error.
+
+    `http.client` reads the size with `int(line, 16)`, so `-1`, `-001`,
+    `+10`, `0x10` and `1_0` are sizes to it -- and a chunk of `-1` bytes is
+    the whole stream (`_Wire`). Here a size is hex digits, its extensions
+    after `;` ignored as before. The method is the one `http.client` calls for
+    every chunk in CPython 3.11 to 3.14 (`tests/discovery/test_fetcher_chunked.py`
+    checks it is still there); without it, the wire's budget still holds.
+    """
+
+    def _read_next_chunk_size(self) -> int:
+        line = self.fp.readline(_MAX_LINE + 1)
+        if len(line) > _MAX_LINE:
+            raise http.client.LineTooLong("chunk size")
+        size = line.split(b";", 1)[0].rstrip(b"\r\n").strip(b" \t")
+        if not _CHUNK_SIZE.fullmatch(size):
+            # The framing is lost: nothing after this line is the body.
+            self._close_conn()
+            raise ValueError("chunk size")
+        return int(size, 16)
 
 
 class _Shim:
@@ -1308,7 +1352,7 @@ class Fetcher:
     ) -> _Answer:
         sock = self._open(target, addresses, deadline)
         wire = _Wire(sock, self.clock, deadline, self.limits.head_bytes)
-        response = http.client.HTTPResponse(_Shim(io.BufferedReader(wire, _BUFFER)), method="GET")  # type: ignore[arg-type]
+        response = _Response(_Shim(io.BufferedReader(wire, _BUFFER)), method="GET")  # type: ignore[arg-type]
         try:
             try:
                 sock.settimeout(self._remaining(deadline))
@@ -1322,6 +1366,8 @@ class Fetcher:
             except http.client.HTTPException:
                 raise FetchError(REASON_PROTOCOL, gate=GATE_ANSWER) from None
             wire.head_budget = None
+            limit = self.limits.body_bytes(kind)
+            wire.body_budget = limit + limit // 16 + _WIRE_SLACK
             return self._answer(response, kind)
         finally:
             # The answer first: it owns the reader over the socket, and one
