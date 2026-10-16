@@ -697,15 +697,17 @@ def test_a_text_is_kept_compressed_under_its_address_and_day_and_read_back_check
         body = store.conn.execute("SELECT body FROM texts").fetchone()[0]
     assert marker.encode("utf-8") not in body and zlib.decompress(body).decode("utf-8") == result.text
 
-    # Another text of the address the same day takes the row: the reference to the first reads as gone.
+    # Another text of the address the same day is kept beside it: each reference reads its own (G-S2 I-6).
     other = store.put_text(ref.url_sha256, "Другая версия статьи. " * 40, fetched_at=NOW)
     assert other.text_sha256 != ref.text_sha256
-    assert store.read_text(ref.url_sha256, ref.fetched_on, text_sha256=ref.text_sha256) is None
+    assert store.read_text(ref.url_sha256, ref.fetched_on, text_sha256=ref.text_sha256) == result.text
+    assert store.read_text(other.url_sha256, other.fetched_on, text_sha256=other.text_sha256) == "Другая версия статьи. " * 40
     # A row that fails its own size or hash is not trusted.
     with store.lock:
         store.conn.execute("UPDATE texts SET chars = chars + 1")
         store.conn.commit()
-    assert store.read_text(ref.url_sha256, ref.fetched_on) is None
+    assert store.read_text(ref.url_sha256, ref.fetched_on, text_sha256=ref.text_sha256) is None
+    assert store.read_text(other.url_sha256, other.fetched_on) is None
     with store.lock:
         assert store.conn.execute("SELECT COUNT(*) FROM texts").fetchone()[0] == 0
 

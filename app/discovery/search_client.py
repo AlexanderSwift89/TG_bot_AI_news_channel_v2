@@ -212,7 +212,7 @@ from app.discovery.policy.gates import (
     QueryDecision,
     QueryGates,
 )
-from app.discovery.policy.index import load_index
+from app.discovery.policy.index import index_epoch, load_index
 from app.http_client import InsecureAddress, ResponseTooLarge, direct
 from app.time_utils import as_utc_naive, utc_now_naive
 from app.usage_tracking import (
@@ -1133,7 +1133,7 @@ class SearchClient:
             _WORDSTAT: HourlyBudget(WORDSTAT_PER_HOUR, monotonic=monotonic),
         }
         self.breakers = {_WEB: CircuitBreaker(monotonic=monotonic), _WORDSTAT: CircuitBreaker(monotonic=monotonic)}
-        self._gates: tuple[float, QueryGates] | None = None
+        self._gates: tuple[float, int, QueryGates] | None = None
         self._gates_lock = threading.Lock()
         self._canary = Counter()
         self._canary_last = CANARY_NOT_APPLICABLE
@@ -1243,13 +1243,21 @@ class SearchClient:
         return GateDecision(Q1, PASS), tuple(row.conditions)
 
     def _query_gates(self) -> QueryGates:
+        """The gates of the index in force, kept `GATES_TTL_SECONDS` -- and read again at once when the rows changed.
+
+        A publisher refused or a register applied in this process moves
+        `index_epoch` (G-S2, finding A-3): the mark is read before the index,
+        so a change during the read is caught by the next call.
+        """
+
         now = self._monotonic()
+        epoch = index_epoch()
         with self._gates_lock:
-            if self._gates is not None and now - self._gates[0] < GATES_TTL_SECONDS:
-                return self._gates[1]
+            if self._gates is not None and now - self._gates[0] < GATES_TTL_SECONDS and self._gates[1] == epoch:
+                return self._gates[2]
         gates = QueryGates(load_index(self.service.db))
         with self._gates_lock:
-            self._gates = (now, gates)
+            self._gates = (now, epoch, gates)
         return gates
 
     def _screen(

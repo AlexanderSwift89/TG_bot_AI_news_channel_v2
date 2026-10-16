@@ -30,7 +30,13 @@ free pages nor in the WAL.
 and the schema never migrates: a file of another version, or one made
 without `auto_vacuum`, is removed with its `-wal` and `-shm` and made again
 when v2 may make it. What is lost is caches and data of fourteen days at
-most; a day whose pool is gone goes by its owner's fallback.
+most; a day whose pool is gone goes by its owner's fallback. Only a search
+file is ever removed: the file carries the store's mark,
+`PRAGMA application_id = APPLICATION_ID`, from its making, and a file at the
+path without it -- the main database at a mistyped `DISCOVERY_SQLITE_PATH`,
+a backup copy -- is left alone, logged, and the service goes on without a
+store (G-S2, finding A-5). An empty file, a start that stopped before the
+first table, holds nothing to lose and is made again.
 
 **When there is a file.** It is *made* only while `DISCOVERY_ENABLED=true`; a
 file that is already there is *opened* whatever the switch says, because the
@@ -58,7 +64,7 @@ import json
 import logging
 import sqlite3
 import zlib
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -72,7 +78,10 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 logger = logging.getLogger(__name__)
 
-STORE_VERSION = 1
+STORE_VERSION = 3
+# The search file's mark, the 32-bit number at offset 68 of an SQLite header
+# (`PRAGMA application_id`): «AIND». A file without it is not this store's to remove.
+APPLICATION_ID = 0x41494E44
 MEMORY = ":memory:"
 
 # How long each kind of row lives (plan §2.3). The texts' clock is the
@@ -97,6 +106,12 @@ TEXT_MAX_CHARS = 200_000
 _UTF8_MAX = 4
 # The most a cached feed inflates to: fifty entries are a few hundred kilobytes.
 _FEED_CACHE_BYTES = 8 * 1024 * 1024
+
+# How much of the file a scan reads under one hold of its lock (`drop_site`):
+# rows of the candidates, the log and `robots.txt` -- and cached feeds, each
+# up to `_FEED_CACHE_BYTES` once inflated, which is done with the lock free.
+SCAN_ROWS = 500
+SCAN_FEEDS = 16
 
 # The states of a run, in the main database, under which its pool may be read.
 POOL_STATES = ("ready", "partial")
@@ -138,7 +153,10 @@ CREATE INDEX IF NOT EXISTS idx_candidates_created ON candidates(created_at);
 
 -- The full text of a page, compressed with zlib (plan §2.3, R-D7): shared by
 -- every owner whose run fetched the page that day, keyed by the hash of the
--- address and the day of the fetch -- neither says whose brief asked.
+-- address, the day of the fetch and the hash of the text -- none says whose
+-- brief asked. Another text of the same address that day -- a counter, an
+-- «updated» line -- is a row of its own: one owner's fetch never takes away
+-- the text another owner's candidate refers to (version 2, G-S2 I-6).
 -- `chars` and `text_sha256` check what is read back (`99` §8). `keep_until` is
 -- the decision on the last draft that refers to the text plus 72 hours; the
 -- text goes then, and seven days after `fetched_at` in any case.
@@ -150,7 +168,7 @@ CREATE TABLE IF NOT EXISTS texts (
   text_sha256 TEXT NOT NULL,
   fetched_at TEXT NOT NULL,
   keep_until TEXT,
-  PRIMARY KEY(url_sha256, fetched_on)
+  PRIMARY KEY(url_sha256, fetched_on, text_sha256)
 );
 CREATE INDEX IF NOT EXISTS idx_texts_fetched ON texts(fetched_at);
 CREATE INDEX IF NOT EXISTS idx_texts_keep ON texts(keep_until);
@@ -222,7 +240,10 @@ CREATE INDEX IF NOT EXISTS idx_robots_cache_expires ON robots_cache(expires_at);
 -- of feeds, `robots.txt` and the probes of a catalogue, which the journal of
 -- the main database (`discovery_queries`, the evidence of searches and page
 -- loads) does not take. A page a gate dropped (Q6) leaves its hash and the
--- reason and no address. `reason` is a code. Kept 14 days.
+-- reason and no address. `reason` is a code. `final_url` -- where a page's
+-- fetch ended when a redirect took it elsewhere, `canonical` -- the address
+-- the page names as its own: a publisher's refusal finds by them the text of
+-- a page asked by another address (version 3, G-S2 I-2). Kept 14 days.
 CREATE TABLE IF NOT EXISTS fetch_log (
   id INTEGER PRIMARY KEY,
   created_at TEXT NOT NULL,
@@ -235,7 +256,9 @@ CREATE TABLE IF NOT EXISTS fetch_log (
   reason TEXT,
   http_status INTEGER,
   bytes INTEGER,
-  elapsed_ms INTEGER
+  elapsed_ms INTEGER,
+  final_url TEXT,
+  canonical TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_fetch_log_created ON fetch_log(created_at);
 """
@@ -352,12 +375,21 @@ def _connect(target: str, *, uri: bool = False) -> sqlite3.Connection:
     return conn
 
 
-def _current(conn: sqlite3.Connection) -> bool:
-    """Whether the file is one this code made: its version, and the vacuum it was made with."""
+def _ours(conn: sqlite3.Connection) -> bool:
+    """Whether the file is a search file at all: its mark -- or no table in it, nothing to lose."""
 
+    if conn.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID:
+        return True
+    return conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()[0] == 0
+
+
+def _current(conn: sqlite3.Connection) -> bool:
+    """Whether the file is one this code made: its mark, its version, and the vacuum it was made with."""
+
+    mark = conn.execute("PRAGMA application_id").fetchone()[0]
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     vacuum = conn.execute("PRAGMA auto_vacuum").fetchone()[0]
-    return version == STORE_VERSION and vacuum == 2
+    return mark == APPLICATION_ID and version == STORE_VERSION and vacuum == 2
 
 
 def _make(conn: sqlite3.Connection, *, memory: bool) -> None:
@@ -366,6 +398,7 @@ def _make(conn: sqlite3.Connection, *, memory: bool) -> None:
     if not memory:
         conn.execute("PRAGMA journal_mode = WAL")
     conn.executescript(SCHEMA)
+    conn.execute(f"PRAGMA application_id = {APPLICATION_ID}")
     conn.execute(f"PRAGMA user_version = {STORE_VERSION}")
     conn.commit()
 
@@ -410,8 +443,16 @@ class DiscoveryStore:
                 conn = _connect(file.absolute().as_uri() + "?mode=rw", uri=True)
                 if _current(conn):
                     return cls(conn, path)
+                ours = _ours(conn)
                 conn.close()
                 conn = None
+                if not ours:
+                    logger.error(
+                        "discovery store: %s is not a search file (no mark of the store); it is left alone and the "
+                        "service goes on without it -- check DISCOVERY_SQLITE_PATH (deployment guide §11.4)",
+                        file.name,
+                    )
+                    return None
                 _remove(file)
                 logger.warning(
                     "discovery store: %s was not of version %s with incremental vacuum; removed", file.name, STORE_VERSION
@@ -555,13 +596,24 @@ class DiscoveryStore:
     def drop_candidate(self, run_id: str, candidate_id: str) -> int:
         """One candidate out of its run -- its page was refused by a gate of the policy on the way; committed. How many."""
 
+        return self.drop_candidates(run_id, (candidate_id,))
+
+    def drop_candidates(self, run_id: str, candidate_ids: Sequence[str]) -> int:
+        """Candidates out of their run in one transaction -- a site the owner excluded, a page refused. How many."""
+
+        if not candidate_ids:
+            return 0
         with self.lock:
-            dropped = int(
-                self._conn.execute(
-                    "DELETE FROM candidates WHERE run_id = ? AND candidate_id = ?", (run_id, candidate_id)
-                ).rowcount
-                or 0
-            )
+            dropped = 0
+            for start in range(0, len(candidate_ids), 500):
+                chunk = list(candidate_ids[start : start + 500])
+                marks = ", ".join("?" for _ in chunk)
+                dropped += int(
+                    self._conn.execute(
+                        f"DELETE FROM candidates WHERE run_id = ? AND candidate_id IN ({marks})", (run_id, *chunk)
+                    ).rowcount
+                    or 0
+                )
             self._conn.commit()
         return dropped
 
@@ -612,11 +664,11 @@ class DiscoveryStore:
     def put_text(self, url_sha256: str, text: str, *, fetched_at: datetime) -> TextRef:
         """Keep the full text of an address for the day of its fetch; committed. Its reference.
 
-        One row per address and day, shared by every owner whose run met the
-        address that day -- neither key says whose brief asked. The same text
-        again changes nothing, its seven days included; another text of the
-        same address that day takes the row, and a reference to the one
-        before then reads as gone.
+        One row per address, day and text, shared by every owner whose run
+        met the address that day -- no key says whose brief asked. The same
+        text again changes nothing, its seven days included; another text of
+        the same address that day is kept beside it, so a reference to either
+        reads back what it referred to.
         """
 
         if len(text) > TEXT_MAX_CHARS:
@@ -629,10 +681,7 @@ class DiscoveryStore:
                 """
                 INSERT INTO texts(url_sha256, fetched_on, body, chars, text_sha256, fetched_at, keep_until)
                 VALUES(?, ?, ?, ?, ?, ?, NULL)
-                ON CONFLICT(url_sha256, fetched_on) DO UPDATE SET
-                  body = excluded.body, chars = excluded.chars, text_sha256 = excluded.text_sha256,
-                  fetched_at = excluded.fetched_at
-                WHERE texts.text_sha256 != excluded.text_sha256
+                ON CONFLICT(url_sha256, fetched_on, text_sha256) DO NOTHING
                 """,
                 (ref.url_sha256, ref.fetched_on, body, ref.chars, ref.text_sha256, fetched_at.isoformat()),
             )
@@ -640,19 +689,21 @@ class DiscoveryStore:
         return ref
 
     def read_text(self, url_sha256: str, fetched_on: str, *, text_sha256: str | None = None) -> str | None:
-        """The text kept under the key, checked against its size and hash -- and against `text_sha256` if given.
+        """The text kept under the key -- the one of `text_sha256`, else the latest of the day -- checked.
 
-        `None` when there is none, when it is another text than the one
-        referred to, or when it does not read back as it was written: a row
-        that fails its own size or hash is not trusted and is dropped.
+        `None` when there is none, or when it does not read back as it was
+        written: a row that fails its own size or hash is not trusted and is
+        dropped.
         """
 
+        query = "SELECT body, chars, text_sha256 FROM texts WHERE url_sha256 = ? AND fetched_on = ?"
+        params: tuple[str, ...] = (url_sha256, fetched_on)
+        if text_sha256 is not None:
+            query += " AND text_sha256 = ?"
+            params += (text_sha256,)
         with self.lock:
-            row = self._conn.execute(
-                "SELECT body, chars, text_sha256 FROM texts WHERE url_sha256 = ? AND fetched_on = ?",
-                (url_sha256, fetched_on),
-            ).fetchone()
-        if row is None or (text_sha256 is not None and row["text_sha256"] != text_sha256):
+            row = self._conn.execute(query + " ORDER BY fetched_at DESC LIMIT 1", params).fetchone()
+        if row is None:
             return None
         text = _inflate_text(bytes(row["body"]), int(row["chars"]))
         if text is None or len(text) != row["chars"] or text_digest(text) != row["text_sha256"]:
@@ -669,25 +720,29 @@ class DiscoveryStore:
     def hold_texts(self, refs: Iterable[TextRef | tuple[str, str]], *, decided_at: datetime) -> int:
         """The desk's decision on a draft that refers to these texts: each is kept until it plus 72 hours.
 
-        Never shortened: the clock of a text is the decision on the *last*
-        draft that refers to it (R-D7). Seven days from the fetch still end it
-        whatever is held (`purge`). How many rows moved.
+        A `TextRef` holds the text it names; a pair of an address and a day,
+        every text of that address that day. Never shortened: the clock of a
+        text is the decision on the *last* draft that refers to it (R-D7).
+        Seven days from the fetch still end it whatever is held (`purge`). How
+        many rows moved.
         """
 
         until = (decided_at + TEXT_HOLD).isoformat()
-        keys = [(ref.url_sha256, ref.fetched_on) if isinstance(ref, TextRef) else tuple(ref) for ref in refs]
+        moved = 0
         with self.lock:
-            moved = sum(
-                int(
+            for ref in refs:
+                if isinstance(ref, TextRef):
+                    where = "url_sha256 = ? AND fetched_on = ? AND text_sha256 = ?"
+                    key: tuple[str, ...] = (ref.url_sha256, ref.fetched_on, ref.text_sha256)
+                else:
+                    where, key = "url_sha256 = ? AND fetched_on = ?", tuple(ref)
+                moved += int(
                     self._conn.execute(
-                        "UPDATE texts SET keep_until = ? WHERE url_sha256 = ? AND fetched_on = ? "
-                        "AND (keep_until IS NULL OR keep_until < ?)",
-                        (until, url_sha256, fetched_on, until),
+                        f"UPDATE texts SET keep_until = ? WHERE {where} AND (keep_until IS NULL OR keep_until < ?)",
+                        (until, *key, until),
                     ).rowcount
                     or 0
                 )
-                for url_sha256, fetched_on in keys
-            )
             self._conn.commit()
         return moved
 
@@ -709,53 +764,84 @@ class DiscoveryStore:
         caller writes). The space is given back at once, the log included.
         """
 
+        return self.drop_materials((url_sha256,))
+
+    def drop_materials(self, digests: Sequence[str]) -> dict[str, int]:
+        """`drop_material` for several addresses in one transaction -- a feed's, one hold of the lock. Rows by table."""
+
+        values = sorted(set(digests))
         with self.lock:
             counts = {
-                "texts": int(self._conn.execute("DELETE FROM texts WHERE url_sha256 = ?", (url_sha256,)).rowcount or 0),
-                "candidates": int(
-                    self._conn.execute("DELETE FROM candidates WHERE url_sha256 = ?", (url_sha256,)).rowcount or 0
-                ),
-                "fetch_log": int(
-                    self._conn.execute(
-                        "UPDATE fetch_log SET url = NULL WHERE url_sha256 = ? AND url IS NOT NULL", (url_sha256,)
-                    ).rowcount
-                    or 0
-                ),
+                "texts": self._each("DELETE FROM texts WHERE url_sha256 IN ({})", values),
+                "candidates": self._each("DELETE FROM candidates WHERE url_sha256 IN ({})", values),
+                "fetch_log": self._each(_FORGET_ADDRESSES, values),
             }
             self._conn.commit()
             if any(counts.values()):
                 self._give_back()
         return counts
 
-    def drop_site(self, matches: Callable[[str], bool]) -> dict[str, int]:
+    def drop_site(self, matches: Callable[[str], bool], *, dry_run: bool = False) -> dict[str, int]:
         """A publisher's refusal (R-D7 item 8, `/bot`): nothing of its site is kept. Rows by table.
 
         `matches` says whether an address is the site's
         (`app/discovery/publishers.py`). A text is keyed by the hash of an
         address, never by its site, so the site's are found by the addresses
         this file knows: the candidates, the log, the entries of the cached
-        feeds and the texts they kept. The candidates of every run go; a cached
+        feeds and the texts they kept. A page is the site's by the address it
+        was asked by, by where its fetch ended -- a tracker's or a shortener's
+        redirect -- or by the canonical address it names, in the log and in
+        its candidate's features alike; a candidate whose address the log saw
+        land on the site goes with it (G-S2, finding I-2). The candidates of
+        every run go; a cached
         feed goes whole when an entry of it is the site's or when it is the
         site's own (its polls are in the log) -- the next poll reads it again
         through today's level S; the site's `robots.txt` goes. What stays is
         what a page level S refused leaves: the hash in `fetch_log` (gate Q6).
         The space is given back at once, the log included.
+
+        The file is read a portion at a time (`_portions`) and matched -- the
+        cached feeds inflated -- with the lock released, and only the deletes
+        hold it, in one transaction: a refusal never holds the file for the
+        whole scan while the job's fetches and the owners' reads wait (G-S2,
+        finding A-9). A row written between the scan and the deletes is the
+        job's second drop's (`DiscoveryJob.request_site_drop`). `dry_run`
+        counts what would go and changes nothing.
         """
 
-        with self.lock:
-            candidates = [
-                (int(row["id"]), str(row["url_sha256"]))
-                for row in self._conn.execute("SELECT id, url, url_sha256 FROM candidates").fetchall()
-                if matches(str(row["url"]))
-            ]
-            logged = {
+        logged: set[str] = set()
+        for rows in self._portions(
+            "SELECT id, url_sha256, url, final_url, canonical FROM fetch_log WHERE url IS NOT NULL AND id > ? ORDER BY id LIMIT ?",
+            -1,
+            "id",
+        ):
+            logged.update(
                 str(row["url_sha256"])
-                for row in self._conn.execute("SELECT DISTINCT url_sha256, url FROM fetch_log WHERE url IS NOT NULL").fetchall()
-                if matches(str(row["url"]))
-            }
-            texts = {digest for _id, digest in candidates} | logged
-            feeds: set[str] = set()
-            for row in self._conn.execute("SELECT url_sha256, body FROM feed_cache WHERE body IS NOT NULL").fetchall():
+                for row in rows
+                if any(isinstance(address, str) and matches(address) for address in (row["url"], row["final_url"], row["canonical"]))
+            )
+        candidates: list[int] = []
+        texts: set[str] = set(logged)
+        for rows in self._portions(
+            "SELECT id, url, url_sha256, features_json FROM candidates WHERE id > ? ORDER BY id LIMIT ?", -1, "id"
+        ):
+            for row in rows:
+                features = _features(row["features_json"])
+                addresses = (row["url"], features.get("final_url"), features.get("canonical"))
+                if str(row["url_sha256"]) in logged or any(isinstance(address, str) and matches(address) for address in addresses):
+                    candidates.append(int(row["id"]))
+                    texts.add(str(row["url_sha256"]))
+                    kept = features.get("text")
+                    if isinstance(kept, list) and kept and isinstance(kept[0], str):
+                        texts.add(kept[0])
+        feeds: set[str] = set()
+        for rows in self._portions(
+            "SELECT url_sha256, body FROM feed_cache WHERE body IS NOT NULL AND url_sha256 > ? ORDER BY url_sha256 LIMIT ?",
+            "",
+            "url_sha256",
+            size=SCAN_FEEDS,
+        ):
+            for row in rows:
                 held = _inflate_json(bytes(row["body"]))
                 entries = held.get("entries") if isinstance(held, dict) else None
                 hits = [
@@ -770,22 +856,48 @@ class DiscoveryStore:
                     kept = entry.get("text")
                     if isinstance(kept, list) and kept and isinstance(kept[0], str):
                         texts.add(kept[0])
-            origins = [
-                str(row["origin"])
-                for row in self._conn.execute("SELECT origin FROM robots_cache").fetchall()
-                if matches(str(row["origin"]) + "/")
-            ]
+        origins: list[str] = []
+        for rows in self._portions("SELECT origin FROM robots_cache WHERE origin > ? ORDER BY origin LIMIT ?", "", "origin"):
+            origins.extend(str(row["origin"]) for row in rows if matches(str(row["origin"]) + "/"))
+        if dry_run:
+            with self.lock:
+                return {
+                    "texts": self._tally("SELECT COUNT(*) FROM texts WHERE url_sha256 IN ({})", sorted(texts)),
+                    "candidates": self._tally("SELECT COUNT(*) FROM candidates WHERE id IN ({})", candidates),
+                    "feed_cache": self._tally("SELECT COUNT(*) FROM feed_cache WHERE url_sha256 IN ({})", sorted(feeds | logged)),
+                    "robots_cache": self._tally("SELECT COUNT(*) FROM robots_cache WHERE origin IN ({})", origins),
+                    "fetch_log": self._tally(_COUNT_ADDRESSES, sorted(logged)),
+                }
+        with self.lock:
             counts = {
                 "texts": self._each("DELETE FROM texts WHERE url_sha256 IN ({})", sorted(texts)),
-                "candidates": self._each("DELETE FROM candidates WHERE id IN ({})", [row_id for row_id, _digest in candidates]),
+                "candidates": self._each("DELETE FROM candidates WHERE id IN ({})", candidates),
                 "feed_cache": self._each("DELETE FROM feed_cache WHERE url_sha256 IN ({})", sorted(feeds | logged)),
                 "robots_cache": self._each("DELETE FROM robots_cache WHERE origin IN ({})", origins),
-                "fetch_log": self._each("UPDATE fetch_log SET url = NULL WHERE url IS NOT NULL AND url_sha256 IN ({})", sorted(logged)),
+                "fetch_log": self._each(_FORGET_ADDRESSES, sorted(logged)),
             }
             self._conn.commit()
             if any(counts.values()):
                 self._give_back()
         return counts
+
+    def _portions(self, sql: str, start: Any, key: str, *, size: int | None = None) -> Iterator[list[sqlite3.Row]]:
+        """The rows of a keyset query (`... WHERE <key> > ? ORDER BY <key> LIMIT ?`), `size` at a time (`SCAN_ROWS`).
+
+        The lock is taken for each portion alone: what the caller does with a
+        portion -- match it, inflate it -- runs with the file free.
+        """
+
+        size = size or SCAN_ROWS
+        after = start
+        while True:
+            with self.lock:
+                rows = self._conn.execute(sql, (after, size)).fetchall()
+            if rows:
+                yield rows
+            if len(rows) < size:
+                return
+            after = rows[-1][key]
 
     def _each(self, sql: str, values: Sequence[Any]) -> int:
         """Under the lock: `sql` over `values`, a few hundred at a time (the limit of SQLite's parameters). Rows touched."""
@@ -795,6 +907,15 @@ class DiscoveryStore:
             chunk = values[start : start + 500]
             touched += int(self._conn.execute(sql.format(", ".join("?" for _ in chunk)), tuple(chunk)).rowcount or 0)
         return touched
+
+    def _tally(self, sql: str, values: Sequence[Any]) -> int:
+        """Under the lock: the count of a `SELECT COUNT(*)` over `values`, a few hundred at a time."""
+
+        counted = 0
+        for start in range(0, len(values), 500):
+            chunk = values[start : start + 500]
+            counted += int(self._conn.execute(sql.format(", ".join("?" for _ in chunk)), tuple(chunk)).fetchone()[0])
+        return counted
 
     # --- the feeds (step 2.5) ---------------------------------------------------------------
 
@@ -913,6 +1034,27 @@ class DiscoveryStore:
             )
             self._conn.commit()
 
+    def note_page(
+        self, url_sha256: str, run_id: str | None, *, final_url: str | None = None, canonical: str | None = None
+    ) -> None:
+        """Where a page's fetch ended and the address it names as its own, in its rows of the log; committed.
+
+        Beside the address it was asked by: a publisher's refusal finds the
+        text of a page reached through a redirect, or a copy of its article
+        under another address, by them (`drop_site`; G-S2, finding I-2). Rows
+        that keep no address -- a page a gate refused -- get none.
+        """
+
+        if not final_url and not canonical:
+            return
+        with self.lock:
+            self._conn.execute(
+                "UPDATE fetch_log SET final_url = COALESCE(?, final_url), canonical = COALESCE(?, canonical) "
+                "WHERE kind = 'page' AND url_sha256 = ? AND run_id IS ? AND url IS NOT NULL",
+                (final_url, canonical, url_sha256, run_id),
+            )
+            self._conn.commit()
+
     # --- retention -----------------------------------------------------------------------
 
     def purge(self, now: datetime | None = None) -> dict[str, int]:
@@ -946,6 +1088,24 @@ class DiscoveryStore:
         # Both run to completion only when their rows are read.
         self._conn.execute("PRAGMA incremental_vacuum").fetchall()
         self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+
+
+# A row of the log forgets every address it holds and keeps the hash of the
+# one it was asked by: what a page level S refused leaves (gate Q6).
+_FORGET_ADDRESSES = (
+    "UPDATE fetch_log SET url = NULL, final_url = NULL, canonical = NULL WHERE url IS NOT NULL AND url_sha256 IN ({})"
+)
+_COUNT_ADDRESSES = "SELECT COUNT(*) FROM fetch_log WHERE url IS NOT NULL AND url_sha256 IN ({})"
+
+
+def _features(text: Any) -> dict[str, Any]:
+    """A candidate's features as stored; `{}` for what does not read."""
+
+    try:
+        value = json.loads(text or "{}")
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 def _inflate_json(body: bytes) -> Any:

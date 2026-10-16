@@ -328,7 +328,10 @@ class CatalogRebuildRequest(BaseModel):
 
 
 class PublisherRefusalRequest(BaseModel):
-    """A publisher's refusal (`/bot`): a site, or a section of it, and the administrator's note -- the letter it came by."""
+    """A publisher's refusal (`/bot`): a site, or a section of it, and the letter it came by -- its sender and date or
+    its number (`note`, required: a refusal is for every owner and only an edit of the database takes it back).
+    `dry_run` -- what it would drop, counted, nothing changed (G-S2, finding I-4)."""
 
     address: str = Field(min_length=1, max_length=CATALOG_ADDRESS_MAX_CHARS)
-    note: str | None = Field(default=None, max_length=1000)
+    note: str = Field(min_length=1, max_length=1000)
+    dry_run: bool = False

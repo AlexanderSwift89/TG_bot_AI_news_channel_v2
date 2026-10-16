@@ -1021,6 +1021,12 @@ class Extractor:
                 self.store.drop_texts(digest)
         elif extraction.status == STATUS_TEXT and self.store is not None and extraction.text:
             extraction = replace(extraction, text_ref=self.store.put_text(digest, extraction.text, fetched_at=self.now()))
+        if extraction.status != STATUS_DROPPED and self.store is not None:
+            # The text is kept under the address asked; where the fetch ended and
+            # the page's canonical go beside it in the log, so a publisher's
+            # refusal finds a page reached by a redirect (G-S2, finding I-2).
+            landed = job.result.final_url if job.result.final_url and job.result.final_url != job.result.url else None
+            self.store.note_page(digest, job.scope.run_id, final_url=landed, canonical=extraction.canonical)
         if extraction.material is not None:
             self._journal(job.scope, digest, extraction.material)
         return extraction

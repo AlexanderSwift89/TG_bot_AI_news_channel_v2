@@ -61,7 +61,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, Path, Query, Request, status
 from fastapi.responses import JSONResponse
 
 from app.api.auth import AuthContext, admin_auth, client_ip, user_agent
@@ -143,6 +143,13 @@ CODE_BRIEF_INVALID = "brief_invalid"
 # refusal_pause.py`); the answer says until when, so the window can say it.
 CODE_INPUT_PAUSED = "topic_input_paused"
 COMMENT_REQUIRED_DETAIL = "a comment is required to reject or return a topic"
+# The largest key SQLite keeps, a signed 64-bit INTEGER. A number past it in a
+# path or a query reached the driver as an `OverflowError` -- a 500, not the
+# answer of a row that is not there (G-S2, finding I-5): every integer key of
+# these routes is bounded, and anything outside is a malformed request (422),
+# answered after the route's gate like every other. Each route has a `Path` of
+# its own: FastAPI writes the parameter's name into the object it is given.
+ROW_ID_MAX = 2**63 - 1
 
 router = APIRouter()
 
@@ -497,8 +504,8 @@ def discovery_catalog_add_source(
 @router.post("/api/moderation/discovery/catalog/{topic_slug}/sources/{source_id}/reject")
 def discovery_catalog_reject_source(
     topic_slug: str,
-    source_id: int,
     request: Request,
+    source_id: int = Path(ge=1, le=ROW_ID_MAX),
     scope: OwnerScope = Depends(SIGNED_SCOPE),
     available: None = Depends(discovery_available),
     service: AINewsService = Depends(get_service),
@@ -553,8 +560,8 @@ def discovery_catalog_exclude_site(
 @router.delete("/api/moderation/discovery/catalog/{topic_slug}/excluded/{source_id}")
 def discovery_catalog_restore_site(
     topic_slug: str,
-    source_id: int,
     request: Request,
+    source_id: int = Path(ge=1, le=ROW_ID_MAX),
     scope: OwnerScope = Depends(SIGNED_SCOPE),
     available: None = Depends(discovery_available),
     service: AINewsService = Depends(get_service),
@@ -669,9 +676,9 @@ def admin_discovery_queue(
 def admin_decide_brief(
     account_id: str,
     topic_slug: str,
-    version: int,
     payload: BriefDecisionRequest,
     request: Request,
+    version: int = Path(ge=1, le=ROW_ID_MAX),
     auth: AuthContext = Depends(admin_auth),
     available: None = Depends(discovery_available),
     service: AINewsService = Depends(get_service),
@@ -854,7 +861,7 @@ def admin_policy_decisions(
     account: str | None = Query(default=None, max_length=64),
     topic: str | None = Query(default=None, max_length=64),
     kind: str | None = Query(default=None, max_length=32),
-    before: int | None = Query(default=None, ge=1),
+    before: int | None = Query(default=None, ge=1, le=ROW_ID_MAX),
     limit: int = Query(default=50, ge=1, le=200),
 ) -> dict[str, object]:
     """The journal of decisions on topics, whole: votes, `rationale_admin`, dictionary hits, the input kept 90 days."""
@@ -872,7 +879,7 @@ def admin_policy_registers(
     service: AINewsService = Depends(get_service),
     settings: Settings = Depends(get_settings),
     register: str | None = Query(default=None, max_length=40),
-    before: int | None = Query(default=None, ge=1),
+    before: int | None = Query(default=None, ge=1, le=ROW_ID_MAX),
     limit: int = Query(default=50, ge=1, le=200),
 ) -> dict[str, object]:
     """The registers: on or off, fresh or stale (I-D11), their synchronisations newest first."""
@@ -894,8 +901,8 @@ def admin_policy_registers(
 
 @router.post("/api/admin/discovery/registers/runs/{run_id}/accept")
 def admin_accept_register_run(
-    run_id: int,
     request: Request,
+    run_id: int = Path(ge=1, le=ROW_ID_MAX),
     auth: AuthContext = Depends(admin_auth),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
@@ -936,12 +943,26 @@ def admin_refuse_publisher(
     auth: AuthContext = Depends(admin_auth),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
-    """A publisher's refusal (`/bot`): the site into the manual register, and at once out of the search file and the catalogues."""
+    """A publisher's refusal (`/bot`): the site into the manual register, and at once out of the search file and the catalogues.
+
+    `dry_run` answers what it would drop and changes nothing: no row, no event.
+    """
 
     try:
-        refusal = publishers.refuse_publisher(service, payload.address, actor=auth.audit_actor, note=payload.note)
+        refusal = publishers.refuse_publisher(
+            service, payload.address, actor=auth.audit_actor, note=payload.note, dry_run=payload.dry_run
+        )
     except ValueError as exc:
         raise moderation_error(str(exc)) from exc
+    if refusal.dry_run:
+        return {
+            "address": refusal.address,
+            "kind": refusal.kind,
+            "already": refusal.already,
+            "dropped": dict(refusal.dropped),
+            "sources_refused": refusal.sources,
+            "dry_run": True,
+        }
     _journal(
         service,
         request,
@@ -962,6 +983,7 @@ def admin_refuse_publisher(
         "already": refusal.already,
         "dropped": dict(refusal.dropped),
         "sources_refused": refusal.sources,
+        "dry_run": False,
     }
 
 
@@ -972,7 +994,7 @@ def admin_discovery_queries(
     account: str | None = Query(default=None, max_length=64),
     channel: str | None = Query(default=None, max_length=32),
     outcome: str | None = Query(default=None, max_length=32),
-    before: int | None = Query(default=None, ge=1),
+    before: int | None = Query(default=None, ge=1, le=ROW_ID_MAX),
     limit: int = Query(default=50, ge=1, le=200),
 ) -> dict[str, object]:
     """The journal of queries -- the GNews of v1 today, the search of v2 from wave 2 -- whole, query text included."""

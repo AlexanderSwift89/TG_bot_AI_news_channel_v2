@@ -479,13 +479,28 @@ def _platform_refusal(service: AINewsService, now: datetime | None) -> tuple[str
     return None
 
 
-def ensure_platform_cap(service: AINewsService, *, now: datetime | None = None) -> None:
-    """Refuse a step the platform is about to pay for when its ceiling of the day is reached, or unmeasurable."""
+# What the refusal says to an owner whose step the platform pays for. The
+# sums are the platform's spend of the day on everybody's shadows and briefs
+# and the operator's ceiling -- nobody's own cost but the platform's (G-S2,
+# finding I-3) -- so they go to the log, and the answer says only that the
+# ceiling is reached; the administrator, the platform itself, is told the sums.
+PLATFORM_LIMIT_DETAIL = "platform limit reached: the platform's day of search is spent"
+
+
+def ensure_platform_cap(service: AINewsService, *, now: datetime | None = None, asker: str | None = None) -> None:
+    """Refuse a step the platform is about to pay for when its ceiling of the day is reached, or unmeasurable.
+
+    `asker` -- whose material the step is for: the sums are in the refusal
+    only when it is the platform's own; anybody else's refusal is
+    `PLATFORM_LIMIT_DETAIL` (a missing dollar rate names no sum and stays as it is).
+    """
 
     refusal = _platform_refusal(service, now)
     if refusal is not None:
-        logger.warning("discovery: a step the platform pays for did not start (%s)", refusal[0])
-        raise PlatformLimitReached(refusal[1])
+        code, reason = refusal
+        logger.warning("discovery: a step the platform pays for did not start (%s): %s", code, reason)
+        own = asker is not None and asker == service.admin_account_id
+        raise PlatformLimitReached(reason if own or code == CAP_FX_MISSING else PLATFORM_LIMIT_DETAIL)
 
 
 def check_run_caps(

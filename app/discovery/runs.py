@@ -116,7 +116,6 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as day_time
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from app.budget import BudgetExhausted
@@ -140,7 +139,7 @@ from app.discovery.extract import (
     text_language,
     url_date,
 )
-from app.discovery.feeds import POLL_SKIPPED, FeedEntry, FeedPoller, FeedSubscription
+from app.discovery.feeds import POLL_SKIPPED, FeedEntry, FeedPoller, FeedSubscription, host_of
 from app.discovery.fetcher import (
     KIND_PAGE,
     POLICY_REASONS,
@@ -160,6 +159,8 @@ from app.discovery.planner import (
     PlanRefused,
     QueryPlanner,
 )
+from app.discovery.policy.index import PolicyIndex, host_key, load_index
+from app.discovery.policy.source_level import admit_url
 from app.discovery.search_client import (
     CODE_LATE,
     CODE_TOPIC_NOT_ALLOWED,
@@ -175,6 +176,7 @@ from app.usage_tracking import usage_owner, usage_scope
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from app.discovery.catalog import CatalogDesk
+    from app.discovery.store import DiscoveryStore
     from app.service import AINewsService
 
 logger = logging.getLogger(__name__)
@@ -395,10 +397,26 @@ def candidate_id(url: str) -> str:
 
 
 def _host(url: str) -> str:
-    try:
-        return (urlsplit(url).hostname or "").lower()
-    except ValueError:
-        return ""
+    """A candidate's host as level S and the owner's exclusions read it (`host_key`): ASCII, no `www.`, no final dot.
+
+    Raw, `пример.рф` and `excluded.example.` missed an exclusion stored as
+    `xn--e1afmkfd.xn--p1ai` and `excluded.example`, while the fetcher opened
+    the same site (G-S2, finding N-3). `""` for what is no domain -- an IP
+    address, which level S refuses anyway.
+    """
+
+    return host_of(url) or ""
+
+
+def _addresses(entry: PoolEntry) -> list[str]:
+    """Every address a candidate stands for: its own, and where its fetch ended -- a redirect -- or its page's canonical."""
+
+    found = [entry.url]
+    for name in ("final_url", "canonical"):
+        value = entry.features.get(name)
+        if isinstance(value, str) and value and value not in found:
+            found.append(value)
+    return found
 
 
 def _feed_date(entry: PoolEntry) -> PageDate | None:
@@ -658,6 +676,24 @@ class DayRuns:
 
         return permit
 
+    def _niche_permit(self, run: DayRun) -> Callable[[], str | None]:
+        """The run's answer for a source of the niche: the run's own, and the niche's brief allowed out (I-D4, P-4).
+
+        `CatalogDesk.members` leaves a niche that may not go out outside the
+        run; asked again before every request, a niche stopped while a feed
+        is read gets no request either.
+        """
+
+        permit = self._permit(run)
+
+        def niche() -> str | None:
+            reason = permit()
+            if reason is None and not self.catalog.niche_allowed(run.account_id):
+                return CODE_TOPIC_NOT_ALLOWED
+            return reason
+
+        return niche
+
     def _stale(self) -> tuple[str, ...]:
         return tuple(self.service.register_freshness.stale())
 
@@ -839,7 +875,11 @@ class DayRuns:
             if self.search_client.close(operation, reason=CODE_LATE):
                 unread += 1
         operations = self._operations(run)
-        entries = store.candidates(run.run_id, run.account_id)
+        # What the owner excluded meanwhile -- or what the approval condition
+        # does not admit (G-S2, finding A-4) -- and what level S refuses by
+        # today's registers, a publisher refused mid-run among it (A-3), is not
+        # cut into the pool.
+        entries = self._kept(run, store, store.candidates(run.run_id, run.account_id), index=load_index(self.db))
         pending = [entry for entry in entries if entry.text_status == TEXT_PENDING]
         settled = [replace(entry, text_status=TEXT_NOT_FETCHED) if entry.text_status == TEXT_PENDING else entry for entry in entries]
         pool = provisional_rank(settled)
@@ -1143,15 +1183,19 @@ class DayRuns:
     def _members(self, run: DayRun) -> list[CatalogSource]:
         return self.catalog.members(run.account_id, run.topic_slug)
 
-    @staticmethod
-    def _reads_feed(run: DayRun, source: CatalogSource) -> bool:
+    def _reads_feed(self, run: DayRun, source: CatalogSource, admits: Callable[[str], bool] | None = None) -> bool:
         """Whether the run reads the source by its feed: a feed of the catalogue, while the mix reads feeds.
 
         A news sitemap is not read so: the run reads the entries of feeds, and
-        a sitemap's are wave 3's -- until then its site is searched.
+        a sitemap's are wave 3's -- until then its site is searched. Nor is a
+        feed that lives on a site the owner excluded or, under
+        `official_sources_only`, on a site that is not official (G-S2,
+        finding N-10): its source is searched with `site:` instead.
         """
 
-        return run.feeds and source.state in (STATE_ACTIVE, STATE_FAILING) and bool(source.feed_url) and source.feed_kind != FEED_KIND_SITEMAP
+        if not (run.feeds and source.state in (STATE_ACTIVE, STATE_FAILING) and source.feed_url and source.feed_kind != FEED_KIND_SITEMAP):
+            return False
+        return (admits or self._admits(run))(_host(source.feed_url))
 
     def _site_domains(self, run: DayRun) -> list[str] | None:
         """The catalogue's sites a `site:` query may name -- those the run does not read by a feed; `None` before a catalogue."""
@@ -1159,9 +1203,10 @@ class DayRuns:
         members = self._members(run)
         if not members:
             return None
+        admits = self._admits(run)
         domains = []
         for source in members:
-            if self._reads_feed(run, source):
+            if self._reads_feed(run, source, admits):
                 continue
             domain = normalize_domain(source.host)
             if domain and domain not in domains:
@@ -1277,7 +1322,7 @@ class DayRuns:
         return True
 
     def _from_search(self, document: SearchDocument, operation: int, now: datetime) -> PoolEntry | None:
-        host = _host(document.url) or (document.domain or "").lower()
+        host = _host(document.url) or host_key(document.domain or "") or ""
         if not host:
             return None
         snippet = " ".join(document.passages) or document.headline or ""
@@ -1307,6 +1352,12 @@ class DayRuns:
         the niche, and -- under the approval condition `official_sources_only` -- an official site the brief names
         (`07` §1.4: the rest is dropped before its page is loaded)."""
 
+        admits = self._admits(run)
+        return [entry for entry in entries if admits(entry.host)]
+
+    def _admits(self, run: DayRun) -> Callable[[str], bool]:
+        """The question `_admitted` asks of a host, read once: for a candidate, a page a redirect reached, a feed's site."""
+
         excluded = self.catalog.excluded_hosts(run.account_id, run.topic_slug)
         basis = self.service.briefs.query_basis(run.account_id, run.topic_slug)
         official: frozenset[str] | None = None
@@ -1318,11 +1369,59 @@ class DayRuns:
                 for host in (normalize_domain(example.get("domain")),)
                 if host
             )
-        return [
-            entry
-            for entry in entries
-            if not host_matches(entry.host, excluded) and (official is None or host_matches(entry.host, official))
-        ]
+
+        def admits(host: str) -> bool:
+            return not host_matches(host, excluded) and (official is None or host_matches(host, official))
+
+        return admits
+
+    def _kept(
+        self, run: DayRun, store: DiscoveryStore, entries: Sequence[PoolEntry], *, index: PolicyIndex | None = None
+    ) -> list[PoolEntry]:
+        """The run's candidates it may still keep (`_admitted`, and level S by `index`); the others leave the search file now.
+
+        An exclusion of the owner's or the approval condition is asked again
+        of what the run already has: before a page is fetched and at the cutoff,
+        not only of what it is about to add (G-S2, finding A-4). At the cutoff
+        level S is asked too, by the registers read then, of the address and
+        of where its fetch ended: a candidate a gate of a minute before let in
+        does not reach the pool (A-3).
+        """
+
+        admitted = self._admitted(run, entries)
+        if index is not None:
+            admitted = [entry for entry in admitted if not any(admit_url(url, index).blocks for url in _addresses(entry))]
+        keep = {entry.candidate_id for entry in admitted}
+        store.drop_candidates(run.run_id, [entry.candidate_id for entry in entries if entry.candidate_id not in keep])
+        return admitted
+
+    def drop_excluded_site(self, owner: str, topic_slug: str | None, host: str) -> int:
+        """«Исключить сайт» reaches the runs under way: their candidates of the site leave now. How many.
+
+        The owner's active runs of the topic -- of every topic when the site
+        was excluded from the niche (`topic_slug` None) -- lose the site's
+        candidates at once, their leads with them: nothing of the site is
+        fetched or kept for the topic from the moment it is excluded (Б13; G-S2,
+        finding A-4). The main database is read first and released, then the
+        search file.
+        """
+
+        states = ", ".join("?" for _ in ACTIVE_STATES)
+        query = f"SELECT run_id FROM discovery_runs WHERE account_id = ? AND state IN ({states})"
+        params: list[Any] = [owner, *ACTIVE_STATES]
+        if topic_slug is not None:
+            query += " AND topic_slug = ?"
+            params.append(topic_slug)
+        with self.db.lock:
+            run_ids = [str(row["run_id"]) for row in self.db.conn.execute(query, tuple(params)).fetchall()]
+        store = self.service.discovery_store
+        if store is None:
+            return 0
+        dropped = 0
+        for run_id in run_ids:
+            doomed = [entry.candidate_id for entry in store.candidates(run_id, owner) if host_matches(entry.host, (host,))]
+            dropped += store.drop_candidates(run_id, doomed)
+        return dropped
 
     def _add(self, run: DayRun, entries: Sequence[PoolEntry], now: datetime) -> int:
         """New candidates of the run, up to `MAX_CANDIDATES`; the ones it has stay as they are. How many new."""
@@ -1342,6 +1441,7 @@ class DayRuns:
         """The run's feeds through the shared cache: their entries of the last 72 hours as candidates."""
 
         members = self._members(run)
+        admits = self._admits(run)
         subscriptions = [
             FeedSubscription(
                 url=source.feed_url,
@@ -1349,10 +1449,10 @@ class DayRuns:
                     account_id=run.account_id, purpose=PURPOSE_RUN, channel=CHANNEL_FEED, topic_slug=run.topic_slug,
                     brief_version=run.brief_version, run_id=run.run_id,
                 ),
-                permit=self._permit(run),
+                permit=self._niche_permit(run) if source.niche else self._permit(run),
             )
             for source in members
-            if self._reads_feed(run, source) and source.feed_url
+            if self._reads_feed(run, source, admits) and source.feed_url
         ]
         if not subscriptions:
             self._feeds_due[run.run_id] = now + FEED_POLL_EVERY
@@ -1360,6 +1460,9 @@ class DayRuns:
         polls = poller.poll(subscriptions, until=until)
         entries: list[PoolEntry] = []
         for order, poll in enumerate(polls):
+            if poll.final_url is not None and not admits(_host(poll.final_url)):
+                # The feed's request ended on a site the owner excluded, or an unofficial one (N-10).
+                continue
             for position, entry in enumerate(poll.entries):
                 candidate = self._from_feed(entry, order, position, now)
                 if candidate is not None:
@@ -1383,7 +1486,9 @@ class DayRuns:
         lead = entry.summary
         status = TEXT_PENDING
         features: dict[str, Any] = {"feed": feed, "position": position}
-        if entry.text is not None:
+        if entry.text is not None and entry.own:
+            # Only a feed's own site's full text stands for its page; another
+            # site's page is fetched (G-S2, finding I-8).
             store = self.service.discovery_store
             text = store.read_text(entry.text.url_sha256, entry.text.fetched_on, text_sha256=entry.text.text_sha256) if store else None
             if text:
@@ -1419,7 +1524,13 @@ class DayRuns:
         pending = pending[:PAGES_PER_SLICE]
         if not pending:
             return False
+        admitted = self._kept(run, store, pending)
+        if not admitted:
+            # Only candidates the run may no longer keep, gone now: the next slice takes the next ones.
+            return True
+        pending = admitted
         permit = self._permit(run)
+        admits = self._admits(run)
         jobs: list[tuple[PoolEntry, PageJob]] = []
         settled: list[PoolEntry] = []
         dropped: list[str] = []
@@ -1448,11 +1559,18 @@ class DayRuns:
                     settled.append(replace(entry, text_status=STATUS_NO_TEXT, features={**entry.features, "reason": error.reason}))
                 continue
             used[entry.channel] += 1
+            landed = result.final_url or result.url
+            if landed != entry.url and not admits(_host(landed)):
+                # A redirect took the page to a site the owner excluded, or an
+                # unofficial one under `official_sources_only`: refused as level
+                # S would refuse it, nothing of the page kept (G-S2, finding N-10).
+                dropped.append(entry.candidate_id)
+                continue
             jobs.append((entry, PageJob(result, scope, title=entry.title, snippet=entry.lead, feed_date=_feed_date(entry))))
         if jobs:
             extractions = extractor.extract([job for _entry, job in jobs], until=deadline)
-            for (entry, _job), extraction in zip(jobs, extractions, strict=True):
-                updated = self._extracted(entry, extraction)
+            for (entry, job), extraction in zip(jobs, extractions, strict=True):
+                updated = self._extracted(entry, extraction, landed=job.result.final_url)
                 if updated is None:
                     report["dropped"] += 1
                 elif extraction.status == STATUS_DEFERRED:
@@ -1473,14 +1591,21 @@ class DayRuns:
         report["pages"] += fetched
         return fetched > 0 and not stop
 
-    def _extracted(self, entry: PoolEntry, extraction: Extraction) -> PoolEntry | None:
-        """The candidate after its page: `None` when gate Q8 dropped it -- the extractor took it from the file already."""
+    def _extracted(self, entry: PoolEntry, extraction: Extraction, *, landed: str | None = None) -> PoolEntry | None:
+        """The candidate after its page: `None` when gate Q8 dropped it -- the extractor took it from the file already.
+
+        `landed` -- where the fetch ended: kept as `final_url` when a redirect
+        took the page elsewhere, beside its canonical, so a publisher's
+        refusal and the cutoff find the page by them (G-S2, findings I-2, A-3).
+        """
 
         if extraction.status == STATUS_DROPPED:
             return None
         if extraction.status == STATUS_DEFERRED:
             return entry
         features = dict(entry.features)
+        if landed and landed != entry.url:
+            features["final_url"] = landed
         if extraction.text_ref is not None:
             features["text"] = _ref_json(extraction.text_ref)
         if extraction.reason:

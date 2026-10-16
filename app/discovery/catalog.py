@@ -576,9 +576,19 @@ def _origin(url: str) -> str | None:
 
 
 def host_matches(host: str, excluded: Iterable[str]) -> bool:
-    """Whether `host` is one of `excluded` or a subdomain of one, as level S compares domains."""
+    """Whether `host` is one of `excluded` or a subdomain of one, as level S compares domains.
 
-    return any(host == other or host.endswith("." + other) for other in excluded)
+    Both read as level S writes them (`host_key`): an internationalised name,
+    a final dot, `www.` or capitals are one site whichever way an address
+    spells them (G-S2, finding N-3).
+    """
+
+    key = host_key(host) or (host or "").strip().strip(".").lower()
+    for other in excluded:
+        site = host_key(other) or (other or "").strip().strip(".").lower()
+        if site and (key == site or key.endswith("." + site)):
+            return True
+    return False
 
 
 def _clip(text: Any, limit: int) -> str | None:
@@ -1082,16 +1092,26 @@ class CatalogDesk:
         """The catalogue a topic's run reads (step 2.9): its own sources and the niche's, an excluded site never.
 
         A feed for those `active`, `site:` for the rest; one row an address,
-        the topic's before the niche's.
+        the topic's before the niche's. The niche's sources only while the
+        niche's own brief may go out (gate Q1): a niche stopped by POL-07 or
+        waiting for the administrator feeds no topic -- no feed of it is
+        polled, no `site:` names its sites (I-D4; G-S2, finding P-4). Its
+        exclusions hold whatever its state: they only take away.
         """
 
         excluded = self.excluded_hosts(owner, slug)
+        slugs = self._slugs(slug) if slug == NICHE_SLUG or self.niche_allowed(owner) else (slug,)
         found: dict[str, CatalogSource] = {}
-        for source in self.rows(owner, self._slugs(slug), kind=KIND_CATALOG):
+        for source in self.rows(owner, slugs, kind=KIND_CATALOG):
             if source.state in MEMBER_STATES and not host_matches(source.host, excluded):
                 if source.url not in found or found[source.url].niche:
                     found[source.url] = source
         return list(found.values())
+
+    def niche_allowed(self, owner: str) -> bool:
+        """Whether the owner's niche may go out now (gate Q1, I-D4): its sources feed its topics only then."""
+
+        return self.service.briefs.query_basis(owner, NICHE_SLUG) is not None
 
     def build_record(self, owner: str, slug: str) -> BuildRecord | None:
         with self.db.lock:
@@ -1310,6 +1330,10 @@ class CatalogDesk:
             except Exception:
                 self.db.conn.rollback()
                 raise
+        # The runs under way lose the site's candidates now, not at their next
+        # step: a page of it is never fetched and never cut into a pool after
+        # the owner excluded it (G-S2, finding A-4).
+        self.service.runs.drop_excluded_site(owner, None if niche else slug, host)
         return CatalogSource.from_row(row), left
 
     def _leave_for_exclusion(self, owner: str, scope: str, host: str, stamp: str, actor: str) -> int:
@@ -1499,10 +1523,14 @@ class CatalogDesk:
         self._seed(owner, slug, basis, now=now, rebuild=True)
         with self.db.lock:
             marks = ", ".join("?" for _ in CHECKED_STATES)
+            # The row's moment moves with it, as every owner's action moves it:
+            # a step that read the row before has its write refused
+            # (`_write`) instead of putting its own next check over this
+            # «now» (G-S2, finding A-6).
             self.db.conn.execute(
-                f"UPDATE owner_sources SET next_check_at = ?, brief_version = ? WHERE account_id = ? AND topic_slug = ? "
-                f"AND kind = ? AND state IN ({marks})",
-                (now.isoformat(), basis.version, owner, slug, KIND_CATALOG, *CHECKED_STATES),
+                f"UPDATE owner_sources SET next_check_at = ?, brief_version = ?, updated_at = ?, updated_by = ? "
+                f"WHERE account_id = ? AND topic_slug = ? AND kind = ? AND state IN ({marks})",
+                (now.isoformat(), basis.version, now.isoformat(), actor, owner, slug, KIND_CATALOG, *CHECKED_STATES),
             )
             self.db.conn.commit()
         if official:
@@ -2056,6 +2084,15 @@ class CatalogDesk:
             return self._refuse(source, ERROR_SITE_EXCLUDED)
         if "official_sources_only" in basis.conditions and not _official(source.host, basis):
             return self._refuse(source, ERROR_NOT_OFFICIAL)
+        if source.feed_url and source.state in (STATE_PROBING, STATE_ACTIVE, STATE_FAILING):
+            feed_host = host_key(urlsplit(source.feed_url).hostname or "") or ""
+            if host_matches(feed_host, self.excluded_hosts(owner, slug)) or (
+                "official_sources_only" in basis.conditions and not _official(feed_host, basis)
+            ):
+                # The feed lives on a site the owner excluded, or an unofficial
+                # one: never asked; the source's own site is looked at for
+                # another (G-S2, finding N-10).
+                return self._next_guess(source)
         scope = FetchScope(
             account_id=owner,
             purpose=journal.PURPOSE_CATALOG,
@@ -2209,10 +2246,10 @@ class CatalogDesk:
         except FeedError:
             return None
         store = self.service.discovery_store
-        if store is not None:
-            # Gate Q8 at once (`07` §5.3), as the poller does: what was kept of such a material goes.
-            for digest in parsed.materials:
-                store.drop_material(digest)
+        if store is not None and parsed.materials:
+            # Gate Q8 at once (`07` §5.3), as the poller does: what was kept of
+            # such a material of the feed's own site goes (G-S2 I-7).
+            store.drop_materials(parsed.materials)
         dates = [item.entry.published.at for item in parsed.entries if item.entry.published is not None]
         return max(dates) if dates else None
 

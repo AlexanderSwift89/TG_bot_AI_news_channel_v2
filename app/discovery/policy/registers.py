@@ -56,7 +56,7 @@ from typing import TYPE_CHECKING
 
 from app.discovery.policy.catalogue import CATALOGUE, Catalogue
 from app.discovery.policy.freshness import SUCCESS_STATUSES
-from app.discovery.policy.index import ENTITY_PERSON, ENTITY_TITLE, name_key
+from app.discovery.policy.index import ENTITY_PERSON, ENTITY_TITLE, index_changed, name_key
 from app.email_sender import OutgoingEmail
 from app.time_utils import as_utc_naive, utc_now_naive
 
@@ -577,6 +577,8 @@ def apply_snapshot(
                 accepted_run=accepted.run_id if accepted is not None else None,
             )
             db.conn.commit()
+            # A kept index -- the search client's gates -- reads the new rows at once (G-S2 A-3).
+            index_changed()
             return result
         except Exception:
             db.conn.rollback()

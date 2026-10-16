@@ -21,8 +21,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.config import Settings
+from app.db import lock_state
 from app.discovery import catalog as cat
 from app.discovery import publishers
+from app.discovery import store as store_module
 from app.discovery.policy.index import load_index
 from app.discovery.policy.source_level import admit_url
 from app.discovery.store import PoolEntry, url_digest
@@ -34,6 +36,7 @@ NOW = datetime(2026, 10, 13, 6, 0, 0)
 SITE = "refusing.example.test"
 OTHER = "keeping.example.test"
 TEXT = " ".join(f"Предложение {number} статьи издателя." for number in range(80))
+LETTER = "Письмо издателя от 12.10.2026"
 
 
 @pytest.fixture()
@@ -77,7 +80,7 @@ def test_the_site_enters_the_manual_register_and_level_s_refuses_it(service: AIN
         assert (decision.blocks, decision.refs) == (True, ("manual",)), url
     assert not admit_url(f"https://{OTHER}/news/1", index).blocks
     # Entered again: the same row, nothing changed.
-    again = publishers.refuse_publisher(service, SITE, actor="admin:other")
+    again = publishers.refuse_publisher(service, SITE, actor="admin:other", note=LETTER)
     assert again.already is True
     assert service.db.conn.execute("SELECT added_by FROM policy_denylist WHERE register = 'manual'").fetchone()[0] == "admin:test"
 
@@ -105,7 +108,7 @@ def test_the_search_file_forgets_the_site_and_only_it(service: AINewsService) ->
     store.put_robots(f"https://{SITE}", http_status=200, body="User-agent: *\nAllow: /\n", fetched_at=NOW, expires_at=NOW + timedelta(days=1))
     store.put_robots(f"https://{OTHER}", http_status=200, body="User-agent: *\nAllow: /\n", fetched_at=NOW, expires_at=NOW + timedelta(days=1))
 
-    refusal = publishers.refuse_publisher(service, SITE, actor="admin:test")
+    refusal = publishers.refuse_publisher(service, SITE, actor="admin:test", note=LETTER)
 
     assert refusal.dropped == {"texts": 3, "candidates": 2, "feed_cache": 1, "robots_cache": 1, "fetch_log": 2}
     for digest in (mine, sub, entry_text.url_sha256):
@@ -124,7 +127,7 @@ def test_a_url_prefix_takes_a_section_alone(service: AINewsService) -> None:
     near = _keep(service, f"https://{OTHER}/blogroll/1", run="run-2")
     elsewhere = _keep(service, f"https://{OTHER}/news/1", run="run-3")
 
-    refusal = publishers.refuse_publisher(service, f"{OTHER}/Blog/", actor="admin:test")
+    refusal = publishers.refuse_publisher(service, f"{OTHER}/Blog/", actor="admin:test", note=LETTER)
 
     assert (refusal.address, refusal.kind) == (f"{OTHER}/blog", "url_prefix")
     assert [_count(service, "SELECT COUNT(*) FROM texts WHERE url_sha256 = ?", digest) for digest in (section, near, elsewhere)] == [0, 1, 1]
@@ -132,7 +135,7 @@ def test_a_url_prefix_takes_a_section_alone(service: AINewsService) -> None:
     assert admit_url(f"https://{OTHER}/blog/post-2", index).blocks
     assert not admit_url(f"https://{OTHER}/blogroll/2", index).blocks
     with pytest.raises(cat.CatalogError, match="catalog address must be"):
-        publishers.refuse_publisher(service, "http://10.0.0.1/", actor="admin:test")
+        publishers.refuse_publisher(service, "http://10.0.0.1/", actor="admin:test", note=LETTER)
 
 
 def test_every_catalogue_lets_the_site_go(service: AINewsService) -> None:
@@ -151,7 +154,7 @@ def test_every_catalogue_lets_the_site_go(service: AINewsService) -> None:
             )
     service.db.conn.commit()
 
-    refusal = publishers.refuse_publisher(service, SITE, actor="admin:test", now=NOW)
+    refusal = publishers.refuse_publisher(service, SITE, actor="admin:test", note=LETTER, now=NOW)
 
     assert refusal.sources == 4
     rows = service.db.conn.execute("SELECT host, state, error FROM owner_sources ORDER BY id").fetchall()
@@ -162,8 +165,54 @@ def test_every_catalogue_lets_the_site_go(service: AINewsService) -> None:
     ] * 2
 
 
+def test_a_refusal_reads_the_file_a_portion_at_a_time_and_never_matches_under_its_lock(
+    service: AINewsService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """G-S2, finding A-9: the refusal held the search file's lock over a scan of every candidate, every row of
+    the log and every cached feed inflated -- the job's fetches and the owners' reads waited. The scan reads a
+    portion at a time; matching and inflating run with the lock free, and only the deletes hold it."""
+
+    store = _store(service)
+    monkeypatch.setattr(store_module, "SCAN_ROWS", 2)
+    monkeypatch.setattr(store_module, "SCAN_FEEDS", 1)
+    mine = [_keep(service, f"https://{SITE}/news/{number}", run=f"run-{number}") for number in range(5)]
+    theirs = [_keep(service, f"https://{OTHER}/news/{number}", run=f"other-{number}") for number in range(3)]
+    for number in range(3):
+        store.put_feed(
+            url_digest(f"https://feeds{number}.example.test/rss"), etag=None, last_modified=None, title="Лента",
+            entries=[{"url": f"https://{SITE if number == 1 else OTHER}/feed/{number}", "title": "Запись"}],
+            body_sha256=str(number) * 64, http_status=200, polled_at=NOW,
+        )
+    held: list[int] = []
+    _value, _kind, site = publishers.site_matcher(SITE)
+    inflate = store_module._inflate_json
+
+    def watched_match(url: str) -> bool:
+        held.append(getattr(lock_state, "store_holds", 0))
+        return site(url)
+
+    def watched_inflate(body: bytes):
+        held.append(getattr(lock_state, "store_holds", 0))
+        return inflate(body)
+
+    monkeypatch.setattr(store_module, "_inflate_json", watched_inflate)
+
+    # Asked first as a dry run: the counts, and nothing changes.
+    preview = store.drop_site(watched_match, dry_run=True)
+    assert preview == {"texts": 5, "candidates": 5, "feed_cache": 1, "robots_cache": 0, "fetch_log": 5}
+    assert _count(service, "SELECT COUNT(*) FROM candidates") == 8
+
+    dropped = store.drop_site(watched_match)
+
+    assert dropped == {"texts": 5, "candidates": 5, "feed_cache": 1, "robots_cache": 0, "fetch_log": 5}
+    assert held and set(held) == {0}
+    assert all(_count(service, "SELECT COUNT(*) FROM texts WHERE url_sha256 = ?", digest) == 0 for digest in mine)
+    assert all(_count(service, "SELECT COUNT(*) FROM texts WHERE url_sha256 = ?", digest) == 1 for digest in theirs)
+    assert _count(service, "SELECT COUNT(*) FROM candidates") == 3 and _count(service, "SELECT COUNT(*) FROM feed_cache") == 2
+
+
 def test_the_job_drops_the_site_again_at_its_next_turn(service: AINewsService) -> None:
-    publishers.refuse_publisher(service, SITE, actor="admin:test")
+    publishers.refuse_publisher(service, SITE, actor="admin:test", note=LETTER)
     # A pass that started before the refusal, with yesterday's index, kept a text meanwhile.
     late = _keep(service, f"https://{SITE}/late/1", run="run-9")
 
@@ -205,10 +254,10 @@ def clients(settings: Settings, sign_in) -> SimpleNamespace:
 def test_the_route_is_the_administrators_and_works_with_search_switched_off(clients: SimpleNamespace) -> None:
     """A publisher's refusal is the policy's: it holds before v2 is switched on, as the registers do."""
 
-    assert clients.anonymous.post(ROUTE, json={"address": SITE}).status_code == 401
-    assert clients.moderator.post(ROUTE, json={"address": SITE}).status_code == 403
-    assert clients.anonymous.post(ROUTE, json={"address": SITE}, headers=clients.token).status_code in (401, 403)
-    invalid = clients.admin.post(ROUTE, json={"address": "not a site"})
+    assert clients.anonymous.post(ROUTE, json={"address": SITE, "note": LETTER}).status_code == 401
+    assert clients.moderator.post(ROUTE, json={"address": SITE, "note": LETTER}).status_code == 403
+    assert clients.anonymous.post(ROUTE, json={"address": SITE, "note": LETTER}, headers=clients.token).status_code in (401, 403)
+    invalid = clients.admin.post(ROUTE, json={"address": "not a site", "note": LETTER})
     assert (invalid.status_code, invalid.json()["code"]) == (422, "catalog_address_invalid")
     assert clients.service.db.conn.execute("SELECT COUNT(*) FROM policy_denylist").fetchone()[0] == 0
 
