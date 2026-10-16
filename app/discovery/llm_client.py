@@ -25,10 +25,16 @@ DeepSeek also thinking off and `user_id`, the sha256 of the owner's account
 id -- DeepSeek's documented field for telling users apart, never a login or a
 mail. Alice gets no user field: none is documented for it.
 
-The transport is `app.http_client.direct` (step DS-1.3b): no proxy from the
-environment whatever it says (gate Q5 of the policy), a verified certificate
-without a second try, https only. A test or the lab hands its own in its
-place. Each answer is read up to `MAX_ANSWER_BYTES`.
+The transport is `app.http_client`'s `DirectTransport` (step DS-1.3b): no proxy
+from the environment whatever it says (gate Q5 of the policy), a verified
+certificate without a second try, https only -- made with `whole_call=True`:
+`CHAT_COMPLETION_TIMEOUT_SECONDS` is the deadline of the whole call, not of
+each read of its socket (G-S2 F-1). DeepSeek holds a request it cannot serve
+yet open up to ten minutes with empty lines, each of which would start a
+socket's timeout again, and the planner asks twice; on the thread that also
+cuts every owner's run a call may not take longer than its 40 seconds. A test
+or the lab hands its own transport in its place. Each answer is read up to
+`MAX_ANSWER_BYTES`.
 """
 
 from __future__ import annotations
@@ -47,7 +53,7 @@ from app.content_generation import (
     uses_standard_sampling,
 )
 from app.discovery.paid import require_billing
-from app.http_client import direct, short_error
+from app.http_client import DirectTransport, short_error
 from app.usage_tracking import UsageRecord, chat_usage_record, error_code, new_call_id, stamp_scope
 
 logger = logging.getLogger(__name__)
@@ -61,6 +67,10 @@ PROVIDER_YANDEX = "yandexai"
 # megabyte is a ceiling no honest answer reaches.
 MAX_ANSWER_BYTES = 256 * 1024
 
+# The transport of every call of this client unless one is handed in: its
+# timeout is the deadline of the whole call (see the docstring).
+TRANSPORT = DirectTransport(whole_call=True)
+
 ERROR_NOT_CONFIGURED = "not_configured"
 ERROR_TRANSPORT = "transport"
 ERROR_NOT_JSON = "not_json"
@@ -69,7 +79,7 @@ ERROR_FILTERED = "content_filter"
 
 
 class PostBytes(Protocol):
-    """Send `data` to `url` and return the answer's body, read up to `max_bytes`: `direct.post_bytes`'s shape."""
+    """Send `data` to `url` and return the answer's body, read up to `max_bytes`: `DirectTransport.post_bytes`'s shape."""
 
     def __call__(self, url: str, data: bytes, *, max_bytes: int, timeout: float, headers: dict[str, str]) -> bytes: ...
 
@@ -120,7 +130,7 @@ class DiscoveryChat:
         self.settings = settings
         # Named for the transports of `app/http_client.py`, so the AST test of
         # the paid modules sees `self.post_bytes(...)` for what it is.
-        self.post_bytes: PostBytes = post_bytes or direct.post_bytes
+        self.post_bytes: PostBytes = post_bytes or TRANSPORT.post_bytes
         self._sink = record_usage
 
     @property

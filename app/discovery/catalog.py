@@ -29,17 +29,30 @@ person's official examples alone and nothing is searched (`07` §1.4): the
 condition is executed by code at level S, so a search would only buy refusals.
 
 The first build of a topic starts once its brief may go out (gate Q1) and the
-owner's effective mode is not `off`. A rebuild is the owner's: only when the
-brief's sources, geography, languages or breadth changed since the build, with
-its price confirmed (R-D21). Every build that searches takes one of the two
-builds a topic has a day (`catalog_rebuild`, R-D21) -- the first one too: the
-limit is there because a build costs money, and the first one costs the same.
+owner's effective mode is not `off`: the brief's examples are seeded and
+checked at once -- that costs nothing --, and its search starts by itself when
+the platform pays (the shadow) but waits for the owner to confirm its price
+when the owner pays (`live`; decision R-D48, the price as transparent as can
+be). A rebuild is the owner's: only when the brief's sources, geography,
+languages or breadth changed since the build, with its price confirmed (R-D21).
+The price is an upper bound, as the window says «до N ₽» (`rebuild_price`): the
+largest plan, its Wordstat and the model's two calls, each at the dearest of
+the rates in force from now on. A build never spends past its confirmed price
+-- a rise waits for a new confirmation --, and its plan's model is paid for
+once: a later process plans it by the templates. Every build that searches
+takes one of the two builds a topic has a day (`catalog_rebuild`, R-D21) -- the
+first one too: the limit is there because a build costs money, and the first
+one costs the same.
 A build searches through the owner's 150 requests a day (`search`, R-D21), and
 its payer is the owner's effective mode's when it is submitted (plan §2.6):
 the platform in the shadow, the owner in `live`; the month of the payer and,
 for the platform, its ceiling of the day are checked first (`discovery_billing`
 with the budget). The cost of a build is not a run's: its own owner kind,
-outside a run's ceiling, inside the platform's (R-D26, `V2_OWNER_KINDS`).
+outside a run's ceiling, inside the platform's (R-D26, `V2_OWNER_KINDS`). A
+build's search is marked `sending` in its record before anything of it is
+paid for, as a run marks its batch (I-D9): a process stopped in the middle
+leaves a build the next one takes as sent with the operations it finds, and
+nothing of it leaves again.
 
 **The path of a candidate** -- one fetch a step, its progress kept in the row
 (`state`, `feed_url`, `feed_kind`, `failures`, `next_check_at`), so a turn of
@@ -112,7 +125,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_CEILING, Decimal
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin, urlsplit
@@ -151,7 +164,7 @@ from app.discovery.fetcher import (
 )
 from app.discovery.paid import discovery_billing
 from app.discovery.planner import MAX_SIZE as PLAN_MAX_QUERIES
-from app.discovery.planner import PLAN_MAX_TOKENS, WORDSTAT_PER_VERSION, PlanRefused, QueryPlanner
+from app.discovery.planner import PLAN_ATTEMPTS, PLAN_MAX_TOKENS, WORDSTAT_PER_VERSION, PlanRefused, QueryPlanner
 from app.discovery.policy.index import PolicyIndex, host_key, load_index
 from app.discovery.policy.material_level import MaterialGate
 from app.discovery.policy.source_level import admit_url
@@ -172,7 +185,7 @@ from app.discovery.search_client import (
 from app.discovery.store import url_digest
 from app.time_utils import utc_now_naive
 from app.topic_plan import SLUG_PATTERN
-from app.usage_pricing import cost_for, select_rates
+from app.usage_pricing import WINDOW_ANY, Rate, billing_window, cost_for, select_rates, windows_for
 from app.usage_tracking import STATUS_OK, UsageRecord, usage_owner, usage_scope
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -288,17 +301,44 @@ WHY_MAX_CHARS = 160
 # The upper bound of a build's model call, for the price a rebuild shows: the
 # planner's answer at most, and a brief well past any the planner sends.
 PLAN_INPUT_TOKENS = 8000
+# How far ahead the price looks for a moment of each billing window of a pair:
+# a week and a day holds a weekday's peak of DeepSeek from any moment.
+PRICE_HORIZON_HOURS = 24 * 8
 
 ACTOR = "system:catalog"
 SETTING_PREFIX = "discovery_catalog:"
 
-# How a build came to be, and how its search stands.
+# How a build came to be, and how its search stands. `sending` is written
+# before anything of the search is paid for -- the plan's model, the requests
+# (I-D9, as a run marks its batch): a process that stops from there on leaves
+# a build the next one recovers from its rows of `discovery_operations`, and
+# never searches again.
 BUILD_INITIAL = "initial"
 BUILD_REBUILD = "rebuild"
 SEARCH_DUE = "due"
+# A build the owner pays for waits for its price to be confirmed before
+# anything of it is paid for: the first one in `live`, and one whose price
+# rose past the confirmed one (decision R-D48: the price shown is what is
+# charged at most).
+SEARCH_AWAITING = "awaiting_confirmation"
+SEARCH_SENDING = "sending"
 SEARCH_SENT = "sent"
 SEARCH_DONE = "done"
 SEARCH_SKIPPED = "skipped"
+# What the trace of a build says of a search a stopped process left.
+NOTE_RECOVERED = "submission_recovered"
+# Why a build waits (`BuildRecord.note`) beside the codes of the refusals: the
+# platform's ceiling of the day, the payer's month, no dollar rate (U-2); the
+# owner's 150 a day, the topic's two builds a day; a price that rose past the
+# confirmed one, or one that cannot be said.
+NOTE_PLATFORM_LIMIT = "platform_limit"
+NOTE_MONTH_LIMIT = "month_limit"
+NOTE_FX_MISSING = "fx_missing"
+NOTE_SEARCH_LIMIT = "search_limit"
+NOTE_BUILD_LIMIT = "build_limit"
+NOTE_PRICE_CHANGED = "price_changed"
+NOTE_PRICE_UNKNOWN = "price_unknown"
+_MONEY_NOTES = frozenset({NOTE_PLATFORM_LIMIT, NOTE_MONTH_LIMIT, NOTE_FX_MISSING, NOTE_SEARCH_LIMIT})
 
 # Why a rebuild is not offered (`RebuildOffer.reason`).
 REBUILD_TOPIC_NOT_ALLOWED = "topic_not_allowed"
@@ -437,6 +477,20 @@ class BuildRecord:
     # Why the search waits or was skipped: a code.
     note: str | None = None
     searched_at: str | None = None
+    # While `sending`: the last row of `discovery_operations` before the
+    # search began -- the build's are the topic's rows after it -- the local
+    # day its unit of `catalog_rebuild` was taken on, and the units of the
+    # owner's 150 its requests took, with their day (A-7).
+    sending_from: int | None = None
+    unit_day: str | None = None
+    search_units: int | None = None
+    search_day: str | None = None
+    # When the owner confirmed `price_micros` -- the first build in `live`, a
+    # rebuild -- and whether an attempt of the build may have paid for the
+    # plan's model: a later process plans it by the templates, so the model is
+    # paid for once a build (G-S2 F-2).
+    confirmed_at: str | None = None
+    planned: bool = False
     # The ids of the build's rows of `discovery_operations`, and those read.
     operations: list[int] = field(default_factory=list)
     read: list[int] = field(default_factory=list)
@@ -466,16 +520,28 @@ class BuildRecord:
     def finished(self) -> bool:
         return self.search in (SEARCH_DONE, SEARCH_SKIPPED)
 
+    @property
+    def awaiting_confirmation(self) -> bool:
+        """The build waits for the owner to confirm its price (`request_rebuild`) before anything is paid for."""
+
+        return self.search == SEARCH_AWAITING
+
 
 @dataclass(frozen=True, slots=True)
 class RebuildOffer:
-    """Whether the owner may rebuild now, why not, and what it would cost at most (R-D21)."""
+    """Whether the owner may build now, why not, and what it would cost at most (R-D21, R-D48).
+
+    `kind` -- what `request_rebuild` would confirm: `initial`, the first build
+    of a topic the owner pays for, or a build whose price rose; `rebuild`, a
+    new build after the brief changed.
+    """
 
     available: bool
     reason: str | None
     price_micros: int | None
     used: int
     limit: int
+    kind: str = BUILD_REBUILD
 
     @property
     def price_rub(self) -> str | None:
@@ -523,6 +589,66 @@ def rub_micros(text: str) -> int:
 
 def _ceil_kopecks(micros: int) -> int:
     return int((Decimal(micros) / 10_000).to_integral_value(ROUND_CEILING)) * 10_000
+
+
+def _first_in_window(provider: str, window: str, start: datetime) -> datetime | None:
+    """The first moment from `start` on that a call of `provider` is billed in `window`, within the price's horizon."""
+
+    if window == WINDOW_ANY:
+        return start
+    moment = start
+    for _hour in range(PRICE_HORIZON_HOURS + 1):
+        if billing_window(provider, moment.isoformat()) == window:
+            return moment
+        # The windows change on the hour, of UTC (DeepSeek) and of Moscow (Search API) alike.
+        moment = moment.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    return None
+
+
+def dearest_cost(call: UsageRecord, listed: Sequence[Rate], now: datetime, fx: Decimal | None) -> int | None:
+    """What `call` costs at most in micro-roubles, by the rates in force from `now` on; `None` when a moment has no price.
+
+    Every billing window its pair is sold by, the first moment of each from
+    now -- and from every later `effective_from` of a rate of the pair, typed
+    for a moment to come. A moment that prices the call in a currency without
+    the administrator's rate cannot be said in roubles: `None` (U-2).
+    """
+
+    windows = [window for window in windows_for(call.provider, call.model) if window != WINDOW_ANY] or [WINDOW_ANY]
+    starts = [now]
+    for rate in listed:
+        if rate.provider != call.provider or rate.model not in (call.model, "*"):
+            continue
+        try:
+            effective = datetime.fromisoformat(rate.effective_from)
+        except ValueError:
+            continue
+        if effective.tzinfo is not None:
+            effective = effective.astimezone(UTC).replace(tzinfo=None)
+        if effective > now:
+            starts.append(effective)
+    dearest: int | None = None
+    for start in sorted(set(starts)):
+        for window in windows:
+            moment = _first_in_window(call.provider, window, start)
+            if moment is None:
+                continue
+            currency, cost, _ids = cost_for(call, select_rates(listed, call.provider, call.model, moment.isoformat()))
+            if currency is None or cost is None:
+                return None
+            roubles, unconverted = to_rub({currency: cost}, fx)
+            if unconverted:
+                return None
+            dearest = roubles if dearest is None else max(dearest, roubles)
+    return dearest
+
+
+def _budget_note(exc: BudgetExhausted) -> str:
+    """Why a build's payer may not pay now, for the window: the platform's day, no dollar rate, or the payer's month."""
+
+    if isinstance(exc, limits.PlatformLimitReached):
+        return NOTE_FX_MISSING if exc.code == limits.CAP_FX_MISSING else NOTE_PLATFORM_LIMIT
+    return NOTE_MONTH_LIMIT
 
 
 # --- addresses ----------------------------------------------------------------------------------
@@ -1015,6 +1141,10 @@ class CatalogDesk:
         # Owners are taken in turn from a moving start, so one owner's work
         # does not always go first.
         self._turn = 0
+        # The builds this process planned, by (owner, topic, build): their
+        # model's answer is in the planner's cache, and another attempt asks it
+        # for nothing more (G-S2 F-2).
+        self._planned: set[tuple[str, str, int]] = set()
         # When the job's step next has something to do, on the monotonic
         # clock. Read once here -- the service is built before any thread
         # runs -- and kept by every pass and every action of an owner: a turn
@@ -1414,14 +1544,27 @@ class CatalogDesk:
 
     # --- the rebuild ---------------------------------------------------------------------------
 
+    def _owner_pays(self, owner: str) -> bool:
+        """Whether the owner's effective mode puts a build on the owner's bill (`live`), not the platform's (plan §2.6)."""
+
+        mode = modes.mode_for(self.service, owner)
+        return mode != modes.MODE_OFF and modes.payer_for(self.service, owner, mode) != self.service.admin_account_id
+
     def rebuild_offer(self, owner: str, slug: str) -> RebuildOffer:
-        """Whether a rebuild is offered now (R-D21) and its price at most; nothing is reserved."""
+        """Whether a build is offered now (R-D21, R-D48) and its price at most; nothing is reserved.
+
+        The first build of a topic the owner pays for (`live`), and a build
+        whose price rose past the confirmed one, wait for the owner's
+        confirmation: the offer is theirs, `kind` the build's. The first build
+        the platform pays for (the shadow) starts by itself: its price is shown
+        all the same, not offered (decision R-D48).
+        """
 
         cap = limits.load_limits(self.db).cap(limits.KIND_CATALOG_REBUILD, limits.MODE_ALL) or 0
         used = int(limits.used_today(self.db, owner, timezone=self.service.settings.timezone, now=self.clock()).get(f"catalog_rebuild:{slug}", 0))
 
-        def refused(reason: str, price: int | None = None) -> RebuildOffer:
-            return RebuildOffer(False, reason, price, used, cap)
+        def refused(reason: str, price: int | None = None, kind: str = BUILD_REBUILD) -> RebuildOffer:
+            return RebuildOffer(False, reason, price, used, cap, kind)
 
         if modes.mode_for(self.service, owner) == modes.MODE_OFF:
             return refused(REBUILD_OFF)
@@ -1429,8 +1572,18 @@ class CatalogDesk:
         if basis is None:
             return refused(REBUILD_TOPIC_NOT_ALLOWED)
         record = self.build_record(owner, slug)
-        if record is None:
-            return refused(REBUILD_FIRST_PENDING)
+        if record is None or record.awaiting_confirmation:
+            kind = record.reason if record is not None else BUILD_INITIAL
+            official = "official_sources_only" in basis.conditions
+            price = 0 if official else self.rebuild_price()
+            if price is None:
+                return refused(REBUILD_NO_PRICE, kind=kind)
+            if record is None and (official or not self._owner_pays(owner)):
+                # The job's next turn starts it: nothing to confirm (the platform pays, or nothing is searched).
+                return refused(REBUILD_FIRST_PENDING, price, kind)
+            if used >= cap:
+                return refused(REBUILD_LIMIT, price, kind)
+            return RebuildOffer(True, None, price, used, cap, kind)
         if not record.finished:
             return refused(REBUILD_IN_PROGRESS)
         built_for = self.service.briefs.version(owner, slug, record.brief_version)
@@ -1447,38 +1600,42 @@ class CatalogDesk:
     def rebuild_price(self) -> int | None:
         """What a build's search costs at most, in micro-roubles to the kopeck up: `None` when it cannot be said.
 
-        The largest plan (16 deferred requests), its three Wordstat requests and
-        the plan's model call with the longest answer -- each by the rates in
-        force at noon in Moscow, the dearer window of both providers; dollars
-        by the administrator's rate (without one the price is not known, U-2).
+        An upper bound, as the window says «до N ₽» (decision R-D48; G-S2 F-2):
+        the largest plan (16 deferred requests), its three Wordstat requests,
+        and the plan's model called twice -- an answer and one retry with its
+        error, each with the longest answer the planner allows. Each call at
+        the dearest of the rates in force from now on: every billing window of
+        its pair -- the day of Search API, the weekday peak of DeepSeek, on a
+        weekend too, since a build that waits may be charged on a weekday --
+        and every rate typed for a later moment. Dollars by the
+        administrator's rate (without one the price is not known, U-2).
         """
 
         now = self.clock()
-        moment = datetime(now.year, now.month, now.day, 9, 0).isoformat()
         settings = self.service.settings
         calls = [
-            UsageRecord(call_id="", kind="", provider=PROVIDER, model=MODEL_ASYNC, status=STATUS_OK, units=PLAN_MAX_QUERIES),
-            UsageRecord(call_id="", kind="", provider=PROVIDER, model=MODEL_WORDSTAT_TOP, status=STATUS_OK, units=WORDSTAT_PER_VERSION),
+            (UsageRecord(call_id="", kind="", provider=PROVIDER, model=MODEL_ASYNC, status=STATUS_OK, units=PLAN_MAX_QUERIES), 1),
+            (UsageRecord(call_id="", kind="", provider=PROVIDER, model=MODEL_WORDSTAT_TOP, status=STATUS_OK, units=WORDSTAT_PER_VERSION), 1),
         ]
         if settings.deepseek_api_key:
             calls.append(
-                UsageRecord(
-                    call_id="", kind="", provider="deepseek", model=settings.discovery_llm_model, status=STATUS_OK,
-                    input_tokens=PLAN_INPUT_TOKENS, output_tokens=PLAN_MAX_TOKENS,
+                (
+                    UsageRecord(
+                        call_id="", kind="", provider="deepseek", model=settings.discovery_llm_model, status=STATUS_OK,
+                        input_tokens=PLAN_INPUT_TOKENS, output_tokens=PLAN_MAX_TOKENS,
+                    ),
+                    PLAN_ATTEMPTS,
                 )
             )
-        spend: dict[str, int] = {}
+        total = 0
         with self.db.lock:
             fx = parse_fx(self.db.read_runtime_setting(BUDGET_FX_SETTING_KEY))
-            for call in calls:
-                rates = select_rates(self.db.list_usage_rates(call.provider), call.provider, call.model, moment)
-                currency, cost, _ids = cost_for(call, rates)
-                if currency is None or cost is None:
-                    return None
-                spend[currency] = spend.get(currency, 0) + cost
-        total, unconverted = to_rub(spend, fx)
-        if unconverted:
-            return None
+            listed = {provider: self.db.list_usage_rates(provider) for provider in {call.provider for call, _times in calls}}
+        for call, times in calls:
+            dearest = dearest_cost(call, listed[call.provider], now, fx)
+            if dearest is None:
+                return None
+            total += dearest * times
         return _ceil_kopecks(total)
 
     def request_rebuild(self, owner: str, slug: str, *, confirmed_micros: int, actor: str) -> BuildRecord:
@@ -1488,7 +1645,9 @@ class CatalogDesk:
         confirmed is below the one in force -- the rates moved: the window
         shows the new one. Every source is checked again; a source of the brief
         or of the model the brief no longer names is superseded now, one of the
-        search when the new search has answered.
+        search when the new search has answered. A build that waits for its
+        price -- the first one the owner pays for, or one whose price rose --
+        is confirmed instead, through the same call (`_confirm`, R-D48).
         """
 
         offer = self.rebuild_offer(owner, slug)
@@ -1504,9 +1663,11 @@ class CatalogDesk:
             raise CatalogError(f"catalog price changed: {offer.price_rub} RUB at most now")
         basis = self.service.briefs.query_basis(owner, slug)
         record = self.build_record(owner, slug)
-        if basis is None or record is None:
+        if basis is None:
             raise CatalogError(f"catalog rebuild is unavailable: {REBUILD_TOPIC_NOT_ALLOWED}")
         now = self.clock()
+        if record is None or record.awaiting_confirmation:
+            return self._confirm(owner, slug, basis, record, offer, actor=actor, now=now)
         official = "official_sources_only" in basis.conditions
         fresh = BuildRecord(
             build=record.build + 1,
@@ -1517,6 +1678,7 @@ class CatalogDesk:
             search=SEARCH_SKIPPED if official else SEARCH_DUE,
             price_micros=offer.price_micros,
             note="official_sources_only" if official else None,
+            confirmed_at=now.isoformat(),
         )
         if not self._store_record(owner, slug, fresh, actor=actor, expected=record.build):
             raise CatalogError(f"catalog rebuild is unavailable: {REBUILD_IN_PROGRESS}")
@@ -1537,6 +1699,36 @@ class CatalogDesk:
             self._finish_build(owner, slug, fresh, now=now)
         self.wake()
         return fresh
+
+    def _confirm(
+        self,
+        owner: str,
+        slug: str,
+        basis: BriefVersion,
+        record: BuildRecord | None,
+        offer: RebuildOffer,
+        *,
+        actor: str,
+        now: datetime,
+    ) -> BuildRecord:
+        """The owner's confirmation of a build that waits for its price: the first one -- started here when the job has
+        not yet -- or one whose price rose. Its search goes at the job's next turn, bound by this price."""
+
+        if record is None:
+            record = self._start(owner, slug, basis, Counter()) or self.build_record(owner, slug)
+            if record is None:
+                raise CatalogError(f"catalog rebuild is unavailable: {REBUILD_IN_PROGRESS}")
+        if not record.awaiting_confirmation:
+            # The job started it meanwhile -- by itself, the platform paying -- or it needs no search.
+            raise CatalogError(f"catalog rebuild is unavailable: {REBUILD_IN_PROGRESS}")
+        confirmed = replace(
+            record, search=SEARCH_DUE, price_micros=offer.price_micros, confirmed_at=now.isoformat(), requested_by=actor,
+            note=None, retry_at=None,
+        )
+        if not self._store_record(owner, slug, confirmed, actor=actor, expected=record.build):
+            raise CatalogError(f"catalog rebuild is unavailable: {REBUILD_IN_PROGRESS}")
+        self.wake()
+        return confirmed
 
     # --- rows the machine and the builds write ---------------------------------------------
 
@@ -1765,6 +1957,9 @@ class CatalogDesk:
                         moments.append(now)
                 elif record.search == SEARCH_DUE:
                     moments.append(datetime.fromisoformat(record.retry_at) if record.retry_at else now)
+                elif record.search == SEARCH_SENDING:
+                    # A search a stopped process left: recovered at once.
+                    moments.append(now)
                 elif record.search == SEARCH_SENT:
                     moments.append(now + SENT_RECHECK)
             marks = ", ".join("?" for _ in CHECKED_STATES)
@@ -1817,6 +2012,18 @@ class CatalogDesk:
                     continue
             if record.finished:
                 continue
+            if record.search == SEARCH_SENDING:
+                # `_search` runs to its end on this thread: a build still
+                # `sending` is one a stopped process left (I-D9).
+                record = self._recover(owner, slug, record, report)
+            if record.awaiting_confirmation:
+                if record.confirmed_at is not None or self._owner_pays(owner):
+                    # The owner's word is waited for: nothing of it is paid for meanwhile.
+                    continue
+                # Nobody confirmed it, and the platform pays now (the owner left `live`): it starts by itself.
+                record = replace(record, search=SEARCH_DUE, note=None)
+                if not self._store_record(owner, slug, record, actor=ACTOR, expected=record.build):
+                    continue
             now = self.clock()
             if record.search == SEARCH_DUE:
                 if basis is None or (record.retry_at and record.retry_at > now.isoformat()):
@@ -1828,18 +2035,28 @@ class CatalogDesk:
                 self._read_results(owner, slug, record, deadline, report)
 
     def _start(self, owner: str, slug: str, basis: BriefVersion, report: Counter[str]) -> BuildRecord | None:
-        """The first build of a topic whose brief may go out: its record, and the brief's examples as candidates."""
+        """The first build of a topic whose brief may go out: its record, and the brief's examples as candidates.
+
+        The examples cost nothing and are checked at once. The search waits
+        for the owner's confirmation of its price when the owner pays
+        (`live`); the platform's starts by itself (decision R-D48).
+        """
 
         now = self.clock()
         official = "official_sources_only" in basis.conditions
+        if official:
+            search = SEARCH_SKIPPED
+        else:
+            search = SEARCH_AWAITING if self._owner_pays(owner) else SEARCH_DUE
         record = BuildRecord(
             build=1,
             reason=BUILD_INITIAL,
             brief_version=basis.version,
             requested_at=now.isoformat(),
             requested_by=ACTOR,
-            search=SEARCH_SKIPPED if official else SEARCH_DUE,
+            search=search,
             note="official_sources_only" if official else None,
+            price_micros=0 if official else self.rebuild_price(),
         )
         if not self._store_record(owner, slug, record, actor=ACTOR, expected=None):
             return None
@@ -1850,43 +2067,98 @@ class CatalogDesk:
             self._finish_build(owner, slug, record, now=now)
         return record
 
+    def _await_price(self, owner: str, slug: str, record: BuildRecord, note: str | None, report: Counter[str]) -> None:
+        """The build waits for the owner to confirm its price: nothing of it is paid for meanwhile (R-D48)."""
+
+        waiting = replace(
+            record, search=SEARCH_AWAITING, note=note, retry_at=None, confirmed_at=None, sending_from=None, unit_day=None,
+        )
+        self._store_record(owner, slug, waiting, actor=ACTOR, expected=record.build)
+        report["builds_awaiting"] += 1
+
     def _wait(self, owner: str, slug: str, record: BuildRecord, note: str, delay: timedelta) -> None:
+        """The build's search due again `delay` from now, `note` saying why it waits."""
+
         moment = self.clock() + delay
-        self._store_record(owner, slug, replace(record, retry_at=moment.isoformat(), note=note), actor=ACTOR, expected=record.build)
+        waiting = replace(record, search=SEARCH_DUE, retry_at=moment.isoformat(), note=note, sending_from=None, unit_day=None)
+        self._store_record(owner, slug, waiting, actor=ACTOR, expected=record.build)
 
     def _search(self, owner: str, slug: str, basis: BriefVersion, record: BuildRecord, report: Counter[str]) -> None:
         """The build's paid search: a unit of the topic's builds, the payer's month, the plan, its submission.
 
-        What the build sent is read back from `discovery_operations` -- the rows
-        the client writes before a request leaves (I-D9) -- whatever came of the
-        call, so a build is never sent twice: a defect half-way through a plan
-        keeps the operations it made, and the step reports it.
+        The build is marked `sending` before anything is paid for (I-D9): a
+        process that stops from there on -- a deploy's stop does not wait for
+        the job's thread -- leaves a build the next process recovers from its
+        operations (`_recover`) and never searches again. What the build sent
+        is read back from `discovery_operations` -- the rows the client writes
+        before a request leaves -- whatever came of the call, so a build is
+        never sent twice: a defect half-way through a plan keeps the operations
+        it made, and the step reports it.
         """
 
         mode = modes.mode_for(self.service, owner)
         if mode == modes.MODE_OFF:
             return
         payer = modes.payer_for(self.service, owner, mode)
+        owner_pays = payer != self.service.admin_account_id
+        if record.confirmed_at is None and owner_pays:
+            # The owner pays and has not confirmed a price: nothing is spent before they do (R-D48).
+            self._await_price(owner, slug, record, None, report)
+            return
+        price = self.rebuild_price()
+        if record.confirmed_at is not None:
+            # A confirmed build never spends past its price (G-S2 F-2): the
+            # rates or the dollar may have moved since the confirmation.
+            if price is None:
+                self._wait(owner, slug, record, NOTE_PRICE_UNKNOWN, BUILD_RETRY)
+                report["builds_waiting"] += 1
+                return
+            if price > (record.price_micros or 0):
+                self._await_price(owner, slug, record, NOTE_PRICE_CHANGED, report)
+                return
+        else:
+            # The platform's own build: its price as it starts, shown to the owner.
+            record = replace(record, price_micros=price)
         now = self.clock()
         try:
             reservation = limits.reserve(
                 self.db, owner, [limits.Spend(limits.KIND_CATALOG_REBUILD, topic=slug)], timezone=self.service.settings.timezone, now=now
             )
         except limits.SearchLimitReached:
-            self._wait(owner, slug, record, "build_limit", BUDGET_RETRY)
+            self._wait(owner, slug, record, NOTE_BUILD_LIMIT, BUDGET_RETRY)
             report["builds_waiting"] += 1
             return
         before = self._last_operation()
+        key = (owner, slug, record.build)
+        # The plan's model is paid for once a build: a later process -- its
+        # cache of the answer gone -- plans by the templates (G-S2 F-2).
+        use_model = not record.planned or key in self._planned
+        marked = replace(
+            record, search=SEARCH_SENDING, searched_at=now.isoformat(), sending_from=before, unit_day=reservation.local_day,
+            retry_at=None, note=None, planned=True,
+        )
+        if not self._store_record(owner, slug, marked, actor=ACTOR, expected=record.build):
+            # Another build took the topic's record meanwhile: nothing was sent.
+            limits.release(self.db, reservation, now=self.clock())
+            return
+        self._planned.add(key)
         submissions: list[Any] = []
         note: str | None = None
         defect: Exception | None = None
         try:
             with discovery_billing(self.service, owner, payer=payer, budget=True):
                 with usage_scope(actor=ACTOR, trigger="catalog"), usage_owner("discovery_catalog", f"{owner}:{slug}"):
-                    plan = self.planner.plan(owner, slug, actor=ACTOR, purpose=journal.PURPOSE_CATALOG, payer=payer, budget=False)
-                    submissions = self.search_client.submit_deferred(plan.search_queries(), plan.search_scope())
-        except (BudgetExhausted, limits.SearchLimitReached) as exc:
-            note = "budget" if isinstance(exc, BudgetExhausted) else "search_limit"
+                    plan = self.planner.plan(
+                        owner, slug, actor=ACTOR, purpose=journal.PURPOSE_CATALOG, payer=payer, budget=False, use_model=use_model
+                    )
+                    submissions = self.search_client.submit_deferred(
+                        plan.search_queries(), plan.search_scope(),
+                        on_reserved=lambda reservation: self._note_units(owner, slug, marked, reservation),
+                    )
+        except BudgetExhausted as exc:
+            note = _budget_note(exc)
+        except limits.SearchLimitReached:
+            note = NOTE_SEARCH_LIMIT
         except (SearchRefused, PlanRefused) as exc:
             note = exc.code
         except modes.DiscoveryOff:
@@ -1901,14 +2173,14 @@ class CatalogDesk:
             # Nothing of the build left: its unit of the day goes back, and it waits.
             limits.release(self.db, reservation, now=self.clock())
             reason = note or ("defect" if defect is not None else CODE_NOT_SENT)
-            self._wait(owner, slug, record, reason, BUDGET_RETRY if reason in ("budget", "search_limit") else BUILD_RETRY)
+            self._wait(owner, slug, marked, reason, BUDGET_RETRY if reason in _MONEY_NOTES else BUILD_RETRY)
             if defect is not None:
                 raise defect
             logger.warning("catalogue: a build of %s/%s waits (%s)", owner, slug, reason)
             report["builds_waiting"] += 1
             return
         searched = replace(
-            record, search=SEARCH_SENT, searched_at=now.isoformat(), operations=paid, retry_at=None, note=note
+            marked, search=SEARCH_SENT, operations=paid, retry_at=None, note=note, sending_from=None, unit_day=None
         )
         self._store_record(owner, slug, searched, actor=ACTOR, expected=record.build)
         report["searches_sent"] += 1
@@ -1918,6 +2190,57 @@ class CatalogDesk:
         if not paid:
             # Every query of the plan stopped at a gate: the build has what the brief gave.
             self._finish_build(owner, slug, searched, now=self.clock())
+
+    def _recover(self, owner: str, slug: str, record: BuildRecord, report: Counter[str]) -> BuildRecord:
+        """A build a stopped process left `sending`: what it sent is the build's search, and nothing leaves again (I-D9).
+
+        Its operations are the topic's rows of `discovery_operations` after the
+        mark -- the client writes each before its request leaves; a row the
+        restart left without an id becomes `unknown` at the poll and is billed
+        as sent. With none at all nothing left: the unit of the day goes back,
+        and the search is due again. The record as it stands after.
+        """
+
+        made = self._operations_since(record.sending_from or 0, owner, slug)
+        paid = [operation for operation, state, reason in made if not (state == "failed" and reason == CODE_NOT_SENT)]
+        logger.warning("catalogue: a build of %s/%s its last process was searching is recovered (I-D9)", owner, slug)
+        report["searches_recovered"] += 1
+        # The units of the requests it never tried go back (A-7): each request
+        # that may leave has its row first, so a unit without a row is one
+        # whose request never left.
+        untried = max((record.search_units or 0) - len(made), 0)
+        if untried and record.search_day:
+            limits.release(
+                self.db,
+                limits.Reservation(
+                    account_id=owner, local_day=record.search_day, items=((limits.KIND_SEARCH, limits.MODE_ALL, "", untried),)
+                ),
+                now=self.clock(),
+            )
+        if paid:
+            after = replace(record, search=SEARCH_SENT, operations=paid, retry_at=None, note=NOTE_RECOVERED)
+        else:
+            if record.unit_day:
+                limits.release(
+                    self.db,
+                    limits.Reservation(
+                        account_id=owner, local_day=record.unit_day,
+                        items=((limits.KIND_CATALOG_REBUILD, limits.MODE_ALL, slug, 1),),
+                    ),
+                    now=self.clock(),
+                )
+            after = replace(record, search=SEARCH_DUE, retry_at=None, note=NOTE_RECOVERED)
+        after = replace(after, sending_from=None, unit_day=None, search_units=None, search_day=None)
+        if not self._store_record(owner, slug, after, actor=ACTOR, expected=record.build):
+            return self.build_record(owner, slug) or record
+        return after
+
+    def _note_units(self, owner: str, slug: str, marked: BuildRecord, reservation: limits.Reservation) -> None:
+        """Kept with the build's mark before its first request: the units of the owner's day its requests took (A-7)."""
+
+        taken = sum(n for kind, mode, _topic, n in reservation.items if kind == limits.KIND_SEARCH and mode == limits.MODE_ALL)
+        noted = replace(marked, search_units=taken, search_day=reservation.local_day)
+        self._store_record(owner, slug, noted, actor=ACTOR, expected=marked.build)
 
     def _last_operation(self) -> int:
         with self.db.lock:

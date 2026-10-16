@@ -90,6 +90,7 @@ never read.
     submitting --(id in the answer)--> submitted --(done)--> ready --(read, step 2.9)--> closed
     submitting --(no answer, or no id in it; a restart)--> unknown        never sent again
     submitting --(connection never opened)--> failed                     the unit of the day goes back
+    submitting --(`require_billing` refused it)--> failed                the same; the rest of the batch stays
     submitted --(the cutoff, step 2.9)--> late --(done)--> closed
     submitted --(error, 12 hours without results)--> failed
     submitted | late | ready --(topic no longer allowed)--> closed       results counted, never read
@@ -198,7 +199,7 @@ from app.discovery.journal import (
     PURPOSE_PREVIEW,
     PURPOSE_RUN,
 )
-from app.discovery.paid import discovery_billing, require_billing
+from app.discovery.paid import BillingRefused, discovery_billing, require_billing
 from app.discovery.policy.catalogue import TIER_FORBIDDEN, verdict_staleness
 from app.discovery.policy.gates import (
     BLOCK,
@@ -283,6 +284,10 @@ CODE_BREAKER_OPEN = "breaker_open"
 CODE_HOURLY_LIMIT = "hourly_limit"
 CODE_WORDSTAT_PER_BRIEF = "wordstat_per_brief"
 CODE_NOT_SENT = "not_sent"
+# `require_billing` stopped a request at its transport, before it was built
+# (`paid.BillingRefused`): nothing left, and the next request would be refused
+# the same way.
+CODE_BILLING_REFUSED = "billing_refused"
 CODE_NO_ANSWER = "no_answer"
 CODE_NO_OPERATION_ID = "no_operation_id"
 CODE_ID_NOT_RECORDED = "id_not_recorded"
@@ -1507,7 +1512,14 @@ class SearchClient:
 
     # --- the deferred search --------------------------------------------------------------
 
-    def submit_deferred(self, queries: Sequence[SearchQuery], scope: SearchScope, *, gates: QueryGates | None = None) -> list[Submission]:
+    def submit_deferred(
+        self,
+        queries: Sequence[SearchQuery],
+        scope: SearchScope,
+        *,
+        gates: QueryGates | None = None,
+        on_reserved: Callable[[limits.Reservation], None] | None = None,
+    ) -> list[Submission]:
         """Submit a plan's queries in the deferred mode, inside the caller's paid context; what became of each.
 
         Refused as a whole, nothing sent (`SearchRefused` with its code,
@@ -1519,6 +1531,11 @@ class SearchClient:
         and its unit goes back. Every query handed here has one row of the
         journal, written here; a plan of `app/discovery/planner.py` comes as
         `QueryPlan.search_queries()` under `QueryPlan.search_scope()`.
+
+        `on_reserved` is told the reservation before the first request: the
+        caller keeps it with its mark, so that a process stopped half-way
+        leaves the units of the requests it never tried for the next one to
+        give back -- each request that may leave has its row first (A-7).
         """
 
         self._require_configured()
@@ -1552,6 +1569,12 @@ class SearchClient:
                 timezone=self.settings.timezone,
                 now=now,
             )
+            if on_reserved is not None:
+                try:
+                    on_reserved(reservation)
+                except Exception:
+                    limits.release(self.service.db, reservation, now=self.clock())
+                    raise
             stop: str | None = None
             pending = list(zip(passing, _units(reservation), strict=True))
             for position, ((index, query, decision), unit) in enumerate(pending):
@@ -1568,6 +1591,9 @@ class SearchClient:
                     for _rest, rest in pending[position + 1 :]:
                         limits.release(self.service.db, rest, now=self.clock())
                     raise
+                if outcomes[index].code == CODE_BILLING_REFUSED:
+                    # The next request would be refused the same way: the rest stay, their units go back.
+                    stop = CODE_BILLING_REFUSED
             if stop is not None:
                 logger.warning("search: deferred queries of %s were not sent (%s)", scope.purpose, stop)
         return [outcomes[index] for index in sorted(outcomes)]
@@ -1595,6 +1621,19 @@ class SearchClient:
             raise
         try:
             raw = self._post_deferred(data)
+        except BillingRefused:
+            # `require_billing` stopped it before it was built (G-S2 A-2): it
+            # certainly never left -- its unit, its hour and its try go back,
+            # its row says `not_sent`, and no failure of the provider is
+            # counted. No ledger row: nothing was asked of anybody.
+            moment = self.clock()
+            limits.release(self.service.db, unit, now=moment)
+            self._unsend(_ASYNC, _WEB)
+            self._close_submission(
+                operation, query_id, STATE_FAILED, CODE_NOT_SENT, CODE_BILLING_REFUSED, None, moment, outcome=OUTCOME_NOT_SENT
+            )
+            logger.warning("search: a deferred request was refused before it was built (%s); its unit of the day went back", CODE_BILLING_REFUSED)
+            return Submission(index, NOT_SENT, CODE_BILLING_REFUSED, operation, query_id)
         except Exception as exc:  # noqa: BLE001 - every failure of the outside is an outcome of the request
             moment = self.clock()
             code = _failure_code(exc)
@@ -1659,11 +1698,13 @@ class SearchClient:
             except Exception:  # noqa: BLE001 - left in `submitting`, a later pass makes it `unknown`
                 logger.exception("search: a deferred operation is left in submitting")
             return Submission(index, UNKNOWN, CODE_ID_NOT_RECORDED, operation, query_id)
-        self._update("discovery_queries", query_id, {"operation_id": operation_id, "http_status": 200})
+        # The money first (G-S2 A-10): a journal row that could not be written
+        # must not leave a paid request without its row of the ledger.
         self._record(
             scope, kind=KIND_SEARCH_SUBMIT, model=MODEL_ASYNC, ok=True, moment=moment,
             raw_usage={"requests": 1, "mode": _ASYNC, "operation_id": operation_id},
         )
+        self._update("discovery_queries", query_id, {"operation_id": operation_id, "http_status": 200})
         self.wake(self._monotonic() + FIRST_POLL_AFTER.total_seconds())
         return Submission(index, SUBMITTED, None, operation, query_id, operation_id)
 
@@ -2056,6 +2097,12 @@ class SearchClient:
             raise
         try:
             raw = self._post_sync(data)
+        except BillingRefused:
+            # Stopped before it was built: it never left (G-S2 A-2).
+            limits.release(self.service.db, reservation, now=self.clock())
+            self._unsend(_SYNC, _WEB)
+            self._update("discovery_queries", query_id, {"error": CODE_BILLING_REFUSED, "outcome": OUTCOME_NOT_SENT})
+            raise
         except Exception as exc:  # noqa: BLE001 - a failure of the outside is the caller's answer
             moment = self.clock()
             code = _failure_code(exc)
@@ -2173,6 +2220,12 @@ class SearchClient:
             raise SearchRefused(CODE_WORDSTAT_PER_BRIEF)
         try:
             raw = self._post_wordstat(json.dumps(body, ensure_ascii=False).encode("utf-8"))
+        except BillingRefused:
+            # Stopped before it was built: it never left, and it is none of the version's three (G-S2 A-2).
+            limits.release(self.service.db, reservation, now=self.clock())
+            self._unsend(_WORDSTAT, _WORDSTAT)
+            self._update("discovery_queries", query_id, {"error": CODE_BILLING_REFUSED, "outcome": OUTCOME_NOT_SENT})
+            raise
         except Exception as exc:  # noqa: BLE001 - a failure of the outside is the caller's answer
             moment = self.clock()
             code = _failure_code(exc)

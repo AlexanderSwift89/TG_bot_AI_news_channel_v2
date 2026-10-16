@@ -678,8 +678,10 @@ def test_one_owners_failure_does_not_stop_the_others(world: World, monkeypatch: 
 
     assert str(failed.value) == "runs: 1 owner(s) failed to claim or send"
     assert world.run(other).batch("search") == "sent"
-    # The defect's batch counts as sent (I-D9) and is never sent again.
-    assert world.run().batch("search") == "sent"
+    # The defect came before a request of the batch: nothing left, so the batch is due again
+    # (G-S2 F-3) -- five minutes later, while U-1 leaves room.
+    assert world.run().batch("search") == "due"
+    assert world.run().counters["batch_codes"]["search"] == "search_defect"
     assert {row["account_id"] for row in world.operations()} == {other}
 
     def cut(run, now):

@@ -22,21 +22,29 @@ fetches of the runs -- results, feeds, pages, owner after owner (4; the runs:
 after a new policy version (POL-07, step DS-1.6), the catalogue of the topics'
 sources (5, step DS-2.8), the registers (6) and the retention (7).
 
-A turn has a time budget (`TURN_BUDGET_SECONDS`). What does not fit continues
+A turn has a time budget (`TURN_BUDGET_SECONDS`), and the next turn starts
+the scheduler's interval after this one started -- at once while the fetches
+stopped on the budget with pages of a run left before its cutoff
+(`REPORT_AGAIN`, G-S2 F-5): a day's pages are fetched between `S` and the
+cutoff only by a thread that keeps fetching. What does not fit continues
 on the next turn: the fetches stop while a whole fetch no longer fits, the
-registers are read one by one while the budget lasts, at least one per turn,
-so a slow source delays the next turn by one fetch at most -- and the next
-turn begins with the cutoffs, so no owner's catalogue, fetches, registers or
-retention move another owner's cutoff (risk R15). A register that fails does
-not stop the others, and a step that fails does not stop the next.
+registers are read one by one while the budget lasts, and no paid step or
+register read starts once it is spent -- not even one (G-S2 F-1); a call of a
+model that started ends at its own deadline, its timeout of the whole call
+(`app/discovery/llm_client.py`). The next turn begins with the cutoffs, so no
+owner's catalogue, fetches, registers or retention move another owner's
+cutoff by more than such a step (risk R15). A register that fails does not
+stop the others, and a step that fails does not stop the next.
 
 Failures of the outside -- a source that is down, a page that changed, a list
 the guard refused -- are expected: a `WARNING` in the log and a code in
 `policy_sync_runs`, never an `ERROR`. Anything else is a defect of the code: it
-is logged with its traceback, the other steps still run, and the turn ends
-with `DiscoveryTurnError`, which names the steps and nothing more. Its class is
-what the public `/readyz` shows (`PeriodicJob`); no text of an exception -- an
-address, a query, a brief -- leaves the log (I-D12).
+is logged with its traceback -- once while it repeats turn after turn, then a
+line without it (G-S2 F-8) --, the other steps still run, and the turn ends
+with `DiscoveryTurnError`, which names the steps and nothing more, a line of
+the scheduler's without a traceback. Its class is what the public `/readyz`
+shows (`PeriodicJob`); no text of an exception -- an address, a query, a brief
+-- leaves the log (I-D12).
 """
 
 from __future__ import annotations
@@ -44,7 +52,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -78,6 +86,17 @@ STEP_RETENTION = "retention"
 CODE_INTERNAL = "internal_error"
 CODE_APPLY = "apply_failed"
 
+# What a turn's report says beside its steps: the fetches of a run stopped on
+# the turn's budget with pages left before its cutoff -- the next turn is
+# wanted at once (`app/runtime_scheduler.py`, G-S2 F-5).
+REPORT_AGAIN = "again"
+
+
+def turn_wants_another(report: object) -> bool:
+    """Whether a turn's report asks for the next turn at once: its fetches stopped on the budget, pages waiting."""
+
+    return isinstance(report, Mapping) and bool(report.get(REPORT_AGAIN))
+
 
 class DiscoveryTurnError(RuntimeError):
     """A turn in which a step failed on a defect of the code. It names the steps, nothing else."""
@@ -103,6 +122,10 @@ class DiscoveryJob:
         self.monotonic = monotonic
         self.budget_seconds = budget_seconds
         self._defects: list[str] = []
+        # The last failure of each step that keeps failing, by step: the class
+        # and the text, kept here and never logged (I-D12). The same failure on
+        # the next turn is a line without its traceback again (G-S2 F-8).
+        self._failing: dict[str, str] = {}
         # When each register is due, read once here -- the service is built
         # before any thread runs -- and moved on by every attempt: the job is
         # the only writer of `policy_sync_runs`. A turn decides what to fetch
@@ -194,11 +217,21 @@ class DiscoveryJob:
         for name, step in steps:
             try:
                 report[name] = step(deadline)
-            except Exception:
-                logger.exception("discovery: the %s step failed", name)
+            except Exception as exc:
+                signature = f"{type(exc).__name__}: {exc}"
+                if self._failing.get(name) == signature:
+                    logger.error("discovery: the %s step failed again (%s)", name, type(exc).__name__)
+                else:
+                    logger.exception("discovery: the %s step failed", name)
+                self._failing[name] = signature
                 self._defects.append(name)
+            else:
+                self._failing.pop(name, None)
         if self._defects:
             raise DiscoveryTurnError("steps failed: " + ", ".join(dict.fromkeys(self._defects)))
+        # Pages of a run wait before its cutoff and the fetches stopped on the
+        # budget: the scheduler starts the next turn at once (G-S2 F-5).
+        report[REPORT_AGAIN] = bool(getattr(self.service.runs, "behind", False))
         return report
 
     # --- the duties of wave 2 --------------------------------------------------------------
@@ -220,8 +253,9 @@ class DiscoveryJob:
 
     def run_v2(self, deadline: float) -> int:
         """POL-07: the versions of briefs classified under an older policy go through level T
-        again, the platform paying, while the turn lasts (`BriefDesk.reclassify_stale`, step
-        DS-1.6) -- after the runs' work of the turn, before the catalogue."""
+        again, the platform paying, while the turn lasts -- none once it is spent
+        (`BriefDesk.reclassify_stale`, step DS-1.6) -- after the runs' work of the turn,
+        before the catalogue."""
 
         return self.service.briefs.reclassify_stale(until=lambda: self.monotonic() >= deadline)
 
@@ -288,7 +322,9 @@ class DiscoveryJob:
                 continue
             if not (state.due(now) or source.register in requested):
                 continue
-            if outcome and self.monotonic() >= deadline:
+            if self.monotonic() >= deadline:
+                # Not one past the turn's budget (G-S2 F-1): a read of a register
+                # may take its 30 seconds a read, and the next turn's cutoffs wait.
                 break
             self._done_request(source.register)
             outcome[source.register] = self._sync(source)

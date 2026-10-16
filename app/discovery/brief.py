@@ -1484,8 +1484,9 @@ class BriefDesk:
         """Every stale version through level T again, the platform paying (POL-07, as written). How many changed.
 
         Called by the `discovery` job (`run_v2`) with its deadline in `until`:
-        at least one version a call, and no new one once `until()` says the
-        turn is spent -- the rest is the next turn's. A version of an owner in
+        no version once `until()` says the turn is spent, not even the first
+        -- its two votes are paid calls of their own, and the next turn's
+        cutoffs wait for them (G-S2 F-1); the rest is the next turn's. A version of an owner in
         `off` stays stale -- nothing goes out on it anyway (I-D4) -- and waits
         for the owner's next mode; a version whose vote failed waits
         `RECLASSIFY_RETRY_SECONDS`; a spent month of the platform ends the
@@ -1497,7 +1498,6 @@ class BriefDesk:
         if now < self._next_scan:
             return 0
         done = 0
-        tried = False
         left = False
         platform = self.service.admin_account_id
         for found in self.stale_versions():
@@ -1505,14 +1505,13 @@ class BriefDesk:
             if self._retry_after.get(key, 0.0) > now:
                 left = True
                 continue
-            if tried and until is not None and until():
+            if until is not None and until():
                 # The turn is spent: the next one goes on from here.
                 self._next_scan = 0.0
                 return done
             if modes.mode_for(self.service, found.account_id) == modes.MODE_OFF:
                 left = True
                 continue
-            tried = True
             try:
                 verdict = self.topic_level.classify(
                     found.account_id,

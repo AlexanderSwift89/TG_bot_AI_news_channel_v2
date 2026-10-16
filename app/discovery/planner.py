@@ -138,11 +138,12 @@ from app.discovery.journal import (
     PURPOSE_RUN,
 )
 from app.discovery.llm_client import ERROR_EMPTY, ERROR_NOT_CONFIGURED, ERROR_NOT_JSON, DiscoveryChat, PostBytes
-from app.discovery.paid import discovery_billing
+from app.discovery.paid import BillingRefused, discovery_billing
 from app.discovery.policy.catalogue import CATALOGUE, Catalogue
 from app.discovery.policy.gates import PASS, Q1, GateDecision, QueryDecision, QueryGates
 from app.discovery.policy.index import load_index
 from app.discovery.search_client import (
+    CODE_BILLING_REFUSED,
     CODE_NOT_SENT,
     CODE_QUERY_BLOCKED,
     CODE_WORDSTAT_PER_BRIEF,
@@ -187,6 +188,9 @@ KIND_PLAN = "query_plan"
 # `06` L8.4: some 800 tokens of output; sixteen queries, the noise words and
 # three headlines of 300 characters in Russian fit with room.
 PLAN_MAX_TOKENS = 2000
+# The calls of the model a plan makes at most: an answer and one retry with
+# its error (`06` L2) -- each billed, so a price of a plan counts both (G-S2 F-2).
+PLAN_ATTEMPTS = 2
 
 # What a plan is for -- the journal's words, `app/discovery/journal.py` -- and
 # the window its queries search in (R-D30, R-D39).
@@ -320,6 +324,9 @@ class ClientWordstat:
             raise WordstatNotSent(WORDSTAT_DAY_LIMIT) from exc
         except modes.DiscoveryOff as exc:
             raise WordstatNotSent(WORDSTAT_OFF) from exc
+        except BillingRefused as exc:
+            # `require_billing` stopped it before it was built; the next seed would be stopped the same way.
+            raise WordstatNotSent(CODE_BILLING_REFUSED) from exc
         except SearchFailed as exc:
             if exc.code == CODE_NOT_SENT:
                 raise WordstatNotSent(CODE_NOT_SENT) from exc
@@ -1430,7 +1437,7 @@ class QueryPlanner:
         system = QUERY_PLAN.system()
         brief = model_brief(view)
         note = ""
-        for _attempt in (1, 2):
+        for _attempt in range(PLAN_ATTEMPTS):
             user = QUERY_PLAN.build_user(brief=brief, mark=mark, size=size, demand=demand, retry_note=note)
             answer = chat.ask_deepseek(kind=KIND_PLAN, system=system, user=user, max_tokens=PLAN_MAX_TOKENS, owner=view.account_id)
             if answer.blocked:
