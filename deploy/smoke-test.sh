@@ -7,8 +7,16 @@ FRONTEND_URL=${2:-}
 # scripts/build_frontend.py when --yandex-login-enabled is omitted.
 YANDEX_LOGIN_ENABLED=${YANDEX_LOGIN_ENABLED:-false}
 
-curl --fail --silent --show-error --max-time 20 --retry 5 --retry-delay 3 \
-  "$API_BASE_URL/healthz" | python -c "import json,sys; assert json.load(sys.stdin) == {'status': 'ok'}"
+# curl does not retry "connection refused" unless asked, so a closed port
+# failed this probe in one attempt. The body is captured before Python sees
+# it: piping a failed curl into json.load raised JSONDecodeError on an empty
+# stdin and hid the connection error (2026-10-16, curl exit 7).
+healthz=$(curl --fail --silent --show-error --max-time 20 --retry 5 --retry-connrefused --retry-delay 3 \
+  "$API_BASE_URL/healthz") || {
+  echo "FAIL: $API_BASE_URL/healthz did not answer" >&2
+  exit 1
+}
+printf '%s\n' "$healthz" | python -c "import json,sys; assert json.load(sys.stdin) == {'status': 'ok'}"
 
 # /healthz answers without touching SQLite by design, so on its own it cannot
 # tell a working release from one whose database is unreachable. /readyz is the
@@ -22,8 +30,8 @@ curl --fail --silent --show-error --max-time 20 --retry 5 --retry-delay 3 \
 # The body also carries the marks of the three background jobs (surface
 # dispatch, price check, editorial tick). They are printed, never asserted: the
 # deploy has just recreated the container, so they are fresh by construction.
-if curl --fail --silent --show-error --max-time 20 --retry 2 --retry-delay 3 \
-  "$API_BASE_URL/readyz" | python -c "
+if readyz=$(curl --fail --silent --show-error --max-time 20 --retry 2 --retry-connrefused --retry-delay 3 \
+  "$API_BASE_URL/readyz") && printf '%s\n' "$readyz" | python -c "
 import json, sys
 payload = json.load(sys.stdin)
 assert payload['status'] == 'ok', payload

@@ -25,7 +25,10 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.event.workflow_run.conclusion == 'success'
-    runs-on: ubuntu-latest
+    # ubuntu-latest becomes Ubuntu 26.04 on 2026-10-19
+    # (actions/runner-images#14748). Stay on 24.04 until that image is adopted
+    # on purpose: the deploy shell, OpenSSH and curl are what this job relies on.
+    runs-on: ubuntu-24.04
     environment:
       name: production
       url: ${{ vars.PRODUCTION_FRONTEND_URL }}
@@ -83,10 +86,14 @@ jobs:
           REG_RU_SSH_KNOWN_HOSTS: ${{ secrets.REG_RU_SSH_KNOWN_HOSTS }}
         run: |
           install -d -m 700 "$HOME/.ssh"
-          printf '%s' "$YC_SSH_PRIVATE_KEY" > "$HOME/.ssh/yc_deploy"
-          chmod 600 "$HOME/.ssh/yc_deploy"
-          printf '%s\n' "$YC_SSH_KNOWN_HOSTS" "$REG_RU_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
-          chmod 600 "$HOME/.ssh/known_hosts"
+          # printf '%s' kept a secret that GitHub had stored without a final
+          # newline. OpenSSH then said "error in libcrypto" and the server
+          # answered "Permission denied (publickey)" to an attempt with no key
+          # (2026-10-16). The script also strips CR, which failed known_hosts
+          # the same day ("Host key verification failed").
+          python scripts/normalize_ssh_material.py \
+            --private-key "$HOME/.ssh/yc_deploy" \
+            --known-hosts "$HOME/.ssh/known_hosts"
 
       - name: Prepare backend release files
         shell: bash
@@ -109,6 +116,7 @@ jobs:
              mv /opt/signal-desk/ops_check.py /opt/signal-desk/deploy/ops_check.py"
 
       - name: Deploy backend to Yandex Cloud
+        id: backend
         shell: bash
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -185,6 +193,10 @@ jobs:
       # passed its health checks. Skipping the smoke test left the operator
       # with a red job and no idea which half of the release was in place
       # (2026-09-22: SFTP to REG.RU timed out, the backend had deployed).
+      # It does not run when the backend step was skipped: SSH never reached
+      # the VM, and probing the public URL then only added a second failure
+      # (2026-10-16: curl could not connect, and the empty pipe became a
+      # JSONDecodeError on top of the SSH error).
       - name: Verify public deployment
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.backend.outcome != 'skipped' }}
         run: sh deploy/smoke-test.sh "$API_BASE_URL" "$FRONTEND_URL"
