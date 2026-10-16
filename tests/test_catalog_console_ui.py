@@ -46,7 +46,12 @@ SECTION_START = "// --- the window of a topic's catalogue of sources (step DS-2.
 
 DYNAMIC_KEYS = (
     *(f"sourceCatalog.state.{state}" for state in (*cat.MEMBER_STATES, *cat.PENDING_STATES, "refused", "unreachable", "rejected", "superseded")),
-    *(f"sourceCatalog.wait.{key}" for key in ("budget", "search_limit", "build_limit", "not_configured", "registers_stale", "topic", "off", "other")),
+    *(f"sourceCatalog.wait.{key}" for key in (
+        "platform_limit", "month_limit", "fx_missing", "search_limit", "build_limit", "not_configured", "registers_stale",
+        "topic", "held", "off", "other",
+    )),
+    *(f"sourceCatalog.chip.{key}" for key in ("ownerExcluded", "publisherRefused")),
+    "sourceCatalog.wait.price_unknown",
     *(f"sourceCatalog.rebuildReason.{reason}" for reason in (
         cat.REBUILD_UNCHANGED, cat.REBUILD_IN_PROGRESS, cat.REBUILD_FIRST_PENDING, cat.REBUILD_LIMIT, cat.REBUILD_NO_PRICE,
         cat.REBUILD_TOPIC_NOT_ALLOWED, cat.REBUILD_OFF, "other",
@@ -331,8 +336,11 @@ def test_the_window_reads_the_words_of_the_catalogue() -> None:
     notes = dict(re.findall(r'^\s+(\w+): "(\w+)",$', notes_block, re.M))
     # The notes a build writes itself, and the refusals of the search and the planner it keeps.
     for note in (
-        "budget", "search_limit", "build_limit", "discovery_off", search_client.CODE_NOT_CONFIGURED,
+        # `budget` of the records before the payer's limits were told apart, and the notes that tell them (G-S2).
+        "budget", "platform_limit", "month_limit", "fx_missing",
+        "search_limit", "build_limit", "discovery_off", search_client.CODE_NOT_CONFIGURED,
         search_client.CODE_REGISTERS_STALE, search_client.CODE_TOPIC_NOT_ALLOWED, planner.REFUSED_STALE_VERSION,
+        planner.REFUSED_HELD_FOR_REVIEW,
     ):
         assert note in notes, note
     assert _js_set("CATALOG_POLICY_ERRORS") == fetcher.POLICY_REASONS - {fetcher.REASON_TOPIC, fetcher.REASON_REGISTERS_STALE}
@@ -585,7 +593,8 @@ console.log(JSON.stringify(lines));
     assert nicheless == [["sourceCatalog.noneOff", True]]
     assert out["starting"][0] == ["sourceCatalog.stageStarting", False]
     # A wait is a notice, in the reader's words, never red; an unknown code reads as the general wait.
-    assert out["waiting"][0] == ['sourceCatalog.wait.budget {"limit":2}', True]
+    # A `budget` of an older record reads by the desk's mode: the platform's day in test mode.
+    assert out["waiting"][0] == ['sourceCatalog.wait.platform_limit {"limit":2}', True]
     assert out["build_limit"][0] == ['sourceCatalog.wait.build_limit {"limit":2}', True]
     assert out["strange_note"][0] == ['sourceCatalog.wait.other {"limit":2}', True]
     assert out["due"][:2] == [
@@ -647,7 +656,9 @@ console.log(JSON.stringify({ first, second, pending, cleared, reads: seen.reques
     )
     first = out["first"]
     assert first["progress"] is True and first["label"] == "sourceCatalog.building"
-    assert first["summary"][:2] == [
+    # In test mode the window says first what the catalogue does and what it does not (G-S2 P-5).
+    assert first["summary"][:3] == [
+        "sourceCatalog.testMode",
         'sourceCatalog.stageSearchSent {"date":"stamp(2026-10-12T08:00:00)"}',
         'sourceCatalog.stageChecking {"pending":2,"total":3}',
     ]
@@ -661,6 +672,35 @@ console.log(JSON.stringify({ first, second, pending, cleared, reads: seen.reques
     assert second["refocused"] is True and second["heading"] == 0
     assert out["pending"] == 2 and out["cleared"] == [2]
     assert out["reads"] == 3
+
+
+def test_a_failed_read_of_a_built_catalogue_is_tried_again_in_half_a_minute() -> None:
+    """«Попробуем снова через полминуты» holds after any failed read, not only during a build (G-S2 P-10)."""
+
+    ready = answer(catalogue(sources=(BUILDER,)))
+    out = _run(
+        """
+answers["GET " + PATH] = @@READY@@;
+answers["POST " + PATH + "/rebuild"] = refusal("catalog_price_changed", "price changed");
+"""
+        + OPEN
+        + """
+const idle = timers.length;
+answers["GET " + PATH] = refusal("bad_request", "down", 500);
+await loadCatalog(catalogContext, { quiet: true });
+const failed = { status: catalogStatus.textContent, timers: timers.map((timer) => timer.ms).slice(idle) };
+answers["GET " + PATH] = @@READY@@;
+timers[timers.length - 1].fn();
+await tick();
+console.log(JSON.stringify({ idle, failed, status: catalogStatus.textContent, after: timers.length }));
+""",
+        READY=ready,
+    )
+    assert out["idle"] == 0
+    assert out["failed"]["status"] == 'sourceCatalog.refreshFailed {"detail":"down"}'
+    assert out["failed"]["timers"] == [30000]
+    # Read again, it is the catalogue as it stands; nothing more is asked of a built one.
+    assert out["status"] == "" and out["after"] == 1
 
 
 def test_a_failed_read_offers_another_try_and_a_failed_refresh_keeps_the_catalogue() -> None:
@@ -844,7 +884,8 @@ catalogExcludeTopic.checked = false;
 catalogExcludeBtn.click();
 await tick();
 const excludedState = { status: catalogStatus.textContent, field: catalogExcludeInput.value,
-  out: rows(catalogOut).map((row) => row.children[3].textContent) };
+  out: rows(catalogOut).map((row) => row.children[3].textContent),
+  scope: [catalogExcludeTopic.checked, catalogExcludeNiche.checked] };
 press(rows(catalogExcluded)[0], "sourceCatalog.restoreSite");
 await tick();
 const restoredState = catalogStatus.textContent;
@@ -870,6 +911,8 @@ console.log(JSON.stringify({ prefilled, excludedState, restoredState, empty,
     state = out["excludedState"]
     assert state["status"] == 'sourceCatalog.excludedNiche {"host":"city-news.example.test","count":1}'
     assert state["field"] == "" and state["out"] == ["sourceCatalog.outSiteExcluded"]
+    # After an exclusion the choice is back on «Только в этой теме» (G-S2 P-10).
+    assert state["scope"] == [True, False]
     assert out["restoredState"] == 'sourceCatalog.restoredSite {"host":"spam.example.test","count":0}'
     assert out["empty"] == [["catalogExcludeInput", "sourceCatalog.addressEmpty"]]
     assert out["sent"] == [
@@ -918,8 +961,10 @@ console.log(JSON.stringify({ shown, declined, changed, started, confirms: seen.c
         ),
     )
     shown = out["shown"]
+    # The price is an upper bound, said with its payer and its parts (R-D48).
     assert shown["text"] == (
-        'sourceCatalog.rebuildAvailable {"price":"4,56","used":0,"limit":2} sourceCatalog.rebuildPayerPlatform'
+        'sourceCatalog.rebuildAvailable {"price":"4,56","used":0,"limit":2} sourceCatalog.rebuildPayerPlatform '
+        "sourceCatalog.priceParts"
     )
     assert shown["button"] == 'sourceCatalog.rebuildButton {"price":"4,56"}'
     assert shown["hidden"] is False
@@ -955,7 +1000,7 @@ console.log(JSON.stringify(shown));
             "unknown": [catalogue(rebuild=RebuildOffer(False, "something_new", None, 0, 2)), "shadow"],
         },
     )
-    assert out["live"][0].endswith("sourceCatalog.rebuildPayerOwner") and out["live"][2] is False
+    assert out["live"][0].endswith("sourceCatalog.rebuildPayerOwner sourceCatalog.priceParts") and out["live"][2] is False
     # Without a search a rebuild costs nothing, and nobody is said to pay.
     assert out["free"] == ['sourceCatalog.rebuildAvailableFree {"price":"0,00","used":0,"limit":2}', "sourceCatalog.rebuildButtonFree", False]
     assert out["unchanged"][0] == 'sourceCatalog.rebuildReason.brief_unchanged {"limit":2}' and out["unchanged"][2] is True

@@ -52,6 +52,7 @@ from app.discovery.job import DiscoveryJob
 from app.discovery.planner import ClientWordstat, QueryPlanner
 from app.discovery.policy.freshness import RegisterFreshness
 from app.discovery.policy.gnews import GnewsGuard
+from app.discovery.policy.manual_sites import load_manual_sites
 from app.discovery.policy.topic_level import TOPIC_SUSPENDED_DETAIL, TopicLevel, suspended_detail
 from app.discovery.runs import DayRuns
 from app.discovery.search_client import SearchClient
@@ -1049,8 +1050,19 @@ class AINewsService:
         self.topic_level.refuse_if_suspended(owner_account_id, topic)
         gnews_query = self._build_gnews_query_for_topic(topic, owner_account_id)
         report_stage(STAGE_SOURCES)
-        rss_items = self.sources.fetch_rss(self.editorial_for(owner_account_id).day_feeds)
-        source_warnings = list(self.sources.fetch_warnings)
+        # A publisher's refusal (`/bot`) keeps their site out of the day of v1
+        # too: a feed on it is not asked, and `ingest_and_prepare` drops what
+        # another feed or GNews brings of it (G-S2 P-3).
+        feeds = self.editorial_for(owner_account_id).day_feeds
+        asked = load_manual_sites(self.db).feeds(feeds)
+        if feeds and not asked:
+            # Every feed of the day is on a refused site: none is asked, and the
+            # offline corpus of `SourceClient.fetch_rss([])` does not stand in.
+            rss_items: list[RawNewsItem] = []
+            source_warnings: list[str] = []
+        else:
+            rss_items = self.sources.fetch_rss(asked)
+            source_warnings = list(self.sources.fetch_warnings)
         # Gates Q3(a)-(d) and Q6 of the topic policy (step DS-1.4, R-D19): in
         # `log` the query leaves as it always did and the decision is
         # journaled; in `enforce` a blocked one does not leave at all.
@@ -1112,6 +1124,15 @@ class AINewsService:
         """
         from app.ingestion import normalize_items
 
+        # Nothing of a site of the manual register -- a publisher's refusal --
+        # reaches a draft, from a day's feeds and GNews in any mode or from the
+        # stored corpus a regeneration reads; nothing of it is stored either
+        # (G-S2 P-3, `app/discovery/policy/manual_sites.py`). An empty register
+        # leaves the items as they came.
+        kept = load_manual_sites(self.db).items(raw_items)
+        if len(kept) != len(raw_items):
+            logger.info("v1 day: %d item(s) of the manual register's sites left out", len(raw_items) - len(kept))
+        raw_items = kept
         # Whose material this is. The administrator owns everything that has no
         # other owner -- the scheduler's day, an `/ops/ingest` call, a caller
         # that predates the owner model -- and the spend of the run goes on the

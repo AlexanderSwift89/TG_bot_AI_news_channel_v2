@@ -720,7 +720,9 @@ def test_add_your_own_refuses_what_cannot_be_a_source_and_keeps_its_limits(world
     assert world.rows() == []
 
     first, new = world.desk.add_source(world.owner, SLUG, "WWW.Site0.Example.TEST/Auto?x=1#y", actor="moderator:test")
-    assert (new, first.url, first.host, first.origin, first.state) == (True, "https://site0.example.test/Auto/", "site0.example.test", "owner", "candidate")
+    assert (new, first.url, first.host, first.origin) == (True, "https://site0.example.test/Auto/", "site0.example.test", "owner")
+    # A section given without its closing slash is tried as a feed first, the address as given (G-S2 P-7).
+    assert (first.state, first.feed_url, first.feed_kind) == ("probing", "https://site0.example.test/Auto?x=1", cat.FEED_KIND_OWNER)
     again, new = world.desk.add_source(world.owner, SLUG, "http://site0.example.test/Auto/", actor="moderator:test")
     assert (new, again.id) == (False, first.id)
     for number in range(1, 10):
@@ -823,7 +825,8 @@ def test_the_view_tells_the_window_how_the_catalogue_stands(world: World) -> Non
 
     view = world.desk.view(world.owner, SLUG)
 
-    assert (view.state, view.allowed, view.official_only, view.brief_version) == (cat.CATALOG_BUILDING, True, False, 1)
+    # The owner's addition to a built catalogue is its row's business, not a build (G-S2 P-6).
+    assert (view.state, view.allowed, view.official_only, view.brief_version) == (cat.CATALOG_READY, True, False, 1)
     assert [source.host for source in view.sources] == [BUILDER]
     assert [(source.host, source.topic_slug) for source in view.excluded] == [(CITY, "@niche")]
     assert (view.additions_used, view.additions_limit, view.counted) == (1, 10, 1)
@@ -953,7 +956,9 @@ def test_the_owner_keeps_their_catalogue_through_the_routes(desks: SimpleNamespa
     assert added.status_code == 200, added.text
     body = added.json()
     source_id = body["source"]["id"]
-    assert (body["added"], body["source"]["url"], body["source"]["state"]) == (True, "https://agency.example.test/realty/", "candidate")
+    assert (body["added"], body["source"]["url"], body["source"]["state"]) == (True, "https://agency.example.test/realty/", "probing")
+    # Given without its slash, the section's address is its first guess of a feed (G-S2 P-7).
+    assert body["source"]["feed"]["url"] == "https://agency.example.test/realty"
     assert body["catalog"]["limits"]["additions"] == {"used": 1, "limit": 10}
 
     excluded = one.post(f"{BASE}/{SLUG}/excluded", json={"address": "spam.example.test", "scope": "niche"})

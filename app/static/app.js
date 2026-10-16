@@ -5299,6 +5299,7 @@ function fillSecurityFilters() {
     "discovery_switch_set",
     "policy_sync_accepted",
     "topic_input_paused",
+    "topic_held_for_review",
   ];
   const selectedType = securityEventTypeSelect.value;
   const selectedOutcome = securityOutcomeSelect.value;
@@ -8754,7 +8755,9 @@ function briefCardNode(version, fallbackLabel, actions, extraLines) {
   const scope = localizedField(brief, "scope_ru", "scope_en");
   if (scope) card.appendChild(discoveryNode("p", "discovery-item__meta", scope));
   if (version && version.state === "pending_approval") {
-    card.appendChild(discoveryNode("p", "discovery-item__meta", t("topics.statusPendingNote")));
+    // A version in force the gates of its plan sent back (`07` §1.2): why, without the queries or the gates.
+    const held = Boolean(version.verdict && version.verdict.wait === "held");
+    card.appendChild(discoveryNode("p", "discovery-item__meta", t(held ? "topics.heldNote" : "topics.statusPendingNote")));
   }
   if (version && version.state === "stopped") {
     card.appendChild(discoveryNode("p", "discovery-item__meta", t("topics.stoppedNote")));
@@ -8891,7 +8894,8 @@ function renderDiscoveryQueue() {
       });
       head.appendChild(discoveryNode("p", "discovery-item__title", title));
       const category = version.policy && version.policy.category;
-      row.append(head, discoveryNode("p", "discovery-item__meta", category ? briefCategoryLabel(category) : t("adminTopics.whyReview")));
+      const why = version.hold ? t("adminTopics.whyHeld") : category ? briefCategoryLabel(category) : t("adminTopics.whyReview");
+      row.append(head, discoveryNode("p", "discovery-item__meta", why));
     } else {
       const dispute = item.dispute;
       title = t("adminTopics.disputeRow", { owner, id: dispute.refusal_id });
@@ -9369,6 +9373,13 @@ function briefNoteKeys(context) {
 
 function renderBriefVerdict(context) {
   const verdict = context.verdict;
+  if (verdict && verdict.wait === "held") {
+    // Level T allowed the version; the gates of its plan sent it to the administrator.
+    const held = discoveryNode("div", "notice brief-verdict");
+    held.appendChild(discoveryNode("p", "brief-verdict__title", t("topicIntake.reviewTitle")));
+    held.appendChild(discoveryNode("p", "", t("topicIntake.heldText")));
+    return held;
+  }
   if (!verdict || verdict.status !== "pending") return null;
   const box = discoveryNode("div", "notice brief-verdict");
   if (verdict.wait === "category" && verdict.category) {
@@ -9876,8 +9887,16 @@ function renderBriefReview() {
       date: formatPlanStamp(version.created_at), n: version.version,
     })));
     briefReviewBody.appendChild(reviewSection("adminTopics.text", [brief.source_text || ""]));
+    // Sent back by the gates of its plan (`07` §1.2): which gates and when -- the queries are the search journal's.
+    const hold = version.hold || null;
+    const held = hold
+      ? [t("adminTopics.whyHeld"), t("adminTopics.heldGates", {
+        gates: (hold.gates || []).join(", ") || "—", date: formatPlanStamp(hold.held_at),
+      })]
+      : [];
     briefReviewBody.appendChild(reviewSection("adminTopics.why", [
-      category ? `${briefCategoryLabel(category)}: ${briefCategoryReason(category)}` : t("adminTopics.whyReview"),
+      ...held,
+      category ? `${briefCategoryLabel(category)}: ${briefCategoryReason(category)}` : hold ? "" : t("adminTopics.whyReview"),
       decision.comment || "",
       ...voteLines(decision),
       ...dictionaryLines(decision),
@@ -10034,15 +10053,25 @@ const CATALOG_ADDRESS_ERRORS = new Set([
   "scheme_not_allowed", "bad_url", "credentials_in_url", "port_not_allowed",
 ]);
 // Why the search of a build waits (`BuildRecord.note`), in the window's words;
-// any other code is `other`.
+// any other code is `other`. The payer's limits are told apart -- the
+// platform's day in test mode, the desk's month in live -- and a missing dollar
+// rate is no spent limit: «временно недоступно» (G-S2, decision 7). `budget`,
+// written before the notes told them apart, reads by the desk's mode.
 const CATALOG_WAIT_NOTES = {
   budget: "budget",
+  platform_limit: "platform_limit",
+  month_limit: "month_limit",
+  fx_missing: "fx_missing",
   search_limit: "search_limit",
   build_limit: "build_limit",
   not_configured: "not_configured",
   registers_stale: "registers_stale",
+  // No rate of the search or the model, or no dollar rate: the price is not known.
+  price_unknown: "price_unknown",
   topic_not_allowed: "topic",
   stale_brief_version: "topic",
+  // The gates of the plan sent the topic to the administrator: no retry before their decision.
+  held_for_review: "held",
   discovery_off: "off",
 };
 const CATALOG_REBUILD_REASONS = [
@@ -10128,6 +10157,12 @@ function catalogCounts(catalog) {
   };
 }
 
+// A source on its way in that was never checked: the window reads the catalogue
+// again until it is, whatever the state of the catalogue (G-S2 P-6).
+function catalogUnchecked(catalog) {
+  return ((catalog && catalog.sources) || []).some((source) => CATALOG_PENDING_STATES.includes(source.state) && !source.checked_at);
+}
+
 // A price the service writes in roubles to the kopeck ("4.56"), as the reader's language writes a sum.
 function catalogRub(value) {
   const amount = Number(value);
@@ -10141,6 +10176,11 @@ function catalogRub(value) {
 
 function catalogFree(rebuild) {
   return Boolean(rebuild) && rebuild.price_rub !== null && rebuild.price_rub !== undefined && Number(rebuild.price_rub) === 0;
+}
+
+// A price above nothing: the window says it with its parts and its payer.
+function catalogPaid(price) {
+  return price !== null && price !== undefined && price !== "" && Number(price) > 0;
 }
 
 // Why a source is in the catalogue: where it came from (`why.code`), its tier
@@ -10170,7 +10210,11 @@ function catalogWhyText(source) {
 // The line of a source in the catalogue or on its way in: its feed and the last entry.
 function catalogFeedText(source) {
   const feed = source.feed || null;
-  if (source.state === "probing") return t("sourceCatalog.feedProbing");
+  if (source.state === "probing") {
+    // A guess of its feed that did not answer is tried again later: the row says when.
+    if (source.error && source.next_check_at) return t("sourceCatalog.feedRetry", { date: formatPlanStamp(source.next_check_at) });
+    return t("sourceCatalog.feedProbing");
+  }
   if (source.state === "candidate") {
     if (source.error === "feed_silent" || source.error === "feed_broken") return t("sourceCatalog.feedRediscover");
     if (source.error && source.next_check_at) return t("sourceCatalog.feedRetry", { date: formatPlanStamp(source.next_check_at) });
@@ -10196,6 +10240,7 @@ function catalogOutText(source) {
   if (source.state === "rejected") return t("sourceCatalog.outRejected");
   if (source.state === "superseded") return t("sourceCatalog.outSuperseded");
   if (source.state === "unreachable") return t("sourceCatalog.outUnreachable");
+  if (source.refusal === "publisher") return t("sourceCatalog.outPublisher");
   const error = String(source.error || "");
   if (error === "site_excluded") return t("sourceCatalog.outSiteExcluded");
   if (error === "not_official") return t("sourceCatalog.outNotOfficial");
@@ -10205,8 +10250,9 @@ function catalogOutText(source) {
   return t("sourceCatalog.outOther");
 }
 
-function catalogWaitText(note, limits) {
-  const key = CATALOG_WAIT_NOTES[note] || "other";
+function catalogWaitText(note, limits, mode) {
+  let key = CATALOG_WAIT_NOTES[note] || "other";
+  if (key === "budget") key = mode === "live" ? "month_limit" : "platform_limit";
   const builds = (limits && limits.rebuilds) || {};
   return t(`sourceCatalog.wait.${key}`, { limit: builds.limit });
 }
@@ -10219,18 +10265,35 @@ function catalogSummaryLines(context) {
   const limits = catalog.limits || {};
   const counts = catalogCounts(catalog);
   const lines = [];
+  // Until `live` the issues are made as before: the catalogue and its exclusions
+  // act on the selection shown for comparison, never on an issue (G-S2 P-5).
+  if (context.mode === "shadow") lines.push([t("sourceCatalog.testMode"), true]);
   if (catalog.state === "none") {
     lines.push([t(catalog.allowed ? "sourceCatalog.noneOff" : "sourceCatalog.noneNotAllowed"), true]);
   } else {
-    if (!catalog.allowed) lines.push([t("sourceCatalog.notAllowed"), true]);
-    if (catalog.state === "building") {
+    if (catalog.held) lines.push([t("sourceCatalog.held"), true]);
+    else if (!catalog.allowed) lines.push([t("sourceCatalog.notAllowed"), true]);
+    if (catalog.state === "awaiting") {
+      // The owner pays, and sees the price before the search goes (R-D48): the
+      // price and the button are at the bottom, in the rebuild's section.
+      lines.push([t("sourceCatalog.awaiting"), true]);
+      if (counts.pending) {
+        lines.push([t("sourceCatalog.stageChecking", { pending: counts.pending, total: counts.pending + counts.members }), false]);
+      }
+    } else if (catalog.state === "building" || catalog.state === "waiting") {
       if (!build) lines.push([t("sourceCatalog.stageStarting"), false]);
-      else if (build.search === "due" && build.note) lines.push([catalogWaitText(build.note, limits), true]);
+      else if (build.search === "due" && build.note) lines.push([catalogWaitText(build.note, limits, context.mode), true]);
       else if (build.search === "due") lines.push([t("sourceCatalog.stageSearchDue"), false]);
+      else if (build.search === "sending") lines.push([t("sourceCatalog.stageSearchSending"), false]);
       else if (build.search === "sent") {
         lines.push([t("sourceCatalog.stageSearchSent", { date: formatPlanStamp(build.searched_at) }), false]);
       }
-      if (counts.pending) {
+      // The most the build may spend: the price its owner confirmed, or the one in force when it started.
+      if (build && ["due", "sending", "sent"].includes(build.search) && catalogPaid(build.price_rub)) {
+        lines.push([t("sourceCatalog.buildPrice", { price: catalogRub(build.price_rub) }), false]);
+      }
+      // The sources a build brought, on their first check; a retry is its row's.
+      if (counts.pending && catalog.state === "building") {
         lines.push([t("sourceCatalog.stageChecking", { pending: counts.pending, total: counts.pending + counts.members }), false]);
       }
     } else {
@@ -10284,9 +10347,14 @@ function catalogLink(url) {
   return link;
 }
 
-function catalogChip(state) {
-  const tone = CATALOG_STATE_TONES[state] || "";
-  return discoveryNode("span", `md-chip md-chip--assist${tone ? ` ${tone}` : ""}`, t(`sourceCatalog.state.${state}`));
+// A source the owner excluded or whose publisher refused is no failed check:
+// its own chip, its own line (G-S2, decision 6).
+const CATALOG_REFUSAL_CHIPS = { owner: "sourceCatalog.chip.ownerExcluded", publisher: "sourceCatalog.chip.publisherRefused" };
+
+function catalogChip(source) {
+  const tone = CATALOG_STATE_TONES[source.state] || "";
+  const key = CATALOG_REFUSAL_CHIPS[source.refusal] || `sourceCatalog.state.${source.state}`;
+  return discoveryNode("span", `md-chip md-chip--assist${tone ? ` ${tone}` : ""}`, t(key));
 }
 
 // A text button of a row, named with its item for a screen reader; its key
@@ -10303,7 +10371,7 @@ function catalogSourceRow(context, source, inCatalog) {
   const row = discoveryNode("div", "discovery-item catalog-item");
   const head = discoveryNode("div", "discovery-item__head");
   head.appendChild(discoveryNode("p", "discovery-item__title", name));
-  if (CATALOG_STATES.includes(source.state)) head.appendChild(catalogChip(source.state));
+  if (CATALOG_STATES.includes(source.state)) head.appendChild(catalogChip(source));
   row.appendChild(head);
   const address = discoveryNode("p", "discovery-item__meta");
   address.appendChild(catalogLink(source.url));
@@ -10435,7 +10503,13 @@ function scheduleCatalogRefresh(context) {
     window.clearTimeout(context.timer);
     context.timer = 0;
   }
-  if (catalogContext !== context || !context.catalog || context.catalog.state !== "building") return;
+  if (catalogContext !== context || !context.catalog) return;
+  // A build under way, or a new source waiting for its first check: read again
+  // in half a minute. A build that waits for money, a limit or a decision is
+  // no build -- the window is not refreshed for hours (G-S2 P-6). A read that
+  // failed is tried again in half a minute whatever the catalogue, as its line
+  // promises (G-S2 P-10).
+  if (context.catalog.state !== "building" && !catalogUnchecked(context.catalog) && !context.refreshFailed) return;
   context.timer = window.setTimeout(() => {
     context.timer = 0;
     if (catalogContext !== context) return;
@@ -10521,7 +10595,7 @@ function renderCatalogSources(context) {
   const pending = sources.filter((source) => CATALOG_PENDING_STATES.includes(source.state));
   catalogSourcesState.textContent = t("sourceCatalog.sourcesState", { members: members.length, pending: pending.length });
   if (!members.length && !pending.length) {
-    const key = context.catalog.state === "building" ? "sourceCatalog.emptyBuilding" : "sourceCatalog.emptySources";
+    const key = ["building", "waiting"].includes(context.catalog.state) ? "sourceCatalog.emptyBuilding" : "sourceCatalog.emptySources";
     catalogSources.appendChild(discoveryNode("p", "topics-empty", t(key)));
     return;
   }
@@ -10567,26 +10641,44 @@ function renderCatalogExcluded(context) {
   catalogExcludeBtn.disabled = context.busy;
 }
 
+// The price a confirmation starts (R-D48): the first build's in `live` -- the
+// owner pays and confirms it before the search -- or a rebuild's; the price of
+// the first build in the test mode too, which the platform starts by itself.
+// A price is an upper bound, said with its parts and its payer.
 function renderCatalogRebuild(context) {
   const catalog = context.catalog;
   const rebuild = catalog.rebuild || {};
   const builds = (catalog.limits && catalog.limits.rebuilds) || {};
+  const build = catalog.build || null;
   const free = catalogFree(rebuild);
   const price = catalogRub(rebuild.price_rub);
+  const initial = rebuild.kind === "initial";
+  // Who pays is the owner's effective mode's (plan §2.6): the platform in the test mode, the owner in `live`.
+  const payer = t(context.mode === "live" ? "sourceCatalog.rebuildPayerOwner" : "sourceCatalog.rebuildPayerPlatform");
   const lines = [];
   if (rebuild.available) {
-    lines.push(t(free ? "sourceCatalog.rebuildAvailableFree" : "sourceCatalog.rebuildAvailable", {
-      price, used: builds.used, limit: builds.limit,
-    }));
-    // Who pays is the owner's effective mode's (plan §2.6): the platform in the trial, the owner in `live`.
-    if (!free) lines.push(t(context.mode === "live" ? "sourceCatalog.rebuildPayerOwner" : "sourceCatalog.rebuildPayerPlatform"));
+    if (build && build.awaiting_confirmation && build.note === "price_changed") {
+      lines.push(t("sourceCatalog.priceChanged", { price }));
+    } else if (initial) {
+      lines.push(t("sourceCatalog.firstBuildAvailable", { price }));
+    } else {
+      lines.push(t(free ? "sourceCatalog.rebuildAvailableFree" : "sourceCatalog.rebuildAvailable", {
+        price, used: builds.used, limit: builds.limit,
+      }));
+    }
+    if (!free) lines.push(payer, t("sourceCatalog.priceParts"));
+  } else if (rebuild.reason === "first_build_pending" && catalogPaid(rebuild.price_rub)) {
+    lines.push(t("sourceCatalog.firstBuildPendingPrice", { price }), payer, t("sourceCatalog.priceParts"));
   } else {
     const reason = CATALOG_REBUILD_REASONS.includes(rebuild.reason) ? rebuild.reason : "other";
     lines.push(t(`sourceCatalog.rebuildReason.${reason}`, { limit: builds.limit }));
   }
   catalogRebuildText.textContent = lines.join(" ");
   catalogRebuildBtn.classList.toggle("hidden", !rebuild.available);
-  catalogRebuildBtn.textContent = free ? t("sourceCatalog.rebuildButtonFree") : t("sourceCatalog.rebuildButton", { price });
+  let label = t("sourceCatalog.rebuildButton", { price });
+  if (free) label = t("sourceCatalog.rebuildButtonFree");
+  else if (initial) label = t("sourceCatalog.firstBuildButton", { price });
+  catalogRebuildBtn.textContent = label;
   catalogRebuildBtn.disabled = context.busy;
 }
 
@@ -10701,6 +10793,9 @@ async function excludeCatalogSite() {
     () => apiFetch(`${catalogPath(context.slug)}/excluded`, { method: "POST", body: JSON.stringify({ address, scope }) }),
     (data) => {
       catalogExcludeInput.value = "";
+      // The next exclusion starts from this topic again: a niche-wide one is chosen each time (G-S2 P-10).
+      catalogExcludeTopic.checked = true;
+      catalogExcludeNiche.checked = false;
       const host = (data.excluded && data.excluded.host) || address;
       const key = scope === "niche" ? "sourceCatalog.excludedNiche" : "sourceCatalog.excludedTopic";
       return t(key, { host, count: Number(data.sources_left) || 0 });
@@ -10732,13 +10827,19 @@ async function rebuildCatalog() {
   const rebuild = context && context.catalog && context.catalog.rebuild;
   if (!context || context.busy || !rebuild || !rebuild.available || rebuild.price_rub === null || rebuild.price_rub === undefined) return;
   const free = catalogFree(rebuild);
-  const confirmText = free
-    ? t("sourceCatalog.rebuildConfirmFree")
-    : t("sourceCatalog.rebuildConfirm", { price: catalogRub(rebuild.price_rub) });
+  // The first build in `live` goes the same way at its own price (`rebuild.kind`).
+  const initial = rebuild.kind === "initial";
+  const price = catalogRub(rebuild.price_rub);
+  let confirmText = t("sourceCatalog.rebuildConfirm", { price });
+  if (free) confirmText = t("sourceCatalog.rebuildConfirmFree");
+  else if (initial) confirmText = t("sourceCatalog.firstBuildConfirm", { price });
   if (!window.confirm(confirmText)) return;
+  let started = t("sourceCatalog.rebuildStarted");
+  if (free) started = t("sourceCatalog.rebuildStartedFree");
+  else if (initial) started = t("sourceCatalog.firstBuildStarted");
   await runCatalogAction(
     () => apiFetch(`${catalogPath(context.slug)}/rebuild`, { method: "POST", body: JSON.stringify({ price_rub: String(rebuild.price_rub) }) }),
-    () => t(free ? "sourceCatalog.rebuildStartedFree" : "sourceCatalog.rebuildStarted"),
+    () => started,
   );
 }
 

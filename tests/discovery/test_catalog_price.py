@@ -193,7 +193,7 @@ def test_the_first_build_in_live_waits_for_its_price_and_goes_once_confirmed(key
     )
     assert report["builds_started"] == 1 and {row.host for row in world.rows()} == {ct.BUILDER, ct.CITY, ct.REALTY}
     assert world.api.sent("async") == [] and _last_ledger_id(world) == 0
-    assert world.desk.state(world.owner, ct.SLUG) == cat.CATALOG_BUILDING
+    assert world.desk.state(world.owner, ct.SLUG) == cat.CATALOG_AWAITING
     world.turn()
     assert world.api.sent("async") == []
     used = limits.used_today(world.service.db, world.owner, timezone=world.service.settings.timezone, now=ct.NOW)

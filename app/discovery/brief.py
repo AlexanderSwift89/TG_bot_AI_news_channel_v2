@@ -60,7 +60,9 @@ nor sends every topic to the administrator.
 **The edition** (U-12): the niche's `edition_hint` makes the moderator's
 `Edition` (`app/edition.py`) -- subject, audience, style of the covers,
 vocabulary -- once the niche's version in force may go out. The
-administrator's prompts stay the AI niche's, byte for byte.
+administrator's prompts stay the AI niche's, byte for byte. A niche the gates
+of its own plan sent back to the administrator keeps it (`last_allowed`): the
+hold is about the queries of v2, and v1 in the shadow works as it did (I-D5).
 
 **`channel_mix`** by rule P-1 (`docs/discovery/99-conclusion.md` §1): `both`
 when the topic is narrow or medium or its geography names a region or a city,
@@ -80,7 +82,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -105,7 +107,13 @@ from app.edition import Edition, niche_edition
 from app.editorial_review import parse_json_object
 from app.prompts.brief import ANSWER_KEYS, TOPIC_BRIEF
 from app.prompts.data import clean, new_mark
-from app.security_audit import EVENT_TOPIC_INPUT_PAUSED, EVENT_TOPIC_INSTRUCTIONS, OUTCOME_DENIED, record_event
+from app.security_audit import (
+    EVENT_TOPIC_HELD_FOR_REVIEW,
+    EVENT_TOPIC_INPUT_PAUSED,
+    EVENT_TOPIC_INSTRUCTIONS,
+    OUTCOME_DENIED,
+    record_event,
+)
 from app.time_utils import utc_now_naive
 from app.topic_plan import MAX_KEYWORD_CHARS, MAX_KEYWORDS_PER_TOPIC, MAX_LABEL_CHARS, SLUG_PATTERN
 from app.usage_tracking import usage_owner, usage_scope
@@ -839,6 +847,24 @@ class BriefVersion:
         )
 
 
+def verdict_allows(version: BriefVersion, policy_version: int = CATALOGUE.version) -> bool:
+    """Whether the version's own verdict lets it go out -- level T's «разрешено», or an approval -- whatever its state."""
+
+    return replace(version, state=STATE_ACTIVE).may_go_out(policy_version)
+
+
+def held_for_review(version: BriefVersion, policy_version: int = CATALOGUE.version) -> bool:
+    """Whether the version waits for the administrator only because the gates of its plan sent it back (`07` §1.2).
+
+    On the queue while its own verdict still lets it go out: nothing else
+    leaves a version level T allowed awaiting a decision -- a save or a
+    reclassification that allows a version puts it in force, and an approved
+    one is never sent back (`BriefDesk.hold_for_review`).
+    """
+
+    return version.state == STATE_PENDING and verdict_allows(version, policy_version)
+
+
 def source_text_checked(source_text: str) -> str:
     text = str(source_text or "").strip()
     if not SOURCE_MIN_CHARS <= len(text) <= SOURCE_MAX_CHARS:
@@ -1106,9 +1132,9 @@ class BriefDesk:
         return manual_draft(text, level, answers)
 
     def _niche_context(self, account: str) -> dict[str, Any] | None:
-        """What a topic's parse is told about the niche it lives in: the niche's brief that may go out."""
+        """What a topic's parse is told about the niche it lives in: the niche's brief that may go out, or was last allowed."""
 
-        row = self.query_basis(account, NICHE_SLUG)
+        row = self.last_allowed(account, NICHE_SLUG)
         if row is None:
             return None
         brief = row.brief
@@ -1299,12 +1325,51 @@ class BriefDesk:
         found = self.in_force(owner, slug)
         return found if found is not None and found.may_go_out(self.policy_version) else None
 
+    def allowed(self, found: BriefVersion) -> bool:
+        """Whether the version's own verdict lets it go out -- level T's «разрешено», or an approval -- whatever its state."""
+
+        return verdict_allows(found, self.policy_version)
+
+    def held(self, owner: str | None, slug: str) -> BriefVersion | None:
+        """The topic's newest version when the gates of its plan sent it back and it still waits for the administrator."""
+
+        versions = self.versions(owner, slug)
+        newest = versions[-1] if versions else None
+        return newest if newest is not None and held_for_review(newest, self.policy_version) else None
+
+    def last_allowed(self, owner: str | None, slug: str) -> BriefVersion | None:
+        """The version in force that may go out, else the last one allowed that the gates of a plan sent back.
+
+        `07` §1.2 sends the version in force back to the administrator when
+        the gates stop three queries of its plan in a row (`hold_for_review`):
+        a question about the searches, not about the topic -- its verdict still
+        allows it. What rests on a niche besides its own searches does not
+        change with the hold (I-D5, R-D18): the moderator's edition of v1
+        (`edition_for`) and the places, languages and exclusions a topic's plan
+        and parse inherit from it (`app/discovery/planner.py`) keep the version
+        sent back -- or keep it superseded, once a newer edit awaiting a
+        decision took its place (`_insert`) -- as they would keep the version in
+        force had there been no hold. A newer version in force, the
+        administrator's «no» to the version sent back (rejected, returned for
+        changes) or a verdict that no longer allows it end that: `None`.
+        """
+
+        found = self.query_basis(owner, slug)
+        if found is not None:
+            return found
+        for version in reversed(self.versions(owner, slug)):
+            if not self.allowed(version):
+                continue
+            # The newest version allowed; one in force would be `query_basis`'s.
+            return version if version.state in (STATE_PENDING, STATE_SUPERSEDED) else None
+        return None
+
     def edition_for(self, owner: str | None) -> Edition | None:
-        """The moderator's edition from the niche's brief that may go out (U-12), or `None`: the rubric's words."""
+        """The moderator's edition from the niche's brief that may go out, or was last allowed (U-12); `None`: the rubric's words."""
 
         if not owner:
             return None
-        row = self.query_basis(owner, NICHE_SLUG)
+        row = self.last_allowed(owner, NICHE_SLUG)
         hint = (row.brief.get("edition_hint") if row is not None else None) or {}
         if not hint.get("subject_ru"):
             return None
@@ -1390,7 +1455,9 @@ class BriefDesk:
             refers_to=journal.latest_verdict_id(self.db, account, slug, number),
             policy_version=self.policy_version,
         )
-        if decision == DECISION_APPROVE and found.level == LEVEL_NICHE:
+        if found.level == LEVEL_NICHE:
+            # An approval puts the niche in force; a «no» to a niche the gates
+            # sent back ends the edition it kept (`last_allowed`).
             self.service.editorial_by_owner.invalidate(account)
         updated = self.version(account, slug, number)
         assert updated is not None
@@ -1412,8 +1479,11 @@ class BriefDesk:
         it (gate Q1, I-D4) until the administrator approves it, and their
         approval under this policy stands -- the next plan of the version is
         not sent back again (`reviewed`). `reasons` -- the gates' codes of the
-        queries stopped, for the journal; never a query. Whether this call
-        sent it back: a version no longer in force is left as it is.
+        queries stopped, for the journal of decisions and the administrator's
+        queue; never a query. The moderator is told that the automatic check
+        of the search sent the topic to the administrator, and nothing of the
+        gates (`held_for_review`, the serializers). Whether this call sent it
+        back: a version no longer in force is left as it is.
         """
 
         account = self._account(owner)
@@ -1447,6 +1517,17 @@ class BriefDesk:
             comment=", ".join(dict.fromkeys(reasons)) or None,
             refers_to=journal.latest_verdict_id(self.db, account, slug, number),
             policy_version=self.policy_version,
+        )
+        # The administrator's notice beside the queue, as for a paused input:
+        # the topic by its slug, never a query nor a gate -- the owner reads
+        # their own journal, and a gate's code would tell them how near their
+        # words came to a refusal (POL-02). The codes are the queue's.
+        record_event(
+            self.db,
+            EVENT_TOPIC_HELD_FOR_REVIEW,
+            OUTCOME_DENIED,
+            account_id=account,
+            payload={"topic_slug": slug, "version": number, "level": found.level},
         )
         if found.level == LEVEL_NICHE:
             self.service.editorial_by_owner.invalidate(account)
